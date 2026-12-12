@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 
 import '../../../../core/domain/entity/multimedia_item.dart';
@@ -118,11 +120,16 @@ class _PhoneSuggestionBoxState extends State<PhoneSuggestionBox> {
             ],
           );
           const footerInset = 16.0;
+          const pinnedFooterPadding = 13.0;
+          const progressHeight = 2.0;
+          const dividerHeight = 1.0;
+          const footerStyle = TextStyle(fontWeight: FontWeight.w700);
           final scaler = MediaQuery.textScalerOf(context);
           // Under extreme insets there may not be room even for a fixed footer.
           // Let the entire panel scroll instead of clipping the focused field.
-          final compact = constraints.maxHeight < 60 + scaler.scale(18) * 2;
-          final footerFont = DefaultTextStyle.of(context).style.fontSize ?? 14;
+          var compact = constraints.maxHeight < 60 + scaler.scale(18) * 2;
+          final defaultText = DefaultTextStyle.of(context);
+          final footerFont = defaultText.style.fontSize ?? 14;
           final iconWidth = IconTheme.of(context).size ?? 24;
           final labelWidth = constraints.maxWidth - 2 * footerInset - iconWidth;
           // Keep the command readable before its redundant query echo. The
@@ -133,6 +140,54 @@ class _PhoneSuggestionBoxState extends State<PhoneSuggestionBox> {
             english: 'All results for "${widget.query}"',
             arabic: 'عرض كل النتائج لـ "${widget.query}"',
           );
+          final footerLabel = wrapAction
+              ? appText(
+                  context,
+                  english: 'All results',
+                  arabic: 'عرض كل النتائج',
+                )
+              : fullLabel;
+          if (!compact && wrapAction && constraints.hasBoundedHeight) {
+            // A wrapped footer can fill nearly the whole gap above the
+            // keyboard. Pin it only if the result viewport can still show
+            // at least one minimum-size touch target.
+            final label = TextPainter(
+              text: TextSpan(
+                text: footerLabel,
+                style: defaultText.style
+                    .merge(footerStyle)
+                    .copyWith(
+                      height: MediaQuery.maybeLineHeightScaleFactorOverrideOf(
+                        context,
+                      ),
+                      letterSpacing: MediaQuery.maybeLetterSpacingOverrideOf(
+                        context,
+                      ),
+                      wordSpacing: MediaQuery.maybeWordSpacingOverrideOf(
+                        context,
+                      ),
+                    ),
+              ),
+              textDirection: Directionality.of(context),
+              textScaler: scaler,
+              locale: Localizations.maybeLocaleOf(context),
+              maxLines: defaultText.maxLines,
+              textHeightBehavior:
+                  defaultText.textHeightBehavior ??
+                  DefaultTextHeightBehavior.maybeOf(context),
+            )..layout(maxWidth: math.max(0.0, labelWidth));
+            final pinnedHeight = math.max(
+              kMinInteractiveDimension,
+              math.max(iconWidth, label.height) + 2 * pinnedFooterPadding,
+            );
+            label.dispose();
+            compact =
+                constraints.maxHeight -
+                    pinnedHeight -
+                    progressHeight -
+                    dividerHeight <
+                kMinInteractiveDimension;
+          }
           final seeAll = InkWell(
             key: const ValueKey<String>('phone-suggestion-see-all'),
             focusNode: _rows.isEmpty && widget.failure == null
@@ -140,29 +195,25 @@ class _PhoneSuggestionBoxState extends State<PhoneSuggestionBox> {
                 : null,
             onTap: widget.onSeeAll,
             child: ConstrainedBox(
-              constraints: const BoxConstraints(minHeight: 48),
+              constraints: const BoxConstraints(
+                minHeight: kMinInteractiveDimension,
+              ),
               child: Padding(
                 padding: EdgeInsets.symmetric(
                   horizontal: footerInset,
-                  vertical: compact && wrapAction ? 5 : 13,
+                  vertical: compact && wrapAction ? 5 : pinnedFooterPadding,
                 ),
                 child: Row(
                   children: [
                     Expanded(
                       child: Text(
-                        wrapAction
-                            ? appText(
-                                context,
-                                english: 'All results',
-                                arabic: 'عرض كل النتائج',
-                              )
-                            : fullLabel,
+                        footerLabel,
                         semanticsLabel: wrapAction ? fullLabel : null,
                         maxLines: wrapAction ? null : 1,
                         overflow: wrapAction
                             ? TextOverflow.clip
                             : TextOverflow.ellipsis,
-                        style: const TextStyle(fontWeight: FontWeight.w700),
+                        style: footerStyle,
                       ),
                     ),
                     const Icon(Icons.chevron_right_rounded),
@@ -172,13 +223,13 @@ class _PhoneSuggestionBoxState extends State<PhoneSuggestionBox> {
             ),
           );
           final progress = SizedBox(
-            height: 2,
+            height: progressHeight,
             child: widget.loading
-                ? const LinearProgressIndicator(minHeight: 2)
+                ? const LinearProgressIndicator(minHeight: progressHeight)
                 : null,
           );
           final divider = Divider(
-            height: 1,
+            height: dividerHeight,
             color: colors.outlineVariant.withValues(alpha: 0.4),
           );
           if (compact) {

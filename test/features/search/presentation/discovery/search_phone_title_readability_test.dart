@@ -26,10 +26,17 @@ final _second = MultimediaItem(
 Finder _row(MultimediaItem item) =>
     find.byKey(ValueKey('phone-suggestion-${item.url}'));
 
+final _resultsScroll = find.descendant(
+  of: find.byType(PhoneSuggestionBox),
+  matching: find.byType(Scrollable),
+);
+final _seeAll = find.byKey(const ValueKey('phone-suggestion-see-all'));
+
 Future<List<MultimediaItem>> _show(
   WidgetTester tester, {
   double scale = 1,
   double keyboard = 0,
+  VoidCallback? onSeeAll,
 }) async {
   final oldArtwork = artworkFallbackEnabled.value;
   final oldUnreachable = malArtworkUnreachable.value;
@@ -70,7 +77,7 @@ Future<List<MultimediaItem>> _show(
                   items: [_first, _second],
                   loading: false,
                   onOpen: opened.add,
-                  onSeeAll: () {},
+                  onSeeAll: onSeeAll ?? () {},
                 ),
               ),
             ),
@@ -92,12 +99,7 @@ void main() {
     (tester) async {
       final opened = await _show(tester, scale: 53 / 17);
       await captureDiscovery(tester, 'phone-search-title-large-text');
-      final viewport = tester.getRect(
-        find.descendant(
-          of: find.byType(PhoneSuggestionBox),
-          matching: find.byType(Scrollable),
-        ),
-      );
+      final viewport = tester.getRect(_resultsScroll);
       final visible = <bool>[];
       for (final item in [_first, _second]) {
         final title = _title(tester, item);
@@ -153,6 +155,74 @@ void main() {
       await tester.pumpAndSettle();
       expect(second.hitTestable(), findsOneWidget);
       expect(tester.getCenter(second).dy, lessThan(150));
+      await tester.tap(second.hitTestable());
+      expect(opened, [_second]);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'Phone suggestion viewport: A 175 dp keyboard gap can show and open the next result',
+    (tester) async {
+      final opened = await _show(tester, scale: 53 / 17, keyboard: 395);
+      final second = _row(_second);
+      expect(second.hitTestable(), findsNothing);
+      await tester.ensureVisible(second);
+      await tester.pumpAndSettle();
+      final viewport = tester.getRect(_resultsScroll);
+      final tappable = second.hitTestable().evaluate().isNotEmpty;
+      debugPrint(
+        'Phone suggestion gap 175dp: viewport=${viewport.height}dp, '
+        'second tappable=$tappable, footer=${tester.getRect(_seeAll)}',
+      );
+      expect(tappable, isTrue);
+      expect(viewport.height, greaterThanOrEqualTo(kMinInteractiveDimension));
+      expect(viewport.bottom, lessThanOrEqualTo(175));
+      await tester.tap(second.hitTestable());
+      expect(opened, [_second]);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'Phone suggestion viewport: Full results is still reachable within the 175 dp keyboard gap',
+    (tester) async {
+      var seeAllCalls = 0;
+      final opened = await _show(
+        tester,
+        scale: 53 / 17,
+        keyboard: 395,
+        onSeeAll: () => seeAllCalls++,
+      );
+      await tester.ensureVisible(_seeAll);
+      await tester.pumpAndSettle();
+      expect(_seeAll.hitTestable(), findsOneWidget);
+      expect(tester.getRect(_seeAll).bottom, lessThanOrEqualTo(175));
+      await tester.tap(_seeAll.hitTestable());
+      expect(seeAllCalls, 1);
+      expect(opened, isEmpty);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'Phone suggestion viewport: With room, results scroll under the pinned footer',
+    (tester) async {
+      final opened = await _show(tester, scale: 53 / 17, keyboard: 270);
+      final footerRect = tester.getRect(_seeAll);
+      final second = _row(_second);
+      expect(_seeAll.hitTestable(), findsOneWidget);
+      final aperture = tester.getRect(_resultsScroll).height;
+      await tester.ensureVisible(second);
+      await tester.pumpAndSettle();
+      debugPrint('Phone suggestion gap 300dp: viewport=${aperture}dp');
+      expect(second.hitTestable(), findsOneWidget);
+      expect(tester.getRect(_seeAll), footerRect);
+      expect(tester.getRect(_seeAll).bottom, lessThanOrEqualTo(300));
+      expect(
+        tester.state<ScrollableState>(_resultsScroll).position.pixels,
+        greaterThan(0),
+      );
       await tester.tap(second.hitTestable());
       expect(opened, [_second]);
       expect(tester.takeException(), isNull);

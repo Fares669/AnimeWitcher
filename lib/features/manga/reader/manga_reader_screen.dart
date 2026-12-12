@@ -2244,44 +2244,16 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
               },
       ),
     );
-    Widget label(String text) => Text(
-      text,
-      textAlign: TextAlign.center,
-      textDirection: TextDirection.ltr,
-      maxLines: 1,
-      overflow: TextOverflow.ellipsis,
-      style: labelStyle,
-    );
     final pageSlider = Directionality(
       key: const ValueKey<String>('manga-reader-page-pill'),
       textDirection: readerDirection,
-      child: LayoutBuilder(
-        builder: (context, box) {
-          if (currentWidth + totalWidth + 64 > box.maxWidth) {
-            // Accessibility text stays full-size when there isn't space
-            // beside a usable track; move the numbers to their own row.
-            return Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Flexible(child: label(currentLabel)),
-                    Flexible(child: label(totalLabel)),
-                  ],
-                ),
-                slider,
-              ],
-            );
-          }
-          return Row(
-            children: [
-              SizedBox(width: currentWidth, child: label(currentLabel)),
-              Expanded(child: slider),
-              SizedBox(width: totalWidth, child: label(totalLabel)),
-            ],
-          );
-        },
+      child: MangaReaderHorizontalScrubberLayout(
+        currentLabel: currentLabel,
+        totalLabel: totalLabel,
+        currentWidth: currentWidth,
+        totalWidth: totalWidth,
+        labelStyle: labelStyle,
+        slider: slider,
       ),
     );
     Widget divider({required bool vertical}) => Container(

@@ -102,3 +102,73 @@ class _MangaReaderPageScrubberState extends State<MangaReaderPageScrubber> {
         : slider;
   }
 }
+
+/// The horizontal dock's printed numbers, independent of slider actions.
+class MangaReaderHorizontalScrubberLayout extends StatelessWidget {
+  const MangaReaderHorizontalScrubberLayout({
+    super.key,
+    required this.currentLabel,
+    required this.totalLabel,
+    required this.currentWidth,
+    required this.totalWidth,
+    required this.labelStyle,
+    required this.slider,
+  });
+
+  final String currentLabel;
+  final String totalLabel;
+  final double currentWidth;
+  final double totalWidth;
+  final TextStyle labelStyle;
+  final Widget slider;
+
+  Widget _label(String text) => Text(
+    text,
+    textAlign: TextAlign.center,
+    textDirection: TextDirection.ltr,
+    maxLines: 1,
+    overflow: TextOverflow.ellipsis,
+    style: labelStyle,
+  );
+
+  Widget _fullWidthLabel(String text, AlignmentGeometry alignment) => Align(
+    alignment: alignment,
+    child: FittedBox(fit: BoxFit.scaleDown, child: _label(text)),
+  );
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, box) {
+      if (currentWidth + totalWidth + 64 > box.maxWidth) {
+        // Base the layout on the widest planned labels, not the current
+        // page, so scrubbing never alternates between one and two rows.
+        final labelsFitSideBySide = currentWidth + totalWidth <= box.maxWidth;
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (labelsFitSideBySide)
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  SizedBox(width: currentWidth, child: _label(currentLabel)),
+                  SizedBox(width: totalWidth, child: _label(totalLabel)),
+                ],
+              )
+            else ...[
+              _fullWidthLabel(currentLabel, AlignmentDirectional.centerStart),
+              _fullWidthLabel(totalLabel, AlignmentDirectional.centerEnd),
+            ],
+            slider,
+          ],
+        );
+      }
+      return Row(
+        children: [
+          SizedBox(width: currentWidth, child: _label(currentLabel)),
+          Expanded(child: slider),
+          SizedBox(width: totalWidth, child: _label(totalLabel)),
+        ],
+      );
+    },
+  );
+}
