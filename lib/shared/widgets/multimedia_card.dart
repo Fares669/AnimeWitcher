@@ -14,6 +14,7 @@ import '../../core/utils/catalog_rating.dart';
 import '../../core/utils/airing_time.dart';
 import '../../core/utils/catalog_label.dart';
 import '../../core/utils/image_fallbacks.dart';
+import '../../core/utils/localized_text.dart';
 import '../../core/utils/responsive_breakpoints.dart';
 import 'cards_wrapper.dart';
 import 'fallback_poster_image.dart';
@@ -356,7 +357,12 @@ class MultimediaCard extends StatelessWidget {
 
     final semanticParts = <String>[
       title,
-      if (highlightWatching) 'أشاهده حاليًا',
+      if (highlightWatching)
+        appText(
+          context,
+          english: 'Currently watching',
+          arabic: 'أشاهده حاليًا',
+        ),
     ];
     if (badgeText != null) semanticParts.add(badgeText);
     if (cornerBadge != null) semanticParts.add(cornerBadge);
@@ -495,13 +501,23 @@ class MultimediaCard extends StatelessWidget {
 
   Widget _buildWatchingIndicator(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    return DecoratedBox(
+    return Stack(
       key: const ValueKey('watching-poster-indicator'),
-      decoration: BoxDecoration(shape: BoxShape.circle, color: colors.primary),
-      child: Padding(
-        padding: const EdgeInsets.all(4),
-        child: Icon(Icons.push_pin_rounded, size: 15, color: colors.onPrimary),
-      ),
+      alignment: Alignment.center,
+      children: [
+        // Back only the play cutout, so its contrast is independent of the
+        // artwork without changing the icon silhouette or poster decoration.
+        SizedBox.square(
+          dimension: 14,
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: colors.onPrimary,
+            ),
+          ),
+        ),
+        Icon(Icons.play_circle_fill_rounded, size: 24, color: colors.primary),
+      ],
     );
   }
 
@@ -520,31 +536,28 @@ class MultimediaCard extends StatelessWidget {
         fit: StackFit.expand,
         children: [
           imageWidget,
-          if (highlightWatching)
-            IgnorePointer(
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(
-                    MultimediaCardLayout.posterRadius,
-                  ),
-                  border: Border.all(
-                    color: Theme.of(context).colorScheme.primary,
-                    width: 2,
-                  ),
-                ),
-              ),
-            ),
-          if (highlightWatching)
+          if (cornerBadge != null || highlightWatching)
             Positioned(
               top: 6,
               left: 6,
-              child: IgnorePointer(child: _buildWatchingIndicator(context)),
-            ),
-          if (cornerBadge != null)
-            Positioned(
-              top: 6,
               right: 6,
-              child: _buildPrimaryBadge(context, cornerBadge),
+              child: IgnorePointer(
+                child: Row(
+                  // Keep the status in the physical top-right in either
+                  // direction. The ordinary tag also respects the same inset.
+                  textDirection: TextDirection.ltr,
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (cornerBadge != null)
+                      Flexible(child: _buildPrimaryBadge(context, cornerBadge)),
+                    if (highlightWatching) ...[
+                      if (cornerBadge != null) const SizedBox(width: 4),
+                      _buildWatchingIndicator(context),
+                    ],
+                  ],
+                ),
+              ),
             ),
           if (badgeText != null)
             Positioned(
