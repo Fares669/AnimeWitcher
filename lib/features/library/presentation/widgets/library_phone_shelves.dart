@@ -9,6 +9,7 @@ import '../../../../core/extensions/extension_manager.dart';
 import '../../../../core/extensions/providers/animewitcher_native_provider.dart';
 import '../../../../core/extensions/providers/witanime_provider.dart';
 import '../../../../core/storage/library_category.dart';
+import '../../../../core/utils/localized_text.dart';
 import '../../../../shared/widgets/app_search_field.dart';
 import '../../../../shared/widgets/app_side_menu.dart';
 import '../../../characters/presentation/characters_screen.dart';
@@ -833,7 +834,11 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
                   if (showCustomLists)
                     IconButton(
                       key: const ValueKey<String>('open-custom-lists'),
-                      tooltip: 'قوائمي',
+                      tooltip: appText(
+                        context,
+                        english: 'My lists',
+                        arabic: 'قوائمي',
+                      ),
                       icon: const Icon(Icons.collections_bookmark_outlined),
                       onPressed: () {
                         if (libraryControlsActive(tabContext)) {

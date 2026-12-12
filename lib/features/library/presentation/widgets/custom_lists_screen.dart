@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../core/domain/entity/multimedia_item.dart';
+import '../../../../core/utils/localized_text.dart';
 import '../../domain/custom_library_list.dart';
 import '../custom_lists_provider.dart';
 import 'bookmarks_tab.dart' show openLibraryItem;
@@ -34,6 +35,30 @@ final customListAddPickerProvider = Provider<CustomListAddPicker>(
 bool _ownsScope(CustomLibraryScope? current, CustomLibraryScope expected) =>
     identical(current, expected) && expected.isCurrentAccount;
 
+String _newListLabel(BuildContext context) =>
+    appText(context, english: 'New list', arabic: 'قائمة جديدة');
+
+String _editListLabel(BuildContext context) =>
+    appText(context, english: 'Edit list', arabic: 'تعديل القائمة');
+
+String _deleteListLabel(BuildContext context) =>
+    appText(context, english: 'Delete list', arabic: 'حذف القائمة');
+
+String _cancelLabel(BuildContext context) =>
+    appText(context, english: 'Cancel', arabic: 'إلغاء');
+
+String _scopeChangedTitle(BuildContext context) => appText(
+  context,
+  english: 'The account or source changed',
+  arabic: 'تغيّر الحساب أو المصدر',
+);
+
+String _scopeChangedHint(BuildContext context) => appText(
+  context,
+  english: 'Go back to the library to open your current lists.',
+  arabic: 'ارجع إلى المكتبة لفتح قوائمك الحالية.',
+);
+
 class CustomListsScreen extends ConsumerWidget {
   const CustomListsScreen({super.key});
 
@@ -44,36 +69,55 @@ class CustomListsScreen extends ConsumerWidget {
     final snapshot = ref.watch(customListsProvider);
     final lists = scope == null ? null : snapshot.asData?.value;
     return Scaffold(
-      appBar: AppBar(title: const Text('قوائمي')),
+      appBar: AppBar(
+        title: Text(appText(context, english: 'My lists', arabic: 'قوائمي')),
+      ),
       floatingActionButton: scope == null || lists == null || lists.isEmpty
           ? null
           : FloatingActionButton.extended(
               key: const ValueKey('custom-list-create'),
               onPressed: () => _editList(context, ref, scope),
               icon: const Icon(Icons.add_rounded),
-              label: const Text('قائمة جديدة'),
+              label: Text(_newListLabel(context)),
             ),
       body: scope == null
-          ? const _ListNotice(
+          ? _ListNotice(
               icon: Icons.lock_outline_rounded,
-              title: 'قوائمك غير متاحة الآن',
-              description: 'تظهر قوائمك مع حسابك وكتالوج AnimeWitcher.',
+              title: appText(
+                context,
+                english: 'Your lists are not available right now',
+                arabic: 'قوائمك غير متاحة الآن',
+              ),
+              description: appText(
+                context,
+                english: 'Your lists appear with your account and the AnimeWitcher catalog.',
+                arabic: 'تظهر قوائمك مع حسابك وكتالوج AnimeWitcher.',
+              ),
             )
           : lists == null
           ? _loadState(
+              context,
               snapshot,
               onRetry: () => ref.invalidate(customListsProvider),
             )
           : lists.isEmpty
           ? _ListNotice(
               icon: Icons.collections_bookmark_outlined,
-              title: 'ما عندك قوائم مخصصة',
-              description: 'اجمع الأنمي والمانجا اللي تحبها. القوائم محفوظة على هذا الجهاز.',
+              title: appText(
+                context,
+                english: 'No custom lists yet',
+                arabic: 'ما عندك قوائم مخصصة',
+              ),
+              description: appText(
+                context,
+                english: 'Collect the anime and manga you like. Lists are saved on this device.',
+                arabic: 'اجمع الأنمي والمانجا اللي تحبها. القوائم محفوظة على هذا الجهاز.',
+              ),
               action: FilledButton.icon(
                 key: const ValueKey('custom-list-create'),
                 onPressed: () => _editList(context, ref, scope),
                 icon: const Icon(Icons.add_rounded),
-                label: const Text('قائمة جديدة'),
+                label: Text(_newListLabel(context)),
               ),
             )
           : SafeArea(
@@ -90,12 +134,17 @@ class CustomListsScreen extends ConsumerWidget {
                         vertical: 4,
                       ),
                       child: Text(
-                        'قوائمك محفوظة على هذا الجهاز.',
+                        appText(
+                          context,
+                          english: 'Your lists are saved on this device.',
+                          arabic: 'قوائمك محفوظة على هذا الجهاز.',
+                        ),
                         style: Theme.of(context).textTheme.bodySmall,
                       ),
                     );
                   }
                   final list = lists[index - 1];
+                  final count = _titleCount(context, list.items.length);
                   return Card(
                     margin: EdgeInsets.zero,
                     elevation: 0,
@@ -128,8 +177,8 @@ class CustomListsScreen extends ConsumerWidget {
                       title: Text(list.name),
                       subtitle: Text(
                         list.description.isEmpty
-                            ? _titleCount(list.items.length)
-                            : '${_titleCount(list.items.length)} · ${list.description}',
+                            ? count
+                            : '$count · ${list.description}',
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                       ),
@@ -220,10 +269,14 @@ class _CustomListContentsScreenState
     final approved = await _confirmListAction(
       context,
       owner: owner,
-      title: 'حذف القائمة؟',
+      title: appText(context, english: 'Delete list?', arabic: 'حذف القائمة؟'),
       subject: list.name,
-      description: 'تُحذف القائمة المخصصة فقط، وتبقى مكتبتك وتنزيلاتك كما هي.',
-      confirm: 'حذف القائمة',
+      description: appText(
+        context,
+        english: 'Only this custom list will be deleted. Your library and downloads will stay as they are.',
+        arabic: 'تُحذف القائمة المخصصة فقط، وتبقى مكتبتك وتنزيلاتك كما هي.',
+      ),
+      confirm: _deleteListLabel(context),
     );
     if (!approved ||
         !mounted ||
@@ -246,10 +299,22 @@ class _CustomListContentsScreenState
     final approved = await _confirmListAction(
       context,
       owner: owner,
-      title: 'إزالة العنوان؟',
+      title: appText(
+        context,
+        english: 'Remove title?',
+        arabic: 'إزالة العنوان؟',
+      ),
       subject: item.title,
-      description: 'يزال العنوان من هذه القائمة فقط.',
-      confirm: 'إزالة العنوان',
+      description: appText(
+        context,
+        english: 'This title will only be removed from this list.',
+        arabic: 'يزال العنوان من هذه القائمة فقط.',
+      ),
+      confirm: appText(
+        context,
+        english: 'Remove title',
+        arabic: 'إزالة العنوان',
+      ),
     );
     if (!approved ||
         !mounted ||
@@ -274,20 +339,26 @@ class _CustomListContentsScreenState
     final list = rows == null ? null : customListById(rows, widget.listId);
     return Scaffold(
       appBar: AppBar(
-        title: const Text('قائمة مخصصة'),
+        title: Text(
+          appText(context, english: 'Custom list', arabic: 'قائمة مخصصة'),
+        ),
         actions: [
           if (list != null)
             PopupMenuButton<_ListAction>(
               key: const ValueKey('custom-list-actions'),
-              tooltip: 'خيارات القائمة',
-              itemBuilder: (_) => const [
+              tooltip: appText(
+                context,
+                english: 'List options',
+                arabic: 'خيارات القائمة',
+              ),
+              itemBuilder: (menu) => [
                 PopupMenuItem(
                   value: _ListAction.edit,
-                  child: Text('تعديل القائمة'),
+                  child: Text(_editListLabel(menu)),
                 ),
                 PopupMenuItem(
                   value: _ListAction.delete,
-                  child: Text('حذف القائمة'),
+                  child: Text(_deleteListLabel(menu)),
                 ),
               ],
               onSelected: (action) {
@@ -310,23 +381,30 @@ class _CustomListContentsScreenState
               key: const ValueKey('custom-list-add-title'),
               onPressed: () => _addTitles(list),
               icon: const Icon(Icons.add_rounded),
-              label: const Text('إضافة عنوان'),
+              label: Text(
+                appText(context, english: 'Add a title', arabic: 'إضافة عنوان'),
+              ),
             ),
       body: !owned
-          ? const _ListNotice(
+          ? _ListNotice(
               icon: Icons.lock_outline_rounded,
-              title: 'تغيّر الحساب أو المصدر',
-              description: 'ارجع إلى المكتبة لفتح قوائمك الحالية.',
+              title: _scopeChangedTitle(context),
+              description: _scopeChangedHint(context),
             )
           : rows == null
           ? _loadState(
+              context,
               snapshot,
               onRetry: () => ref.invalidate(customListsProvider),
             )
           : list == null
-          ? const _ListNotice(
+          ? _ListNotice(
               icon: Icons.collections_bookmark_outlined,
-              title: 'القائمة لم تعد موجودة',
+              title: appText(
+                context,
+                english: 'This list no longer exists',
+                arabic: 'القائمة لم تعد موجودة',
+              ),
             )
           : SafeArea(
               top: false,
@@ -337,11 +415,19 @@ class _CustomListContentsScreenState
                     sliver: SliverToBoxAdapter(child: _ListHeading(list: list)),
                   ),
                   if (list.items.isEmpty)
-                    const SliverToBoxAdapter(
+                    SliverToBoxAdapter(
                       child: _ListNotice(
                         icon: Icons.video_library_outlined,
-                        title: 'القائمة فارغة',
-                        description: 'ابحث عن أنمي أو مانجا وأضفه إلى القائمة.',
+                        title: appText(
+                          context,
+                          english: 'This list is empty',
+                          arabic: 'القائمة فارغة',
+                        ),
+                        description: appText(
+                          context,
+                          english: 'Find anime or manga to add to this list.',
+                          arabic: 'ابحث عن أنمي أو مانجا وأضفه إلى القائمة.',
+                        ),
                       ),
                     )
                   else
@@ -365,8 +451,16 @@ class _CustomListContentsScreenState
                               title: Text(item.title),
                               subtitle: Text(
                                 item.contentType == MultimediaContentType.manga
-                                    ? 'مانجا'
-                                    : 'أنمي',
+                                    ? appText(
+                                        context,
+                                        english: 'Manga',
+                                        arabic: 'مانجا',
+                                      )
+                                    : appText(
+                                        context,
+                                        english: 'Anime',
+                                        arabic: 'أنمي',
+                                      ),
                               ),
                               onTap: () {
                                 if (_ownsScope(
@@ -377,7 +471,11 @@ class _CustomListContentsScreenState
                                 }
                               },
                               trailing: IconButton(
-                                tooltip: 'إزالة ${item.title}',
+                                tooltip: appText(
+                                  context,
+                                  english: 'Remove ${item.title}',
+                                  arabic: 'إزالة ${item.title}',
+                                ),
                                 onPressed: () => _remove(list, item),
                                 icon: const Icon(
                                   Icons.remove_circle_outline_rounded,
@@ -396,7 +494,8 @@ class _CustomListContentsScreenState
   }
 }
 
-String _titleCount(int count) => 'عدد العناوين: $count';
+String _titleCount(BuildContext context, int count) =>
+    appText(context, english: 'Titles: $count', arabic: 'عدد العناوين: $count');
 
 class _ListHeading extends StatelessWidget {
   const _ListHeading({required this.list});
@@ -425,7 +524,7 @@ class _ListHeading extends StatelessWidget {
                   ),
                   const SizedBox(height: 4),
                   Text(
-                    _titleCount(list.items.length),
+                    _titleCount(context, list.items.length),
                     style: theme.textTheme.bodySmall,
                   ),
                   if (list.description.isNotEmpty) ...[
@@ -488,16 +587,27 @@ class _ListArtwork extends StatelessWidget {
 }
 
 Widget _loadState(
+  BuildContext context,
   AsyncValue<List<CustomLibraryList>> state, {
   required VoidCallback onRetry,
 }) => state.hasError
     ? _ListNotice(
         icon: Icons.error_outline_rounded,
-        title: 'تعذّر قراءة قوائمك',
-        description: 'لم تُمسح بيانات القوائم.',
+        title: appText(
+          context,
+          english: 'Could not load your lists',
+          arabic: 'تعذّر قراءة قوائمك',
+        ),
+        description: appText(
+          context,
+          english: 'Your saved list data was not deleted.',
+          arabic: 'لم تُمسح بيانات القوائم.',
+        ),
         action: OutlinedButton(
           onPressed: onRetry,
-          child: const Text('حاول مجددًا'),
+          child: Text(
+            appText(context, english: 'Try again', arabic: 'حاول مجددًا'),
+          ),
         ),
       )
     : const Center(child: CircularProgressIndicator());
@@ -550,12 +660,12 @@ Future<T?> _ownedDialog<T>(
     builder: (_, ref, _) {
       if (_ownsScope(ref.watch(customListScopeProvider), owner)) return child;
       return AlertDialog(
-        title: const Text('تغيّر الحساب أو المصدر'),
-        content: const Text('ارجع إلى المكتبة لفتح قوائمك الحالية.'),
+        title: Text(_scopeChangedTitle(context)),
+        content: Text(_scopeChangedHint(context)),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context),
-            child: const Text('إغلاق'),
+            child: Text(appText(context, english: 'Close', arabic: 'إغلاق')),
           ),
         ],
       );
@@ -590,7 +700,7 @@ Future<bool> _confirmListAction(
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(dialog, false),
-              child: const Text('إلغاء'),
+              child: Text(_cancelLabel(dialog)),
             ),
             FilledButton(
               key: const ValueKey('custom-list-confirm-action'),
@@ -669,7 +779,7 @@ class _ListEditorState extends ConsumerState<_ListEditor> {
       if (!mounted) return;
       setState(() {
         _saving = false;
-        _error = _listErrorText(error);
+        _error = _listErrorText(context, error);
       });
     }
   }
@@ -685,7 +795,9 @@ class _ListEditorState extends ConsumerState<_ListEditor> {
   Widget build(BuildContext context) => PopScope(
     canPop: !_saving,
     child: AlertDialog(
-      title: Text(widget.list == null ? 'قائمة جديدة' : 'تعديل القائمة'),
+      title: Text(
+        widget.list == null ? _newListLabel(context) : _editListLabel(context),
+      ),
       scrollable: true,
       content: Form(
         key: _form,
@@ -698,10 +810,20 @@ class _ListEditorState extends ConsumerState<_ListEditor> {
               enabled: !_saving,
               maxLength: customListNameLimit,
               textInputAction: TextInputAction.next,
-              decoration: const InputDecoration(labelText: 'اسم القائمة'),
+              decoration: InputDecoration(
+                labelText: appText(
+                  context,
+                  english: 'List name',
+                  arabic: 'اسم القائمة',
+                ),
+              ),
               validator: (value) => isCustomListNameValid(value ?? '')
                   ? null
-                  : 'اكتب اسمًا للقائمة',
+                  : appText(
+                      context,
+                      english: 'Enter a list name',
+                      arabic: 'اكتب اسمًا للقائمة',
+                    ),
             ),
             TextFormField(
               key: const ValueKey('custom-list-description'),
@@ -710,7 +832,13 @@ class _ListEditorState extends ConsumerState<_ListEditor> {
               maxLength: customListDescriptionLimit,
               minLines: 2,
               maxLines: 4,
-              decoration: const InputDecoration(labelText: 'الوصف (اختياري)'),
+              decoration: InputDecoration(
+                labelText: appText(
+                  context,
+                  english: 'Description (optional)',
+                  arabic: 'الوصف (اختياري)',
+                ),
+              ),
             ),
             if (_error != null)
               Semantics(
@@ -726,23 +854,47 @@ class _ListEditorState extends ConsumerState<_ListEditor> {
       actions: [
         TextButton(
           onPressed: _saving ? null : () => Navigator.pop(context),
-          child: const Text('إلغاء'),
+          child: Text(_cancelLabel(context)),
         ),
         FilledButton(
           key: const ValueKey('custom-list-save'),
           onPressed: _saving ? null : _save,
-          child: Text(_saving ? 'جارٍ الحفظ…' : 'حفظ'),
+          child: Text(
+            _saving
+                ? appText(context, english: 'Saving…', arabic: 'جارٍ الحفظ…')
+                : appText(context, english: 'Save', arabic: 'حفظ'),
+          ),
         ),
       ],
     ),
   );
 }
 
-String _listErrorText(Object error) => error is CustomListException
-    ? error.message
-    : 'تعذّر حفظ التغيير. حاول مجددًا.';
+String _listErrorText(BuildContext context, Object error) {
+  // Only surface the feature's authored action feedback; never show raw
+  // storage or underlying errors. Unknown messages use the retry copy in EN.
+  final message = error is CustomListException ? error.message : null;
+  return appText(
+    context,
+    english: switch (message) {
+      'تغيّر الحساب. افتح القائمة من جديد.' =>
+        'The account changed. Reopen this list.',
+      'تغيّر الحساب أو المصدر. افتح قوائمك من جديد.' =>
+        'The account or source changed. Reopen your lists.',
+      'تغيّر اسم القائمة. راجعها وحاول مجددًا.' =>
+        'The list name changed. Review it and try again.',
+      'هذا العنوان ليس من كتالوج AnimeWitcher.' =>
+        'This title is not in the AnimeWitcher catalog.',
+      'القائمة لم تعد موجودة.' => 'This list no longer exists.',
+      'اكتب اسمًا صالحًا للقائمة.' => 'Enter a valid list name.',
+      'وصف القائمة طويل جدًا.' => 'The list description is too long.',
+      _ => 'Could not save your change. Try again.',
+    },
+    arabic: message ?? 'تعذّر حفظ التغيير. حاول مجددًا.',
+  );
+}
 
 void _showListError(BuildContext context, Object error) {
   ScaffoldMessenger.maybeOf(context)
-      ?.showSnackBar(SnackBar(content: Text(_listErrorText(error))));
+      ?.showSnackBar(SnackBar(content: Text(_listErrorText(context, error))));
 }

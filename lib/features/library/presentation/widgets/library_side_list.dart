@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../../../core/storage/library_category.dart';
+import '../../../../core/utils/localized_text.dart';
 import '../../../../shared/widgets/desktop_sidebar_row.dart';
 import '../library_lists.dart';
 import '../library_media_kind.dart';
@@ -94,7 +95,7 @@ class LibrarySideList extends StatelessWidget {
           LibrarySideRow(
             key: const ValueKey<String>('open-custom-lists'),
             icon: Icons.collections_bookmark_outlined,
-            label: 'قوائمي',
+            label: appText(context, english: 'My lists', arabic: 'قوائمي'),
             selected: false,
             onTap: onCustomLists!,
           ),

@@ -158,6 +158,7 @@ Future<({ProviderContainer container, _Memory memory})> _open(
   WidgetTester tester, {
   bool native = true,
   Size size = const Size(390, 844),
+  Locale locale = const Locale('ar'),
   TextDirection? textDirection,
 }) async {
   final memory = _Memory();
@@ -230,7 +231,7 @@ Future<({ProviderContainer container, _Memory memory})> _open(
         }),
       ],
       child: MaterialApp(
-        locale: const Locale('ar'),
+        locale: locale,
         localizationsDelegates: AppLocalizations.localizationsDelegates,
         supportedLocales: AppLocalizations.supportedLocales,
         theme: AppTheme.createDarkTheme(null),
@@ -460,6 +461,113 @@ void main() {
       _expectForwardChevron(t, _listName, TextDirection.ltr);
       await _back(t);
       expect(_action('fixture:built-in').hitTestable(), findsOneWidget);
+      expect(t.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'Custom lists English handset navigation keeps user names and follows LTR',
+    (t) async {
+      const name = 'عطلة — Weekend!';
+      const description = 'Anime, مانجا.';
+      final fx = await _open(t, locale: const Locale('en'));
+      expect(find.byTooltip('My lists'), findsOneWidget);
+      await _tap(t, _action('open-custom-lists'));
+      final page = t.element(find.byType(CustomListsScreen));
+      expect(Localizations.localeOf(page).languageCode, 'en');
+      expect(Directionality.of(page), TextDirection.ltr);
+      expect(find.text('My lists'), findsOneWidget);
+      expect(find.text('No custom lists yet'), findsOneWidget);
+
+      await _tap(t, find.widgetWithText(FilledButton, 'New list'));
+      expect(find.text('List name'), findsOneWidget);
+      expect(find.text('Description (optional)'), findsOneWidget);
+      await _tap(t, find.widgetWithText(FilledButton, 'Save'));
+      expect(find.text('Enter a list name'), findsOneWidget);
+      await t.enterText(_action('custom-list-name'), name);
+      await t.enterText(_action('custom-list-description'), description);
+      await _tap(t, find.widgetWithText(FilledButton, 'Save'));
+
+      _expectForwardChevron(t, name, TextDirection.ltr);
+      expect(find.text('Titles: 0 · $description'), findsOneWidget);
+      await _tap(t, find.text(name));
+      expect(find.text('Custom list'), findsOneWidget);
+      expect(find.text('This list is empty'), findsOneWidget);
+      expect(find.text(description), findsOneWidget);
+      expect(find.byTooltip('List options'), findsOneWidget);
+      expect(
+        fx.container.read(customListsProvider).requireValue.single.name,
+        name,
+      );
+
+      await _tap(t, find.widgetWithText(FloatingActionButton, 'Add a title'));
+      await t.enterText(_action('custom-list-title-query'), 'mountain');
+      await t.pump(const Duration(milliseconds: 310));
+      await t.pumpAndSettle();
+      await _tap(t, find.widgetWithText(FilledButton, 'Add'));
+      expect(find.text('Added'), findsOneWidget);
+      await _tap(t, find.byTooltip('Close'));
+      expect(find.text('Titles: 1'), findsOneWidget);
+      expect(find.text('Anime'), findsOneWidget);
+      final remove = find.byTooltip('Remove $_animeName');
+      await _tap(t, remove);
+      expect(find.text('Remove title?'), findsOneWidget);
+      await _tap(t, find.text('Cancel'));
+      expect(find.text(_animeName), findsOneWidget);
+
+      await _tap(t, _action('custom-list-actions'));
+      await _tap(t, find.text('Delete list'));
+      expect(find.text('Delete list?'), findsOneWidget);
+      final saved = fx.container.read(customListsProvider).requireValue.single;
+      await fx.container
+          .read(customListsProvider.notifier)
+          .updateList(
+            fx.container.read(_ownerProvider),
+            saved.id,
+            name: 'Updated: $name',
+            description: description,
+          );
+      await t.pumpAndSettle();
+      await _tap(t, _action('custom-list-confirm-action'));
+      expect(
+        find.text('The list name changed. Review it and try again.'),
+        findsOneWidget,
+      );
+      expect(find.text('Updated: $name'), findsOneWidget);
+      await t.pump(const Duration(seconds: 5));
+      await t.pumpAndSettle();
+      expect(t.takeException(), isNull);
+    },
+    variant: _iphone,
+  );
+
+  testWidgets(
+    'Custom lists English wide sidebar offers localized read recovery',
+    (t) async {
+      final fx = await _open(
+        t,
+        locale: const Locale('en'),
+        size: const Size(1080, 770),
+      );
+      final key = fx.container.read(_ownerProvider).storageKey;
+      const invalidFixture = '{fictional invalid list payload';
+      fx.memory.text[key] = invalidFixture;
+      final entry = _action('open-custom-lists');
+      expect(
+        find.descendant(of: entry, matching: find.text('My lists')),
+        findsOneWidget,
+      );
+      await _tap(t, entry);
+      expect(find.text('Could not load your lists'), findsOneWidget);
+      expect(
+        find.text('Your saved list data was not deleted.'),
+        findsOneWidget,
+      );
+      expect(find.textContaining(invalidFixture), findsNothing);
+      expect(fx.memory.text[key], invalidFixture);
+      fx.memory.text.remove(key);
+      await _tap(t, find.widgetWithText(OutlinedButton, 'Try again'));
+      expect(find.text('No custom lists yet'), findsOneWidget);
       expect(t.takeException(), isNull);
     },
   );
