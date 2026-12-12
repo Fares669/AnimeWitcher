@@ -10,6 +10,8 @@ import '../../../../shared/widgets/multimedia_card.dart';
 import '../view_all_screen.dart';
 import '../../../../core/domain/entity/multimedia_item.dart';
 import '../../../../core/extensions/base_provider.dart';
+import '../../../../core/extensions/home_section_titles.dart';
+import '../../../../core/utils/catalog_label.dart';
 import '../../../../core/utils/image_utils.dart';
 import 'home_poster_rail_layout.dart';
 import 'home_section_header.dart';
@@ -150,6 +152,11 @@ class _MediaHorizontalListState extends State<MediaHorizontalList> {
       return const SizedBox.shrink();
     }
     final isPortrait = widget.forcePortrait || _isPortrait;
+    final timing =
+        widget.category == ViewAllCategory.providerContent &&
+            isLatestEpisodesSectionTitle(widget.title)
+        ? MultimediaCardTiming.latestEpisode
+        : MultimediaCardTiming.catalog;
     final (:cardWidth, :listHeight, :spacing, :horizontalPadding) =
         homePosterRailLayout(context, isPortrait: isPortrait);
     return Directionality(
@@ -218,6 +225,7 @@ class _MediaHorizontalListState extends State<MediaHorizontalList> {
                         item.contentType,
                       )),
                       item: item,
+                      timing: timing,
                       heroTag: uniqueTag,
                       isPortrait: isPortrait,
                       onTap: () {

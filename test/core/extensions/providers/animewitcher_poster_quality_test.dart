@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/extensions/base_provider.dart';
 import 'package:animewitcher/core/extensions/providers/animewitcher_native_provider.dart';
 import 'package:animewitcher/core/storage/settings_repository.dart';
@@ -180,6 +181,55 @@ Iterable<RequestOptions> _batchGets(List<RequestOptions> requests) =>
     requests.where((r) => r.uri.toString().contains('documents:batchGet'));
 
 void main() {
+  test(
+    'Recent episode airing projection keeps the matching date and number',
+    () async {
+      final date = DateTime.utc(2027, 1, 23, 18);
+      final stub = _stubDio({
+        'nbPages': 1,
+        'hits': [
+          {
+            'objectID': 'premiere-doc',
+            'anime_id': 'premiere',
+            'name': 'الحلقة الأولى',
+            'episode_id': '001',
+            'episode_name': '',
+            'date': date.toIso8601String(),
+          },
+          {
+            'objectID': 'special-doc',
+            'anime_id': 'special',
+            'name': 'حلقة خاصة',
+            'episode_id': '001',
+            'episode_number': '١٫٥',
+            'episode_name': 'حلقة ١٫٥',
+            'date': date.millisecondsSinceEpoch,
+          },
+        ],
+      }, homeSections: _recentHomeSectionsDocument());
+      addTearDown(() => stub.dio.close(force: true));
+      final page = await _provider(
+        stub.dio,
+        highQuality: false,
+      ).getHomeSectionPage(_latestSectionTitle);
+      final first = page.items.first;
+      expect(first.episodeBadge, isNull);
+      expect(first.catalogEpisodeNumber, 1);
+      expect(first.publishedAt?.isAtSameMomentAs(date), isTrue);
+      final restored = MultimediaItem.fromJson(first.toJson());
+      expect(restored.catalogEpisodeNumber, 1);
+      expect(restored.publishedAt?.isAtSameMomentAs(date), isTrue);
+      expect(page.items.last.catalogEpisodeNumber, 1.5);
+      expect(page.items.last.episodeBadge, 'حلقة ١٫٥');
+      expect(page.items.every((item) => item.nextAiring == null), isTrue);
+      expect(_batchGets(stub.requests), isEmpty);
+      expect(
+        stub.requests.where((r) => r.uri.path.contains('/anime_list/')),
+        isEmpty,
+      );
+    },
+  );
+
   test(
     'native latest home preview uses the configured episode section',
     () async {

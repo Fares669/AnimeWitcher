@@ -1,5 +1,55 @@
 import '../domain/entity/multimedia_item.dart';
+import 'airing_time.dart';
+import 'episode_label.dart';
 import 'relative_time.dart';
+
+/// Timing is opt-in so normal catalog cards keep their release year.
+enum MultimediaCardTiming { catalog, latestEpisode, broadcast }
+
+typedef CatalogCardAiring = ({DateTime? date, bool inCaption});
+
+/// A timing surface replaces the ordinary year's slot, even without a date.
+/// A card with an episode badge instead places the wait in the caption, so
+/// the episode number isn't covered or rewritten.
+CatalogCardAiring? multimediaCardAiring(
+  MultimediaItem item,
+  MultimediaCardTiming timing,
+) {
+  if (timing == MultimediaCardTiming.catalog) return null;
+  final showsBadge = _hasLatestEpisodeBadge(item);
+  final next = item.nextAiring;
+  final episode =
+      item.catalogEpisodeNumber ??
+      episodeNumberFromGenericLabel(item.episodeBadge);
+  final nextDate = next == null
+      ? null
+      : airingInstantFromUnixTime(next.unixTime);
+  if (timing == MultimediaCardTiming.latestEpisode) {
+    if (episode != 1 ||
+        (item.contentType != MultimediaContentType.anime &&
+            item.contentType != MultimediaContentType.series)) {
+      return null;
+    }
+    // The publication date belongs to this card. A title's next episode can
+    // only substitute if explicitly episode 1 and this row has no date.
+    final date = item.status == ShowStatus.completed
+        ? null
+        : item.publishedAt ?? (next?.episode == 1 ? nextDate : null);
+    return (
+      date: date != null && date.year > 0 && date.year <= 9999 ? date : null,
+      inCaption: showsBadge,
+    );
+  }
+
+  // Broadcast's regular series posters refer to the next scheduled episode.
+  // When a provider has put an episode badge on a row, require a match.
+  final date =
+      item.status != ShowStatus.completed &&
+          (!showsBadge || (episode != null && episode == next?.episode))
+      ? nextDate
+      : null;
+  return (date: date, inCaption: showsBadge);
+}
 
 /// Server catalog type as written (`مسلسل`, `فيلم`, `خاصة`, `اونا`, `اوفا`),
 /// falling back to a label derived from [MultimediaItem.contentType].

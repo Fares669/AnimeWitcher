@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../../core/domain/entity/multimedia_item.dart';
 import '../../../core/router/app_router.dart';
+import '../../../core/utils/catalog_label.dart';
 import '../../../shared/widgets/multimedia_card.dart';
 
 // A pending page changes the grid's footer, not the existing rows. Keep each
@@ -13,11 +14,13 @@ class MoreCatalogCard extends StatefulWidget {
     required this.scope,
     required this.item,
     required this.index,
+    this.timing = MultimediaCardTiming.catalog,
   });
 
   final String scope;
   final MultimediaItem item;
   final int index;
+  final MultimediaCardTiming timing;
 
   @override
   State<MoreCatalogCard> createState() => _MoreCatalogCardState();
@@ -32,7 +35,8 @@ class _MoreCatalogCardState extends State<MoreCatalogCard> {
     super.didUpdateWidget(oldWidget);
     if (!identical(oldWidget.item, widget.item) ||
         oldWidget.scope != widget.scope ||
-        oldWidget.index != widget.index) {
+        oldWidget.index != widget.index ||
+        oldWidget.timing != widget.timing) {
       _card = null;
     }
   }
@@ -67,6 +71,7 @@ class _MoreCatalogCardState extends State<MoreCatalogCard> {
     return MultimediaCard.fromItem(
       key: ValueKey('$scope-${item.url}'),
       item: item,
+      timing: widget.timing,
       heroTag: heroTagWithId(scope, item, widget.index, dashed: true),
       onTap: () => item.openDetails(context),
     );

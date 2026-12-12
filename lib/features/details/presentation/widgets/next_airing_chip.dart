@@ -12,55 +12,14 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../../../../core/domain/entity/multimedia_item.dart';
+import '../../../../core/utils/airing_time.dart';
 import '../../../../core/utils/localized_text.dart';
 import 'details_hero_actions.dart';
 import '../../../../shared/widgets/apple_liquid_glass.dart';
 
+export '../../../../core/utils/airing_time.dart' show formatNextAiringWait;
+
 const Key kNextAiringChipKey = Key('next-airing-chip');
-
-/// The wait, in the largest unit that still has a whole number in it.
-///
-/// Arabic counts in more than two forms — one thing, two things, a few, many
-/// — so the unit is chosen by the count rather than by adding an 's'.
-String formatNextAiringWait(Duration remaining) {
-  if (remaining <= Duration.zero) {
-    return 'الآن';
-  }
-
-  if (remaining.inDays >= 1) {
-    final days = remaining.inDays;
-
-    return switch (days) {
-      1 => 'يوم',
-      2 => 'يومين',
-      >= 3 && <= 10 => '$days أيام',
-      _ => '$days يومًا',
-    };
-  }
-
-  if (remaining.inHours >= 1) {
-    final hours = remaining.inHours;
-
-    return switch (hours) {
-      1 => 'ساعة',
-      2 => 'ساعتين',
-      >= 3 && <= 10 => '$hours ساعات',
-      _ => '$hours ساعة',
-    };
-  }
-
-  final minutes = remaining.inMinutes;
-  if (minutes < 1) {
-    return 'أقل من دقيقة';
-  }
-
-  return switch (minutes) {
-    1 => 'دقيقة',
-    2 => 'دقيقتين',
-    >= 3 && <= 10 => '$minutes دقائق',
-    _ => '$minutes دقيقة',
-  };
-}
 
 /// A short relative wait with the exact local date available on long press.
 class NextAiringChip extends StatefulWidget {
@@ -68,21 +27,9 @@ class NextAiringChip extends StatefulWidget {
 
   final NextAiring nextAiring;
 
-  // API schedules are in seconds. Some cached providers give 13-digit epoch
-  // milliseconds instead. A missing date (0) is not evidence of a release.
-  static int? _seconds(int timestamp) {
-    if (timestamp <= 0) return null;
-    if (timestamp >= 1000000000000 && timestamp < 10000000000000) {
-      return timestamp ~/ 1000;
-    }
-    // A year past 9999 isn't a usable airing date. Validate before multiplying
-    // so an untrusted 64-bit timestamp can never wrap during conversion.
-    return timestamp <= 253402300799 ? timestamp : null;
-  }
-
   /// Omit the chip and its layout gap when the provider has no usable date.
   static NextAiringChip? forSchedule(NextAiring? schedule) =>
-      schedule == null || _seconds(schedule.unixTime) == null
+      schedule == null || airingInstantFromUnixTime(schedule.unixTime) == null
       ? null
       : NextAiringChip(nextAiring: schedule);
 
@@ -100,10 +47,7 @@ class _NextAiringChipState extends State<NextAiringChip>
   DateTime? _airingDate;
 
   void _readDeadline() {
-    final seconds = NextAiringChip._seconds(widget.nextAiring.unixTime);
-    _airingDate = seconds == null
-        ? null
-        : DateTime.fromMillisecondsSinceEpoch(seconds * 1000, isUtc: true);
+    _airingDate = airingInstantFromUnixTime(widget.nextAiring.unixTime);
   }
 
   @override

@@ -15,6 +15,7 @@ import '../../../core/extensions/base_provider.dart';
 import '../../../core/extensions/extension_manager.dart';
 import '../../../core/extensions/native_provider_resolution.dart';
 import '../../../core/extensions/providers/animewitcher_native_provider.dart';
+import '../../../core/utils/catalog_label.dart';
 import '../../../core/utils/offset_pager.dart';
 import '../../../shared/widgets/anime_catalog_shimmer.dart';
 import '../../../shared/widgets/catalog_direction.dart';
@@ -462,6 +463,7 @@ class _ScheduleGrid extends StatelessWidget {
               scope: 'broadcast-$day',
               item: item,
               index: index,
+              timing: MultimediaCardTiming.broadcast,
             );
           },
         ),

@@ -4,9 +4,11 @@ import 'package:animewitcher/shared/widgets/mouse_drag_refresh_indicator.dart';
 
 import '../../../core/domain/entity/multimedia_item.dart';
 import '../../../core/extensions/base_provider.dart';
+import '../../../core/extensions/home_section_titles.dart';
 
 import 'package:animewitcher/core/router/app_router.dart';
 
+import '../../../core/utils/catalog_label.dart';
 import '../../../core/utils/image_utils.dart';
 import '../../../core/utils/localized_text.dart';
 import '../../../core/utils/responsive_breakpoints.dart';
@@ -388,6 +390,9 @@ class _ViewAllScreenState extends State<ViewAllScreen> {
   @override
   Widget build(BuildContext context) {
     final items = _isProvider ? _providerItems : widget.initialMediaList;
+    final timing = _isProvider && isLatestEpisodesSectionTitle(widget.title)
+        ? MultimediaCardTiming.latestEpisode
+        : MultimediaCardTiming.catalog;
     final isLoading = _isProvider && _providerLoading;
     final hasProviderLoadError = _isProvider && _providerLoadError != null;
 
@@ -491,6 +496,7 @@ class _ViewAllScreenState extends State<ViewAllScreen> {
             return MultimediaCard.fromItem(
               key: ValueKey(_itemKey(item)),
               item: item,
+              timing: timing,
               heroTag: uniqueTag,
               isPortrait: _isPortrait,
               onTap: () {

@@ -1,12 +1,17 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
+
 import 'poster_plate.dart';
+
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 
 import '../../core/domain/entity/multimedia_item.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/utils/artwork_quality.dart';
 import '../../core/utils/catalog_rating.dart';
+import '../../core/utils/airing_time.dart';
 import '../../core/utils/catalog_label.dart';
 import '../../core/utils/image_fallbacks.dart';
 import '../../core/utils/responsive_breakpoints.dart';
@@ -188,6 +193,9 @@ class MultimediaCard extends StatelessWidget {
   /// Release year drawn on the bottom-right of the poster.
   final int? year;
 
+  final CatalogCardAiring? _airingTiming;
+  final DateTime Function() _airingClock;
+
   /// Optional yellow badge at the top-right (`مدبلج`, relation, …).
   final String? posterBadge;
 
@@ -222,7 +230,8 @@ class MultimediaCard extends StatelessWidget {
     this.malId,
     this.lookupTitle = '',
     this.manga = false,
-  });
+  }) : _airingTiming = null,
+       _airingClock = DateTime.now;
 
   MultimediaCard.fromItem({
     super.key,
@@ -235,6 +244,8 @@ class MultimediaCard extends StatelessWidget {
     this.isPortrait = true,
     this.showImageLoadingShimmer = true,
     bool showRelationBadge = false,
+    MultimediaCardTiming timing = MultimediaCardTiming.catalog,
+    DateTime Function() airingClock = DateTime.now,
   }) : imageUrl = AppImageFallbacks.poster(item.posterUrl),
        malId = item.artworkLookupMalId,
        lookupTitle = item.artworkLookupTitle,
@@ -244,6 +255,8 @@ class MultimediaCard extends StatelessWidget {
        subtitle = multimediaCardSubtitle(item),
        catalogRating = preferredCatalogRating(item),
        year = multimediaCardYear(item),
+       _airingTiming = multimediaCardAiring(item, timing),
+       _airingClock = airingClock,
        posterBadge = multimediaCardPosterBadge(
          item,
          showRelationBadge: showRelationBadge,
@@ -251,6 +264,18 @@ class MultimediaCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final date = _airingTiming?.date;
+    if (date != null && date.isAfter(_airingClock())) {
+      return _AiringCardClock(
+        date: date,
+        now: _airingClock,
+        builder: _buildWithCountdown,
+      );
+    }
+    return _buildWithCountdown(context, null);
+  }
+
+  Widget _buildWithCountdown(BuildContext context, String? countdown) {
     final isDesktopLandscape = context.isDesktopLandscape;
     final isDesktop = context.isDesktop;
     final effectiveCompact = compact || isDesktopLandscape;
@@ -258,8 +283,7 @@ class MultimediaCard extends StatelessWidget {
       context,
       isPortrait: isPortrait,
     );
-    final badgeText =
-        episodeBadge == null || episodeBadge!.trim().isEmpty
+    final badgeText = episodeBadge == null || episodeBadge!.trim().isEmpty
         ? null
         : episodeBadge;
     final normalizedPosterBadge = posterBadge?.trim();
@@ -268,10 +292,16 @@ class MultimediaCard extends StatelessWidget {
         ? null
         : normalizedPosterBadge;
     final normalizedSubtitle = subtitle?.trim();
-    final caption = normalizedSubtitle == null || normalizedSubtitle.isEmpty
+    final captionIsAiring = countdown != null && _airingTiming!.inCaption;
+    final caption = captionIsAiring
+        ? countdown
+        : normalizedSubtitle == null || normalizedSubtitle.isEmpty
         ? null
         : normalizedSubtitle;
-    final yearText = year == null || year! <= 0 ? null : '$year';
+    final posterAiring = captionIsAiring ? null : countdown;
+    final yearText = _airingTiming != null || year == null || year! <= 0
+        ? null
+        : '$year';
 
     final normalizedImageUrl = imageUrl?.trim();
     final imageWidget = Hero(
@@ -318,6 +348,7 @@ class MultimediaCard extends StatelessWidget {
     if (badgeText != null) semanticParts.add(badgeText);
     if (cornerBadge != null) semanticParts.add(cornerBadge);
     if (yearText != null) semanticParts.add(yearText);
+    if (posterAiring != null) semanticParts.add(posterAiring);
     if (caption != null) semanticParts.add(caption);
     if (catalogRating case final rating?) {
       final source = switch (rating.source) {
@@ -351,8 +382,10 @@ class MultimediaCard extends StatelessWidget {
                 subtitleTextStyle: subtitleTextStyle,
                 badgeText: badgeText,
                 cornerBadge: cornerBadge,
+                posterAiring: posterAiring,
                 yearText: yearText,
                 caption: caption,
+                captionIsAiring: captionIsAiring,
               ),
             ),
           ),
@@ -439,6 +472,7 @@ class MultimediaCard extends StatelessWidget {
     required Widget imageWidget,
     required String? badgeText,
     required String? cornerBadge,
+    required String? posterAiring,
     required String? yearText,
   }) {
     return ClipRRect(
@@ -458,6 +492,39 @@ class MultimediaCard extends StatelessWidget {
               right: 6,
               bottom: 6,
               child: _buildYellowBadge(context, badgeText),
+            )
+          else if (posterAiring != null)
+            Positioned(
+              left: 7,
+              right: 7,
+              bottom: 6,
+              child: Align(
+                alignment: Alignment.centerRight,
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: const Color(0xB3000000),
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 3,
+                    ),
+                    child: Text(
+                      posterAiring,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      textDirection: TextDirection.rtl,
+                      textAlign: TextAlign.right,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
             )
           else if (yearText != null)
             Positioned(
@@ -566,6 +633,7 @@ class MultimediaCard extends StatelessWidget {
     required TextStyle titleTextStyle,
     required TextStyle subtitleTextStyle,
     required String? caption,
+    required bool captionIsAiring,
     required BoxConstraints constraints,
     required TextScaler scaler,
   }) {
@@ -597,7 +665,9 @@ class MultimediaCard extends StatelessWidget {
             caption,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            textDirection: TextDirection.ltr,
+            textDirection: captionIsAiring
+                ? TextDirection.rtl
+                : TextDirection.ltr,
             textAlign: TextAlign.left,
             style: subtitleTextStyle,
           );
@@ -655,14 +725,17 @@ class MultimediaCard extends StatelessWidget {
     required TextStyle subtitleTextStyle,
     required String? badgeText,
     required String? cornerBadge,
+    required String? posterAiring,
     required String? yearText,
     required String? caption,
+    required bool captionIsAiring,
   }) {
     final poster = _buildPosterStack(
       context,
       imageWidget: imageWidget,
       badgeText: badgeText,
       cornerBadge: cornerBadge,
+      posterAiring: posterAiring,
       yearText: yearText,
     );
     return LayoutBuilder(
@@ -671,6 +744,7 @@ class MultimediaCard extends StatelessWidget {
           titleTextStyle: titleTextStyle,
           subtitleTextStyle: subtitleTextStyle,
           caption: caption,
+          captionIsAiring: captionIsAiring,
           constraints: constraints,
           scaler: MediaQuery.textScalerOf(context),
         );
@@ -702,4 +776,91 @@ class MultimediaCard extends StatelessWidget {
       },
     );
   }
+}
+
+/// Only currently scheduled cards mount a clock. Parked screens and hidden
+/// apps cancel it, and an entry stops waking as soon as its deadline elapses.
+class _AiringCardClock extends StatefulWidget {
+  const _AiringCardClock({
+    required this.date,
+    required this.now,
+    required this.builder,
+  });
+
+  final DateTime date;
+  final DateTime Function() now;
+  final Widget Function(BuildContext, String?) builder;
+
+  @override
+  State<_AiringCardClock> createState() => _AiringCardClockState();
+}
+
+class _AiringCardClockState extends State<_AiringCardClock>
+    with WidgetsBindingObserver {
+  Timer? _timer;
+  bool _routeVisible = false;
+  late bool _appVisible;
+
+  static bool _isVisible(AppLifecycleState? state) =>
+      state == null ||
+      state == AppLifecycleState.resumed ||
+      state == AppLifecycleState.inactive;
+
+  @override
+  void initState() {
+    super.initState();
+    final binding = WidgetsBinding.instance;
+    _appVisible = _isVisible(binding.lifecycleState);
+    binding.addObserver(this);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _routeVisible = TickerMode.valuesOf(context).enabled;
+    _schedule();
+  }
+
+  @override
+  void didUpdateWidget(covariant _AiringCardClock oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.date != oldWidget.date || widget.now != oldWidget.now) {
+      _schedule();
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final visible = _isVisible(state);
+    if (visible == _appVisible) return;
+    _appVisible = visible;
+    if (visible && _routeVisible) setState(() {});
+    _schedule();
+  }
+
+  void _schedule() {
+    _timer?.cancel();
+    _timer = null;
+    if (!_routeVisible || !_appVisible) return;
+    final remaining = widget.date.difference(widget.now());
+    if (remaining <= Duration.zero) return;
+    _timer = Timer(nextAiringLabelChange(remaining), () {
+      if (!mounted) return;
+      setState(() {});
+      _schedule();
+    });
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.builder(
+    context,
+    formatAiringCountdown(widget.date.difference(widget.now())),
+  );
 }
