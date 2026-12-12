@@ -20,6 +20,29 @@ void main() {
     expect(filterLibraryTitles(items, '   '), items);
   });
 
+  test('Library lookup equates composed and decomposed hamza carriers', () {
+    const composed = 'رؤية البئر';
+    // The short vowels can come before the separately encoded hamza in
+    // copied or canonically decomposed Arabic.
+    const decomposed = 'رُو\u0652\u0654يَةُ البِي\u0652\u0654ر';
+    const plain = 'روية البير';
+    final oldTitle = _item(decomposed, MultimediaContentType.anime);
+    final plainTitle = _item(plain, MultimediaContentType.anime);
+    final items = [plainTitle, oldTitle];
+    final keys = Expando<String>();
+    final typed = LibraryTitleQuery(composed);
+    final pasted = LibraryTitleQuery(decomposed);
+
+    expect(typed.filter(items, titleKeys: keys), [oldTitle]);
+    expect(typed.matchesTitle(decomposed), isTrue);
+    expect(pasted.matchesTitle(composed), isTrue);
+    expect(typed.sameWordsAs(pasted), isTrue);
+    expect(LibraryTitleQuery(plain).filter(items, titleKeys: keys), [
+      plainTitle,
+    ]);
+    expect(oldTitle.title, decomposed);
+  });
+
   test(
     'the recent tab counts only watchable items and never changes history',
     () {

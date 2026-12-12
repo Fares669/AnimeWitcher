@@ -8,6 +8,11 @@ import '../upscaling_labels.dart';
 import 'hotstar_player_style.dart';
 import 'player_ltr.dart';
 
+typedef _EnhancementChoice = ({
+  Anime4kMode? mode,
+  AdaptiveLines? lines,
+});
+
 /// Original in-player Anime4K mode list, plus independent line strength.
 /// Shader folders, network sizes and the comparison still live in settings.
 class Anime4kPlayerSheet {
@@ -20,9 +25,20 @@ class Anime4kPlayerSheet {
     AdaptiveLines? lineStrength,
     ValueChanged<AdaptiveLines>? onLineStrengthSelected,
   }) async {
-    await showPlayerDialog<void>(
+    var closing = false;
+    final choice = await showPlayerDialog<_EnhancementChoice>(
       context: context,
       builder: (ctx) {
+        void finish([_EnhancementChoice? result]) {
+          // A queued activation from the outgoing or covered sheet must
+          // not change settings or pop the route that took its place.
+          if (closing || !ctx.mounted || ModalRoute.of(ctx)?.isCurrent != true) {
+            return;
+          }
+          closing = true;
+          Navigator.of(ctx).pop<_EnhancementChoice>(result);
+        }
+
         final size = MediaQuery.sizeOf(ctx);
         final compact = size.shortestSide < 600;
         final maxWidth = compact
@@ -69,7 +85,7 @@ class Anime4kPlayerSheet {
                           visualDensity: VisualDensity.standard,
                           tooltip: MaterialLocalizations.of(ctx)
                               .closeButtonTooltip,
-                          onPressed: () => Navigator.pop<void>(ctx),
+                          onPressed: finish,
                           icon: const Icon(Icons.close_rounded),
                         ),
                       ],
@@ -121,10 +137,8 @@ class Anime4kPlayerSheet {
                                           )
                                         : '${appText(ctx, english: 'Mode', arabic: 'النمط')} ${value.label}',
                                     selected: currentMode == value,
-                                    onTap: () {
-                                      onModeSelected(value);
-                                      Navigator.pop<void>(ctx);
-                                    },
+                                    onTap: () =>
+                                        finish((mode: value, lines: null)),
                                   ),
                               ],
                             ),
@@ -164,10 +178,8 @@ class Anime4kPlayerSheet {
                                     _ModeRow(
                                       label: level.label(ctx),
                                       selected: level == lineStrength,
-                                      onTap: () {
-                                        onLineStrengthSelected(level);
-                                        Navigator.pop<void>(ctx);
-                                      },
+                                      onTap: () =>
+                                          finish((mode: null, lines: level)),
                                     ),
                                 ],
                               ),
@@ -183,6 +195,14 @@ class Anime4kPlayerSheet {
         );
       },
     );
+    // The chosen handler can present another page. Deliver the result only
+    // after this dialog has popped itself, never pop after that callback.
+    if (!context.mounted || choice == null) return;
+    if (choice.mode case final mode?) {
+      onModeSelected(mode);
+    } else if (choice.lines case final lines?) {
+      onLineStrengthSelected?.call(lines);
+    }
   }
 }
 

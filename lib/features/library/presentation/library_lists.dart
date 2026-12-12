@@ -276,7 +276,9 @@ List<HistoryItem> sortLibrarySearchHistory(
 }
 
 // Search keys only. Keep the actual titles, their spelling and sort order.
-final _arabicSearchVariants = RegExp(r'[أإآٱىیـً-ٰٟ٠-٩۰-۹]');
+final _arabicSearchVariants = RegExp(
+  r'([وي])[\u064b-\u0652]*\u0654|[أإآٱىیـً-ٰٟ٠-٩۰-۹]',
+);
 final _libraryTitleDirectionMarks = RegExp(
   r'[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]',
 );
@@ -287,10 +289,15 @@ String _librarySearchKey(String value) => value
     .replaceAll(_libraryTitleDirectionMarks, '')
     .replaceAll(_libraryTitleSeparators, ' ')
     .replaceAllMapped(_arabicSearchVariants, (match) {
-      final code = match[0]!.codeUnitAt(0);
+      // Compose hamza on waw/yeh before dropping short vowels. Keeping the
+      // letter distinguishes it from plain waw/yeh, even when copied as NFD.
+      final carrier = match[1];
+      if (carrier != null) return carrier == 'و' ? 'ؤ' : 'ئ';
+      final character = match[0]!;
+      final code = character.codeUnitAt(0);
       if (code >= 0x660 && code <= 0x669) return '${code - 0x660}';
       if (code >= 0x6f0 && code <= 0x6f9) return '${code - 0x6f0}';
-      return switch (match[0]!) {
+      return switch (character) {
         'أ' || 'إ' || 'آ' || 'ٱ' => 'ا',
         'ى' || 'ی' => 'ي',
         _ => '',
