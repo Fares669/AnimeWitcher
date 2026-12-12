@@ -8,6 +8,7 @@ import 'package:animewitcher/core/extensions/base_provider.dart';
 import 'package:animewitcher/core/extensions/extension_manager.dart';
 import 'package:animewitcher/core/navigation/app_layout_style.dart';
 import 'package:animewitcher/core/network/dio_client_provider.dart';
+import 'package:animewitcher/core/providers/locale_provider.dart';
 import 'package:animewitcher/core/storage/secure_token_storage.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/core/theme/app_theme.dart';
@@ -57,6 +58,13 @@ class _General extends GeneralSettingsNotifier {
   @override
   GeneralSettings build() =>
       const GeneralSettings(autoSelectStreamSource: true);
+}
+
+// The real General pane renders the chosen language, but this layout
+// fixture never reads or writes preferences.
+class _LayoutLocale extends LocaleNotifier {
+  @override
+  AppLanguage build() => AppLanguage.arabic;
 }
 
 class _Theme extends AppThemeStyleNotifier {
@@ -135,6 +143,7 @@ Future<List<String>> _showGeneral(WidgetTester t) async {
         dioClientProvider.overrideWith((_) => forbid('app transport')),
         extensionManagerProvider.overrideWith(_NoCatalogs.new),
         generalSettingsProvider.overrideWith(_General.new),
+        localeProvider.overrideWith(_LayoutLocale.new),
         appThemeStyleProvider.overrideWith(_Theme.new),
         seasonsBarStyleProvider.overrideWith(_Seasons.new),
         appLayoutStyleProvider.overrideWith(_Layout.new),
