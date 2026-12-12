@@ -1718,9 +1718,8 @@ class _AppleSearchGlassActionsState extends State<AppleSearchGlassActions> {
 ///
 /// Flutter's popup theming has no blur to give, so the menu keeps its popup
 /// for anchoring and dismissal while this draws what is actually seen. It is
-/// meant to sit inside a single disabled [PopupMenuItem]: disabled, because a
-/// popup that handled selection itself would also paint its own surface over
-/// this one. The rows therefore report their own taps through [onPick].
+/// carried as a single popup entry, with its rows reporting individual
+/// selections through [onPick].
 class BlurredMenuPanel extends StatelessWidget {
   const BlurredMenuPanel({
     super.key,
@@ -1731,6 +1730,7 @@ class BlurredMenuPanel extends StatelessWidget {
     this.fallbackIcon = Icons.circle_outlined,
     this.iconForValue,
     this.leadingBuilder,
+    this.readableSortRows = false,
   });
 
   final List<AppleNativeMenuItem> items;
@@ -1749,6 +1749,10 @@ class BlurredMenuPanel extends StatelessWidget {
   /// row still shows a tick, so this is only asked for the others.
   final Widget Function(AppleNativeMenuItem item, Color color)? leadingBuilder;
 
+  /// Lets sort choices wrap and expose each option separately to assistive
+  /// technology. Other glass menus keep their existing compact appearance.
+  final bool readableSortRows;
+
   static const double _radius = 16;
 
   @override
@@ -1756,11 +1760,8 @@ class BlurredMenuPanel extends StatelessWidget {
     final scheme = Theme.of(context).colorScheme;
     final radius = BorderRadius.circular(_radius);
 
-    // The panel is carried inside a disabled menu item, which dims the icons
-    // around it to half opacity. `Icon` multiplies that into whatever colour
-    // it is given while `Text` ignores it entirely, so the sort menu's arrows
-    // came out at half the brightness of the ABC and ZYX spelled beside them.
-    // Every glyph in here is a live control regardless of what carries it.
+    // Legacy callers may use a disabled carrier, but its icon opacity must
+    // not dim the live controls drawn inside the panel.
     return IconTheme.merge(
       data: const IconThemeData(opacity: 1),
       child: ClipRRect(
@@ -1769,7 +1770,9 @@ class BlurredMenuPanel extends StatelessWidget {
           filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
           child: DecoratedBox(
             decoration: BoxDecoration(
-              color: scheme.surfaceContainerHighest.withValues(alpha: 0.5),
+              color: scheme.surfaceContainerHighest.withValues(
+                alpha: readableSortRows ? 0.96 : 0.5,
+              ),
               borderRadius: radius,
               border: Border.all(
                 color: scheme.onSurfaceVariant.withValues(alpha: 0.12),
@@ -1786,6 +1789,7 @@ class BlurredMenuPanel extends StatelessWidget {
                     // and coloured so it reads before the icons do.
                     selected: selectedValue == item.value,
                     tint: tint,
+                    readable: readableSortRows,
                     // An item may name a Material icon, an iOS symbol that
                     // maps to one, or neither; the caller's fallback is the
                     // last resort so no row is left without a glyph.
@@ -1811,6 +1815,7 @@ class _MenuRow extends StatelessWidget {
     required this.item,
     required this.selected,
     required this.tint,
+    required this.readable,
     required this.fallbackIcon,
     required this.leadingBuilder,
     required this.onTap,
@@ -1819,6 +1824,7 @@ class _MenuRow extends StatelessWidget {
   final AppleNativeMenuItem item;
   final bool selected;
   final Color tint;
+  final bool readable;
   final IconData fallbackIcon;
   final Widget Function(AppleNativeMenuItem item, Color color)? leadingBuilder;
   final VoidCallback onTap;
@@ -1826,14 +1832,23 @@ class _MenuRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    final selectedInk = readable && scheme.brightness == Brightness.light
+        ? scheme.onPrimaryFixedVariant
+        : scheme.primary;
     // A destructive entry keeps its warning colour whatever else is chosen.
     final color = item.destructive
         ? scheme.error
-        : (selected ? scheme.primary : tint);
+        : selected
+        ? selectedInk
+        : readable
+        ? scheme.onSurface
+        : tint;
+    final labelColor = item.destructive || selected || readable ? color : null;
 
-    return InkWell(
+    final row = InkWell(
       onTap: onTap,
       child: Container(
+        constraints: readable ? const BoxConstraints(minHeight: 44) : null,
         margin: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
         decoration: selected
@@ -1851,15 +1866,16 @@ class _MenuRow extends StatelessWidget {
                   : (leadingBuilder?.call(item, color) ??
                         Icon(fallbackIcon, size: 18, color: color)),
             ),
+            if (readable) const SizedBox(width: 8),
             Flexible(
               child: Text(
                 item.label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
+                maxLines: readable ? null : 1,
+                overflow: readable
+                    ? TextOverflow.visible
+                    : TextOverflow.ellipsis,
                 style: TextStyle(
-                  color: item.destructive
-                      ? scheme.error
-                      : (selected ? scheme.primary : null),
+                  color: labelColor,
                   fontWeight: selected || item.destructive
                       ? FontWeight.w600
                       : null,
@@ -1869,6 +1885,16 @@ class _MenuRow extends StatelessWidget {
           ],
         ),
       ),
+    );
+    if (!readable) return row;
+    return Semantics(
+      container: true,
+      label: item.label,
+      button: true,
+      enabled: true,
+      selected: selected,
+      onTap: onTap,
+      child: ExcludeSemantics(child: row),
     );
   }
 }

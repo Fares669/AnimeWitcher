@@ -63,15 +63,21 @@ class _AnimatedSortMenuButtonState extends State<AnimatedSortMenuButton> {
     if (textGlyph != null) {
       return Directionality(
         textDirection: TextDirection.ltr,
-        child: Text(
-          textGlyph,
-          maxLines: 1,
-          style: TextStyle(
-            color: tint,
-            fontSize: textSize,
-            fontWeight: FontWeight.w700,
-            letterSpacing: 0.3,
-            height: 1,
+        child: SizedBox(
+          height: iconSize,
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              textGlyph,
+              maxLines: 1,
+              style: TextStyle(
+                color: tint,
+                fontSize: textSize,
+                fontWeight: FontWeight.w700,
+                letterSpacing: 0.3,
+                height: 1,
+              ),
+            ),
           ),
         ),
       );
@@ -106,10 +112,13 @@ class _AnimatedSortMenuButtonState extends State<AnimatedSortMenuButton> {
     );
 
     return PopupMenuButton<String>(
+      enabled: widget.items.isNotEmpty,
       tooltip: widget.tooltip,
       borderRadius: BorderRadius.circular(widget.size / 2),
       padding: EdgeInsets.zero,
+      position: PopupMenuPosition.under,
       offset: const Offset(0, 8),
+      constraints: const BoxConstraints(minWidth: 224, maxWidth: 320),
       color: Colors.transparent,
       surfaceTintColor: Colors.transparent,
       shadowColor: Colors.transparent,
@@ -117,34 +126,95 @@ class _AnimatedSortMenuButtonState extends State<AnimatedSortMenuButton> {
       shape: const RoundedRectangleBorder(),
       onOpened: () => _setMenuOpen(true),
       onCanceled: () => _setMenuOpen(false),
-      itemBuilder: (menuContext) => <PopupMenuEntry<String>>[
-        PopupMenuItem<String>(
-          enabled: false,
-          padding: EdgeInsets.zero,
-          child: BlurredMenuPanel(
-            items: widget.items,
-            selectedValue: widget.selectedValue,
-            tint: tint,
-            fallbackIcon: widget.fallbackIcon,
-            leadingBuilder: (item, color) => _glyph(
-              color,
-              icon: item.icon ?? widget.fallbackIcon,
-              systemImage: item.systemImage,
-              iconSize: 18,
-              textSize: 11.5,
+      onSelected: (value) {
+        _setMenuOpen(false);
+        if (ModalRoute.of(context)?.isCurrent != false &&
+            widget.items.any((item) => item.value == value)) {
+          widget.onSelected(value);
+        }
+      },
+      itemBuilder: (_) {
+        if (_menuOpen || widget.items.isEmpty) return const [];
+        final items = List<AppleNativeMenuItem>.of(
+          widget.items,
+          growable: false,
+        );
+        final selected = widget.selectedValue;
+        final fallback = widget.fallbackIcon;
+        var picked = false;
+        return [
+          _SortMenuEntry(
+            child: Builder(
+              builder: (popupContext) {
+                final route = ModalRoute.of(popupContext);
+                return BlurredMenuPanel(
+                  items: items,
+                  selectedValue: selected,
+                  tint: tint,
+                  readableSortRows: true,
+                  fallbackIcon: fallback,
+                  leadingBuilder: (item, color) => _glyph(
+                    color,
+                    icon: item.icon ?? fallback,
+                    systemImage: item.systemImage,
+                    iconSize: 18,
+                    textSize: 11.5,
+                  ),
+                  onPick: (value) {
+                    // This context belongs to the popup, not the page that
+                    // opened it. A retired row must never pop another route.
+                    if (picked ||
+                        !popupContext.mounted ||
+                        route?.isCurrent != true) {
+                      return;
+                    }
+                    picked = true;
+                    final valid =
+                        mounted &&
+                        items.any(
+                          (shown) =>
+                              shown.value == value &&
+                              widget.items.any(
+                                (current) =>
+                                    current.value == value &&
+                                    current.label == shown.label &&
+                                    current.destructive == shown.destructive,
+                              ),
+                        );
+                    Navigator.of(popupContext).pop(valid ? value : null);
+                  },
+                );
+              },
             ),
-            onPick: (value) {
-              Navigator.of(menuContext).pop();
-              _setMenuOpen(false);
-              widget.onSelected(value);
-            },
           ),
-        ),
-      ],
+        ];
+      },
       child: SizedBox.square(
         dimension: widget.size,
         child: Center(child: animatedGlyph),
       ),
     );
   }
+}
+
+// A single painted surface, not a disabled menu item that merges all the
+// choices into a single unavailable accessibility node.
+class _SortMenuEntry extends PopupMenuEntry<String> {
+  const _SortMenuEntry({required this.child});
+
+  final Widget child;
+
+  @override
+  double get height => 48; // Not used: there is no PopupMenu initialValue.
+
+  @override
+  bool represents(String? value) => false;
+
+  @override
+  State<_SortMenuEntry> createState() => _SortMenuEntryState();
+}
+
+class _SortMenuEntryState extends State<_SortMenuEntry> {
+  @override
+  Widget build(BuildContext context) => widget.child;
 }

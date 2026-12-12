@@ -6,6 +6,14 @@ import 'search_glass_surface.dart';
 import '../../../../shared/widgets/apple_liquid_glass.dart';
 import '../../../../shared/widgets/animated_sort_menu_button.dart';
 
+Color _searchActionInk(ColorScheme colors, [Color? tint]) {
+  final ink = tint ?? colors.primary;
+  // The light theme's gold is for fills. Use its darker accent on cream.
+  return colors.brightness == Brightness.light && ink == colors.primary
+      ? colors.onPrimaryFixedVariant
+      : ink;
+}
+
 /// Plain sort + filter controls matching the library header.
 /// Layout is always [sort | filter] left-to-right.
 class SearchActionButtons extends StatefulWidget {
@@ -56,7 +64,10 @@ class SearchActionButtons extends StatefulWidget {
 class _SearchActionButtonsState extends State<SearchActionButtons> {
   @override
   Widget build(BuildContext context) {
-    final tint = widget.tintColor ?? Theme.of(context).colorScheme.primary;
+    final tint = _searchActionInk(
+      Theme.of(context).colorScheme,
+      widget.tintColor,
+    );
     final height = widget.height;
     final visibleControls =
         (widget.showSort ? 1 : 0) + (widget.showFilter ? 1 : 0);
@@ -271,7 +282,7 @@ class SearchFieldClearButton extends StatelessWidget {
               dimension: 26,
               child: CircularProgressIndicator(
                 strokeWidth: 1.5,
-                color: Theme.of(context).colorScheme.primary,
+                color: _searchActionInk(Theme.of(context).colorScheme),
               ),
             ),
           ),
