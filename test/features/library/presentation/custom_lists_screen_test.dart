@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:animewitcher/core/account/account_providers.dart';
 import 'package:animewitcher/core/account/animewitcher_comment_models.dart';
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
@@ -17,9 +19,11 @@ import 'package:animewitcher/features/library/presentation/library_state.dart';
 import 'package:animewitcher/features/library/presentation/widgets/custom_list_add_picker.dart';
 import 'package:animewitcher/features/library/presentation/widgets/custom_lists_screen.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
+import 'package:animewitcher/shared/widgets/app_back_button.dart';
 // Match the compatibility Material import used by the app.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -160,6 +164,9 @@ Future<({ProviderContainer container, _Memory memory})> _open(
   Size size = const Size(390, 844),
   Locale locale = const Locale('ar'),
   TextDirection? textDirection,
+  double textScale = 1,
+  Brightness brightness = Brightness.dark,
+  Future<void>? searchGate,
 }) async {
   final memory = _Memory();
   tester.view.physicalSize = size;
@@ -213,6 +220,7 @@ Future<({ProviderContainer container, _Memory memory})> _open(
                 }) async {
                   expect(offset, 0);
                   expect(cancelToken.isCancelled, isFalse);
+                  if (searchGate != null) await searchGate;
                   return ProviderMediaPage(
                     items: [
                       kind == CustomListSearchKind.anime
@@ -234,13 +242,26 @@ Future<({ProviderContainer container, _Memory memory})> _open(
         locale: locale,
         localizationsDelegates: AppLocalizations.localizationsDelegates,
         supportedLocales: AppLocalizations.supportedLocales,
-        theme: AppTheme.createDarkTheme(null),
-        builder: (_, child) => RepaintBoundary(
-          key: _capture,
-          child: textDirection == null
-              ? child!
-              : Directionality(textDirection: textDirection, child: child!),
-        ),
+        theme: brightness == Brightness.dark
+            ? AppTheme.createDarkTheme(null)
+            : AppTheme.createLightTheme(null),
+        builder: (context, child) {
+          Widget surface = child!;
+          if (textDirection != null) {
+            surface = Directionality(
+              textDirection: textDirection,
+              child: surface,
+            );
+          }
+          if (textScale != 1) {
+            surface = MediaQuery(
+              data: MediaQuery.of(context)
+                  .copyWith(textScaler: TextScaler.linear(textScale)),
+              child: surface,
+            );
+          }
+          return RepaintBoundary(key: _capture, child: surface);
+        },
         home: const LibraryScreen(),
       ),
     ),
@@ -290,6 +311,68 @@ void _expectForwardChevron(
   expect(t.widget<Icon>(icon).icon?.matchTextDirection, isTrue);
   expect(t.widget<Icon>(icon).textDirection, isNull);
   expect(Directionality.of(t.element(icon)), inherited);
+}
+
+Finder _inspectListHeader(WidgetTester t, String title, List<String> defects) {
+  final appBack = find.byType(AppBackButton);
+  final shared = appBack.evaluate().length == 1;
+  final back = shared ? appBack : find.byType(BackButton);
+  final icon = find.descendant(of: back, matching: find.byType(Icon));
+  expect(icon, findsOneWidget);
+  final backIcon = t.widget<Icon>(icon);
+  final iconDirection =
+      backIcon.textDirection ?? Directionality.of(t.element(icon));
+  final left = t.getRect(back).left;
+  final middle = t.getCenter(find.text(title)).dx;
+  final paragraph = t.renderObject<RenderParagraph>(find.text(title));
+  final titleStyle = paragraph.text.style!;
+  final scaled = paragraph.textScaler.scale(titleStyle.fontSize!);
+  final width = t.view.physicalSize.width / t.view.devicePixelRatio;
+  debugPrint(
+    '$title: back left=$left, direction=$iconDirection, '
+    'icon=${backIcon.icon}, title center=$middle, font=${titleStyle.fontFamily}, '
+    'weight=${titleStyle.fontWeight}, scaled=$scaled, clipped=${paragraph.didExceedMaxLines}',
+  );
+  if (!shared ||
+      left > 12 ||
+      iconDirection != TextDirection.ltr ||
+      backIcon.icon != Icons.arrow_back_ios_new_rounded) {
+    defects.add('$title does not use the fixed physical-left app Back');
+  }
+  if ((middle - width / 2).abs() > 2 ||
+      titleStyle.fontFamily != AppTheme.appFontFamily ||
+      titleStyle.fontWeight != FontWeight.bold) {
+    defects.add('$title does not use the centered app page-title typography');
+  }
+  if (scaled < 39 || paragraph.didExceedMaxLines) {
+    defects.add('$title does not retain fully visible 2× text');
+  }
+  final target = t.getSize(
+    find.descendant(of: back, matching: find.byType(IconButton)),
+  );
+  expect(target.shortestSide, greaterThanOrEqualTo(44));
+  return back;
+}
+
+Future<void> _revealPickerAction(WidgetTester t, Finder action) async {
+  final scroll = find
+      .descendant(
+        of: find.byType(Dialog),
+        matching: find.byWidgetPredicate(
+          (w) => w is Scrollable && w.axisDirection == AxisDirection.down,
+        ),
+      )
+      .first;
+  if (action.hitTestable().evaluate().isEmpty) {
+    await t.scrollUntilVisible(action, 90, scrollable: scroll);
+    await t.pumpAndSettle();
+  }
+}
+
+double _contrast(Color foreground, Color background) {
+  final fg = foreground.computeLuminance();
+  final bg = background.computeLuminance();
+  return bg > fg ? (bg + 0.05) / (fg + 0.05) : (fg + 0.05) / (bg + 0.05);
 }
 
 void main() {
@@ -565,10 +648,242 @@ void main() {
       );
       expect(find.textContaining(invalidFixture), findsNothing);
       expect(fx.memory.text[key], invalidFixture);
+      await captureArabicSurface(t, _capture, 'en-dark-wide-recovery');
       fx.memory.text.remove(key);
       await _tap(t, find.widgetWithText(OutlinedButton, 'Try again'));
       expect(find.text('No custom lists yet'), findsOneWidget);
       expect(t.takeException(), isNull);
     },
+  );
+
+  for (final (ar, brightness) in const [
+    (true, Brightness.dark),
+    (false, Brightness.light),
+  ]) {
+    final mode = ar ? 'ar-dark' : 'en-light';
+    final overview = ar ? 'قوائمي' : 'My lists';
+    final details = ar ? 'قائمة مخصصة' : 'Custom list';
+    testWidgets('Custom lists visual QA $mode 320dp 2x journey', (t) async {
+      final searchGate = Completer<void>();
+      await _open(
+        t,
+        locale: Locale(ar ? 'ar' : 'en'),
+        size: const Size(320, 568),
+        textScale: 2,
+        brightness: brightness,
+        searchGate: searchGate.future,
+      );
+      final defects = <String>[];
+      final direction = ar ? TextDirection.rtl : TextDirection.ltr;
+      expect(
+        t.getSize(_action('open-custom-lists')).shortestSide,
+        greaterThanOrEqualTo(44),
+      );
+      await _tap(t, _action('open-custom-lists'));
+      _inspectListHeader(t, overview, defects);
+      await captureArabicSurface(t, _capture, '$mode-compact-overview');
+
+      final name = ar ? 'Weekend adventures!' : 'رحلة إلى النهر!';
+      final nameDirection = ar ? TextDirection.ltr : TextDirection.rtl;
+      await _tap(t, _action('custom-list-create'));
+      final editorHeading = find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.text(ar ? 'قائمة جديدة' : 'New list'),
+      );
+      expect(
+        t.renderObject<RenderParagraph>(editorHeading).text.style?.fontFamily,
+        AppTheme.appFontFamily,
+      );
+      final optionalLabel = find.text(
+        ar ? 'الوصف (اختياري)' : 'Description (optional)',
+      );
+      await t.ensureVisible(optionalLabel);
+      await t.pumpAndSettle();
+      final optionalParagraph = t.renderObject<RenderParagraph>(optionalLabel);
+      expect(optionalParagraph.didExceedMaxLines, isFalse);
+      expect(
+        optionalParagraph.getBoxesForSelection(
+          TextSelection(
+            baseOffset: optionalParagraph.text.toPlainText().length - 1,
+            extentOffset: optionalParagraph.text.toPlainText().length,
+          ),
+        ),
+        isNotEmpty,
+        reason: 'The optional-field marker must never be ellipsized.',
+      );
+      await t.enterText(_action('custom-list-name'), name);
+      await t.pumpAndSettle();
+      final edit = find.descendant(
+        of: _action('custom-list-name'),
+        matching: find.byType(EditableText),
+      );
+      final editorFill = Theme.of(t.element(edit))
+          .inputDecorationTheme
+          .fillColor!;
+      final caretContrast = _contrast(
+        t.widget<EditableText>(edit).cursorColor,
+        editorFill,
+      );
+      expect(caretContrast, greaterThanOrEqualTo(3));
+      expect(
+        t.getSize(_action('custom-list-save')).shortestSide,
+        greaterThanOrEqualTo(44),
+      );
+      await captureArabicSurface(t, _capture, '$mode-compact-editor');
+      await _tap(t, _action('custom-list-save'));
+
+      final title = find.text(name);
+      final tile = find.widgetWithText(ListTile, name);
+      final lead = find.descendant(
+        of: tile,
+        matching: find.byIcon(Icons.collections_bookmark_outlined),
+      );
+      expect(t.getSize(lead).shortestSide, greaterThanOrEqualTo(20));
+      if (ar) {
+        expect(t.getCenter(lead).dx, greaterThan(t.getCenter(title).dx));
+      } else {
+        expect(t.getCenter(lead).dx, lessThan(t.getCenter(title).dx));
+      }
+      _expectForwardChevron(t, name, direction);
+      final tileName = t.renderObject<RenderParagraph>(title);
+      printOnFailure(
+        '$mode list-name base direction: ${tileName.textDirection}',
+      );
+      if (tileName.textDirection != nameDirection) {
+        defects.add('$mode reverses direction of an opposite-script list name');
+      }
+      await _tap(t, title);
+      final back = _inspectListHeader(t, details, defects);
+      final detailName = t.renderObject<RenderParagraph>(title);
+      if (detailName.textDirection != nameDirection) {
+        defects.add('$mode reverses direction of the details heading name');
+      }
+      if (ar) {
+        final firstWord = detailName.getBoxesForSelection(
+          const TextSelection(baseOffset: 0, extentOffset: 7),
+        );
+        expect(firstWord.map((box) => box.top).toSet(), hasLength(1));
+      }
+      final add = _action('custom-list-add-title');
+      expect(t.getSize(add).shortestSide, greaterThanOrEqualTo(44));
+      expect(
+        t.getSize(_action('custom-list-actions')).shortestSide,
+        greaterThanOrEqualTo(44),
+      );
+      expect(
+        t
+            .getRect(_action('custom-list-actions'))
+            .overlaps(t.getRect(find.text(details))),
+        isFalse,
+      );
+      await _tap(t, add);
+      final query = _action('custom-list-title-query');
+      await t.enterText(query, ar ? 'رحلة' : 'Mountain');
+      await t.pump(const Duration(milliseconds: 310));
+      await t.pump();
+      expect(find.text(ar ? 'جارٍ البحث…' : 'Searching…'), findsOneWidget);
+      final pickerDecoration = t.widget<TextField>(query).decoration!;
+      final pickerLabel =
+          pickerDecoration.floatingLabelStyle! as WidgetStateTextStyle;
+      final labelContrast = _contrast(
+        pickerLabel.resolve({WidgetState.focused}).color!,
+        pickerDecoration.fillColor!,
+      );
+      expect(labelContrast, greaterThanOrEqualTo(4.5));
+      final focusedBorder = pickerDecoration.focusedBorder!.borderSide.color;
+      expect(
+        _contrast(focusedBorder, pickerDecoration.fillColor!),
+        greaterThanOrEqualTo(3),
+      );
+      await captureArabicSurface(t, _capture, '$mode-compact-picker-loading');
+      searchGate.complete();
+      await t.pumpAndSettle();
+      final pickerAdd = find.widgetWithText(FilledButton, ar ? 'إضافة' : 'Add');
+      await _revealPickerAction(t, pickerAdd);
+      expect(t.getSize(pickerAdd).shortestSide, greaterThanOrEqualTo(44));
+      await captureArabicSurface(t, _capture, '$mode-compact-picker');
+      await _tap(t, pickerAdd);
+      final close = find.byTooltip(ar ? 'إغلاق' : 'Close');
+      await t.ensureVisible(close);
+      await t.pumpAndSettle();
+      await _tap(t, close);
+      await captureArabicSurface(t, _capture, '$mode-compact-contents');
+
+      final count = find.text(ar ? 'عدد العناوين: 1' : 'Titles: 1');
+      final countColor = t
+          .renderObject<RenderParagraph>(count)
+          .text
+          .style!
+          .color!;
+      final countTheme = Theme.of(t.element(count));
+      final countContrast = _contrast(
+        countColor,
+        countTheme.cardTheme.color ??
+            countTheme.colorScheme.surfaceContainerLow,
+      );
+      expect(countContrast, greaterThanOrEqualTo(4.5));
+
+      final removeLabel = ar ? 'إزالة $_animeName' : 'Remove $_animeName';
+      final remove = find.byWidgetPredicate(
+        (w) => w is IconButton && w.tooltip == removeLabel,
+      );
+      final removeArea = t.getSize(remove);
+      expect(removeArea.shortestSide, greaterThanOrEqualTo(44));
+      await _tap(t, remove);
+      final confirm = _action('custom-list-confirm-action');
+      final confirmStyle = t.widget<FilledButton>(confirm).style!;
+      final contrast = _contrast(
+        confirmStyle.foregroundColor!.resolve({})!,
+        confirmStyle.backgroundColor!.resolve({})!,
+      );
+      debugPrint(
+        '$mode: caret=${caretContrast.toStringAsFixed(2)}:1, '
+        'search=${labelContrast.toStringAsFixed(2)}:1, '
+        'caption=${countContrast.toStringAsFixed(2)}:1, '
+        'destructive=${contrast.toStringAsFixed(2)}:1, remove=$removeArea',
+      );
+      expect(contrast, greaterThanOrEqualTo(4.5));
+      expect(t.getSize(confirm).shortestSide, greaterThanOrEqualTo(44));
+      await captureArabicSurface(t, _capture, '$mode-compact-remove');
+      await _tap(t, find.text(ar ? 'إلغاء' : 'Cancel'));
+      expect(find.text(_animeName), findsOneWidget);
+      await _tap(t, back);
+      expect(find.text(overview), findsOneWidget);
+      await _tap(
+        t,
+        find.byType(AppBackButton).evaluate().isEmpty
+            ? find.byType(BackButton)
+            : find.byType(AppBackButton),
+      );
+      expect(_action('fixture:built-in').hitTestable(), findsOneWidget);
+      expect(t.takeException(), isNull);
+      expect(defects, isEmpty);
+    }, variant: _iphone);
+  }
+
+  testWidgets(
+    'Custom lists visual QA short enlarged Arabic notice can be reached',
+    (t) async {
+      await _open(t, size: const Size(320, 568), textScale: 2);
+      await _tap(t, _action('open-custom-lists'));
+      t.view.physicalSize = const Size(320, 360);
+      await t.pumpAndSettle();
+      final overflow = t.takeException();
+      await captureArabicSurface(t, _capture, 'ar-dark-short-empty');
+      expect(
+        overflow,
+        isNull,
+        reason: 'The notice must reflow without RenderFlex overflow.',
+      );
+      final create = _action('custom-list-create');
+      if (create.hitTestable().evaluate().isEmpty) {
+        await t.ensureVisible(create);
+        await t.pumpAndSettle();
+      }
+      await _tap(t, create);
+      expect(_action('custom-list-name'), findsOneWidget);
+      expect(t.takeException(), isNull);
+    },
+    variant: _iphone,
   );
 }

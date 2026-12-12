@@ -16,6 +16,7 @@ import '../../../../core/utils/localized_text.dart';
 import '../../../../l10n/generated/app_localizations.dart';
 import '../../../../shared/widgets/fallback_poster_image.dart';
 import '../../../../shared/widgets/poster_plate.dart';
+import '../library_lists.dart' show libraryForegroundAccent;
 
 /// The two title catalogs backed by the AnimeWitcher provider.
 enum CustomListSearchKind { anime, manga }
@@ -330,6 +331,8 @@ class _PickerState extends ConsumerState<_CustomListAddPicker> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
+    final fieldAccent = libraryForegroundAccent(colors);
+    final focusedBorder = theme.inputDecorationTheme.focusedBorder;
     final l10n = AppLocalizations.of(context)!;
     final direction = Directionality.of(context);
     final title = appText(
@@ -401,6 +404,7 @@ class _PickerState extends ConsumerState<_CustomListAddPicker> {
                     focusNode: _fieldFocus,
                     autofocus: true,
                     textInputAction: TextInputAction.search,
+                    cursorColor: fieldAccent,
                     textDirection: catalogTextDirection(
                       _query,
                       fallback: direction,
@@ -409,6 +413,18 @@ class _PickerState extends ConsumerState<_CustomListAddPicker> {
                     onSubmitted: _submit,
                     decoration: InputDecoration(
                       labelText: fieldLabel,
+                      floatingLabelStyle: WidgetStateTextStyle.resolveWith(
+                        (states) => TextStyle(
+                          color: states.contains(WidgetState.focused)
+                              ? fieldAccent
+                              : colors.onSurfaceVariant,
+                        ),
+                      ),
+                      focusedBorder: focusedBorder?.copyWith(
+                        borderSide: focusedBorder.borderSide.copyWith(
+                          color: fieldAccent,
+                        ),
+                      ),
                       prefixIcon: const Icon(Icons.search_rounded),
                       suffixIcon: _query.isEmpty
                           ? null
@@ -451,6 +467,7 @@ class _PickerState extends ConsumerState<_CustomListAddPicker> {
                           labelStyle: TextStyle(
                             fontFamily: theme.textTheme.labelLarge?.fontFamily,
                           ),
+                          checkmarkColor: fieldAccent,
                           selected: _kind == kind,
                           onSelected: (selected) {
                             if (selected) _updateQuery(_query, kind: kind);
@@ -657,6 +674,9 @@ class _TitleRow extends StatelessWidget {
                   item.title,
                   fallback: direction,
                 ),
+                textAlign: direction == TextDirection.rtl
+                    ? TextAlign.right
+                    : TextAlign.left,
                 style: theme.textTheme.titleSmall,
               ),
               Text(

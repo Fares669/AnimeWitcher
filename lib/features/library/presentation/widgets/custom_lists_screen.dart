@@ -8,9 +8,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../core/domain/entity/multimedia_item.dart';
+import '../../../../core/utils/catalog_text_direction.dart';
 import '../../../../core/utils/localized_text.dart';
+import '../../../../shared/widgets/app_page_header.dart';
 import '../../domain/custom_library_list.dart';
 import '../custom_lists_provider.dart';
+import '../library_lists.dart' show libraryForegroundAccent;
 import 'bookmarks_tab.dart' show openLibraryItem;
 import 'custom_list_add_picker.dart';
 
@@ -59,6 +62,39 @@ String _scopeChangedHint(BuildContext context) => appText(
   arabic: 'ارجع إلى المكتبة لفتح قوائمك الحالية.',
 );
 
+PreferredSizeWidget _listPageHeader(
+  BuildContext context,
+  String title, {
+  List<Widget> actions = const [],
+}) => AppPageAppBar.fittingTitle(
+  context,
+  title: title,
+  paneWidth: MediaQuery.sizeOf(context).width,
+  canPop: ModalRoute.canPopOf(context) ?? false,
+  actions: actions,
+  // The full-screen list details has only the standard 48dp overflow action.
+  titleActionClearance: 56,
+);
+
+Text _nameText(BuildContext context, String name, {TextStyle? style}) {
+  final flow = Directionality.of(context);
+  return Text(
+    name,
+    style: style,
+    textDirection: catalogTextDirection(name, fallback: flow),
+    // Keep the text aligned to the poster/list start, even when the name
+    // itself reads in the opposite direction.
+    textAlign: flow == TextDirection.rtl ? TextAlign.right : TextAlign.left,
+  );
+}
+
+TextStyle? _captionStyle(BuildContext context) {
+  final theme = Theme.of(context);
+  return theme.textTheme.bodySmall?.copyWith(
+    color: theme.colorScheme.onSurfaceVariant,
+  );
+}
+
 class CustomListsScreen extends ConsumerWidget {
   const CustomListsScreen({super.key});
 
@@ -69,8 +105,9 @@ class CustomListsScreen extends ConsumerWidget {
     final snapshot = ref.watch(customListsProvider);
     final lists = scope == null ? null : snapshot.asData?.value;
     return Scaffold(
-      appBar: AppBar(
-        title: Text(appText(context, english: 'My lists', arabic: 'قوائمي')),
+      appBar: _listPageHeader(
+        context,
+        appText(context, english: 'My lists', arabic: 'قوائمي'),
       ),
       floatingActionButton: scope == null || lists == null || lists.isEmpty
           ? null
@@ -139,7 +176,7 @@ class CustomListsScreen extends ConsumerWidget {
                           english: 'Your lists are saved on this device.',
                           arabic: 'قوائمك محفوظة على هذا الجهاز.',
                         ),
-                        style: Theme.of(context).textTheme.bodySmall,
+                        style: _captionStyle(context),
                       ),
                     );
                   }
@@ -174,7 +211,7 @@ class CustomListsScreen extends ConsumerWidget {
                         width: 48,
                         height: 48,
                       ),
-                      title: Text(list.name),
+                      title: _nameText(context, list.name),
                       subtitle: Text(
                         list.description.isEmpty
                             ? count
@@ -338,10 +375,9 @@ class _CustomListContentsScreenState
     final rows = owned ? snapshot.asData?.value : null;
     final list = rows == null ? null : customListById(rows, widget.listId);
     return Scaffold(
-      appBar: AppBar(
-        title: Text(
-          appText(context, english: 'Custom list', arabic: 'قائمة مخصصة'),
-        ),
+      appBar: _listPageHeader(
+        context,
+        appText(context, english: 'Custom list', arabic: 'قائمة مخصصة'),
         actions: [
           if (list != null)
             PopupMenuButton<_ListAction>(
@@ -448,7 +484,7 @@ class _CustomListContentsScreenState
                                 width: 36,
                                 height: 48,
                               ),
-                              title: Text(item.title),
+                              title: _nameText(context, item.title),
                               subtitle: Text(
                                 item.contentType == MultimediaContentType.manga
                                     ? appText(
@@ -504,37 +540,73 @@ class _ListHeading extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final titleStyle = theme.textTheme.titleLarge;
+    final name = Semantics(
+      header: true,
+      child: _nameText(context, list.name, style: titleStyle),
+    );
+    final count = Text(
+      _titleCount(context, list.items.length),
+      style: _captionStyle(context),
+    );
+    final description = list.description.isEmpty
+        ? null
+        : Text(list.description);
     return Card(
       margin: EdgeInsets.zero,
       elevation: 0,
       child: Padding(
         padding: const EdgeInsets.all(16),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            _ListArtwork(url: list.coverUrl, width: 64, height: 84),
-            const SizedBox(width: 14),
-            Expanded(
-              child: Column(
+        child: LayoutBuilder(
+          builder: (context, box) {
+            final largeText =
+                MediaQuery.textScalerOf(context)
+                    .scale(titleStyle?.fontSize ?? 22) >
+                32;
+            if (box.maxWidth < 320 && largeText) {
+              // Let long names use the entire width instead of sharing the
+              // enlarged heading line with the poster.
+              return Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Semantics(
-                    header: true,
-                    child: Text(list.name, style: theme.textTheme.titleLarge),
+                  name,
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      _ListArtwork(url: list.coverUrl, width: 36, height: 48),
+                      const SizedBox(width: 12),
+                      Expanded(child: count),
+                    ],
                   ),
-                  const SizedBox(height: 4),
-                  Text(
-                    _titleCount(context, list.items.length),
-                    style: theme.textTheme.bodySmall,
-                  ),
-                  if (list.description.isNotEmpty) ...[
+                  if (description != null) ...[
                     const SizedBox(height: 8),
-                    Text(list.description),
+                    description,
                   ],
                 ],
-              ),
-            ),
-          ],
+              );
+            }
+            return Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                _ListArtwork(url: list.coverUrl, width: 64, height: 84),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      name,
+                      const SizedBox(height: 4),
+                      count,
+                      if (description != null) ...[
+                        const SizedBox(height: 8),
+                        description,
+                      ],
+                    ],
+                  ),
+                ),
+              ],
+            );
+          },
         ),
       ),
     );
@@ -625,8 +697,8 @@ class _ListNotice extends StatelessWidget {
   final Widget? action;
 
   @override
-  Widget build(BuildContext context) => Center(
-    child: Padding(
+  Widget build(BuildContext context) {
+    final notice = Padding(
       padding: const EdgeInsets.all(24),
       child: Column(
         mainAxisSize: MainAxisSize.min,
@@ -645,8 +717,15 @@ class _ListNotice extends StatelessWidget {
           if (action != null) ...[const SizedBox(height: 16), action!],
         ],
       ),
-    ),
-  );
+    );
+    return LayoutBuilder(
+      builder: (_, box) => Center(
+        child: box.hasBoundedHeight
+            ? SingleChildScrollView(primary: false, child: notice)
+            : notice,
+      ),
+    );
+  }
 }
 
 Future<T?> _ownedDialog<T>(
@@ -692,7 +771,7 @@ Future<bool> _confirmListAction(
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
             children: [
-              Text(subject),
+              _nameText(dialog, subject),
               const SizedBox(height: 8),
               Text(description),
             ],
@@ -791,6 +870,48 @@ class _ListEditorState extends ConsumerState<_ListEditor> {
     super.dispose();
   }
 
+  Widget _field(
+    BuildContext context, {
+    required String label,
+    required Widget Function(InputDecoration, Color) editor,
+  }) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final accent = libraryForegroundAccent(colors);
+    final enlarged = MediaQuery.textScalerOf(context).scale(16) > 24;
+    final focusedBorder = theme.inputDecorationTheme.focusedBorder;
+    final field = editor(
+      InputDecoration(
+        labelText: enlarged ? null : label,
+        focusedBorder: focusedBorder?.copyWith(
+          borderSide: focusedBorder.borderSide.copyWith(color: accent),
+        ),
+        floatingLabelStyle: WidgetStateTextStyle.resolveWith((states) {
+          if (states.contains(WidgetState.error)) {
+            return TextStyle(color: colors.error);
+          }
+          return TextStyle(
+            color: states.contains(WidgetState.focused)
+                ? accent
+                : colors.onSurfaceVariant,
+          );
+        }),
+      ),
+      accent,
+    );
+    if (!enlarged) return field;
+    // Outlined floating labels reserve one line. Keep the whole label and
+    // its optional marker readable above the same input at larger scales.
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        ExcludeSemantics(child: Text(label)),
+        const SizedBox(height: 6),
+        Semantics(label: label, child: field),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) => PopScope(
     canPop: !_saving,
@@ -804,40 +925,46 @@ class _ListEditorState extends ConsumerState<_ListEditor> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            TextFormField(
-              key: const ValueKey('custom-list-name'),
-              controller: _name,
-              enabled: !_saving,
-              maxLength: customListNameLimit,
-              textInputAction: TextInputAction.next,
-              decoration: InputDecoration(
-                labelText: appText(
-                  context,
-                  english: 'List name',
-                  arabic: 'اسم القائمة',
-                ),
+            _field(
+              context,
+              label: appText(
+                context,
+                english: 'List name',
+                arabic: 'اسم القائمة',
               ),
-              validator: (value) => isCustomListNameValid(value ?? '')
-                  ? null
-                  : appText(
-                      context,
-                      english: 'Enter a list name',
-                      arabic: 'اكتب اسمًا للقائمة',
-                    ),
+              editor: (decoration, accent) => TextFormField(
+                key: const ValueKey('custom-list-name'),
+                controller: _name,
+                enabled: !_saving,
+                maxLength: customListNameLimit,
+                textInputAction: TextInputAction.next,
+                cursorColor: accent,
+                decoration: decoration,
+                validator: (value) => isCustomListNameValid(value ?? '')
+                    ? null
+                    : appText(
+                        context,
+                        english: 'Enter a list name',
+                        arabic: 'اكتب اسمًا للقائمة',
+                      ),
+              ),
             ),
-            TextFormField(
-              key: const ValueKey('custom-list-description'),
-              controller: _description,
-              enabled: !_saving,
-              maxLength: customListDescriptionLimit,
-              minLines: 2,
-              maxLines: 4,
-              decoration: InputDecoration(
-                labelText: appText(
-                  context,
-                  english: 'Description (optional)',
-                  arabic: 'الوصف (اختياري)',
-                ),
+            _field(
+              context,
+              label: appText(
+                context,
+                english: 'Description (optional)',
+                arabic: 'الوصف (اختياري)',
+              ),
+              editor: (decoration, accent) => TextFormField(
+                key: const ValueKey('custom-list-description'),
+                controller: _description,
+                enabled: !_saving,
+                maxLength: customListDescriptionLimit,
+                minLines: 2,
+                maxLines: 4,
+                cursorColor: accent,
+                decoration: decoration,
               ),
             ),
             if (_error != null)
