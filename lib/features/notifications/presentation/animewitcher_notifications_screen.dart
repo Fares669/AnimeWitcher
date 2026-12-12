@@ -9,6 +9,7 @@ import '../../../core/account/firestore_rest_client.dart';
 import '../../../core/services/notification_service.dart';
 import '../../../core/utils/request_generation.dart';
 import '../../../core/utils/avatar_image.dart';
+import '../../../core/utils/localized_text.dart';
 import '../../../core/utils/relative_time.dart';
 import '../../../shared/widgets/account_notifications_button.dart';
 import '../../../shared/widgets/app_page_header.dart';
@@ -380,19 +381,37 @@ class _NotificationsState
       final confirm = await showDialog<bool>(
         context: context,
         builder: (context) => AlertDialog(
-          title: const Text('حذف الإشعارات المحددة؟'),
-          content: const Text('لا يمكن التراجع عن هذا الحذف.'),
+          title: Text(
+            appText(
+              context,
+              english: 'Delete selected notifications?',
+              arabic: 'حذف الإشعارات المحددة؟',
+            ),
+          ),
+          content: Text(
+            appText(
+              context,
+              english: 'This deletion cannot be undone.',
+              arabic: 'لا يمكن التراجع عن هذا الحذف.',
+            ),
+          ),
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(context, false),
-              child: const Text('إلغاء'),
+              child: Text(appText(context, english: 'Cancel', arabic: 'إلغاء')),
             ),
             TextButton(
               onPressed: () => Navigator.pop(context, true),
               style: TextButton.styleFrom(
                 foregroundColor: Theme.of(context).colorScheme.error,
               ),
-              child: const Text('حذف المحدد'),
+              child: Text(
+                appText(
+                  context,
+                  english: 'Delete selected',
+                  arabic: 'حذف المحدد',
+                ),
+              ),
             ),
           ],
         ),
@@ -495,7 +514,11 @@ class _NotificationsState
         actions: [
           if (selected != null)
             IconButton(
-              tooltip: 'إلغاء التحديد',
+              tooltip: appText(
+                context,
+                english: 'Cancel selection',
+                arabic: 'إلغاء التحديد',
+              ),
               onPressed: _applyingSelection ? null : _endSelection,
               icon: const Icon(Icons.close_rounded),
             )
@@ -673,13 +696,24 @@ class _InboxSelectionBar extends StatelessWidget {
               children: [
                 Semantics(
                   liveRegion: true,
-                  child: Text(busy ? 'جارٍ تطبيق التغيير…' : 'المحددة: $count'),
+                  child: Text(
+                    appText(
+                      context,
+                      english: busy ? 'Applying changes…' : 'Selected: $count',
+                      arabic: busy ? 'جارٍ تطبيق التغيير…' : 'المحددة: $count',
+                    ),
+                  ),
                 ),
                 if (retry != null)
                   Semantics(
                     liveRegion: true,
                     child: Text(
-                      'تعذّر تنفيذ العملية على الإشعارات المتبقية.',
+                      appText(
+                        context,
+                        english:
+                            'Could not update the remaining notifications.',
+                        arabic: 'تعذّر تنفيذ العملية على الإشعارات المتبقية.',
+                      ),
                       textAlign: TextAlign.center,
                       style: TextStyle(color: colors.error),
                     ),
@@ -692,7 +726,15 @@ class _InboxSelectionBar extends StatelessWidget {
                     TextButton(
                       onPressed: busy ? null : onSelectAll,
                       child: Text(
-                        allLoaded ? 'إلغاء تحديد المعروض' : 'تحديد المعروض',
+                        appText(
+                          context,
+                          english: allLoaded
+                              ? 'Deselect all loaded'
+                              : 'Select all loaded',
+                          arabic: allLoaded
+                              ? 'إلغاء تحديد المعروض'
+                              : 'تحديد المعروض',
+                        ),
                         textAlign: TextAlign.center,
                       ),
                     ),
@@ -700,8 +742,12 @@ class _InboxSelectionBar extends StatelessWidget {
                       onPressed: busy || count == 0
                           ? null
                           : () => onAction(_BulkInboxAction.markViewed),
-                      child: const Text(
-                        'تعيين كمقروء',
+                      child: Text(
+                        appText(
+                          context,
+                          english: 'Mark as read',
+                          arabic: 'تعيين كمقروء',
+                        ),
                         textAlign: TextAlign.center,
                       ),
                     ),
@@ -712,13 +758,20 @@ class _InboxSelectionBar extends StatelessWidget {
                       style: TextButton.styleFrom(
                         foregroundColor: colors.error,
                       ),
-                      child: const Text('حذف', textAlign: TextAlign.center),
+                      child: Text(
+                        appText(context, english: 'Delete', arabic: 'حذف'),
+                        textAlign: TextAlign.center,
+                      ),
                     ),
                     if (retry case final action?)
                       TextButton(
                         onPressed: () => onAction(action),
-                        child: const Text(
-                          'إعادة المحاولة',
+                        child: Text(
+                          appText(
+                            context,
+                            english: 'Retry',
+                            arabic: 'إعادة المحاولة',
+                          ),
                           textAlign: TextAlign.center,
                         ),
                       ),
@@ -911,9 +964,15 @@ class _NotificationRowState extends State<_NotificationRow> {
                         enabled: onAction != null,
                         onSelected: (action) => onAction?.call(item, action),
                         itemBuilder: (_) => [
-                          const PopupMenuItem(
+                          PopupMenuItem(
                             value: 'select',
-                            child: Text('تحديد'),
+                            child: Text(
+                              appText(
+                                context,
+                                english: 'Select',
+                                arabic: 'تحديد',
+                              ),
+                            ),
                           ),
                           if (!item.clicked)
                             const PopupMenuItem(

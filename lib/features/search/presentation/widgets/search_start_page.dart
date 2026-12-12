@@ -254,8 +254,11 @@ class SearchStartPageState extends State<SearchStartPage> {
                             softWrap: false,
                             overflow: TextOverflow.ellipsis,
                           ),
-                          deleteButtonTooltipMessage:
-                              'إزالة «$recent» من عمليات البحث الأخيرة',
+                          deleteButtonTooltipMessage: appText(
+                            context,
+                            english: 'Remove “$recent” from recent searches',
+                            arabic: 'إزالة «$recent» من عمليات البحث الأخيرة',
+                          ),
                           onPressed: () => _useRecent(recent),
                           onDeleted: () => _removeRecent(recent),
                           deleteIcon: const Icon(Icons.close_rounded, size: 16),
@@ -284,9 +287,15 @@ class SearchStartPageState extends State<SearchStartPage> {
                                 Icons.push_pin_rounded,
                                 color: colors.primary,
                               ),
-                              tooltip: pinned
-                                  ? 'إلغاء تثبيت «$recent»'
-                                  : 'تثبيت «$recent»',
+                              tooltip: appText(
+                                context,
+                                english: pinned
+                                    ? 'Unpin “$recent”'
+                                    : 'Pin “$recent”',
+                                arabic: pinned
+                                    ? 'إلغاء تثبيت «$recent»'
+                                    : 'تثبيت «$recent»',
+                              ),
                               onPressed: () => togglePin(recent),
                             ),
                           ],

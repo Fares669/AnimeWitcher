@@ -1765,7 +1765,13 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
 
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content: const Text('تعذّر حفظ التغيير في سجل البحث'),
+        content: Text(
+          appText(
+            context,
+            english: 'Could not save the change to your search history.',
+            arabic: 'تعذّر حفظ التغيير في سجل البحث',
+          ),
+        ),
         action: SnackBarAction(
           label: AppLocalizations.of(context)!.retry,
           onPressed: () {
@@ -1785,8 +1791,14 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     final save = ref.read(recentSearchesProvider.notifier).togglePin(query);
     if (save == null) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('يمكن تثبيت ٣ عمليات بحث فقط. ألغِ تثبيت واحدة أولًا.'),
+        SnackBar(
+          content: Text(
+            appText(
+              context,
+              english: 'You can pin up to 3 searches. Unpin one first.',
+              arabic: 'يمكن تثبيت ٣ عمليات بحث فقط. ألغِ تثبيت واحدة أولًا.',
+            ),
+          ),
         ),
       );
       return;
@@ -1802,12 +1814,26 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
       context: context,
       builder: (context) => AlertDialog(
         title: Text(
-          hasPins ? 'مسح عمليات البحث غير المثبّتة؟' : 'مسح عمليات البحث الأخيرة؟',
+          appText(
+            context,
+            english: hasPins
+                ? 'Clear unpinned searches?'
+                : 'Clear recent searches?',
+            arabic: hasPins
+                ? 'مسح عمليات البحث غير المثبّتة؟'
+                : 'مسح عمليات البحث الأخيرة؟',
+          ),
         ),
         content: Text(
-          hasPins
-              ? 'ستبقى عمليات البحث المثبّتة محفوظةً على هذا الجهاز.'
-              : 'سيُمسح سجل البحث من هذا الجهاز.',
+          appText(
+            context,
+            english: hasPins
+                ? 'Pinned searches will stay on this device.'
+                : 'Search history will be removed from this device.',
+            arabic: hasPins
+                ? 'ستبقى عمليات البحث المثبّتة محفوظةً على هذا الجهاز.'
+                : 'سيُمسح سجل البحث من هذا الجهاز.',
+          ),
         ),
         actions: [
           TextButton(
@@ -1819,7 +1845,15 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
               foregroundColor: Theme.of(context).colorScheme.error,
             ),
             onPressed: () => Navigator.pop(context, true),
-            child: Text(hasPins ? 'مسح غير المثبّت' : l10n.clearAll),
+            child: Text(
+              hasPins
+                  ? appText(
+                      context,
+                      english: 'Clear unpinned',
+                      arabic: 'مسح غير المثبّت',
+                    )
+                  : l10n.clearAll,
+            ),
           ),
         ],
       ),
@@ -1827,7 +1861,15 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     if (confirmed != true || !mounted) return;
     if (!identical(snapshot, ref.read(recentSearchesProvider))) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('تغيّر سجل البحث. راجعه قبل المسح.')),
+        SnackBar(
+          content: Text(
+            appText(
+              context,
+              english: 'Search history changed. Review it before clearing.',
+              arabic: 'تغيّر سجل البحث. راجعه قبل المسح.',
+            ),
+          ),
+        ),
       );
       return;
     }

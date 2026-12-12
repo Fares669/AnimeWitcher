@@ -141,6 +141,7 @@ final class _ControllerFixture extends AnimeWitcherAccountController {
 Future<({ProviderContainer container, _AccountFixture account})> _open(
   WidgetTester tester, {
   double scale = 1,
+  Locale locale = const Locale('ar'),
 }) async {
   tester.view.devicePixelRatio = 1;
   tester.view.physicalSize = scale == 1
@@ -162,7 +163,7 @@ Future<({ProviderContainer container, _AccountFixture account})> _open(
     UncontrolledProviderScope(
       container: container,
       child: MaterialApp(
-        locale: const Locale('ar'),
+        locale: locale,
         supportedLocales: AppLocalizations.supportedLocales,
         localizationsDelegates: AppLocalizations.localizationsDelegates,
         theme: AppTheme.createDarkTheme(null),
@@ -309,4 +310,40 @@ void main() {
     expect(account.writes.length, 2);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+    'English inbox bulk controls localize selection, delete confirmation and retry',
+    (tester) async {
+      final (:account, container: _) = await _open(
+        tester,
+        locale: const Locale('en'),
+      );
+      // The old single-notification menu and its payload are outside this change.
+      await _tap(tester, find.byTooltip('خيارات الإشعار').first);
+      await _tap(tester, find.text('Select'));
+      expect(find.byTooltip('Cancel selection'), findsOneWidget);
+      expect(find.text('Selected: 1'), findsOneWidget);
+      await _tap(tester, find.text('Select all loaded'));
+      expect(find.text('Selected: 3'), findsOneWidget);
+      await _tap(tester, find.text('Deselect all loaded'));
+      await _tap(tester, _row('one'));
+      expect(find.text('Mark as read'), findsOneWidget);
+      await _tap(tester, find.text('Delete'));
+      expect(find.text('Delete selected notifications?'), findsOneWidget);
+      expect(find.text('This deletion cannot be undone.'), findsOneWidget);
+      await _tap(tester, find.text('Cancel'));
+      expect(account.writes, isEmpty);
+      account.failedDelete = _path('one');
+      await _tap(tester, find.text('Delete'));
+      await _tap(tester, find.text('Delete selected'));
+      expect(
+        find.text('Could not update the remaining notifications.'),
+        findsOneWidget,
+      );
+      expect(find.text('Retry'), findsOneWidget);
+      expect(_row('one'), findsOneWidget);
+      expect(account.inbox['inert-a']!.first.actorName, _first);
+    },
+    skip: !AppLocalizations.supportedLocales.contains(const Locale('en')),
+  );
 }

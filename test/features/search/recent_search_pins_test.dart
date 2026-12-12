@@ -5,6 +5,7 @@ import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/core/theme/app_theme.dart';
 import 'package:animewitcher/features/search/data/recent_searches.dart';
 import 'package:animewitcher/features/search/presentation/widgets/search_start_page.dart';
+import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -44,6 +45,7 @@ Future<void> _open(
   ProviderContainer container, {
   ValueChanged<String>? onSelected,
   double textScale = 1,
+  Locale locale = const Locale('ar'),
 }) async {
   tester.view.devicePixelRatio = 1;
   tester.view.physicalSize = const Size(320, 620);
@@ -52,14 +54,14 @@ Future<void> _open(
     UncontrolledProviderScope(
       container: container,
       child: MaterialApp(
+        locale: locale,
+        supportedLocales: AppLocalizations.supportedLocales,
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
         theme: AppTheme.createDarkTheme(null),
         builder: (context, navigator) => MediaQuery(
           data: MediaQuery.of(context)
               .copyWith(textScaler: TextScaler.linear(textScale)),
-          child: Directionality(
-            textDirection: TextDirection.rtl,
-            child: navigator!,
-          ),
+          child: navigator!,
         ),
         home: Scaffold(
           body: Consumer(
@@ -216,4 +218,32 @@ void main() {
     expect(app.read(recentSearchPinsProvider), isEmpty);
     expect(app.read(recentSearchesProvider), isEmpty);
   });
+
+  testWidgets(
+    'English pin and remove controls preserve the exact saved search text',
+    (tester) async {
+      const query = 'ون بيس';
+      final app = _container(_Prefs(['Naruto', query]));
+      final chosen = <String>[];
+      await _open(
+        tester,
+        app,
+        locale: const Locale('en'),
+        onSelected: chosen.add,
+      );
+      expect(find.byTooltip('Pin “$query”'), findsOneWidget);
+      await _tap(tester, _pin(query));
+      expect(find.byTooltip('Unpin “$query”'), findsOneWidget);
+      expect(
+        find.byTooltip('Remove “$query” from recent searches'),
+        findsOneWidget,
+      );
+      expect(find.text('Clear unpinned'), findsOneWidget);
+      expect(app.read(recentSearchPinsProvider), [query]);
+      await _tap(tester, _chip(query));
+      expect(chosen, [query]);
+    },
+    // The feature patch is independently usable on the Arabic-only base.
+    skip: !AppLocalizations.supportedLocales.contains(const Locale('en')),
+  );
 }
