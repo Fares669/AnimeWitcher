@@ -186,7 +186,9 @@ class _SettingsSectionView extends ConsumerWidget {
             // Picked on the row, each theme with its colour, no dialog in
             // between.
             trailing: const SizedBox.shrink(),
-            below: SettingsChoices<AppThemeStyle>(
+            // Theme names have the tile's full inner width as text grows.
+            belowPadding: const EdgeInsetsDirectional.fromSTEB(16, 0, 16, 14),
+            below: SettingsChoices<AppThemeStyle>.appearance(
               values: AppThemeStyle.values,
               selected: sectionRef.watch(appThemeStyleProvider),
               label: (style) => style.label(),

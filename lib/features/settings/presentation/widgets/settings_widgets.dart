@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 
 import '../../../../core/utils/layout_constants.dart';
@@ -69,7 +71,21 @@ class SettingsChoices<T> extends StatelessWidget {
     required this.onSelected,
     this.enabled = true,
     this.swatch,
-  }) : _onboarding = false;
+  }) : _onboarding = false,
+       _appearance = false;
+
+  /// Appearance choices need visible selection and readable labels even in
+  /// narrow panes, without changing ordinary settings or onboarding chips.
+  const SettingsChoices.appearance({
+    super.key,
+    required this.values,
+    required this.selected,
+    required this.label,
+    required this.onSelected,
+    required Color Function(T value) this.swatch,
+  }) : _onboarding = false,
+       _appearance = true,
+       enabled = true;
 
   /// The same selector with the higher-contrast palette of first-run setup.
   const SettingsChoices.onboarding({
@@ -80,9 +96,11 @@ class SettingsChoices<T> extends StatelessWidget {
     required this.onSelected,
     this.enabled = true,
     this.swatch,
-  }) : _onboarding = true;
+  }) : _onboarding = true,
+       _appearance = false;
 
   final bool _onboarding;
+  final bool _appearance;
   final bool enabled;
   final List<T> values;
   final T selected;
@@ -94,7 +112,8 @@ class SettingsChoices<T> extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
     final swatchBorder = _onboarding
         ? Colors.white38
         : colors.onSurface.withValues(alpha: 0.35);
@@ -106,24 +125,39 @@ class SettingsChoices<T> extends StatelessWidget {
     final padding = _onboarding
         ? const EdgeInsets.symmetric(horizontal: 8, vertical: 6)
         : const EdgeInsets.symmetric(horizontal: 6, vertical: 4);
-    return Wrap(
+    const swatchSlot = 20.0;
+    const appearanceLabelPadding = EdgeInsets.symmetric(horizontal: 6);
+    Widget choices({double? labelWidth}) => Wrap(
       spacing: 8,
       runSpacing: 8,
       children: [
         for (final value in values)
           ChoiceChip(
-            avatar: swatch == null
-                ? null
-                : Container(
-                    width: 16,
-                    height: 16,
-                    decoration: BoxDecoration(
-                      color: swatch!(value),
-                      shape: BoxShape.circle,
-                      border: Border.all(color: swatchBorder),
+            avatar: _swatch(value, swatchBorder),
+            avatarBoxConstraints: _appearance
+                ? const BoxConstraints.tightFor(
+                    width: swatchSlot,
+                    height: swatchSlot,
+                  )
+                : null,
+            label: labelWidth == null
+                ? Text(label(value))
+                : ConstrainedBox(
+                    constraints: BoxConstraints(maxWidth: labelWidth),
+                    child: Builder(
+                      builder: (context) => DefaultTextStyle(
+                        // Preserve the chip's own selected/unselected colours
+                        // but let the label wrap instead of fading at one line.
+                        style: DefaultTextStyle.of(context).style,
+                        child: Text(label(value)),
+                      ),
                     ),
                   ),
-            label: Text(label(value)),
+            labelPadding: _appearance ? appearanceLabelPadding : null,
+            materialTapTargetSize: _appearance
+                ? MaterialTapTargetSize.padded
+                : null,
+            visualDensity: _appearance ? VisualDensity.standard : null,
             selected: value == selected,
             onSelected: enabled ? (_) => onSelected(value) : null,
             showCheckmark: false,
@@ -131,6 +165,9 @@ class SettingsChoices<T> extends StatelessWidget {
             selectedColor: colors.primary,
             labelStyle: TextStyle(
               color: value == selected ? selectedLabel : labelColor,
+              fontFamily: _appearance
+                  ? theme.textTheme.labelLarge?.fontFamily
+                  : null,
               fontWeight: FontWeight.w700,
             ),
             side: BorderSide.none,
@@ -140,6 +177,47 @@ class SettingsChoices<T> extends StatelessWidget {
             padding: padding,
           ),
       ],
+    );
+    if (!_appearance) return choices();
+    return LayoutBuilder(
+      builder: (context, bounds) {
+        // RawChip measures its label before reserving room for the swatch
+        // and padding. Fit both measurements to the actual text area so a
+        // newly wrapped label grows the chip rather than getting clipped.
+        final labelWidth =
+            bounds.maxWidth -
+            swatchSlot -
+            padding.horizontal -
+            appearanceLabelPadding.horizontal;
+        return choices(labelWidth: math.max(0.0, labelWidth));
+      },
+    );
+  }
+
+  Widget? _swatch(T value, Color border) {
+    final color = swatch?.call(value);
+    if (color == null) return null;
+    final marked = _appearance && value == selected;
+    final size = _appearance ? 18.0 : 16.0;
+    return Container(
+      width: size,
+      height: size,
+      decoration: BoxDecoration(
+        color: color,
+        shape: BoxShape.circle,
+        border: Border.all(color: border),
+      ),
+      alignment: marked ? Alignment.center : null,
+      child: marked
+          ? Icon(
+              Icons.check_rounded,
+              size: 12,
+              // Use the higher contrast on the swatch itself, not the pill.
+              color: color.computeLuminance() > 0.179
+                  ? Colors.black
+                  : Colors.white,
+            )
+          : null,
     );
   }
 }
@@ -162,6 +240,7 @@ class SettingsTile extends StatefulWidget {
   /// Shown under the row inside the same tile: a row of choices, say, so a
   /// setting with a few values is picked where it is read.
   final Widget? below;
+  final EdgeInsetsGeometry? belowPadding;
 
   const SettingsTile({
     super.key,
@@ -176,6 +255,7 @@ class SettingsTile extends StatefulWidget {
     this.isBeta = false,
     this.focusNode,
     this.below,
+    this.belowPadding,
   });
 
   @override
@@ -352,7 +432,9 @@ class _SettingsTileState extends State<SettingsTile> {
             ),
             if (widget.below case final below?)
               Padding(
-                padding: const EdgeInsetsDirectional.fromSTEB(56, 0, 16, 14),
+                padding:
+                    widget.belowPadding ??
+                    const EdgeInsetsDirectional.fromSTEB(56, 0, 16, 14),
                 child: below,
               ),
           ],
