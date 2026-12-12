@@ -1558,7 +1558,11 @@ class AnimeWitcherPlayerControlsState
       showAnime4k: chromeActions.contains(PlayerChromeAction.anime4k),
       showResize: chromeActions.contains(PlayerChromeAction.resize),
       showSpeed: chromeActions.contains(PlayerChromeAction.playbackSpeed),
-      hasQuality: ref.read(playerControllerProvider).currentStream != null,
+      // The toolbar only needs to know whether a Quality choice exists.
+      // Its actual label is watched separately when the panel is open.
+      hasQuality: ref.watch(
+        playerControllerProvider.select((state) => state.currentStream != null),
+      ),
     );
     return [
       if (chromeActions.contains(PlayerChromeAction.pip))
@@ -1979,12 +1983,6 @@ class AnimeWitcherPlayerControlsState
         ? (playerNotifier.multimediaItem?.title ?? (widget.title ?? ''))
         : controllerTitle;
 
-    final streams = ref.watch(
-      playerControllerProvider.select((s) => s.streams),
-    );
-    final currentStream = ref.watch(
-      playerControllerProvider.select((s) => s.currentStream),
-    );
     final nextEpisode = ref.watch(
       playerControllerProvider.select(
         (s) => !s.showNextEpisodeOverlay
@@ -2181,9 +2179,6 @@ class AnimeWitcherPlayerControlsState
                   _buildUnlockedUI(
                     title: title,
                     episodeLabel: episodeLabel,
-                    streams: streams,
-                    currentStream: currentStream,
-                    showEpisodeList: showEpisodeList,
                     isSeries: isSeries,
                     hasPreviousEpisode: navigation.previous != null,
                     hasNextEpisode: navigation.next != null,
@@ -2508,9 +2503,6 @@ class AnimeWitcherPlayerControlsState
   Widget _buildUnlockedUI({
     required String title,
     String? episodeLabel,
-    List<StreamResult>? streams,
-    StreamResult? currentStream,
-    required bool showEpisodeList,
     required bool isSeries,
     required bool hasPreviousEpisode,
     required bool hasNextEpisode,

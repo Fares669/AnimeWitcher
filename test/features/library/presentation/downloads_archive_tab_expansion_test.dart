@@ -16,6 +16,7 @@ import 'package:background_downloader/background_downloader.dart';
 // Match the application's Material compatibility import.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -379,6 +380,99 @@ void main() {
       expect(_selectionBar, findsOneWidget);
       expect(find.text('1 محدد').hitTestable(), findsOneWidget);
       expect(find.text('2 محدد'), findsNothing);
+      expect(t.takeException(), isNull);
+    },
+    variant: _useIos,
+  );
+
+  testWidgets(
+    'Completed archive titles show both distinguishing Arabic endings at large type',
+    (t) async {
+      const common = 'الرحلة إلى مدينة الجبال';
+      const east = 'شرقًا';
+      const west = 'غربًا';
+      const easternTitle = '$common $east';
+      const westernTitle = '$common $west';
+      await _openDownloads(t, [
+        ..._series(easternTitle, _alphaKey, 2),
+        ..._series(westernTitle, _betaKey, 2),
+      ]);
+      t.view.physicalSize = const Size(640, 1480);
+      t.platformDispatcher.textScaleFactorTestValue = 2.2;
+      await t.pumpAndSettle();
+      await _selectTab(t, completed: true);
+
+      final visibleSuffixes = <bool>[];
+      final clippedTitles = <bool>[];
+      for (final (name, suffix) in [
+        (easternTitle, east),
+        (westernTitle, west),
+      ]) {
+        final label = find.text(name);
+        await t.ensureVisible(label);
+        await t.pumpAndSettle();
+        final render = t.renderObject<RenderParagraph>(label);
+        final boxes = render.getBoxesForSelection(
+          TextSelection(
+            baseOffset: name.length - suffix.length,
+            extentOffset: name.length,
+          ),
+        );
+        final visible =
+            boxes.isNotEmpty &&
+            boxes.every(
+              (box) =>
+                  box.left >= -.5 &&
+                  box.top >= -.5 &&
+                  box.right <= render.size.width + .5 &&
+                  box.bottom <= render.size.height + .5,
+            );
+        visibleSuffixes.add(visible);
+        clippedTitles.add(render.didExceedMaxLines);
+        debugPrint(
+          'DOWNLOAD_ARCHIVE_TITLE suffix=$suffix visible=$visible '
+          'clipped=${render.didExceedMaxLines} size=${render.size} '
+          'boxes=${boxes.length}',
+        );
+        expect(label.hitTestable(), findsOneWidget);
+      }
+      expect(visibleSuffixes, [true, true]);
+      expect(clippedTitles, [false, false]);
+
+      final easternLabel = find.text(easternTitle);
+      await t.ensureVisible(easternLabel);
+      await t.pumpAndSettle();
+      await _tapTitle(t, easternTitle);
+      expect(_chapter(_alphaKey, 1), findsOneWidget);
+      expect(_chapter(_betaKey, 1), findsNothing);
+      await _tapTitle(t, easternTitle);
+      expect(_chapter(_alphaKey, 1), findsNothing);
+      expect(t.takeException(), isNull);
+    },
+    variant: _useIos,
+  );
+
+  testWidgets(
+    'Completed archive titles retain their compact normal line budget and expand',
+    (t) async {
+      await _openDownloads(t, _series(_alpha, _alphaKey, 2));
+      t.view.physicalSize = const Size(640, 1480);
+      t.platformDispatcher.textScaleFactorTestValue = 1;
+      await t.pumpAndSettle();
+      await _selectTab(t, completed: true);
+      final label = find.text(_alpha).hitTestable();
+      final title = t.renderObject<RenderParagraph>(label);
+      final tile = find.ancestor(of: label, matching: find.byType(ListTile));
+      debugPrint(
+        'DOWNLOAD_ARCHIVE_TITLE_NORMAL title=${title.size} '
+        'tile=${t.getSize(tile)}',
+      );
+      expect(t.widget<Text>(label).maxLines, 2);
+      expect(title.didExceedMaxLines, isFalse);
+      await _tapTitle(t, _alpha);
+      expect(_chapter(_alphaKey, 1).hitTestable(), findsOneWidget);
+      await _tapTitle(t, _alpha);
+      expect(_chapter(_alphaKey, 1), findsNothing);
       expect(t.takeException(), isNull);
     },
     variant: _useIos,

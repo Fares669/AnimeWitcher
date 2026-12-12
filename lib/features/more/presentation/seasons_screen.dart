@@ -274,15 +274,17 @@ class SeasonListTitle extends StatelessWidget {
   }
 }
 
-/// Loading counterpart of [SeasonListTitle]. It reserves the same vertical
-/// slot so the grid does not jump when the real season/year string arrives.
+/// Loading counterpart of [SeasonListTitle]. It reserves one scaled headline
+/// line while the real season/year string is still unknown.
 class SeasonListTitleSkeleton extends StatelessWidget {
   const SeasonListTitleSkeleton({super.key});
 
   @override
   Widget build(BuildContext context) {
     final style = Theme.of(context).textTheme.titleLarge;
-    final height = (style?.fontSize ?? 22) * (style?.height ?? 1.2);
+    final fontSize = MediaQuery.textScalerOf(context)
+        .scale(style?.fontSize ?? 22);
+    final height = fontSize * (style?.height ?? 1.2);
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
       child: Align(

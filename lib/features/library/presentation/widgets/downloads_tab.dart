@@ -1657,6 +1657,7 @@ class _GroupedDownloadTileState extends ConsumerState<_GroupedDownloadTile> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final largeType = MediaQuery.textScalerOf(context).scale(14) > 18;
     final firstItem = items.first;
     final selecting = widget.selectedIds.isNotEmpty;
     final anySelected = items.any(
@@ -1666,6 +1667,102 @@ class _GroupedDownloadTileState extends ConsumerState<_GroupedDownloadTile> {
       (item) => widget.selectedIds.contains(item.id),
     );
     final isManga = firstItem.mediaKind == DownloadMediaKind.mangaChapter;
+
+    final title = Text(
+      firstItem.item.title,
+      style: theme.textTheme.titleMedium?.copyWith(
+        fontWeight: FontWeight.bold,
+        color: theme.colorScheme.primary,
+      ),
+      maxLines: largeType ? null : 2,
+      overflow: largeType ? TextOverflow.clip : TextOverflow.ellipsis,
+    );
+    final summary = Row(
+      textDirection: TextDirection.ltr,
+      children: [
+        _posterFor(_remotePosterUrl, theme.dividerColor),
+        const SizedBox(width: LayoutConstants.spacingMd),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (!largeType) ...[title, const SizedBox(height: 4)],
+              Row(
+                children: [
+                  Icon(
+                    Icons.library_books_rounded,
+                    size: 14,
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                  const SizedBox(width: 4),
+                  Flexible(
+                    child: Text(
+                      completedDownloadUnitCountLabel(
+                        kind: firstItem.mediaKind,
+                        count: items.length,
+                      ),
+                      // The card stays poster-left, but an Arabic count
+                      // needs its own RTL paragraph for number/noun order.
+                      textDirection: TextDirection.rtl,
+                      textAlign: TextAlign.left,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(width: LayoutConstants.spacingSm),
+        ValueListenableBuilder<bool>(
+          valueListenable: _deleteGuard,
+          builder: (_, busy, _) => IconButton(
+            focusNode: _deleteButtonFocus,
+            tooltip: selecting
+                ? allSelected
+                      ? appText(
+                          context,
+                          english: 'Deselect group',
+                          arabic: 'إلغاء تحديد المجموعة',
+                        )
+                      : appText(
+                          context,
+                          english: 'Select group',
+                          arabic: 'تحديد المجموعة',
+                        )
+                : appText(
+                    context,
+                    english: 'Delete downloads for ${firstItem.item.title}',
+                    arabic: 'حذف تنزيلات ${firstItem.item.title}',
+                  ),
+            icon: Icon(
+              selecting
+                  ? allSelected
+                        ? Icons.check_circle_rounded
+                        : anySelected
+                        ? Icons.remove_circle_outline_rounded
+                        : Icons.radio_button_unchecked_rounded
+                  : Icons.delete_outline_rounded,
+            ),
+            onPressed: widget.selectedIds.isNotEmpty
+                ? () => widget.onToggleGroupSelection(items)
+                : busy
+                ? null
+                : () => _confirmDeleteAll(context, ref),
+            color: selecting
+                ? theme.colorScheme.primary
+                : theme.colorScheme.error.withValues(alpha: 0.8),
+            visualDensity: VisualDensity.standard,
+            constraints: const BoxConstraints(
+              minWidth: kMinInteractiveDimension,
+              minHeight: kMinInteractiveDimension,
+            ),
+          ),
+        ),
+      ],
+    );
 
     final card = Card(
       margin: EdgeInsets.zero,
@@ -1697,100 +1794,17 @@ class _GroupedDownloadTileState extends ConsumerState<_GroupedDownloadTile> {
         title: GestureDetector(
           behavior: HitTestBehavior.opaque,
           onLongPress: () => widget.onToggleGroupSelection(items),
-          child: Row(
-            textDirection: TextDirection.ltr,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              _posterFor(_remotePosterUrl, theme.dividerColor),
-              const SizedBox(width: LayoutConstants.spacingMd),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      firstItem.item.title,
-                      style: theme.textTheme.titleMedium?.copyWith(
-                        fontWeight: FontWeight.bold,
-                        color: theme.colorScheme.primary,
-                      ),
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    const SizedBox(height: 4),
-                    Row(
-                      children: [
-                        Icon(
-                          Icons.library_books_rounded,
-                          size: 14,
-                          color: theme.colorScheme.onSurfaceVariant,
-                        ),
-                        const SizedBox(width: 4),
-                        Flexible(
-                          child: Text(
-                            completedDownloadUnitCountLabel(
-                              kind: firstItem.mediaKind,
-                              count: items.length,
-                            ),
-                            // The card stays poster-left, but an Arabic count
-                            // needs its own RTL paragraph for number/noun order.
-                            textDirection: TextDirection.rtl,
-                            textAlign: TextAlign.left,
-                            style: theme.textTheme.bodySmall?.copyWith(
-                              color: theme.colorScheme.onSurfaceVariant,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(width: LayoutConstants.spacingSm),
-              ValueListenableBuilder<bool>(
-                valueListenable: _deleteGuard,
-                builder: (_, busy, _) => IconButton(
-                  focusNode: _deleteButtonFocus,
-                  tooltip: selecting
-                      ? allSelected
-                            ? appText(
-                                context,
-                                english: 'Deselect group',
-                                arabic: 'إلغاء تحديد المجموعة',
-                              )
-                            : appText(
-                                context,
-                                english: 'Select group',
-                                arabic: 'تحديد المجموعة',
-                              )
-                      : appText(
-                          context,
-                          english:
-                              'Delete downloads for ${firstItem.item.title}',
-                          arabic: 'حذف تنزيلات ${firstItem.item.title}',
-                        ),
-                  icon: Icon(
-                    selecting
-                        ? allSelected
-                              ? Icons.check_circle_rounded
-                              : anySelected
-                              ? Icons.remove_circle_outline_rounded
-                              : Icons.radio_button_unchecked_rounded
-                        : Icons.delete_outline_rounded,
-                  ),
-                  onPressed: widget.selectedIds.isNotEmpty
-                      ? () => widget.onToggleGroupSelection(items)
-                      : busy
-                      ? null
-                      : () => _confirmDeleteAll(context, ref),
-                  color: selecting
-                      ? theme.colorScheme.primary
-                      : theme.colorScheme.error.withValues(alpha: 0.8),
-                  visualDensity: VisualDensity.standard,
-                  constraints: const BoxConstraints(
-                    minWidth: kMinInteractiveDimension,
-                    minHeight: kMinInteractiveDimension,
-                  ),
-                ),
-              ),
+              // Give enlarged titles the whole header width instead of
+              // squeezing them between the poster and action button.
+              if (largeType) ...[
+                title,
+                const SizedBox(height: LayoutConstants.spacingSm),
+              ],
+              summary,
             ],
           ),
         ),

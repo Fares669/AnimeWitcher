@@ -400,6 +400,13 @@ class _SettingsSectionView extends ConsumerWidget {
                 arabic: 'أولوية الجودة',
               ),
               subtitle: settings.streamQualityPriority.join(' ← '),
+              // Keep each quality code intact without combining them into a
+              // single left-to-right run inside the Arabic priority list.
+              displaySubtitle: Directionality.of(context) == TextDirection.rtl
+                  ? settings.streamQualityPriority
+                        .map((quality) => '\u2068$quality\u2069')
+                        .join(' ← ')
+                  : null,
               onTap: () => showStreamQualityPriorityDialog(
                 routeContext,
                 ref,

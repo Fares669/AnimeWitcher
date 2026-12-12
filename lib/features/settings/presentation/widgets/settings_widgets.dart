@@ -228,6 +228,10 @@ class SettingsTile extends StatefulWidget {
   final String title;
   final String? subtitle;
 
+  /// Optional visual formatting of [subtitle], with the original wording
+  /// retained for assistive technology and value-pill placement.
+  final String? displaySubtitle;
+
   /// Keeps explanatory text under the title, even when it is short enough to
   /// otherwise be treated as a current value in a trailing pill.
   final bool subtitleIsDescription;
@@ -251,6 +255,7 @@ class SettingsTile extends StatefulWidget {
     this.leading,
     required this.title,
     this.subtitle,
+    this.displaySubtitle,
     this.subtitleIsDescription = false,
     this.trailing,
     this.onTap,
@@ -326,6 +331,10 @@ class _SettingsTileState extends State<SettingsTile> {
     // sizes the title and value need the same column so neither is clipped.
     final valuePill =
         _showsValuePill && MediaQuery.textScalerOf(context).scale(14) < 20;
+    final subtitle = widget.displaySubtitle ?? widget.subtitle;
+    final subtitleSemanticsLabel = widget.displaySubtitle == null
+        ? null
+        : widget.subtitle;
     final colors = Theme.of(context).colorScheme;
     final primary = colors.primary;
     final onSurface = colors.onSurface;
@@ -433,7 +442,8 @@ class _SettingsTileState extends State<SettingsTile> {
                         ? Padding(
                             padding: const EdgeInsets.only(top: 2),
                             child: Text(
-                              widget.subtitle!,
+                              subtitle!,
+                              semanticsLabel: subtitleSemanticsLabel,
                               style: Theme.of(context).textTheme.bodySmall
                                   ?.copyWith(
                                     color: Theme.of(context)
@@ -445,7 +455,10 @@ class _SettingsTileState extends State<SettingsTile> {
                           )
                         : null,
                     trailing: valuePill
-                        ? _ValuePill(text: widget.subtitle!)
+                        ? _ValuePill(
+                            text: subtitle!,
+                            semanticsLabel: subtitleSemanticsLabel,
+                          )
                         : widget.trailing ??
                               (widget.onTap == null
                                   ? null
@@ -478,9 +491,10 @@ class _SettingsTileState extends State<SettingsTile> {
 
 /// A setting's current value, at the end of its row.
 class _ValuePill extends StatelessWidget {
-  const _ValuePill({required this.text});
+  const _ValuePill({required this.text, this.semanticsLabel});
 
   final String text;
+  final String? semanticsLabel;
 
   @override
   Widget build(BuildContext context) {
@@ -494,6 +508,7 @@ class _ValuePill extends StatelessWidget {
       ),
       child: Text(
         text,
+        semanticsLabel: semanticsLabel,
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
         style: Theme.of(context).textTheme.bodySmall

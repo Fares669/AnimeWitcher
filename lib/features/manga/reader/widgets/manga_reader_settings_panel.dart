@@ -1,6 +1,7 @@
 import 'dart:ui' show SemanticsRole;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderAbstractViewport;
 
 import '../manga_reader_settings.dart';
 
@@ -112,6 +113,10 @@ class _MangaReaderSettingsPanelState extends State<MangaReaderSettingsPanel> {
   // Retain offsets between tabs, but not when the panel is closed and reopened.
   final _tabStorage = PageStorageBucket();
   final _focus = FocusScopeNode(debugLabel: 'Manga reader settings');
+  final _tabAnchors = <MangaReaderPanelTab, GlobalKey>{
+    for (final tab in MangaReaderPanelTab.values) tab: GlobalKey(),
+  };
+  (double, double, TextDirection, MangaReaderPanelTab)? _tabStripLayout;
 
   @override
   void initState() {
@@ -182,6 +187,32 @@ class _MangaReaderSettingsPanelState extends State<MangaReaderSettingsPanel> {
     );
   }
 
+  void _revealActiveTab() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final anchor = _tabAnchors[_tab]?.currentContext;
+      if (anchor == null) return;
+      final strip = Scrollable.maybeOf(anchor, axis: Axis.horizontal);
+      final target = anchor.findRenderObject();
+      final viewport = RenderAbstractViewport.maybeOf(target);
+      if (strip == null || target == null || viewport == null) return;
+
+      final position = strip.position;
+      if (!position.hasContentDimensions ||
+          position.isScrollingNotifier.value) {
+        return;
+      }
+      // Move only enough to reveal the active tab, without requesting focus
+      // or resetting the vertical position of the settings panel.
+      final start = viewport.getOffsetToReveal(target, 0).offset;
+      final end = viewport.getOffsetToReveal(target, 1).offset;
+      final offset = (end > start ? start : position.pixels.clamp(end, start))
+          .clamp(position.minScrollExtent, position.maxScrollExtent)
+          .toDouble();
+      if ((position.pixels - offset).abs() > 0.5) position.jumpTo(offset);
+    });
+  }
+
   Widget _tabs(BuildContext context) {
     final tabs = <(MangaReaderPanelTab, String)>[
       (MangaReaderPanelTab.mode, _t('Reading mode', 'وضع القراءة')),
@@ -196,6 +227,12 @@ class _MangaReaderSettingsPanelState extends State<MangaReaderSettingsPanel> {
         // cannot fit: retain full words and allow horizontal tab traversal.
         final scroll = box.maxWidth < em * 9.5;
         final weighted = box.maxWidth < em * 13.5;
+        final layout = scroll
+            ? (box.maxWidth, em, Directionality.of(context), _tab)
+            : null;
+        // Don't undo manual browsing after an unrelated settings rebuild.
+        if (layout != null && layout != _tabStripLayout) _revealActiveTab();
+        _tabStripLayout = layout;
         final bar = Semantics(
           role: SemanticsRole.tabBar,
           container: true,
@@ -206,6 +243,7 @@ class _MangaReaderSettingsPanelState extends State<MangaReaderSettingsPanel> {
               for (final (tab, label) in tabs)
                 if (scroll)
                   Padding(
+                    key: _tabAnchors[tab],
                     padding: const EdgeInsets.symmetric(horizontal: 8),
                     child: _tabButton(tab, label),
                   )
