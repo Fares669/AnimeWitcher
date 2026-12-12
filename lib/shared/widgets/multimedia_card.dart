@@ -196,7 +196,7 @@ class MultimediaCard extends StatelessWidget {
   final CatalogCardAiring? _airingTiming;
   final DateTime Function() _airingClock;
 
-  /// Optional yellow badge at the top-right (`مدبلج`, relation, …).
+  /// Optional theme-accent badge at the top-right (`مدبلج`, relation, …).
   final String? posterBadge;
 
   /// MyAnimeList id, used only to find replacement artwork when the
@@ -452,10 +452,14 @@ class MultimediaCard extends StatelessWidget {
     );
   }
 
-  Widget _buildYellowBadge(BuildContext context, String text) {
+  Widget _buildPrimaryBadge(
+    BuildContext context,
+    String text, {
+    bool countdown = false,
+  }) {
     final colors = Theme.of(context).colorScheme;
     return Container(
-      constraints: const BoxConstraints(maxWidth: 108),
+      constraints: countdown ? null : const BoxConstraints(maxWidth: 108),
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
       decoration: BoxDecoration(
         color: colors.primary,
@@ -463,13 +467,15 @@ class MultimediaCard extends StatelessWidget {
       ),
       child: Text(
         text,
-        maxLines: 1,
+        maxLines: countdown ? 2 : 1,
         overflow: TextOverflow.ellipsis,
+        textDirection: countdown ? TextDirection.rtl : null,
+        textAlign: countdown ? TextAlign.right : null,
         style: TextStyle(
           color: colors.onPrimary,
-          fontSize: 11,
-          height: 1.1,
-          fontWeight: FontWeight.w800,
+          fontSize: countdown ? 12 : 11,
+          height: countdown ? null : 1.1,
+          fontWeight: countdown ? FontWeight.w700 : FontWeight.w800,
         ),
       ),
     );
@@ -525,13 +531,13 @@ class MultimediaCard extends StatelessWidget {
             Positioned(
               top: 6,
               right: 6,
-              child: _buildYellowBadge(context, cornerBadge),
+              child: _buildPrimaryBadge(context, cornerBadge),
             ),
           if (badgeText != null)
             Positioned(
               right: 6,
               bottom: 6,
-              child: _buildYellowBadge(context, badgeText),
+              child: _buildPrimaryBadge(context, badgeText),
             )
           else if (posterAiring != null)
             Positioned(
@@ -540,29 +546,10 @@ class MultimediaCard extends StatelessWidget {
               bottom: 6,
               child: Align(
                 alignment: Alignment.centerRight,
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    color: const Color(0xB3000000),
-                    borderRadius: BorderRadius.circular(6),
-                  ),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 6,
-                      vertical: 3,
-                    ),
-                    child: Text(
-                      posterAiring,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      textDirection: TextDirection.rtl,
-                      textAlign: TextAlign.right,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 12,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                  ),
+                child: _buildPrimaryBadge(
+                  context,
+                  posterAiring,
+                  countdown: true,
                 ),
               ),
             )

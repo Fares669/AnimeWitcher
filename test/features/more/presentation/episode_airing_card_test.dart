@@ -13,6 +13,7 @@ import 'package:animewitcher/shared/widgets/multimedia_card.dart';
 import 'package:dio/dio.dart' show CancelToken;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -92,6 +93,7 @@ Future<void> _show(
   Widget child, {
   bool wide = false,
   _ScheduleFixture? schedule,
+  ValueNotifier<ThemeData>? activeTheme,
 }) async {
   final initialPlatform = debugDefaultTargetPlatformOverride;
   final initialFallback = artworkFallbackEnabled.value;
@@ -112,14 +114,20 @@ Future<void> _show(
     tester.view.reset();
   });
   await useDiscoveryFonts(tester);
-  final app = MaterialApp(
+  Widget buildApp(ThemeData theme) => MaterialApp(
     debugShowCheckedModeBanner: false,
     locale: const Locale('ar'),
     localizationsDelegates: AppLocalizations.localizationsDelegates,
     supportedLocales: AppLocalizations.supportedLocales,
-    theme: AppTheme.createDarkTheme(null),
+    theme: theme,
     home: child,
   );
+  final app = activeTheme == null
+      ? buildApp(AppTheme.createDarkTheme(null))
+      : ValueListenableBuilder<ThemeData>(
+          valueListenable: activeTheme,
+          builder: (_, theme, _) => buildApp(theme),
+        );
   await tester.pumpWidget(
     RepaintBoundary(
       key: phoneRegion,
@@ -156,7 +164,86 @@ Widget _newEpisodes(List<MultimediaItem> items, {bool openAll = false}) {
   );
 }
 
+({Color fill, Color text}) _paintedBadge(WidgetTester tester, Finder label) {
+  final background = tester
+      .element(label)
+      .findAncestorWidgetOfExactType<DecoratedBox>()!;
+  return (
+    fill: (background.decoration as BoxDecoration).color!,
+    text: tester.renderObject<RenderParagraph>(label).text.style!.color!,
+  );
+}
+
+double _badgeContrast(({Color fill, Color text}) badge) {
+  final a = badge.fill.computeLuminance();
+  final b = badge.text.computeLuminance();
+  return a > b ? (a + 0.05) / (b + 0.05) : (b + 0.05) / (a + 0.05);
+}
+
 void main() {
+  testWidgets(
+    'Airing cards: Broadcast badge tracks episode colors across themes',
+    (tester) async {
+      final now = DateTime.now();
+      final schedule = _ScheduleFixture([
+        _item(
+          'موعد البث القادم',
+          nextAiring: _schedule(now.add(const Duration(hours: 5, minutes: 20))),
+        ),
+        _item('مرجع رقم الحلقة', episode: 'الحلقة ١٠'),
+        _item('موعد غير متوفر', year: 2001),
+      ]);
+      final amber = AppTheme.createPaletteTheme(AppTheme.amberPalette);
+      final ocean = AppTheme.createPaletteTheme(AppTheme.oceanPalette);
+      final activeTheme = ValueNotifier(amber);
+      addTearDown(activeTheme.dispose);
+      await _show(
+        tester,
+        const BroadcastScheduleScreen(),
+        schedule: schedule,
+        activeTheme: activeTheme,
+      );
+      final countdown = _onCard('موعد البث القادم', find.text(_hours));
+      final episodeBadge = _onCard('مرجع رقم الحلقة', find.text('الحلقة ١٠'));
+      final firstCountdown = tester.element(countdown);
+      final samples = <({Color fill, Color text})>[];
+      for (final (themeName, theme) in [('amber', amber), ('ocean', ocean)]) {
+        activeTheme.value = theme;
+        await tester.pumpAndSettle();
+        expect(tester.element(countdown), same(firstCountdown));
+        expect(tester.widget<Text>(countdown).textDirection, TextDirection.rtl);
+        expect(tester.widget<Text>(countdown).maxLines, 2);
+        final expected = (
+          fill: theme.colorScheme.primary,
+          text: theme.colorScheme.onPrimary,
+        );
+        final reference = _paintedBadge(tester, episodeBadge);
+        final airing = _paintedBadge(tester, countdown);
+        expect(reference, expected);
+        expect(_badgeContrast(reference), greaterThanOrEqualTo(4.5));
+        expect(
+          _onCard('موعد غير متوفر', find.textContaining('بعد ')),
+          findsNothing,
+        );
+        expect(find.text('2001'), findsNothing);
+        samples.add(airing);
+        debugPrint(
+          'BROADCAST_BADGE $themeName fill=${airing.fill} text=${airing.text} '
+          'referenceContrast=${_badgeContrast(reference).toStringAsFixed(2)}:1',
+        );
+        await captureDiscovery(tester, 'broadcast-badge-$themeName');
+      }
+      expect(samples, [
+        (fill: amber.colorScheme.primary, text: amber.colorScheme.onPrimary),
+        (fill: ocean.colorScheme.primary, text: ocean.colorScheme.onPrimary),
+      ]);
+      for (final sample in samples) {
+        expect(_badgeContrast(sample), greaterThanOrEqualTo(4.5));
+      }
+      expect(schedule.requested, hasLength(1));
+    },
+  );
+
   for (final wide in [false, true]) {
     testWidgets('Airing cards: Broadcast replaces its year at wide=$wide', (
       tester,
