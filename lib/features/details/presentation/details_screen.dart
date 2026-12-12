@@ -214,23 +214,27 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
       libraryReadState == DetailsLibraryReadState.loading ||
       libraryReadState == DetailsLibraryReadState.unavailable;
 
+  String _checkingListLabel(BuildContext context) => appText(
+    context,
+    english: 'Checking list…',
+    arabic: 'جارٍ التحقق من القائمة…',
+  );
+
+  String _retryListLabel(BuildContext context) => appText(
+    context,
+    english: 'Retry list check',
+    arabic: 'أعد التحقق من القائمة',
+  );
+
   ({String label, IconData icon, VoidCallback? onPressed})?
   _libraryLookupAction(BuildContext context) => switch (libraryReadState) {
     DetailsLibraryReadState.loading => (
-      label: appText(
-        context,
-        english: 'Checking list…',
-        arabic: 'جارٍ التحقق من القائمة…',
-      ),
+      label: _checkingListLabel(context),
       icon: Icons.hourglass_empty_rounded,
       onPressed: null,
     ),
     DetailsLibraryReadState.unavailable => (
-      label: appText(
-        context,
-        english: 'Retry list check',
-        arabic: 'أعد التحقق من القائمة',
-      ),
+      label: _retryListLabel(context),
       icon: Icons.refresh_rounded,
       onPressed: retryLibraryRead,
     ),
@@ -261,6 +265,12 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
     required Color foregroundColor,
     Color? fallbackColor,
   }) {
+    final readableMembership = isAnimeWitcherAccountItem(item);
+    final addToList = appText(
+      context,
+      english: 'Add to list',
+      arabic: 'أضف لقائمة',
+    );
     final lookup = _libraryLookupAction(context);
     final knownCategory = lookup == null ? null : knownLibraryCategory;
     final membership = libraryMembership;
@@ -286,12 +296,22 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
         (item.provider == Anime3rbProvider.id &&
             ref.read(anime3rbLibraryServiceProvider).isItemPending(item.url));
     return DetailsHeroActionRow(
+      readablePrimaryLabels: readableMembership
+          ? [
+              addToList,
+              _checkingListLabel(context),
+              _retryListLabel(context),
+              for (final category in LibraryCategory.values)
+                _libraryCategoryLabel(context, category),
+            ]
+          : const [],
       children: [
         if (knownCategory != null)
           DetailsHeroPill(
             fallbackColor: fallbackColor,
+            readableLabel: readableMembership,
             label: category == null
-                ? appText(context, english: 'Add to list', arabic: 'أضف لقائمة')
+                ? addToList
                 : _libraryCategoryLabel(context, category),
             icon: category == null
                 ? Icons.bookmark_border_rounded
@@ -301,14 +321,16 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
         else if (lookup != null)
           DetailsHeroPill(
             fallbackColor: fallbackColor,
+            readableLabel: readableMembership,
             label: lookup.label,
             icon: lookup.icon,
             onPressed: lookup.onPressed,
           )
         else
           DetailsHeroLibraryMenu(
+            readableLabel: readableMembership,
             label: category == null
-                ? appText(context, english: 'Add to list', arabic: 'أضف لقائمة')
+                ? addToList
                 : '${_libraryCategoryLabel(context, category)}${pending ? ' · معلّق' : ''}',
             icon: category == null
                 ? Icons.bookmark_border_rounded
@@ -333,7 +355,10 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
             tooltip: favoriteStatus,
             icon: lookup.icon,
             onPressed: lookup.onPressed,
-          ),
+          )
+        else if (readableMembership)
+          // Hold the favorite's space without suggesting an unfilled heart.
+          const SizedBox.square(dimension: kDetailsHeroActionHeight),
         if (animeWitcherAnimeCommentTarget(item) case final target?)
           DetailsHeroIconButton(
             icon: Icons.chat_bubble_outline_rounded,
@@ -460,14 +485,15 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
   }
 
   String _libraryCategoryLabel(BuildContext context, LibraryCategory category) {
-    return switch (category) {
-      LibraryCategory.favorite => 'مفضلة',
-      LibraryCategory.watching => 'أشاهده حاليًا',
-      LibraryCategory.continueLater => 'أكملها لاحقًا',
-      LibraryCategory.planToWatch => 'أرغب بمشاهدته',
-      LibraryCategory.completed => 'تمت مشاهدته',
-      LibraryCategory.notInterested => 'لا أرغب بمشاهدته',
+    final (english, arabic) = switch (category) {
+      LibraryCategory.favorite => ('Favorite', 'مفضلة'),
+      LibraryCategory.watching => ('Watching', 'أشاهده حاليًا'),
+      LibraryCategory.continueLater => ('Continue later', 'أكملها لاحقًا'),
+      LibraryCategory.planToWatch => ('Want to watch', 'أرغب بمشاهدته'),
+      LibraryCategory.completed => ('Watched', 'تمت مشاهدته'),
+      LibraryCategory.notInterested => ('Not interested', 'لا أرغب بمشاهدته'),
     };
+    return appText(context, english: english, arabic: arabic);
   }
 
   IconData _libraryCategoryIcon(LibraryCategory category) {
@@ -510,7 +536,11 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
       items.add(
         AppleNativeMenuItem(
           value: _removeLibraryAction,
-          label: 'إزالة من القائمة',
+          label: appText(
+            context,
+            english: 'Remove from list',
+            arabic: 'إزالة من القائمة',
+          ),
           systemImage: 'trash',
           icon: Icons.delete_outline_rounded,
           destructive: true,

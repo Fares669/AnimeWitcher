@@ -6,6 +6,8 @@
 /// buttons.
 library;
 
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
@@ -25,11 +27,100 @@ const double kDetailsHeroActionHeight = 46;
 /// behind carries the colour.
 const Color kDetailsHeroGlassFallback = Color(0x73000000);
 
-/// Keep the list and utility actions on one line without losing tap area.
+const _membershipLabelStyle = TextStyle(
+  fontSize: 14.5,
+  fontWeight: FontWeight.w500,
+);
+const _membershipPadding = 8.0;
+const _membershipIconWidth = 19.0;
+const _membershipIconGap = 4.0;
+const kDetailsHeroPillTrailingSize = 20.0;
+const _membershipWidthWithoutTrailing =
+    2 * _membershipPadding + _membershipIconWidth + _membershipIconGap + 2;
+const _membershipTrailingSpace =
+    kDetailsHeroPillTrailingSize + _membershipIconGap;
+
+double _membershipLabelWidth(BuildContext context, String text) {
+  final painter = TextPainter(
+    text: TextSpan(
+      text: text,
+      style: DefaultTextStyle.of(context).style.merge(_membershipLabelStyle),
+    ),
+    locale: Localizations.maybeLocaleOf(context),
+    textDirection: Directionality.of(context),
+    textScaler: MediaQuery.textScalerOf(context),
+  )..layout();
+  final width = painter.maxIntrinsicWidth.ceilToDouble();
+  painter.dispose();
+  return width;
+}
+
+/// Keep the list and utility actions on one line when there is room.
 class DetailsHeroActionRow extends StatelessWidget {
-  const DetailsHeroActionRow({super.key, required this.children});
+  const DetailsHeroActionRow({
+    super.key,
+    required this.children,
+    this.readablePrimaryLabels = const [],
+  });
 
   final List<Widget> children;
+
+  /// States that share one primary pill width. Empty retains compact ellipsis.
+  final List<String> readablePrimaryLabels;
+
+  Widget _readableRow(BuildContext context, double width) {
+    final minimumPrimaryWidth =
+        _membershipLabelWidth(context, readablePrimaryLabels.join('\n')) +
+        _membershipWidthWithoutTrailing;
+    final preferredPrimaryWidth =
+        minimumPrimaryWidth + _membershipTrailingSpace;
+
+    const minTarget = 44.0;
+    const minGap = 4.0;
+    final count = children.length - 1;
+    if (width < minimumPrimaryWidth + count * (minTarget + minGap)) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          SizedBox(
+            width: math.min(width, preferredPrimaryWidth),
+            child: children.first,
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: children.skip(1).toList(growable: false),
+          ),
+        ],
+      );
+    }
+
+    final iconWidth =
+        width <
+            minimumPrimaryWidth + count * (kDetailsHeroActionHeight + minGap)
+        ? minTarget
+        : kDetailsHeroActionHeight;
+    final primaryWidth = math.min(
+      preferredPrimaryWidth,
+      width - count * (iconWidth + minGap),
+    );
+    final gap = ((width - primaryWidth - count * iconWidth) / count).clamp(
+      minGap,
+      12.0,
+    );
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        SizedBox(width: primaryWidth, child: children.first),
+        for (final action in children.skip(1)) ...[
+          SizedBox(width: gap),
+          SizedBox(width: iconWidth, child: action),
+        ],
+      ],
+    );
+  }
 
   @override
   Widget build(BuildContext context) => LayoutBuilder(
@@ -38,6 +129,9 @@ class DetailsHeroActionRow extends StatelessWidget {
       if (children.length == 1) return children.first;
       final count = children.length - 1;
       final width = constraints.maxWidth;
+      if (width.isFinite && readablePrimaryLabels.isNotEmpty) {
+        return _readableRow(context, width);
+      }
       const minTarget = 44.0;
       const minGap = 4.0;
       final minWidth = children.length * minTarget + count * minGap;
@@ -193,11 +287,13 @@ class DetailsHeroPill extends StatelessWidget {
     this.trailing,
     this.tooltip,
     this.fallbackColor,
+    this.readableLabel = false,
   });
 
   final String label;
   final IconData icon;
   final VoidCallback? onPressed;
+  final bool readableLabel;
 
   /// Fills the glyph and tints it, the way a chosen row in a menu is marked.
   final bool selected;
@@ -208,10 +304,60 @@ class DetailsHeroPill extends StatelessWidget {
   /// The glass fill to use where the system draws none of its own.
   final Color? fallbackColor;
 
+  Color _foreground(ThemeData theme, Color surface) {
+    final colors = theme.colorScheme;
+    if (!selected) return colors.onSurface;
+    if (!readableLabel) return colors.primary;
+    // As with other unfilled actions, use darker amber ink on a light theme.
+    // Fall back to the theme's neutral ink if a custom accent is too dim.
+    final accent = theme.brightness == Brightness.light
+        ? colors.onPrimaryFixedVariant
+        : colors.primary;
+    final bg = Color.alphaBlend(surface, theme.scaffoldBackgroundColor);
+    final a = accent.computeLuminance();
+    final b = bg.computeLuminance();
+    return (math.max(a, b) + 0.05) / (math.min(a, b) + 0.05) >= 4.5
+        ? accent
+        : colors.onSurface;
+  }
+
+  Widget _buildReadableLabel(Color foreground, {required bool showTrailing}) =>
+      ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: kDetailsHeroActionHeight),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(
+            horizontal: _membershipPadding,
+            vertical: 6,
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, size: _membershipIconWidth, color: foreground),
+              const SizedBox(width: _membershipIconGap),
+              Flexible(
+                child: Text(
+                  label,
+                  style: _membershipLabelStyle.copyWith(color: foreground),
+                ),
+              ),
+              if (showTrailing) ...[
+                const SizedBox(width: _membershipIconGap),
+                IconTheme(
+                  data: IconThemeData(color: foreground),
+                  child: trailing!,
+                ),
+              ],
+            ],
+          ),
+        ),
+      );
+
   @override
   Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
-    final foreground = selected ? colors.primary : colors.onSurface;
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final surface = fallbackColor ?? kDetailsHeroGlassFallback;
+    final foreground = _foreground(theme, surface);
 
     final pill = AppleLiquidGlassSurface(
       borderRadius: BorderRadius.circular(kDetailsHeroActionHeight / 2),
@@ -220,15 +366,27 @@ class DetailsHeroPill extends StatelessWidget {
       // per-frame layer. The fill is 45% black over a hero that is already
       // scrimmed, so it carries the look without one.
       fallbackBlur: false,
-      fallbackColor: fallbackColor ?? kDetailsHeroGlassFallback,
+      fallbackColor: surface,
       fallbackBorder: BorderSide(
         color: colors.onSurfaceVariant.withValues(alpha: 0.12),
       ),
       child: SizedBox(
-        height: kDetailsHeroActionHeight,
+        height: readableLabel ? null : kDetailsHeroActionHeight,
         child: LayoutBuilder(
           builder: (context, constraints) {
             final width = constraints.maxWidth;
+            if (readableLabel) {
+              final showTrailing =
+                  trailing != null &&
+                  width >=
+                      _membershipLabelWidth(context, label) +
+                          _membershipWidthWithoutTrailing +
+                          _membershipTrailingSpace;
+              return _buildReadableLabel(
+                foreground,
+                showTrailing: showTrailing,
+              );
+            }
             if (width < 64) {
               return Semantics(
                 label: label,

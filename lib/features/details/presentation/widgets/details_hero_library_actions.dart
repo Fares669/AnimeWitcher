@@ -15,6 +15,7 @@ class DetailsHeroLibraryMenu extends StatelessWidget {
     required this.onPick,
     this.foregroundColor,
     this.fallbackColor,
+    this.readableLabel = false,
   });
 
   final String label;
@@ -24,6 +25,7 @@ class DetailsHeroLibraryMenu extends StatelessWidget {
   final ValueChanged<String>? onPick;
   final Color? foregroundColor;
   final Color? fallbackColor;
+  final bool readableLabel;
 
   @override
   Widget build(BuildContext context) {
@@ -55,13 +57,16 @@ class DetailsHeroLibraryMenu extends StatelessWidget {
       ],
       child: DetailsHeroPill(
         fallbackColor: fallbackColor,
+        readableLabel: readableLabel,
         label: label,
         icon: icon,
         selected: selectedList != null,
         trailing: Icon(
           Icons.keyboard_arrow_down_rounded,
-          size: 20,
-          color: selectedList == null
+          size: kDetailsHeroPillTrailingSize,
+          color: readableLabel
+              ? null
+              : selectedList == null
               ? foregroundColor ?? colors.onSurface
               : colors.primary,
         ),
