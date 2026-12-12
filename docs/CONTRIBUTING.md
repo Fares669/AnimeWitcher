@@ -39,10 +39,13 @@ To build AnimeWitcher from source, you need the following installed on your mach
     ```
 
 4.  **Generate Code**:
-    AnimeWitcher uses Riverpod and other code generators. Since generated files are not tracked in Git, you must run this command after cloning or pulling changes:
+    AnimeWitcher uses Riverpod and other code generators. Run this command during initial setup and whenever generator inputs change:
     ```bash
     dart run build_runner build --delete-conflicting-outputs
     ```
+
+    Some generated files are tracked in Git, including `lib/features/details/presentation/details_controller.g.dart` and the localization files under `lib/l10n/generated/`. After regenerating, review `git diff` and commit only generated updates that belong to your changes.
+
     *Tip: Use `dart run build_runner watch` to automatically regenerate code when you save changes.*
 
 5.  **Run the app**:
