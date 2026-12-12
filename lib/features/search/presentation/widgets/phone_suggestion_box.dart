@@ -229,6 +229,13 @@ class _PhoneSuggestionRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
+    const titleSize = 14.5;
+    final titleScale =
+        MediaQuery.textScalerOf(context).scale(titleSize) / titleSize;
+    // At large type, a single line can hide the only word or sequel number
+    // that distinguishes two suggestions. Keep normal rows compact, and
+    // bound long titles so they don't crowd out the surrounding preview.
+    final titleLines = titleScale >= 2.4 ? 3 : (titleScale >= 1.6 ? 2 : 1);
     final kind = switch (item.contentType) {
       MultimediaContentType.movie => appText(
         context,
@@ -277,10 +284,10 @@ class _PhoneSuggestionRow extends StatelessWidget {
                       item.title,
                       fallback: Directionality.of(context),
                     ),
-                    maxLines: 1,
+                    maxLines: titleLines,
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
-                      fontSize: 14.5,
+                      fontSize: titleSize,
                       fontWeight: FontWeight.w700,
                     ),
                   ),

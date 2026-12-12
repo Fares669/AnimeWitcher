@@ -31,6 +31,7 @@ const _beta = 'حكاية البحر';
 const _alphaKey = 'mountains';
 const _betaKey = 'sea';
 const _useIos = TargetPlatformVariant(<TargetPlatform>{TargetPlatform.iOS});
+final _selectionBar = find.byKey(const ValueKey('downloads-selection-bar'));
 
 final class _NoArtworkPaths extends PathProviderPlatform {
   @override
@@ -206,6 +207,27 @@ Future<void> _focusTitle(WidgetTester t, String label) async {
   fail('Keyboard traversal never reached the visible group title.');
 }
 
+bool _focusWithin(WidgetTester t, Finder target) {
+  final element = t.element(target);
+  final focusContext = FocusManager.instance.primaryFocus?.context;
+  var contains = identical(focusContext, element);
+  focusContext?.visitAncestorElements((ancestor) {
+    if (identical(ancestor, element)) contains = true;
+    return !contains;
+  });
+  return contains;
+}
+
+Future<void> _sendShiftF10(WidgetTester t) async {
+  await t.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+  try {
+    await t.sendKeyEvent(LogicalKeyboardKey.f10);
+  } finally {
+    await t.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+  }
+  await t.pumpAndSettle();
+}
+
 void main() {
   setUpAll(loadArabicSurfaceFonts);
 
@@ -300,6 +322,63 @@ void main() {
       await _selectTab(t, completed: true);
       expect(find.text(_alpha).hitTestable(), findsOneWidget);
       expect(_chapter(_alphaKey, 1), findsNothing);
+      expect(t.takeException(), isNull);
+    },
+    variant: _useIos,
+  );
+
+  testWidgets(
+    'Completed archive keyboard selection can toggle exactly the focused group',
+    (t) async {
+      await _openDownloads(t, [
+        ..._series(_alpha, _alphaKey, 2),
+        ..._series(_beta, _betaKey, 2),
+      ]);
+      await _selectTab(t, completed: true);
+      await _focusTitle(t, _alpha);
+      final focused = FocusManager.instance.primaryFocus;
+      expect(_selectionBar, findsNothing);
+
+      await _sendShiftF10(t);
+      debugPrint(
+        'ARCHIVE_GROUP_KEYBOARD '
+        'dock=${_selectionBar.evaluate().length} '
+        'selectedTwo=${find.text('2 محدد').evaluate().length}',
+      );
+      expect(_selectionBar, findsOneWidget);
+      expect(find.text('2 محدد').hitTestable(), findsOneWidget);
+      expect(find.byTooltip('إلغاء تحديد المجموعة'), findsOneWidget);
+      expect(find.byTooltip('تحديد المجموعة'), findsOneWidget);
+      expect(_chapter(_alphaKey, 1), findsNothing);
+      expect(_chapter(_betaKey, 1), findsNothing);
+      expect(FocusManager.instance.primaryFocus, same(focused));
+
+      await t.sendKeyEvent(LogicalKeyboardKey.contextMenu);
+      await t.pumpAndSettle();
+      expect(_selectionBar, findsNothing);
+      expect(FocusManager.instance.primaryFocus, same(focused));
+      expect(t.takeException(), isNull);
+    },
+    variant: _useIos,
+  );
+
+  testWidgets(
+    'Completed archive keyboard selection on a chapter still selects only one chapter',
+    (t) async {
+      await _openDownloads(t, _series(_alpha, _alphaKey, 2));
+      await _selectTab(t, completed: true);
+      await _tapTitle(t, _alpha);
+      final chapter = _chapter(_alphaKey, 1);
+      expect(chapter.hitTestable(), findsOneWidget);
+      for (var i = 0; i < 12 && !_focusWithin(t, chapter); i++) {
+        await t.sendKeyEvent(LogicalKeyboardKey.tab);
+        await t.pumpAndSettle();
+      }
+      expect(_focusWithin(t, chapter), isTrue);
+      await _sendShiftF10(t);
+      expect(_selectionBar, findsOneWidget);
+      expect(find.text('1 محدد').hitTestable(), findsOneWidget);
+      expect(find.text('2 محدد'), findsNothing);
       expect(t.takeException(), isNull);
     },
     variant: _useIos,

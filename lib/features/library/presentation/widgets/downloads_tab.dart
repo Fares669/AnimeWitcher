@@ -198,6 +198,11 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
     _focusSelection();
   }
 
+  void _toggleArchiveGroupSelection(List<DownloadItem> items) {
+    if (_tabIndex != 1 || !_inForeground) return;
+    _toggleGroupSelection(items);
+  }
+
   void _focusSelection() {
     if (_selection.isNotEmpty && !_selectionFocus.hasFocus) {
       _selectionFocus.requestFocus();
@@ -821,7 +826,8 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
                             selectedIds: currentSelectedIds,
                             expandedGroups: _expandedArchiveGroups,
                             onToggleSelection: _toggleSelected,
-                            onToggleGroupSelection: _toggleGroupSelection,
+                            onToggleGroupSelection:
+                                _toggleArchiveGroupSelection,
                           ),
                   ),
                 ],
@@ -1729,7 +1735,20 @@ class _GroupedDownloadTileState extends ConsumerState<_GroupedDownloadTile> {
     );
     // The archive list owns expansion by group identity. Prevent Flutter's
     // implicit PageStorage entry from reviving a group that was removed.
-    return PageStorage(bucket: _expansionStorage, child: card);
+    // Match the individual row's keyboard interaction at the group header.
+    // Expanded rows' closer shortcuts still take precedence over this one.
+    void toggleGroup() => widget.onToggleGroupSelection(items);
+    return PageStorage(
+      bucket: _expansionStorage,
+      child: CallbackShortcuts(
+        bindings: {
+          const SingleActivator(LogicalKeyboardKey.contextMenu): toggleGroup,
+          const SingleActivator(LogicalKeyboardKey.f10, shift: true):
+              toggleGroup,
+        },
+        child: card,
+      ),
+    );
   }
 
   Widget _buildDownloadRows(List<DownloadItem> orderedItems) => Column(

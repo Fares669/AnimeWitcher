@@ -352,6 +352,7 @@ void _showNumericSetting(
   var step = initialStep;
   var saving = false;
   var failed = false;
+  final failureAnchor = GlobalKey();
   int valueAt(int tick) => toValue?.call(tick) ?? tick;
 
   showGlassDialog<void>(
@@ -382,6 +383,18 @@ void _showNumericSetting(
               setState(() {
                 saving = false;
                 failed = true;
+              });
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                // In a short dialog the new status can land below the
+                // viewport. Reveal it only for the still-active draft.
+                if (!editable() || !failed) return;
+                final status = failureAnchor.currentContext;
+                if (status == null) return;
+                Scrollable.ensureVisible(
+                  status,
+                  alignmentPolicy:
+                      ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
+                );
               });
             }
             return;
@@ -439,6 +452,7 @@ void _showNumericSetting(
                   ],
                   if (failed || saving)
                     Semantics(
+                      key: failed ? failureAnchor : null,
                       liveRegion: true,
                       child: Padding(
                         padding: const EdgeInsets.only(top: 8),
