@@ -1781,14 +1781,34 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     );
   }
 
+  void _toggleRecentPin(String query) {
+    final save = ref.read(recentSearchesProvider.notifier).togglePin(query);
+    if (save == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('يمكن تثبيت ٣ عمليات بحث فقط. ألغِ تثبيت واحدة أولًا.'),
+        ),
+      );
+      return;
+    }
+    unawaited(_checkHistoryWrite(save));
+  }
+
   Future<void> _confirmClearRecents() async {
     final snapshot = ref.read(recentSearchesProvider);
+    final hasPins = ref.read(recentSearchPinsProvider).isNotEmpty;
     final l10n = AppLocalizations.of(context)!;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('مسح عمليات البحث الأخيرة؟'),
-        content: const Text('سيُمسح سجل البحث من هذا الجهاز.'),
+        title: Text(
+          hasPins ? 'مسح عمليات البحث غير المثبّتة؟' : 'مسح عمليات البحث الأخيرة؟',
+        ),
+        content: Text(
+          hasPins
+              ? 'ستبقى عمليات البحث المثبّتة محفوظةً على هذا الجهاز.'
+              : 'سيُمسح سجل البحث من هذا الجهاز.',
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
@@ -1799,7 +1819,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
               foregroundColor: Theme.of(context).colorScheme.error,
             ),
             onPressed: () => Navigator.pop(context, true),
-            child: Text(l10n.clearAll),
+            child: Text(hasPins ? 'مسح غير المثبّت' : l10n.clearAll),
           ),
         ],
       ),
@@ -1823,6 +1843,8 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
       child: SearchStartPage(
         key: _recentHistory,
         recents: bodyRef.watch(recentSearchesProvider),
+        pinned: bodyRef.watch(recentSearchPinsProvider),
+        onTogglePin: _toggleRecentPin,
         onRecent: _submitSearch,
         onRemoveRecent: (value) => unawaited(
           _checkHistoryWrite(
