@@ -290,6 +290,7 @@ Future<ProviderContainer> _openDetailsWithoutLibrary(
             .overrideWith(() => _NoEpisodeDetailsController(_coldItem)),
       ],
       child: MaterialApp(
+        locale: const Locale('ar'),
         localizationsDelegates: AppLocalizations.localizationsDelegates,
         supportedLocales: AppLocalizations.supportedLocales,
         theme: ThemeData.dark(),
