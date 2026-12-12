@@ -30,6 +30,11 @@ class MediaHorizontalList extends StatefulWidget {
   final bool showWhenEmpty;
   final bool forcePortrait;
   final bool warmProviderPosters;
+  final Set<MultimediaItem> highlightedWatching;
+
+  /// The Home preview can pin a subset without changing View All's cursor
+  /// and source order.
+  final List<MultimediaItem>? viewAllSeed;
 
   const MediaHorizontalList({
     super.key,
@@ -45,6 +50,8 @@ class MediaHorizontalList extends StatefulWidget {
     this.showWhenEmpty = false,
     this.forcePortrait = false,
     this.warmProviderPosters = false,
+    this.highlightedWatching = const {},
+    this.viewAllSeed,
   });
 
   @override
@@ -96,7 +103,13 @@ class _MediaHorizontalListState extends State<MediaHorizontalList> {
   void didUpdateWidget(MediaHorizontalList oldWidget) {
     super.didUpdateWidget(oldWidget);
     _updateAspectProbe();
-    _schedulePosterWarm();
+    // A membership refresh only reorders cards; keep the existing warm
+    // request for this same set of artwork. Other rails are unchanged.
+    if (widget.viewAllSeed == null ||
+        !identical(oldWidget.viewAllSeed, widget.viewAllSeed) ||
+        oldWidget.warmProviderPosters != widget.warmProviderPosters) {
+      _schedulePosterWarm();
+    }
   }
 
   void _schedulePosterWarm() {
@@ -176,7 +189,8 @@ class _MediaHorizontalListState extends State<MediaHorizontalList> {
                       ViewAllRoute(
                         $extra: ViewAllRouteExtra(
                           title: widget.title,
-                          initialMediaList: widget.mediaList,
+                          initialMediaList:
+                              widget.viewAllSeed ?? widget.mediaList,
                           category: widget.category,
                           onTap: widget.onTap,
                           loadPage: widget.loadViewAllPage,
@@ -227,6 +241,9 @@ class _MediaHorizontalListState extends State<MediaHorizontalList> {
                       item: item,
                       timing: timing,
                       heroTag: uniqueTag,
+                      highlightWatching: widget.highlightedWatching.contains(
+                        item,
+                      ),
                       isPortrait: isPortrait,
                       onTap: () {
                         if (widget.onTap != null) {

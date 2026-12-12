@@ -24,6 +24,7 @@ import 'package:animewitcher/features/library/presentation/history_provider.dart
 import 'widgets/home_hero_carousel.dart';
 import 'widgets/home_hero_layout.dart';
 import 'widgets/home_poster_rail_layout.dart';
+import 'widgets/home_watching_episodes.dart';
 import 'widgets/latest_manga_chapters_section.dart';
 import 'widgets/media_horizontal_list.dart';
 import 'view_all_screen.dart';
@@ -31,6 +32,8 @@ import '../../../shared/widgets/loading_indicator.dart';
 
 import '../../../l10n/generated/app_localizations.dart';
 
+import 'package:animewitcher/core/account/animewitcher_comment_models.dart'
+    show animeWitcherNativeProviderId;
 import 'package:animewitcher/core/extensions/extension_manager.dart';
 import 'package:animewitcher/core/extensions/base_provider.dart';
 import 'package:animewitcher/core/extensions/providers/animewitcher_native_provider.dart';
@@ -220,6 +223,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
   Future<void> _refresh() {
     if (_refreshFuture != null) return _refreshFuture!;
     ref.invalidate(secondaryLatestEpisodesProvider);
+    refreshHomeWatchingEpisodes(ref);
     for (final (ranking, _, _) in _rankingRails) {
       ref.invalidate(homeMalRankingPageProvider(ranking));
     }
@@ -488,6 +492,9 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
           title,
           data[title]!,
           forcePortrait: forcePortrait,
+          prioritizeWatching:
+              ordinal == latestEpisodesIndex &&
+              provider.packageName == animeWitcherNativeProviderId,
         );
       },
       childCount:
@@ -525,11 +532,19 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     List<MultimediaItem> mediaList, {
     String? title,
     required bool forcePortrait,
+    bool prioritizeWatching = false,
   }) {
-    return MediaHorizontalList(
-      key: ValueKey((provider.packageName, sectionTitle)),
+    final key = ValueKey((provider.packageName, sectionTitle));
+    Widget buildRail(
+      List<MultimediaItem> items,
+      Set<MultimediaItem> watching, {
+      Key? railKey,
+    }) => MediaHorizontalList(
+      key: railKey,
       title: title ?? sectionTitle,
-      mediaList: mediaList,
+      mediaList: items,
+      viewAllSeed: prioritizeWatching ? mediaList : null,
+      highlightedWatching: watching,
       warmProviderPosters: true,
       category: ViewAllCategory.providerContent,
       loadViewAllPage: (offset) => provider.getHomeSectionPage(
@@ -540,6 +555,14 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
       onTap: (item) => item.openDetails(context),
       heroTagPrefix: title == null ? 'home' : 'home_${provider.packageName}',
       forcePortrait: forcePortrait,
+    );
+    if (!prioritizeWatching || mediaList.isEmpty) {
+      return buildRail(mediaList, const {}, railKey: key);
+    }
+    return HomeWatchingEpisodes(
+      key: key,
+      items: mediaList,
+      builder: (items, watching) => buildRail(items, watching),
     );
   }
 

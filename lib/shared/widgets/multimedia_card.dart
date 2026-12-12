@@ -211,6 +211,9 @@ class MultimediaCard extends StatelessWidget {
   /// Looks replacement artwork up as a manga rather than an anime.
   final bool manga;
 
+  /// Marker for a confirmed Watching title in the Home release preview.
+  final bool highlightWatching;
+
   const MultimediaCard({
     super.key,
     required this.imageUrl,
@@ -230,6 +233,7 @@ class MultimediaCard extends StatelessWidget {
     this.malId,
     this.lookupTitle = '',
     this.manga = false,
+    this.highlightWatching = false,
   }) : _airingTiming = null,
        _airingClock = DateTime.now;
 
@@ -246,6 +250,7 @@ class MultimediaCard extends StatelessWidget {
     bool showRelationBadge = false,
     MultimediaCardTiming timing = MultimediaCardTiming.catalog,
     DateTime Function() airingClock = DateTime.now,
+    this.highlightWatching = false,
   }) : imageUrl = AppImageFallbacks.poster(item.posterUrl),
        malId = item.artworkLookupMalId,
        lookupTitle = item.artworkLookupTitle,
@@ -344,7 +349,10 @@ class MultimediaCard extends StatelessWidget {
       height: 1.2,
     );
 
-    final semanticParts = <String>[title];
+    final semanticParts = <String>[
+      title,
+      if (highlightWatching) 'أشاهده حاليًا',
+    ];
     if (badgeText != null) semanticParts.add(badgeText);
     if (cornerBadge != null) semanticParts.add(cornerBadge);
     if (yearText != null) semanticParts.add(yearText);
@@ -467,6 +475,18 @@ class MultimediaCard extends StatelessWidget {
     );
   }
 
+  Widget _buildWatchingIndicator(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return DecoratedBox(
+      key: const ValueKey('watching-poster-indicator'),
+      decoration: BoxDecoration(shape: BoxShape.circle, color: colors.primary),
+      child: Padding(
+        padding: const EdgeInsets.all(4),
+        child: Icon(Icons.push_pin_rounded, size: 15, color: colors.onPrimary),
+      ),
+    );
+  }
+
   Widget _buildPosterStack(
     BuildContext context, {
     required Widget imageWidget,
@@ -481,6 +501,26 @@ class MultimediaCard extends StatelessWidget {
         fit: StackFit.expand,
         children: [
           imageWidget,
+          if (highlightWatching)
+            IgnorePointer(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(
+                    MultimediaCardLayout.posterRadius,
+                  ),
+                  border: Border.all(
+                    color: Theme.of(context).colorScheme.primary,
+                    width: 2,
+                  ),
+                ),
+              ),
+            ),
+          if (highlightWatching)
+            Positioned(
+              top: 6,
+              left: 6,
+              child: IgnorePointer(child: _buildWatchingIndicator(context)),
+            ),
           if (cornerBadge != null)
             Positioned(
               top: 6,

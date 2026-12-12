@@ -2155,6 +2155,103 @@ class AnimeWitcherAccountService {
     });
   }
 
+  /// True while the native category update for a preview card is in flight.
+  bool hasPendingAnimeLibraryChange(String id) =>
+      _libraryWriteQueues.containsKey(id);
+
+  /// Only the canonical list categories for the displayed Home preview.
+  /// Do not hydrate library cards or infer favorites from these documents.
+  Future<Set<String>> fetchWatchingAnimeIds(
+    Set<String> animeIds, {
+    required CancelToken cancelToken,
+  }) async {
+    final profile = _profile;
+    final owner = _animeMembershipOwner;
+    if (profile == null || owner == null || cancelToken.isCancelled) {
+      return const {};
+    }
+    final watching = <String>{};
+    final missing = <String>[];
+    final inFlight = <String, Future<AnimeLibraryCategoryAnswer?>>{};
+    // The existing Home preview contains at most ten distinct titles. Keep
+    // this lookup bounded if another presentation caller grows that list.
+    for (final id
+        in animeIds
+            .where((id) => id.isNotEmpty && !id.contains('/'))
+            .take(30)) {
+      if (hasPendingAnimeLibraryChange(id)) continue;
+      final cached = peekAnimeLibraryMembership(
+        AnimeWitcherSyncIds.mainUrl(id),
+      );
+      if (cached != null) {
+        if (cached.category == LibraryCategory.watching) watching.add(id);
+      } else if (_animeMembershipReads[(owner: owner, id: id)]
+          case final read?) {
+        // A Details page already has this category on the way. Do not fetch
+        // it twice or wait for its separate favorite lookup.
+        inFlight[id] = read.category;
+      } else {
+        missing.add(id);
+      }
+    }
+    if (missing.isEmpty && inFlight.isEmpty) return watching;
+
+    bool isCurrent() =>
+        owner == _animeMembershipOwner && !cancelToken.isCancelled;
+    void addWatching(String id, LibraryCategory? category) {
+      if (isCurrent() &&
+          category == LibraryCategory.watching &&
+          !hasPendingAnimeLibraryChange(id)) {
+        watching.add(id);
+      }
+    }
+
+    Future<void> readCanonicalBatch() async {
+      final prefix = 'users/${profile.documentId}/user_anime/';
+      final documents = await _authenticated((token) {
+        if (!isCurrent()) {
+          return Future.value(const <String, Map<String, dynamic>?>{});
+        }
+        return _firestore.batchGetAnimeLibraryCategories(
+          [for (final id in missing) '$prefix$id'],
+          token,
+          cancelToken: cancelToken,
+        );
+      });
+      if (!isCurrent()) return;
+      for (final id in missing) {
+        final fields = documents['$prefix$id'];
+        if (fields == null) continue;
+        final answer = _resolveLibraryMembership(
+          id,
+          profile,
+          manga: false,
+          categoryFields: FirestoreValueCodec.decodeFields(fields),
+          favoriteExists: false,
+        );
+        addWatching(id, answer.category);
+      }
+    }
+
+    try {
+      await Future.wait<void>([
+        if (missing.isNotEmpty) readCanonicalBatch(),
+        for (final MapEntry(key: id, value: read) in inFlight.entries)
+          read.then((answer) => addWatching(id, answer?.category)),
+      ]).timeout(const Duration(seconds: 5));
+    } on TimeoutException {
+      if (!cancelToken.isCancelled) {
+        cancelToken.cancel('Home list lookup timed out.');
+      }
+      return owner == _animeMembershipOwner
+          ? Set.unmodifiable(watching)
+          : const {};
+    } catch (_) {
+      // An unavailable membership lookup is not a Home loading/error state.
+    }
+    return isCurrent() ? Set.unmodifiable(watching) : const {};
+  }
+
   /// Read counts independently of library posters. Hide-empty filters need
   /// confirmed server totals even for shelves the user has never opened.
   Future<Map<LibraryCategory, int>> fetchLibraryCounts({
