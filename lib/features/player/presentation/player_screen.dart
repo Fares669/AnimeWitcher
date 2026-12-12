@@ -95,6 +95,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   final _platformService = PlayerPlatformService();
 
   bool _isExiting = false;
+  ModalRoute<dynamic>? _deferredExitRoute;
   bool _isTv = false;
   bool _isTablet = false;
   bool _wasPlayingBeforeBackground = false;
@@ -535,12 +536,14 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       _spaceHeldForSpeed = false;
       _speedBeforeSpaceHold = null;
     }
-    if (!Platform.isAndroid && !Platform.isIOS) {
-      try {
-        windowManager.setFullScreen(false);
-      } catch (e) {
-        if (kDebugMode) debugPrint('PlayerScreen.dispose: $e');
-      }
+    if (!Platform.isAndroid && !Platform.isIOS && !_isExiting) {
+      // Normal Back already releases the window if necessary. Only a
+      // direct route removal needs this legacy cleanup.
+      unawaited(
+        windowManager.setFullScreen(false).catchError((Object error) {
+          if (kDebugMode) debugPrint('PlayerScreen.dispose: $error');
+        }),
+      );
     }
     super.dispose();
   }
@@ -830,6 +833,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
 
   Future<void> _handleBack() async {
     if (!context.mounted || _isExiting) return;
+    final exitRoute = ModalRoute.of(context);
     _isExiting = true;
     final orientationRestored = _restoreOrientation();
     _startupWatchdog.close();
@@ -851,22 +855,40 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       if (kDebugMode) debugPrint('PlayerScreen._handleBack close: $e');
     }
 
+    await orientationRestored;
+    await _finishPlayerExit(exitRoute);
+  }
+
+  Future<void> _finishPlayerExit(ModalRoute<dynamic>? route) async {
+    if (!mounted || route == null || !route.isActive) return;
     if (!Platform.isAndroid && !Platform.isIOS) {
-      try {
-        await windowManager.setFullScreen(false);
-        await Future<void>.delayed(const Duration(seconds: 1));
-      } catch (e) {
-        if (kDebugMode) debugPrint('PlayerScreen._handleBack: $e');
-      }
+      await restoreDesktopPlayerWindow(
+        isFullScreen: windowManager.isFullScreen,
+        leaveFullScreen: () => windowManager.setFullScreen(false),
+        ownsWindow: () => mounted && route.isCurrent,
+      );
     }
 
-    await orientationRestored;
+    if (!mounted || !route.isActive) return;
     // Back the bars come before the route even starts leaving; dispose
     // repeats this, and once more after orientation settles.
-    if (Platform.isAndroid || Platform.isIOS) {
+    if (route.isCurrent && (Platform.isAndroid || Platform.isIOS)) {
       applyImmersiveFullScreen(false);
     }
-    if (mounted) context.pop();
+    if (dismissPlayerExitRoute(route, popCurrent: () => context.pop())) return;
+
+    // GoRouter owns its page stack. Don't remove a covered page directly;
+    // when it is revealed, complete the same Back through GoRouter.
+    setState(() => _deferredExitRoute = route);
+  }
+
+  void _scheduleDeferredExit(BuildContext context) {
+    final route = _deferredExitRoute;
+    if (route == null || ModalRoute.isCurrentOf(context) != true) return;
+    _deferredExitRoute = null;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) unawaited(_finishPlayerExit(route));
+    });
   }
 
   void _publishPersistentPlayerHeader({required bool controlsVisible}) {
@@ -898,6 +920,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
 
   @override
   Widget build(BuildContext context) {
+    _scheduleDeferredExit(context);
     if (appleUsesPersistentLiquidGlassHeader) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         _publishPersistentPlayerHeader(controlsVisible: _controlsVisible.value);
