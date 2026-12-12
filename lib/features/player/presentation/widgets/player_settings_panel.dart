@@ -39,6 +39,7 @@ class PlayerSettingsPanel extends StatefulWidget {
     this.loadQualityChoices,
     this.qualityContext,
     this.qualitySelection,
+    this.onDismiss,
   });
 
   /// Independent line enhancement can still be selected with Anime4K Off.
@@ -72,6 +73,9 @@ class PlayerSettingsPanel extends StatefulWidget {
 
   /// Current playback, independent of the episode's cached inventory.
   final PlayerQualityKey? qualitySelection;
+
+  /// The in-player overlay takes keyboard focus and lets its host close it.
+  final VoidCallback? onDismiss;
 
   /// Whether the panel has anything to show; the ⚙ button is left out
   /// when it would open an empty panel.
@@ -382,11 +386,34 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
   }
 
   KeyEventResult _handlePanelKey(FocusNode _, KeyEvent event) {
-    if (_sub != _Sub.none &&
-        event is KeyDownEvent &&
-        event.logicalKey == LogicalKeyboardKey.escape) {
-      _back();
-      return KeyEventResult.handled;
+    final key = event.logicalKey;
+    if (event is KeyDownEvent) {
+      if (_sub != _Sub.none && key == LogicalKeyboardKey.escape) {
+        _back();
+        return KeyEventResult.handled;
+      }
+      if (widget.onDismiss case final dismiss?) {
+        if (key == LogicalKeyboardKey.escape ||
+            key == LogicalKeyboardKey.keyS) {
+          dismiss();
+          return KeyEventResult.handled;
+        }
+      }
+    }
+    if (widget.onDismiss != null &&
+        (event is KeyDownEvent || event is KeyRepeatEvent)) {
+      final direction = switch (key) {
+        LogicalKeyboardKey.arrowUp => TraversalDirection.up,
+        LogicalKeyboardKey.arrowDown => TraversalDirection.down,
+        LogicalKeyboardKey.arrowLeft => TraversalDirection.left,
+        LogicalKeyboardKey.arrowRight => TraversalDirection.right,
+        _ => null,
+      };
+      if (direction != null) {
+        // The parent also uses the arrows. Keep them here even at an edge.
+        FocusManager.instance.primaryFocus?.focusInDirection(direction);
+        return KeyEventResult.handled;
+      }
     }
     return KeyEventResult.ignored;
   }
@@ -469,6 +496,7 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
                             },
                             selected: tab == _tab,
                             accent: accent,
+                            autofocus: widget.onDismiss != null && tab == _tab,
                             onTap: () => setState(() => _tab = tab),
                           ),
                       ],
@@ -1117,12 +1145,14 @@ class _TabLabel extends StatelessWidget {
     required this.label,
     required this.selected,
     required this.accent,
+    required this.autofocus,
     required this.onTap,
   });
 
   final String label;
   final bool selected;
   final Color accent;
+  final bool autofocus;
   final VoidCallback onTap;
 
   @override
@@ -1132,6 +1162,7 @@ class _TabLabel extends StatelessWidget {
       button: true,
       inMutuallyExclusiveGroup: true,
       child: InkWell(
+        autofocus: autofocus,
         onTap: onTap,
         borderRadius: BorderRadius.circular(6),
         child: Container(

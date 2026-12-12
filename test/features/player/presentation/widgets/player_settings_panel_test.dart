@@ -34,10 +34,12 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:media_kit/media_kit.dart' as mk;
 
 part 'player_quality_surface_cases.dart';
+part 'player_settings_focus_cases.dart';
 part 'player_source_journey_cases.dart';
 part 'player_window_controls_cases.dart';
 
 void main() {
+  _registerGearFocusCases();
   group('quality journey', _registerQualityJourneys);
   _addSourceProjectionTest();
   _addPlayerRouteTest();
@@ -630,6 +632,8 @@ Future<void> _openPlayerQuality(
   ThemeData? theme,
   TransitionBuilder? overlay,
   ValueChanged<BoxFit>? onResize,
+  Widget Function(Widget child)? wrapControls,
+  PlayerSettingsNotifier Function()? settings,
 }) async {
   await tester.binding.setSurfaceSize(viewport ?? const Size(1280, 800));
   addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -643,11 +647,18 @@ Future<void> _openPlayerQuality(
   }
   final media = mk.Player(platformPlayer: _RouteMedia());
   addTearDown(media.dispose);
+  final controls = AnimeWitcherPlayerControls(
+    player: media,
+    platformService: PlayerPlatformService(nativePip: false),
+    title: 'اختبار المشغّل',
+    onBackPointer: () {},
+    onResize: onResize,
+  );
   await tester.pumpWidget(
     ProviderScope(
       overrides: [
         playerControllerProvider.overrideWith(() => controller),
-        playerSettingsProvider.overrideWith(_RouteSettings.new),
+        playerSettingsProvider.overrideWith(settings ?? _RouteSettings.new),
       ],
       child: MaterialApp(
         theme: theme ?? ThemeData.dark(),
@@ -656,15 +667,7 @@ Future<void> _openPlayerQuality(
         localizationsDelegates: AppLocalizations.localizationsDelegates,
         supportedLocales: AppLocalizations.supportedLocales,
         home: Scaffold(
-          body: PlayerLtr(
-            child: AnimeWitcherPlayerControls(
-              player: media,
-              platformService: PlayerPlatformService(nativePip: false),
-              title: 'اختبار المشغّل',
-              onBackPointer: () {},
-              onResize: onResize,
-            ),
-          ),
+          body: PlayerLtr(child: wrapControls?.call(controls) ?? controls),
         ),
       ),
     ),

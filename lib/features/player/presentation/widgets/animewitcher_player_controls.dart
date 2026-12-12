@@ -1329,6 +1329,20 @@ class AnimeWitcherPlayerControlsState
 
   /// Opens or closes the desktop ⚙ panel — its button, and the S key.
   void toggleSettingsPanel() {
+    if (!_settingsOpen) {
+      final settings =
+          ref.read(playerSettingsProvider).asData?.value ??
+          const PlayerSettings();
+      final playback = ref.read(playerControllerProvider);
+      if (!PlayerSettingsPanel.hasContent(
+        showAnime4k: settings.showAnime4kButton && _anime4kSupported(),
+        showResize: settings.showResize,
+        showSpeed: playback.supportsPlaybackSpeed && settings.showPlaybackSpeed,
+        hasQuality: playback.currentStream != null,
+      )) {
+        return;
+      }
+    }
     _qualityVisit++;
     setState(() => _settingsOpen = !_settingsOpen);
     if (_settingsOpen) {
@@ -1406,6 +1420,7 @@ class AnimeWitcherPlayerControlsState
       loadQualityChoices: () => _loadQualityChoices(qualityContext),
       qualityContext: qualityContext,
       qualitySelection: _qualityDisplay?.selection,
+      onDismiss: closeSettingsPanel,
     );
   }
 
