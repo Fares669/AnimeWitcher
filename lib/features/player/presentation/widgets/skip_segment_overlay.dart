@@ -47,7 +47,9 @@ class _SkipSegmentOverlayState extends ConsumerState<SkipSegmentOverlay> {
   (SkipType, double)? _lastSkipKey;
   Timer? _skipDebounceTimer;
 
-  late final FocusNode _focusNode;
+  FocusNode? _ownedFocusNode;
+  FocusNode get _focusNode =>
+      widget.focusNode ?? (_ownedFocusNode ??= FocusNode());
 
   SkipSegment? _activeSegment;
 
@@ -70,14 +72,13 @@ class _SkipSegmentOverlayState extends ConsumerState<SkipSegmentOverlay> {
   vv.VideoController? _nativeClock;
   bool _listenerUpdateQueued = false;
 
-  bool get _useNative => ref.read(playerControllerProvider).useExoPlayer;
-
   @override
   void initState() {
     super.initState();
-    _focusNode = widget.focusNode ?? FocusNode();
     ref.listenManual(
-      playerControllerProvider.select((state) => state.useExoPlayer),
+      playerControllerProvider.select(
+        (state) => (state.useExoPlayer, state.canSeek),
+      ),
       (_, _) => _queueListenerUpdate(),
     );
     ref.listenManual(
@@ -109,8 +110,21 @@ class _SkipSegmentOverlayState extends ConsumerState<SkipSegmentOverlay> {
 
   void _rebindPosition() {
     _unbindPosition();
-    final videoView = _useNative ? widget.videoViewController : null;
-    if (videoView != null) {
+    _windowStart = double.infinity;
+    _windowEnd = double.negativeInfinity;
+    final state = ref.read(playerControllerProvider);
+    if (!state.canSeek) {
+      _announceSegment(null);
+      return;
+    }
+    if (state.useExoPlayer) {
+      final videoView = widget.videoViewController;
+      if (videoView == null) {
+        // The retiring MediaKit player's clock does not belong to this
+        // source. Wait for the selected renderer instead of borrowing it.
+        _announceSegment(null);
+        return;
+      }
       _nativeClock = videoView;
       videoView.position.addListener(_onVvPositionChanged);
     } else {
@@ -120,9 +134,7 @@ class _SkipSegmentOverlayState extends ConsumerState<SkipSegmentOverlay> {
         }
       });
     }
-    _windowStart = double.infinity;
-    _windowEnd = double.negativeInfinity;
-    if (!_awaitingEpisodePosition) _checkPosition(_currentPositionSec);
+    if (!_awaitingEpisodePosition) _checkCurrentPosition();
   }
 
   void _startEpisode() {
@@ -132,10 +144,7 @@ class _SkipSegmentOverlayState extends ConsumerState<SkipSegmentOverlay> {
     _autoSkipped.clear();
     _windowStart = double.infinity;
     _windowEnd = double.negativeInfinity;
-    if (_activeSegment == null) return;
-    if (_focusNode.hasFocus) widget.onFocusReturned?.call();
-    setState(() => _activeSegment = null);
-    widget.onActiveSegmentChanged?.call(false);
+    _announceSegment(null);
   }
 
   @override
@@ -150,31 +159,37 @@ class _SkipSegmentOverlayState extends ConsumerState<SkipSegmentOverlay> {
         !_awaitingEpisodePosition) {
       _windowStart = double.infinity;
       _windowEnd = double.negativeInfinity;
-      _checkPosition(_currentPositionSec);
+      _checkCurrentPosition();
     }
   }
 
   @override
   void dispose() {
     _skipDebounceTimer?.cancel();
-    if (_focusNode.hasFocus) {
+    if ((widget.focusNode ?? _ownedFocusNode)?.hasFocus == true) {
       widget.onFocusReturned?.call();
     }
-    if (widget.focusNode == null) {
-      _focusNode.dispose();
-    }
+    _ownedFocusNode?.dispose();
     _unbindPosition();
     super.dispose();
   }
 
-  double get _currentPositionSec {
+  double? get _currentPositionSec {
     final native = _nativeClock;
     if (native != null) return native.position.value / 1000.0;
+    if (_mkPositionSub == null) return null;
     return widget.player.state.position.inMilliseconds / 1000.0;
   }
 
+  void _checkCurrentPosition() {
+    final position = _currentPositionSec;
+    if (position != null) _checkPosition(position);
+  }
+
   void _onVvPositionChanged() {
-    if (!_listenerUpdateQueued) _onClockTick(_currentPositionSec);
+    if (_listenerUpdateQueued) return;
+    final position = _currentPositionSec;
+    if (position != null) _onClockTick(position);
   }
 
   void _onClockTick(double positionSec) {
@@ -211,40 +226,45 @@ class _SkipSegmentOverlayState extends ConsumerState<SkipSegmentOverlay> {
     _windowStart = lower;
     _windowEnd = upper;
 
-    if (newSegment != _activeSegment) {
-      if (newSegment == null && _focusNode.hasFocus) {
-        widget.onFocusReturned?.call();
-      }
-      setState(() {
-        _activeSegment = newSegment;
-      });
-      widget.onActiveSegmentChanged?.call(newSegment != null);
-
-      // Auto-skip acts the moment a segment starts, and only once per
-      // segment — seeking back into one the viewer already skipped past
-      // must not yank them forward again. Openings/recaps and credits are
-      // separate switches: the credits run to the end of the file, so
-      // skipping them ends the episode and raises the next-episode prompt,
-      // which is wanted while bingeing and jarring otherwise.
-      final settings = ref.read(playerSettingsProvider).asData?.value;
-      final autoSkipAllowed = switch (newSegment?.type) {
-        SkipType.intro || SkipType.recap => settings?.autoSkipIntro ?? false,
-        SkipType.outro => settings?.autoSkipCredits ?? false,
-        _ => false,
-      };
-      if (newSegment != null &&
-          newSegment.allowAutoSkip &&
-          autoSkipAllowed &&
-          !_autoSkipped.contains(_segmentKey(newSegment))) {
-        _autoSkipped.add(_segmentKey(newSegment));
-        _handleSkip(newSegment);
-      }
+    if (!_announceSegment(newSegment) || newSegment == null) return;
+    // Auto-skip acts once per segment. Seeking back into one must not
+    // immediately yank the viewer forward again. Credits are a separate
+    // preference because the action also raises the next-episode prompt.
+    final settings = ref.read(playerSettingsProvider).asData?.value;
+    final autoSkipAllowed = switch (newSegment.type) {
+      SkipType.intro || SkipType.recap => settings?.autoSkipIntro ?? false,
+      SkipType.outro => settings?.autoSkipCredits ?? false,
+      _ => false,
+    };
+    if (newSegment.allowAutoSkip &&
+        autoSkipAllowed &&
+        _autoSkipped.add(_segmentKey(newSegment))) {
+      _handleSkip(newSegment);
     }
+  }
+
+  bool _announceSegment(SkipSegment? segment) {
+    if (identical(segment, _activeSegment)) return false;
+    if (segment == null &&
+        (widget.focusNode ?? _ownedFocusNode)?.hasFocus == true) {
+      widget.onFocusReturned?.call();
+    }
+    setState(() => _activeSegment = segment);
+    widget.onActiveSegmentChanged?.call(segment != null);
+    return true;
   }
 
   void _handleSkip(SkipSegment segment) {
     final key = _segmentKey(segment);
-    if (!identical(_activeSegment, segment) || _lastSkipKey == key) return;
+    // Focus and assistive callbacks can outlive the clock until the next
+    // frame. Don't dispatch a seek or advance episodes from that stale cue.
+    if (!mounted ||
+        _listenerUpdateQueued ||
+        !identical(_activeSegment, segment) ||
+        _lastSkipKey == key ||
+        !ref.read(playerControllerProvider).canSeek) {
+      return;
+    }
 
     _lastSkipKey = key;
     final controller = ref.read(playerControllerProvider.notifier);
@@ -398,7 +418,8 @@ class SkipPill extends StatelessWidget {
                   color: Colors.transparent,
                   child: Ink(
                     decoration: BoxDecoration(
-                      color: Colors.black.withValues(alpha: 0.52),
+                      // Keep the small white label legible on a bright frame.
+                      color: Colors.black.withValues(alpha: 0.60),
                       borderRadius: borderRadius,
                       border: Border.all(
                         color: isFocused

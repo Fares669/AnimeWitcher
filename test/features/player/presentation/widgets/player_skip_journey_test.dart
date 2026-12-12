@@ -3,6 +3,7 @@ import 'package:animewitcher/features/player/presentation/widgets/skip_segment_o
 import 'package:animewitcher/features/settings/presentation/player_settings_provider.dart';
 import 'package:animewitcher/features/skip/data/skip_service.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
+import 'package:flutter/foundation.dart' show debugPrintSynchronously;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -10,10 +11,14 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:media_kit/media_kit.dart' as mk;
 import 'package:video_view/video_view.dart' as vv;
 
+part 'player_skip_authority_cases.dart';
+
 final _intro = SkipSegment(startTime: 3, endTime: 10, type: SkipType.intro);
 final _recap = SkipSegment(startTime: 12, endTime: 16, type: SkipType.recap);
 
 void main() {
+  _registerSkipAuthorityCases();
+
   testWidgets('893 paused playback inside intro shows Skip without a tick', (
     tester,
   ) async {
@@ -336,8 +341,9 @@ void main() {
 }
 
 class _Player extends PlayerController {
-  _Player(this.native);
+  _Player(this.native, this.seekable);
   final bool native;
+  final bool seekable;
   final seeks = <Duration>[];
   int nextOverlayRequests = 0;
 
@@ -350,10 +356,14 @@ class _Player extends PlayerController {
   void forceNextEpisodeOverlay() => nextOverlayRequests++;
 
   @override
-  PlayerState build() =>
-      PlayerState(useExoPlayer: native, activeEpisodeUrl: 'fixture:1');
+  PlayerState build() => PlayerState(
+    useExoPlayer: native,
+    isSeekable: seekable,
+    activeEpisodeUrl: 'fixture:1',
+  );
 
   void useVideoView(bool value) => state = state.copyWith(useExoPlayer: value);
+  void setSeekable(bool value) => state = state.copyWith(isSeekable: value);
 
   @override
   Future<void> seekTo(Duration position, {bool fast = false}) async {
@@ -401,17 +411,23 @@ class _Fixture {
     int position = 0,
     bool startNative = false,
     bool videoView = false,
+    bool seekable = true,
     this.autoSkip = false,
     this.autoCredits = false,
     this.disableAnimations = false,
-    this.focus,
+    FocusNode? focus,
     this.focusAfter,
-  }) : controller = _Player(startNative),
+  }) : controller = _Player(startNative, seekable),
        native = videoView ? _VideoView() : null,
        media = _MediaKit(position) {
     player = mk.Player(platformPlayer: media);
+    visibleRenderer = ValueNotifier(native);
+    focusTarget = ValueNotifier(focus);
+    overlayChanges = Listenable.merge([segments, visibleRenderer, focusTarget]);
     addTearDown(player.dispose);
     addTearDown(segments.dispose);
+    addTearDown(visibleRenderer.dispose);
+    addTearDown(focusTarget.dispose);
   }
 
   final WidgetTester tester;
@@ -421,9 +437,11 @@ class _Fixture {
   final bool autoSkip;
   final bool autoCredits;
   final bool disableAnimations;
-  final FocusNode? focus;
   final FocusNode? focusAfter;
   final segments = ValueNotifier<List<SkipSegment>>([_intro, _recap]);
+  late final ValueNotifier<vv.VideoController?> visibleRenderer;
+  late final ValueNotifier<FocusNode?> focusTarget;
+  late final Listenable overlayChanges;
   late final mk.Player player;
   final active = <bool>[];
 
@@ -456,14 +474,15 @@ class _Fixture {
                 Consumer(
                   builder: (_, ref, _) {
                     ref.watch(playerSettingsProvider);
-                    return ValueListenableBuilder(
-                      valueListenable: segments,
-                      builder: (_, segments, _) => SkipSegmentOverlay(
+                    return ListenableBuilder(
+                      listenable: overlayChanges,
+                      builder: (_, _) => SkipSegmentOverlay(
                         player: player,
-                        videoViewController: native,
-                        skipSegments: segments,
-                        focusNode: focus,
-                        controlsVisible: focus != null,
+                        videoViewController: visibleRenderer.value,
+                        skipSegments: segments.value,
+                        focusNode: focusTarget.value,
+                        controlsVisible: focusTarget.value != null,
+                        onFocusReturned: focusAfter?.requestFocus,
                         onActiveSegmentChanged: active.add,
                       ),
                     );
