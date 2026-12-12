@@ -376,6 +376,26 @@ final class _PlaybackRateBatch {
   }
 }
 
+// Only the newest unsent scrub target matters. Relative skips must accumulate
+// against it, since an asynchronous decoder may still expose an older clock.
+final class _UserSeek {
+  _UserSeek(this.target, PlayerState state, this.open)
+    : session = state.sourceSessionId,
+      stream = state.currentStream;
+
+  Duration target;
+  final int session;
+  final int open;
+  final StreamResult? stream;
+  final settled = Completer<void>();
+
+  bool matches(PlayerState state, int rendererOpen) =>
+      session == state.sourceSessionId &&
+      open == rendererOpen &&
+      identical(stream, state.currentStream) &&
+      !state.useExoPlayer;
+}
+
 class PlayerController extends Notifier<PlayerState> {
   PlaybackLogRedactor _logRedactor = PlaybackLogRedactor();
 
@@ -501,6 +521,7 @@ class PlayerController extends Notifier<PlayerState> {
   StreamSubscription<dynamic>? _completedSub;
   StreamSubscription<dynamic>? _rateSub;
   _PlaybackRateBatch? _rateBatch;
+  _UserSeek? _userSeek;
   double? _preferredVodSpeed;
   bool _rateSourceWasLive = false;
   double? _pendingSpeedPreference;
@@ -956,6 +977,7 @@ class PlayerController extends Notifier<PlayerState> {
     _preferredVodSpeed = null;
     _rateSourceWasLive = false;
     _rateBatch = null;
+    _userSeek = null;
     // The provider survives routes. Never reuse a previous route's source ID.
     final initialSourceSessionId = ++_sourceSessionSerial;
     _sourceExtraction = null;
@@ -3082,6 +3104,7 @@ class PlayerController extends Notifier<PlayerState> {
     }
 
     final opening = ++_rendererOpen;
+    _userSeek = null;
     _cancelBufferOverlayTimers();
     if (state.useExoPlayer != useVideoView) _resetBufferWatchdog();
     _openingVideoView = useVideoView;
@@ -3515,32 +3538,103 @@ class PlayerController extends Notifier<PlayerState> {
     }
   }
 
-  Future<void> seekTo(Duration position, {bool fast = false}) async {
-    if (!state.canSeek) return;
+  bool get _hasTransport => _isInitialized && !_isDisposed;
 
-    _isNextEpisodeOverlayForced = false;
+  Future<void> seekTo(Duration position, {bool fast = false}) =>
+      _requestSeek(position, relative: false, fast: fast);
 
-    final clamped = position < Duration.zero ? Duration.zero : position;
+  Future<void> seekRelative(Duration amount, {bool fast = false}) =>
+      _requestSeek(amount, relative: true, fast: fast);
 
-    if (state.useExoPlayer && _videoViewController != null) {
-      _videoViewController!.seekTo(clamped.inMilliseconds, fast: fast);
-      return;
+  Future<void> _requestSeek(
+    Duration amount, {
+    required bool relative,
+    required bool fast,
+  }) {
+    if (!_hasTransport ||
+        !state.canSeek ||
+        state.useExoPlayer != _videoViewOwnsEvents ||
+        (relative && amount == Duration.zero)) {
+      return Future.value();
     }
 
-    await _player.seek(clamped);
+    _isNextEpisodeOverlayForced = false;
+    if (state.useExoPlayer) {
+      // video_view owns its range check and dispatches synchronously.
+      final view = _videoViewController;
+      if (view != null) {
+        final start = relative ? view.position.value : 0;
+        final target = (Duration(milliseconds: start) + amount).inMilliseconds;
+        view.seekTo(target < 0 ? 0 : target, fast: fast);
+      }
+      return Future.value();
+    }
+
+    final playback = _player.state;
+    final current = _userSeek;
+    final pending = current != null && current.matches(state, _rendererOpen)
+        ? current
+        : null;
+    final start = relative
+        ? (pending?.target ?? playback.position)
+        : Duration.zero;
+    final target = _boundSeek(start + amount, playback.duration);
+    if (pending != null) {
+      pending.target = target;
+      return pending.settled.future;
+    }
+    final request = _userSeek = _UserSeek(target, state, _rendererOpen);
+    unawaited(_dispatchSeeks(request, _player));
+    return request.settled.future;
   }
 
-  Future<void> seekRelative(Duration amount, {bool fast = false}) async {
-    if (!state.canSeek) return;
+  Duration _boundSeek(Duration target, Duration duration) {
+    if (target.isNegative) return Duration.zero;
+    // Live DVR duration is a moving window, not an absolute end time.
+    if (!state.isLive && duration > Duration.zero && target > duration) {
+      return duration;
+    }
+    return target;
+  }
 
-    final currentPosition = state.useExoPlayer
-        ? Duration(milliseconds: _videoViewController?.position.value ?? 0)
-        : _player.state.position;
-
-    await seekTo(currentPosition + amount, fast: fast);
+  Future<void> _dispatchSeeks(_UserSeek request, Player player) async {
+    bool ownsTarget() =>
+        identical(_userSeek, request) &&
+        _isCurrentSourceSession(request.session) &&
+        request.matches(state, _rendererOpen);
+    try {
+      // NativePlayer.seek waits on renderer attachment inside a shared lock.
+      // Wait outside it so a different episode can still initialize and play.
+      if (player.platform is NativePlayer &&
+          !await _waitForNativePlayerReady(player, request.session)) {
+        return;
+      }
+      while (ownsTarget()) {
+        final target = _boundSeek(request.target, player.state.duration);
+        request.target = target;
+        try {
+          await player.seek(target);
+        } catch (error) {
+          // User controls launch unawaited seeks. A rejected jump must not
+          // discard a newer target or escape into Flutter's event loop.
+          if (kDebugMode && ownsTarget()) {
+            _debugPrint('User seek failed: ${error.runtimeType}');
+          }
+        }
+        if (request.target == target) break;
+      }
+    } catch (error) {
+      if (kDebugMode && ownsTarget()) {
+        _debugPrint('Seek readiness failed: ${error.runtimeType}');
+      }
+    } finally {
+      if (identical(_userSeek, request)) _userSeek = null;
+      request.settled.complete();
+    }
   }
 
   Future<void> play({bool forRecovery = false}) async {
+    if (!_hasTransport) return;
     final sourceSessionId = state.sourceSessionId;
     if (!_isCurrentSourceSession(sourceSessionId)) return;
     final player = _player;
@@ -3569,6 +3663,7 @@ class PlayerController extends Notifier<PlayerState> {
     bool onlyWhileBackgrounded = false,
     bool forRecovery = false,
   }) async {
+    if (!_hasTransport) return;
     final sourceSessionId = state.sourceSessionId;
     if (!_isCurrentSourceSession(sourceSessionId) ||
         (onlyWhileBackgrounded && !_isAppBackgrounded)) {
@@ -3609,6 +3704,7 @@ class PlayerController extends Notifier<PlayerState> {
   }
 
   bool get isPlaying {
+    if (!_hasTransport) return false;
     if (state.useExoPlayer && _videoViewController != null) {
       return _videoViewController!.playbackState.value ==
           VideoControllerPlaybackState.playing;
@@ -4082,8 +4178,15 @@ class PlayerController extends Notifier<PlayerState> {
           oldPos.inMilliseconds,
           preservePause: manualSelection || isRevert,
         );
-      } else if (resetPosition) {
-        await seekTo(Duration.zero, fast: true);
+      } else if (resetPosition && state.canSeek) {
+        // Internal recovery is not user scrubbing. Propagate seek failures
+        // into the existing source retry path rather than consuming them.
+        _isNextEpisodeOverlayForced = false;
+        if (state.useExoPlayer) {
+          _videoViewController?.seekTo(0, fast: true);
+        } else {
+          await _player.seek(Duration.zero);
+        }
       }
       // Restore the cursor only once the previous source actually reopened.
       // No catalogue rescan, and no pointing into a reordered/replaced list.
@@ -4685,6 +4788,7 @@ class PlayerController extends Notifier<PlayerState> {
     _skipDuration.cancel();
     _cancelAutoSubtitleSelection();
     _disableAnime4kMetal();
+    _userSeek = null;
     final closingSession = ++_sourceSessionSerial;
     _sourceExtraction = null;
     _retireHealthProbeBatches();

@@ -23,6 +23,8 @@ import 'package:http/http.dart' as http;
 import 'package:media_kit/media_kit.dart' as media;
 import 'package:video_view/video_view.dart' as vv;
 
+part 'player_seek_controller_cases.dart';
+
 class _ProbeFixture {
   final clients = <_ProbeClient>[];
   final heads = <String, Completer<http.StreamedResponse>>{};
@@ -120,6 +122,19 @@ class _MeteredSourceAttempts extends UnmodifiableListView<SourceAttemptEntry> {
 class _CountedNavigationController extends PlayerController {
   int nextReads = 0;
   int failoverAnyRows = 0;
+
+  void selectRenderer({
+    bool native = false,
+    bool live = false,
+    bool seekable = true,
+  }) {
+    state = state.copyWith(
+      useExoPlayer: native,
+      isLive: live,
+      isSeekable: seekable,
+    );
+  }
+
   bool _measureSourceAttemptScans = false;
 
   @override
@@ -168,6 +183,7 @@ class _CountedNavigationController extends PlayerController {
 class _ObservedVideoProperty<T> extends vv.VideoControllerProperty<T> {
   _ObservedVideoProperty(super.value);
   final registered = <VoidCallback>{};
+  void report(T data) => value = data;
 
   @override
   void addListener(VoidCallback listener) {
@@ -200,6 +216,13 @@ class _VideoController extends Fake implements vv.VideoController {
   final _ObservedVideoProperty<vv.VideoControllerPlaybackState> playbackState =
       _ObservedVideoProperty(vv.VideoControllerPlaybackState.closed);
 
+  final jumps = <(int, bool)>[];
+  @override
+  bool seekTo(int position, {bool fast = false}) {
+    jumps.add((position, fast));
+    return true;
+  }
+
   int get listenerCount => [
     loading.registered.length,
     position.registered.length,
@@ -217,6 +240,12 @@ class _Player extends Fake implements media.Player {
   final buffers = StreamController<bool>.broadcast(sync: true);
   final logs = StreamController<media.PlayerLog>.broadcast(sync: true);
   bool seekThrows = false;
+  Completer<void>? holdNextSeek;
+  int busySeeks = 0;
+  int peakSeeks = 0;
+  bool failNextSeek = false;
+  bool trackSeekLock = false;
+
   final opened = <String>[];
   Completer<void>? pendingPause;
   Completer<void>? pendingOpen;
@@ -234,6 +263,7 @@ class _Player extends Fake implements media.Player {
     stateReads++;
     return value;
   }
+
   @override
   media.PlayerStream get stream => _Streams(
     positions.stream,
@@ -270,9 +300,21 @@ class _Player extends Fake implements media.Player {
   @override
   Future<void> seek(Duration position) async {
     seeks.add(position);
-    if (seekThrows) throw StateError("Seek unavailable");
-    if (settleSeek) advance(position);
-    if (!seekSignal.isCompleted) seekSignal.complete();
+    busySeeks++;
+    if (busySeeks > peakSeeks) peakSeeks = busySeeks;
+    final fail = failNextSeek;
+    failNextSeek = false;
+    final pending = holdNextSeek;
+    holdNextSeek = null;
+    try {
+      if (trackSeekLock) await native!.seek(position);
+      if (pending != null) await pending.future;
+      if (seekThrows || fail) throw StateError('Seek unavailable');
+      if (settleSeek) advance(position);
+      if (!seekSignal.isCompleted) seekSignal.complete();
+    } finally {
+      busySeeks--;
+    }
   }
 
   void advance(Duration position) {
@@ -1463,6 +1505,16 @@ void main() {
     await flush();
     return replacement;
   }
+
+  group('transport ownership', () {
+    _registerSeekCases(
+      () => controller,
+      () => player,
+      () => startSource(local: true),
+      () => replaceRoute(),
+      flush,
+    );
+  });
 
   Future<Completer<void>> pageEntryGate(WidgetTester tester) async {
     // Real IO continuations must not wait on fake-zone microtasks after expiry.
