@@ -13,12 +13,14 @@ import '../../../../shared/widgets/app_search_field.dart';
 import '../../../../shared/widgets/app_side_menu.dart';
 import '../../../characters/presentation/characters_screen.dart';
 import '../../../more/presentation/recent_watched_screen.dart';
+import '../custom_lists_provider.dart';
 import '../history_provider.dart';
 import '../library_lists.dart';
 import '../library_media_kind.dart';
 import '../library_provider.dart';
 import '../library_state.dart';
 import 'bookmarks_tab.dart';
+import 'custom_lists_screen.dart';
 
 String _t(BuildContext context, String en, String ar) => ar;
 
@@ -576,6 +578,7 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
   @override
   Widget build(BuildContext context) {
     final library = ref.watch(libraryProvider);
+    final showCustomLists = ref.watch(nativeCustomListsAvailableProvider);
     final witanimeActive =
         ref.watch(activeProviderProvider) is WitanimeProvider;
     final dataRevision = ref.watch(accountDataRevisionProvider);
@@ -826,11 +829,22 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
                   ),
                   onPressed: () => _openFilterSheet(context),
                 ),
-                actions: const [
-                  AppSideMenuButton(
+                actions: [
+                  if (showCustomLists)
+                    IconButton(
+                      key: const ValueKey<String>('open-custom-lists'),
+                      tooltip: 'قوائمي',
+                      icon: const Icon(Icons.collections_bookmark_outlined),
+                      onPressed: () {
+                        if (libraryControlsActive(tabContext)) {
+                          unawaited(openCustomLibraryLists(tabContext));
+                        }
+                      },
+                    ),
+                  const AppSideMenuButton(
                     padding: EdgeInsetsDirectional.only(start: 2, end: 4),
                   ),
-                  SizedBox(width: 4),
+                  const SizedBox(width: 4),
                 ],
                 bottom: tabs.isEmpty
                     ? null

@@ -17,10 +17,12 @@ import '../../../shared/widgets/app_side_menu.dart';
 import '../../characters/presentation/characters_screen.dart';
 import '../../more/presentation/recent_watched_screen.dart';
 import 'history_provider.dart';
+import 'custom_lists_provider.dart';
 import 'library_lists.dart';
 import 'library_provider.dart';
 import 'library_media_kind.dart';
 import 'widgets/bookmarks_tab.dart';
+import 'widgets/custom_lists_screen.dart';
 import 'widgets/library_phone_shelves.dart';
 import 'widgets/library_side_list.dart';
 
@@ -149,6 +151,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
 
   Widget _buildWide(BuildContext context) {
     final libraryState = ref.watch(libraryProvider);
+    final showCustomLists = ref.watch(nativeCustomListsAvailableProvider);
     final witanimeActive =
         ref.watch(activeProviderProvider) is WitanimeProvider;
     final kind = libraryState.mediaKind;
@@ -210,6 +213,13 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                           counts: counts,
                           recentCount: recentCount,
                           prefs: _prefs,
+                          onCustomLists: showCustomLists
+                              ? () {
+                                  if (libraryControlsActive(context)) {
+                                    unawaited(openCustomLibraryLists(context));
+                                  }
+                                }
+                              : null,
                           onFilter: () {
                             if (libraryControlsActive(context)) {
                               unawaited(_openFilter(kind));

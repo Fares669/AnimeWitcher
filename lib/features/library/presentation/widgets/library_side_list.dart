@@ -24,6 +24,7 @@ class LibrarySideList extends StatelessWidget {
     required this.prefs,
     required this.onFilter,
     this.witanimeAnime = false,
+    this.onCustomLists,
   });
 
   final LibraryMediaKind kind;
@@ -47,6 +48,7 @@ class LibrarySideList extends StatelessWidget {
 
   /// Opens the filter, from the button beside the first heading.
   final VoidCallback onFilter;
+  final VoidCallback? onCustomLists;
 
   /// When true, anime shelves show only Witanime-supported lists.
   final bool witanimeAnime;
@@ -88,6 +90,16 @@ class LibrarySideList extends StatelessWidget {
       key: const ValueKey<String>('library-side-list'),
       padding: const EdgeInsets.fromLTRB(12, 8, 12, 100),
       children: [
+        if (onCustomLists != null) ...[
+          LibrarySideRow(
+            key: const ValueKey<String>('open-custom-lists'),
+            icon: Icons.collections_bookmark_outlined,
+            label: 'قوائمي',
+            selected: false,
+            onTap: onCustomLists!,
+          ),
+          const SizedBox(height: 8),
+        ],
         for (final listKind in LibraryMediaKind.values) ...[
           heading(
             libraryKindLabel(context, listKind),
