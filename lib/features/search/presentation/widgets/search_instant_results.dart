@@ -296,6 +296,14 @@ class _SearchInstantResultsState extends State<SearchInstantResults> {
 
     Widget tab(_ResultKind kind, String english, String arabic, int count) {
       if (kind != _ResultKind.all && count == 0) return const SizedBox.shrink();
+      // Gold still marks the active fill in the cream theme. Use the darker
+      // tone for text on that fill without changing the app-wide chip theme.
+      final selectedMediaInk =
+          _kind == kind &&
+              kind != _ResultKind.characters &&
+              colors.brightness == Brightness.light
+          ? colors.onPrimaryFixedVariant
+          : null;
       return Padding(
         padding: const EdgeInsetsDirectional.only(end: 8),
         child: ChoiceChip(
@@ -307,6 +315,9 @@ class _SearchInstantResultsState extends State<SearchInstantResults> {
           showCheckmark: false,
           label: Text(
             '${appText(context, english: english, arabic: arabic)}  $count',
+            style: selectedMediaInk == null
+                ? null
+                : TextStyle(color: selectedMediaInk),
           ),
           onSelected: (_) => setState(() => _kind = kind),
           shape: RoundedRectangleBorder(
@@ -735,7 +746,9 @@ class _TopMatch extends StatelessWidget {
                         arabic: 'أفضل نتيجة',
                       ),
                       style: TextStyle(
-                        color: colors.primary,
+                        color: colors.brightness == Brightness.light
+                            ? colors.onPrimaryFixedVariant
+                            : colors.primary,
                         fontSize: 12,
                         fontWeight: FontWeight.w800,
                         letterSpacing: 0.6,

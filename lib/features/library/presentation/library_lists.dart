@@ -5,6 +5,7 @@ library;
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:collection/collection.dart' show mergeSort;
 import 'package:flutter/foundation.dart' show ValueListenable, listEquals;
 import 'package:flutter/material.dart';
 
@@ -220,10 +221,24 @@ List<MultimediaItem> sortLibraryItems(
   return switch (sort) {
     LibrarySort.added => List<MultimediaItem>.of(items),
     LibrarySort.name => sortLibraryRowsByTitle(items, (item) => item.title),
-    LibrarySort.year => List<MultimediaItem>.of(
-      items,
-    )..sort((a, b) => (b.year ?? 0).compareTo(a.year ?? 0)),
+    LibrarySort.year => _sortShelfItemsByYear(items),
   };
+}
+
+List<MultimediaItem> _sortShelfItemsByYear(List<MultimediaItem> items) {
+  final rows = List<MultimediaItem>.of(items);
+  int compare(MultimediaItem a, MultimediaItem b) =>
+      (b.year ?? 0).compareTo(a.year ?? 0);
+
+  // Keep the shelf's newest-added order within a year when more rows
+  // arrive. Already ordered shelves (including all ties) need no sort.
+  for (var index = 1; index < rows.length; index++) {
+    if (compare(rows[index - 1], rows[index]) > 0) {
+      mergeSort(rows, compare: compare);
+      break;
+    }
+  }
+  return rows;
 }
 
 /// [history] in [sort] order; "latest added" is latest watched.
