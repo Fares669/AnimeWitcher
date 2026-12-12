@@ -18,6 +18,7 @@ import '../../settings/presentation/account_screen.dart';
 import '../../settings/presentation/account_ui_helpers.dart';
 import '../../settings/presentation/settings_screen.dart';
 import '../../settings/presentation/widgets/settings_widgets.dart';
+import 'alphabetical_anime_catalog.dart';
 import 'broadcast_schedule_screen.dart';
 import 'coming_soon_screen.dart';
 import 'global_statistics_screen.dart';
@@ -101,6 +102,11 @@ class MoreScreen extends ConsumerWidget {
               MoreDestinationGroup(
                 heading: moreHeadingBrowse(context),
                 items: <MoreDestination>[
+                  MoreDestination(
+                    icon: Icons.sort_by_alpha_rounded,
+                    label: alphabeticalAnimeCatalogTitle(context),
+                    builder: (_) => const AlphabeticalAnimeCatalog(),
+                  ),
                   MoreDestination(
                     icon: Icons.upcoming_rounded,
                     label: 'القادم قريبًا',
@@ -230,6 +236,20 @@ class MoreScreen extends ConsumerWidget {
                 onTap: () => Navigator.of(context, rootNavigator: true).push(
                   MaterialPageRoute<void>(
                     builder: (_) => const AnimeWitcherAccountScreen(),
+                  ),
+                ),
+              ),
+              _MoreTile(
+                icon: Icons.sort_by_alpha_rounded,
+                title: alphabeticalAnimeCatalogTitle(context),
+                subtitle: appText(
+                  context,
+                  english: 'Browse all AnimeWitcher titles alphabetically',
+                  arabic: 'تصفّح كل أعمال AnimeWitcher بالترتيب الأبجدي',
+                ),
+                onTap: () => Navigator.of(context, rootNavigator: true).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => const AlphabeticalAnimeCatalog(),
                   ),
                 ),
               ),

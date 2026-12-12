@@ -59,6 +59,7 @@ void main() {
       <String>[
         'home',
         'anime-search',
+        'alphabetical-anime-catalog',
         'manga-search',
         'animation-search',
         'seasons',
@@ -86,6 +87,7 @@ void main() {
     expect(entries.map((entry) => entry.label), containsAllInOrder(<String>[
       'الرئيسية',
       'الأنمي',
+      'قائمة الأنمي',
       'المانجا',
       'الانميشن',
       'المواسم',

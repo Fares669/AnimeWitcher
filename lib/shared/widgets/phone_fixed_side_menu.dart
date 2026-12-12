@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/navigation/taskbar_destination.dart';
 import '../../features/characters/presentation/characters_screen.dart';
+import '../../features/more/presentation/alphabetical_anime_catalog.dart';
 import '../../features/more/presentation/broadcast_schedule_screen.dart';
 import '../../features/more/presentation/coming_soon_screen.dart';
 import '../../features/more/presentation/global_statistics_screen.dart';
@@ -63,6 +64,12 @@ List<AppSideMenuEntry> phoneFixedSideMenuEntries(
       label: 'الأنمي',
       selected: selectedSearch(SearchDomain.anime),
       onTap: () => openSearch(SearchDomain.anime),
+    ),
+    AppSideMenuEntry(
+      id: 'alphabetical-anime-catalog',
+      icon: Icons.sort_by_alpha_rounded,
+      label: alphabeticalAnimeCatalogTitle(context),
+      onTap: () => open(const AlphabeticalAnimeCatalog()),
     ),
     AppSideMenuEntry(
       id: 'manga-search',

@@ -2869,9 +2869,9 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     final safeLimit = limit.clamp(10, 50).toInt();
     final safeOffset = offset < 0 ? 0 : offset;
     final pageNumber = safeOffset ~/ safeLimit;
-    // SearchActivity uses searchAsync on the selected sort index. The APK
-    // drawer "قائمة الأنمي" browses `series_name_asc` instead; this app has
-    // no equivalent drawer screen, so an empty search stays on `series`.
+    // Ordinary search uses its selected sort index. The separate
+    // "قائمة الأنمي" catalog explicitly requests `series_name_asc` with an
+    // empty query, without altering the Search tab's usual `series` default.
     final searchIndex = _searchIndexForSort(filters.sort);
     final scope = recordScope == null ? null : _committedAnimeSearchScope;
     final payload = await _algoliaQuery(

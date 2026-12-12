@@ -48,6 +48,9 @@ class ViewAllScreen extends StatefulWidget {
   /// as the home section instead of switching to two landscape cards.
   final bool forcePortrait;
 
+  /// Embedded catalog panes use their surrounding sidebar for navigation.
+  final bool canPop;
+
   /// Displayed for an exhausted, genuinely empty collection.
   final String? emptyMessage;
 
@@ -61,6 +64,7 @@ class ViewAllScreen extends StatefulWidget {
     this.initialOffset,
     this.initialHasMore = true,
     this.forcePortrait = false,
+    this.canPop = true,
     this.emptyMessage,
   });
 
@@ -416,6 +420,7 @@ class _ViewAllScreenState extends State<ViewAllScreen> {
     return CatalogPage(
       title: widget.title,
       adaptiveHeader: true,
+      canPop: widget.canPop,
       onBack: () => Navigator.of(context).maybePop(),
       background: DecoratedBox(
         decoration: BoxDecoration(
