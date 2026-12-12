@@ -699,14 +699,34 @@ class _TopMatch extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
-    return Material(
+    void open() => onOpen(item);
+
+    // Both pointer targets open the same result. Let the card, which names
+    // that result, own the only keyboard stop and assistive activation.
+    final openAffordance = ExcludeFocus(
+      child: ExcludeSemantics(
+        child: FilledButton.icon(
+          key: const ValueKey<String>('search-instant-open'),
+          onPressed: open,
+          style: FilledButton.styleFrom(
+            backgroundColor: colors.onSurface,
+            foregroundColor: colors.surface,
+            shape: const StadiumBorder(),
+            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+          ),
+          icon: const Icon(Icons.play_arrow_rounded),
+          label: Text(appText(context, english: 'Open', arabic: 'فتح')),
+        ),
+      ),
+    );
+    final card = Material(
       key: const ValueKey<String>('search-instant-top'),
       color: colors.surfaceContainerHighest.withValues(alpha: 0.45),
       borderRadius: BorderRadius.circular(18),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         focusNode: focusNode,
-        onTap: () => onOpen(item),
+        onTap: open,
         child: Padding(
           padding: const EdgeInsets.all(12),
           child: Row(
@@ -759,26 +779,13 @@ class _TopMatch extends StatelessWidget {
                 ),
               ),
               const SizedBox(width: 16),
-              FilledButton.icon(
-                key: const ValueKey<String>('search-instant-open'),
-                onPressed: () => onOpen(item),
-                style: FilledButton.styleFrom(
-                  backgroundColor: colors.onSurface,
-                  foregroundColor: colors.surface,
-                  shape: const StadiumBorder(),
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 20,
-                    vertical: 14,
-                  ),
-                ),
-                icon: const Icon(Icons.play_arrow_rounded),
-                label: Text(appText(context, english: 'Open', arabic: 'فتح')),
-              ),
+              openAffordance,
             ],
           ),
         ),
       ),
     );
+    return MergeSemantics(child: Semantics(button: true, child: card));
   }
 }
 

@@ -324,8 +324,14 @@ class _SettingsTileState extends State<SettingsTile> {
     // sizes the title and value need the same column so neither is clipped.
     final valuePill =
         _showsValuePill && MediaQuery.textScalerOf(context).scale(14) < 20;
-    final primary = Theme.of(context).colorScheme.primary;
-    final onSurface = Theme.of(context).colorScheme.onSurface;
+    final colors = Theme.of(context).colorScheme;
+    final primary = colors.primary;
+    final onSurface = colors.onSurface;
+    // The light theme uses gold for fills, but that pale tone blends into
+    // the cream tile. Use its stronger ink tone for the keyboard outline.
+    final focusOutline = colors.brightness == Brightness.light
+        ? colors.onPrimaryFixedVariant
+        : primary;
     final label = Text(
       widget.title,
       style: Theme.of(context).textTheme.titleSmall?.copyWith(
@@ -361,7 +367,7 @@ class _SettingsTileState extends State<SettingsTile> {
                       ? primary.withValues(alpha: 0.22)
                       : Colors.transparent,
                   border: Border.all(
-                    color: _isFocused ? primary : Colors.transparent,
+                    color: _isFocused ? focusOutline : Colors.transparent,
                     width: 2,
                   ),
                 ),

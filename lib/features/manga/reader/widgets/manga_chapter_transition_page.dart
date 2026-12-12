@@ -12,6 +12,11 @@ bool mangaReaderShouldAdvancePastTransition({
 
 enum MangaReaderChapterHandoffState { ready, loading, failed }
 
+// Keep chapter separators compact at ordinary type sizes. Readers using
+// large system type can scroll to see the full name, including its ending.
+bool _capChapterDividerName(BuildContext context) =>
+    MediaQuery.textScalerOf(context).scale(16) < 24;
+
 /// A short handoff inside the scrolling reader; advancing by scrolling does
 /// not require this button. If offered, the same action works by tap or key.
 class MangaReaderChapterDivider extends StatelessWidget {
@@ -31,6 +36,7 @@ class MangaReaderChapterDivider extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final capName = _capChapterDividerName(context);
     return ColoredBox(
       color: theme.scaffoldBackgroundColor,
       child: Padding(
@@ -63,8 +69,10 @@ class MangaReaderChapterDivider extends StatelessWidget {
                 const SizedBox(height: 8),
                 Text(
                   currentChapter.displayName,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
+                  maxLines: capName ? 2 : null,
+                  overflow: capName
+                      ? TextOverflow.ellipsis
+                      : TextOverflow.clip,
                   textAlign: TextAlign.center,
                   style: theme.textTheme.titleSmall?.copyWith(
                     fontWeight: FontWeight.w600,
@@ -285,6 +293,7 @@ class _ChapterCard extends StatelessWidget {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final ink = primary ? colors.onPrimaryContainer : colors.onSurface;
+    final capName = compact && _capChapterDividerName(context);
     final content = Padding(
       padding: EdgeInsets.symmetric(
         horizontal: 16,
@@ -305,10 +314,8 @@ class _ChapterCard extends StatelessWidget {
           SizedBox(height: compact ? 4 : 6),
           Text(
             chapter.displayName,
-            // The paged handoff scrolls; only the inline chapter divider
-            // needs to stay compact within the continuous stream.
-            maxLines: compact ? 2 : null,
-            overflow: compact ? TextOverflow.ellipsis : TextOverflow.clip,
+            maxLines: capName ? 2 : null,
+            overflow: capName ? TextOverflow.ellipsis : TextOverflow.clip,
             textAlign: TextAlign.center,
             style: theme.textTheme.titleMedium?.copyWith(
               color: ink,
