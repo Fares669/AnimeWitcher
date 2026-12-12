@@ -2063,6 +2063,9 @@ class AnimeWitcherPlayerControlsState
           playerSettingsProvider.select((s) => s.asData?.value.showSeekButtons),
         ) ??
         true;
+    final canSeek = ref.watch(
+      playerControllerProvider.select((s) => s.canSeek),
+    );
     final seekDuration =
         ref.watch(
           playerSettingsProvider.select((s) => s.asData?.value.seekDuration),
@@ -2185,6 +2188,7 @@ class AnimeWitcherPlayerControlsState
                     hasPreviousEpisode: navigation.previous != null,
                     hasNextEpisode: navigation.next != null,
                     hasEpisodePicker: hasEpisodePicker,
+                    canSeek: canSeek,
                     supportsPlaybackSpeed: supportsPlaybackSpeed,
                     playbackSpeed: playbackSpeed,
                   ),
@@ -2214,7 +2218,9 @@ class AnimeWitcherPlayerControlsState
                                     english: 'Rewind ${seekDuration}s',
                                     arabic: 'إرجاع $seekDuration ثوانٍ',
                                   ),
-                                  onPressed: () => triggerSeek(true),
+                                  onPressed: canSeek
+                                      ? () => triggerSeek(true)
+                                      : null,
                                 ),
                                 const SizedBox(width: 28),
                               ],
@@ -2236,7 +2242,9 @@ class AnimeWitcherPlayerControlsState
                                     english: 'Forward ${seekDuration}s',
                                     arabic: 'تقديم $seekDuration ثوانٍ',
                                   ),
-                                  onPressed: () => triggerSeek(false),
+                                  onPressed: canSeek
+                                      ? () => triggerSeek(false)
+                                      : null,
                                 ),
                               ],
                             ],
@@ -2507,6 +2515,7 @@ class AnimeWitcherPlayerControlsState
     required bool hasPreviousEpisode,
     required bool hasNextEpisode,
     required bool hasEpisodePicker,
+    required bool canSeek,
     required bool supportsPlaybackSpeed,
     required double playbackSpeed,
   }) {
@@ -2546,6 +2555,7 @@ class AnimeWitcherPlayerControlsState
     // button flanked by two smaller marks read as one control and two
     // afterthoughts.
     const transportGlyph = 30.0;
+    final seekForeground = canSeek ? null : HotstarPlayerStyle.mutedText;
 
     final playPause = PlayerPlayPauseButton(
       player: widget.player,
@@ -2613,6 +2623,7 @@ class AnimeWitcherPlayerControlsState
         if (playerSettings.showSeekButtons)
           PlayerIconButton(
             icon: LucideIcons200.rotateCcw,
+            foregroundColor: seekForeground,
             iconSize: transportGlyph,
             iconBuilder: (color, size) => SeekIcon(
               forward: false,
@@ -2627,13 +2638,14 @@ class AnimeWitcherPlayerControlsState
             ),
             // The same call the arrow keys make, so pressing the button
             // raises the cumulative signed seek mark and the ripple with it.
-            onPressed: () => triggerSeek(true),
+            onPressed: canSeek ? () => triggerSeek(true) : null,
             isTv: _isTv,
           ),
         playPause,
         if (playerSettings.showSeekButtons)
           PlayerIconButton(
             icon: LucideIcons200.rotateCw,
+            foregroundColor: seekForeground,
             iconSize: transportGlyph,
             iconBuilder: (color, size) => SeekIcon(
               forward: true,
@@ -2646,7 +2658,7 @@ class AnimeWitcherPlayerControlsState
               english: 'Forward ${playerSettings.seekDuration}s',
               arabic: 'تقديم ${playerSettings.seekDuration} ثوانٍ',
             ),
-            onPressed: () => triggerSeek(false),
+            onPressed: canSeek ? () => triggerSeek(false) : null,
             isTv: _isTv,
           ),
         if (isSeries && hasNextEpisode && playerSettings.showEpisodeNav)
@@ -2671,6 +2683,7 @@ class AnimeWitcherPlayerControlsState
                 _withKeyHint(
                   PlayerIconButton(
                     icon: LucideIcons200.rotateCcw,
+                    foregroundColor: seekForeground,
                     iconBuilder: (color, size) => SeekIcon(
                       forward: false,
                       seconds: playerSettings.seekDuration,
@@ -2682,7 +2695,7 @@ class AnimeWitcherPlayerControlsState
                       english: 'Rewind ${playerSettings.seekDuration}s',
                       arabic: 'إرجاع ${playerSettings.seekDuration} ثوانٍ',
                     ),
-                    onPressed: () => triggerSeek(true),
+                    onPressed: canSeek ? () => triggerSeek(true) : null,
                   ),
                   '←',
                 ),
@@ -2691,6 +2704,7 @@ class AnimeWitcherPlayerControlsState
                 _withKeyHint(
                   PlayerIconButton(
                     icon: LucideIcons200.rotateCw,
+                    foregroundColor: seekForeground,
                     iconBuilder: (color, size) => SeekIcon(
                       forward: true,
                       seconds: playerSettings.seekDuration,
@@ -2702,7 +2716,7 @@ class AnimeWitcherPlayerControlsState
                       english: 'Forward ${playerSettings.seekDuration}s',
                       arabic: 'تقديم ${playerSettings.seekDuration} ثوانٍ',
                     ),
-                    onPressed: () => triggerSeek(false),
+                    onPressed: canSeek ? () => triggerSeek(false) : null,
                   ),
                   '→',
                 ),

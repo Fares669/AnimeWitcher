@@ -779,14 +779,14 @@ class PlayerPlayPauseButton extends StatelessWidget {
   }
 }
 
-/// ±10s seek button shown beside [PlayerPlayPauseButton] in the touch
+/// Relative-time button shown beside [PlayerPlayPauseButton] in the touch
 /// centered overlay. The desktop/TV control row uses [PlayerIconButton]
 /// for the same action instead, to match the rest of that row's buttons.
 class PlayerSeekButton extends StatelessWidget {
   final bool forward;
   final int seconds;
   final String tooltip;
-  final VoidCallback onPressed;
+  final VoidCallback? onPressed;
   final double size;
 
   const PlayerSeekButton({
@@ -813,6 +813,9 @@ class PlayerSeekButton extends StatelessWidget {
               forward: forward,
               seconds: seconds,
               size: size * 0.55,
+              color: onPressed == null
+                  ? HotstarPlayerStyle.mutedText
+                  : Colors.white,
             ),
           ),
         ),

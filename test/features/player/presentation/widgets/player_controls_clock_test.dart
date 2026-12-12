@@ -14,6 +14,7 @@ import 'package:animewitcher/features/player/presentation/player_controller.dart
 import 'package:animewitcher/features/player/presentation/player_gesture_handler.dart';
 import 'package:animewitcher/features/player/presentation/player_platform_service.dart';
 import 'package:animewitcher/features/player/presentation/widgets/animewitcher_player_controls.dart';
+import 'package:animewitcher/features/player/presentation/widgets/hotstar_player_style.dart';
 import 'package:animewitcher/features/player/presentation/widgets/next_episode_overlay.dart';
 import 'package:animewitcher/features/player/presentation/widgets/player_control_components.dart';
 import 'package:animewitcher/features/player/presentation/widgets/player_ltr.dart';
@@ -47,6 +48,7 @@ part 'player_enhancement_write_cases.dart';
 part 'player_paused_metadata_cases.dart';
 part 'player_speed_entry_cases.dart';
 part 'player_chrome_accessibility_cases.dart';
+part 'player_relative_button_readout_cases.dart';
 
 class _Settings extends PlayerSettingsNotifier {
   @override
@@ -632,6 +634,7 @@ void main() {
   group('pause ownership', _registerPauseOwnership);
   group('rate entry', _registerSpeedEntries);
   group('chrome accessibility', _registerChromeAccessibility);
+  group('relative button readout', _registerRelativeButtonReadout);
 
   for (final (caseId, action, change) in [
     (949, 'previous', 'episode'),
