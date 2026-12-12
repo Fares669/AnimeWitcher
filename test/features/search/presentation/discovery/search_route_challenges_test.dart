@@ -890,6 +890,8 @@ void main() {
       await t.tap(more);
       await t.pump(const Duration(milliseconds: 150));
       expect(route.catalog.offsets, [0, 30]);
+      // Skeleton cards signal pagination; do not show a redundant text footer.
+      expect(find.text('جارٍ تحميل النتائج…'), findsNothing);
       route.catalog.append!.complete(
         ProviderMediaPage(
           items: [

@@ -15,7 +15,7 @@ class HotstarPlayerStyle {
   static const Color accent = AppTheme.animeWitcherAccent;
   static const Color hotstar = AppTheme.animeWitcherAccent;
   static const Color accentAlt = AppTheme.animeWitcherAccent;
-  static const Color primaryText = Color(0xF2FFFFFF);
+  static const Color primaryText = AppTheme.darkWarmOnSurface;
   static const Color secondaryText = Color(0xA6FFFFFF);
   static const Color mutedText = Color(0x73FFFFFF);
   static const Color divider = Color(0x1FFFFFFF);

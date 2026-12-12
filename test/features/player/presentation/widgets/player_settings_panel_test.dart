@@ -8,6 +8,7 @@ import 'dart:ui' as ui;
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/extensions/providers/animewitcher_native_provider.dart';
 import 'package:animewitcher/core/storage/settings_repository.dart';
+import 'package:animewitcher/core/theme/app_theme.dart';
 import 'package:animewitcher/features/details/presentation/stream_source_prefetch.dart';
 import 'package:animewitcher/features/player/data/anime4k.dart';
 import 'package:animewitcher/features/player/presentation/player_controller.dart';
@@ -234,6 +235,30 @@ void main() {
     expect(find.text('MF2'), findsOneWidget);
     expect(find.byIcon(Icons.play_circle_outline_rounded), findsNWidgets(3));
     expect(find.byIcon(Icons.check_rounded), findsNothing);
+    // In RTL, English server names stay right-aligned next to the play icon
+    // instead of drifting to the far-left edge of the panel.
+    final mf2Rect = tester.getRect(find.text('MF2'));
+    final playIcons = find
+        .byIcon(Icons.play_circle_outline_rounded)
+        .evaluate()
+        .map((e) => tester.getRect(find.byWidget(e.widget)))
+        .toList();
+    final mf2Icon = playIcons.firstWhere(
+      (rect) => (rect.center.dy - mf2Rect.center.dy).abs() < 12,
+    );
+    expect(mf2Icon.left - mf2Rect.right, inInclusiveRange(8, 20));
+    expect(
+      tester.widget<Text>(find.text('الجودة')).style?.color,
+      AppTheme.darkWarmOnSurface,
+    );
+    expect(
+      tester.widget<Text>(find.text('1080p')).style?.color,
+      AppTheme.darkWarmOnSurface,
+    );
+    expect(
+      tester.widget<Text>(find.text('MF2')).style?.color,
+      AppTheme.darkWarmOnSurface,
+    );
     final back = find.byIcon(Icons.chevron_left_rounded);
     expect(
       tester.getCenter(back).dx,

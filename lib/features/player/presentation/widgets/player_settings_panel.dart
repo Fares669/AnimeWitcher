@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart' show Bidi;
 
+import 'package:animewitcher/core/theme/app_theme.dart';
 import 'package:animewitcher/core/utils/localized_text.dart';
 import 'package:animewitcher/features/player/data/anime4k.dart';
 import 'package:animewitcher/features/details/presentation/source_picker.dart';
@@ -624,7 +625,7 @@ extension on _PlayerSettingsPanelState {
                         title,
                         textAlign: TextAlign.right,
                         style: const TextStyle(
-                          color: Colors.white,
+                          color: AppTheme.darkWarmOnSurface,
                           fontSize: 14,
                           fontWeight: FontWeight.w700,
                         ),
@@ -887,7 +888,7 @@ extension on _PlayerSettingsPanelState {
                     child: Text(
                       list[index].sectionLabel!,
                       style: const TextStyle(
-                        color: Colors.white,
+                        color: AppTheme.darkWarmOnSurface,
                         fontSize: 15,
                         fontWeight: FontWeight.w800,
                       ),
@@ -938,10 +939,15 @@ extension on _PlayerSettingsPanelState {
                               textDirection: Bidi.startsWithRtl(name(index))
                                   ? TextDirection.rtl
                                   : TextDirection.ltr,
+                              textAlign:
+                                  Directionality.of(context) ==
+                                      TextDirection.rtl
+                                  ? TextAlign.right
+                                  : TextAlign.left,
                               style: TextStyle(
                                 color: isSelected(list[index])
                                     ? accent
-                                    : Colors.white,
+                                    : AppTheme.darkWarmOnSurface,
                                 fontSize: 13,
                                 fontWeight: isSelected(list[index])
                                     ? FontWeight.w700
@@ -968,7 +974,7 @@ extension on _PlayerSettingsPanelState {
                               child: Text(
                                 '$number',
                                 style: const TextStyle(
-                                  color: Colors.white,
+                                  color: AppTheme.darkWarmOnSurface,
                                   fontSize: 12,
                                   fontWeight: FontWeight.w600,
                                 ),
@@ -1037,7 +1043,7 @@ class _ValueRow extends StatelessWidget {
     final title = Text(
       label,
       style: const TextStyle(
-        color: Colors.white,
+        color: AppTheme.darkWarmOnSurface,
         fontSize: 13,
         fontWeight: FontWeight.w600,
       ),
@@ -1169,7 +1175,7 @@ class _RowLabel extends StatelessWidget {
       child: Text(
         text,
         style: const TextStyle(
-          color: Colors.white,
+          color: AppTheme.darkWarmOnSurface,
           fontSize: 13,
           fontWeight: FontWeight.w600,
         ),

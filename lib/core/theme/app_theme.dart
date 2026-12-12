@@ -88,6 +88,10 @@ class AppTheme {
   static const Color lightTextPrimary = Color(0xFF2C2521); // onSurface
   static const Color lightTextSecondary = Color(0xFF5C5C5C); // onSurfaceVariant
 
+  /// Warm off-white (`onSurface`) generated from [animeWitcherAccent] for dark
+  /// themes, matching section headers like "أخبار الأنمي" across the app.
+  static const Color darkWarmOnSurface = Color(0xFFE9E2D4);
+
   /// Icons and secondary text on the dark theme's pure-black surfaces.
   static const Color darkIconNeutral = Color(0xFFD3D5DC);
   // Kept as a compatibility alias for existing callers/tests.
@@ -430,7 +434,7 @@ class AppTheme {
         titleTextStyle: _appFont(
           fontSize: 20,
           fontWeight: FontWeight.w600,
-          color: const Color(0xFFF9FAFB),
+          color: colorScheme.onSurface,
         ),
       ),
 
@@ -464,46 +468,65 @@ class AppTheme {
 
       // Typography
       textTheme: ThemeData.dark().textTheme
-          .apply(fontFamily: appFontFamily)
+          .apply(
+            fontFamily: appFontFamily,
+            displayColor: colorScheme.onSurface,
+            bodyColor: colorScheme.onSurface,
+          )
           .copyWith(
             displayLarge: _appFont(
               fontSize: 32,
               fontWeight: FontWeight.bold,
-              color: const Color(0xFFF9FAFB),
+              color: colorScheme.onSurface,
             ),
             displayMedium: _appFont(
               fontSize: 28,
               fontWeight: FontWeight.bold,
-              color: const Color(0xFFF9FAFB),
+              color: colorScheme.onSurface,
             ),
             displaySmall: _appFont(
               fontSize: 24,
               fontWeight: FontWeight.bold,
-              color: const Color(0xFFF9FAFB),
+              color: colorScheme.onSurface,
+            ),
+            headlineLarge: _appFont(
+              fontSize: 32,
+              fontWeight: FontWeight.w600,
+              color: colorScheme.onSurface,
             ),
             headlineMedium: _appFont(
               fontSize: 24,
               fontWeight: FontWeight.w600,
-              color: const Color(0xFFF9FAFB),
+              color: colorScheme.onSurface,
+            ),
+            headlineSmall: _appFont(
+              fontSize: 24,
+              fontWeight: FontWeight.w600,
+              color: colorScheme.onSurface,
             ),
             titleLarge: _appFont(
               fontSize: 20,
               fontWeight: FontWeight.w600,
-              color: const Color(0xFFF9FAFB),
+              color: colorScheme.onSurface,
             ),
             titleMedium: _appFont(
               fontSize: 16,
               fontWeight: FontWeight.w600,
-              color: const Color(0xFFF9FAFB),
+              color: colorScheme.onSurface,
             ),
-            bodyLarge: _appFont(fontSize: 16, color: const Color(0xFFE5E7EB)),
+            titleSmall: _appFont(
+              fontSize: 14,
+              fontWeight: FontWeight.w500,
+              color: colorScheme.onSurface,
+            ),
+            bodyLarge: _appFont(fontSize: 16, color: colorScheme.onSurface),
             bodyMedium: _appFont(fontSize: 14, color: const Color(0xFF9CA3AF)),
             bodySmall: _appFont(fontSize: 12, color: const Color(0xFF6B7280)),
             labelLarge: _appFont(
               fontSize: 14,
               fontWeight: FontWeight.w600,
               letterSpacing: 0.1,
-              color: const Color(0xFFF9FAFB),
+              color: colorScheme.onSurface,
             ),
           ),
 
@@ -514,6 +537,11 @@ class AppTheme {
         centerTitle: false,
         scrolledUnderElevation: 0,
         surfaceTintColor: Colors.transparent,
+        titleTextStyle: _appFont(
+          color: colorScheme.onSurface,
+          fontSize: 20,
+          fontWeight: FontWeight.w600,
+        ),
         toolbarHeight: _toolbarHeight,
       ),
 
@@ -726,7 +754,11 @@ class AppTheme {
 
       // Typography
       textTheme: ThemeData.light().textTheme
-          .apply(fontFamily: appFontFamily)
+          .apply(
+            fontFamily: appFontFamily,
+            displayColor: colorScheme.onSurface,
+            bodyColor: colorScheme.onSurface,
+          )
           .copyWith(
             displayLarge: _appFont(
               fontSize: 32,

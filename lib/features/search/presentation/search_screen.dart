@@ -1179,13 +1179,16 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
 
   Widget _buildResultsContinuation(SearchAggregateState state) =>
       SliverToBoxAdapter(
-        child: Center(
-          // Short nonempty pages may not scroll far enough to trigger the
-          // listener. Keep an explicit action without adding any requests.
-          child: state.loadMoreFailed
-              ? _buildAppendRetryAction()
-              : _buildNextPageAction(loading: state.isLoadingMore),
-        ),
+        // Skeleton cards inside the grid already signal active pagination.
+        child: state.isLoadingMore && !state.loadMoreFailed
+            ? const SizedBox.shrink()
+            : Center(
+                // Short nonempty pages may not scroll far enough to trigger the
+                // listener. Keep an explicit action without adding any requests.
+                child: state.loadMoreFailed
+                    ? _buildAppendRetryAction()
+                    : _buildNextPageAction(loading: false),
+              ),
       );
 
   Widget _buildNextPageAction({required bool loading, bool primary = false}) {
