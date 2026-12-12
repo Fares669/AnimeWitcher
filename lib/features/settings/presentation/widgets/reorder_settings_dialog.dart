@@ -24,6 +24,7 @@ Future<void> showReorderSettingsDialog<T>({
   required Future<void> Function(List<T>) onSave,
   required ReorderSettingsRow<T> rowBuilder,
   bool Function()? hasExtraChanges,
+  bool scrollHeadingInCompactLayout = false,
 }) async {
   await showGlassDialog<void>(
     context: context,
@@ -36,6 +37,7 @@ Future<void> showReorderSettingsDialog<T>({
       onSave: onSave,
       rowBuilder: rowBuilder,
       hasExtraChanges: hasExtraChanges,
+      scrollHeadingInCompactLayout: scrollHeadingInCompactLayout,
     ),
   );
 }
@@ -50,6 +52,7 @@ class _ReorderSettingsDialog<T> extends StatefulWidget {
     required this.onSave,
     required this.rowBuilder,
     required this.hasExtraChanges,
+    required this.scrollHeadingInCompactLayout,
   });
 
   final String title;
@@ -60,6 +63,7 @@ class _ReorderSettingsDialog<T> extends StatefulWidget {
   final Future<void> Function(List<T>) onSave;
   final ReorderSettingsRow<T> rowBuilder;
   final bool Function()? hasExtraChanges;
+  final bool scrollHeadingInCompactLayout;
 
   @override
   State<_ReorderSettingsDialog<T>> createState() =>
@@ -145,6 +149,17 @@ class _ReorderSettingsDialogState<T> extends State<_ReorderSettingsDialog<T>> {
     final viewport = MediaQuery.sizeOf(context);
     final compact =
         viewport.height - MediaQuery.viewInsetsOf(context).bottom < 380;
+    // A tall pinned title can leave no viewport for the editable rows.
+    // In short windows with very large text, let it scroll with the help.
+    final scrollHeading =
+        widget.scrollHeadingInCompactLayout &&
+        compact &&
+        MediaQuery.textScalerOf(context).scale(14) > 28;
+    final theme = Theme.of(context);
+    final instructions = Text(
+      widget.instructions,
+      style: theme.textTheme.bodyMedium,
+    );
     final failure = _saveFailed
         ? Semantics(
             liveRegion: true,
@@ -180,7 +195,8 @@ class _ReorderSettingsDialogState<T> extends State<_ReorderSettingsDialog<T>> {
         actionsPadding: compact
             ? const EdgeInsets.symmetric(horizontal: 12, vertical: 6)
             : null,
-        title: Text(widget.title),
+        semanticLabel: scrollHeading ? widget.title : null,
+        title: scrollHeading ? null : Text(widget.title),
         content: SizedBox(
           width: (viewport.width - 64).clamp(240.0, 520.0),
           height: (viewport.height - 120).clamp(140.0, 560.0),
@@ -188,10 +204,24 @@ class _ReorderSettingsDialogState<T> extends State<_ReorderSettingsDialog<T>> {
             buildDefaultDragHandles: false,
             header: Padding(
               padding: const EdgeInsets.only(bottom: 12),
-              child: Text(
-                widget.instructions,
-                style: Theme.of(context).textTheme.bodyMedium,
-              ),
+              child: scrollHeading
+                  ? Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Semantics(
+                          header: true,
+                          child: Text(
+                            widget.title,
+                            style:
+                                theme.dialogTheme.titleTextStyle ??
+                                theme.textTheme.headlineSmall,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        instructions,
+                      ],
+                    )
+                  : instructions,
             ),
             itemCount: _order.length,
             onReorderItem: _move,

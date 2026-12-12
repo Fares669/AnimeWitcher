@@ -36,6 +36,7 @@ import 'widgets/manga_reader_filter_layer.dart';
 import 'widgets/manga_reader_image_actions_sheet.dart';
 import 'widgets/manga_reader_navigation_overlay.dart';
 import 'widgets/manga_reader_page_indicator.dart';
+import 'widgets/manga_reader_page_scrubber.dart';
 import 'widgets/manga_reader_settings_panel.dart';
 import 'widgets/manga_paged_double_layout.dart';
 import 'widgets/manga_paged_reader.dart';
@@ -2202,11 +2203,10 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
     final labelStyle = TextStyle(color: colors.onSurface, fontSize: 13);
     final slider = _themedSlider(
       context,
-      Slider(
-        min: 0,
-        max: max.toDouble(),
-        divisions: max <= 0 ? null : max,
-        value: pageIndex.clamp(0, max).toDouble(),
+      MangaReaderPageScrubber(
+        index: pageIndex,
+        lastIndex: max,
+        vertical: vertical,
         label: currentLabel,
         semanticFormatterCallback: (v) => mangaReaderPageSemantics(
           _pageLabel(v.round(), doublePage, settings),
@@ -2326,15 +2326,7 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
                     previous,
                     Text(currentLabel, style: labelStyle),
                     // Top to bottom in every language: page one at the top.
-                    Expanded(
-                      child: RotatedBox(
-                        quarterTurns: 1,
-                        child: Directionality(
-                          textDirection: TextDirection.ltr,
-                          child: slider,
-                        ),
-                      ),
-                    ),
+                    Expanded(child: slider),
                     Text(
                       _controller.pages.length.toString(),
                       style: labelStyle,

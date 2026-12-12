@@ -1,0 +1,307 @@
+import 'package:animewitcher/core/domain/entity/manga.dart';
+import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
+import 'package:animewitcher/core/providers/device_info_provider.dart';
+import 'package:animewitcher/core/providers/episode_sort_provider.dart';
+import 'package:animewitcher/core/services/download_v2/download_v2_models.dart';
+import 'package:animewitcher/core/services/download_v2/download_v2_provider.dart';
+import 'package:animewitcher/core/storage/manga_reading_repository.dart';
+import 'package:animewitcher/core/storage/storage_service.dart';
+import 'package:animewitcher/core/theme/app_theme.dart';
+import 'package:animewitcher/features/library/presentation/download_progress_v2_provider.dart';
+import 'package:animewitcher/features/library/presentation/downloads_provider.dart';
+import 'package:animewitcher/features/library/presentation/downloads_screen.dart';
+import 'package:animewitcher/features/library/presentation/widgets/completed_download_chapter_card.dart';
+import 'package:animewitcher/l10n/generated/app_localizations.dart';
+import 'package:background_downloader/background_downloader.dart';
+// Match the application's Material compatibility import.
+// ignore: deprecated_member_use
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+// Intercept the artwork path before any cache or real file lookup.
+// ignore: depend_on_referenced_packages
+import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
+
+import '../../../support/arabic_surface_capture.dart';
+
+const _entry = 'فتح التنزيلات';
+const _alpha = 'أطلس الجبال';
+const _beta = 'حكاية البحر';
+const _alphaKey = 'mountains';
+const _betaKey = 'sea';
+const _useIos = TargetPlatformVariant(<TargetPlatform>{TargetPlatform.iOS});
+
+final class _NoArtworkPaths extends PathProviderPlatform {
+  @override
+  Future<String?> getApplicationSupportPath() async => null;
+}
+
+final class _ReadingFixture implements MangaReadingRepository {
+  @override
+  MangaReadingProgress? get(String mangaId, String chapterId) => null;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) =>
+      throw StateError('The fixture never records reading progress.');
+}
+
+final class _SortFixture extends EpisodeSortAscendingNotifier {
+  @override
+  bool build() => true;
+}
+
+final class _ArchiveFixture extends DownloadsNotifier {
+  _ArchiveFixture(this.rows);
+
+  final List<DownloadItem> rows;
+
+  @override
+  Future<List<DownloadItem>> build() async => rows;
+
+  void replace(List<DownloadItem> rows) => state = AsyncData(rows);
+
+  @override
+  Future<void> removeDownload(DownloadItem item) =>
+      throw StateError('The fixture never removes a local download.');
+
+  @override
+  Future<bool> removeDownloads(List<DownloadItem> rows) =>
+      throw StateError('The fixture never removes a local group.');
+}
+
+List<DownloadItem> _series(String title, String key, int count) => [
+  for (var n = 1; n <= count; n++)
+    DownloadItem(
+      task: DownloadTask(
+        taskId: '$key-$n',
+        url: 'https://downloads.invalid/$key/$n',
+        filename: 'fixture-$n',
+      ),
+      item: MultimediaItem(
+        title: title,
+        url: 'fixture:$key',
+        posterUrl: '',
+        contentType: MultimediaContentType.manga,
+      ),
+      chapter: MangaChapter(
+        id: '$key-$n',
+        mangaId: key,
+        url: 'fixture:$key/$n',
+        name: 'الفصل $n',
+        number: n.toDouble(),
+      ),
+      mediaKind: DownloadMediaKind.mangaChapter,
+      logicalId: 'fixture-$key-$n',
+      status: TaskStatus.complete,
+      progress: 1,
+      timestamp: n,
+    ),
+];
+
+Future<_ArchiveFixture> _openDownloads(
+  WidgetTester t,
+  List<DownloadItem> rows,
+) async {
+  final previousPaths = PathProviderPlatform.instance;
+  PathProviderPlatform.instance = _NoArtworkPaths();
+  addTearDown(() => PathProviderPlatform.instance = previousPaths);
+  t.view.physicalSize = const Size(780, 1688);
+  t.view.devicePixelRatio = 2;
+  t.platformDispatcher.textScaleFactorTestValue = 1.3;
+  addTearDown(t.view.reset);
+  addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+  final archive = _ArchiveFixture(rows);
+  await t.pumpWidget(
+    ProviderScope(
+      overrides: [
+        downloadsProvider.overrideWith(() => archive),
+        downloadProgressProvider.overrideWith((_) => const {}),
+        downloadManagerV2Provider.overrideWith(
+          (_) => throw StateError('The fixture does not start transfers.'),
+        ),
+        storageServiceProvider.overrideWith(
+          (_) => throw StateError('The fixture does not open storage.'),
+        ),
+        episodeSortAscendingProvider.overrideWith(_SortFixture.new),
+        mangaReadingRepositoryProvider.overrideWith((_) => _ReadingFixture()),
+        deviceProfileProvider.overrideWith((_) async => const DeviceProfile()),
+      ],
+      child: MaterialApp(
+        locale: const Locale('ar'),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        theme: AppTheme.createDarkTheme(null),
+        home: Builder(
+          builder: (context) => Scaffold(
+            body: Center(
+              child: TextButton(
+                onPressed: () => Navigator.of(context).push<void>(
+                  MaterialPageRoute<void>(
+                    builder: (_) => const DownloadsScreen(),
+                  ),
+                ),
+                child: const Text(_entry),
+              ),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+  await t.tap(find.text(_entry));
+  await t.pumpAndSettle();
+  expect(find.byType(DownloadsScreen), findsOneWidget);
+  return archive;
+}
+
+AppLocalizations _l10n(WidgetTester t) =>
+    AppLocalizations.of(t.element(find.byType(DownloadsScreen)))!;
+
+Future<void> _selectTab(WidgetTester t, {required bool completed}) async {
+  final l10n = _l10n(t);
+  final tab = find.text(
+    completed ? l10n.downloadsTabCompleted : l10n.downloads,
+  );
+  expect(tab.hitTestable(), findsOneWidget);
+  await t.tap(tab);
+  await t.pumpAndSettle();
+  expect(
+    t.widget<TabBarView>(find.byType(TabBarView)).controller!.index,
+    completed ? 1 : 0,
+  );
+}
+
+Finder _chapter(String key, int number) => find.byWidgetPredicate(
+  (w) => w is CompletedDownloadChapterCard && w.key == ValueKey('$key-$number'),
+);
+
+Future<void> _tapTitle(WidgetTester t, String label) async {
+  final title = find.text(label).hitTestable();
+  expect(title, findsOneWidget);
+  await t.tap(title);
+  await t.pumpAndSettle();
+}
+
+Future<void> _focusTitle(WidgetTester t, String label) async {
+  // Traverse real controls and stop only on the group title's ListTile
+  // InkWell, never a nested chapter or the group action button.
+  final tile = find.ancestor(
+    of: find.text(label),
+    matching: find.byType(ListTile),
+  );
+  final outerInk = find.descendant(of: tile, matching: find.byType(InkWell));
+  expect(tile, findsOneWidget);
+  for (var i = 0; i < 12; i++) {
+    final focus = FocusManager.instance.primaryFocus?.context;
+    if (focus != null &&
+        focus.findAncestorWidgetOfExactType<IconButton>() == null &&
+        focus.findAncestorWidgetOfExactType<InkWell>() ==
+            t.firstWidget<InkWell>(outerInk)) {
+      return;
+    }
+    await t.sendKeyEvent(LogicalKeyboardKey.tab);
+    await t.pumpAndSettle();
+  }
+  fail('Keyboard traversal never reached the visible group title.');
+}
+
+void main() {
+  setUpAll(loadArabicSurfaceFonts);
+
+  testWidgets(
+    'Completed archive retains independent expanded groups across download tabs',
+    (t) async {
+      await _openDownloads(t, [
+        ..._series(_alpha, _alphaKey, 2),
+        ..._series(_beta, _betaKey, 2),
+      ]);
+      await _selectTab(t, completed: true);
+      expect(find.text(_alpha), findsOneWidget);
+      expect(find.text(_beta), findsOneWidget);
+      expect(_chapter(_alphaKey, 1), findsNothing);
+      await _tapTitle(t, _alpha);
+      expect(_chapter(_alphaKey, 1).hitTestable(), findsOneWidget);
+      expect(_chapter(_alphaKey, 2).hitTestable(), findsOneWidget);
+      expect(_chapter(_betaKey, 1), findsNothing);
+      await _selectTab(t, completed: false);
+      expect(find.text(_alpha), findsNothing);
+      expect(find.text(_l10n(t).noDownloadsYet), findsOneWidget);
+      await _selectTab(t, completed: true);
+      debugPrint(
+        'DOWNLOAD_ARCHIVE_TAB small '
+        'restored=${_chapter(_alphaKey, 1).hitTestable().evaluate().length} '
+        'other=${_chapter(_betaKey, 1).evaluate().length}',
+      );
+      expect(_chapter(_alphaKey, 1).hitTestable(), findsOneWidget);
+      expect(_chapter(_alphaKey, 2).hitTestable(), findsOneWidget);
+      expect(_chapter(_betaKey, 1), findsNothing);
+      expect(t.takeException(), isNull);
+    },
+    variant: _useIos,
+  );
+
+  testWidgets(
+    'Completed archive restores a virtualized expanded group without mounting every chapter',
+    (t) async {
+      await _openDownloads(t, _series(_alpha, _alphaKey, 65));
+      await _selectTab(t, completed: true);
+      await _tapTitle(t, _alpha);
+      expect(_chapter(_alphaKey, 1).hitTestable(), findsOneWidget);
+      expect(_chapter(_alphaKey, 65), findsNothing);
+      await _selectTab(t, completed: false);
+      await _selectTab(t, completed: true);
+      debugPrint(
+        'DOWNLOAD_ARCHIVE_TAB large '
+        'restored=${_chapter(_alphaKey, 1).hitTestable().evaluate().length} '
+        'mounted=${find.byType(CompletedDownloadChapterCard).evaluate().length}',
+      );
+      expect(_chapter(_alphaKey, 1).hitTestable(), findsOneWidget);
+      expect(_chapter(_alphaKey, 65), findsNothing);
+      expect(t.takeException(), isNull);
+    },
+    variant: _useIos,
+  );
+
+  testWidgets(
+    'Completed archive keeps intentionally closed groups closed on tab return',
+    (t) async {
+      await _openDownloads(t, _series(_alpha, _alphaKey, 2));
+      await _selectTab(t, completed: true);
+      await _focusTitle(t, _alpha);
+      await t.sendKeyEvent(LogicalKeyboardKey.enter);
+      await t.pumpAndSettle();
+      expect(_chapter(_alphaKey, 1).hitTestable(), findsOneWidget);
+      await t.sendKeyEvent(LogicalKeyboardKey.enter);
+      await t.pumpAndSettle();
+      expect(_chapter(_alphaKey, 1), findsNothing);
+      await _selectTab(t, completed: false);
+      await _selectTab(t, completed: true);
+      expect(_chapter(_alphaKey, 1), findsNothing);
+      expect(t.takeException(), isNull);
+    },
+    variant: _useIos,
+  );
+
+  testWidgets(
+    'Completed archive does not reopen a group removed while the queue was visible',
+    (t) async {
+      final alpha = _series(_alpha, _alphaKey, 2);
+      final beta = _series(_beta, _betaKey, 1);
+      final archive = await _openDownloads(t, [...alpha, ...beta]);
+      await _selectTab(t, completed: true);
+      await _tapTitle(t, _alpha);
+      expect(_chapter(_alphaKey, 1).hitTestable(), findsOneWidget);
+      await _selectTab(t, completed: false);
+      archive.replace(beta);
+      await t.pumpAndSettle();
+      archive.replace([...alpha, ...beta]);
+      await t.pumpAndSettle();
+      await _selectTab(t, completed: true);
+      expect(find.text(_alpha).hitTestable(), findsOneWidget);
+      expect(_chapter(_alphaKey, 1), findsNothing);
+      expect(t.takeException(), isNull);
+    },
+    variant: _useIos,
+  );
+}

@@ -24,6 +24,7 @@ Future<void> showTaskbarCustomizationDialog(
   return showReorderSettingsDialog<TaskbarDestination>(
     context: context,
     title: 'تخصيص شريط المهام',
+    scrollHeadingInCompactLayout: true,
     instructions: 'اسحب العناصر لتغيير ترتيبها، أو اضغط على مقبضها. اترك عنصرًا واحدًا ظاهرًا على الأقل.',
     initialOrder: order,
     label: (destination) => destination.label(l10n),

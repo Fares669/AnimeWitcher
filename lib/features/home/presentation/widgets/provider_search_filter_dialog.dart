@@ -65,18 +65,30 @@ class ProviderSearchFilterDialog extends StatefulWidget {
 
 class _ProviderSearchFilterDialogState
     extends State<ProviderSearchFilterDialog> {
-  late Set<String> _statuses;
-  late Set<String> _types;
-  late Set<String> _ageRatings;
-  late Set<String> _countries;
-  late Set<String> _years;
-  late Set<String> _seasons;
-  late Set<String> _genres;
-  late Set<String> _studios;
-  late Set<String> _sources;
-  late Set<String> _versions;
-  late Set<String> _tags;
   String? _category;
+  late final ProviderSearchFilters _initialDraft;
+  final _drafts = <String?, ProviderSearchFilters>{};
+
+  // Compatible committed choices still seed every category. Mutations of
+  // these private sets, however, belong only to the category being edited.
+  ProviderSearchFilters get _draft =>
+      _drafts.putIfAbsent(_category, () => _copyDraft(_initialDraft));
+
+  static ProviderSearchFilters _copyDraft(ProviderSearchFilters source) =>
+      source.copyWith(
+        statuses: {...source.statuses},
+        types: {...source.types},
+        ageRatings: {...source.ageRatings},
+        countries: {...source.countries},
+        years: {...source.years},
+        seasons: {...source.seasons},
+        genres: {...source.genres},
+        tags: {...source.tags},
+        studios: {...source.studios},
+        sources: {...source.sources},
+        versions: {...source.versions},
+      );
+
   final _expandedGroups = <(String?, String)>{};
   bool _expanded(String group) => _expandedGroups.contains((_category, group));
   void _toggleGroup(String group) {
@@ -91,25 +103,17 @@ class _ProviderSearchFilterDialogState
 
   String _t(String english, String arabic) => arabic;
 
-  bool _seasonRequiresYear(ProviderSearchFilterOptions options) =>
-      options.years.isNotEmpty &&
-      _seasons.any(options.seasons.contains) &&
-      !_years.any(options.years.contains);
+  bool _seasonRequiresYear(ProviderSearchFilterOptions options) {
+    final draft = _draft;
+    return options.years.isNotEmpty &&
+        draft.seasons.any(options.seasons.contains) &&
+        !draft.years.any(options.years.contains);
+  }
 
   @override
   void initState() {
     super.initState();
-    _statuses = {...widget.initialValue.statuses};
-    _types = {...widget.initialValue.types};
-    _ageRatings = {...widget.initialValue.ageRatings};
-    _countries = {...widget.initialValue.countries};
-    _years = {...widget.initialValue.years};
-    _seasons = {...widget.initialValue.seasons};
-    _genres = {...widget.initialValue.genres};
-    _studios = {...widget.initialValue.studios};
-    _sources = {...widget.initialValue.sources};
-    _versions = {...widget.initialValue.versions};
-    _tags = {...widget.initialValue.tags};
+    _initialDraft = _copyDraft(widget.initialValue);
     _category = widget.category;
     if (_category != null) {
       _optionsByCategory[_category!] = Future.value(widget.options);
@@ -155,75 +159,43 @@ class _ProviderSearchFilterDialogState
     });
   }
 
-  void _toggleCountry(String value) {
-    setState(() {
-      if (_countries.contains(value)) {
-        _countries.clear();
-      } else {
-        _countries
-          ..clear()
-          ..add(value);
-      }
-    });
-  }
-
-  void _toggleSeason(String value) {
-    setState(() {
-      if (_seasons.contains(value)) {
-        _seasons.clear();
-      } else {
-        _seasons
-          ..clear()
-          ..add(value);
-      }
-    });
-  }
-
   void _clearAll() {
+    if (_shownOptions == null) return;
     setState(() {
-      _statuses.clear();
-      _types.clear();
-      _ageRatings.clear();
-      _countries.clear();
-      _years.clear();
-      _seasons.clear();
-      _genres.clear();
-      _studios.clear();
-      _sources.clear();
-      _versions.clear();
-      _tags.clear();
+      _drafts[_category] = _copyDraft(const ProviderSearchFilters());
     });
   }
 
   /// The filters of the category on screen, once they have loaded.
   ProviderSearchFilterOptions? _shownOptions;
 
-  /// What is chosen, kept to what the category on screen offers: choices
-  /// carried over from another category (an anime type, say, on manga)
-  /// would otherwise filter out everything while showing nowhere.
+  /// Publish only this draft's choices that its category actually offers.
+  /// A committed anime type, for example, must not filter a manga result.
   ProviderSearchFilters get _value {
+    final draft = _draft;
     final options = _shownOptions;
     Set<String> keep(Set<String> chosen, List<String>? offered) =>
         offered == null ? {...chosen} : chosen.where(offered.contains).toSet();
     return ProviderSearchFilters(
-      statuses: keep(_statuses, options?.statuses),
-      types: keep(_types, options?.types),
-      ageRatings: keep(_ageRatings, options?.ageRatings),
-      countries: keep(_countries, options?.countries),
-      years: keep(_years, options?.years),
-      seasons: keep(_seasons, options?.seasons),
-      genres: keep(_genres, options?.genres),
-      tags: keep(_tags, options?.tags),
-      studios: keep(_studios, options?.studios),
-      sources: keep(_sources, options?.sources),
-      versions: keep(_versions, options?.versions),
-      sort: widget.initialValue.sort,
+      statuses: keep(draft.statuses, options?.statuses),
+      types: keep(draft.types, options?.types),
+      ageRatings: keep(draft.ageRatings, options?.ageRatings),
+      countries: keep(draft.countries, options?.countries),
+      years: keep(draft.years, options?.years),
+      seasons: keep(draft.seasons, options?.seasons),
+      genres: keep(draft.genres, options?.genres),
+      tags: keep(draft.tags, options?.tags),
+      studios: keep(draft.studios, options?.studios),
+      sources: keep(draft.sources, options?.sources),
+      versions: keep(draft.versions, options?.versions),
+      sort: _initialDraft.sort,
     );
   }
 
   // Painting the controls only needs a count. Keep the independent sets
   // in _value for Apply, not for every dialog build.
   int _selectedCount(Set<String>? shownTags) {
+    final draft = _draft;
     final options = _shownOptions;
     int countOffered(Set<String> chosen, Iterable<String>? offered) {
       if (offered == null) return chosen.length;
@@ -235,17 +207,17 @@ class _ProviderSearchFilterDialogState
       return count;
     }
 
-    return countOffered(_statuses, options?.statuses) +
-        countOffered(_types, options?.types) +
-        countOffered(_ageRatings, options?.ageRatings) +
-        countOffered(_countries, options?.countries) +
-        countOffered(_years, options?.years) +
-        countOffered(_seasons, options?.seasons) +
-        countOffered(_genres, options?.genres) +
-        countOffered(_tags, shownTags ?? options?.tags) +
-        countOffered(_studios, options?.studios) +
-        countOffered(_sources, options?.sources) +
-        countOffered(_versions, options?.versions);
+    return countOffered(draft.statuses, options?.statuses) +
+        countOffered(draft.types, options?.types) +
+        countOffered(draft.ageRatings, options?.ageRatings) +
+        countOffered(draft.countries, options?.countries) +
+        countOffered(draft.years, options?.years) +
+        countOffered(draft.seasons, options?.seasons) +
+        countOffered(draft.genres, options?.genres) +
+        countOffered(draft.tags, shownTags ?? options?.tags) +
+        countOffered(draft.studios, options?.studios) +
+        countOffered(draft.sources, options?.sources) +
+        countOffered(draft.versions, options?.versions);
   }
 
   /// Back on the left, the title between, reset on the right — in either
@@ -460,6 +432,7 @@ class _ProviderSearchFilterDialogState
     ProviderSearchFilterOptions options,
     Set<String> shownTags,
   ) {
+    final draft = _draft;
     final allYears = _expanded('year');
     final allTags = _expanded('tags');
     final small = <Widget>[
@@ -469,9 +442,9 @@ class _ProviderSearchFilterDialogState
           title: _t('Status', 'الحالة'),
           child: _ChipWrap(
             values: options.statuses,
-            selected: _statuses,
+            selected: draft.statuses,
             onToggle: (value) =>
-                _toggle(_statuses, value, single: options.singleSelection),
+                _toggle(draft.statuses, value, single: options.singleSelection),
           ),
         ),
       if (options.types.isNotEmpty)
@@ -480,9 +453,9 @@ class _ProviderSearchFilterDialogState
           title: _t('Type', 'النوع'),
           child: _ChipWrap(
             values: options.types,
-            selected: _types,
+            selected: draft.types,
             onToggle: (value) =>
-                _toggle(_types, value, single: options.singleSelection),
+                _toggle(draft.types, value, single: options.singleSelection),
           ),
         ),
       if (options.seasons.isNotEmpty)
@@ -494,8 +467,8 @@ class _ProviderSearchFilterDialogState
               : null,
           child: _ChipWrap(
             values: options.seasons,
-            selected: _seasons,
-            onToggle: _toggleSeason,
+            selected: draft.seasons,
+            onToggle: (value) => _toggle(draft.seasons, value, single: true),
           ),
         ),
       if (options.countries.isNotEmpty)
@@ -504,8 +477,8 @@ class _ProviderSearchFilterDialogState
           title: _t('Country of origin', 'بلد المنشأ'),
           child: _ChipWrap(
             values: options.countries,
-            selected: _countries,
-            onToggle: _toggleCountry,
+            selected: draft.countries,
+            onToggle: (value) => _toggle(draft.countries, value, single: true),
           ),
         ),
       if (options.ageRatings.isNotEmpty)
@@ -514,8 +487,8 @@ class _ProviderSearchFilterDialogState
           title: _t('Age rating', 'التصنيف العمري'),
           child: _ChipWrap(
             values: options.ageRatings,
-            selected: _ageRatings,
-            onToggle: (value) => _toggle(_ageRatings, value),
+            selected: draft.ageRatings,
+            onToggle: (value) => _toggle(draft.ageRatings, value),
           ),
         ),
     ];
@@ -548,7 +521,7 @@ class _ProviderSearchFilterDialogState
         // Years picked beyond the first few stay in view.
         final shownYears = <String>[
           ...years,
-          for (final year in _years)
+          for (final year in draft.years)
             if (!years.contains(year) && options.years.contains(year)) year,
         ];
         return ListView(
@@ -597,10 +570,10 @@ class _ProviderSearchFilterDialogState
                       ),
                       child: _ChipWrap(
                         values: shownYears,
-                        selected: _years,
+                        selected: draft.years,
                         columns: yearsPerRow,
                         onToggle: (value) => _toggle(
-                          _years,
+                          draft.years,
                           value,
                           single: options.singleSelection,
                         ),
@@ -628,9 +601,9 @@ class _ProviderSearchFilterDialogState
               ),
             ],
             for (final (key, title, values, selected) in [
-              ('studio', 'الاستوديو', options.studios, _studios),
-              ('source', 'المصدر', options.sources, _sources),
-              ('version', 'النسخة', options.versions, _versions),
+              ('studio', 'الاستوديو', options.studios, draft.studios),
+              ('source', 'المصدر', options.sources, draft.sources),
+              ('version', 'النسخة', options.versions, draft.versions),
             ])
               if (values.isNotEmpty) ...[
                 const SizedBox(height: 8),
@@ -652,8 +625,8 @@ class _ProviderSearchFilterDialogState
                 multiple: true,
                 child: _ChipWrap(
                   values: options.genres,
-                  selected: _genres,
-                  onToggle: (value) => _toggle(_genres, value),
+                  selected: draft.genres,
+                  onToggle: (value) => _toggle(draft.genres, value),
                 ),
               ),
             ],
@@ -668,8 +641,8 @@ class _ProviderSearchFilterDialogState
                   children: [
                     _ChipWrap(
                       values: tagValues,
-                      selected: _tags,
-                      onToggle: (value) => _toggle(_tags, value),
+                      selected: draft.tags,
+                      onToggle: (value) => _toggle(draft.tags, value),
                     ),
                     if (options.tags.length > 24)
                       TextButton(
@@ -824,7 +797,7 @@ class _ProviderSearchFilterDialogState
               ? const <String>{}
               : _projectChipValues(
                   options.tags,
-                  _tags,
+                  _draft.tags,
                   previewCount: 24,
                   expanded: _expanded('tags'),
                 );

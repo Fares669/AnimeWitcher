@@ -129,6 +129,9 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
   final _selectionOverlay = OverlayPortalController();
   final _selectionFocus = FocusNode(debugLabel: 'Download selection');
   final _selection = <String, _DownloadTarget>{};
+  // TabBarView can unmount the archive. Keep identities here without
+  // keeping its group widgets, chapter rows or artwork alive on the queue.
+  final _expandedArchiveGroups = <String>{};
   bool _bulkInFlight = false;
   int _tabIndex = 0;
   List<DownloadItem>? _uniqueDownloadRows;
@@ -377,6 +380,24 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
     });
   }
 
+  void _pruneHiddenArchiveExpansion(AsyncValue<List<DownloadItem>> downloads) {
+    if (_tabIndex != 0 ||
+        _expandedArchiveGroups.isEmpty ||
+        downloads is! AsyncData<List<DownloadItem>> ||
+        downloads.isLoading) {
+      return;
+    }
+    // A group removed while the queue is visible must not reopen if it
+    // later returns. Transient loading and errors are not removals.
+    final missing = _expandedArchiveGroups.toSet();
+    for (final item in _visibleRowsFor(downloads.value)) {
+      if (item.status != TaskStatus.complete) continue;
+      missing.remove(_archiveGroupKey(item));
+      if (missing.isEmpty) return;
+    }
+    _expandedArchiveGroups.removeAll(missing);
+  }
+
   Widget _loadFailure(
     AsyncValue<List<DownloadItem>> failed,
     AppLocalizations l10n, {
@@ -572,6 +593,11 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
   Widget build(BuildContext context) {
     super.build(context);
     final downloadsAsync = ref.watch(downloadsProvider);
+    if (_tabIndex == 0 && _expandedArchiveGroups.isNotEmpty) {
+      ref.listen(downloadsProvider, (_, next) {
+        _pruneHiddenArchiveExpansion(next);
+      });
+    }
     final l10n = AppLocalizations.of(context)!;
 
     // Keep local completed rows available through refreshes and transport errors.
@@ -793,6 +819,7 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
                             items: completed,
                             emptyMessage: l10n.noCompletedDownloadsYet,
                             selectedIds: currentSelectedIds,
+                            expandedGroups: _expandedArchiveGroups,
                             onToggleSelection: _toggleSelected,
                             onToggleGroupSelection: _toggleGroupSelection,
                           ),
@@ -1094,11 +1121,22 @@ class _ArchiveDeleteGuard extends ValueNotifier<bool> {
   _ArchiveDeleteGuard() : super(false);
 }
 
+String _archiveGroupKey(DownloadItem item) {
+  final mediaIdentity =
+      downloadTmdbIdentity(item.item) ??
+      (item.item.url.trim().isNotEmpty ? item.item.url.trim() : item.item.title);
+  final source = item.mediaKind == DownloadMediaKind.videoEpisode
+      ? downloadProviderScopeV2(item.item.provider) ?? ''
+      : '';
+  return '${item.mediaKind.name}:$source:$mediaIdentity';
+}
+
 class _CompletedDownloadsList extends ConsumerStatefulWidget {
   const _CompletedDownloadsList({
     required this.items,
     required this.emptyMessage,
     required this.selectedIds,
+    required this.expandedGroups,
     required this.onToggleSelection,
     required this.onToggleGroupSelection,
   });
@@ -1106,6 +1144,7 @@ class _CompletedDownloadsList extends ConsumerStatefulWidget {
   final List<DownloadItem> items;
   final String emptyMessage;
   final Set<String> selectedIds;
+  final Set<String> expandedGroups;
   final ValueChanged<DownloadItem> onToggleSelection;
   final ValueChanged<List<DownloadItem>> onToggleGroupSelection;
 
@@ -1118,7 +1157,7 @@ class _CompletedDownloadsListState
     extends ConsumerState<_CompletedDownloadsList> {
   late List<MapEntry<String, List<DownloadItem>>> _groups;
   Widget? _listPane;
-  final _expandedGroups = <String>{};
+  Set<String> get _expandedGroups => widget.expandedGroups;
   Set<String> _largeGroups = const {};
   final _largeGuards = <String, _ArchiveDeleteGuard>{};
   final _orderedLarge =
@@ -1149,16 +1188,7 @@ class _CompletedDownloadsListState
   void _groupRows() {
     final grouped = <String, List<DownloadItem>>{};
     for (final item in widget.items) {
-      final mediaIdentity =
-          downloadTmdbIdentity(item.item) ??
-          (item.item.url.trim().isNotEmpty
-              ? item.item.url.trim()
-              : item.item.title);
-      final source = item.mediaKind == DownloadMediaKind.videoEpisode
-          ? downloadProviderScopeV2(item.item.provider) ?? ''
-          : '';
-      final key = '${item.mediaKind.name}:$source:$mediaIdentity';
-      grouped.putIfAbsent(key, () => []).add(item);
+      grouped.putIfAbsent(_archiveGroupKey(item), () => []).add(item);
     }
     _groups = grouped.entries.toList(growable: false);
     final visible = grouped.keys.toSet();
