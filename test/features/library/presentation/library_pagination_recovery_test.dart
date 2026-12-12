@@ -21,6 +21,7 @@ import '../../../support/arabic_surface_capture.dart';
 const _gridKeyForShot = ValueKey('shelf-page-shot');
 const _retry = 'إعادة المحاولة';
 const _loadMore = 'تحميل المزيد';
+const _loadingMore = 'جارٍ تحميل المزيد';
 const _gridKey = ValueKey('pagination-guard-grid');
 
 typedef _Page = ({
@@ -107,6 +108,12 @@ Finder _gridScroll() => find.descendant(
   of: find.byKey(_gridKey),
   matching: find.byType(Scrollable),
 );
+
+Finder _footerAction() => find.descendant(
+  of: find.byKey(const ValueKey<String>('library-lazy-loading-0')),
+  matching: find.byType(TextButton),
+);
+
 ScrollPosition _position(WidgetTester t) =>
     t.state<ScrollableState>(_gridScroll()).position;
 
@@ -475,7 +482,7 @@ void main() {
         });
         await t.pump();
         expect(count, 1);
-        final pending = t.widget<TextButton>(more).onPressed;
+        final pending = t.widget<TextButton>(_footerAction()).onPressed;
         pending?.call();
         gate.complete();
         await t.pumpAndSettle();
@@ -571,7 +578,7 @@ void main() {
         await t.pump();
         old.complete();
         await t.pump();
-        final pending = t.widget<TextButton>(retry).onPressed;
+        final pending = t.widget<TextButton>(_footerAction()).onPressed;
         pending?.call();
         current.complete();
         await t.pumpAndSettle();
@@ -672,6 +679,55 @@ void main() {
       },
     );
   });
+  testWidgets(
+    'Library page activity paints a loading message during a held retry',
+    (t) async {
+      final view = ValueNotifier(_page(loaded: 1, total: 3, failed: true));
+      final hold = Completer<void>();
+      var requests = 0;
+      await _mountPage(t, view, () async {
+        requests++;
+        await hold.future;
+        view.value = _page(loaded: 2, total: 2, more: false);
+      });
+      await t.pumpAndSettle();
+      final poster = find.byKey(ValueKey(_fixtureTitles.first.url));
+      final original = t.getRect(poster);
+      final retry = find.widgetWithText(TextButton, _retry);
+      expect(retry.hitTestable(), findsOneWidget);
+      final retained = t.widget<TextButton>(retry).onPressed!;
+      await t.tap(retry);
+      await t.pumpAndSettle();
+
+      final loading = find.text(_loadingMore);
+      final live = find.byWidgetPredicate(
+        (w) =>
+            w is Semantics &&
+            w.properties.liveRegion == true &&
+            w.properties.label == _loadingMore,
+      );
+      debugPrint(
+        'LIBRARY_PAGE_ACTIVITY painted=${loading.evaluate().length} '
+        'retry=${retry.evaluate().length} live=${live.evaluate().length}',
+      );
+      expect(requests, 1);
+      expect(live, findsOneWidget);
+      expect(loading.hitTestable(), findsOneWidget);
+      expect(retry, findsNothing);
+      expect(t.widget<TextButton>(_footerAction()).onPressed, isNull);
+      expect(t.getRect(poster), original);
+      retained();
+      expect(requests, 1);
+
+      hold.complete();
+      await t.pumpAndSettle();
+      expect(loading, findsNothing);
+      expect(live, findsNothing);
+      expect(poster.hitTestable(), findsOneWidget);
+      expect(find.byKey(ValueKey(_fixtureTitles[1].url)), findsOneWidget);
+      expect(t.takeException(), isNull);
+    },
+  );
   testWidgets(
     'UI632 an inactive Library grid does not auto-request an underfilled page',
     (t) async {

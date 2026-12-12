@@ -442,11 +442,12 @@ class _ShelfPagerState extends State<_ShelfPager> {
       valueListenable: _status,
       builder: (context, status, _) {
         final retry = widget.failed || status.failed;
+        const loadingLabel = 'جارٍ تحميل المزيد';
         final announcement =
             widget.onLoadMore == null || !libraryControlsActive(context)
             ? null
             : status.pending
-            ? 'جارٍ تحميل المزيد'
+            ? loadingLabel
             : retry
             ? 'تعذّر تحميل المزيد'
             : null;
@@ -462,7 +463,9 @@ class _ShelfPagerState extends State<_ShelfPager> {
               mainAxisSize: MainAxisSize.min,
               children: [
                 Text(
-                  retry
+                  status.pending
+                      ? loadingLabel
+                      : retry
                       ? appText(
                           context,
                           english: 'Retry',
@@ -474,6 +477,13 @@ class _ShelfPagerState extends State<_ShelfPager> {
                           arabic: 'تحميل المزيد',
                         ),
                   textAlign: TextAlign.center,
+                  // The action stays disabled, but this is readable status
+                  // text, not a dimmed Retry that looks like it did nothing.
+                  style: status.pending
+                      ? TextStyle(
+                          color: Theme.of(context).colorScheme.onSurfaceVariant,
+                        )
+                      : null,
                 ),
                 if (!retry && total != null)
                   Text(

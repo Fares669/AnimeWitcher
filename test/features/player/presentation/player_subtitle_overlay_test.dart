@@ -20,6 +20,7 @@ import 'package:media_kit_video/media_kit_video.dart';
 import '../../../support/memory_storage_service.dart';
 
 part 'player_caption_fit_cases.dart';
+part 'player_caption_direction_cases.dart';
 
 class _MemorySettings extends MemoryStorageService {
   @override
@@ -49,8 +50,13 @@ class _MediaPlayer extends Fake implements media.Player {
 
   @override
   media.PlayerState get state => _state;
+  int streamReads = 0;
+
   @override
-  media.PlayerStream get stream => _MediaStreams(cues.stream);
+  media.PlayerStream get stream {
+    streamReads++;
+    return _MediaStreams(cues.stream);
+  }
 
   void emit(List<String> lines) {
     _state = _state.copyWith(subtitle: lines);
@@ -74,6 +80,7 @@ class _VideoController extends Fake implements VideoController {
 
 void main() {
   group('caption fit', _registerCaptionFit);
+  group('caption direction', _registerCaptionDirection);
 
   for (final (caseId, condition) in [
     (974, 'opacity clips to its valid endpoints'),
@@ -100,7 +107,7 @@ void main() {
         onBehindTap: () => taps++,
       ));
       await tester.pumpAndSettle();
-      final subtitle = find.byType(SubtitleView);
+      final subtitle = find.bySubtype<SubtitleView>();
       final label = find.text('ترجمة حالية');
       final state = tester.state<SubtitleViewState>(subtitle);
       final container = ProviderScope.containerOf(tester.element(subtitle));
@@ -172,12 +179,12 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.text('قديمة'), findsOneWidget);
-    final oldState = tester.state(find.byType(SubtitleView));
+    final oldState = tester.state(find.bySubtype<SubtitleView>());
     // Replacing a controller wrapper for the same player is not a new
     // stream and must not drop the current caption or remount the renderer.
     controller.value = _VideoController(old);
     await tester.pumpAndSettle();
-    expect(tester.state(find.byType(SubtitleView)), same(oldState));
+    expect(tester.state(find.bySubtype<SubtitleView>()), same(oldState));
 
     controller.value = _VideoController(next);
     await tester.pumpAndSettle();
@@ -311,7 +318,7 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
-        final sub = find.byType(SubtitleView);
+        final sub = find.bySubtype<SubtitleView>();
         final old = tester.state(sub);
         Rect rect() => tester.getRect(sub);
         if (horizontal) {
@@ -428,7 +435,7 @@ void main() {
         final settings = container.read(playerSettingsProvider.notifier);
         final appPlayer =
             container.read(playerControllerProvider.notifier) as _AppPlayer;
-        final subtitle = find.byType(SubtitleView);
+        final subtitle = find.bySubtype<SubtitleView>();
         final caption = find.text(first);
         final frames = <String>[];
         Future<void> capture() async {

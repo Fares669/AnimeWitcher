@@ -85,7 +85,7 @@ void _registerCaptionFit() {
         ),
       );
       await tester.pumpAndSettle();
-      final view = find.byType(SubtitleView);
+      final view = find.bySubtype<SubtitleView>();
       final state = tester.state<SubtitleViewState>(view);
       final previous = code == 'P099'
           ? tester.getRect(find.text('انتظر'))

@@ -5,6 +5,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:intl/intl.dart' show Bidi;
 import 'package:media_kit_video/media_kit_video.dart';
 
 import '../../../settings/presentation/player_settings_provider.dart';
@@ -48,7 +49,7 @@ class PlayerSubtitleOverlay extends ConsumerWidget {
 
     return _SubtitlePlacement(
       controlsVisible: controlsVisible,
-      child: SubtitleView(
+      child: _DirectedSubtitleView(
         // A wrapper can be recreated without replacing its media stream.
         // SubtitleView subscribes in initState; remount only for a new player.
         key: ObjectKey(controller.player),
@@ -68,6 +69,37 @@ class PlayerSubtitleOverlay extends ConsumerWidget {
       ),
     );
   }
+}
+
+/// The transport is deliberately LTR, but that is not the direction of
+/// every cue. Reuse MediaKit's subtitle render and its existing subscription.
+class _DirectedSubtitleView extends SubtitleView {
+  const _DirectedSubtitleView({
+    required super.controller,
+    required super.configuration,
+    super.key,
+  });
+
+  @override
+  SubtitleViewState createState() => _DirectedSubtitleViewState();
+}
+
+class _DirectedSubtitleViewState extends SubtitleViewState {
+  TextDirection _cueDirection(BuildContext context) {
+    // MediaKit paints the cue in one Text. Choose its paragraph direction
+    // from the first strong script, not blank lines, timing or the chrome.
+    for (final line in subtitle) {
+      if (Bidi.startsWithRtl(line)) return TextDirection.rtl;
+      if (Bidi.startsWithLtr(line)) return TextDirection.ltr;
+    }
+    return Directionality.of(context);
+  }
+
+  @override
+  Widget build(BuildContext context) => Directionality(
+    textDirection: _cueDirection(context),
+    child: super.build(context),
+  );
 }
 
 /// Chrome visibility and vertical position move the existing subtitle view;
