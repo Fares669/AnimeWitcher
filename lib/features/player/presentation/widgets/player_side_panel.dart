@@ -759,7 +759,10 @@ class _PlayerEpisodesPanelState extends ConsumerState<PlayerEpisodesPanel> {
                           ),
                         ),
                       ),
-                      if (anchorIndex > 20)
+                      // Earlier rows can still be outside a short or
+                      // large-text viewport, including the first after
+                      // browsing. Offer Jump whenever a queue has an anchor.
+                      if (anchorIndex >= 0 && rows.length > 1)
                         IconButton(
                           focusNode: _jumpNode,
                           visualDensity: VisualDensity.standard,

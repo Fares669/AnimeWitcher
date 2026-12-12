@@ -22,11 +22,13 @@ import 'package:flutter_test/flutter_test.dart';
 part 'player_drawer_identity_cases.dart';
 part 'player_drawer_catalogue_cases.dart';
 part 'player_drawer_surface_cases.dart';
+part 'player_drawer_current_cases.dart';
 
 void main() {
   group('drawer continuity', _registerDrawerContinuity);
   group('drawer surface', _registerDrawerSurface);
   group('drawer identity', _registerDrawerIdentity);
+  group('drawer current affordance', _registerCurrentEpisodeAffordance);
   testWidgets('1018 missing active episode gives drawer Close keyboard focus', (
     t,
   ) async {
