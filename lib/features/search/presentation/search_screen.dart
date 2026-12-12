@@ -581,10 +581,12 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     final isWidescreen = isTv || context.isTabletOrLarger;
 
     final theme = Theme.of(context);
+    final fieldExtent = AppSearchField.accessibleExtentOf(context);
     final domain = ref.watch(searchDomainProvider);
     final domainCapabilities = domain.capabilities;
 
     if (isWidescreen) {
+      final headerExtent = SearchHeaderBar.extentForField(fieldExtent);
       return Scaffold(
         backgroundColor: theme.scaffoldBackgroundColor,
         body: Stack(
@@ -595,7 +597,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
             Positioned.fill(
               child: _searchBody(
                 withFilterChips: true,
-                topInset: _floatingHeaderExtent + 16,
+                topInset: headerExtent + 16,
               ),
             ),
 
@@ -604,8 +606,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
               left: 0,
               right: 0,
               child: SizedBox(
-                height:
-                    _floatingHeaderExtent + MediaQuery.paddingOf(context).top,
+                height: headerExtent + MediaQuery.paddingOf(context).top,
                 child: Stack(
                   fit: StackFit.expand,
                   children: [
@@ -664,7 +665,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     }
 
     // Mobile layout: existing AppBar
-    return _buildMobileLayout(context);
+    return _buildMobileLayout(context, fieldExtent);
   }
 
   Widget _buildMobileSearchActionGroup(
@@ -706,6 +707,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     BuildContext context,
     WidgetRef fieldRef,
     TextDirection fieldDirection,
+    double fieldExtent,
   ) {
     final theme = Theme.of(context);
     final searchPlaceholder = searchDomainHint(
@@ -745,6 +747,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
 
         final field = AppSearchField(
           controller: _controller,
+          fieldExtent: fieldExtent,
           focusNode: _focusNode,
           hintText: searchPlaceholder,
           textDirection: searchTextDirection(text, fallback: fieldDirection),
@@ -766,7 +769,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
       !ResponsiveBreakpoints.isDesktopPlatform() &&
       MediaQuery.sizeOf(context).shortestSide < 600;
 
-  Widget _buildMobileLayout(BuildContext context) {
+  Widget _buildMobileLayout(BuildContext context, double fieldExtent) {
     final fieldDirection = Directionality.of(context);
     final usePersistentGlass = appleUsesPersistentLiquidGlassHeader;
     // Results of a search are on screen: back returns to the search page.
@@ -784,9 +787,13 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
         );
     final chipsHeight =
         8.0 + math.max(44.0, MediaQuery.textScalerOf(context).scale(14) * 1.6);
+    final toolbarHeight =
+        (Theme.of(context).appBarTheme.toolbarHeight ?? kToolbarHeight) +
+        fieldExtent -
+        AppSearchField.height;
     final barExtent =
         MediaQuery.paddingOf(context).top +
-        kToolbarHeight +
+        toolbarHeight +
         (hasFilterChips ? chipsHeight : 0);
 
     final scaffold = Scaffold(
@@ -794,6 +801,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
       // they scroll past, the way the desktop one behaves.
       extendBodyBehindAppBar: true,
       appBar: AppBar(
+        toolbarHeight: toolbarHeight,
         backgroundColor: Colors.transparent,
         surfaceTintColor: Colors.transparent,
         shadowColor: Colors.transparent,
@@ -837,6 +845,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                     context,
                     fieldRef,
                     fieldDirection,
+                    fieldExtent,
                   ),
                 ),
               ),
@@ -878,10 +887,6 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
       child: withBack,
     );
   }
-
-  /// How far the floating search controls reach down the window. Content
-  /// starts below this and scrolls up under it.
-  static const double _floatingHeaderExtent = 56;
 
   // The committed catalogue and the typing overlay have separate inputs.
   // Reuse the catalogue child even when the overlay opens or dismisses, so

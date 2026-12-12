@@ -37,6 +37,9 @@ class SearchHeaderBar extends ConsumerStatefulWidget {
   final bool showFilter;
   final bool isCompact;
 
+  static double extentForField(double fieldExtent) =>
+      kToolbarHeight + fieldExtent - AppSearchField.height;
+
   const SearchHeaderBar({
     super.key,
     required this.textController,
@@ -75,6 +78,7 @@ class _SearchHeaderBarState extends ConsumerState<SearchHeaderBar> {
     );
     final isCompact = widget.isCompact;
     final fieldDirection = Directionality.of(context);
+    final fieldExtent = AppSearchField.accessibleExtentOf(context);
     // The same wording the home bar uses, so the two read as one control.
     // Names what is being searched, so a manga search does not read as an
     // anime one.
@@ -113,6 +117,7 @@ class _SearchHeaderBarState extends ConsumerState<SearchHeaderBar> {
 
       return AppSearchField(
         controller: widget.textController,
+        fieldExtent: fieldExtent,
         focusNode: widget.searchFocusNode,
         hintText: searchHint,
         textDirection: searchTextDirection(text, fallback: fieldDirection),
@@ -128,7 +133,7 @@ class _SearchHeaderBarState extends ConsumerState<SearchHeaderBar> {
         horizontal: 24 + windowControlsSymmetricInset,
       ),
       child: SizedBox(
-        height: 56,
+        height: SearchHeaderBar.extentForField(fieldExtent),
         child: Center(
           child: ConstrainedBox(
             constraints: BoxConstraints(

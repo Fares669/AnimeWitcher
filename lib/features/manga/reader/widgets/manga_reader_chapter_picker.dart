@@ -19,14 +19,30 @@ class MangaReaderChapterPicker extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final route = ModalRoute.of(context);
+    final selectedBackground = colors.primary.withValues(alpha: 0.13);
+
     Widget row(int i) {
       final chapter = chapters[i];
       final selected = i == currentIndex;
       return ListTile(
         selected: selected,
+        autofocus: selected,
+        selectedColor: colors.onSurface,
+        selectedTileColor: selectedBackground,
+        shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.all(Radius.circular(12)),
+        ),
         trailing: selected ? const Icon(Icons.menu_book_rounded) : null,
         title: Text(chapter.displayName),
-        onTap: () => Navigator.pop(context, chapter),
+        onTap: () {
+          // A second activation during dismissal must not pop the reader
+          // below this sheet (or another route placed above it).
+          if (context.mounted && route?.isCurrent == true) {
+            Navigator.pop(context, chapter);
+          }
+        },
       );
     }
 
