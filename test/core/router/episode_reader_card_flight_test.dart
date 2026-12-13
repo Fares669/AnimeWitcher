@@ -140,16 +140,20 @@ void main() {
         final frame = find.byKey(const ValueKey('card-flight-clip'));
         final clip = tester.widget<ClipRRect>(frame);
         expect(clip.clipper!.getClip(tester.getSize(frame)).outerRect, origin);
-        await tester.pump(const Duration(milliseconds: 130));
+        await tester.pump(const Duration(milliseconds: 150));
         final lift = find.byKey(const ValueKey('card-flight-lift'));
         final opacity = tester.renderObject<RenderOpacity>(lift).opacity;
         expect(sourceOpacity(), 0);
         expect(opacity, inExclusiveRange(0, 1));
         await tester.pumpAndSettle();
         expect(find.text(reader ? 'reader' : 'video'), findsOneWidget);
+        final route = ModalRoute.of(
+          tester.element(find.text(reader ? 'reader' : 'video')),
+        )!;
+        expect((route.settings as CardFlightPage<void>).detailPage, isFalse);
         router.pop();
         await tester.pump();
-        await tester.pump(const Duration(milliseconds: 110));
+        await tester.pump(const Duration(milliseconds: 125));
         expect(sourceOpacity(), 0);
         expect(
           tester.renderObject<RenderOpacity>(lift).opacity,

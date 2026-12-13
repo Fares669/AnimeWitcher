@@ -242,7 +242,7 @@ void main() {
     expect(flightRect(), origin);
     const videoKey = ValueKey('motion-video');
     final video = tester.element(find.byKey(videoKey));
-    await tester.pump(const Duration(milliseconds: 130));
+    await tester.pump(const Duration(milliseconds: 150));
     final opening = flightRect();
     final lift = find.byKey(const ValueKey('card-flight-lift'));
     final liftedOpacity = tester.renderObject<RenderOpacity>(lift).opacity;
@@ -264,7 +264,7 @@ void main() {
     expect(launcher.opens, 1);
     Navigator.of(video).pop();
     await tester.pump();
-    await tester.pump(const Duration(milliseconds: 110));
+    await tester.pump(const Duration(milliseconds: 125));
     expect(flightRect().left, closeTo(opening.left, .02));
     expect(flightRect().bottom, closeTo(opening.bottom, .02));
     expect(sourceOpacity(list[1]), 0);

@@ -296,6 +296,67 @@ void main() {
     );
   }
 
+  _testIos('card flight RTL manga right-edge fling follows the Back path', (
+    tester,
+  ) async {
+    final router = await _pumpApp(tester);
+    unawaited(
+      ViewAllRoute(
+        $extra: ViewAllRouteExtra(
+          title: 'المانجا',
+          initialMediaList: [_manga],
+          category: ViewAllCategory.providerContent,
+          initialHasMore: false,
+          forcePortrait: true,
+          onTap: (item) =>
+              MangaDetailsRoute($extra: MangaDetailsRouteExtra(item: item))
+                  .push<void>(tester.element(find.byType(ViewAllScreen))),
+        ),
+      ).push<void>(tester.element(find.byType(HomeScreen))),
+    );
+    await tester.pumpAndSettle();
+    final card = find.byType(MultimediaCard);
+    final origin = tester.getRect(card);
+    expect(origin.center.dx, greaterThan(195));
+    final identity = tester.element(card);
+    const screen = Size(390, 844);
+    final clip = find.byKey(const ValueKey('card-flight-clip'));
+    Future<List<Rect>> trace({required bool fling}) async {
+      await tester.tap(card);
+      await tester.pumpAndSettle();
+      final details = find.byType(MangaDetailsScreen);
+      expect(details, findsOneWidget);
+      if (fling) {
+        await tester.flingFrom(
+          const Offset(389, 560),
+          const Offset(-100, 0),
+          1800,
+        );
+      } else {
+        await tester.binding.handlePopRoute();
+      }
+      await tester.pump();
+      final points = <Rect>[];
+      for (var i = 0; i < 20; i++) {
+        if (clip.evaluate().isEmpty) break;
+        final shape = tester.widget<ClipRRect>(clip).clipper;
+        expect(shape, isNotNull);
+        points.add(shape!.getClip(screen).outerRect);
+        await tester.pump(const Duration(milliseconds: 15));
+      }
+      expect(details, findsNothing);
+      expect(tester.element(card), same(identity));
+      expect(tester.getRect(card), origin);
+      expect(router.canPop(), isTrue);
+      return points;
+    }
+
+    final back = await trace(fling: false);
+    expect(back.length, greaterThan(10));
+    expect(await trace(fling: true), back);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   for (final (manga, mangaTab) in [
     (false, false),
     (true, false),

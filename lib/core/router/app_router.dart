@@ -40,6 +40,9 @@ MaterialPage<void> _materialPage(GoRouterState state, Widget child) {
   if (state.extra case _CardExtra(flight: final flight?)) {
     return CardFlightPage<void>(
       flight: flight,
+      detailPage:
+          state.extra is DetailsRouteExtra ||
+          state.extra is MangaDetailsRouteExtra,
       key: state.pageKey,
       name: name,
       arguments: arguments,

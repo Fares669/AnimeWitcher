@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 
@@ -147,7 +148,7 @@ class CardFlight {
     final flight = take();
     return flight == null
         ? MaterialPageRoute<T>(builder: builder)
-        : _CardRoute<T>(flight: flight, builder: builder);
+        : _CardRoute<T>(flight: flight, builder: builder, detailPage: true);
   }
 
   // Resolve once on entry and once on return, not on every animation tick.
@@ -195,6 +196,7 @@ class CardFlightPage<T> extends MaterialPage<T> {
   const CardFlightPage({
     required this.flight,
     required super.child,
+    this.detailPage = false,
     super.key,
     super.name,
     super.arguments,
@@ -202,10 +204,12 @@ class CardFlightPage<T> extends MaterialPage<T> {
   }) : super(allowSnapshotting: false);
 
   final CardFlight flight;
+  final bool detailPage;
 
   @override
   PageRoute<T> createRoute(BuildContext context) => _CardRoute<T>(
     flight: flight,
+    detailPage: detailPage,
     settings: this,
     builder: (context) =>
         (ModalRoute.settingsOf(context)! as CardFlightPage<T>).child,
@@ -213,10 +217,17 @@ class CardFlightPage<T> extends MaterialPage<T> {
 }
 
 class _CardRoute<T> extends MaterialPageRoute<T> {
-  _CardRoute({required this.flight, required super.builder, super.settings})
-    : super(allowSnapshotting: false);
+  _CardRoute({
+    required this.flight,
+    required this.detailPage,
+    required super.builder,
+    super.settings,
+  }) : super(allowSnapshotting: false);
 
   final CardFlight flight;
+  final bool detailPage;
+  double _lastDrag = 1;
+  double? _releasedAt;
   ({Rect visible, Rect card})? _origin;
   bool _checked = false;
   final _owner = Object();
@@ -236,12 +247,24 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
   }
 
   @override
+  bool didPop(T? result) {
+    // Cupertino keeps popGestureInProgress set throughout its settling
+    // animation. A committed pop is no longer a finger moving outwards.
+    // Use the controller for time, but start at the last presented frame
+    // even when the last pointer update and the release share one frame.
+    final release = popGestureInProgress ? controller?.value : null;
+    final popped = super.didPop(result);
+    if (popped && release != null && release > 0) _releasedAt = release;
+    return popped;
+  }
+
+  @override
   Duration get transitionDuration =>
-      flight._reduced ? Duration.zero : const Duration(milliseconds: 260);
+      flight._reduced ? Duration.zero : const Duration(milliseconds: 300);
 
   @override
   Duration get reverseTransitionDuration =>
-      flight._reduced ? Duration.zero : const Duration(milliseconds: 220);
+      flight._reduced ? Duration.zero : const Duration(milliseconds: 250);
 
   @override
   bool canTransitionFrom(TransitionRoute<dynamic> previousRoute) => false;
@@ -249,9 +272,45 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
   @override
   DelegatedTransitionBuilder? get delegatedTransition => null;
 
+  bool get _canFlingBack =>
+      isCurrent && !popGestureInProgress && popGestureEnabled;
+
   @override
-  Widget buildContent(BuildContext context) =>
-      HeroMode(enabled: false, child: super.buildContent(context));
+  Widget buildContent(BuildContext context) {
+    final content = HeroMode(
+      enabled: false,
+      child: super.buildContent(context),
+    );
+    if (!detailPage ||
+        Theme.of(context).platform != TargetPlatform.iOS ||
+        Directionality.of(context) != TextDirection.rtl) {
+      return content;
+    }
+
+    // The normal Cupertino drag remains on the physical left. In Arabic a
+    // quick inward flick from the opposite edge acts exactly like Back.
+    // Register behind the content, never above its own horizontal gestures.
+    final width = MediaQuery.sizeOf(context).width;
+    return RawGestureDetector(
+      excludeFromSemantics: true,
+      gestures: {
+        _RightEdgeFling: GestureRecognizerFactoryWithHandlers<_RightEdgeFling>(
+          _RightEdgeFling.new,
+          (gesture) => gesture
+            ..edge = width - 20
+            ..minFlingVelocity = width
+            ..minFlingDistance = 32
+            ..onEnd = (details) {
+              if ((details.primaryVelocity ?? 0) < 0 && _canFlingBack) {
+                unawaited(navigator!.maybePop());
+              }
+            }
+            ..canStart = () => _canFlingBack,
+        ),
+      },
+      child: content,
+    );
+  }
 
   @override
   Widget buildTransitions(
@@ -271,6 +330,7 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
       if (_checked) _restoreCard();
       _checked = false;
       _origin = null;
+      _lastDrag = 1;
     } else if (!_checked) {
       _checked = true;
       _origin = flight._bounds(overlay);
@@ -284,20 +344,25 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
     var incoming = 1.0;
     final origin = _origin;
     if (moving && origin != null) {
-      final dragging = popGestureInProgress;
-      final progress = dragging
-          ? animation.value
-          : Curves.easeInOut.transform(animation.value);
       final size = overlay.size;
-      // The app's Cupertino edge is physically left even in RTL. Follow the
-      // finger to the right, revealing the list below. As the page approaches
-      // its card, ease the same translation back to zero. At both ends this
-      // matches the non-interactive path exactly, including cancellation.
-      final shift = dragging
+      final release = _releasedAt;
+      final interactive = release != null || popGestureInProgress;
+      if (interactive && release == null) _lastDrag = animation.value;
+      // While held, the page follows the finger. Once released, scale BOTH
+      // the expansion and its offset down together. Every edge then travels
+      // straight to the original card instead of continuing an outward arc.
+      final remaining = release == null
+          ? 1.0
+          : (animation.value / release).clamp(0.0, 1.0);
+      final progress = interactive
+          ? _lastDrag * remaining
+          : Curves.easeInOut.transform(animation.value);
+      final shift = interactive
           ? Offset(
               (size.width - origin.visible.left) *
-                  (1 - progress) *
-                  Curves.easeInOut.transform(math.min(1.0, progress * 2)),
+                  (1 - _lastDrag) *
+                  Curves.easeInOut.transform(math.min(1.0, _lastDrag * 2)) *
+                  remaining,
               0,
             )
           : Offset.zero;
@@ -390,6 +455,34 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
       content,
     );
   }
+}
+
+class _RightEdgeFling extends HorizontalDragGestureRecognizer {
+  _RightEdgeFling() : super(supportedDevices: const {PointerDeviceKind.touch});
+
+  late bool Function() canStart;
+  late double edge;
+  bool _released = false;
+
+  @override
+  void handleEvent(PointerEvent event) {
+    // DragEndDetails can also be produced by a system pointer cancel.
+    _released = event is PointerUpEvent;
+    super.handleEvent(event);
+  }
+
+  @override
+  bool isPointerAllowed(PointerEvent event) =>
+      event.localPosition.dx >= edge &&
+      canStart() &&
+      super.isPointerAllowed(event);
+
+  @override
+  bool isFlingGesture(VelocityEstimate estimate, PointerDeviceKind kind) =>
+      _released &&
+      estimate.offset.dx < -estimate.offset.dy.abs() &&
+      estimate.pixelsPerSecond.dx < -estimate.pixelsPerSecond.dy.abs() &&
+      super.isFlingGesture(estimate, kind);
 }
 
 class _PageClipper extends CustomClipper<RRect> {
