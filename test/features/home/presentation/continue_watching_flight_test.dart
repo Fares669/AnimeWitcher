@@ -25,7 +25,7 @@ import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/shared/widgets/card_flight.dart';
 import 'package:animewitcher/shared/widgets/paged_rail.dart';
 import 'package:dio/dio.dart';
-import 'package:flutter/foundation.dart' show listEquals;
+import 'package:flutter/foundation.dart' show defaultTargetPlatform, listEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart'
     show OffsetLayer, RenderOpacity, RenderRepaintBoundary;
@@ -182,7 +182,11 @@ class _Journey {
     );
   }
 
-  Future<void> mount(WidgetTester t, {bool reduced = false}) async {
+  Future<void> mount(
+    WidgetTester t, {
+    bool reduced = false,
+    TargetPlatform platform = TargetPlatform.iOS,
+  }) async {
     t.view.physicalSize = _phone;
     t.view.devicePixelRatio = 1;
     addTearDown(t.view.reset);
@@ -233,7 +237,7 @@ class _Journey {
             debugShowCheckedModeBanner: false,
             routerConfig: router,
             theme: AppTheme.createPaletteTheme(AppTheme.amberPalette)
-                .copyWith(platform: TargetPlatform.iOS),
+                .copyWith(platform: platform),
             locale: const Locale('ar'),
             localizationsDelegates: AppLocalizations.localizationsDelegates,
             supportedLocales: AppLocalizations.supportedLocales,
@@ -325,6 +329,58 @@ enum _Reorder {
 }
 
 void main() {
+  testWidgets(
+    'Home resume: interrupted lifts release before reopening the same card',
+    (t) async {
+      final j = _Journey([_target, _neighbor]);
+      await j.mount(t, platform: defaultTargetPlatform);
+      final source = _face(_title);
+      final node = t.renderObject<RenderOpacity>(source);
+      final slot = t.getRect(source);
+      final lift = find.byKey(const ValueKey('card-flight-lift'));
+      final page = find.byType(EpisodeWatchPage, skipOffstage: false);
+
+      // Reverse during the first handoff, reopen and finish, then interrupt
+      // again. No pumpAndSettle between visits: old lifts must be gone when
+      // the same source is borrowed by the next route.
+      for (final finishOpening in [false, true, false]) {
+        await j.open(t);
+        final player = t.element(page);
+        await t.pump(const Duration(milliseconds: 12));
+        final layer = t.renderObject<RenderBox>(lift).debugLayer!;
+        await t.pump(const Duration(milliseconds: 31));
+        expect(t.renderObject<RenderBox>(lift).debugLayer, same(layer));
+        expect(node.opacity, 0);
+        if (finishOpening) {
+          await t.pump(const Duration(milliseconds: 76));
+          expect(layer.attached, isFalse);
+          await t.pump(const Duration(milliseconds: 190));
+          expect(t.element(page), same(player));
+          expect(_clip(t), isNull);
+        }
+
+        await t.binding.handlePopRoute();
+        await t.pump();
+        // 43 ms into a 300 ms push leaves ~36 ms of reverse. Cross the
+        // actual dismissal on the next irregular frame in either case.
+        await t.pump(Duration(milliseconds: finishOpening ? 244 : 31));
+        expect(t.element(page), same(player));
+        final returning = t.renderObject<RenderBox>(lift).debugLayer!;
+        if (!finishOpening) expect(returning, same(layer));
+        await _expectLanding(t, slot, step: 13);
+        expect(returning.attached, isFalse);
+        expect(page, findsNothing);
+        expect(lift, findsNothing);
+        expect(t.renderObject(source), same(node));
+        expect(node.opacity, 1);
+      }
+    },
+    variant: const TargetPlatformVariant({
+      TargetPlatform.android,
+      TargetPlatform.iOS,
+    }),
+  );
+
   for (final mode in _Reorder.values) {
     testWidgets('Home resume: RTL return follows the episode ($mode)', (
       t,
