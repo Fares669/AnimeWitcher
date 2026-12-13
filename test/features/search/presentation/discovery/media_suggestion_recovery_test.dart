@@ -39,6 +39,7 @@ Finder get _retry =>
     find.byKey(const ValueKey('search-media-suggestions-retry'));
 Finder get _all => find.byKey(const ValueKey('phone-suggestion-see-all'));
 Finder get _panel => find.byKey(const ValueKey('phone-suggestion-box'));
+Finder get _desktopPanel => find.byKey(const ValueKey('search-results-panel'));
 Finder get _desktopAll =>
     find.byKey(const ValueKey('search-empty-preview-see-all'));
 
@@ -199,6 +200,86 @@ class _Page {
 VoidCallback _action(WidgetTester t) =>
     t.widget<ButtonStyleButton>(_retry).onPressed!;
 void main() {
+  for (final (lang, scale, keyboard, failed, constrained) in [
+    ('en', 2.0, 0.0, true, false),
+    ('ar', 2.0, 0.0, true, false),
+    ('ar', 1.0, 0.0, false, false),
+    ('en', 2.0, 480.0, true, true),
+  ]) {
+    testWidgets(
+      'Wide fallback geometry: $lang scale=$scale keyboard=$keyboard',
+      (t) async {
+        final p = _Page();
+        final query = lang == 'ar' ? _word : 'Cloud';
+        await p.start(
+          t,
+          size: _wide,
+          keyboard: keyboard,
+          scale: scale,
+          locale: Locale(lang),
+        );
+        await p.type(t, query);
+        if (failed) {
+          p.drafts.single.fail();
+        } else {
+          p.drafts.single.success();
+        }
+        await _tick(t);
+        final panel = t.getRect(_desktopPanel);
+        final retry = failed ? t.getRect(_retry) : null;
+        final all = t.getRect(_desktopAll);
+        final scroll = find.descendant(
+          of: _desktopPanel,
+          matching: find.byType(Scrollable),
+        );
+        final position = t.state<ScrollableState>(scroll).position;
+        final clip = t.getRect(scroll);
+        await captureDiscovery(t, 'wide-fallback-$lang-$scale-$keyboard');
+        debugPrint(
+          'D534 $lang scale=$scale keyboard=$keyboard panel=$panel clip=$clip '
+          'retry=$retry all=$all maxScroll=${position.maxScrollExtent}',
+        );
+
+        expect(position.pixels, 0);
+        expect(panel.bottom, lessThanOrEqualTo(_wide.height - keyboard - 16));
+        expect(panel.top, lessThan(all.top));
+        if (retry != null) {
+          expect(panel.top, lessThan(retry.top));
+          expect(retry.height, greaterThanOrEqualTo(48));
+        }
+        expect(all.height, greaterThanOrEqualTo(48));
+        expect(p.source.committed, ['']);
+        expect(p.history, isEmpty);
+        if (constrained) {
+          // If the IME leaves genuinely insufficient room, keep the scroll
+          // fallback and still let the viewer reach the bottom action.
+          expect(position.maxScrollExtent, greaterThan(0));
+          await t.ensureVisible(_desktopAll);
+          await _tick(t);
+          expect(position.pixels, greaterThan(0));
+        } else {
+          if (scale == 1.0) expect(panel.height, 160);
+          expect(
+            all.bottom,
+            lessThanOrEqualTo(clip.bottom),
+            reason: 'D534 full-results touch target clipped at rest',
+          );
+          if (retry != null) {
+            expect(retry.bottom, lessThanOrEqualTo(clip.bottom));
+          }
+          expect(position.maxScrollExtent, 0);
+        }
+        expect(_desktopAll.hitTestable(), findsOneWidget);
+        await t.tap(_desktopAll);
+        await _tick(t);
+        expect(p.source.committed, ['', query]);
+        expect(p.history, [query]);
+        expect(p.drafts, hasLength(1));
+        expect(_desktopAll, findsNothing);
+        expect(t.takeException(), isNull);
+      },
+    );
+  }
   for (final (language, failed, scale) in [
     ('en', false, 2.0),
     ('en', true, 2.0),

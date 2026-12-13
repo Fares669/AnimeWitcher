@@ -1632,9 +1632,12 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
 
     if (!suggestionState.hasResults) {
       final failure = _mediaFailure(suggestionState);
-      return SizedBox(
-        height: 160,
+      return ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 160),
         child: Center(
+          // Keep the normal panel size, but fit enlarged labels and actions
+          // before scrolling when the window genuinely runs out of space.
+          heightFactor: 1,
           child: SingleChildScrollView(
             primary: false,
             padding: const EdgeInsets.all(16),
