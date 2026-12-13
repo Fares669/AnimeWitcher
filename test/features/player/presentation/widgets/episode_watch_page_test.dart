@@ -548,11 +548,14 @@ void main() {
     expect(flightRect(), origin);
     const videoKey = ValueKey('motion-video');
     final video = tester.element(find.byKey(videoKey));
-    await tester.pump(const Duration(milliseconds: 150));
-    final opening = flightRect();
+    await tester.pump(const Duration(milliseconds: 60));
+    final blend = flightRect();
     final lift = find.byKey(const ValueKey('card-flight-lift'));
-    final liftedOpacity = tester.renderObject<RenderOpacity>(lift).opacity;
-    expect(liftedOpacity, inExclusiveRange(0, 1));
+    expect(lift, findsOneWidget);
+    expect(tester.element(find.byKey(videoKey)), same(video));
+    await tester.pump(const Duration(milliseconds: 90));
+    final opening = flightRect();
+    expect(lift, findsNothing);
     expect(sourceOpacity(list[1]), 0);
     expect(sourceOpacity(list.first), 1);
     expect(sourceOpacity(list.last), 1);
@@ -574,12 +577,13 @@ void main() {
     expect(flightRect().left, closeTo(opening.left, .02));
     expect(flightRect().bottom, closeTo(opening.bottom, .02));
     expect(sourceOpacity(list[1]), 0);
-    expect(
-      tester.renderObject<RenderOpacity>(lift).opacity,
-      closeTo(liftedOpacity, .005),
-    );
+    expect(lift, findsNothing);
     expect(sourceOpacity(list.first), 1);
     await captureArabicSurface(tester, capture, '04-episode-return');
+    await tester.pump(const Duration(milliseconds: 75));
+    expect(flightRect(), blend);
+    expect(lift, findsOneWidget);
+    expect(tester.element(find.byKey(videoKey)), same(video));
     await tester.pumpAndSettle();
     expect(tester.getRect(selected), origin);
     expect(sourceOpacity(list[1]), 1);

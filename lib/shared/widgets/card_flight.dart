@@ -50,7 +50,8 @@ class _OriginOpacity extends _FlightOpacity {
 // The source skips that child while lent, so a retained child layer can
 // only have one paint parent at any time. No bitmap or video is captured.
 class _LiftedCard extends LeafRenderObjectWidget {
-  const _LiftedCard(this.source, this.token);
+  const _LiftedCard(this.source, this.token)
+    : super(key: const ValueKey('card-flight-lift'));
 
   final WeakReference<RenderBox> source;
   final Object token;
@@ -66,8 +67,10 @@ class _RenderLiftedCard extends RenderBox {
   final WeakReference<RenderBox> source;
   final Object token;
 
+  // Reuse the selected face while it moves, without blending it into the
+  // list. This boundary exists only for the short hand-off near the card.
   @override
-  bool get alwaysNeedsCompositing => true;
+  bool get isRepaintBoundary => true;
 
   @override
   void performLayout() => size = constraints.biggest;
@@ -86,7 +89,7 @@ class _RenderLiftedCard extends RenderBox {
 }
 
 class _PageFade extends Opacity {
-  const _PageFade({super.key, required super.opacity, required super.child});
+  const _PageFade({required super.opacity, required super.child});
 
   @override
   RenderOpacity createRenderObject(BuildContext context) =>
@@ -231,6 +234,7 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
   ({Rect visible, Rect card})? _origin;
   bool _checked = false;
   final _owner = Object();
+  late final _liftedCard = _LiftedCard(flight._box, _owner);
 
   void _restoreCard() {
     final box = flight._box.target;
@@ -366,30 +370,44 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
               0,
             )
           : Offset.zero;
-      Rect expand(Rect start) =>
-          Rect.lerp(start, Offset.zero & size, progress)!.shift(shift);
+      final screen = Offset.zero & size;
+      Rect expand(Rect start) {
+        final expanded = Rect.lerp(start, screen, progress)!;
+        return shift == Offset.zero ? expanded : expanded.shift(shift);
+      }
+
       final rect = expand(origin.visible);
       final scale = math.max(
         rect.width / size.width,
         rect.height / size.height,
       );
-      // Overlap the two fades slightly so the background never flashes
-      // between the card and page. Finish while the page is still clipped.
-      // Quantize once: 0/255 bypass fractional compositing and hit test
-      // visibility matches what the engine actually paints.
-      final t = math.min(1.0, progress / .75);
-      incoming = (t * 255).round() / 255;
+      // Dissolve just once, close to the card. The page covers the real
+      // face instead of fading both against the list, so posters behind
+      // them don't ghost through. Use expansion (not time) to keep swipes,
+      // reversals and releases on the very same frame.
+      const cardOnly = .02;
+      const pageOnly = .20;
+      if (progress < pageOnly) {
+        final mix = math.max(
+          0.0,
+          (progress - cardOnly) / (pageOnly - cardOnly),
+        );
+        // Ease out and quantize once: both endpoints avoid fractional layers.
+        incoming = (mix * (2 - mix) * 255).round() / 255;
+      }
       final source = flight._box.target;
-      if (incoming > 0 &&
+      if (progress > 0 &&
           source is _OriginOpacity &&
           source.attached &&
           source.hasSize &&
           !source.size.isEmpty) {
         // Let the actual surface (theme, gradient or artwork) show through
         // the vacated slot. The card keeps its size and paints only in flight.
-        source
-          ..activeFlight = _owner
-          ..opacity = 0;
+        if (source.activeFlight != _owner) {
+          source
+            ..activeFlight = _owner
+            ..opacity = 0;
+        }
         if (incoming < 1) {
           // Keep the face in its natural aspect, even for wide episodes or
           // a card partially clipped by a rail. Only the clip morphs shape.
@@ -405,11 +423,7 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
               transform: Matrix4.identity()
                 ..translateByDouble(at.dx, at.dy, 0, 1)
                 ..scaleByDouble(factor, factor, 1, 1),
-              child: _PageFade(
-                key: const ValueKey('card-flight-lift'),
-                opacity: 1 - (t * t * 255).round() / 255,
-                child: _LiftedCard(flight._box, _owner),
-              ),
+              child: _liftedCard,
             ),
           );
         }

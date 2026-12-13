@@ -267,15 +267,13 @@ void main() {
           await tester.tap(card);
         }
         await tester.pump();
-        await tester.pump(const Duration(milliseconds: 100));
+        await tester.pump(const Duration(milliseconds: 60));
         final screen = find.byType(manga ? MangaDetailsScreen : DetailsScreen);
         final route = ModalRoute.of(tester.element(screen))!;
         expect(marker.opacity, 0);
         final lift = find.byKey(const ValueKey('card-flight-lift'));
-        expect(
-          tester.renderObject<RenderOpacity>(lift).opacity,
-          inExclusiveRange(0, 1),
-        );
+        expect(lift, findsOneWidget);
+        expect(tester.renderObject<RenderBox>(lift).isRepaintBoundary, isTrue);
         expect(route.settings, isA<CardFlightPage<void>>());
         expect(route.settings.arguments, isEmpty);
         final clip = tester.widget<ClipRRect>(
@@ -284,6 +282,9 @@ void main() {
         final rect = clip.clipper!.getClip(const Size(390, 844));
         expect(rect.width, inExclusiveRange(start.width, 390));
         expect(rect.height, inExclusiveRange(start.height, 844));
+        await tester.pump(const Duration(milliseconds: 40));
+        expect(lift, findsNothing);
+        expect(marker.opacity, 0);
         await tester.pumpAndSettle();
         await _swipeBack(tester, screen);
         expect(marker.opacity, 1);

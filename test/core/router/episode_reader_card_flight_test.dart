@@ -140,11 +140,17 @@ void main() {
         final frame = find.byKey(const ValueKey('card-flight-clip'));
         final clip = tester.widget<ClipRRect>(frame);
         expect(clip.clipper!.getClip(tester.getSize(frame)).outerRect, origin);
-        await tester.pump(const Duration(milliseconds: 150));
+        await tester.pump(const Duration(milliseconds: 60));
         final lift = find.byKey(const ValueKey('card-flight-lift'));
-        final opacity = tester.renderObject<RenderOpacity>(lift).opacity;
+        expect(lift, findsOneWidget);
+        final blend = tester
+            .widget<ClipRRect>(frame)
+            .clipper!
+            .getClip(tester.getSize(frame));
         expect(sourceOpacity(), 0);
-        expect(opacity, inExclusiveRange(0, 1));
+        await tester.pump(const Duration(milliseconds: 90));
+        expect(lift, findsNothing);
+        expect(sourceOpacity(), 0);
         await tester.pumpAndSettle();
         expect(find.text(reader ? 'reader' : 'video'), findsOneWidget);
         final route = ModalRoute.of(
@@ -155,9 +161,15 @@ void main() {
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 125));
         expect(sourceOpacity(), 0);
+        expect(lift, findsNothing);
+        await tester.pump(const Duration(milliseconds: 75));
+        expect(lift, findsOneWidget);
         expect(
-          tester.renderObject<RenderOpacity>(lift).opacity,
-          closeTo(opacity, .005),
+          tester
+              .widget<ClipRRect>(frame)
+              .clipper!
+              .getClip(tester.getSize(frame)),
+          blend,
         );
         await tester.pumpAndSettle();
         expect(tester.getRect(source), origin);

@@ -306,33 +306,33 @@ void main() {
       expect(source.opacity, 1);
       expect(await _pixel(tester, spot), [255, 0, 0, 255]);
 
-      await tester.pump(const Duration(milliseconds: 90));
-      final lifted = tester.renderObject<RenderOpacity>(_lift);
+      await tester.pump(const Duration(milliseconds: 40));
+      final lifted = tester.renderObject<RenderBox>(_lift);
       expect(source.opacity, 0);
       expect(hit(source), isFalse);
       final sourceLayer = lifted.debugLayer;
       final pageLayer = page.debugLayer;
-      expect(sourceLayer, isA<OpacityLayer>());
+      expect(sourceLayer, isA<OffsetLayer>());
+      expect(sourceLayer, isNot(isA<OpacityLayer>()));
       expect(pageLayer, isA<OpacityLayer>());
-      final atEntry = (lifted.opacity, page.opacity);
+      final atEntry = page.opacity;
       final paints = (deck.cardPaints, deck.otherPaints);
       for (var i = 0; i < 4; i++) {
-        await tester.pump(const Duration(milliseconds: 15));
+        await tester.pump(const Duration(milliseconds: 5));
         expect(lifted.debugLayer, same(sourceLayer));
         expect(page.debugLayer, same(pageLayer));
         expect(other.opacity, 1);
         expect(other.isRepaintBoundary, isFalse);
       }
       expect((deck.cardPaints, deck.otherPaints), paints);
-      expect(lifted.opacity, inExclusiveRange(0, atEntry.$1));
-      expect(page.opacity, inExclusiveRange(atEntry.$2, 1));
-      final half = (lifted.opacity, page.opacity);
+      expect(page.opacity, inExclusiveRange(atEntry, 1));
+      final blend = page.opacity;
       expect(
         await _pixel(tester, source.size.center(Offset.zero), key: _slot),
         [0, 0, 0, 0],
       );
-      // The blue page is translucent. Away from the original slot, its
-      // background is yellow, so a moving red face cuts the green value.
+      // The blue page dissolves over the opaque red face while still
+      // close to the card. The yellow list must not leak into the blend.
       final slot = tester.getRect(find.byKey(_source));
       final flight = _geometry(tester)!.outerRect;
       final besideSlot = Offset(
@@ -344,33 +344,33 @@ void main() {
       expect(flight.contains(besideSlot), isTrue);
       expect(slot.contains(besideSlot), isFalse);
       final outside = await _pixel(tester, besideSlot);
-      expect(outside[0], closeTo(255 * (1 - page.opacity), 2));
-      expect(
-        outside[1],
-        closeTo(255 * (1 - lifted.opacity) * (1 - page.opacity), 2),
-      );
-      expect(outside[2], closeTo(255 * page.opacity, 2));
+      expect(outside[0], closeTo(255 * (1 - blend), 2));
+      expect(outside[1], 0);
+      expect(outside[2], closeTo(255 * blend, 2));
       final pixel = await _pixel(tester, spot);
-      // Inside the vacated slot, the same yellow backing must show through.
       expect(pixel, outside);
 
-      await tester.pump(const Duration(milliseconds: 60));
+      await tester.pump(const Duration(milliseconds: 90));
       expect(source.opacity, 0);
       expect(hit(source), isFalse);
       expect(_lift, findsNothing);
       expect(page.opacity, 1);
       expect(source.isRepaintBoundary, isFalse);
       expect(page.isRepaintBoundary, isFalse);
+      expect(await _pixel(tester, besideSlot), [0, 0, 255, 255]);
       await tester.pumpAndSettle();
       expect(await _pixel(tester, spot), [0, 0, 255, 255]);
       await tester.binding.handlePopRoute();
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 125));
       expect(source.opacity, 0);
-      expect((
-        tester.renderObject<RenderOpacity>(_lift).opacity,
-        page.opacity,
-      ), half);
+      expect(_lift, findsNothing);
+      expect(page.opacity, 1);
+      expect(page.isRepaintBoundary, isFalse);
+      expect(await _pixel(tester, besideSlot), [0, 0, 255, 255]);
+      await tester.pump(const Duration(milliseconds: 75));
+      expect(_lift, findsOneWidget);
+      expect(page.opacity, blend);
       expect(await _pixel(tester, besideSlot), outside);
       expect(await _pixel(tester, spot), pixel);
       await tester.pumpAndSettle();
@@ -389,12 +389,10 @@ void main() {
     await deck.mount(tester);
     final source = tester.renderObject<RenderOpacity>(find.byKey(_source));
     await deck.enter(tester);
-    await tester.pump(const Duration(milliseconds: 150));
+    await tester.pump(const Duration(milliseconds: 60));
     expect(source.opacity, 0);
-    expect(
-      tester.renderObject<RenderOpacity>(_lift).opacity,
-      inExclusiveRange(0, 1),
-    );
+    expect(_lift, findsOneWidget);
+    expect(_pageOpacity(tester).opacity, inExclusiveRange(0, 1));
     final context = tester.element(find.byKey(_page));
     Navigator.of(context).removeRoute(ModalRoute.of(context)!);
     await tester.pumpAndSettle();
@@ -603,11 +601,9 @@ void main() {
         await tester.pump();
         expect(route.popGestureInProgress, isTrue);
         expect(source.opacity, 0);
-        expect(
-          tester.renderObject<RenderOpacity>(_lift).opacity,
-          inExclusiveRange(0, 1),
-        );
-        expect(_pageOpacity(tester).opacity, inExclusiveRange(0, 1));
+        expect(_lift, findsNothing);
+        expect(_pageOpacity(tester).opacity, 1);
+        expect(_pageOpacity(tester).isRepaintBoundary, isFalse);
         final drag = _geometry(tester)!.outerRect;
         expect(drag.width, inExclusiveRange(118, 390));
         expect(drag.left, closeTo(28 + 105, 0.1));
@@ -638,9 +634,15 @@ void main() {
         }
         await tester.pump();
         final beforeRelease = _geometry(tester);
+        final beforeAlpha = _pageOpacity(tester).opacity;
+        if (!cancel) {
+          expect(_lift, findsOneWidget);
+          expect(beforeAlpha, inExclusiveRange(0, 1));
+        }
         await gesture.up();
         await tester.pump();
         expect(_geometry(tester), beforeRelease);
+        expect(_pageOpacity(tester).opacity, beforeAlpha);
         await tester.pumpAndSettle();
         expect(find.byKey(_page), cancel ? findsOneWidget : findsNothing);
         expect(source.opacity, 1);
@@ -700,6 +702,73 @@ void main() {
       variant: TargetPlatformVariant.only(TargetPlatform.iOS),
     );
   }
+
+  testWidgets('card flight blends only near the card in both directions', (
+    tester,
+  ) async {
+    final deck = _Deck();
+    await deck.mount(tester);
+    final origin = tester.getRect(find.byKey(_source));
+    await deck.enter(tester);
+    final page = _pageOpacity(tester);
+    for (final opening in [true, false]) {
+      if (!opening) {
+        await tester.binding.handlePopRoute();
+        await tester.pump();
+      }
+      var blended = 0;
+      var previous = opening ? 0.0 : 1.0;
+      for (var i = 0; i < (opening ? 30 : 25); i++) {
+        if (i > 0) await tester.pump(const Duration(milliseconds: 10));
+        final rect = _geometry(tester)!.outerRect;
+        final progress =
+            (rect.height - origin.height) / (_viewport.height - origin.height);
+        final alpha = page.opacity;
+        expect(opening ? alpha >= previous : alpha <= previous, isTrue);
+        previous = alpha;
+        if (progress >= .2) {
+          expect(_lift, findsNothing);
+          expect(alpha, 1);
+          expect(page.isRepaintBoundary, isFalse);
+        } else if (alpha > 0 && alpha < 1) {
+          blended++;
+          expect(_lift, findsOneWidget);
+          expect(page.debugLayer, isA<OpacityLayer>());
+        }
+      }
+      // A short continuous dissolve, not a cut or a long double exposure.
+      expect(blended, inInclusiveRange(4, 7));
+      await tester.pumpAndSettle();
+    }
+    expect(tester.getRect(find.byKey(_source)), origin);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
+  testWidgets('card flight remeasures a moved card on return after settling', (
+    tester,
+  ) async {
+    final deck = _Deck();
+    await deck.mount(tester);
+    final original = tester.getRect(find.byKey(_source));
+    final selected = tester.element(find.byKey(_source));
+    await deck.enter(tester);
+    await tester.pumpAndSettle();
+    deck.scroll.jumpTo(deck.scroll.offset + 80);
+    await tester.pumpAndSettle();
+    final moved = original.translate(0, -80);
+    await tester.binding.handlePopRoute();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 125));
+    final half = _geometry(tester)!.outerRect;
+    expect(half.top, closeTo(moved.top / 2, .3));
+    await tester.pump(const Duration(milliseconds: 115));
+    final landing = _geometry(tester)!.outerRect;
+    expect(landing.top, closeTo(moved.top, 2));
+    expect(_lift, findsOneWidget);
+    await tester.pumpAndSettle();
+    expect(tester.element(find.byKey(_source)), same(selected));
+    expect(tester.getRect(find.byKey(_source)), moved);
+    expect(deck.scroll.offset, 200);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
   testWidgets(
     'card flight honors reduced motion on first paint and on return',
