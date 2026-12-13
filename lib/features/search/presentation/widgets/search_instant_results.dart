@@ -836,8 +836,8 @@ class _TopMatch extends StatelessWidget {
         ),
       ),
     );
-    return CardFlightSource(
-      child: MergeSemantics(child: Semantics(button: true, child: card)),
+    return MergeSemantics(
+      child: Semantics(button: true, child: CardFlightSource(child: card)),
     );
   }
 }

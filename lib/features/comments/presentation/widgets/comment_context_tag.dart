@@ -42,34 +42,30 @@ class CommentContextTag extends StatelessWidget {
         ],
       ),
     );
-    final tag = Semantics(
+    final surface = Material(
+      type: MaterialType.transparency,
+      child: onTap == null
+          ? content
+          : InkWell(
+              onTap: () => CardFlight.run(context, onTap!, identity: label),
+              borderRadius: radius,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(
+                  minWidth: kMinInteractiveDimension,
+                  minHeight: kMinInteractiveDimension,
+                ),
+                child: Center(widthFactor: 1, heightFactor: 1, child: content),
+              ),
+            ),
+    );
+    return Semantics(
       button: onTap == null ? null : true,
       // Visible text already supplies the full name, including when ellipsized.
       container: true,
-      child: Material(
-        type: MaterialType.transparency,
-        child: onTap == null
-            ? content
-            : InkWell(
-                onTap: () => CardFlight.run(context, onTap!, identity: label),
-                borderRadius: radius,
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(
-                    minWidth: kMinInteractiveDimension,
-                    minHeight: kMinInteractiveDimension,
-                  ),
-                  child: Center(
-                    widthFactor: 1,
-                    heightFactor: 1,
-                    child: content,
-                  ),
-                ),
-              ),
-      ),
+      child: onTap == null
+          ? surface
+          : CardFlightSource(key: ValueKey(label), child: surface),
     );
-    return onTap == null
-        ? tag
-        : CardFlightSource(key: ValueKey(label), child: tag);
   }
 }
 
