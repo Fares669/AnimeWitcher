@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:ui' as ui;
 
 import 'package:animewitcher/core/account/animewitcher_comment_models.dart'
     show animeWitcherNativeProviderId;
@@ -24,8 +25,10 @@ import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/shared/widgets/card_flight.dart';
 import 'package:animewitcher/shared/widgets/paged_rail.dart';
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart' show RenderOpacity;
+import 'package:flutter/rendering.dart'
+    show OffsetLayer, RenderOpacity, RenderRepaintBoundary;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
@@ -269,6 +272,47 @@ Rect? _clip(WidgetTester t) {
       .outerRect;
 }
 
+// Inspect the layer actually presented, not the source's opacity: disposal can
+// restore the render object after painting a blank frame. The first pump must
+// cross 250 ms, not land exactly on it and give the route an extra build.
+Future<void> _expectLanding(WidgetTester t, Rect slot, {int step = 8}) async {
+  Future<List<int>> frame() async {
+    final boundary = t.renderObject<RenderRepaintBoundary>(find.byKey(_screen));
+    final layer = boundary.debugLayer! as OffsetLayer;
+    return (await t.runAsync(() async {
+      final image = await layer.toImage(slot);
+      try {
+        final bytes = (await image.toByteData(
+          format: ui.ImageByteFormat.rawRgba,
+        ))!;
+        return bytes.buffer.asUint32List(
+          bytes.offsetInBytes,
+          bytes.lengthInBytes ~/ 4,
+        );
+      } finally {
+        image.dispose();
+      }
+    }))!;
+  }
+
+  expect(_clip(t), isNotNull);
+  await t.pump(Duration(milliseconds: step));
+  expect(_clip(t), isNull);
+  final landed = await frame();
+  await t.pump(Duration(milliseconds: step));
+  final next = await frame();
+  expect(
+    next.any((pixel) => pixel != next.first),
+    isTrue,
+    reason: 'The card should not be a flat background',
+  );
+  expect(
+    listEquals(landed, next),
+    isTrue,
+    reason: 'Blank or stale card on the first frame without the player',
+  );
+}
+
 enum _Reorder {
   opening,
   covered,
@@ -375,6 +419,9 @@ void main() {
       expect(maxStep, lessThan(quick ? 60 : 38));
       expect(samples.last.center.dx, closeTo(right.center.dx, 3));
       expect(samples.last.width, closeTo(right.width, 4));
+      if (mode == _Reorder.covered || mode == _Reorder.partiallyVisible) {
+        await _expectLanding(t, right); // 248 → 256 → 264 ms
+      }
       await t.pumpAndSettle();
       expect(t.getRect(source).intersect(screen), right);
       expect(t.renderObject(source), same(node));
@@ -469,6 +516,11 @@ void main() {
         find.byKey(const ValueKey('card-flight-page')),
       );
       expect((page.child! as Opacity).opacity, 0);
+      await _expectLanding(
+        t,
+        t.getRect(_face(_title)),
+        step: 16,
+      ); // 240 → 256 → 272 ms
       await t.pumpAndSettle();
       expect(find.text('الحلقة 10'), findsOneWidget);
     },
