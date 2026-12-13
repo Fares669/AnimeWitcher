@@ -564,30 +564,71 @@ class _SettingsSectionView extends ConsumerWidget {
       if (playerSettings == null) {
         // Defaults are not saved preferences. Keep edits out of reach until
         // the first read succeeds, while retaining known values on refresh.
-        final unavailable =
-            stored.hasError && !stored.isLoading && !stored.retrying;
+        bool canRetry(AsyncValue<PlayerSettings> snapshot) =>
+            snapshot.value == null &&
+            snapshot.hasError &&
+            !snapshot.isLoading &&
+            !snapshot.retrying;
+        final unavailable = canRetry(stored);
+        final status = Semantics(
+          container: true,
+          liveRegion: true,
+          child: Text(
+            unavailable
+                ? appText(
+                    context,
+                    english: 'Player settings are unavailable.',
+                    arabic: 'إعدادات المشغل غير متاحة حاليًا.',
+                  )
+                : appText(
+                    context,
+                    english: 'Loading player settings…',
+                    arabic: 'جارٍ تحميل إعدادات المشغل…',
+                  ),
+          ),
+        );
         return SettingsGroup(
           title: SettingsSection.player.title(context),
           children: [
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 12),
-              child: Semantics(
-                container: true,
-                liveRegion: true,
-                child: Text(
-                  unavailable
-                      ? appText(
-                          context,
-                          english: 'Player settings are unavailable.',
-                          arabic: 'إعدادات المشغل غير متاحة حاليًا.',
-                        )
-                      : appText(
-                          context,
-                          english: 'Loading player settings…',
-                          arabic: 'جارٍ تحميل إعدادات المشغل…',
+              child: unavailable
+                  ? Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        status,
+                        const SizedBox(height: LayoutConstants.spacingSm),
+                        Align(
+                          alignment: AlignmentDirectional.centerStart,
+                          child: FilledButton(
+                            // Material shrinks horizontal padding at large
+                            // text settings. Keep the Arabic descenders
+                            // away from the corner of the rounded button.
+                            style: FilledButton.styleFrom(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: LayoutConstants.spacingLg,
+                                vertical: LayoutConstants.spacingXs,
+                              ),
+                            ),
+                            onPressed: () {
+                              if (!context.mounted ||
+                                  ModalRoute.isCurrentOf(context) == false ||
+                                  !canRetry(
+                                    sectionRef.read(playerSettingsProvider),
+                                  )) {
+                                return;
+                              }
+                              sectionRef.invalidate(playerSettingsProvider);
+                            },
+                            child: Text(
+                              l10n.retry,
+                              textAlign: TextAlign.center,
+                            ),
+                          ),
                         ),
-                ),
-              ),
+                      ],
+                    )
+                  : status,
             ),
           ],
         );
