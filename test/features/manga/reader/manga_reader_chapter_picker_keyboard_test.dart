@@ -276,6 +276,97 @@ void main() {
   );
 
   testWidgets(
+    'R10K-056 a digit in a volume title cannot hide the precise chapter action',
+    (t) async {
+      const title = 'المجلد ٣: طريق العودة';
+      final fixture = _ReaderModal();
+      await fixture.open(
+        t,
+        current: 0,
+        chapterRows: const [
+          MangaChapter(
+            id: 'current',
+            mangaId: 'fixture',
+            url: '',
+            name: 'الفصل 11',
+            number: 11,
+          ),
+          MangaChapter(
+            id: 'twelve',
+            mangaId: 'fixture',
+            url: '',
+            name: title,
+            number: 12,
+          ),
+          MangaChapter(
+            id: 'extra',
+            mangaId: 'fixture',
+            url: '',
+            name: title,
+            number: 12.5,
+          ),
+        ],
+      );
+      final actions = t.semantics.simulatedAccessibilityTraversal().where((
+        node,
+      ) {
+        final data = node.getSemanticsData();
+        return data.label.contains(title) &&
+            data.hasAction(SemanticsAction.tap);
+      }).toList();
+      final labels = actions.map((node) => node.label).toList();
+      expect(find.text(title).hitTestable(), findsNWidgets(2));
+      debugPrint('chapter_picker_volume_title actions=$labels');
+      expect(labels, ['الفصل 12، $title', 'الفصل 12.5، $title']);
+      final target = actions.singleWhere(
+        (node) => node.label == 'الفصل 12.5، $title',
+      );
+      target.owner!.performAction(target.id, SemanticsAction.tap);
+      await t.pumpAndSettle();
+      expect(fixture.results.single?.id, 'extra');
+      expect(find.byKey(_open), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'R10K-057 control: Arabic decimal and numeric-only titles do not repeat the chapter number',
+    (t) async {
+      const decimal = 'الفصل ١٢٫٥: طريق العودة';
+      const numeric = '۱۲';
+      final fixture = _ReaderModal();
+      await fixture.open(
+        t,
+        current: 0,
+        chapterRows: const [
+          MangaChapter(
+            id: 'plain',
+            mangaId: 'fixture',
+            url: '',
+            name: numeric,
+            number: 12,
+          ),
+          MangaChapter(
+            id: 'canonical-decimal',
+            mangaId: 'fixture',
+            url: '',
+            name: decimal,
+            number: 12.5,
+          ),
+        ],
+      );
+      final labels = t.semantics
+          .simulatedAccessibilityTraversal()
+          .map((node) => node.getSemanticsData())
+          .where((data) => data.hasAction(SemanticsAction.tap))
+          .map((data) => data.label)
+          .where((label) => label.contains(decimal) || label.contains(numeric));
+      expect(labels, [numeric, decimal]);
+      expect(find.text(numeric).hitTestable(), findsOneWidget);
+      expect(find.text(decimal).hitTestable(), findsOneWidget);
+    },
+  );
+
+  testWidgets(
     'R10K-038 control: cancel and reopen keeps one correctly marked current chapter without repeating its number',
     (t) async {
       final fixture = _ReaderModal();

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../../../core/domain/entity/manga.dart';
+import '../../../../core/utils/digit_normalization.dart';
 import '../../../../l10n/generated/app_localizations.dart';
 
 /// Start at the current chapter, even when individual rows wrap to different
@@ -16,13 +17,26 @@ class MangaReaderChapterPicker extends StatelessWidget {
   final int currentIndex;
 
   static const _tail = ValueKey('reader-current-chapter-sliver');
-  static final _titleDigit = RegExp(r'\p{Nd}', unicode: true);
+  static final _numberedTitle = RegExp(
+    r'^((?:الفصل|فصل|chapter|ch\.)\s*[:#]?\s*)?'
+    r'([+-]?\p{Nd}+(?:[.,٫]\p{Nd}+)?)'
+    r'(?![\p{L}\p{Nd}]|[.,٫]\p{Nd})',
+    caseSensitive: false,
+    unicode: true,
+  );
 
   static String? _spokenName(String title, double? number) {
-    // Titled chapters can share a name; keep their identifying numbers in
-    // the accessible actions without repeating them in numbered titles.
-    if (number == null || !number.isFinite || _titleDigit.hasMatch(title)) {
-      return null;
+    if (number == null || !number.isFinite) return null;
+    final trimmed = title.trim();
+    final match = _numberedTitle.firstMatch(trimmed);
+    // A volume, year or part in a title is not the chapter identifier.
+    // Avoid repeating the number only for an explicit matching chapter
+    // prefix or a title that consists entirely of that number.
+    if (match != null && (match[1] != null || match.end == trimmed.length)) {
+      final written = normalizeLocalizedDigits(match[2]!)
+          .replaceAll(',', '.')
+          .replaceAll('٫', '.');
+      if (double.tryParse(written) == number) return null;
     }
     final label = number == number.truncateToDouble() ? number.toInt() : number;
     return 'الفصل $label، $title';
