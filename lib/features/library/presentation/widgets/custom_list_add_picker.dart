@@ -554,7 +554,7 @@ class _PickerNotice extends StatelessWidget {
   }
 }
 
-class _TitleRow extends StatelessWidget {
+class _TitleRow extends StatefulWidget {
   const _TitleRow({
     super.key,
     required this.item,
@@ -570,13 +570,30 @@ class _TitleRow extends StatelessWidget {
   final bool failed;
   final VoidCallback onAdd;
 
+  @override
+  State<_TitleRow> createState() => _TitleRowState();
+}
+
+class _TitleRowState extends State<_TitleRow> {
+  FocusNode? _actionFocus;
+
+  @override
+  void dispose() {
+    _actionFocus?.dispose();
+    super.dispose();
+  }
+
   Widget _action(BuildContext context) {
+    final item = widget.item;
+    final added = widget.added;
+    final pending = widget.pending;
+    final failed = widget.failed;
     final l10n = AppLocalizations.of(context)!;
     if (added || pending) {
       final label = added
           ? appText(context, english: 'Added', arabic: 'مضاف')
           : appText(context, english: 'Adding…', arabic: 'جارٍ الإضافة…');
-      return Semantics(
+      final status = Semantics(
         container: true,
         liveRegion: true,
         label: added
@@ -607,9 +624,25 @@ class _TitleRow extends StatelessWidget {
           ),
         ),
       );
+      final focus = _actionFocus;
+      if (!pending || focus == null) return status;
+      // Carry existing keyboard focus through Add → Adding → Retry without
+      // making the pending status a tab stop or requesting focus back.
+      return Focus(
+        focusNode: focus,
+        skipTraversal: true,
+        includeSemantics: false,
+        child: status,
+      );
     }
+    final focus = _actionFocus ??= FocusNode(
+      debugLabel: 'Custom list row action',
+    );
+    // A supplied FocusNode carries its traversal flag from the pending status.
+    focus.skipTraversal = false;
     return FilledButton.tonal(
-      onPressed: onAdd,
+      focusNode: focus,
+      onPressed: widget.onAdd,
       child: Text(
         failed ? l10n.retry : appText(context, english: 'Add', arabic: 'إضافة'),
         textAlign: TextAlign.center,
@@ -630,6 +663,9 @@ class _TitleRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final item = widget.item;
+    final added = widget.added;
+    final failed = widget.failed;
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final direction = Directionality.of(context);

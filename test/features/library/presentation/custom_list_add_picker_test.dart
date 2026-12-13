@@ -202,6 +202,31 @@ Future<void> _type(WidgetTester t, String text, {bool submit = false}) async {
   await t.pump();
 }
 
+Finder _rowAction(MultimediaItem item, String label) => find.descendant(
+  of: find.byKey(ValueKey((false, item.url))),
+  matching: find.widgetWithText(FilledButton, label),
+);
+
+bool _hasKeyboardFocus(Finder control) {
+  final element = control.evaluate().single;
+  final context = FocusManager.instance.primaryFocus?.context;
+  if (identical(context, element)) return true;
+  var containsFocus = false;
+  context?.visitAncestorElements((ancestor) {
+    containsFocus = identical(ancestor, element);
+    return !containsFocus;
+  });
+  return containsFocus;
+}
+
+Future<void> _tabTo(WidgetTester t, Finder control) async {
+  for (var i = 0; i < 12 && !_hasKeyboardFocus(control); i++) {
+    await t.sendKeyEvent(LogicalKeyboardKey.tab);
+    await t.pump();
+  }
+  expect(_hasKeyboardFocus(control), isTrue, reason: 'reachable by Tab');
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUpAll(() async {
@@ -397,6 +422,106 @@ void main() {
   );
 
   testWidgets(
+    'L512 keyboard Enter retries the focused title after a rejected add',
+    (t) async {
+      final first = _item('a', 'سماء زرقاء');
+      final second = _item('b', 'سماء واسعة');
+      final pending = Completer<bool>();
+      final writes = <MultimediaItem>[];
+      await _open(
+        t,
+        search: _FixtureSearch((_) => _page([first, second])),
+        add: (item) {
+          writes.add(item);
+          return writes.length == 1 ? pending.future : Future.value(true);
+        },
+      );
+      await _type(t, 'سماء');
+      await _tabTo(t, _rowAction(first, _add));
+      await t.sendKeyEvent(LogicalKeyboardKey.enter);
+      await t.pump();
+      expect(find.text('جارٍ الإضافة…'), findsOneWidget);
+      await t.sendKeyEvent(LogicalKeyboardKey.enter);
+      await t.pump();
+      expect(writes, [first], reason: 'a pending add cannot activate again');
+
+      pending.completeError(StateError('inert add rejection'));
+      await t.pumpAndSettle();
+      expect(find.text('تعذّرت إضافة هذا العنوان.'), findsOneWidget);
+      final retry = _rowAction(first, _retry);
+      final retained = _hasKeyboardFocus(retry);
+      final materialFocused = t
+          .widget<InkWell>(
+            find.descendant(of: retry, matching: find.byType(InkWell)),
+          )
+          .statesController!
+          .value
+          .contains(WidgetState.focused);
+      if (_retryScreenshot.isNotEmpty) {
+        await _capture(t, _retryScreenshot);
+      }
+      await t.sendKeyEvent(LogicalKeyboardKey.enter);
+      await t.pumpAndSettle();
+      debugPrint(
+        'CUSTOM_LIST_KEYBOARD_RETRY focused=$retained writes=${writes.length} '
+        'materialFocused=$materialFocused',
+      );
+      expect(writes, [first, first], reason: 'Enter must retry the same title');
+      expect(retained, isTrue);
+      expect(materialFocused, isTrue, reason: 'show the button’s focus state');
+      expect(find.text(_added), findsOneWidget);
+      expect(find.text(_retry), findsNothing);
+    },
+  );
+
+  testWidgets('L513 a rejected add does not steal focus from another title', (
+    t,
+  ) async {
+    final first = _item('a', 'سماء زرقاء');
+    final second = _item('b', 'سماء واسعة');
+    final pending = Completer<bool>();
+    final writes = <MultimediaItem>[];
+    await _open(
+      t,
+      search: _FixtureSearch((_) => _page([first, second])),
+      add: (item) {
+        writes.add(item);
+        return identical(item, first) ? pending.future : Future.value(true);
+      },
+    );
+    await _type(t, 'سماء');
+    final secondAdd = _rowAction(second, _add);
+    await _tabTo(t, _rowAction(first, _add));
+    await t.sendKeyEvent(LogicalKeyboardKey.enter);
+    await t.pump();
+    await _tabTo(t, secondAdd);
+    expect(writes, [first]);
+
+    pending.completeError(StateError('inert rejected while on another row'));
+    await t.pumpAndSettle();
+    final retained = _hasKeyboardFocus(secondAdd);
+    debugPrint('CUSTOM_LIST_OTHER_ROW focused=$retained');
+    expect(retained, isTrue);
+    final retry = _rowAction(first, _retry);
+    await t.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+    await t.sendKeyEvent(LogicalKeyboardKey.tab);
+    await t.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+    await t.pump();
+    expect(
+      _hasKeyboardFocus(retry),
+      isTrue,
+      reason: 'Retry is still a tab stop',
+    );
+    await t.sendKeyEvent(LogicalKeyboardKey.tab);
+    await t.pump();
+    expect(_hasKeyboardFocus(secondAdd), isTrue);
+    debugPrint('CUSTOM_LIST_RETRY_REVISIT keyboard=true');
+    await t.sendKeyEvent(LogicalKeyboardKey.enter);
+    await t.pumpAndSettle();
+    expect(writes, [first, second]);
+  });
+
+  testWidgets(
     'compact Arabic large text remains scrollable above the keyboard',
     (t) async {
       final first = _item('a', 'مغامرات السماء ومدينة الغيوم الهادئة');
@@ -489,17 +614,23 @@ void main() {
     }
     const output = String.fromEnvironment('ANIMEWITCHER_PICKER_SCREENSHOT');
     if (output.isEmpty) return;
-    final canvas = t.renderObject<RenderRepaintBoundary>(
-      find.byKey(_canvasKey),
-    );
-    await t.runAsync(() async {
-      final image = await canvas.toImage(pixelRatio: 2);
-      try {
-        final bytes = (await image.toByteData(format: ui.ImageByteFormat.png))!;
-        await File(output).writeAsBytes(bytes.buffer.asUint8List());
-      } finally {
-        image.dispose();
-      }
-    });
+    await _capture(t, output);
+  });
+}
+
+const _retryScreenshot = String.fromEnvironment(
+  'ANIMEWITCHER_PICKER_KEYBOARD_RETRY_SCREENSHOT',
+);
+
+Future<void> _capture(WidgetTester t, String output) async {
+  final canvas = t.renderObject<RenderRepaintBoundary>(find.byKey(_canvasKey));
+  await t.runAsync(() async {
+    final image = await canvas.toImage(pixelRatio: 2);
+    try {
+      final bytes = (await image.toByteData(format: ui.ImageByteFormat.png))!;
+      await File(output).writeAsBytes(bytes.buffer.asUint8List());
+    } finally {
+      image.dispose();
+    }
   });
 }
