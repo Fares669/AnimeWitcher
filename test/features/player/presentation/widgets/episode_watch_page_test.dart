@@ -244,8 +244,10 @@ void main() {
     final video = tester.element(find.byKey(videoKey));
     await tester.pump(const Duration(milliseconds: 130));
     final opening = flightRect();
-    final selectedOpacity = sourceOpacity(list[1]);
-    expect(selectedOpacity, inExclusiveRange(0, 1));
+    final lift = find.byKey(const ValueKey('card-flight-lift'));
+    final liftedOpacity = tester.renderObject<RenderOpacity>(lift).opacity;
+    expect(liftedOpacity, inExclusiveRange(0, 1));
+    expect(sourceOpacity(list[1]), 0);
     expect(sourceOpacity(list.first), 1);
     expect(sourceOpacity(list.last), 1);
     expect(opening.width, greaterThan(origin.width));
@@ -265,13 +267,18 @@ void main() {
     await tester.pump(const Duration(milliseconds: 110));
     expect(flightRect().left, closeTo(opening.left, .02));
     expect(flightRect().bottom, closeTo(opening.bottom, .02));
-    expect(sourceOpacity(list[1]), closeTo(selectedOpacity, .005));
+    expect(sourceOpacity(list[1]), 0);
+    expect(
+      tester.renderObject<RenderOpacity>(lift).opacity,
+      closeTo(liftedOpacity, .005),
+    );
     expect(sourceOpacity(list.first), 1);
     await captureArabicSurface(tester, capture, '04-episode-return');
     await tester.pumpAndSettle();
     expect(tester.getRect(selected), origin);
     expect(sourceOpacity(list[1]), 1);
     expect(clipFinder, findsNothing);
+    expect(lift, findsNothing);
     expect(tester.takeException(), isNull);
   });
 

@@ -141,16 +141,23 @@ void main() {
         final clip = tester.widget<ClipRRect>(frame);
         expect(clip.clipper!.getClip(tester.getSize(frame)).outerRect, origin);
         await tester.pump(const Duration(milliseconds: 130));
-        final opacity = sourceOpacity();
+        final lift = find.byKey(const ValueKey('card-flight-lift'));
+        final opacity = tester.renderObject<RenderOpacity>(lift).opacity;
+        expect(sourceOpacity(), 0);
         expect(opacity, inExclusiveRange(0, 1));
         await tester.pumpAndSettle();
         expect(find.text(reader ? 'reader' : 'video'), findsOneWidget);
         router.pop();
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 110));
-        expect(sourceOpacity(), closeTo(opacity, .005));
+        expect(sourceOpacity(), 0);
+        expect(
+          tester.renderObject<RenderOpacity>(lift).opacity,
+          closeTo(opacity, .005),
+        );
         await tester.pumpAndSettle();
         expect(tester.getRect(source), origin);
+        expect(lift, findsNothing);
         expect(sourceOpacity(), 1);
 
         // Reusing the unmodified extra without a card keeps ordinary navigation.
