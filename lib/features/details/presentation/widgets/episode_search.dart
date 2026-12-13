@@ -119,7 +119,11 @@ class _EpisodeSearchButtonState extends State<EpisodeSearchButton> {
       // background, where a blur costs a per-frame layer and returns a
       // blurred copy of one colour. The chips over the hero keep theirs.
       fallbackBlur: false,
-      fallbackColor: kDetailsHeroGlassFallback,
+      // Match the adjacent episode-view controls: the light palette's
+      // muted ink needs a light surface, not the hero's dark artwork glass.
+      fallbackColor: colors.brightness == Brightness.light
+          ? colors.surfaceContainerHigh
+          : kDetailsHeroGlassFallback,
       fallbackBorder: BorderSide(
         color: colors.onSurfaceVariant.withValues(alpha: 0.12),
       ),
@@ -211,7 +215,9 @@ class _EpisodeSearchButtonState extends State<EpisodeSearchButton> {
                   border: InputBorder.none,
                   hintText: label,
                   hintStyle: Theme.of(context).textTheme.bodySmall?.copyWith(
-                    color: colors.onSurfaceVariant.withValues(alpha: 0.7),
+                    color: colors.brightness == Brightness.light
+                        ? colors.onSurfaceVariant
+                        : colors.onSurfaceVariant.withValues(alpha: 0.7),
                   ),
                 ),
                 onChanged: (value) => _query.value = value,
