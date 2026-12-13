@@ -207,7 +207,7 @@ class _PlayerSidePanelState extends State<PlayerSidePanel> {
   Widget build(BuildContext context) {
     final PlayerSidePanel(:isVisible, :onDismiss, :child) = widget;
     final reduceMotion = MediaQuery.disableAnimationsOf(context);
-    return LayoutBuilder(
+    final panel = LayoutBuilder(
       builder: (context, constraints) {
         final screen = MediaQuery.sizeOf(context);
         final size = Size(
@@ -304,6 +304,18 @@ class _PlayerSidePanelState extends State<PlayerSidePanel> {
           ),
         );
       },
+    );
+
+    // Keep the zero-width animation endpoints mounted for the first tap.
+    // The full-screen toggle changes both constraints on every tick; until
+    // this drawer has content it needs neither layout updates nor paint.
+    return Opacity(
+      opacity: _hasOpened ? 1 : 0,
+      child: FractionallySizedBox(
+        widthFactor: _hasOpened ? null : 0,
+        heightFactor: _hasOpened ? null : 0,
+        child: panel,
+      ),
     );
   }
 }

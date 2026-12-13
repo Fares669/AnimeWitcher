@@ -144,6 +144,57 @@ int _backdrops(WidgetTester tester) =>
     tester.layers.whereType<BackdropFilterLayer>().length;
 
 void main() {
+  testWidgets('a never-opened drawer stays idle while the player expands', (
+    tester,
+  ) async {
+    final height = ValueNotifier<double>(220);
+    final visible = ValueNotifier(false);
+    addTearDown(height.dispose);
+    addTearDown(visible.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Align(
+          child: ValueListenableBuilder<double>(
+            valueListenable: height,
+            builder: (_, value, child) =>
+                SizedBox(width: 390, height: value, child: child),
+            child: ValueListenableBuilder<bool>(
+              valueListenable: visible,
+              builder: (_, open, _) => PlayerSidePanel(
+                isVisible: open,
+                onDismiss: () => visible.value = false,
+                child: const Text('Queue'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    final panel = find
+        .descendant(
+          of: find.byType(PlayerSidePanel),
+          matching: find.byType(ClipRect),
+        )
+        .first;
+    final shell = tester.widget(panel);
+    for (final h in [250.0, 370.0, 510.0]) {
+      height.value = h;
+      await tester.pump(const Duration(milliseconds: 16));
+      expect(tester.widget(panel), same(shell));
+      expect(find.text('Queue'), findsNothing);
+    }
+
+    // The first entrance must still animate from zero, not pop into place.
+    visible.value = true;
+    await tester.pump();
+    expect(tester.getSize(panel).width, 0);
+    await tester.pump(const Duration(milliseconds: 90));
+    final partial = tester.getSize(panel).width;
+    await tester.pumpAndSettle();
+    expect(partial, inExclusiveRange(0, tester.getSize(panel).width));
+    expect(find.text('Queue'), findsOneWidget);
+  });
+
   testWidgets('P581 a fully closed drawer paints no hidden content or blur', (
     tester,
   ) async {
