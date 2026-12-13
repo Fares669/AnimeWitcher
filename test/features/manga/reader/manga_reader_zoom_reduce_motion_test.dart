@@ -1,6 +1,8 @@
 import 'package:animewitcher/features/manga/reader/manga_reader_settings.dart';
 import 'package:animewitcher/features/manga/reader/widgets/manga_continuous_zoom_surface.dart';
 import 'package:animewitcher/features/manga/reader/widgets/manga_zoomable_page.dart';
+import 'package:flutter/foundation.dart'
+    show FlutterMemoryAllocations, ObjectCreated, ObjectDisposed, ObjectEvent;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -65,6 +67,62 @@ Future<void> _doubleTap(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets(
+    'retapping a page does not accumulate zoom curves or own its transform',
+    (tester) async {
+      final transform = TransformationController();
+      addTearDown(transform.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: MangaZoomablePage(
+            transformationController: transform,
+            child: const SizedBox.expand(key: _artwork),
+          ),
+        ),
+      );
+      final page = tester.state(find.byType(MangaZoomablePage));
+      var curves = 0;
+      void countZoomCurves(ObjectEvent event) {
+        final object = event.object;
+        if (object is! CurvedAnimation || object.curve != Curves.easeOutCubic) {
+          return;
+        }
+        if (event is ObjectCreated) curves++;
+        if (event is ObjectDisposed) curves--;
+      }
+
+      final allocations = FlutterMemoryAllocations.instance;
+      allocations.addListener(countZoomCurves);
+      try {
+        for (var i = 0; i < 6; i++) {
+          await _doubleTap(tester);
+          // Retap during the first zoom and dismiss during the last.
+          final interrupt = i == 0 || i == 5;
+          await tester.pump(Duration(milliseconds: interrupt ? 113 : 810));
+          expect(tester.state(find.byType(MangaZoomablePage)), same(page));
+          if (interrupt) {
+            expect(_paintedScale(tester), inExclusiveRange(1.0, 2.5));
+          } else {
+            expect(_paintedScale(tester), closeTo(i.isEven ? 2.5 : 1, .001));
+          }
+        }
+        // One reusable curve is fine; one active listener per tap is not.
+        expect(curves, lessThanOrEqualTo(1));
+      } finally {
+        allocations.removeListener(countZoomCurves);
+      }
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      final detached = transform.value;
+      await tester.pump(const Duration(seconds: 1));
+      expect(transform.value, same(detached));
+      var callbacks = 0;
+      transform.addListener(() => callbacks++);
+      transform.value = Matrix4.identity();
+      expect(callbacks, 1);
+    },
+  );
+
   testWidgets(
     'R10K-027 Apple-style Reduce Motion snaps to the same anchored zoom without intermediate scale frames',
     (tester) async {

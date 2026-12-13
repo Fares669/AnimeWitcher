@@ -72,6 +72,11 @@ class _MangaZoomablePageState extends State<MangaZoomablePage>
   late final TransformationController _controller;
   late final bool _ownsController;
   late final AnimationController _animationController;
+  // Share the same easing without adding a status listener for every
+  // double tap, including taps that interrupt a previous zoom.
+  late final Animation<double> _zoomProgress = _animationController.drive(
+    CurveTween(curve: Curves.easeOutCubic),
+  );
   Animation<Matrix4>? _animation;
   TapDownDetails? _doubleTapDetails;
   bool _panEnabled = false;
@@ -191,16 +196,10 @@ class _MangaZoomablePageState extends State<MangaZoomablePage>
       return;
     }
     _animationController.duration = transition;
-    _animation =
-        Matrix4Tween(
-          begin: Matrix4.copy(_controller.value),
-          end: target,
-        ).animate(
-          CurvedAnimation(
-            parent: _animationController,
-            curve: Curves.easeOutCubic,
-          ),
-        );
+    _animation = Matrix4Tween(
+      begin: Matrix4.copy(_controller.value),
+      end: target,
+    ).animate(_zoomProgress);
     _animationController.forward(from: 0);
   }
 
