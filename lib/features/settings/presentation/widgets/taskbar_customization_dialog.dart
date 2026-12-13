@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../core/navigation/taskbar_destination.dart';
+import '../../../../core/utils/localized_text.dart';
 import '../../../../l10n/generated/app_localizations.dart';
 import '../general_settings_provider.dart';
 import 'reorder_settings_dialog.dart';
@@ -23,9 +24,17 @@ Future<void> showTaskbarCustomizationDialog(
 
   return showReorderSettingsDialog<TaskbarDestination>(
     context: context,
-    title: 'تخصيص شريط المهام',
+    title: appText(
+      context,
+      english: 'Customize navigation',
+      arabic: 'تخصيص شريط المهام',
+    ),
     scrollHeadingInCompactLayout: true,
-    instructions: 'اسحب العناصر لتغيير ترتيبها، أو اضغط على مقبضها. اترك عنصرًا واحدًا ظاهرًا على الأقل.',
+    instructions: appText(
+      context,
+      english: 'Drag a handle or use its menu. Keep at least one tab visible.',
+      arabic: 'اسحب العناصر لتغيير ترتيبها، أو اضغط على مقبضها. اترك عنصرًا واحدًا ظاهرًا على الأقل.',
+    ),
     initialOrder: order,
     label: (destination) => destination.label(l10n),
     itemKey: (destination) => ValueKey(destination.id),
@@ -45,7 +54,15 @@ Future<void> showTaskbarCustomizationDialog(
             child: SwitchListTile(
               contentPadding: const EdgeInsetsDirectional.fromSTEB(10, 0, 4, 0),
               title: Text(destination.label(l10n)),
-              subtitle: isLastVisible ? const Text('آخر عنصر ظاهر') : null,
+              subtitle: isLastVisible
+                  ? Text(
+                      appText(
+                        context,
+                        english: 'Last visible tab',
+                        arabic: 'آخر عنصر ظاهر',
+                      ),
+                    )
+                  : null,
               value: visible,
               onChanged: saving || isLastVisible
                   ? null

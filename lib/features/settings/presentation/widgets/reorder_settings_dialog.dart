@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
+import '../../../../l10n/generated/app_localizations.dart';
 import '../../../../shared/widgets/glass_dialog.dart';
 import 'settings_dialog_route.dart';
 
@@ -156,6 +157,9 @@ class _ReorderSettingsDialogState<T> extends State<_ReorderSettingsDialog<T>> {
         compact &&
         MediaQuery.textScalerOf(context).scale(14) > 28;
     final theme = Theme.of(context);
+    final l10n = AppLocalizations.of(context);
+    final english = l10n?.localeName == 'en';
+    final saveLabel = l10n?.save ?? 'حفظ';
     final instructions = Text(
       widget.instructions,
       style: theme.textTheme.bodyMedium,
@@ -164,7 +168,9 @@ class _ReorderSettingsDialogState<T> extends State<_ReorderSettingsDialog<T>> {
         ? Semantics(
             liveRegion: true,
             child: Text(
-              'تعذّر الحفظ. جرّب مرة ثانية.',
+              english
+                  ? 'Couldn’t save. Try again.'
+                  : 'تعذّر الحفظ. جرّب مرة ثانية.',
               style: TextStyle(color: Theme.of(context).colorScheme.error),
             ),
           )
@@ -175,13 +181,15 @@ class _ReorderSettingsDialogState<T> extends State<_ReorderSettingsDialog<T>> {
           : () {
               if (_editable) Navigator.of(context).pop();
             },
-      child: const Text('إلغاء'),
+      child: Text(l10n?.cancel ?? 'إلغاء'),
     );
     final save = FilledButton(
       onPressed: _saving || !_dirty ? null : _save,
       child: Semantics(
         liveRegion: _saving,
-        child: Text(_saving ? 'جارٍ الحفظ…' : 'حفظ'),
+        child: Text(
+          _saving ? (english ? 'Saving…' : 'جارٍ الحفظ…') : saveLabel,
+        ),
       ),
     );
     return PopScope(
@@ -227,6 +235,7 @@ class _ReorderSettingsDialogState<T> extends State<_ReorderSettingsDialog<T>> {
             onReorderItem: _move,
             itemBuilder: (context, index) {
               final entry = _order[index];
+              final label = widget.label(entry);
               final move = ReorderableDragStartListener(
                 index: index,
                 enabled: !_saving,
@@ -235,23 +244,25 @@ class _ReorderSettingsDialogState<T> extends State<_ReorderSettingsDialog<T>> {
                   dimension: kMinInteractiveDimension,
                   child: PopupMenuButton<int>(
                     enabled: !_saving && _order.length > 1,
-                    tooltip: 'ترتيب ${widget.label(entry)}',
+                    tooltip: english ? 'Reorder $label' : 'ترتيب $label',
                     padding: EdgeInsets.zero,
                     onSelected: (step) => _step(entry, step),
                     icon: Semantics(
-                      value: '${index + 1} من ${_order.length}',
+                      value: english
+                          ? '${index + 1} of ${_order.length}'
+                          : '${index + 1} من ${_order.length}',
                       child: const Icon(Icons.drag_handle_rounded),
                     ),
                     itemBuilder: (_) => [
                       PopupMenuItem(
                         value: -1,
                         enabled: index > 0,
-                        child: const Text('نقل لأعلى'),
+                        child: Text(english ? 'Move up' : 'نقل لأعلى'),
                       ),
                       PopupMenuItem(
                         value: 1,
                         enabled: index < _order.length - 1,
-                        child: const Text('نقل لأسفل'),
+                        child: Text(english ? 'Move down' : 'نقل لأسفل'),
                       ),
                     ],
                   ),
