@@ -770,6 +770,49 @@ void main() {
     expect(deck.scroll.offset, 200);
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
+  for (final elapsed in [125, 200]) {
+    testWidgets(
+      'card flight fades in place when its source disappears at ${elapsed}ms of Back',
+      (tester) async {
+        final deck = _Deck();
+        await deck.mount(tester);
+        final old = tester.renderObject<RenderOpacity>(find.byKey(_source));
+        await deck.enter(tester);
+        await tester.pumpAndSettle();
+        await tester.binding.handlePopRoute();
+        await tester.pump();
+        await tester.pump(Duration(milliseconds: elapsed));
+        final before = _geometry(tester)!;
+        final page = _pageOpacity(tester);
+        final alpha = page.opacity;
+        expect(before.width, lessThan(_viewport.width));
+
+        deck.present.value = false;
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 8));
+        expect(old.attached, isFalse);
+        expect(_geometry(tester), before);
+        expect(_lift, findsNothing);
+        expect(page.opacity, inExclusiveRange(0, alpha));
+        final fading = page.opacity;
+        deck.present.value = true;
+        await tester.pump(const Duration(milliseconds: 24));
+        final replacement = tester.renderObject<RenderOpacity>(
+          find.byKey(_source),
+        );
+        expect(replacement, isNot(same(old)));
+        expect(replacement.opacity, 1);
+        expect(_geometry(tester), before);
+        expect(page.opacity, lessThan(fading));
+        expect(_lift, findsNothing);
+        await tester.pumpAndSettle();
+        expect(find.byKey(_page), findsNothing);
+        expect(replacement.opacity, 1);
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+    );
+  }
+
   testWidgets(
     'card flight honors reduced motion on first paint and on return',
     (tester) async {

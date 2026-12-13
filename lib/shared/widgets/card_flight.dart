@@ -96,6 +96,15 @@ class _PageFade extends Opacity {
       _FlightOpacity(opacity: opacity);
 }
 
+// Keyed sliver items can change index as a covered rail wakes up. Parent
+// data can link to neighbouring children, so retain only a weak address.
+typedef _CardBounds = ({
+  Rect visible,
+  Rect card,
+  WeakReference<SliverMultiBoxAdaptorParentData>? slot,
+  int? index,
+});
+
 /// One launch, not one tag per title. Two copies of a show on different rails
 /// can coexist. Holding a route must never keep its source list or images alive.
 class CardFlight {
@@ -154,10 +163,11 @@ class CardFlight {
         : _CardRoute<T>(flight: flight, builder: builder, detailPage: true);
   }
 
-  // Resolve once on entry and once on return, not on every animation tick.
+  // Resolve on entry, return or a real index change, not on every tick.
   // Clip against scroll viewports too: an offscreen keep-alive rail can still
   // have a perfectly valid global rectangle in a neighbouring row.
-  ({Rect visible, Rect card})? _bounds(RenderBox overlay) {
+  _CardBounds? _bounds(RenderBox overlay) {
+    SliverMultiBoxAdaptorParentData? slot;
     final source = _box.target;
     if (source == null ||
         !source.attached ||
@@ -170,6 +180,9 @@ class CardFlight {
     for (RenderObject? node = source; node != overlay; node = node.parent) {
       if (node == null || (node is RenderOffstage && node.offstage)) {
         return null;
+      }
+      if (node.parentData case final SliverMultiBoxAdaptorParentData data) {
+        slot ??= data;
       }
       if (node is RenderBox &&
           (node == source || node is RenderAbstractViewport)) {
@@ -184,7 +197,12 @@ class CardFlight {
         if (bounds.isEmpty) return null;
       }
     }
-    return (visible: bounds, card: card ?? bounds);
+    return (
+      visible: bounds,
+      card: card ?? bounds,
+      slot: slot == null ? null : WeakReference(slot),
+      index: slot?.index,
+    );
   }
 }
 
@@ -231,10 +249,14 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
   final bool detailPage;
   double _lastDrag = 1;
   double? _releasedAt;
-  ({Rect visible, Rect card})? _origin;
+  _CardBounds? _origin;
   bool _checked = false;
   final _owner = Object();
   late final _liftedCard = _LiftedCard(flight._box, _owner);
+  Rect? _lastClip;
+  Rect? _lastFace;
+  double _lastProgress = 1;
+  ({Rect clip, Rect face, double at})? _redirect;
 
   void _restoreCard() {
     final box = flight._box.target;
@@ -242,6 +264,22 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
       box.activeFlight = null;
       box.opacity = 1;
     }
+  }
+
+  void _checkReturnTarget(RenderBox overlay, RenderBox? source) {
+    final anchor = _origin;
+    if (anchor == null) return;
+    final attached = source?.attached ?? false;
+    if (attached && anchor.slot?.target?.index == anchor.index) return;
+
+    // Rebase from the last presented frame, not the old slot. This keeps
+    // a late reorder or an interrupted push from jumping sideways.
+    _origin = attached ? flight._bounds(overlay) : null;
+    if (_origin == null) _restoreCard();
+    final previous = _lastClip;
+    _redirect = previous != null && _lastProgress > 0 && _lastProgress < 1
+        ? (clip: previous, face: _lastFace ?? previous, at: _lastProgress)
+        : null;
   }
 
   @override
@@ -330,14 +368,20 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
         !MediaQuery.disableAnimationsOf(context) &&
         overlay is RenderBox &&
         overlay.hasSize;
+    final source = moving ? flight._box.target : null;
     if (!moving) {
       if (_checked) _restoreCard();
       _checked = false;
       _origin = null;
       _lastDrag = 1;
+      _lastClip = _lastFace = null;
+      _redirect = null;
     } else if (!_checked) {
       _checked = true;
       _origin = flight._bounds(overlay);
+    } else if (animation.status == AnimationStatus.reverse &&
+        (_releasedAt != null || !popGestureInProgress)) {
+      _checkReturnTarget(overlay, source);
     }
 
     // Always retain exactly the same child tree, even at rest. In particular
@@ -347,7 +391,8 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
     Widget? lift;
     var incoming = 1.0;
     final origin = _origin;
-    if (moving && origin != null) {
+    final redirect = _redirect;
+    if (moving && (origin != null || redirect != null)) {
       final size = overlay.size;
       final release = _releasedAt;
       final interactive = release != null || popGestureInProgress;
@@ -361,7 +406,7 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
       final progress = interactive
           ? _lastDrag * remaining
           : Curves.easeInOut.transform(animation.value);
-      final shift = interactive
+      final shift = interactive && redirect == null && origin != null
           ? Offset(
               (size.width - origin.visible.left) *
                   (1 - _lastDrag) *
@@ -371,12 +416,21 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
             )
           : Offset.zero;
       final screen = Offset.zero & size;
-      Rect expand(Rect start) {
-        final expanded = Rect.lerp(start, screen, progress)!;
+      final fraction = redirect == null
+          ? progress
+          : (progress / redirect.at).clamp(0.0, 1.0);
+      Rect expand(Rect start, Rect? previous) {
+        final expanded = Rect.lerp(start, previous ?? screen, fraction)!;
         return shift == Offset.zero ? expanded : expanded.shift(shift);
       }
 
-      final rect = expand(origin.visible);
+      final rect = origin == null
+          ? redirect!.clip
+          : expand(origin.visible, redirect?.clip);
+      final shown = origin == null ? redirect!.at : progress;
+      _lastClip = rect;
+      _lastFace = null;
+      _lastProgress = shown;
       final scale = math.max(
         rect.width / size.width,
         rect.height / size.height,
@@ -387,16 +441,20 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
       // reversals and releases on the very same frame.
       const cardOnly = .02;
       const pageOnly = .20;
-      if (progress < pageOnly) {
-        final mix = math.max(
-          0.0,
-          (progress - cardOnly) / (pageOnly - cardOnly),
-        );
+      if (shown < pageOnly) {
+        final mix = math.max(0.0, (shown - cardOnly) / (pageOnly - cardOnly));
         // Ease out and quantize once: both endpoints avoid fractional layers.
         incoming = (mix * (2 - mix) * 255).round() / 255;
       }
-      final source = flight._box.target;
-      if (progress > 0 &&
+      if (origin == null) {
+        // A removed/offscreen target must not borrow a replacement card or
+        // flash back to fullscreen. Fade out at the last presented bounds.
+        final fade = ((shown - progress) / math.min(.25, shown)).clamp(
+          0.0,
+          1.0,
+        );
+        incoming = (incoming * (1 - fade) * 255).round() / 255;
+      } else if (progress > 0 &&
           source is _OriginOpacity &&
           source.attached &&
           source.hasSize &&
@@ -411,7 +469,8 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
         if (incoming < 1) {
           // Keep the face in its natural aspect, even for wide episodes or
           // a card partially clipped by a rail. Only the clip morphs shape.
-          final face = expand(origin.card);
+          final face = expand(origin.card, redirect?.face);
+          if (origin.slot != null) _lastFace = face;
           final factor = math.max(
             face.width / source.size.width,
             face.height / source.size.height,
@@ -438,10 +497,7 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
           1,
         )
         ..scaleByDouble(scale, scale, 1, 1);
-      clip = RRect.fromRectAndRadius(
-        rect,
-        Radius.circular(12 * (1 - progress)),
-      );
+      clip = RRect.fromRectAndRadius(rect, Radius.circular(12 * (1 - shown)));
     }
     final content = ClipRRect(
       key: const ValueKey('card-flight-clip'),
