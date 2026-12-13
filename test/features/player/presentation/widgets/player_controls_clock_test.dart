@@ -1786,6 +1786,73 @@ void main() {
     }
   });
 
+  testWidgets(
+    'changing seek width retains chapter layers and projects live clips',
+    (tester) async {
+      final source = _FixtureMediaKit()
+        ..tick(3000, durationMs: 120000, bufferMs: 42000);
+      final player = mk.Player(platformPlayer: source);
+      final segments = [
+        SkipSegment(startTime: 90, endTime: 120, type: SkipType.outro),
+        SkipSegment(startTime: 15, endTime: 30, type: SkipType.intro),
+      ];
+      final timeline = find.descendant(
+        of: _seekBar,
+        matching: find.byWidgetPredicate(
+          (w) =>
+              w is ClipRRect &&
+              w.clipper.runtimeType.toString() == '_TimelineClipper',
+        ),
+      );
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      try {
+        await _mount(tester, player, _Controller(segments: segments));
+        await tester.tapAt(_showPoint);
+        await tester.pumpAndSettle();
+        final original = tester.widgetList<ClipRRect>(timeline).toList();
+        expect(original, hasLength(8));
+        final widths = <double>{};
+        for (final (width, position, buffer) in [
+          (720.0, 17000, 34000),
+          (862.0, 32000, 108000),
+          (790.0, 99000, 120000),
+          (800.0, 8000, 20000),
+        ]) {
+          await tester.binding.setSurfaceSize(Size(width, 600));
+          source.tick(position, bufferMs: buffer);
+          await tester.pump(const Duration(milliseconds: 17));
+          final track = tester.getRect(_seekTrack);
+          widths.add(track.width);
+          expect(timeline, findsNWidgets(8));
+          for (var i = 0; i < original.length; i++) {
+            final clip = timeline.at(i);
+            final widget = tester.widget<ClipRRect>(clip);
+            expect(widget, same(original[i]));
+            final box = tester.getRect(clip);
+            final buffered =
+                (widget.child! as ColoredBox).color ==
+                Colors.white.withValues(alpha: .25);
+            final time = buffered ? buffer : position;
+            final expected =
+                (track.left + track.width * time / 120000 - box.left).clamp(
+                  0.0,
+                  box.width,
+                );
+            expect(
+              widget.clipper!.getClip(box.size).width,
+              closeTo(expected, .001),
+            );
+          }
+        }
+        expect(widths, hasLength(4));
+        expect(tester.takeException(), isNull);
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await player.dispose();
+      }
+    },
+  );
+
   testWidgets('scrubber hover reuses unchanged segment geometry', (tester) async {
     final source = _FixtureMediaKit()..tick(3000, durationMs: 120000);
     final player = mk.Player(platformPlayer: source);

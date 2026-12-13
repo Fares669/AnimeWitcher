@@ -1302,6 +1302,10 @@ class PlayerBufferingIndicator extends StatelessWidget {
   }
 }
 
+// A logical interval is independent of the current viewport. Seams, like
+// pointer coordinates, are always measured in logical pixels after projection.
+typedef _TrackSpan = ({_TrackInterval source, double start, double end});
+
 class _TrackInterval {
   final double start;
   final double end;
@@ -1312,6 +1316,21 @@ class _TrackInterval {
     required this.end,
     required this.isSkipSegment,
   });
+
+  // Adjacent intervals each yield one logical pixel to the seam.
+  double get leftInset => start > 0 ? 1 : 0;
+  double get rightInset => end < 1 ? 1 : 0;
+
+  double filledWidth(double fraction, double width) {
+    if (start == 0 && end == 1) return fraction * width;
+    if (fraction <= start) return 0;
+    if (fraction >= end) return width;
+    // The local width already excludes the seam. Project the clock
+    // through the whole interval before trimming the leading pixel.
+    final relative = (fraction - start) / (end - start);
+    final fullWidth = width + leftInset + rightInset;
+    return (relative * fullWidth - leftInset).clamp(0.0, width);
+  }
 }
 
 class _SeekBar extends StatefulWidget {
@@ -1362,13 +1381,12 @@ class _SeekBar extends StatefulWidget {
         max,
       );
 
-  _TrackMotion motion(double width) => (
+  _TrackMotion get motion => (
     signals: signals,
     fixedValue: fixedValue,
     min: min,
     max: max,
     durationMs: durationMs,
-    width: width,
   );
 
   @override
@@ -1458,27 +1476,23 @@ class _SeekBarState extends State<_SeekBar> with DpadSliderLifecycle<_SeekBar> {
     List<SkipSegment> segments,
     double min,
     double max,
-    double width,
     List<_TrackInterval> intervals,
   })?
   _trackIntervals;
 
-  List<_TrackInterval> _visualIntervals(double trackWidth) {
+  List<_TrackInterval> _logicalIntervals() {
     final cached = _trackIntervals;
     if (cached != null &&
         identical(cached.segments, widget.skipSegments) &&
         cached.min == widget.min &&
-        cached.max == widget.max &&
-        cached.width == trackWidth) {
+        cached.max == widget.max) {
       return cached.intervals;
     }
 
-    // Calculate track intervals based on skip segments
+    // Merge and sort once per source or duration, not once per width.
     final List<_TrackInterval> intervals = [];
     if (widget.max <= widget.min || widget.skipSegments.isEmpty) {
-      intervals.add(
-        _TrackInterval(start: 0.0, end: trackWidth, isSkipSegment: false),
-      );
+      intervals.add(_TrackInterval(start: 0.0, end: 1.0, isSkipSegment: false));
     } else {
       final List<_TrackInterval> rawIntervals = [];
       for (final seg in widget.skipSegments) {
@@ -1495,8 +1509,8 @@ class _SeekBarState extends State<_SeekBar> with DpadSliderLifecycle<_SeekBar> {
         if (startRatio < endRatio) {
           rawIntervals.add(
             _TrackInterval(
-              start: startRatio * trackWidth,
-              end: endRatio * trackWidth,
+              start: startRatio,
+              end: endRatio,
               isSkipSegment: true,
             ),
           );
@@ -1516,8 +1530,8 @@ class _SeekBarState extends State<_SeekBar> with DpadSliderLifecycle<_SeekBar> {
             ),
           );
         }
-        final double segStart = seg.start.clamp(currentX, trackWidth);
-        final double segEnd = seg.end.clamp(segStart, trackWidth);
+        final double segStart = seg.start.clamp(currentX, 1.0);
+        final double segEnd = seg.end.clamp(segStart, 1.0);
         if (segStart < segEnd) {
           intervals.add(
             _TrackInterval(start: segStart, end: segEnd, isSkipSegment: true),
@@ -1525,35 +1539,9 @@ class _SeekBarState extends State<_SeekBar> with DpadSliderLifecycle<_SeekBar> {
           currentX = segEnd;
         }
       }
-      if (currentX < trackWidth) {
+      if (currentX < 1.0) {
         intervals.add(
-          _TrackInterval(
-            start: currentX,
-            end: trackWidth,
-            isSkipSegment: false,
-          ),
-        );
-      }
-    }
-
-    // Adjust intervals to introduce a 2px visual gap (seam)
-    final List<_TrackInterval> visualIntervals = [];
-    for (final interval in intervals) {
-      double start = interval.start;
-      double end = interval.end;
-      if (start > 0.0) {
-        start += 1.0;
-      }
-      if (end < trackWidth) {
-        end -= 1.0;
-      }
-      if (start < end) {
-        visualIntervals.add(
-          _TrackInterval(
-            start: start,
-            end: end,
-            isSkipSegment: interval.isSkipSegment,
-          ),
+          _TrackInterval(start: currentX, end: 1.0, isSkipSegment: false),
         );
       }
     }
@@ -1562,50 +1550,87 @@ class _SeekBarState extends State<_SeekBar> with DpadSliderLifecycle<_SeekBar> {
       segments: widget.skipSegments,
       min: widget.min,
       max: widget.max,
-      width: trackWidth,
-      intervals: visualIntervals,
+      intervals: intervals,
     );
-    return visualIntervals;
+    return intervals;
+  }
+
+  ({List<_TrackInterval> source, double width, List<_TrackSpan> spans})?
+  _projection;
+
+  List<_TrackSpan> _visualIntervals(double width) {
+    final source = _logicalIntervals();
+    final previous = _projection;
+    if (previous != null &&
+        identical(previous.source, source) &&
+        previous.width == width) {
+      return previous.spans;
+    }
+    final spans = <_TrackSpan>[];
+    for (final interval in source) {
+      final start = interval.start * width + interval.leftInset;
+      final end = interval.end * width - interval.rightInset;
+      if (start < end) spans.add((source: interval, start: start, end: end));
+    }
+    _projection = (source: source, width: width, spans: spans);
+    return spans;
   }
 
   _SeekTrackLayers? _lastTrackLayers;
 
   _SeekTrackLayers _trackLayers(
-    List<_TrackInterval> intervals,
+    List<_TrackSpan> intervals,
     _TrackMotion motion,
     int hoveredIndex,
     Color accent,
   ) {
     final previous = _lastTrackLayers;
-    // Moving the marker inside one interval does not change any track layer.
-    // The same cached extent still reads live positions from its signals.
-    if (previous != null &&
+    final sameStyle =
+        previous != null &&
         previous.extent.motion == motion &&
-        identical(previous.intervals, intervals) &&
         previous.hoveredIndex == hoveredIndex &&
         previous.accent == accent &&
-        previous.edgeAligned == widget.edgeAligned) {
-      return previous;
-    }
-
+        previous.edgeAligned == widget.edgeAligned;
+    if (sameStyle && identical(previous.intervals, intervals)) return previous;
     final extent = previous != null && previous.extent.motion == motion
         ? previous.extent
         : _TrackExtentCache(motion);
-    double height(int i) =>
-        widget.edgeAligned ? _edgeRailHeight : (i == hoveredIndex ? 7 : 5);
-    final children = [
-      for (var i = 0; i < intervals.length; i++)
-        _buildIntervalBackground(intervals[i], height(i)),
-      for (final buffered in const [true, false])
-        for (var i = 0; i < intervals.length; i++)
-          _buildIntervalFill(
-            intervals[i],
-            extent,
-            height(i),
-            accent,
-            buffered: buffered,
+    final children = <Positioned>[];
+    // Keep this paint order: backgrounds first, then buffered and played.
+    for (final layer in _TrackLayer.values) {
+      for (var i = 0; i < intervals.length; i++) {
+        final span = intervals[i];
+        final Widget child;
+        // A width change only needs new parent data. Keep animated heights
+        // and live clip listeners for intervals that survived the seams.
+        if (sameStyle &&
+            previous.intervals.length == intervals.length &&
+            identical(previous.intervals[i].source, span.source)) {
+          child = previous.children[children.length].child;
+        } else {
+          final height = widget.edgeAligned
+              ? _edgeRailHeight
+              : (i == hoveredIndex ? 7.0 : 5.0);
+          child = layer == _TrackLayer.background
+              ? _buildIntervalBackground(span.source, height)
+              : _buildIntervalFill(
+                  span.source,
+                  extent,
+                  height,
+                  accent,
+                  buffered: layer == _TrackLayer.buffered,
+                );
+        }
+        children.add(
+          Positioned(
+            left: span.start,
+            bottom: widget.edgeAligned ? 0 : null,
+            width: span.end - span.start,
+            child: child,
           ),
-    ];
+        );
+      }
+    }
     return _lastTrackLayers = (
       extent: extent,
       intervals: intervals,
@@ -1617,25 +1642,18 @@ class _SeekBarState extends State<_SeekBar> with DpadSliderLifecycle<_SeekBar> {
   }
 
   Widget _buildIntervalBackground(_TrackInterval interval, double height) =>
-      Positioned(
-        left: interval.start,
-        bottom: widget.edgeAligned ? 0 : null,
-        width: interval.end - interval.start,
-        child: Align(
-          alignment: Alignment.center,
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 150),
-            curve: const Cubic(0.4, 0.0, 0.2, 1.0),
-            height: height,
-            width: double.infinity,
-            decoration: BoxDecoration(
-              borderRadius: widget.edgeAligned
-                  ? null
-                  : BorderRadius.circular(4),
-              color: interval.isSkipSegment
-                  ? HotstarPlayerStyle.skipSegment.withValues(alpha: 0.35)
-                  : const Color(0x4DCFDEF6), // rgba(207, 222, 246, 0.30)
-            ),
+      Align(
+        alignment: Alignment.center,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 150),
+          curve: const Cubic(0.4, 0.0, 0.2, 1.0),
+          height: height,
+          width: double.infinity,
+          decoration: BoxDecoration(
+            borderRadius: widget.edgeAligned ? null : BorderRadius.circular(4),
+            color: interval.isSkipSegment
+                ? HotstarPlayerStyle.skipSegment.withValues(alpha: 0.35)
+                : const Color(0x4DCFDEF6), // rgba(207, 222, 246, 0.30)
           ),
         ),
       );
@@ -1746,7 +1764,7 @@ class _SeekBarState extends State<_SeekBar> with DpadSliderLifecycle<_SeekBar> {
                 : -1;
             final layers = _trackLayers(
               visualIntervals,
-              widget.motion(trackWidth),
+              widget.motion,
               hoveredIntervalIndex,
               Theme.of(context).colorScheme.primary,
             );
@@ -1910,7 +1928,8 @@ class _SeekBarState extends State<_SeekBar> with DpadSliderLifecycle<_SeekBar> {
                             final x =
                                 (_pendingDpadSeek == null
                                         ? _hoverX
-                                        : extent.value(buffered: false))
+                                        : extent.fraction(buffered: false) *
+                                              trackWidth)
                                     .clamp(0.0, trackWidth);
                             final fraction = trackWidth == 0
                                 ? 0.0
@@ -1980,6 +1999,7 @@ class _SeekBarState extends State<_SeekBar> with DpadSliderLifecycle<_SeekBar> {
                             child: IgnorePointer(
                               child: _PlayheadOffset(
                                 extent: extent,
+                                trackWidth: trackWidth,
                                 child: FractionalTranslation(
                                   translation: Offset(
                                     -0.5,
@@ -2023,33 +2043,26 @@ class _SeekBarState extends State<_SeekBar> with DpadSliderLifecycle<_SeekBar> {
     Color accent, {
     required bool buffered,
   }) {
-    return Positioned(
-      left: interval.start,
-      bottom: widget.edgeAligned ? 0 : null,
-      width: interval.end - interval.start,
-      child: Align(
-        alignment: Alignment.center,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 150),
-          curve: const Cubic(0.4, 0.0, 0.2, 1.0),
-          height: height,
-          width: double.infinity,
-          child: ClipRRect(
-            clipper: _TimelineClipper(
-              extent,
-              interval.start,
-              buffered: buffered,
-              radius: widget.edgeAligned
-                  ? Radius.zero
-                  : const Radius.circular(4),
-            ),
-            child: ColoredBox(
-              color: buffered
-                  ? Colors.white.withValues(alpha: 0.25)
-                  : interval.isSkipSegment
-                  ? HotstarPlayerStyle.skipSegment
-                  : accent,
-            ),
+    return Align(
+      alignment: Alignment.center,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 150),
+        curve: const Cubic(0.4, 0.0, 0.2, 1.0),
+        height: height,
+        width: double.infinity,
+        child: ClipRRect(
+          clipper: _TimelineClipper(
+            extent,
+            interval,
+            buffered: buffered,
+            radius: widget.edgeAligned ? Radius.zero : const Radius.circular(4),
+          ),
+          child: ColoredBox(
+            color: buffered
+                ? Colors.white.withValues(alpha: 0.25)
+                : interval.isSkipSegment
+                ? HotstarPlayerStyle.skipSegment
+                : accent,
           ),
         ),
       ),
@@ -2057,23 +2070,24 @@ class _SeekBarState extends State<_SeekBar> with DpadSliderLifecycle<_SeekBar> {
   }
 }
 
+enum _TrackLayer { background, buffered, played }
+
 typedef _SeekTrackLayers = ({
   _TrackExtentCache extent,
-  List<_TrackInterval> intervals,
+  List<_TrackSpan> intervals,
   int hoveredIndex,
   Color accent,
   bool edgeAligned,
-  List<Widget> children,
+  List<Positioned> children,
 });
 
-/// Stable seek geometry; its signals change paint, not widget layout.
+/// Clock inputs do not change when the player grows or shrinks.
 typedef _TrackMotion = ({
   _ProgressSignals signals,
   double? fixedValue,
   double min,
   double max,
   double durationMs,
-  double width,
 });
 
 extension on _TrackMotion {
@@ -2099,49 +2113,46 @@ class _TrackExtentCache {
   double? _played;
   double _buffered = 0.0;
 
-  double value({required bool buffered}) {
+  double fraction({required bool buffered}) {
     if (buffered) {
       final buffer = liveBuffer;
       if (buffer == null) return 0.0;
       final ms = buffer.value.inMilliseconds;
       if (_bufferMs != ms) {
         _bufferMs = ms;
-        _buffered = _bufferExtent(ms);
+        _buffered = _bufferFraction(ms);
       }
       return _buffered;
     }
     final fixed = motion.fixedValue;
-    if (fixed != null) return _played ??= _playedExtent(fixed);
+    if (fixed != null) return _played ??= _playedFraction(fixed);
 
     final ms = motion.signals.position.value.inMilliseconds;
     if (_positionMs != ms) {
       _positionMs = ms;
-      _played = _playedExtent(ms);
+      _played = _playedFraction(ms);
     }
     return _played!;
   }
 
-  double _bufferExtent(int ms) =>
-      (ms / motion.durationMs).clamp(0.0, 1.0) * motion.width;
+  double _bufferFraction(int ms) => (ms / motion.durationMs).clamp(0.0, 1.0);
 
-  double _playedExtent(num ms) {
+  double _playedFraction(num ms) {
     final range = motion.max - motion.min;
-    return range > 0
-        ? ((ms - motion.min) / range).clamp(0.0, 1.0) * motion.width
-        : 0.0;
+    return range > 0 ? ((ms - motion.min) / range).clamp(0.0, 1.0) : 0.0;
   }
 }
 
 class _TimelineClipper extends CustomClipper<RRect> {
   _TimelineClipper(
     this.extent,
-    this.start, {
+    this.interval, {
     required this.buffered,
     required this.radius,
   }) : _signal = buffered ? extent.liveBuffer : extent.motion.livePlayhead;
 
   final _TrackExtentCache extent;
-  final double start;
+  final _TrackInterval interval;
   final bool buffered;
   final Radius radius;
   final ValueListenable<Duration>? _signal;
@@ -2169,7 +2180,7 @@ class _TimelineClipper extends CustomClipper<RRect> {
   }
 
   double _clipWidth(double width) =>
-      (extent.value(buffered: buffered) - start).clamp(0.0, width);
+      interval.filledWidth(extent.fraction(buffered: buffered), width);
 
   void _onSample() {
     final laidOutWidth = _laidOutWidth;
@@ -2198,31 +2209,48 @@ class _TimelineClipper extends CustomClipper<RRect> {
   @override
   bool shouldReclip(_TimelineClipper oldClipper) =>
       oldClipper.extent.motion != extent.motion ||
-      oldClipper.start != start ||
+      oldClipper.interval != interval ||
       oldClipper.buffered != buffered ||
       oldClipper.radius != radius;
 }
 
 class _PlayheadOffset extends SingleChildRenderObjectWidget {
-  const _PlayheadOffset({required this.extent, required super.child});
+  const _PlayheadOffset({
+    required this.extent,
+    required this.trackWidth,
+    required super.child,
+  });
+
+  final double trackWidth;
 
   final _TrackExtentCache extent;
 
   @override
   _RenderPlayheadOffset createRenderObject(BuildContext context) =>
-      _RenderPlayheadOffset(extent);
+      _RenderPlayheadOffset(extent, trackWidth);
 
   @override
   void updateRenderObject(
     BuildContext context,
     _RenderPlayheadOffset renderObject,
-  ) => renderObject.extent = extent;
+  ) {
+    renderObject
+      ..extent = extent
+      ..trackWidth = trackWidth;
+  }
 }
 
 /// The thumb is decorative (the whole track handles pointer/keyboard input).
 /// Its translation cannot affect layout or hit testing.
 class _RenderPlayheadOffset extends RenderProxyBox {
-  _RenderPlayheadOffset(this._extent);
+  _RenderPlayheadOffset(this._extent, this._trackWidth);
+
+  double _trackWidth;
+  set trackWidth(double width) {
+    if (width == _trackWidth) return;
+    _trackWidth = width;
+    markNeedsPaint();
+  }
 
   _TrackExtentCache _extent;
   double? _paintedEdge;
@@ -2232,7 +2260,7 @@ class _RenderPlayheadOffset extends RenderProxyBox {
     // frame for another sample that cannot change its painted offset. Leave
     // the in-range path free of extra normalization work.
     final edge = _paintedEdge;
-    if (edge != null && edge == _extent.value(buffered: false)) return;
+    if (edge != null && edge == _extent.fraction(buffered: false)) return;
     markNeedsPaint();
   }
 
@@ -2267,8 +2295,9 @@ class _RenderPlayheadOffset extends RenderProxyBox {
   void paint(PaintingContext context, Offset offset) {
     final thumb = child;
     if (thumb == null) return;
-    final dx = _extent.value(buffered: false);
-    _paintedEdge = dx == 0.0 || dx == _extent.motion.width ? dx : null;
+    final fraction = _extent.fraction(buffered: false);
+    _paintedEdge = fraction == 0.0 || fraction == 1.0 ? fraction : null;
+    final dx = fraction * _trackWidth;
     context.paintChild(thumb, offset + Offset(dx, 0));
   }
 }
