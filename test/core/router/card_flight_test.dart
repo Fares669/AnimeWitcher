@@ -450,6 +450,16 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 125));
       expect(_geometry(tester)!.outerRect, halfway.outerRect);
+      await tester.pump(const Duration(milliseconds: 123));
+      expect(_lift, findsOneWidget);
+      final face = await _pixel(tester, start.center);
+      expect(face, [255, 0, 0, 255]);
+
+      // Cross 250 ms in one tick. Pumping at exactly 250 ms can build a
+      // zero-progress frame first, masking a blank on overlay removal.
+      await tester.pump(const Duration(milliseconds: 8));
+      expect(_clip, findsNothing);
+      expect(await _pixel(tester, start.center), face);
       await tester.pumpAndSettle();
       expect(tester.getRect(find.byKey(_source)), start);
       expect(deck.scroll.offset, offset);
@@ -509,6 +519,7 @@ void main() {
           previous = rect;
         }
         expect(_clip, findsNothing);
+        expect(await _pixel(tester, origin.center), [255, 0, 0, 255]);
         expect(deck.scroll.offset, 120);
         expect(tester.getRect(find.byKey(_source)), origin);
         expect(deck.opens, 1);

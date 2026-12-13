@@ -282,8 +282,20 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
         : null;
   }
 
+  // Navigator can remove the overlay on dismissal without building the
+  // final zero-progress frame. Hand the face back before that frame paints;
+  // waiting for dispose leaves the source slot empty for one frame.
+  @override
+  AnimationController createAnimationController() =>
+      super.createAnimationController()..addStatusListener(_onFlightStatus);
+
+  void _onFlightStatus(AnimationStatus status) {
+    if (status == AnimationStatus.dismissed) _restoreCard();
+  }
+
   @override
   void dispose() {
+    controller?.removeStatusListener(_onFlightStatus);
     _restoreCard();
     super.dispose();
   }
