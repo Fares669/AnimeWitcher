@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../../../../core/utils/localized_text.dart';
+
 class MangaReaderImageActionsSheet extends StatelessWidget {
   const MangaReaderImageActionsSheet({
     super.key,
@@ -19,10 +21,15 @@ class MangaReaderImageActionsSheet extends StatelessWidget {
         // Three column buttons are comfortable at regular sizes. Reflow them
         // rather than squeezing Arabic glyphs into narrow vertical strips.
         final stack = constraints.maxWidth / 3 < 34 + scaledLabel * 4;
+        final english = appUsesEnglish(context);
         final items = [
-          (Icons.image_outlined, 'تعيين كغلاف', onSetCover),
-          (Icons.share_outlined, 'مشاركة', onShare),
-          (Icons.save_outlined, 'حفظ', onSave),
+          (
+            Icons.image_outlined,
+            english ? 'Set as cover' : 'تعيين كغلاف',
+            onSetCover,
+          ),
+          (Icons.share_outlined, english ? 'Share' : 'مشاركة', onShare),
+          (Icons.save_outlined, english ? 'Save' : 'حفظ', onSave),
         ];
         final buttons = <Widget>[];
         for (final (icon, label, action) in items) {
