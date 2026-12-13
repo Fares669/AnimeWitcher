@@ -210,40 +210,19 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
   @override
   MultimediaItem get libraryItem => widget.item;
 
-  bool get _libraryLookupUnconfirmed =>
-      libraryReadState == DetailsLibraryReadState.loading ||
+  bool get _libraryLookupLoading =>
+      libraryReadState == DetailsLibraryReadState.loading;
+
+  bool get _libraryLookupUnavailable =>
       libraryReadState == DetailsLibraryReadState.unavailable;
-
-  String _checkingListLabel(BuildContext context) => appText(
-    context,
-    english: 'Checking list…',
-    arabic: 'جارٍ التحقق من القائمة…',
-  );
-
-  String _retryListLabel(BuildContext context) => appText(
-    context,
-    english: 'Retry list check',
-    arabic: 'أعد التحقق من القائمة',
-  );
-
-  ({String label, IconData icon, VoidCallback? onPressed})?
-  _libraryLookupAction(BuildContext context) => switch (libraryReadState) {
-    DetailsLibraryReadState.loading => (
-      label: _checkingListLabel(context),
-      icon: Icons.hourglass_empty_rounded,
-      onPressed: null,
-    ),
-    DetailsLibraryReadState.unavailable => (
-      label: _retryListLabel(context),
-      icon: Icons.refresh_rounded,
-      onPressed: retryLibraryRead,
-    ),
-    DetailsLibraryReadState.local || DetailsLibraryReadState.confirmed => null,
-  };
 
   Future<void> _toggleFavorite(MultimediaItem item) async {
     if (!await _ensureSignedInForLibrary(context)) return;
-    if (!mounted || _libraryLookupUnconfirmed) return;
+    if (!mounted || _libraryLookupLoading) return;
+    if (_libraryLookupUnavailable) {
+      retryLibraryRead();
+      return;
+    }
     final current = libraryMembership;
     try {
       await editLibrary(
@@ -271,25 +250,9 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
       english: 'Add to list',
       arabic: 'أضف لقائمة',
     );
-    final lookup = _libraryLookupAction(context);
-    final knownCategory = lookup == null ? null : knownLibraryCategory;
+    final loading = _libraryLookupLoading;
     final membership = libraryMembership;
-    final category = knownCategory == null
-        ? membership.category
-        : knownCategory.category;
-    final favoriteStatus = knownCategory == null
-        ? null
-        : libraryReadState == DetailsLibraryReadState.loading
-        ? appText(
-            context,
-            english: 'Checking favorite…',
-            arabic: 'جارٍ التحقق من المفضلة…',
-          )
-        : appText(
-            context,
-            english: 'Retry favorite check',
-            arabic: 'أعد التحقق من المفضلة',
-          );
+    final category = membership.category;
     final pending =
         (item.provider == WitanimeProvider.id &&
             ref.read(witanimeLibraryServiceProvider).isItemPending(item.url)) ||
@@ -305,59 +268,28 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
             ]
           : const [],
       children: [
-        if (knownCategory != null)
-          DetailsHeroPill(
-            fallbackColor: fallbackColor,
-            readableLabel: readableMembership,
-            label: category == null
-                ? addToList
-                : _libraryCategoryLabel(context, category),
-            icon: category == null
-                ? Icons.bookmark_border_rounded
-                : _libraryCategoryIcon(category),
-            selected: category != null,
-          )
-        else if (lookup != null)
-          DetailsHeroPill(
-            fallbackColor: fallbackColor,
-            readableLabel: readableMembership,
-            label: lookup.label,
-            icon: lookup.icon,
-            onPressed: lookup.onPressed,
-          )
-        else
-          DetailsHeroLibraryMenu(
-            readableLabel: readableMembership,
-            label: category == null
-                ? addToList
-                : '${_libraryCategoryLabel(context, category)}${pending ? ' · معلّق' : ''}',
-            icon: category == null
-                ? Icons.bookmark_border_rounded
-                : _libraryCategoryIcon(category),
-            selectedList: category?.storageKey,
-            menuItems: () => _libraryCategoryMenuItems(context, item, category),
-            onPick: (value) => _handleLibraryMenuSelection(item, value),
-            foregroundColor: foregroundColor,
-            fallbackColor: fallbackColor,
-          ),
-        if (lookup == null)
-          DetailsHeroFavoriteButton(
-            favorite: membership.favorite,
-            foregroundColor: foregroundColor,
-            fallbackColor: fallbackColor,
-            onPressed: () => _toggleFavorite(item),
-          )
-        else if (favoriteStatus != null)
-          DetailsHeroIconButton(
-            fallbackColor: fallbackColor,
-            foregroundColor: foregroundColor,
-            tooltip: favoriteStatus,
-            icon: lookup.icon,
-            onPressed: lookup.onPressed,
-          )
-        else if (readableMembership)
-          // Hold the favorite's space without suggesting an unfilled heart.
-          const SizedBox.square(dimension: kDetailsHeroActionHeight),
+        DetailsHeroLibraryMenu(
+          readableLabel: readableMembership,
+          label: category == null
+              ? addToList
+              : '${_libraryCategoryLabel(context, category)}${pending ? ' · معلّق' : ''}',
+          icon: category == null
+              ? Icons.bookmark_border_rounded
+              : _libraryCategoryIcon(category),
+          selectedList: category?.storageKey,
+          menuItems: () => _libraryCategoryMenuItems(context, item, category),
+          onPick: loading
+              ? null
+              : (value) => _handleLibraryMenuSelection(item, value),
+          foregroundColor: foregroundColor,
+          fallbackColor: fallbackColor,
+        ),
+        DetailsHeroFavoriteButton(
+          favorite: membership.favorite,
+          foregroundColor: foregroundColor,
+          fallbackColor: fallbackColor,
+          onPressed: loading ? null : () => _toggleFavorite(item),
+        ),
         if (animeWitcherAnimeCommentTarget(item) case final target?)
           DetailsHeroIconButton(
             icon: Icons.chat_bubble_outline_rounded,
@@ -554,7 +486,7 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
     String value,
   ) async {
     if (!await _ensureSignedInForLibrary(context)) return;
-    if (!mounted || _libraryLookupUnconfirmed) return;
+    if (!mounted || _libraryLookupLoading) return;
     final notifier = ref.read(libraryProvider.notifier);
     final current = libraryMembership;
     if (value == _removeLibraryAction) {

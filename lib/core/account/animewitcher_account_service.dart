@@ -2992,48 +2992,41 @@ class AnimeWitcherAccountService {
       }
       final category = rows[listDoc];
       final favorite = rows[favoriteDoc];
-      // Older clients used generated IDs. Only probe the missing side(s),
-      // without repeating the canonical GET or holding up the catalog.
-      Future<FirestoreDocument?> readLegacy(
-        String collection, {
-        required bool favorite,
-      }) => authenticatedForPage(
-        (token) => _firestore.findLibraryDocument(
-          collection,
-          id,
-          token,
-          favorite: favorite,
-          canonicalKnownMissing: true,
-        ),
-      );
-      final categoryFields =
-          (category == null
-                  ? readLegacy(
-                      lists,
-                      favorite: false,
-                    ).then((doc) => doc?.fields)
-                  : Future.value(FirestoreValueCodec.decodeFields(category)))
-              .then((fields) {
-                if (isCurrent()) {
-                  _reportAnimeListCategory(
-                    publishCategory,
-                    id,
-                    profile,
-                    fields,
-                  );
-                }
-                return fields;
-              });
-      final favoriteExists = favorite == null
-          ? readLegacy(favorites, favorite: true).then((doc) => doc != null)
-          : Future.value(true);
-      final (fields, hasFavorite) = await (categoryFields, favoriteExists).wait;
+      // Match AnimeWitcher Android v1.5.1: user_anime uses the anime doc ID
+      // directly (users/{uid}/user_anime/{id}), while fav_anime may use an
+      // auto-generated ID with anime_doc_id = "anime_list/{id}".
+      final favoriteExists = favorite != null
+          ? Future<bool>.value(true)
+          : authenticatedForPage(
+              (token) => _firestore.findLibraryDocument(
+                favorites,
+                id,
+                token,
+                favorite: true,
+                canonicalKnownMissing: true,
+              ),
+            ).then((doc) => doc != null);
+      final fields = category == null
+          ? null
+          : FirestoreValueCodec.decodeFields(category);
+      final categoryFields = Future<Map<String, dynamic>?>.value(fields).then((
+        resolved,
+      ) {
+        if (isCurrent()) {
+          _reportAnimeListCategory(publishCategory, id, profile, resolved);
+        }
+        return resolved;
+      });
+      final (resolvedFields, hasFavorite) = await (
+        categoryFields,
+        favoriteExists,
+      ).wait;
       if (!isCurrent()) return null;
       return _resolveLibraryMembership(
         id,
         profile,
         manga: false,
-        categoryFields: fields,
+        categoryFields: resolvedFields,
         favoriteExists: hasFavorite,
       );
     });

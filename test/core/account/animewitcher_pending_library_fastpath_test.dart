@@ -379,6 +379,27 @@ void main() {
   );
 
   test(
+    'unlisted anime page read skips extra user_anime query like AnimeWitcher APK',
+    () async {
+      const title = 'https://animewitcher.com/watch/unlisted-show';
+      const catalog = 'anime_list/unlisted-show';
+      const category = '$_root/user_anime/unlisted-show';
+      const favorite = '$_root/fav_anime/unlisted-show';
+      final batch = Completer<Map<String, Map<String, dynamic>?>>();
+      final favoriteGate = Completer<void>();
+      firestore
+        ..membershipBatch = batch
+        ..favoriteGate = favoriteGate;
+      final request = account.startAnimePageRead(title)!;
+      batch.complete({catalog: {}, category: null, favorite: null});
+      expect(await request.category, (category: null));
+      expect(firestore.membershipPoints, [favorite]);
+      favoriteGate.complete();
+      expect(await request.membership, (category: null, favorite: false));
+    },
+  );
+
+  test(
     'two cold point reads coalesce and only a confirmed miss is empty',
     () async {
       const title = 'https://animewitcher.com/watch/missing';

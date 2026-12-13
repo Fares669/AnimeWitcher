@@ -22,6 +22,7 @@ import 'package:animewitcher/features/details/presentation/widgets/details_anime
 import 'package:animewitcher/features/details/presentation/widgets/details_comments_preview.dart';
 import 'package:animewitcher/features/details/presentation/widgets/details_extra_tabs.dart';
 import 'package:animewitcher/features/details/presentation/widgets/details_hero_actions.dart';
+import 'package:animewitcher/features/details/presentation/widgets/details_hero_library_actions.dart';
 import 'package:animewitcher/features/details/presentation/widgets/details_seasons_bar.dart';
 import 'package:animewitcher/features/library/presentation/library_media_kind.dart';
 import 'package:animewitcher/features/library/presentation/library_provider.dart';
@@ -871,7 +872,7 @@ void main() {
     expect(find.byIcon(Icons.favorite_border_rounded), findsOneWidget);
   });
 
-  testWidgets('cold anime shows the category while favorite is pending', (
+  testWidgets('cold anime keeps stable add-to-list and empty heart until resolved', (
     tester,
   ) async {
     final storage = _Storage();
@@ -880,35 +881,50 @@ void main() {
     final account = _MembershipAccount(storage)
       ..splitRead = (category: category.future, membership: membership.future);
     await _openDetailsWithoutLibrary(tester, storage, account, navigate: true);
-    expect(find.text('جارٍ التحقق من القائمة…'), findsOneWidget);
-    expect(find.text('أضف لقائمة'), findsNothing);
+    expect(find.text('أضف لقائمة'), findsOneWidget);
+    expect(find.byIcon(Icons.favorite_border_rounded), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byType(DetailsHeroLibraryMenu),
+        matching: find.byIcon(Icons.keyboard_arrow_down_rounded),
+      ),
+      findsOneWidget,
+    );
+    expect(find.byIcon(Icons.hourglass_empty_rounded), findsNothing);
+    expect(find.text('جارٍ التحقق من القائمة…'), findsNothing);
 
     category.complete((category: LibraryCategory.watching));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 350));
     expect(find.text('أشاهده حاليًا'), findsOneWidget);
-    expect(find.byTooltip('جارٍ التحقق من المفضلة…'), findsOneWidget);
-    expect(find.byIcon(Icons.favorite_border_rounded), findsNothing);
-    expect(find.byIcon(Icons.favorite_rounded), findsNothing);
-    expect(find.text('جارٍ التحقق من القائمة…'), findsNothing);
+    expect(
+      find.descendant(
+        of: find.byType(DetailsHeroLibraryMenu),
+        matching: find.byIcon(Icons.keyboard_arrow_down_rounded),
+      ),
+      findsOneWidget,
+    );
+    expect(find.byIcon(Icons.favorite_border_rounded), findsOneWidget);
+    expect(find.byIcon(Icons.hourglass_empty_rounded), findsNothing);
+    expect(find.byTooltip('جارٍ التحقق من المفضلة…'), findsNothing);
     expect(account.reads, 1);
     expect(membership.isCompleted, isFalse);
 
     membership.completeError(StateError('offline favorite fixture'));
     await tester.pumpAndSettle();
     expect(find.text('أشاهده حاليًا'), findsOneWidget);
-    final retry = find.byTooltip('أعد التحقق من المفضلة');
-    expect(retry, findsOneWidget);
+    expect(find.byIcon(Icons.favorite_border_rounded), findsOneWidget);
+    expect(find.byTooltip('أعد التحقق من المفضلة'), findsNothing);
     final fresh = Completer<LibraryMembership?>();
     account.splitRead = (category: category.future, membership: fresh.future);
-    await tester.tap(retry);
+    await tester.tap(find.byIcon(Icons.favorite_border_rounded));
     await tester.pump();
     expect(account.reads, 2);
     expect(find.text('أشاهده حاليًا'), findsOneWidget);
     fresh.complete((category: LibraryCategory.watching, favorite: true));
     await tester.pumpAndSettle();
     expect(find.byIcon(Icons.favorite_rounded), findsOneWidget);
-    expect(find.byTooltip('جارٍ التحقق من المفضلة…'), findsNothing);
+    expect(find.byIcon(Icons.hourglass_empty_rounded), findsNothing);
   });
 
   testWidgets('a failed refresh preserves already known anime membership', (
@@ -940,9 +956,11 @@ void main() {
     await _openDetailsWithoutLibrary(tester, storage, account);
     await tester.pump();
     expect(account.reads, 1);
-    expect(find.text('جارٍ التحقق من القائمة…'), findsOneWidget);
+    expect(find.text('أضف لقائمة'), findsOneWidget);
+    expect(find.byIcon(Icons.favorite_border_rounded), findsOneWidget);
+    expect(find.byIcon(Icons.hourglass_empty_rounded), findsNothing);
+    expect(find.text('جارٍ التحقق من القائمة…'), findsNothing);
     expect(find.byTooltip('الإبلاغ عن مشكلة'), findsOneWidget);
-    expect(find.text('أضف لقائمة'), findsNothing);
 
     response.complete((category: LibraryCategory.completed, favorite: true));
     await tester.pumpAndSettle();
@@ -952,22 +970,25 @@ void main() {
   });
 
   testWidgets(
-    'failed lookup can be retried; only confirmed absence is unlisted',
+    'failed lookup keeps default buttons and retries cleanly on heart tap',
     (tester) async {
       final storage = _Storage();
       final account = _MembershipAccount(storage)
         ..readMembership = () async => throw StateError('connection failed');
       await _openDetailsWithoutLibrary(tester, storage, account);
       await tester.pumpAndSettle();
-      expect(find.text('أعد التحقق من القائمة'), findsOneWidget);
-      expect(find.text('أضف لقائمة'), findsNothing);
+      expect(find.text('أضف لقائمة'), findsOneWidget);
+      expect(find.byIcon(Icons.favorite_border_rounded), findsOneWidget);
+      expect(find.text('أعد التحقق من القائمة'), findsNothing);
+      expect(find.byIcon(Icons.hourglass_empty_rounded), findsNothing);
 
       final response = Completer<LibraryMembership?>();
       account.readMembership = () => response.future;
-      await tester.tap(find.text('أعد التحقق من القائمة'));
+      await tester.tap(find.byIcon(Icons.favorite_border_rounded));
       await tester.pump();
       expect(account.reads, 2);
-      expect(find.text('جارٍ التحقق من القائمة…'), findsOneWidget);
+      expect(find.text('أضف لقائمة'), findsOneWidget);
+      expect(find.text('جارٍ التحقق من القائمة…'), findsNothing);
       response.complete((category: null, favorite: true));
       await tester.pumpAndSettle();
       expect(find.text('أضف لقائمة'), findsOneWidget);
@@ -998,11 +1019,12 @@ void main() {
     container.read(accountDataRevisionProvider.notifier).bump();
     await tester.pump();
     expect(find.text('أشاهده حاليًا'), findsNothing);
-    expect(find.text('جارٍ التحقق من القائمة…'), findsOneWidget);
+    expect(find.text('أضف لقائمة'), findsOneWidget);
+    expect(find.byIcon(Icons.favorite_border_rounded), findsOneWidget);
     expect(account.reads, 2);
     oldReply.complete((category: LibraryCategory.watching, favorite: true));
     await tester.pump();
-    expect(find.text('جارٍ التحقق من القائمة…'), findsOneWidget);
+    expect(find.text('أضف لقائمة'), findsOneWidget);
     expect(find.text('أشاهده حاليًا'), findsNothing);
     reply.complete((category: LibraryCategory.completed, favorite: false));
     await tester.pumpAndSettle();

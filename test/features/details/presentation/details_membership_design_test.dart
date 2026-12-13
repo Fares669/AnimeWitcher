@@ -395,14 +395,23 @@ void main() {
   });
 
   testWidgets(
-    'cold status, partial reply and error keep the comment target anchored',
+    'cold status, partial reply and error keep buttons stable and anchored',
     (tester) async {
       final account = await _openDetails(tester, width: 375, initial: null);
       final comments = find.byTooltip('التعليقات');
       final start = tester.getCenter(comments);
       await _capture(tester, 'ar-dark-375-checking');
-      _expectFullLabel(tester, 'جارٍ التحقق من القائمة…');
-      expect(find.byIcon(Icons.favorite_border_rounded), findsNothing);
+      _expectFullLabel(tester, 'أضف لقائمة');
+      expect(find.byType(DetailsHeroLibraryMenu), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byType(DetailsHeroLibraryMenu),
+          matching: find.byIcon(Icons.keyboard_arrow_down_rounded),
+        ),
+        findsOneWidget,
+      );
+      expect(find.byIcon(Icons.favorite_border_rounded), findsOneWidget);
+      expect(find.byIcon(Icons.hourglass_empty_rounded), findsNothing);
       account.category.complete((category: LibraryCategory.watching));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 350));
@@ -411,14 +420,22 @@ void main() {
         'MEMBERSHIP_DESIGN comments start=$start afterCategory=$partial',
       );
       expect(partial, start);
-      expect(find.byTooltip('جارٍ التحقق من المفضلة…'), findsOneWidget);
-      expect(find.byIcon(Icons.favorite_border_rounded), findsNothing);
+      expect(find.byType(DetailsHeroLibraryMenu), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byType(DetailsHeroLibraryMenu),
+          matching: find.byIcon(Icons.keyboard_arrow_down_rounded),
+        ),
+        findsOneWidget,
+      );
+      expect(find.byIcon(Icons.favorite_border_rounded), findsOneWidget);
+      expect(find.byIcon(Icons.hourglass_empty_rounded), findsNothing);
       _expectFullLabel(tester, 'أشاهده حاليًا');
       account.membership.completeError(StateError('offline favorite fixture'));
       await tester.pumpAndSettle();
       expect(tester.getCenter(comments), start);
       expect(
-        find.byTooltip('أعد التحقق من المفضلة').hitTestable(),
+        find.byType(DetailsHeroFavoriteButton).hitTestable(),
         findsOneWidget,
       );
       expect(account.targetedReads, 1);

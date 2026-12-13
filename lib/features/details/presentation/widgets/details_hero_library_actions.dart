@@ -85,7 +85,7 @@ class DetailsHeroFavoriteButton extends StatelessWidget {
   });
 
   final bool favorite;
-  final VoidCallback onPressed;
+  final VoidCallback? onPressed;
   final Color? foregroundColor;
   final Color? fallbackColor;
 

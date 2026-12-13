@@ -81,18 +81,21 @@ mixin DetailsLibraryMembership<T extends ConsumerStatefulWidget>
         : null;
     final sameOwner = _libraryOwner == _activeLibraryOwner;
     final remote = sameOwner ? _serverMembership : null;
+    final partialCategory = sameOwner ? _serverCategory : null;
     final editedCategory = sameOwner ? _editedCategory : null;
     final editedFavorite = sameOwner ? _editedFavorite : null;
     return (
       category: editedCategory != null
           ? editedCategory.value
-          : remote == null
-          ? library?.itemCategory(
+          : remote != null
+          ? remote.category
+          : partialCategory != null
+          ? partialCategory.category
+          : library?.itemCategory(
               item.url,
               providerId: item.provider,
               manga: item.contentType == MultimediaContentType.manga,
-            )
-          : remote.category,
+            ),
       favorite:
           editedFavorite ??
           (remote == null

@@ -713,7 +713,8 @@ class FirestoreRestClient {
     ]);
     for (final field in [
       if (favorite) '${media}_doc_id',
-      'doc_ref',
+      // Android APK fav_anime documents store anime_doc_id only, never doc_ref.
+      if (!favorite || manga) 'doc_ref',
       if (manga && !favorite) 'manga_doc_id',
       if (manga) 'manga_id',
     ]) {
