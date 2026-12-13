@@ -332,33 +332,54 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
             fallbackColor: fallbackColor,
             onPressed: () => _openTrailer(context, item),
           ),
-        if (item.provider == WitanimeProvider.id)
-          DetailsHeroIconButton(
-            icon: Icons.flag_outlined,
-            tooltip: 'الإبلاغ عن مشكلة',
-            foregroundColor: foregroundColor,
-            fallbackColor: fallbackColor,
-            onPressed: () => showWitanimeReportDialog(
-              context,
-              ref,
-              title: item.title,
-              targetUrl: item.url,
-            ),
-          ),
-        if (AnimeWitcherTitleReportTarget.fromItem(item) case final report?)
-          DetailsHeroIconButton(
-            icon: Icons.flag_outlined,
-            tooltip: animeWitcherReportLabel,
-            foregroundColor: foregroundColor,
-            fallbackColor: fallbackColor,
-            onPressed: () => showAnimeWitcherReportDialog(
-              context,
-              ref,
-              target: report,
-              title: item.title,
-            ),
-          ),
       ],
+    );
+  }
+
+  Widget? _buildTopReportAction(
+    BuildContext context,
+    MultimediaItem item, {
+    required Color foregroundColor,
+  }) {
+    VoidCallback? onPressed;
+    String? tooltip;
+    if (item.provider == WitanimeProvider.id) {
+      tooltip = 'الإبلاغ عن مشكلة';
+      onPressed = () => showWitanimeReportDialog(
+        context,
+        ref,
+        title: item.title,
+        targetUrl: item.url,
+      );
+    } else if (AnimeWitcherTitleReportTarget.fromItem(item) case final report?) {
+      tooltip = animeWitcherReportLabel;
+      onPressed = () => showAnimeWitcherReportDialog(
+        context,
+        ref,
+        target: report,
+        title: item.title,
+      );
+    }
+    if (onPressed == null || tooltip == null) return null;
+    return SizedBox.square(
+      dimension: 46,
+      child: IconButton(
+        tooltip: tooltip,
+        onPressed: onPressed,
+        style: IconButton.styleFrom(
+          backgroundColor: Colors.transparent,
+          foregroundColor: foregroundColor,
+          padding: EdgeInsets.zero,
+        ),
+        icon: Icon(
+          Icons.flag_outlined,
+          size: 24,
+          color: foregroundColor,
+          shadows: const <Shadow>[
+            Shadow(color: Color(0x66000000), blurRadius: 6),
+          ],
+        ),
+      ),
     );
   }
 
@@ -949,6 +970,11 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
         itemUrl: detailsControllerKey(widget.item),
         onRefresh: _refreshDetails,
         onPosterTap: () => _showPosterViewer(context, item),
+        topTrailingAction: _buildTopReportAction(
+          context,
+          item,
+          foregroundColor: theme.colorScheme.onSurface,
+        ),
         heroActions: _buildDesktopHeroActionRow(
           context,
           item,
@@ -1523,6 +1549,11 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
         itemUrl: detailsControllerKey(widget.item),
         onRefresh: _refreshDetails,
         onPosterTap: () => _showPosterViewer(context, item),
+        topTrailingAction: _buildTopReportAction(
+          context,
+          item,
+          foregroundColor: textColor,
+        ),
         heroActions: _buildDesktopHeroActionRow(
           context,
           item,

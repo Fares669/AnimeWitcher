@@ -162,6 +162,21 @@ void main() {
     },
   );
   testWidgets(
+    'Score chooser: Glass dialog places clear and cancel on the right and confirm on the same row',
+    (t) async {
+      await _open(t, glass: true, dark: true, size: const Size(390, 844));
+      final clear = t.getCenter(_button(_clear));
+      final cancel = t.getCenter(_button(_cancel));
+      final confirm = t.getCenter(_button(_confirm));
+      expect(clear.dy, closeTo(cancel.dy, 1));
+      expect(confirm.dy, closeTo(clear.dy, 1));
+      // In RTL: clear is furthest right, cancel is next, confirm is on the left.
+      expect(clear.dx, greaterThan(cancel.dx));
+      expect(cancel.dx, greaterThan(confirm.dx));
+      expect(t.takeException(), isNull);
+    },
+  );
+  testWidgets(
     'Score chooser: Assistive feedback identifies a new score and its scale without submitting',
     (t) async {
       final v = await _open(t, glass: true);

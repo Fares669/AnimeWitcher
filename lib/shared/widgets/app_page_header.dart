@@ -3,6 +3,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/rendering.dart';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show SystemUiOverlayStyle;
 
 import '../../core/utils/window_controls_inset.dart';
 import 'app_back_button.dart';
@@ -15,26 +16,34 @@ PreferredSizeWidget buildDesktopArtworkBackBar(BuildContext context) {
 
   return PreferredSize(
     preferredSize: const Size.fromHeight(kToolbarHeight),
-    child: Directionality(
-      textDirection: TextDirection.ltr,
-      child: AppBar(
-        backgroundColor: Colors.transparent,
-        elevation: 0,
-        scrolledUnderElevation: 0,
-        automaticallyImplyLeading: false,
-        leadingWidth: 64 + windowControlsLeadingInset,
-        leading: appleUsesPersistentLiquidGlassHeader
-            ? const SizedBox.shrink()
-            : Padding(
-                padding: EdgeInsets.only(left: 8 + windowControlsLeadingInset),
-                child: AppleLiquidGlassBackButton(
-                  size: 46,
-                  foregroundColor: theme.colorScheme.onSurface,
-                  fallbackColor: isDark ? Colors.black45 : Colors.white54,
-                  onPressed: () => Navigator.of(context).maybePop(),
-                ),
-              ),
-        actions: const <Widget>[],
+    child: AnnotatedRegion<SystemUiOverlayStyle>(
+      value: isDark ? SystemUiOverlayStyle.light : SystemUiOverlayStyle.dark,
+      child: Directionality(
+        textDirection: TextDirection.ltr,
+        child: SafeArea(
+          bottom: false,
+          child: SizedBox(
+            height: kToolbarHeight,
+            // Only the back button captures pointer hits so scrolling hero
+            // controls in the top-right corner remain directly tappable.
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: appleUsesPersistentLiquidGlassHeader
+                  ? const SizedBox.shrink()
+                  : Padding(
+                      padding: EdgeInsets.only(
+                        left: 8 + windowControlsLeadingInset,
+                      ),
+                      child: AppleLiquidGlassBackButton(
+                        size: 46,
+                        foregroundColor: theme.colorScheme.onSurface,
+                        fallbackColor: isDark ? Colors.black45 : Colors.white54,
+                        onPressed: () => Navigator.of(context).maybePop(),
+                      ),
+                    ),
+            ),
+          ),
+        ),
       ),
     ),
   );

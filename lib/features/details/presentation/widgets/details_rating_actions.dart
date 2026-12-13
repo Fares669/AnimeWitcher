@@ -120,6 +120,10 @@ Future<int?> showAnimeRatingDialog(
           final colors = Theme.of(context).colorScheme;
           return AlertDialog(
             scrollable: true,
+            insetPadding: const EdgeInsets.symmetric(
+              horizontal: 24,
+              vertical: 24,
+            ),
             backgroundColor: Colors.transparent,
             elevation: 0,
             contentPadding: EdgeInsets.zero,
@@ -141,7 +145,7 @@ Future<int?> showAnimeRatingDialog(
                     ),
                   ),
                   child: Padding(
-                    padding: const EdgeInsets.fromLTRB(24, 20, 24, 12),
+                    padding: const EdgeInsets.fromLTRB(18, 20, 18, 14),
                     child: _ratingDialogBody(
                       context,
                       rating: rating,
@@ -198,12 +202,28 @@ Widget _ratingDialogBody(
         const SizedBox(height: 10),
         ...parts.inputs,
         const SizedBox(height: 14),
-        Wrap(
-          alignment: WrapAlignment.end,
-          spacing: 4,
-          runSpacing: 4,
-          children: parts.buttons,
-        ),
+        if (parts.buttons.length >= 2)
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 8,
+            runSpacing: 4,
+            children: [
+              Wrap(
+                spacing: 4,
+                runSpacing: 4,
+                children: parts.buttons.sublist(0, parts.buttons.length - 1),
+              ),
+              parts.buttons.last,
+            ],
+          )
+        else
+          Wrap(
+            alignment: WrapAlignment.start,
+            spacing: 4,
+            runSpacing: 4,
+            children: parts.buttons,
+          ),
       ],
     ),
   );
@@ -253,14 +273,29 @@ Widget _ratingDialogBody(
     buttons: [
       if (initialRating > 0)
         TextButton(
+          style: TextButton.styleFrom(
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+            minimumSize: const Size(0, 44),
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          ),
           onPressed: guard(() => Navigator.pop(dialogContext, 0)),
           child: const Text('مسح التقييم'),
         ),
       TextButton(
+        style: TextButton.styleFrom(
+          padding: const EdgeInsets.symmetric(horizontal: 10),
+          minimumSize: const Size(0, 44),
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        ),
         onPressed: guard(() => Navigator.pop(dialogContext)),
         child: const Text('إلغاء'),
       ),
       FilledButton(
+        style: FilledButton.styleFrom(
+          padding: const EdgeInsets.symmetric(horizontal: 18),
+          minimumSize: const Size(0, 44),
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        ),
         onPressed: rating <= 0 ? null : guard(onConfirm),
         child: const Text('تأكيد'),
       ),

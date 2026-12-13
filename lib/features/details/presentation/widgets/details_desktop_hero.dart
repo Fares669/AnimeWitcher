@@ -12,6 +12,7 @@ import '../../../../core/domain/entity/multimedia_item.dart';
 import '../../../../core/utils/artwork_quality.dart';
 import '../../../../core/utils/storyblok_image.dart';
 import '../../../../core/utils/image_fallbacks.dart';
+import '../../../../core/utils/window_controls_inset.dart';
 import '../../../../shared/widgets/thumbnail_error_placeholder.dart';
 import '../../../../shared/widgets/fallback_poster_image.dart';
 import 'premium_details_widgets.dart';
@@ -38,6 +39,7 @@ class DetailsDesktopHero extends ConsumerWidget {
     this.slivers,
     required this.onRefresh,
     this.onPosterTap,
+    this.topTrailingAction,
     this.heroActions,
     this.story,
     this.nextAiring,
@@ -80,6 +82,10 @@ class DetailsDesktopHero extends ConsumerWidget {
   /// Opens the fullscreen poster viewer at the largest available artwork.
   /// Reached by tapping the poster; the title only supports copying.
   final VoidCallback? onPosterTap;
+
+  /// Optional plain icon action placed in the physical top-right corner of the
+  /// hero artwork so it scrolls away with the banner rather than staying pinned.
+  final Widget? topTrailingAction;
 
   /// Actions for this anime, shown beneath its metadata. They used to sit in
   /// the toolbar, where the window's own caption buttons are painted over the
@@ -410,6 +416,12 @@ class DetailsDesktopHero extends ConsumerWidget {
                     ),
                   ),
                 ),
+                if (topTrailingAction != null)
+                  Positioned(
+                    top: isPortraitPhone ? 5 : mediaTopInset + 5,
+                    right: 8 + windowControlsTrailingInset,
+                    child: topTrailingAction!,
+                  ),
               ],
             ),
 

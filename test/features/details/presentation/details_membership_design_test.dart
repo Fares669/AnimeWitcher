@@ -445,7 +445,7 @@ void main() {
   );
 
   testWidgets(
-    '390pt phone keeps list pill and all five utility actions on one row',
+    '390pt phone keeps hero actions on one row and places bare report icon at top-right',
     (tester) async {
       await _openDetails(
         tester,
@@ -458,12 +458,23 @@ void main() {
       final pill = find.byType(DetailsHeroLibraryMenu);
       final heart = find.byType(DetailsHeroFavoriteButton);
       final comments = find.byTooltip('التعليقات');
+      final trailer = find.byTooltip('العرض الدعائي');
       final report = find.byTooltip('الإبلاغ عن مشكلة');
+      final back = find.byType(AppBackButton);
       final rowY = tester.getCenter(pill).dy;
       expect(tester.getCenter(heart).dy, closeTo(rowY, 0.5));
       expect(tester.getCenter(comments).dy, closeTo(rowY, 0.5));
-      expect(tester.getCenter(report).dy, closeTo(rowY, 0.5));
-      expect(tester.getSize(pill).width, lessThanOrEqualTo(150));
+      expect(tester.getCenter(trailer).dy, closeTo(rowY, 0.5));
+      // Report sits in the physical top-right corner at the same vertical level
+      // as Back, with no glass circle, and is directly tappable.
+      expect(tester.getCenter(report).dy, closeTo(tester.getCenter(back).dy, 2));
+      expect(tester.getCenter(report).dx, greaterThan(340));
+      expect(report.hitTestable(), findsOneWidget);
+      expect(
+        find.ancestor(of: report, matching: find.byType(DetailsHeroIconButton)),
+        findsNothing,
+      );
+      expect(tester.getSize(pill).width, lessThanOrEqualTo(180));
       expect(tester.takeException(), isNull);
     },
   );

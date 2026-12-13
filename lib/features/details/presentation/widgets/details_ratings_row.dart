@@ -834,7 +834,7 @@ Future<int?> showAnimeRatingDialog(
                   if (scrollActions) ...[
                     const SizedBox(height: 16),
                     Wrap(
-                      alignment: WrapAlignment.end,
+                      alignment: WrapAlignment.start,
                       spacing: 4,
                       runSpacing: 4,
                       children: parts.buttons,
@@ -843,6 +843,7 @@ Future<int?> showAnimeRatingDialog(
                 ],
               ),
             ),
+            actionsAlignment: MainAxisAlignment.spaceBetween,
             actions: scrollActions ? null : parts.buttons,
           );
         },

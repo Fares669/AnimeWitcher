@@ -1781,11 +1781,9 @@ void main() {
     expect(action, findsOneWidget);
     final report = find.byTooltip('الإبلاغ عن مشكلة');
     expect(report, findsOneWidget);
-    expect(tester.getCenter(report).dx, lessThan(tester.getCenter(action).dx));
-    expect(
-      tester.getCenter(report).dy,
-      closeTo(tester.getCenter(action).dy, .5),
-    );
+    expect(tester.getCenter(report).dy, lessThan(tester.getCenter(action).dy));
+    expect(tester.getCenter(report).dx, greaterThan(340));
+    expect(report.hitTestable(), findsOneWidget);
     expect(account.commentTargets, isEmpty);
     await tester.ensureVisible(action);
     await tester.tap(action);

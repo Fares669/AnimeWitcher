@@ -1123,11 +1123,13 @@ void main() {
       expect(trailer, findsOneWidget);
       final reportCenter = tester.getCenter(report);
       final trailerCenter = tester.getCenter(trailer);
-      expect(reportCenter.dy, closeTo(trailerCenter.dy, .5));
-      expect(reportCenter.dx, lessThan(trailerCenter.dx));
+      // Report sits as a bare icon in the top-right corner of the hero above
+      // the hero action row and scrolls away with the artwork.
+      expect(reportCenter.dy, lessThan(trailerCenter.dy));
+      expect(reportCenter.dx, greaterThan(trailerCenter.dx));
       expect(
         tester.getTopLeft(find.byType(NextAiringChip)).dy,
-        greaterThan(tester.getBottomLeft(report).dy),
+        greaterThan(tester.getBottomLeft(trailer).dy),
       );
       await chooseListFromDetailsHero(tester, choose: 'أرغب بمشاهدته');
       await tester.tap(find.byIcon(Icons.favorite_rounded));
