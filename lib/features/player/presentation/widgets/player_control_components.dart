@@ -533,7 +533,7 @@ class _PlayerActionButtonState extends State<PlayerActionButton> {
     return Semantics(
       button: true,
       selected: widget.highlight,
-      label: widget.label,
+      // The visible text supplies the name on the same actionable node.
       child: Focus(
         focusNode: widget.focusNode,
         onFocusChange: (value) => setState(() => _focused = value),
@@ -550,6 +550,9 @@ class _PlayerActionButtonState extends State<PlayerActionButton> {
             color: Colors.transparent,
             borderRadius: BorderRadius.circular(8),
             child: InkWell(
+              // The outer Focus owns keyboard and remote activation; the
+              // inkwell still handles touch and the semantic tap action.
+              canRequestFocus: false,
               onTap: widget.onTap,
               onHighlightChanged: _setPressed,
               borderRadius: BorderRadius.circular(8),
