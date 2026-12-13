@@ -17,6 +17,7 @@ import '../../features/home/presentation/view_all_screen.dart';
 import '../domain/entity/manga.dart';
 import '../domain/entity/multimedia_item.dart';
 import '../../shared/widgets/app_scaffold.dart';
+import '../../shared/widgets/card_flight.dart';
 import '../storage/settings_repository.dart';
 import '../extensions/base_provider.dart';
 import '../extensions/providers/anime3rb_provider.dart';
@@ -30,17 +31,30 @@ part 'app_router.g.dart';
 
 // GoRouter 18 detects material_ui.MaterialApp, while this app uses Flutter's
 // MaterialApp. Explicit pages retain our themed transitions and iOS back swipe.
-MaterialPage<void> _materialPage(GoRouterState state, Widget child) =>
-    MaterialPage<void>(
+MaterialPage<void> _materialPage(GoRouterState state, Widget child) {
+  final name = state.name ?? state.path;
+  final arguments = <String, String>{
+    ...state.pathParameters,
+    ...state.uri.queryParameters,
+  };
+  if (state.extra case _CardExtra(flight: final flight?)) {
+    return CardFlightPage<void>(
+      flight: flight,
       key: state.pageKey,
-      name: state.name ?? state.path,
-      arguments: <String, String>{
-        ...state.pathParameters,
-        ...state.uri.queryParameters,
-      },
+      name: name,
+      arguments: arguments,
       restorationId: state.pageKey.value,
       child: child,
     );
+  }
+  return MaterialPage<void>(
+    key: state.pageKey,
+    name: name,
+    arguments: arguments,
+    restorationId: state.pageKey.value,
+    child: child,
+  );
+}
 
 abstract class _AppGoRouteData extends GoRouteData {
   const _AppGoRouteData();
@@ -180,8 +194,52 @@ class MangaHomeRoute extends _AppGoRouteData with $MangaHomeRoute {
 
 // --- Typed Extras ---
 
-class DetailsRouteExtra {
+// Keep motion local to this push, never in the route location or a global
+// last-tapped-item map. Reusing the same extra for another launch stays safe.
+sealed class _CardExtra {
+  const _CardExtra({this.flight});
+  final CardFlight? flight;
+
+  _CardExtra get _forPush {
+    final origin = CardFlight.take();
+    if (origin == null) return this;
+    return switch (this) {
+      DetailsRouteExtra e => DetailsRouteExtra(
+        item: e.item,
+        autoPlay: e.autoPlay,
+        resumeEpisodeUrl: e.resumeEpisodeUrl,
+        resumeEpisodeNumber: e.resumeEpisodeNumber,
+        resumeSeason: e.resumeSeason,
+        flight: origin,
+      ),
+      MangaDetailsRouteExtra e => MangaDetailsRouteExtra(
+        item: e.item,
+        flight: origin,
+      ),
+      MangaReaderRouteExtra e => MangaReaderRouteExtra(
+        manga: e.manga,
+        chapter: e.chapter,
+        chapters: e.chapters,
+        localChapterDirectory: e.localChapterDirectory,
+        flight: origin,
+      ),
+      PlayerRouteExtra e => PlayerRouteExtra(
+        item: e.item,
+        videoUrl: e.videoUrl,
+        progressUrl: e.progressUrl,
+        episode: e.episode,
+        selectedSource: e.selectedSource,
+        sourceResolution: e.sourceResolution,
+        autoSelectEpisodeSource: e.autoSelectEpisodeSource,
+        flight: origin,
+      ),
+    };
+  }
+}
+
+class DetailsRouteExtra extends _CardExtra {
   const DetailsRouteExtra({
+    super.flight,
     required this.item,
     this.autoPlay = false,
     this.resumeEpisodeUrl,
@@ -196,8 +254,8 @@ class DetailsRouteExtra {
   final int? resumeSeason;
 }
 
-class MangaDetailsRouteExtra {
-  const MangaDetailsRouteExtra({required this.item});
+class MangaDetailsRouteExtra extends _CardExtra {
+  const MangaDetailsRouteExtra({super.flight, required this.item});
 
   final MultimediaItem item;
 }
@@ -231,8 +289,9 @@ extension OpenDetailsRoute on MultimediaItem {
   }
 }
 
-class MangaReaderRouteExtra {
+class MangaReaderRouteExtra extends _CardExtra {
   const MangaReaderRouteExtra({
+    super.flight,
     required this.manga,
     required this.chapter,
     required this.chapters,
@@ -245,8 +304,9 @@ class MangaReaderRouteExtra {
   final String? localChapterDirectory;
 }
 
-class PlayerRouteExtra {
+class PlayerRouteExtra extends _CardExtra {
   const PlayerRouteExtra({
+    super.flight,
     required this.item,
     required this.videoUrl,
     this.progressUrl,
@@ -294,7 +354,7 @@ final _pendingDetailOrigins = Expando<bool>();
 Future<T?> _pushDetailsOnce<T>(
   BuildContext context, {
   required String location,
-  required Object extra,
+  required _CardExtra extra,
   required WidgetBuilder builder,
 }) async {
   if (!context.mounted) return null;
@@ -310,8 +370,8 @@ Future<T?> _pushDetailsOnce<T>(
   try {
     final router = GoRouter.maybeOf(context);
     final result = router != null
-        ? router.push<T>(location, extra: extra)
-        : navigator.push<T>(MaterialPageRoute<T>(builder: builder));
+        ? router.push<T>(location, extra: extra._forPush)
+        : navigator.push<T>(CardFlight.route<T>(builder: builder));
     WidgetsBinding.instance.ensureVisualUpdate();
     return await result;
   } finally {
@@ -457,6 +517,10 @@ class MangaReaderRoute extends _AppGoRouteData with $MangaReaderRoute {
   final MangaReaderRouteExtra $extra;
 
   @override
+  Future<T?> push<T>(BuildContext context) =>
+      context.push<T>(location, extra: $extra._forPush);
+
+  @override
   Widget build(BuildContext context, GoRouterState state) {
     return MangaReaderScreen(
       // A replacement may reuse /manga-reader's page element. Its reader
@@ -502,6 +566,10 @@ class ViewAllRoute extends _AppGoRouteData with $ViewAllRoute {
 class PlayerRoute extends _AppGoRouteData with $PlayerRoute {
   const PlayerRoute({required this.$extra});
   final PlayerRouteExtra $extra;
+
+  @override
+  Future<T?> push<T>(BuildContext context) =>
+      context.push<T>(location, extra: $extra._forPush);
 
   @override
   Widget build(BuildContext context, GoRouterState state) {

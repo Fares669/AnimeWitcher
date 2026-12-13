@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/account/animewitcher_character_models.dart';
 import '../../../core/domain/entity/multimedia_item.dart';
 import '../../../core/extensions/native_provider_resolution.dart';
+import '../../../shared/widgets/card_flight.dart';
 import '../../../shared/widgets/catalog_page.dart';
 import 'character_card.dart';
 import 'character_details_screen.dart';
@@ -187,7 +188,7 @@ class _AnimeCharactersScreenState extends ConsumerState<AnimeCharactersScreen> {
                 ? () {}
                 : () {
                     Navigator.of(context).push(
-                      MaterialPageRoute<void>(
+                      CardFlight.route<void>(
                         builder: (_) => CharacterDetailsScreen(
                           characterId: id,
                           initialName: actor.name,

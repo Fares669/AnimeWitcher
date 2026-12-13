@@ -17,6 +17,7 @@ import '../../../../core/utils/artwork_quality.dart';
 import '../../../../core/utils/catalog_text_direction.dart';
 import '../../../../core/utils/storyblok_image.dart';
 import '../../../../core/utils/layout_constants.dart';
+import '../../../../shared/widgets/card_flight.dart';
 import '../../../../shared/widgets/fallback_poster_image.dart';
 import '../../../../shared/widgets/cards_wrapper.dart';
 import '../../../../core/utils/responsive_breakpoints.dart';
@@ -344,11 +345,17 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
 
   void _activateCurrent() {
     final movie = widget.movies[_currentSlide];
-    if (widget.onTap != null) {
-      widget.onTap!(movie);
-    } else {
-      _navigateToDetails(context, movie);
-    }
+    CardFlight.run(
+      _slideArtworkKeys[_currentSlide]?.currentContext ?? context,
+      () {
+        if (widget.onTap != null) {
+          widget.onTap!(movie);
+        } else {
+          _navigateToDetails(context, movie);
+        }
+      },
+      identity: movie.url,
+    );
   }
 
   @override
@@ -1156,7 +1163,10 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
             ),
           ],
           const SizedBox(height: 20),
-          _buildHeroActions(context, movie, theme, title),
+          Builder(
+            builder: (context) =>
+                _buildHeroActions(context, movie, theme, title),
+          ),
         ],
       ],
     );
@@ -1187,7 +1197,14 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
             borderRadius: BorderRadius.circular(24),
             clipBehavior: Clip.antiAlias,
             child: InkWell(
-              onTap: () => _startWatching(context, movie),
+              onTap: () => CardFlight.run(
+                context
+                        .findAncestorStateOfType<State<CardsWrapper>>()
+                        ?.context ??
+                    context,
+                () => _startWatching(context, movie),
+                identity: movie.url,
+              ),
               child: Padding(
                 padding: const EdgeInsets.symmetric(
                   horizontal: 22,

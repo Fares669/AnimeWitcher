@@ -104,6 +104,7 @@ class CharacterPosterCard extends StatelessWidget {
     );
     return isInteractive
         ? CardsWrapper(
+            key: ValueKey(('character', character.id)),
             onTap: onTap,
             borderRadius: BorderRadius.circular(
               MultimediaCardLayout.posterRadius,

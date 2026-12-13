@@ -31,6 +31,8 @@ import 'package:animewitcher/features/manga/reader/manga_reader_cover_provider.d
 import 'package:animewitcher/features/news/presentation/news_list_screen.dart';
 import 'package:animewitcher/features/search/data/mal_rankings.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
+import 'package:animewitcher/shared/widgets/card_flight.dart';
+import 'package:animewitcher/shared/widgets/multimedia_card.dart';
 import 'package:animewitcher/shared/widgets/taskbar_visibility.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
@@ -146,6 +148,9 @@ class _NoArtwork extends ArtworkFallbackService {
   _NoArtwork() : super(Dio(), StorageService());
 
   @override
+  Future<String?> posterForTitle(String title) async => null;
+
+  @override
   Future<({String? cover, String? banner})> mangaArtwork({
     int? malId,
     String title = '',
@@ -218,6 +223,55 @@ void _testIos(String description, WidgetTesterCallback body) => testWidgets(
 );
 
 void main() {
+  for (final manga in [false, true]) {
+    _testIos(
+      'card flight opens a real ${manga ? "manga" : "anime"} poster and returns to the same grid',
+      (tester) async {
+        final router = await _pumpApp(tester);
+        final item = manga ? _manga : _anime;
+        unawaited(
+          ViewAllRoute(
+            $extra: ViewAllRouteExtra(
+              title: 'العناوين',
+              initialMediaList: [item],
+              category: ViewAllCategory.providerContent,
+              initialHasMore: false,
+              forcePortrait: true,
+              onTap: manga
+                  ? (item) => MangaDetailsRoute(
+                      $extra: MangaDetailsRouteExtra(item: item),
+                    ).push<void>(tester.element(find.byType(ViewAllScreen)))
+                  : null,
+            ),
+          ).push<void>(tester.element(find.byType(HomeScreen))),
+        );
+        await tester.pumpAndSettle();
+        final card = find.byType(MultimediaCard);
+        final start = tester.getRect(card);
+        final original = tester.element(card);
+        await tester.tap(card);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 100));
+        final screen = find.byType(manga ? MangaDetailsScreen : DetailsScreen);
+        final route = ModalRoute.of(tester.element(screen))!;
+        expect(route.settings, isA<CardFlightPage<void>>());
+        expect(route.settings.arguments, isEmpty);
+        final clip = tester.widget<ClipRRect>(
+          find.byKey(const ValueKey('card-flight-clip')),
+        );
+        final rect = clip.clipper!.getClip(const Size(390, 844));
+        expect(rect.width, inExclusiveRange(start.width, 390));
+        expect(rect.height, inExclusiveRange(start.height, 844));
+        await tester.pumpAndSettle();
+        await _swipeBack(tester, screen);
+        expect(tester.element(card), same(original));
+        expect(tester.getRect(card), start);
+        expect(router.canPop(), isTrue);
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+  }
+
   for (final (manga, mangaTab) in [
     (false, false),
     (true, false),

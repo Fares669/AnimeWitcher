@@ -29,6 +29,7 @@ import 'widgets/search_glass_surface.dart';
 import 'widgets/search_result_section.dart';
 import 'widgets/search_header_bar.dart';
 import 'widgets/search_sort_dialog.dart';
+import '../../../shared/widgets/card_flight.dart';
 import '../../../shared/widgets/catalog_direction.dart';
 import '../../../shared/widgets/loading_indicator.dart';
 import '../../../shared/widgets/anime_catalog_shimmer.dart';
@@ -1541,7 +1542,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                   ? () {}
                   : () {
                       Navigator.of(context).push(
-                        MaterialPageRoute<void>(
+                        CardFlight.route<void>(
                           builder: (_) => CharacterDetailsScreen(
                             characterId: characterId,
                             initialName: character.name,
@@ -1691,7 +1692,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
       manga: mangaOnly ? items : suggestionState.manga,
       characters: suggestionState.characters,
       onOpenCharacter: (character) => Navigator.of(context).push(
-        MaterialPageRoute<void>(
+        CardFlight.route<void>(
           builder: (_) => CharacterDetailsScreen(
             characterId: character.id?.trim() ?? '',
             initialName: character.name,

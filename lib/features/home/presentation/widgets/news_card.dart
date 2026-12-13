@@ -12,6 +12,7 @@ import '../../../../core/utils/catalog_text_direction.dart';
 import '../../../../core/utils/image_utils.dart';
 import '../../../../core/account/animewitcher_comment_models.dart';
 import '../../../comments/presentation/animewitcher_comments_screen.dart';
+import '../../../../shared/widgets/card_flight.dart';
 import '../../../../shared/widgets/taskbar_visibility.dart';
 
 class NewsCard extends StatelessWidget {
@@ -78,7 +79,11 @@ class NewsCard extends StatelessWidget {
                   icon: Icons.link_rounded,
                   label: 'فتح الأنمي',
                   articleTitle: headline,
-                  onTap: onAnimeTap,
+                  onTap: () => CardFlight.run(
+                    context,
+                    onAnimeTap!,
+                    identity: item.animeId,
+                  ),
                   size: compact ? 20 : 28,
                 ),
               ],

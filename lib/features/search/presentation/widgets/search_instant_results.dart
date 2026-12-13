@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 
 import '../../../../core/domain/entity/multimedia_item.dart';
 import '../../../../core/utils/localized_text.dart';
+import '../../../../shared/widgets/card_flight.dart';
 import '../../../../shared/widgets/fallback_poster_image.dart';
 import '../../../../shared/widgets/poster_plate.dart';
 import '../search_text_direction.dart';
@@ -483,6 +484,7 @@ class _SearchInstantResultsState extends State<SearchInstantResults> {
               const SizedBox(height: 14),
               if (top != null)
                 _TopMatch(
+                  key: ValueKey(top.url),
                   item: top,
                   onOpen: widget.onOpen,
                   focusNode: widget.firstFocusNode,
@@ -573,7 +575,13 @@ class _CharacterBubble extends StatelessWidget {
     return InkWell(
       key: ValueKey<String>('search-instant-character-${character.id}'),
       borderRadius: BorderRadius.circular(12),
-      onTap: onOpen == null ? null : () => onOpen!(character),
+      onTap: onOpen == null
+          ? null
+          : () => CardFlight.run(
+              context,
+              () => onOpen!(character),
+              identity: character.id,
+            ),
       child: SizedBox(
         width: 76,
         child: Column(
@@ -723,7 +731,12 @@ class _Score extends StatelessWidget {
 }
 
 class _TopMatch extends StatelessWidget {
-  const _TopMatch({required this.item, required this.onOpen, this.focusNode});
+  const _TopMatch({
+    super.key,
+    required this.item,
+    required this.onOpen,
+    this.focusNode,
+  });
 
   final MultimediaItem item;
   final ValueChanged<MultimediaItem> onOpen;
@@ -733,7 +746,8 @@ class _TopMatch extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
-    void open() => onOpen(item);
+    void open() =>
+        CardFlight.run(context, () => onOpen(item), identity: item.url);
 
     // Both pointer targets open the same result. Let the card, which names
     // that result, own the only keyboard stop and assistive activation.
@@ -863,6 +877,7 @@ class _RelatedSearchRail extends StatelessWidget {
         itemCount: items.length,
         separatorBuilder: (_, _) => const SizedBox(width: 12),
         itemBuilder: (context, index) => _RelatedPoster(
+          key: ValueKey((items[index].url, index)),
           item: items[index],
           onOpen: onOpen,
           width: width,
@@ -932,6 +947,7 @@ class _RelatedSearchRail extends StatelessWidget {
 
 class _RelatedPoster extends StatelessWidget {
   const _RelatedPoster({
+    super.key,
     required this.item,
     required this.onOpen,
     required this.width,
@@ -948,7 +964,8 @@ class _RelatedPoster extends StatelessWidget {
     final colors = Theme.of(context).colorScheme;
     return InkWell(
       borderRadius: BorderRadius.circular(12),
-      onTap: () => onOpen(item),
+      onTap: () =>
+          CardFlight.run(context, () => onOpen(item), identity: item.url),
       child: SizedBox(
         width: width,
         child: Column(
@@ -1001,52 +1018,59 @@ class _Section extends StatelessWidget {
       children: [
         _Heading(text: title),
         const SizedBox(height: 8),
-        for (final item in items)
-          InkWell(
-            key: ValueKey<String>('search-instant-row-${item.url}'),
-            borderRadius: BorderRadius.circular(12),
-            onTap: () => onOpen(item),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(vertical: 5, horizontal: 4),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.center,
-                children: [
-                  _Poster(item: item, width: 40, radius: 6),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          item.title,
-                          textDirection: searchTextDirection(
+        for (final (index, item) in items.indexed)
+          Builder(
+            key: ValueKey(('row', item.url, index)),
+            builder: (context) => InkWell(
+              key: ValueKey<String>('search-instant-row-${item.url}'),
+              borderRadius: BorderRadius.circular(12),
+              onTap: () => CardFlight.run(
+                context,
+                () => onOpen(item),
+                identity: item.url,
+              ),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 5, horizontal: 4),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    _Poster(item: item, width: 40, radius: 6),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
                             item.title,
-                            fallback: Directionality.of(context),
+                            textDirection: searchTextDirection(
+                              item.title,
+                              fallback: Directionality.of(context),
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.titleSmall?.copyWith(
+                              fontWeight: FontWeight.w800,
+                            ),
                           ),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.titleSmall?.copyWith(
-                            fontWeight: FontWeight.w800,
+                          const SizedBox(height: 2),
+                          DefaultTextStyle.merge(
+                            style: TextStyle(
+                              fontSize: 13,
+                              color: colors.onSurfaceVariant,
+                            ),
+                            child: Wrap(
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              children: [
+                                Text(_metaLine(context, item)),
+                                _Score(item: item),
+                              ],
+                            ),
                           ),
-                        ),
-                        const SizedBox(height: 2),
-                        DefaultTextStyle.merge(
-                          style: TextStyle(
-                            fontSize: 13,
-                            color: colors.onSurfaceVariant,
-                          ),
-                          child: Wrap(
-                            crossAxisAlignment: WrapCrossAlignment.center,
-                            children: [
-                              Text(_metaLine(context, item)),
-                              _Score(item: item),
-                            ],
-                          ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
           ),

@@ -16,6 +16,7 @@ import '../../core/utils/catalog_label.dart';
 import '../../core/utils/image_fallbacks.dart';
 import '../../core/utils/localized_text.dart';
 import '../../core/utils/responsive_breakpoints.dart';
+import 'card_flight.dart';
 import 'cards_wrapper.dart';
 import 'fallback_poster_image.dart';
 import 'thumbnail_error_placeholder.dart';
@@ -196,6 +197,7 @@ class MultimediaCard extends StatelessWidget {
   /// Release year drawn on the bottom-right of the poster.
   final int? year;
 
+  final Object? _flightIdentity;
   final CatalogCardAiring? _airingTiming;
   final DateTime Function() _airingClock;
 
@@ -237,7 +239,8 @@ class MultimediaCard extends StatelessWidget {
     this.lookupTitle = '',
     this.manga = false,
     this.highlightWatching = false,
-  }) : _airingTiming = null,
+  }) : _flightIdentity = null,
+       _airingTiming = null,
        _airingClock = DateTime.now;
 
   MultimediaCard.fromItem({
@@ -254,7 +257,8 @@ class MultimediaCard extends StatelessWidget {
     MultimediaCardTiming timing = MultimediaCardTiming.catalog,
     DateTime Function() airingClock = DateTime.now,
     this.highlightWatching = false,
-  }) : imageUrl = AppImageFallbacks.poster(item.posterUrl),
+  }) : _flightIdentity = (item.provider, item.url),
+       imageUrl = AppImageFallbacks.poster(item.posterUrl),
        malId = item.artworkLookupMalId,
        lookupTitle = item.artworkLookupTitle,
        manga = item.contentType == MultimediaContentType.manga,
@@ -379,11 +383,14 @@ class MultimediaCard extends StatelessWidget {
     }
     final semanticLabel = semanticParts.join('، ');
 
+    // A card can move while open. Detach the captured box if another title
+    // recycles its slot, but retain focus when only the index changes.
     return Semantics(
+      key: ValueKey(('poster', _flightIdentity ?? heroTag)),
       button: true,
       label: semanticLabel,
       hint: AppLocalizations.of(context)?.viewDetails ?? 'عرض التفاصيل',
-      onTap: onTap,
+      onTap: () => CardFlight.run(context, onTap, identity: heroTag),
       onLongPress: onLongPress,
       child: ExcludeSemantics(
         child: RepaintBoundary(

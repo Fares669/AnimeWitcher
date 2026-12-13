@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../../shared/widgets/card_flight.dart';
 import '../../../core/router/app_router.dart';
 import '../../../core/extensions/item_provider_resolution.dart';
 import '../../../core/extensions/base_provider.dart';
@@ -1263,7 +1264,7 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
     final id = actor.id?.trim() ?? '';
     if (id.isEmpty) return;
     Navigator.of(context).push(
-      MaterialPageRoute<void>(
+      CardFlight.route<void>(
         builder: (_) => CharacterDetailsScreen(
           characterId: id,
           initialName: actor.name,

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../../../shared/widgets/card_flight.dart';
 import '../../../../core/extensions/providers/animewitcher_manga_mapping.dart';
 import '../../../../core/router/app_router.dart';
 
@@ -50,7 +51,7 @@ class CommentContextTag extends StatelessWidget {
         child: onTap == null
             ? content
             : InkWell(
-                onTap: onTap,
+                onTap: () => CardFlight.run(context, onTap!, identity: label),
                 borderRadius: radius,
                 child: ConstrainedBox(
                   constraints: const BoxConstraints(

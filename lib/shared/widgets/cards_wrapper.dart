@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'card_flight.dart';
+
 class CardsWrapper extends StatefulWidget {
   final Widget child;
   final VoidCallback onTap;
@@ -164,6 +166,9 @@ class _CardsWrapperState extends State<CardsWrapper>
     }
   }
 
+  void _activate() =>
+      CardFlight.run(context, widget.onTap, identity: widget.key);
+
   void _onHover(bool isHovered) {
     setState(() {
       _isHovered = isHovered;
@@ -183,7 +188,7 @@ class _CardsWrapperState extends State<CardsWrapper>
           if (event is KeyDownEvent) {
             if (widget.onLongPress == null) {
               // No long-press handler — fire tap immediately.
-              widget.onTap();
+              _activate();
               return KeyEventResult.handled;
             }
             // Start tracking the press; don't fire anything yet.
@@ -203,7 +208,7 @@ class _CardsWrapperState extends State<CardsWrapper>
           } else if (event is KeyUpEvent) {
             // Short press: no repeat was received before release → tap.
             if (_selectKeyDown && !_longPressTriggered) {
-              widget.onTap();
+              _activate();
             }
             _selectKeyDown = false;
             _longPressTriggered = false;
@@ -216,7 +221,7 @@ class _CardsWrapperState extends State<CardsWrapper>
         onEnter: (_) => _onHover(true),
         onExit: (_) => _onHover(false),
         child: GestureDetector(
-          onTap: widget.onTap,
+          onTap: _activate,
           onLongPress: widget.onLongPress,
           child: Builder(
             builder: (context) {
