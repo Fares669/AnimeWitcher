@@ -786,9 +786,13 @@ MangaReaderLandscapeZoomTarget? mangaReaderLandscapeZoomTarget({
   final scale = fitHeightScale / fitScreenScale;
   if (!scale.isFinite || scale <= 1.01) return null;
 
+  // Fit-screen centers wide art between two empty bands. Zoom about
+  // the vertical center to cancel those bands instead of enlarging the
+  // top one until it fills the viewport. Keep rotated pages unchanged.
+  final edgeY = settings.dualPageRotateToFit ? 0.0 : viewport.height / 2;
   final focalPoint = switch (settings.zoomStartPosition) {
-    0 => Offset.zero,
-    1 => Offset(viewport.width, 0),
+    0 => Offset(0, edgeY),
+    1 => Offset(viewport.width, edgeY),
     _ => viewport.center(Offset.zero),
   };
   return MangaReaderLandscapeZoomTarget(scale: scale, focalPoint: focalPoint);

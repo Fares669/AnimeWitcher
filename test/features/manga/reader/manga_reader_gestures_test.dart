@@ -2119,6 +2119,46 @@ void main() {
     );
   }
 
+  for (final edge in [0, 1]) {
+    testWidgets('wide page fills the reader from edge $edge', (tester) async {
+      const viewport = Size(428, 926);
+      tester.view.physicalSize = viewport;
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final container = await _pumpReader(
+        tester,
+        MangaReaderMode.pagedRtl,
+        wideFirst: true,
+      );
+      final surface = find.byType(SubsamplingImageRenderWidget).first;
+      final page = tester.renderObject<RenderSubsamplingImage>(surface);
+      await container
+          .read(mangaReaderSettingsProvider.notifier)
+          .update(
+            (settings) =>
+                settings.copyWith(landscapeZoom: true, zoomStartPosition: edge),
+          );
+      await tester.pump();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 810));
+
+      // Test the decoded art, not the much larger transformed page box.
+      expect(tester.renderObject(surface), same(page));
+      final start = page.localToGlobal(page.vTranslate);
+      final end = page.localToGlobal(
+        page.vTranslate +
+            Offset(page.sWidth * page.scale, page.sHeight * page.scale),
+      );
+      expect(start.dy, closeTo(0, .01));
+      expect(end.dy, closeTo(viewport.height, .01));
+      expect(
+        edge == 0 ? start.dx : end.dx,
+        closeTo(edge == 0 ? 0 : viewport.width, .01),
+      );
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
   testWidgets('portrait phone toggles both floating bars with one tap', (
     tester,
   ) async {
