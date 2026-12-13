@@ -201,6 +201,14 @@ void main() {
       await deck.enter(tester);
       expect(_geometry(tester)!.outerRect, start);
       expect(_geometry(tester)!.tlRadiusX, greaterThan(0));
+      // The first presented frame must leave the tapped card intact. A
+      // destination without decoded artwork must not flash over it.
+      double pageTop() {
+        final transform = tester.widget<ClipRRect>(_clip).child! as Transform;
+        return transform.transform.getTranslation().y;
+      }
+
+      expect(pageTop(), closeTo(start.bottom, 0.01));
       final originBuilds = deck.origins;
       final pageBuilds = deck.builds;
       final pageLayouts = deck.layouts;
@@ -210,6 +218,11 @@ void main() {
         final rect = _geometry(tester)!.outerRect;
         expect(rect.width, inExclusiveRange(start.width, _viewport.width));
         expect(rect.height, inExclusiveRange(start.height, _viewport.height));
+        if (i == 1) {
+          expect(pageTop(), inExclusiveRange(rect.top, rect.bottom));
+        } else {
+          expect(pageTop(), closeTo(rect.top, 0.01));
+        }
       }
       final halfway = _geometry(tester)!;
       expect(halfway.width, closeTo((start.width + _viewport.width) / 2, 0.3));
@@ -228,7 +241,7 @@ void main() {
       expect(deck.scroll.offset, offset);
       expect(deck.opens, 1);
     },
-    variant: TargetPlatformVariant({
+    variant: const TargetPlatformVariant({
       TargetPlatform.iOS,
       TargetPlatform.android,
     }),

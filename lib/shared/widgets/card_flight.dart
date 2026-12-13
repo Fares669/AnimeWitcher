@@ -171,10 +171,13 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
         rect.width / size.width,
         rect.height / size.height,
       );
+      // Expose the card at rest, never a mostly-black miniature page. Reveal
+      // the first few pixels inside the same clip, without a second layer.
+      final remaining = math.max(0.0, 1 - animation.value * 5);
       matrix
         ..translateByDouble(
           rect.center.dx - size.width * scale / 2,
-          rect.top,
+          rect.top + origin.height * remaining * remaining,
           0,
           1,
         )
