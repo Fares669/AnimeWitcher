@@ -300,6 +300,76 @@ Future<void> _mount(
 }
 
 void main() {
+  testWidgets(
+    'landscape fullscreen keeps the episode action strip and focus during resize',
+    (tester) async {
+      await _prepare(tester);
+      const notch = FakeViewPadding(left: 44, right: 44, bottom: 12);
+      tester.view
+        ..physicalSize = const Size(844, 390)
+        ..padding = notch
+        ..viewPadding = notch;
+      final player = mk.Player(platformPlayer: _InertPlayer());
+      final phases = _Series();
+      final expanded = ValueNotifier(false);
+      addTearDown(expanded.dispose);
+      final controls = find.byType(AnimeWitcherPlayerControls);
+      final toggle = find.byKey(_fullscreen);
+      final gear = find.byKey(_gear);
+      final scroll = find.descendant(
+        of: find.byType(PlayerBottomBar),
+        matching: find.byType(SingleChildScrollView),
+      );
+      try {
+        await _mount(tester, player, phases, expanded: expanded);
+        phases.autoSucceeded();
+        await tester.pump();
+        tester.state<AnimeWitcherPlayerControlsState>(controls).showControls();
+        await tester.pump(const Duration(milliseconds: 400));
+        await tester.tap(toggle);
+        await tester.pump();
+        expect(expanded.value, isTrue);
+        final original = tester.widget<SingleChildScrollView>(scroll);
+        final button = find.descendant(
+          of: gear,
+          matching: find.byType(TextButton),
+        );
+        final focus = tester.widget<TextButton>(button).focusNode!;
+        focus.requestFocus();
+        final widths = <double>{};
+        for (final ms in [17, 27, 39, 41, 50, 51, 56]) {
+          await tester.pump(Duration(milliseconds: ms));
+          widths.add(tester.getSize(find.byKey(_frame)).width);
+          expect(tester.widget<SingleChildScrollView>(scroll), same(original));
+          expect(focus.hasPrimaryFocus, isTrue);
+          expect(gear.hitTestable(), findsOneWidget);
+          expect(toggle.hitTestable(), findsOneWidget);
+          final settings = tester.getRect(gear);
+          final minimize = tester.getRect(toggle);
+          expect(settings.right, closeTo(minimize.left, .01));
+          expect(
+            settings.width,
+            greaterThanOrEqualTo(kMinInteractiveDimension),
+          );
+          expect(
+            minimize.width,
+            greaterThanOrEqualTo(kMinInteractiveDimension),
+          );
+        }
+        expect(widths, hasLength(7));
+        await tester.tap(toggle);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 270));
+        expect(expanded.value, isFalse);
+        expect(tester.takeException(), isNull);
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await player.dispose();
+      }
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+  );
+
   for (final (platform, locale) in [
     (TargetPlatform.iOS, 'ar'),
     (TargetPlatform.android, 'en'),

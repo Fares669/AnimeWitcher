@@ -230,6 +230,16 @@ class PlayerTopBar extends StatelessWidget {
   }
 }
 
+class _EpisodeSlot extends InheritedWidget {
+  const _EpisodeSlot({required this.constraints, required super.child});
+
+  final BoxConstraints constraints;
+
+  @override
+  bool updateShouldNotify(_EpisodeSlot oldWidget) =>
+      constraints != oldWidget.constraints;
+}
+
 /// Bottom zone shell: the scrubber and a responsive transport. Touch keeps
 /// the leading group pinned and uses a right-anchored action strip. Desktop
 /// can move its seek trio to its own line without covering either side.
@@ -330,76 +340,107 @@ class PlayerBottomBar extends StatelessWidget {
   Widget _buildRow() {
     if (center != null) return _desktopRow(center!);
     if (isTouch && keepActionsVisible && actions.isNotEmpty) {
-      return LayoutBuilder(builder: _fitEpisodeRow);
+      return _episodeRow();
     }
     return _controlsRow(leading, actions);
   }
 
-  Widget _fitEpisodeRow(BuildContext context, BoxConstraints constraints) {
-    // Spend excess button padding before wrapping. On a narrow portrait
-    // phone the lock and neighbors can move above the right-aligned group,
-    // keeping Rotate next to Episodes without a sideways swipe.
-    final width = constraints.maxWidth;
-    final count = leading.length + actions.length;
-    final split =
-        leading.isNotEmpty &&
-        width < count * kMinInteractiveDimension &&
-        MediaQuery.orientationOf(context) == Orientation.portrait;
-    final columns = split ? math.max(leading.length, actions.length) : count;
-    final slot = BoxConstraints(
-      maxWidth: math.max(kMinInteractiveDimension, width / columns),
+  Widget _episodeRow() {
+    // Keep focus and horizontal scroll state out of the width-dependent
+    // rebuild. Only these two button groups need new slot constraints.
+    Widget group(
+      List<Widget> buttons, {
+      Widget? trailing,
+      MainAxisSize size = MainAxisSize.max,
+    }) => Builder(
+      builder: (context) {
+        final slot = context
+            .dependOnInheritedWidgetOfExactType<_EpisodeSlot>()!
+            .constraints;
+        return Row(
+          mainAxisSize: size,
+          children: [
+            for (final button in buttons)
+              ConstrainedBox(constraints: slot, child: button),
+            ?trailing,
+          ],
+        );
+      },
     );
-    List<Widget> fit(List<Widget> buttons) => [
-      for (final button in buttons)
-        ConstrainedBox(constraints: slot, child: button),
-    ];
-
-    if (!split) return _controlsRow(fit(leading), fit(actions));
-    return Column(
+    final strip = _actionStrip(group(actions, size: MainAxisSize.min));
+    late final single = _rowFocus(group(leading, trailing: strip));
+    late final wrapped = Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        Row(children: fit(leading)),
-        _controlsRow(const [], fit(actions)),
+        group(leading),
+        _rowFocus(Row(children: [strip])),
       ],
+    );
+    final count = leading.length + actions.length;
+    return LayoutBuilder(
+      builder: (context, bounds) {
+        // Spend excess button padding before wrapping. On a narrow portrait
+        // phone the lock and neighbors can move above the right-aligned group,
+        // keeping Rotate next to Episodes without a sideways swipe.
+        final width = bounds.maxWidth;
+        final split =
+            leading.isNotEmpty &&
+            width < count * kMinInteractiveDimension &&
+            MediaQuery.orientationOf(context) == Orientation.portrait;
+        final columns = split
+            ? math.max(leading.length, actions.length)
+            : count;
+        return _EpisodeSlot(
+          constraints: BoxConstraints(
+            maxWidth: math.max(kMinInteractiveDimension, width / columns),
+          ),
+          child: split ? wrapped : single,
+        );
+      },
     );
   }
 
+  // Touch: a right-anchored strip keeps every action reachable.
+  Widget _actionStrip(Widget child) => Expanded(
+    child: SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      reverse: true,
+      child: child,
+    ),
+  );
+
+  Widget _rowFocus(Widget child) => FocusTraversalGroup(
+    child: Focus(
+      canRequestFocus: false,
+      skipTraversal: true,
+      onKeyEvent: isTv ? _handleRowKey : null,
+      child: child,
+    ),
+  );
+
   Widget _controlsRow(List<Widget> leading, List<Widget> actions) {
-    return FocusTraversalGroup(
-      child: Focus(
-        canRequestFocus: false,
-        skipTraversal: true,
-        onKeyEvent: isTv ? _handleRowKey : null,
-        child: Row(
-          children: [
-            // Left group: play/pause, lock, next, volume - always visible.
-            ...leading,
-            if (isTouch)
-              // Touch: right-anchored finger-scroll strip so a long action
-              // list is never clipped out of reach.
-              Expanded(
-                child: SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  reverse: true,
-                  child: Row(mainAxisSize: MainAxisSize.min, children: actions),
-                ),
-              )
-            else if (isTv)
-              // Keep transport geometry and D-pad traversal. Constrain only
-              // the trailing group on narrow TV viewports, without scrolling.
-              Expanded(
-                child: FittedBox(
-                  fit: BoxFit.scaleDown,
-                  alignment: AlignmentDirectional.centerEnd,
-                  child: Row(mainAxisSize: MainAxisSize.min, children: actions),
-                ),
-              )
-            else ...[
-              const Spacer(),
-              ...actions,
-            ],
+    return _rowFocus(
+      Row(
+        children: [
+          // Left group: play/pause, lock, next, volume - always visible.
+          ...leading,
+          if (isTouch)
+            _actionStrip(Row(mainAxisSize: MainAxisSize.min, children: actions))
+          else if (isTv)
+            // Keep transport geometry and D-pad traversal. Constrain only
+            // the trailing group on narrow TV viewports, without scrolling.
+            Expanded(
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: AlignmentDirectional.centerEnd,
+                child: Row(mainAxisSize: MainAxisSize.min, children: actions),
+              ),
+            )
+          else ...[
+            const Spacer(),
+            ...actions,
           ],
-        ),
+        ],
       ),
     );
   }
