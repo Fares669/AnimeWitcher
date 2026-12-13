@@ -257,12 +257,25 @@ class _CustomListContentsScreenState
       return;
     }
     _isShowingPicker = true;
+    // Many visible results can check the same saved list in one frame.
+    // Index its canonical URLs only as far as needed, and only while this
+    // picker is open. A fresh immutable list must start with an empty index.
+    CustomLibraryList? indexedList;
+    var nextSavedIndex = 0;
+    final indexedUrls = <String>{};
+    void resetIndex(CustomLibraryList? list) {
+      indexedList = list;
+      nextSavedIndex = 0;
+      indexedUrls.clear();
+    }
+
     final ownerActive = ValueNotifier(true);
     final subscription = ref.listenManual(customListScopeProvider, (
       _,
       current,
     ) {
       if (ownerActive.value && !_ownsScope(current, owner)) {
+        resetIndex(null);
         ownerActive.value = false;
       }
     });
@@ -276,9 +289,21 @@ class _CustomListContentsScreenState
               !_ownsScope(ref.read(customListScopeProvider), owner)) {
             return false;
           }
+          final key = customListTitleKey(item);
+          if (key == null) return false;
+
           final rows = ref.read(customListsProvider).asData?.value;
-          return rows != null &&
-              customListById(rows, list.id)?.containsTitle(item) == true;
+          final current = rows == null ? null : customListById(rows, list.id);
+          if (!identical(indexedList, current)) resetIndex(current);
+          if (current == null) return false;
+          if (indexedUrls.contains(key)) return true;
+          final saved = current.items;
+          while (nextSavedIndex < saved.length) {
+            final url = saved[nextSavedIndex++].url;
+            indexedUrls.add(url);
+            if (url == key) return true;
+          }
+          return false;
         },
         onAdd: (item) {
           if (!mounted ||
