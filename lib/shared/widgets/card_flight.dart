@@ -33,8 +33,25 @@ class _FlightOpacity extends RenderOpacity {
       opacity > 0 && super.hitTest(result, position: position);
 }
 
+// Preserve the tapped frame on entry (including its original ink). On
+// return, let a late image or progress update repaint the borrowed face.
+class _FlightOwner {
+  WeakReference<_RenderLiftedCard>? face;
+  bool returning = false;
+
+  void refresh() {
+    if (returning) face?.target?.markNeedsPaint();
+  }
+}
+
 class _OriginOpacity extends _FlightOpacity {
-  Object? activeFlight;
+  _FlightOwner? activeFlight;
+
+  @override
+  void markNeedsPaint() {
+    super.markNeedsPaint();
+    activeFlight?.refresh();
+  }
 
   // If a keyed card moves while covered, never leave it faded on reattach.
   @override
@@ -54,7 +71,7 @@ class _LiftedCard extends LeafRenderObjectWidget {
     : super(key: const ValueKey('card-flight-lift'));
 
   final WeakReference<RenderBox> source;
-  final Object token;
+  final _FlightOwner token;
 
   @override
   RenderBox createRenderObject(BuildContext context) =>
@@ -65,7 +82,19 @@ class _RenderLiftedCard extends RenderBox {
   _RenderLiftedCard(this.source, this.token);
 
   final WeakReference<RenderBox> source;
-  final Object token;
+  final _FlightOwner token;
+
+  @override
+  void attach(PipelineOwner owner) {
+    super.attach(owner);
+    token.face = WeakReference(this);
+  }
+
+  @override
+  void detach() {
+    if (token.face?.target == this) token.face = null;
+    super.detach();
+  }
 
   // Reuse the selected face while it moves, without blending it into the
   // list. This boundary exists only for the short hand-off near the card.
@@ -237,6 +266,53 @@ class CardFlightPage<T> extends MaterialPage<T> {
   );
 }
 
+// Only the card and page change on a flight tick. Pass the current content
+// (including Navigator's pointer and focus gates) through the stable platform
+// transitions rather than rebuilding the gesture detector and slide widgets.
+class _FlightFrame extends InheritedWidget {
+  const _FlightFrame({required this.content, required super.child});
+
+  final Widget content;
+
+  static Widget read(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<_FlightFrame>()!.content;
+
+  @override
+  bool updateShouldNotify(_FlightFrame oldWidget) =>
+      content != oldWidget.content;
+}
+
+// Keep clip and transform repaints inside the flight. Its OffsetLayer exists
+// only in motion, not on idle cards or on the settled player or reader.
+class _FlightPaint extends SingleChildRenderObjectWidget {
+  const _FlightPaint({required this.moving, required super.child});
+
+  final bool moving;
+
+  @override
+  RenderObject createRenderObject(BuildContext context) =>
+      _FlightBoundary(moving);
+
+  @override
+  void updateRenderObject(BuildContext context, _FlightBoundary renderObject) =>
+      renderObject.moving = moving;
+}
+
+class _FlightBoundary extends RenderProxyBox {
+  _FlightBoundary(this._moving);
+
+  bool _moving;
+  set moving(bool value) {
+    if (_moving == value) return;
+    _moving = value;
+    markNeedsCompositingBitsUpdate();
+    markNeedsPaint();
+  }
+
+  @override
+  bool get isRepaintBoundary => _moving;
+}
+
 class _CardRoute<T> extends MaterialPageRoute<T> {
   _CardRoute({
     required this.flight,
@@ -251,12 +327,15 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
   double? _releasedAt;
   _CardBounds? _origin;
   bool _checked = false;
-  final _owner = Object();
+  final _owner = _FlightOwner();
   late final _liftedCard = _LiftedCard(flight._box, _owner);
   Rect? _lastClip;
   Rect? _lastFace;
   double _lastProgress = 1;
   ({Rect clip, Rect face, double at})? _redirect;
+
+  Widget? _shell;
+  (PageTransitionsTheme, Animation<double>, bool, AnimationStatus)? _shellKey;
 
   void _restoreCard() {
     final box = flight._box.target;
@@ -291,6 +370,14 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
 
   void _onFlightStatus(AnimationStatus status) {
     if (status == AnimationStatus.dismissed) _restoreCard();
+    if (status == AnimationStatus.completed) _owner.returning = true;
+    if (status == AnimationStatus.reverse && !_owner.returning) {
+      // Back interrupted the push. The same lift may still be mounted with
+      // changes that arrived while its entry frame was held.
+      _owner
+        ..returning = true
+        ..refresh();
+    }
   }
 
   @override
@@ -528,13 +615,29 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
         ],
       ),
     );
-    // Retain the application's Cupertino edge recognizer and predictive back
-    // handling, but never stack the stock slide/zoom on the card's expansion.
-    return super.buildTransitions(
-      context,
-      kAlwaysCompleteAnimation,
-      secondaryAnimation,
-      content,
+    // The primary platform transition stays at completed. Reuse it only
+    // while this card moves. A new theme, gesture, direction or transition
+    // above this page must still reach the platform builder.
+    final key = moving && secondaryAnimation.isDismissed
+        ? (
+            Theme.of(context).pageTransitionsTheme,
+            secondaryAnimation,
+            popGestureInProgress,
+            animation.status,
+          )
+        : null;
+    if (key == null || _shellKey != key) {
+      _shellKey = key;
+      _shell = super.buildTransitions(
+        context,
+        kAlwaysCompleteAnimation,
+        secondaryAnimation,
+        const Builder(builder: _FlightFrame.read),
+      );
+    }
+    return _FlightFrame(
+      content: _FlightPaint(moving: clip != null, child: content),
+      child: _shell!,
     );
   }
 }

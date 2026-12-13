@@ -7,6 +7,7 @@ import 'package:animewitcher/features/characters/presentation/character_card.dar
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/shared/widgets/card_flight.dart';
 import 'package:animewitcher/shared/widgets/cards_wrapper.dart';
+import 'package:flutter/cupertino.dart' show CupertinoPageTransition;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
@@ -598,7 +599,29 @@ void main() {
       final deck = _Deck();
       await deck.mount(tester);
       await deck.enter(tester);
+      CupertinoPageTransition transition() => tester.widget(
+        find.ancestor(
+          of: _clip,
+          matching: find.byType(CupertinoPageTransition),
+        ),
+      );
+
+      // The clip moves every frame. Its platform gesture wrapper should not
+      // rebuild with it, and its temporary paint layer must go away at rest.
+      await tester.pump(const Duration(milliseconds: 40));
+      final platform = transition();
+      final boundary = tester.renderObject(_clip).parent!;
+      final start = _geometry(tester);
+      expect(platform.linearTransition, isFalse);
+      for (var i = 0; i < 6; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+        expect(transition(), same(platform));
+        expect(boundary.isRepaintBoundary, isTrue);
+      }
+      expect(_geometry(tester), isNot(start));
       await tester.pumpAndSettle();
+      expect(boundary.isRepaintBoundary, isFalse);
+      expect(boundary.debugLayer, isNull);
       final context = tester.element(find.byKey(_page));
       final route = ModalRoute.of(context)!;
       final source = tester.renderObject<RenderOpacity>(
@@ -611,6 +634,8 @@ void main() {
         await gesture.moveBy(const Offset(105, 0));
         await tester.pump();
         expect(route.popGestureInProgress, isTrue);
+        expect(transition().linearTransition, isTrue);
+        expect(boundary.isRepaintBoundary, isTrue);
         expect(source.opacity, 0);
         expect(_lift, findsNothing);
         expect(_pageOpacity(tester).opacity, 1);
@@ -658,7 +683,10 @@ void main() {
         expect(find.byKey(_page), cancel ? findsOneWidget : findsNothing);
         expect(source.opacity, 1);
         expect(source.isRepaintBoundary, isFalse);
-        if (cancel) expect(_pageOpacity(tester).opacity, 1);
+        if (cancel) {
+          expect(_pageOpacity(tester).opacity, 1);
+          expect(boundary.isRepaintBoundary, isFalse);
+        }
       }
       expect(deck.scroll.offset, 120);
       expect(deck.opens, 1);
