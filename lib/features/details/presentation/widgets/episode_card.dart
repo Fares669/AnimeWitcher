@@ -515,10 +515,12 @@ class EpisodeCard extends HookConsumerWidget {
         ),
       ),
     );
-    return Semantics(
+    final surface = Semantics(
       selected: isCurrent || isSelected ? true : null,
       child: card,
     );
+    // A row already inside the player changes streams without navigation.
+    return onPlay == null ? CardFlightSource(child: surface) : surface;
   }
 
   Widget _buildActionButtons(

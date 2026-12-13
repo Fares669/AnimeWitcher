@@ -2642,7 +2642,7 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
       ),
     );
 
-    return Card(
+    final surface = Card(
       elevation: 0,
       margin: EdgeInsets.zero,
       shape: RoundedRectangleBorder(
@@ -2666,6 +2666,7 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
         ),
       ),
     );
+    return CardFlightSource(child: surface);
   }
 
   Future<void> _controlDownload(DownloadItem shown, TaskStatus status) async {

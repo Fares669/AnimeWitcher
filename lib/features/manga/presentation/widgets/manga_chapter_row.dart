@@ -57,7 +57,7 @@ class MangaChapterRow extends StatelessWidget {
     final label = _progressLabel(pagesRead, pageCount);
     final open = onTap;
 
-    return Directionality(
+    final surface = Directionality(
       textDirection: TextDirection.rtl,
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 140),
@@ -187,5 +187,6 @@ class MangaChapterRow extends StatelessWidget {
         ),
       ),
     );
+    return CardFlightSource(child: surface);
   }
 }

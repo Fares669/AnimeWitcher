@@ -15,6 +15,7 @@ import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/shared/widgets/card_flight.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderOpacity;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -221,6 +222,15 @@ void main() {
       return clip.clipper!.getClip(tester.getSize(clipFinder)).outerRect;
     }
 
+    double sourceOpacity(Episode episode) {
+      final anchor = find.descendant(
+        of: find.byKey(ValueKey(episode.url)),
+        matching: find.byType(CardFlightSource),
+      );
+      return tester.renderObject<RenderOpacity>(anchor).opacity;
+    }
+
+    expect(sourceOpacity(list[1]), 1);
     await captureArabicSurface(tester, capture, '01-episode-list');
     await tester.tap(selected);
     await tester.idle();
@@ -234,6 +244,10 @@ void main() {
     final video = tester.element(find.byKey(videoKey));
     await tester.pump(const Duration(milliseconds: 130));
     final opening = flightRect();
+    final selectedOpacity = sourceOpacity(list[1]);
+    expect(selectedOpacity, inExclusiveRange(0, 1));
+    expect(sourceOpacity(list.first), 1);
+    expect(sourceOpacity(list.last), 1);
     expect(opening.width, greaterThan(origin.width));
     expect(opening.height, greaterThan(origin.height));
     expect(opening.height, lessThan(874));
@@ -251,9 +265,12 @@ void main() {
     await tester.pump(const Duration(milliseconds: 110));
     expect(flightRect().left, closeTo(opening.left, .02));
     expect(flightRect().bottom, closeTo(opening.bottom, .02));
+    expect(sourceOpacity(list[1]), closeTo(selectedOpacity, .005));
+    expect(sourceOpacity(list.first), 1);
     await captureArabicSurface(tester, capture, '04-episode-return');
     await tester.pumpAndSettle();
     expect(tester.getRect(selected), origin);
+    expect(sourceOpacity(list[1]), 1);
     expect(clipFinder, findsNothing);
     expect(tester.takeException(), isNull);
   });

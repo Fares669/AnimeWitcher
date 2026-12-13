@@ -197,27 +197,29 @@ Widget buildDetailsHeroPrimaryPill({
   required VoidCallback? onTap,
   required Widget child,
   Key? materialKey,
-}) => Semantics(
-  button: true,
-  enabled: onTap != null,
-  label: label,
-  child: Material(
-    key: materialKey,
-    color: onTap != null ? background : background.withValues(alpha: 0.38),
-    borderRadius: BorderRadius.circular(kDetailsHeroActionHeight / 2),
-    clipBehavior: Clip.antiAlias,
-    child: Builder(
-      builder: (context) => InkWell(
-        onTap: onTap == null
-            ? null
-            : () => CardFlight.run(context, onTap, identity: materialKey),
-        child: SizedBox(
-          height: kDetailsHeroActionHeight,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 22),
-            // The full caption already names the button. Keep InkWell's
-            // focus and activation semantics, not a second copy of the text.
-            child: ExcludeSemantics(child: child),
+}) => CardFlightSource(
+  child: Semantics(
+    button: true,
+    enabled: onTap != null,
+    label: label,
+    child: Material(
+      key: materialKey,
+      color: onTap != null ? background : background.withValues(alpha: 0.38),
+      borderRadius: BorderRadius.circular(kDetailsHeroActionHeight / 2),
+      clipBehavior: Clip.antiAlias,
+      child: Builder(
+        builder: (context) => InkWell(
+          onTap: onTap == null
+              ? null
+              : () => CardFlight.run(context, onTap, identity: materialKey),
+          child: SizedBox(
+            height: kDetailsHeroActionHeight,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 22),
+              // The full caption already names the button. Keep InkWell's
+              // focus and activation semantics, not a second copy of the text.
+              child: ExcludeSemantics(child: child),
+            ),
           ),
         ),
       ),

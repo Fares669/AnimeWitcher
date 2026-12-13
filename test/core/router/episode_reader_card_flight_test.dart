@@ -7,6 +7,7 @@ import 'package:animewitcher/features/details/presentation/widgets/details_hero_
 import 'package:animewitcher/features/manga/presentation/widgets/manga_chapter_row.dart';
 import 'package:animewitcher/shared/widgets/card_flight.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderOpacity;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 
@@ -124,10 +125,14 @@ void main() {
         await tester.pumpAndSettle();
         final source = find.byKey(key);
         final origin = tester.getRect(source);
+        double sourceOpacity() => tester
+            .renderObject<RenderOpacity>(find.byType(CardFlightSource))
+            .opacity;
         await tester.tap(source);
         await tester.pump();
         // The pending resolution is scoped to its own async launch.
         expect(CardFlight.take(), isNull);
+        expect(sourceOpacity(), 1);
         ready.complete();
         await tester.idle();
         await tester.pump();
@@ -135,11 +140,18 @@ void main() {
         final frame = find.byKey(const ValueKey('card-flight-clip'));
         final clip = tester.widget<ClipRRect>(frame);
         expect(clip.clipper!.getClip(tester.getSize(frame)).outerRect, origin);
+        await tester.pump(const Duration(milliseconds: 130));
+        final opacity = sourceOpacity();
+        expect(opacity, inExclusiveRange(0, 1));
         await tester.pumpAndSettle();
         expect(find.text(reader ? 'reader' : 'video'), findsOneWidget);
         router.pop();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 110));
+        expect(sourceOpacity(), closeTo(opacity, .005));
         await tester.pumpAndSettle();
         expect(tester.getRect(source), origin);
+        expect(sourceOpacity(), 1);
 
         // Reusing the unmodified extra without a card keeps ordinary navigation.
         unawaited(launch(tester.element(source)));

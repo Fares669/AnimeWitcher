@@ -221,7 +221,7 @@ class _CompletedDownloadEpisodeCardState
           : theme.colorScheme.onSurface,
     );
 
-    return Directionality(
+    final surface = Directionality(
       textDirection: TextDirection.rtl,
       child: InkWell(
         onTap: widget.selecting
@@ -356,6 +356,7 @@ class _CompletedDownloadEpisodeCardState
         ),
       ),
     );
+    return CardFlightSource(child: surface);
   }
 
   Widget _buildThumbnail(
