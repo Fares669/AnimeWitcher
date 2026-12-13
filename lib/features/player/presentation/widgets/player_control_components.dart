@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart' show Bidi;
 import 'package:lucide_icons_flutter/lucide_icons_200.dart';
@@ -249,6 +251,9 @@ class PlayerBottomBar extends StatelessWidget {
   final bool isTv;
   final bool compactPortrait;
 
+  /// An expanded episode keeps the rotation and episode controls together.
+  final bool keepActionsVisible;
+
   /// On touch the [actions] go in a finger-scrollable strip (so a long list is
   /// reachable); on TV/desktop they stay a fixed right-aligned group navigated
   /// by D-pad. A keyboard [Scrollable] would re-introduce the focus trap, so it
@@ -266,6 +271,7 @@ class PlayerBottomBar extends StatelessWidget {
     this.actions = const [],
     this.isTv = false,
     this.compactPortrait = false,
+    this.keepActionsVisible = false,
     this.isTouch = false,
     this.center,
   });
@@ -323,6 +329,42 @@ class PlayerBottomBar extends StatelessWidget {
 
   Widget _buildRow() {
     if (center != null) return _desktopRow(center!);
+    if (isTouch && keepActionsVisible && actions.isNotEmpty) {
+      return LayoutBuilder(builder: _fitEpisodeRow);
+    }
+    return _controlsRow(leading, actions);
+  }
+
+  Widget _fitEpisodeRow(BuildContext context, BoxConstraints constraints) {
+    // Spend excess button padding before wrapping. On a narrow portrait
+    // phone the lock and neighbors can move above the right-aligned group,
+    // keeping Rotate next to Episodes without a sideways swipe.
+    final width = constraints.maxWidth;
+    final count = leading.length + actions.length;
+    final split =
+        leading.isNotEmpty &&
+        width < count * kMinInteractiveDimension &&
+        MediaQuery.orientationOf(context) == Orientation.portrait;
+    final columns = split ? math.max(leading.length, actions.length) : count;
+    final slot = BoxConstraints(
+      maxWidth: math.max(kMinInteractiveDimension, width / columns),
+    );
+    List<Widget> fit(List<Widget> buttons) => [
+      for (final button in buttons)
+        ConstrainedBox(constraints: slot, child: button),
+    ];
+
+    if (!split) return _controlsRow(fit(leading), fit(actions));
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Row(children: fit(leading)),
+        _controlsRow(const [], fit(actions)),
+      ],
+    );
+  }
+
+  Widget _controlsRow(List<Widget> leading, List<Widget> actions) {
     return FocusTraversalGroup(
       child: Focus(
         canRequestFocus: false,

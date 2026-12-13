@@ -127,6 +127,30 @@ class _Phases extends PlayerController {
   }
 }
 
+// A middle episode has the widest toolbar: both neighbors and the picker.
+class _Series extends _Phases {
+  @override
+  bool get isSeries => true;
+
+  @override
+  final MultimediaItem multimediaItem = MultimediaItem(
+    title: 'مدينة النجوم',
+    url: 'fixture:anime',
+    posterUrl: '',
+    contentType: MultimediaContentType.anime,
+    episodes: [
+      for (var n = 1; n <= 3; n++)
+        Episode(url: 'fixture:episode-$n', name: 'الحلقة $n', episode: n),
+    ],
+  );
+
+  @override
+  Episode get currentEpisode => multimediaItem.episodes![1];
+
+  @override
+  String get currentEpisodeUrl => currentEpisode.url;
+}
+
 Future<Color> _sample(WidgetTester tester, Offset point) async {
   final frame = tester.renderObject<RenderRepaintBoundary>(find.byKey(_frame));
   final local = frame.globalToLocal(point);
@@ -296,7 +320,7 @@ void main() {
         () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
       );
       final player = mk.Player(platformPlayer: _InertPlayer());
-      final phases = _Phases();
+      final phases = _Series();
       final expanded = ValueNotifier(false);
       addTearDown(expanded.dispose);
       final fits = <BoxFit>[];
@@ -316,7 +340,7 @@ void main() {
         await tester.pump(const Duration(milliseconds: 400));
       }
 
-      void checkActions(String label) {
+      void checkActions(String label, {bool playing = false}) {
         expect(expanded.value, isTrue);
         expect(tester.getRect(frame), Offset.zero & tester.view.physicalSize);
         expect(rotate.hitTestable(), findsOneWidget);
@@ -325,15 +349,50 @@ void main() {
         final rect = tester.getRect(button);
         expect(rect.width, greaterThanOrEqualTo(48));
         expect(rect.height, greaterThanOrEqualTo(48));
+        final settings = tester.getRect(gear);
+        final minimize = tester.getRect(toggle);
+        final right = tester.view.viewPadding.right;
         expect(
-          tester.view.physicalSize.width - rect.right,
-          tester.view.viewPadding.right == 0
-              ? AppBackButton.artworkInset
-              : tester.view.viewPadding.right,
+          tester.view.physicalSize.width - minimize.right,
+          closeTo(right == 0 ? 20 : right, .01),
         );
-        expect(rect.bottom, lessThan(tester.view.physicalSize.height / 2));
-        expect(rect.top, greaterThanOrEqualTo(tester.view.viewPadding.top));
-        expect(tester.getCenter(back).dx, lessThan(rect.left));
+        expect(
+          minimize.bottom,
+          lessThanOrEqualTo(
+            tester.view.physicalSize.height - tester.view.viewPadding.bottom,
+          ),
+        );
+        expect(settings.right, closeTo(minimize.left, .01));
+        expect(rect.center.dy, closeTo(settings.center.dy, .01));
+        expect(
+          rect.center.dy,
+          greaterThan(tester.view.physicalSize.height / 2),
+        );
+        if (playing) {
+          final picker = find.ancestor(
+            of: find.byIcon(LucideIcons200.listVideo),
+            matching: find.byType(PlayerIconButton),
+          );
+          expect(picker.hitTestable(), findsOneWidget);
+          final episodes = tester.getRect(picker);
+          debugPrint(
+            'Episode actions $locale: rotate=$rect episodes=$episodes gear=$settings minimize=$minimize',
+          );
+          expect(rect.right, closeTo(episodes.left, .01));
+          expect(episodes.right, closeTo(settings.left, .01));
+          expect(episodes.center.dy, closeTo(rect.center.dy, .01));
+          expect(episodes.center.dy, closeTo(settings.center.dy, .01));
+          for (final icon in [
+            LucideIcons200.lockOpen,
+            LucideIcons200.chevronsLeft,
+            LucideIcons200.chevronsRight,
+          ]) {
+            expect(find.byIcon(icon).hitTestable(), findsOneWidget);
+          }
+        } else {
+          // No episode list while a source is loading or has failed.
+          expect(rect.right, closeTo(settings.left, .01));
+        }
         for (final action in [back, gear, toggle]) {
           expect(action.hitTestable(), findsOneWidget);
           expect(rect.overlaps(tester.getRect(action)), isFalse);
@@ -389,18 +448,25 @@ void main() {
         initial.showControls();
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 400));
-        checkActions(toPortrait);
         expect(
           tester.widget<PlayerBottomBar>(find.byType(PlayerBottomBar)).isTouch,
           isTrue,
         );
         await captureArabicSurface(tester, _frame, 'rotate-landscape-$locale');
+        checkActions(toPortrait, playing: true);
         await tester.tap(rotate);
         await resize(portrait, status);
         expect(platformCalls.last, contains('DeviceOrientation.portraitUp'));
-        checkActions(toLandscape);
+        checkActions(toLandscape, playing: true);
         expect(tester.state(controls), same(initial));
         await captureArabicSurface(tester, _frame, 'rotate-portrait-$locale');
+        await resize(const Size(428, 926), status);
+        checkActions(toLandscape, playing: true);
+        await captureArabicSurface(
+          tester,
+          _frame,
+          'rotate-portrait-wide-$locale',
+        );
 
         final container = ProviderScope.containerOf(
           tester.element(controls),
@@ -412,7 +478,7 @@ void main() {
         expect(rotate, findsNothing);
         await settings.setShowRotate(true);
         await tester.pump();
-        checkActions(toLandscape);
+        checkActions(toLandscape, playing: true);
 
         final focus = Focus.of(tester.element(rotate));
         focus.requestFocus();
@@ -422,7 +488,7 @@ void main() {
         await resize(landscape, notch);
         expect(platformCalls.last, contains('DeviceOrientation.landscapeLeft'));
         expect(platformCalls, hasLength(4));
-        checkActions(toPortrait);
+        checkActions(toPortrait, playing: true);
         expect(fits, isEmpty);
         expect(toggles, 1);
         await tester.tap(toggle);

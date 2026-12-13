@@ -199,7 +199,6 @@ class AnimeWitcherPlayerControlsState
     VoidCallback onBack,
     bool isTv,
     bool episodeHeader,
-    String? rotateLabel,
     bool showScrim,
     PlayerTopBar child,
   })?
@@ -224,33 +223,29 @@ class AnimeWitcherPlayerControlsState
     playerSettingsProvider.select((s) => s.asData?.value.showRotate ?? true),
   );
 
-  // Episode orientation is independent of minimizing. Keep it reachable
-  // above the picture even when the lower action strip needs to scroll.
-  String? get _episodeRotateLabel {
-    if (!widget.episodeFullscreen ||
-        !widget.hasEpisodePage ||
-        !_touchChrome ||
-        !_showRotate) {
-      return null;
-    }
-    return MediaQuery.orientationOf(context) == Orientation.landscape
-        ? appText(
-            context,
-            english: 'Rotate to portrait',
-            arabic: 'تدوير إلى الوضع العمودي',
-          )
-        : appText(
-            context,
-            english: 'Rotate to landscape',
-            arabic: 'تدوير إلى الوضع الأفقي',
-          );
-  }
+  bool get _canRotate =>
+      _touchChrome &&
+      (widget.hasEpisodePage
+          ? widget.episodeFullscreen
+          : Platform.isAndroid || (Platform.isIOS && !_isIpad));
+
+  String get _episodeRotateLabel =>
+      MediaQuery.orientationOf(context) == Orientation.landscape
+      ? appText(
+          context,
+          english: 'Rotate to portrait',
+          arabic: 'تدوير إلى الوضع العمودي',
+        )
+      : appText(
+          context,
+          english: 'Rotate to landscape',
+          arabic: 'تدوير إلى الوضع الأفقي',
+        );
 
   PlayerTopBar _topBarFor(String title, String? caption) {
     final onBack = widget.onBackPointer ?? _popFromTopBar;
     final previous = _topBar;
     final episodeHeader = widget.hasEpisodePage;
-    final rotateLabel = _episodeRotateLabel;
     final showScrim = !_portraitWatchHeader;
     if (previous != null &&
         previous.title == title &&
@@ -258,7 +253,6 @@ class AnimeWitcherPlayerControlsState
         previous.onBack == onBack &&
         previous.isTv == _isTv &&
         previous.episodeHeader == episodeHeader &&
-        previous.rotateLabel == rotateLabel &&
         previous.showScrim == showScrim) {
       return previous.child;
     }
@@ -269,12 +263,6 @@ class AnimeWitcherPlayerControlsState
       isTv: _isTv,
       backFocusNode: _backFocusNode,
       useEpisodeInsets: episodeHeader,
-      trailing: rotateLabel == null
-          ? null
-          : SizedBox.square(
-              dimension: kMinInteractiveDimension,
-              child: MergeSemantics(child: _rotationButton(rotateLabel)),
-            ),
       showScrim: showScrim,
     );
     _topBar = (
@@ -283,20 +271,24 @@ class AnimeWitcherPlayerControlsState
       onBack: onBack,
       isTv: _isTv,
       episodeHeader: episodeHeader,
-      rotateLabel: rotateLabel,
       showScrim: showScrim,
       child: child,
     );
     return child;
   }
 
-  Widget _rotationButton(String tooltip) => PlayerIconButton(
-    icon: LucideIcons200.rotateCw,
-    iconBuilder: (color, size) => RotateScreenIcon(size: size, color: color),
-    tooltip: tooltip,
-    onPressed: _toggleOrientation,
-    isTv: _isTv,
-  );
+  Widget _rotationButton() {
+    final button = PlayerIconButton(
+      icon: LucideIcons200.rotateCw,
+      iconBuilder: (color, size) => RotateScreenIcon(size: size, color: color),
+      tooltip: widget.hasEpisodePage
+          ? _episodeRotateLabel
+          : AppLocalizations.of(context)!.rotate,
+      onPressed: _toggleOrientation,
+      isTv: _isTv,
+    );
+    return widget.hasEpisodePage ? MergeSemantics(child: button) : button;
+  }
 
   Widget _episodeFullscreenButton() => PlayerIconButton(
     key: const ValueKey<String>('episode-fullscreen'),
@@ -1687,8 +1679,7 @@ class AnimeWitcherPlayerControlsState
           tooltip: l10n.pip,
           onPressed: () => unawaited(_enterPip()),
         ),
-      if (chromeActions.contains(PlayerChromeAction.rotate))
-        _rotationButton(l10n.rotate),
+      if (chromeActions.contains(PlayerChromeAction.rotate)) _rotationButton(),
       if (chromeActions.contains(PlayerChromeAction.episodes))
         _withKeyHint(
           PlayerIconButton(
@@ -2867,8 +2858,6 @@ class AnimeWitcherPlayerControlsState
             ],
           );
 
-    final canRotate =
-        isTouch && (Platform.isAndroid || (Platform.isIOS && !_isIpad));
     final pipSupported = PlayerPip.shouldShowButton(
       showPip: true,
       isAndroid: Platform.isAndroid,
@@ -2880,9 +2869,8 @@ class AnimeWitcherPlayerControlsState
       supportsPlaybackSpeed: supportsPlaybackSpeed,
       showPip: playerSettings.showPip,
       pipSupported: pipSupported,
-      // Expanded episodes use the fixed header action, not this strip.
-      showRotate: !widget.hasEpisodePage && _showRotate,
-      canRotate: canRotate,
+      showRotate: _showRotate,
+      canRotate: _canRotate,
       showEpisodes: playerSettings.showEpisodes && !widget.inline,
       hasEpisodePicker: hasEpisodePicker,
       showResize: playerSettings.showResize,
@@ -2918,7 +2906,7 @@ class AnimeWitcherPlayerControlsState
             onPressed: () => unawaited(_enterPip()),
             isTv: _isTv,
           ),
-          PlayerChromeAction.rotate => _rotationButton(l10n.rotate),
+          PlayerChromeAction.rotate => _rotationButton(),
           PlayerChromeAction.episodes => PlayerIconButton(
             icon: LucideIcons200.listVideo,
             tooltip: l10n.episodes,
@@ -2997,6 +2985,8 @@ class AnimeWitcherPlayerControlsState
                   PlayerBottomBar(
                     isTv: _isTv,
                     isTouch: isTouch,
+                    keepActionsVisible:
+                        widget.episodeFullscreen && widget.hasEpisodePage,
                     compactPortrait: compactPortrait,
                     progressBar: PlayerProgressBar(
                       player: widget.player,
@@ -3123,7 +3113,7 @@ class AnimeWitcherPlayerControlsState
     _ => AppLocalizations.of(context)!.loading,
   };
 
-  // Keep the utility pair in the normal bottom row's position before a
+  // Keep the utilities in the normal bottom row's position before a
   // playable source exists, without drawing a scrubber for an empty clock.
   Widget _episodeStartupActions(bool inlinePortrait) {
     final safe = MediaQuery.viewPaddingOf(context);
@@ -3148,6 +3138,7 @@ class AnimeWitcherPlayerControlsState
               mainAxisSize: MainAxisSize.min,
               textDirection: TextDirection.ltr,
               children: [
+                if (_canRotate && _showRotate) _rotationButton(),
                 if (_canRecoverSource) _settingsButton(),
                 _episodeFullscreenButton(),
               ],
