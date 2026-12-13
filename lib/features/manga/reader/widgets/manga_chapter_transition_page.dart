@@ -70,9 +70,7 @@ class MangaReaderChapterDivider extends StatelessWidget {
                 Text(
                   currentChapter.displayName,
                   maxLines: capName ? 2 : null,
-                  overflow: capName
-                      ? TextOverflow.ellipsis
-                      : TextOverflow.clip,
+                  overflow: capName ? TextOverflow.ellipsis : TextOverflow.clip,
                   textAlign: TextAlign.center,
                   style: theme.textTheme.titleSmall?.copyWith(
                     fontWeight: FontWeight.w600,
@@ -88,33 +86,19 @@ class MangaReaderChapterDivider extends StatelessWidget {
                 ),
                 const SizedBox(height: 6),
                 if (nextChapter case final next?)
-                  if (handoff == MangaReaderChapterHandoffState.loading)
-                    Semantics(
-                      container: true,
-                      liveRegion: true,
-                      label: 'جارٍ تحميل الفصل التالي: ${next.displayName}',
-                      child: ExcludeSemantics(
-                        child: _ChapterCard(
-                          chapter: next,
-                          primary: true,
-                          compact: true,
-                          title: 'جارٍ تحميل الفصل التالي',
-                        ),
-                      ),
-                    )
+                  if (handoff == MangaReaderChapterHandoffState.ready &&
+                      onContinue == null)
+                    _ChapterCard(chapter: next, primary: true, compact: true)
                   else
-                    _ChapterCard(
+                    _ChapterHandoffCard(
+                      key: ValueKey((
+                        currentChapter.mangaId,
+                        currentChapter.id,
+                        next.id,
+                      )),
                       chapter: next,
-                      primary: true,
-                      compact: true,
+                      handoff: handoff,
                       onContinue: onContinue,
-                      title: handoff == MangaReaderChapterHandoffState.failed
-                          ? 'تعذر التحميل. إعادة المحاولة'
-                          : null,
-                      actionLabel:
-                          handoff == MangaReaderChapterHandoffState.failed
-                          ? 'إعادة محاولة تحميل الفصل التالي: ${next.displayName}'
-                          : null,
                     )
                 else
                   Text(
@@ -127,6 +111,80 @@ class MangaReaderChapterDivider extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+}
+
+class _ChapterHandoffCard extends StatefulWidget {
+  const _ChapterHandoffCard({
+    super.key,
+    required this.chapter,
+    required this.handoff,
+    required this.onContinue,
+  });
+
+  final MangaChapter chapter;
+  final MangaReaderChapterHandoffState handoff;
+  final VoidCallback? onContinue;
+
+  @override
+  State<_ChapterHandoffCard> createState() => _ChapterHandoffCardState();
+}
+
+class _ChapterHandoffCardState extends State<_ChapterHandoffCard> {
+  FocusNode? _actionFocus;
+
+  @override
+  void dispose() {
+    _actionFocus?.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final chapter = widget.chapter;
+    if (widget.handoff == MangaReaderChapterHandoffState.loading) {
+      final status = Semantics(
+        container: true,
+        liveRegion: true,
+        label: 'جارٍ تحميل الفصل التالي: ${chapter.displayName}',
+        child: ExcludeSemantics(
+          child: _ChapterCard(
+            chapter: chapter,
+            primary: true,
+            compact: true,
+            title: 'جارٍ تحميل الفصل التالي',
+          ),
+        ),
+      );
+      final focus = _actionFocus;
+      if (focus == null) return status;
+      // Keep the existing action's keyboard focus while it is pending. The
+      // status is not an action or a tab stop, and never takes focus back.
+      return Focus(
+        focusNode: focus,
+        skipTraversal: true,
+        includeSemantics: false,
+        child: status,
+      );
+    }
+    final onContinue = widget.onContinue;
+    final focus = onContinue == null
+        ? null
+        : _actionFocus ??= FocusNode(debugLabel: 'Reader next chapter');
+    // InkWell uses the external node's traversal flag from the pending state.
+    focus?.skipTraversal = false;
+    final failed = widget.handoff == MangaReaderChapterHandoffState.failed;
+    return _ChapterCard(
+      chapter: chapter,
+      primary: true,
+      compact: true,
+      onContinue: onContinue,
+      focusNode: focus,
+      title: failed ? 'تعذر التحميل. إعادة المحاولة' : null,
+      actionLabel: failed
+          ? 'إعادة محاولة تحميل الفصل التالي: ${chapter.displayName}'
+          : null,
     );
   }
 }
@@ -272,6 +330,7 @@ class _ChapterCard extends StatelessWidget {
     this.onContinue,
     this.title,
     this.actionLabel,
+    this.focusNode,
   });
   final MangaChapter chapter;
   final bool primary;
@@ -279,6 +338,7 @@ class _ChapterCard extends StatelessWidget {
   final VoidCallback? onContinue;
   final String? title;
   final String? actionLabel;
+  final FocusNode? focusNode;
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -337,6 +397,7 @@ class _ChapterCard extends StatelessWidget {
               child: InkWell(
                 key: const ValueKey('manga-reader-next-chapter-transition'),
                 onTap: onContinue,
+                focusNode: focusNode,
                 borderRadius: rounded,
                 child: ExcludeSemantics(child: content),
               ),
