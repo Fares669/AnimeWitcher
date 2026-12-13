@@ -387,17 +387,22 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
 
   KeyEventResult _handlePanelKey(FocusNode _, KeyEvent event) {
     final key = event.logicalKey;
+    final trigger = switch (_sub) {
+      _Sub.size => _sizeFocus,
+      _Sub.quality => _qualityFocus,
+      _Sub.none => null,
+    };
     if (event is KeyDownEvent) {
       // A list opened with a pointer can become keyboard-owned before it
-      // closes. Restore its Size row, not the top-level Picture tab.
-      if (_sub == _Sub.size &&
+      // closes. Restore its own trigger, not the top-level Picture tab.
+      if (trigger != null &&
           (key == LogicalKeyboardKey.tab ||
               key == LogicalKeyboardKey.escape ||
               key == LogicalKeyboardKey.enter ||
               key == LogicalKeyboardKey.numpadEnter ||
               key == LogicalKeyboardKey.select ||
               key == LogicalKeyboardKey.space)) {
-        _returnFocus ??= _sizeFocus;
+        _returnFocus ??= trigger;
       }
       if (_sub != _Sub.none && key == LogicalKeyboardKey.escape) {
         _back();
@@ -421,7 +426,7 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
         _ => null,
       };
       if (direction != null) {
-        if (_sub == _Sub.size) _returnFocus ??= _sizeFocus;
+        _returnFocus ??= trigger;
         // The parent also uses the arrows. Keep them here even at an edge.
         FocusManager.instance.primaryFocus?.focusInDirection(direction);
         return KeyEventResult.handled;
