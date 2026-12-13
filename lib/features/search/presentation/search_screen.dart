@@ -1581,7 +1581,11 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
           Semantics(
             liveRegion: true,
             child: Text(
-              'تعذر تحميل الاقتراحات',
+              appText(
+                context,
+                english: 'Could not load suggestions.',
+                arabic: 'تعذر تحميل الاقتراحات',
+              ),
               textAlign: TextAlign.center,
               style: TextStyle(
                 color: Theme.of(context).colorScheme.onSurfaceVariant,
@@ -1598,7 +1602,9 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                   .retryMedia(preview);
             },
             icon: const Icon(Icons.refresh_rounded),
-            label: const Text('إعادة المحاولة'),
+            label: Text(
+              AppLocalizations.of(context)?.retry ?? 'إعادة المحاولة',
+            ),
           ),
         ],
       ),

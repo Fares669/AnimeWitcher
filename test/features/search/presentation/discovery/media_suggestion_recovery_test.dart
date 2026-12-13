@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' show SemanticsAction;
 
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/extensions/base_provider.dart';
@@ -126,6 +127,7 @@ class _Page {
     Size size = const Size(390, 844),
     double keyboard = 0,
     double scale = 1,
+    Locale locale = const Locale('ar'),
   }) async {
     final old = artworkFallbackEnabled.value;
     artworkFallbackEnabled.value = false;
@@ -153,7 +155,7 @@ class _Page {
         container: c,
         child: MaterialApp(
           navigatorKey: nav,
-          locale: const Locale('ar'),
+          locale: locale,
           localizationsDelegates: AppLocalizations.localizationsDelegates,
           supportedLocales: AppLocalizations.supportedLocales,
           debugShowCheckedModeBanner: false,
@@ -197,6 +199,60 @@ class _Page {
 VoidCallback _action(WidgetTester t) =>
     t.widget<ButtonStyleButton>(_retry).onPressed!;
 void main() {
+  for (final (layout, size, scale) in [
+    ('phone', const Size(390, 844), 1.0),
+    ('wide at 200%', _wide, 2.0),
+  ]) {
+    testWidgets(
+      'Typed anime: English lookup failure and Retry are localized on $layout',
+      (t) async {
+        final semantics = t.ensureSemantics();
+        try {
+          final p = _Page();
+          await p.start(
+            t,
+            size: size,
+            scale: scale,
+            locale: const Locale('en'),
+          );
+          await p.type(t, 'Cloud');
+          p.drafts.single.fail();
+          await _tick(t);
+          await captureDiscovery(
+            t,
+            'typed-suggestion-error-en-${size.width.toInt()}',
+          );
+
+          final status = find.text('Could not load suggestions.');
+          expect(status, findsOneWidget);
+          expect(find.text(_failed), findsNothing);
+          expect(find.text(_again), findsNothing);
+          final notice = t.getSemantics(status).getSemanticsData();
+          expect(notice.label, 'Could not load suggestions.');
+          expect(notice.textDirection, TextDirection.ltr);
+          expect(notice.flagsCollection.isLiveRegion, isTrue);
+
+          expect(
+            find.descendant(of: _retry, matching: find.text('Retry')),
+            findsOneWidget,
+          );
+          final action = t.getSemantics(_retry).getSemanticsData();
+          expect(action.label, 'Retry');
+          expect(action.hasAction(SemanticsAction.tap), isTrue);
+          await p.retry(t);
+          expect(p.drafts.map((request) => request.text), ['Cloud', 'Cloud']);
+          expect(p.source.committed, ['']);
+          expect(p.history, isEmpty);
+          p.drafts.last.success('Cloud at Dawn');
+          await _tick(t);
+          expect(find.text('Cloud at Dawn'), findsOneWidget);
+          expect(_retry, findsNothing);
+        } finally {
+          semantics.dispose();
+        }
+      },
+    );
+  }
   testWidgets(
     'Typed anime: Failures display a recoverable state instead of reporting no titles',
     (t) async {
