@@ -7,6 +7,7 @@ import 'package:animewitcher/core/extensions/extension_manager.dart';
 import 'package:animewitcher/core/extensions/providers/witanime_provider.dart';
 import 'package:animewitcher/core/extensions/providers/witanime_transport.dart';
 import 'package:animewitcher/core/router/app_router.dart';
+import 'package:animewitcher/core/providers/device_info_provider.dart';
 import 'package:animewitcher/core/providers/episode_sort_provider.dart';
 
 import '../../../support/widget_completion.dart';
@@ -242,6 +243,7 @@ class _Harness {
     String? requireArchiveLookup,
     AnimeWitcherProvider? provider,
     bool auto = true,
+    bool tv = false,
   }) {
     files = _Files(
       file ?? Future.value(File('/tmp/saved.mp4')),
@@ -268,6 +270,9 @@ class _Harness {
         if (rows != null) episodeSortAscendingProvider.overrideWith(_Sort.new),
         if (provider != null) ...[
           activeProviderProvider.overrideWithValue(provider),
+          deviceProfileProvider.overrideWithValue(
+            AsyncData(DeviceProfile(isTv: tv)),
+          ),
           extensionManagerProvider.overrideWith(() => _Extensions(provider)),
           generalSettingsProvider.overrideWith(() => _GeneralSettings(auto)),
         ],
@@ -791,6 +796,50 @@ void main() {
       await app.dispose(tester);
     },
   );
+
+  for (final tv in [false, true]) {
+    testWidgets(
+      'startup server route owns auto lookup only for the episode page (tv=$tv)',
+      (tester) async {
+        final provider = _Provider();
+        final app = _Harness(
+          provider: provider,
+          file: Future.value(null),
+          tv: tv,
+        );
+        await app.mount(tester);
+        final episode = _episode(1);
+        final item = _item.copyWith(
+          contentType: MultimediaContentType.anime,
+          provider: provider.packageName,
+          episodes: [episode],
+        );
+        final request = app.container
+            .read(playbackLauncherProvider)
+            .play(app.origin, episode.url, baseItem: item, episode: episode);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+        expect(app.pushes.count, tv ? 0 : 1);
+        expect(find.byType(LoadingDialog), tv ? findsOneWidget : findsNothing);
+        provider.sources.complete(const [
+          StreamResult(url: 'https://cdn.test/video.mp4', source: 'PD'),
+        ]);
+        await tester.pumpAndSettle();
+        expect(app.pushes.count, 1);
+        expect(app.opened?.autoSelectEpisodeSource, !tv);
+        expect(app.opened?.selectedSource?.source, tv ? 'PD' : null);
+        expect(app.opened?.episode, same(episode));
+        expect(
+          app.container.read(generalSettingsProvider).autoSelectStreamSource,
+          isTrue,
+        );
+        app.router.pop();
+        await tester.pumpAndSettle();
+        await request;
+        await app.dispose(tester);
+      },
+    );
+  }
 
   testWidgets(
     'online automatic picker can wait longer than local preflight and restore origin',

@@ -253,6 +253,7 @@ class PlayerRouteExtra {
     this.episode,
     this.selectedSource,
     this.sourceResolution,
+    this.autoSelectEpisodeSource = false,
   });
   final MultimediaItem item;
   final String videoUrl;
@@ -260,6 +261,7 @@ class PlayerRouteExtra {
   final Episode? episode;
   final StreamResult? selectedSource;
   final Future<List<StreamResult>>? sourceResolution;
+  final bool autoSelectEpisodeSource;
 }
 
 class ViewAllRouteExtra {
@@ -510,6 +512,7 @@ class PlayerRoute extends _AppGoRouteData with $PlayerRoute {
       episode: $extra.episode,
       selectedSource: $extra.selectedSource,
       sourceResolution: $extra.sourceResolution,
+      autoSelectEpisodeSource: $extra.autoSelectEpisodeSource,
     );
   }
 }

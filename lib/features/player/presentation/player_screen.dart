@@ -51,6 +51,7 @@ class PlayerScreen extends ConsumerStatefulWidget {
   final Episode? episode;
   final StreamResult? selectedSource;
   final Future<List<StreamResult>>? sourceResolution;
+  final bool autoSelectEpisodeSource;
 
   const PlayerScreen({
     super.key,
@@ -60,6 +61,7 @@ class PlayerScreen extends ConsumerStatefulWidget {
     this.episode,
     this.selectedSource,
     this.sourceResolution,
+    this.autoSelectEpisodeSource = false,
   });
 
   @override
@@ -313,6 +315,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
         episode: widget.episode,
         selectedSource: widget.selectedSource,
         sourceResolution: widget.sourceResolution,
+        autoSelectEpisodeSource: widget.autoSelectEpisodeSource,
         videoViewController: _videoViewController,
         localPlaybackReady: localPlaybackReady,
       );

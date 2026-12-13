@@ -15,6 +15,7 @@ import 'package:animewitcher/features/details/presentation/playback_launcher.dar
 import 'package:animewitcher/features/player/presentation/player_episode_rows.dart';
 import 'package:animewitcher/features/library/presentation/history_provider.dart';
 import 'package:animewitcher/features/player/presentation/player_controller_base.dart';
+import 'package:animewitcher/features/settings/presentation/general_settings_provider.dart';
 import 'package:animewitcher/features/settings/presentation/player_settings_provider.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
@@ -428,6 +429,16 @@ class _Catalog extends AnimeWitcherProvider {
   int scheduleCalls = 0;
   int streamCalls = 0;
   Completer<List<StreamResult>>? pendingStreams;
+  final sourceRequests = <String>[];
+  final extractions = <String>[];
+  final results = <String, Future<List<StreamResult>>>{};
+  List<StreamResult> choices = const [];
+  @override
+  Future<List<StreamResult>> loadStreamSources(String url) async {
+    sourceRequests.add(url);
+    return choices;
+  }
+
   @override
   String get packageName => 'test.catalog';
   @override
@@ -462,7 +473,9 @@ class _Catalog extends AnimeWitcherProvider {
   @override
   Future<List<StreamResult>> loadStreams(String url) {
     streamCalls++;
-    return pendingStreams?.future ??
+    extractions.add(url);
+    return results[url] ??
+        pendingStreams?.future ??
         Future.error(StateError('Local playback must not resolve sources'));
   }
 
@@ -486,6 +499,14 @@ class _Extensions extends ExtensionManager {
   final _Catalog catalog;
   @override
   List<AnimeWitcherProvider> build() => [catalog];
+}
+
+class _Automatic extends GeneralSettingsNotifier {
+  @override
+  GeneralSettings build() => const GeneralSettings(
+    autoSelectStreamSource: true,
+    streamServerPriority: ['First', 'Second'],
+  );
 }
 
 class _Settings extends PlayerSettingsNotifier {
@@ -689,6 +710,7 @@ void main() {
         extensionManagerProvider.overrideWith(() => _Extensions(catalog)),
         activeProviderProvider.overrideWithValue(catalog),
         playerSettingsProvider.overrideWith(_Settings.new),
+        generalSettingsProvider.overrideWith(_Automatic.new),
         animeDataSourceSettingsProvider.overrideWith(_ArtworkSettings.new),
         settingsRepositoryProvider.overrideWithValue(_SettingsRepository()),
         historyRepositoryProvider.overrideWithValue(history),
@@ -743,6 +765,201 @@ void main() {
     player.advance(const Duration(seconds: 5));
     await flush();
   }
+
+  group('startup server', () {
+    const first = StreamResult(
+      url: 'https://video.test/link-a',
+      source: 'First',
+      requiresResolution: true,
+    );
+    const link = StreamResult(
+      url: 'https://video.test/link-b',
+      source: 'Second',
+      requiresResolution: true,
+    );
+    const fallback = StreamResult(
+      url: 'https://video.test/selected.mp4',
+      source: 'Second',
+    );
+
+    Future<void> start(Future<List<StreamResult>> firstResult) {
+      final episode = _episode(1);
+      player.value = player.value.copyWith(
+        duration: const Duration(minutes: 24),
+      );
+      return controller.init(
+        player: player,
+        item: _item([episode]),
+        videoUrl: episode.url,
+        episode: episode,
+        selectedSource: first,
+        sourceResolution: firstResult,
+      );
+    }
+
+    Future<void> startAutomatic() {
+      final episode = _episode(1);
+      return controller.init(
+        player: player,
+        item: _item([episode]),
+        videoUrl: episode.url,
+        episode: episode,
+        autoSelectEpisodeSource: true,
+      );
+    }
+
+    test(
+      'pre-init, local files and remote URLs do not offer a picker',
+      () async {
+        expect(controller.canChooseEpisodeSource, isFalse);
+        final episode = _episode(1);
+        for (final (provider, url) in [
+          ('Local', fallback.url),
+          ('Remote', fallback.url),
+          (catalog.packageName, '/saved/episode.mp4'),
+        ]) {
+          await controller.init(
+            player: player,
+            item: _item([episode]).copyWith(provider: provider),
+            videoUrl: url,
+            episode: episode,
+            selectedSource: fallback,
+          );
+          expect(controller.canChooseEpisodeSource, isFalse);
+          expect(await controller.episodeSources(), isEmpty);
+        }
+        expect(catalog.sourceRequests, isEmpty);
+      },
+    );
+
+    test(
+      'automatic priority and fallback still apply until a manual choice',
+      () async {
+        catalog.choices = [link, first];
+        catalog.results[first.url] = Future.value(const []);
+        catalog.results[link.url] = Future.value([fallback]);
+        await startAutomatic();
+        expect(catalog.extractions, [first.url, link.url]);
+        expect(player.opened, [fallback.url]);
+        expect(controller.currentState.currentStream?.refreshUrl, link.url);
+      },
+    );
+
+    test(
+      'empty automatic inventory reopens choices on the same episode',
+      () async {
+        await startAutomatic();
+        expect(controller.currentState.errorMessage, isNotEmpty);
+        expect(controller.canChooseEpisodeSource, isTrue);
+        catalog.choices = [fallback];
+        final retry = (await controller.episodeSources()).single;
+        expect(await controller.switchToSource(retry), isTrue);
+        expect(player.opened, [fallback.url]);
+        expect(controller.currentState.errorMessage, isNull);
+        expect(controller.currentState.activeEpisodeUrl, 'episode-1');
+        expect(
+          container.read(generalSettingsProvider).autoSelectStreamSource,
+          isTrue,
+        );
+      },
+    );
+
+    for (final failLate in [false, true]) {
+      test(
+        'B supersedes automatic A without new probes (error=$failLate)',
+        () async {
+          final pending = Completer<List<StreamResult>>();
+          catalog.choices = [link, first];
+          catalog.results[first.url] = pending.future;
+          catalog.results[link.url] = Future.value([fallback]);
+          final initial = startAutomatic();
+          await flush();
+          expect(controller.canChooseEpisodeSource, isTrue);
+          expect(catalog.extractions, [first.url]);
+          final choices = await controller.episodeSources();
+          expect(catalog.sourceRequests, ['episode-1']);
+          expect(await controller.switchToSource(choices.first), isTrue);
+          if (failLate) {
+            pending.completeError(StateError('A failed late'));
+          } else {
+            pending.complete(const [
+              StreamResult(url: 'https://video.test/late.mp4', source: 'First'),
+            ]);
+          }
+          await initial;
+          expect(player.opened, [fallback.url]);
+          expect(catalog.extractions, [first.url, link.url]);
+          expect(controller.currentState.currentStream, same(fallback));
+          expect(controller.currentState.errorMessage, isNull);
+          expect(
+            container.read(generalSettingsProvider).autoSelectStreamSource,
+            isTrue,
+          );
+          expect(container.read(generalSettingsProvider).streamServerPriority, [
+            'First',
+            'Second',
+          ]);
+        },
+      );
+    }
+
+    test('terminal failure can retry a previously empty list', () async {
+      await start(Future.value(const []));
+      expect(controller.currentState.errorMessage, isNotEmpty);
+      expect(await controller.episodeSources(), isEmpty);
+      catalog.choices = [link];
+      expect(await controller.episodeSources(), [link]);
+      expect(catalog.sourceRequests, ['episode-1', 'episode-1']);
+    });
+
+    test(
+      'a different server clears the blocking failure and resumes',
+      () async {
+        history.position = 42000;
+        await start(Future.value(const []));
+        expect(controller.currentState.errorMessage, isNotEmpty);
+        catalog.choices = [link];
+        final choice = (await controller.episodeSources()).single;
+        catalog.pendingStreams = Completer<List<StreamResult>>()
+          ..complete([first, fallback]);
+        expect(await controller.switchToSource(choice), isTrue);
+        expect(controller.currentState.errorMessage, isNull);
+        expect(controller.currentState.activeEpisodeUrl, 'episode-1');
+        expect(controller.currentState.streams, [fallback]);
+        expect(player.opened, [fallback.url]);
+        expect(player.seeks, [const Duration(seconds: 42)]);
+        expect(catalog.streamCalls, 1);
+      },
+    );
+
+    for (final failLate in [false, true]) {
+      test('manual choice owns late source result (error=$failLate)', () async {
+        final pending = Completer<List<StreamResult>>();
+        final initial = start(pending.future);
+        await flush();
+        expect(controller.currentState.activeEpisodeUrl, 'episode-1');
+        catalog.choices = [first, fallback];
+        final choice = (await controller.episodeSources()).last;
+        final before = controller.currentState.sourceSessionId;
+        expect(await controller.switchToSource(choice), isTrue);
+        expect(controller.currentState.sourceSessionId, isNot(before));
+        player.advance(const Duration(seconds: 5));
+        if (failLate) {
+          pending.completeError(StateError('obsolete'));
+        } else {
+          pending.complete(const [
+            StreamResult(url: 'https://video.test/late.mp4', source: 'First'),
+          ]);
+        }
+        await initial;
+        expect(controller.currentState.errorMessage, isNull);
+        expect(controller.currentState.currentStream, same(fallback));
+        expect(controller.currentState.streams, [fallback]);
+        expect(player.opened, [fallback.url]);
+        expect(catalog.sourceRequests, ['episode-1']);
+      });
+    }
+  });
 
   group('quality controller', () {
     const link = StreamResult(

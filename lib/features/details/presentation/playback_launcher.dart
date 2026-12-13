@@ -5,6 +5,7 @@ import 'package:riverpod_annotation/riverpod_annotation.dart';
 
 import '../../../core/domain/entity/multimedia_item.dart';
 import '../../../core/domain/stream_source_preferences.dart';
+import '../../../core/providers/device_info_provider.dart';
 import '../../../core/router/app_router.dart';
 import '../../../core/services/external_player_service.dart';
 import '../../../core/extensions/item_provider_resolution.dart';
@@ -688,6 +689,34 @@ class PlaybackLauncher {
       _ref
           .read(notificationServiceProvider)
           .showError('لم يتم العثور على مزود التشغيل.');
+      return;
+    }
+
+    // On the internal episode page a stalled automatic lookup must not
+    // trap the viewer behind a modal. Let the player own it so Settings can
+    // replace the pending server without popping the route or changing prefs.
+    if (preferredPlayer == null &&
+        preselectedSource == null &&
+        playerEpisode != null &&
+        playerItem.provider != 'Local' &&
+        playerItem.provider != 'Remote' &&
+        (playerItem.contentType == MultimediaContentType.anime ||
+            playerItem.contentType == MultimediaContentType.series) &&
+        _ref.read(generalSettingsProvider).autoSelectStreamSource &&
+        _ref.read(deviceProfileProvider).asData?.value.isTv == false) {
+      _recordEpisodeOpened(playerItem, playerEpisode);
+      if (!context.mounted || !launch.isCurrent) return;
+      await launch.push(
+        PlayerRoute(
+          $extra: PlayerRouteExtra(
+            item: playerItem,
+            videoUrl: localOrEpisodeUrl,
+            progressUrl: canonicalProgressUrl,
+            episode: playerEpisode,
+            autoSelectEpisodeSource: true,
+          ),
+        ),
+      );
       return;
     }
 

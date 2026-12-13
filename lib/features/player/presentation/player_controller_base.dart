@@ -21,6 +21,7 @@ import '../../../core/providers/anime_data_source_settings_provider.dart';
 
 import '../../details/presentation/downloaded_file_provider.dart';
 import '../../../core/domain/entity/multimedia_item.dart';
+import '../../../core/domain/stream_source_preferences.dart';
 import '../../../core/extensions/base_provider.dart';
 import '../../../core/extensions/item_provider_resolution.dart';
 import '../../../core/extensions/providers/anime3rb_provider.dart';
@@ -40,6 +41,7 @@ import 'episode_navigation.dart';
 import '../../details/presentation/stream_source_prefetch.dart';
 import '../../../core/utils/image_fallbacks.dart';
 import '../../../core/utils/stream_response_validator.dart';
+import '../../settings/presentation/general_settings_provider.dart';
 import '../../settings/presentation/player_settings_provider.dart';
 import '../../../core/services/local_proxy_service.dart';
 import '../../skip/data/intro_db_service.dart';
@@ -641,6 +643,7 @@ class PlayerController extends Notifier<PlayerState> {
   int _manualChoice = 0;
   int _previousStreamIndex = -1;
   int? _manualOpenSession;
+  List<StreamResult>? _startupSourceChoices;
   ({int session, String link, Future<List<StreamResult>> request})?
   _sourceExtraction;
 
@@ -766,6 +769,7 @@ class PlayerController extends Notifier<PlayerState> {
     _cancelBufferOverlayTimers();
     final nextSessionId = ++_sourceSessionSerial;
     _sourceExtraction = null;
+    _startupSourceChoices = null;
     _retireHealthProbeBatches();
     _cancelHlsMasterRequests();
     if (_skipSourceSession != null) _resetSkipDuration();
@@ -962,6 +966,7 @@ class PlayerController extends Notifier<PlayerState> {
     Episode? episode,
     StreamResult? selectedSource,
     Future<List<StreamResult>>? sourceResolution,
+    bool autoSelectEpisodeSource = false,
     VideoController? videoViewController,
     Future<void>? localPlaybackReady,
   }) async {
@@ -982,6 +987,7 @@ class PlayerController extends Notifier<PlayerState> {
     // The provider survives routes. Never reuse a previous route's source ID.
     final initialSourceSessionId = ++_sourceSessionSerial;
     _sourceExtraction = null;
+    _startupSourceChoices = null;
     _retireHealthProbeBatches();
     _cancelHlsMasterRequests();
     state = PlayerState(sourceSessionId: initialSourceSessionId);
@@ -1069,12 +1075,7 @@ class PlayerController extends Notifier<PlayerState> {
     final int openSessionId;
     if (selectedSource != null && !selectedSource.requiresResolution) {
       openSessionId = _beginSourceSession(resetAttempts: true);
-      state = state.copyWith(
-        streams: <StreamResult>[selectedSource],
-        currentStreamIndex: 0,
-      );
-      _setSourceAttemptsFromStreams(<StreamResult>[selectedSource]);
-      await _loadStreamAtIndex(0, sourceSessionId: openSessionId);
+      await _openStartupSource(selectedSource, openSessionId);
     } else {
       // Some picker entries are intermediate provider URLs. Preserve the
       // user's exact selection and let the provider resolve that one entry
@@ -1086,9 +1087,26 @@ class PlayerController extends Notifier<PlayerState> {
       await _initStream(
         forceNewSourceSession: false,
         sourceResolution: sourceResolution,
+        autoSelectEpisodeSource: autoSelectEpisodeSource,
       );
     }
+    await _applyStartupSettings(openSessionId, player);
+  }
+
+  Future<void> _openStartupSource(StreamResult source, int session) {
+    final streams = [source];
+    state = state.copyWith(
+      streams: streams,
+      currentStreamIndex: 0,
+      clearError: true,
+    );
+    _setSourceAttemptsFromStreams(streams);
+    return _loadStreamAtIndex(0, sourceSessionId: session);
+  }
+
+  Future<void> _applyStartupSettings(int openSessionId, Player player) async {
     if (!_isCurrentSourceSession(openSessionId) ||
+        state.errorMessage != null ||
         !identical(_player, player) ||
         state.uiPhase.kind == PlaybackUiPhaseKind.error) {
       return;
@@ -2802,6 +2820,7 @@ class PlayerController extends Notifier<PlayerState> {
         PlaybackUiPhaseKind.fetchingSources,
     bool forceNewSourceSession = true,
     Future<List<StreamResult>>? sourceResolution,
+    bool autoSelectEpisodeSource = false,
   }) async {
     // Any stream-level transition (new episode, source retry, manual
     // quality switch) should re-arm the next-episode overlay. Without
@@ -2833,6 +2852,7 @@ class PlayerController extends Notifier<PlayerState> {
     }
 
     if (await _handleSpecialProviders()) return;
+    if (!_isCurrentSourceSession(sourceSessionId)) return;
 
     final activeProvider = _resolveProvider();
     if (activeProvider == null) {
@@ -2847,8 +2867,9 @@ class PlayerController extends Notifier<PlayerState> {
 
     try {
       if (_videoUrl.isNotEmpty) {
-        final rawStreams =
-            await (sourceResolution ?? activeProvider.loadStreams(_videoUrl));
+        final rawStreams = autoSelectEpisodeSource
+            ? await _preferredEpisodeStreams(activeProvider, sourceSessionId)
+            : await (sourceResolution ?? activeProvider.loadStreams(_videoUrl));
         if (!_isCurrentSourceSession(sourceSessionId)) return;
         if (rawStreams.isNotEmpty) {
           // A source explicitly chosen in AnimeWitcher's picker must not be
@@ -2940,23 +2961,88 @@ class PlayerController extends Notifier<PlayerState> {
     return false;
   }
 
-  /// Every source this episode has — each quality from each server — as the
-  /// picker before playback lists them, so the player's quality menu can
-  /// offer them all rather than only the one that is playing. Shares the
-  /// picker's fetch, so opening it twice does not ask twice.
+  // The episode page owns auto-selection. A manual selection or another
+  // episode retires this session, including any remaining fallback requests.
+  Future<List<StreamResult>> _preferredEpisodeStreams(
+    AnimeWitcherProvider provider,
+    int session,
+  ) async {
+    final settings = ref.read(generalSettingsProvider);
+    final choices = await provider.loadStreamSources(_currentProgressUrl);
+    if (!_isCurrentSourceSession(session)) return const [];
+    _startupSourceChoices = choices;
+    try {
+      final selected = await resolvePreferredStreamSource(
+        choices,
+        qualityPriority: settings.streamQualityPriority,
+        serverPriority: settings.streamServerPriority,
+        resolveCandidate: (candidate) async {
+          if (!_isCurrentSourceSession(session)) return const [];
+          return _extractSource(provider, candidate.url, session);
+        },
+        tryNextOnError: (error) =>
+            error is! ProviderRateLimitException || error.canTryNextSource,
+      );
+      return selected == null ? const [] : [selected];
+    } finally {
+      if (_isCurrentSourceSession(session)) _startupSourceChoices = null;
+    }
+  }
+
+  AnimeWitcherProvider? get _episodeSourceProvider {
+    if (!_hasTransport ||
+        _item.provider == 'Remote' ||
+        _item.provider == 'Local' ||
+        AppUtils.isLocalFile(_videoUrl) ||
+        _currentProgressUrl.trim().isEmpty) {
+      return null;
+    }
+    return _resolveProvider();
+  }
+
+  bool get canChooseEpisodeSource => _episodeSourceProvider != null;
+
+  /// Server choices belong to the episode, not the current server token.
+  /// During recovery a previous empty response must not block Retry for the
+  /// lifetime of a warm cache entry. Normal playback keeps its cached list.
   Future<List<StreamResult>> episodeSources() async {
-    final provider = _resolveProvider();
-    final url = currentEpisodeUrl;
-    if (provider == null || url == null || url.isEmpty) {
-      return const <StreamResult>[];
+    final provider = _episodeSourceProvider;
+    if (provider == null) return const [];
+    final url = _currentProgressUrl;
+    final pending = _startupSourceChoices;
+    if (pending != null && pending.isNotEmpty) return pending;
+    if (!_hasConfirmedPlaybackFrame ||
+        state.errorMessage != null ||
+        state.uiPhase.kind == PlaybackUiPhaseKind.error) {
+      return provider.loadStreamSources(url);
     }
     return ref.read(streamSourcePrefetchProvider).sources(provider, url);
+  }
+
+  Future<List<StreamResult>> _extractSource(
+    AnimeWitcherProvider provider,
+    String link,
+    int session,
+  ) async {
+    final pending = _sourceExtraction;
+    if (pending != null && pending.session == session && pending.link == link) {
+      return pending.request;
+    }
+    final request = provider.loadStreams(link);
+    final extraction = (session: session, link: link, request: request);
+    _sourceExtraction = extraction;
+    try {
+      return await request;
+    } finally {
+      if (_sourceExtraction == extraction) _sourceExtraction = null;
+    }
   }
 
   /// Switches playback to [source] from the quality menu, keeping the
   /// position. A source that is only a server link is resolved to a playable
   /// stream first, the same way the picker does when one is chosen.
   Future<bool> switchToSource(StreamResult source) async {
+    if (!_hasTransport) return false;
     var sourceSessionId = state.sourceSessionId;
     if (!_isCurrentSourceSession(sourceSessionId)) return false;
     final choice = ++_manualChoice;
@@ -2967,23 +3053,7 @@ class PlayerController extends Notifier<PlayerState> {
       if (provider == null) return false;
       final List<StreamResult> streams;
       try {
-        final inFlight = _sourceExtraction;
-        final extraction =
-            inFlight != null &&
-                inFlight.session == sourceSessionId &&
-                inFlight.link == source.url
-            ? inFlight
-            : (
-                session: sourceSessionId,
-                link: source.url,
-                request: provider.loadStreams(source.url),
-              );
-        _sourceExtraction = extraction;
-        try {
-          streams = await extraction.request;
-        } finally {
-          if (_sourceExtraction == extraction) _sourceExtraction = null;
-        }
+        streams = await _extractSource(provider, source.url, sourceSessionId);
       } catch (error) {
         if (kDebugMode) _debugPrint('Error switching streams: $error');
         return false;
@@ -3000,10 +3070,22 @@ class PlayerController extends Notifier<PlayerState> {
       if (candidate == null) return false;
       playable = candidate;
     }
-    // Supersede an initial open, recovery probes or a second choice while
-    // opening. Normal confirmed switches retain their existing session.
-    if (!_hasConfirmedPlaybackFrame ||
-        _manualOpenSession == sourceSessionId ||
+    // A failed or pending first open has no playing stream to revert to.
+    // Replace its attempts and use the normal startup/resume path, including
+    // the settings skipped by the now-superseded init().
+    if (!_hasConfirmedPlaybackFrame) {
+      final player = _player;
+      sourceSessionId = _beginSourceSession(resetAttempts: true);
+      await _openStartupSource(playable, sourceSessionId);
+      await _applyStartupSettings(sourceSessionId, player);
+      return choice == _manualChoice &&
+          _isCurrentSourceSession(sourceSessionId) &&
+          state.errorMessage == null &&
+          state.uiPhase.kind != PlaybackUiPhaseKind.error;
+    }
+    // Supersede recovery probes or a second choice while opening. Normal
+    // confirmed switches retain their existing session.
+    if (_manualOpenSession == sourceSessionId ||
         (_healthProbeBatches?.isNotEmpty ?? false)) {
       sourceSessionId = _beginSourceSession();
     }
@@ -4789,6 +4871,7 @@ class PlayerController extends Notifier<PlayerState> {
     _userSeek = null;
     final closingSession = ++_sourceSessionSerial;
     _sourceExtraction = null;
+    _startupSourceChoices = null;
     _retireHealthProbeBatches();
     _cancelHlsMasterRequests();
     _nextEpisodeOverlayLookup = null;
