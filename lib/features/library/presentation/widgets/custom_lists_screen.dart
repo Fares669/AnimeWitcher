@@ -10,6 +10,7 @@ import 'package:flutter/services.dart' show HapticFeedback;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../core/domain/entity/multimedia_item.dart';
+import '../../../../core/services/notification_service.dart';
 import '../../../../core/utils/catalog_text_direction.dart';
 import '../../../../core/utils/localized_text.dart';
 import '../../../../shared/widgets/app_page_header.dart';
@@ -131,11 +132,17 @@ class CustomListsScreen extends ConsumerWidget {
     final snapshot = ref.watch(customListsProvider);
     final lists = scope == null ? null : snapshot.asData?.value;
     final colors = Theme.of(context).colorScheme;
+    final appBar = _listPageHeader(
+      context,
+      appText(context, english: 'My lists', arabic: 'قوائمي'),
+    );
+    final topInset =
+        MediaQuery.paddingOf(context).top + appBar.preferredSize.height;
     final listView = lists == null || lists.isEmpty
         ? null
         : ListView.separated(
             physics: const AlwaysScrollableScrollPhysics(),
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 98),
+            padding: EdgeInsets.fromLTRB(16, topInset + 12, 16, 98),
             itemCount: lists.length,
             separatorBuilder: (_, _) => const SizedBox(height: 8),
             itemBuilder: (context, index) {
@@ -186,10 +193,8 @@ class CustomListsScreen extends ConsumerWidget {
             },
           );
     return Scaffold(
-      appBar: _listPageHeader(
-        context,
-        appText(context, english: 'My lists', arabic: 'قوائمي'),
-      ),
+      extendBodyBehindAppBar: true,
+      appBar: appBar,
       floatingActionButton: scope == null || lists == null || lists.isEmpty
           ? null
           : FloatingActionButton.extended(
@@ -201,50 +206,60 @@ class CustomListsScreen extends ConsumerWidget {
               label: Text(_newListLabel(context)),
             ),
       body: scope == null
-          ? _ListNotice(
-              icon: Icons.lock_outline_rounded,
-              title: appText(
-                context,
-                english: 'Your lists are not available right now',
-                arabic: 'قوائمك غير متاحة الآن',
-              ),
-              description: appText(
-                context,
-                english:
-                    'Your lists appear with your account and the AnimeWitcher catalog.',
-                arabic: 'تظهر قوائمك مع حسابك وكتالوج AnimeWitcher.',
+          ? Padding(
+              padding: EdgeInsets.only(top: topInset),
+              child: _ListNotice(
+                icon: Icons.lock_outline_rounded,
+                title: appText(
+                  context,
+                  english: 'Your lists are not available right now',
+                  arabic: 'قوائمك غير متاحة الآن',
+                ),
+                description: appText(
+                  context,
+                  english:
+                      'Your lists appear with your account and the AnimeWitcher catalog.',
+                  arabic: 'تظهر قوائمك مع حسابك وكتالوج AnimeWitcher.',
+                ),
               ),
             )
           : lists == null
-          ? _loadState(
-              context,
-              snapshot,
-              onRetry: () => ref.invalidate(customListsProvider),
+          ? Padding(
+              padding: EdgeInsets.only(top: topInset),
+              child: _loadState(
+                context,
+                snapshot,
+                onRetry: () => ref.invalidate(customListsProvider),
+              ),
             )
           : lists.isEmpty
-          ? _ListNotice(
-              icon: Icons.collections_bookmark_outlined,
-              title: appText(
-                context,
-                english: 'No custom lists yet',
-                arabic: 'ما عندك قوائم مخصصة',
-              ),
-              description: appText(
-                context,
-                english: 'Collect the anime you like.',
-                arabic: 'اجمع الأنميات اللي تحبها.',
-              ),
-              action: FilledButton.icon(
-                key: const ValueKey('custom-list-create'),
-                onPressed: () => _editList(context, ref, scope),
-                icon: const Icon(Icons.add_rounded),
-                label: Text(_newListLabel(context)),
+          ? Padding(
+              padding: EdgeInsets.only(top: topInset),
+              child: _ListNotice(
+                icon: Icons.collections_bookmark_outlined,
+                title: appText(
+                  context,
+                  english: 'No custom lists yet',
+                  arabic: 'ما عندك قوائم مخصصة',
+                ),
+                description: appText(
+                  context,
+                  english: 'Collect the anime you like.',
+                  arabic: 'اجمع الأنميات اللي تحبها.',
+                ),
+                action: FilledButton.icon(
+                  key: const ValueKey('custom-list-create'),
+                  onPressed: () => _editList(context, ref, scope),
+                  icon: const Icon(Icons.add_rounded),
+                  label: Text(_newListLabel(context)),
+                ),
               ),
             )
           : SafeArea(
               top: false,
               child: scope.isSynced
                   ? RefreshIndicator(
+                      edgeOffset: topInset,
                       onRefresh: () => ref
                           .read(customListsProvider.notifier)
                           .refreshFromServer(scope),
@@ -400,20 +415,15 @@ class _CustomListContentsScreenState
           .read(customListsProvider.notifier)
           .removeTitle(owner, list.id, item);
       if (!mounted) return;
-      final messenger = ScaffoldMessenger.maybeOf(context);
-      messenger?.hideCurrentSnackBar();
-      messenger?.showSnackBar(
-        SnackBar(
-          content: Text(
+      ref
+          .read(notificationServiceProvider)
+          .showSuccess(
             appText(
               context,
-              english: 'Removed ${item.title} from list',
-              arabic: 'تمت إزالة ${item.title} من القائمة',
+              english: 'Removed ${item.title} from ${list.name}',
+              arabic: 'تم حذف ${item.title} من ${list.name}',
             ),
-          ),
-          duration: const Duration(seconds: 2),
-        ),
-      );
+          );
     } catch (error) {
       if (mounted) _showListError(context, error);
     } finally {
@@ -429,44 +439,48 @@ class _CustomListContentsScreenState
     final rows = owned ? snapshot.asData?.value : null;
     final list = rows == null ? null : customListById(rows, widget.listId);
     final colors = Theme.of(context).colorScheme;
-    return Scaffold(
-      appBar: _listPageHeader(
-        context,
-        list?.name ??
-            appText(context, english: 'Custom list', arabic: 'قائمة مخصصة'),
-        actions: [
-          if (list != null)
-            PopupMenuButton<_ListAction>(
-              key: const ValueKey('custom-list-actions'),
-              tooltip: appText(
-                context,
-                english: 'List options',
-                arabic: 'خيارات القائمة',
-              ),
-              itemBuilder: (menu) => [
-                PopupMenuItem(
-                  value: _ListAction.edit,
-                  child: Text(_editListLabel(menu)),
-                ),
-                PopupMenuItem(
-                  value: _ListAction.delete,
-                  child: Text(_deleteListLabel(menu)),
-                ),
-              ],
-              onSelected: (action) {
-                if (!_ownsScope(ref.read(customListScopeProvider), owner)) {
-                  return;
-                }
-                switch (action) {
-                  case _ListAction.edit:
-                    _editList(context, ref, owner, list: list);
-                  case _ListAction.delete:
-                    unawaited(_delete(list));
-                }
-              },
+    final appBar = _listPageHeader(
+      context,
+      list?.name ??
+          appText(context, english: 'Custom list', arabic: 'قائمة مخصصة'),
+      actions: [
+        if (list != null)
+          PopupMenuButton<_ListAction>(
+            key: const ValueKey('custom-list-actions'),
+            tooltip: appText(
+              context,
+              english: 'List options',
+              arabic: 'خيارات القائمة',
             ),
-        ],
-      ),
+            itemBuilder: (menu) => [
+              PopupMenuItem(
+                value: _ListAction.edit,
+                child: Text(_editListLabel(menu)),
+              ),
+              PopupMenuItem(
+                value: _ListAction.delete,
+                child: Text(_deleteListLabel(menu)),
+              ),
+            ],
+            onSelected: (action) {
+              if (!_ownsScope(ref.read(customListScopeProvider), owner)) {
+                return;
+              }
+              switch (action) {
+                case _ListAction.edit:
+                  _editList(context, ref, owner, list: list);
+                case _ListAction.delete:
+                  unawaited(_delete(list));
+              }
+            },
+          ),
+      ],
+    );
+    final topInset =
+        MediaQuery.paddingOf(context).top + appBar.preferredSize.height;
+    return Scaffold(
+      extendBodyBehindAppBar: true,
+      appBar: appBar,
       floatingActionButton: list == null
           ? null
           : FloatingActionButton.extended(
@@ -480,30 +494,39 @@ class _CustomListContentsScreenState
               ),
             ),
       body: !owned
-          ? _ListNotice(
-              icon: Icons.lock_outline_rounded,
-              title: _scopeChangedTitle(context),
-              description: _scopeChangedHint(context),
+          ? Padding(
+              padding: EdgeInsets.only(top: topInset),
+              child: _ListNotice(
+                icon: Icons.lock_outline_rounded,
+                title: _scopeChangedTitle(context),
+                description: _scopeChangedHint(context),
+              ),
             )
           : rows == null
-          ? _loadState(
-              context,
-              snapshot,
-              onRetry: () => ref.invalidate(customListsProvider),
+          ? Padding(
+              padding: EdgeInsets.only(top: topInset),
+              child: _loadState(
+                context,
+                snapshot,
+                onRetry: () => ref.invalidate(customListsProvider),
+              ),
             )
           : list == null
-          ? _ListNotice(
-              icon: Icons.collections_bookmark_outlined,
-              title: appText(
-                context,
-                english: 'This list no longer exists',
-                arabic: 'القائمة لم تعد موجودة',
+          ? Padding(
+              padding: EdgeInsets.only(top: topInset),
+              child: _ListNotice(
+                icon: Icons.collections_bookmark_outlined,
+                title: appText(
+                  context,
+                  english: 'This list no longer exists',
+                  arabic: 'القائمة لم تعد موجودة',
+                ),
               ),
             )
           : SafeArea(
               top: false,
               child: CatalogBody(
-                topInset: 12,
+                topInset: topInset,
                 bottomPadding: 100,
                 itemsHaveRepaintBoundaries: true,
                 onRefresh: owner.isSynced

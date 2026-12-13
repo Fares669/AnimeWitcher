@@ -7,6 +7,7 @@ import 'package:animewitcher/core/extensions/base_provider.dart';
 import 'package:animewitcher/core/extensions/extension_manager.dart';
 import 'package:animewitcher/core/providers/device_info_provider.dart';
 import 'package:animewitcher/core/services/artwork_fallback_service.dart';
+import 'package:animewitcher/core/services/notification_service.dart';
 import 'package:animewitcher/core/storage/library_category.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/core/theme/app_theme.dart';
@@ -493,6 +494,17 @@ void main() {
     (t) async {
       final fx = await _open(t);
       await _tap(t, _action('open-custom-lists'));
+      expect(
+        t
+            .widget<Scaffold>(
+              find.descendant(
+                of: find.byType(CustomListsScreen),
+                matching: find.byType(Scaffold),
+              ),
+            )
+            .extendBodyBehindAppBar,
+        isTrue,
+      );
       expect(find.text('ما عندك قوائم مخصصة'), findsOneWidget);
       await _tap(t, _action('custom-list-create'));
       await t.enterText(_action('custom-list-name'), _listName);
@@ -507,6 +519,17 @@ void main() {
       expect(find.text('قوائمك محفوظة على هذا الجهاز.'), findsNothing);
       await _newList(t, 'مانجا خفيفة', description: 'قراءة قبل النوم');
       await _tap(t, find.text(_listName));
+      expect(
+        t
+            .widget<Scaffold>(
+              find.descendant(
+                of: find.byType(CustomListContentsScreen),
+                matching: find.byType(Scaffold),
+              ),
+            )
+            .extendBodyBehindAppBar,
+        isTrue,
+      );
       // The page header displays the list's own name without a top summary card.
       expect(find.text(_listName), findsOneWidget);
       expect(find.text('قائمة مخصصة'), findsNothing);
@@ -559,10 +582,17 @@ void main() {
       await _tap(t, _action('custom-list-save'));
       expect(find.text('سهرة الأنمي'), findsOneWidget);
 
-      // Long-pressing an anime card immediately removes it from the list.
+      // Long-pressing an anime card immediately removes it and shows a unified
+      // NotificationService pill toast (matching Recent Watched).
       await t.longPress(
         find.byKey(const ValueKey('https://animewitcher.com/watch/fictional-mountain')),
       );
+      await t.pump();
+      final toasts = fx.container.read(notificationServiceProvider).toasts;
+      expect(toasts, isNotEmpty);
+      expect(toasts.last.type, ToastType.success);
+      expect(toasts.last.message, 'تم حذف $_animeName من سهرة الأنمي');
+      await t.pump(const Duration(seconds: 2));
       await t.pumpAndSettle();
       expect(find.text('إزالة الأنمي؟'), findsNothing);
       expect(_posterCard(_animeName), findsNothing);
