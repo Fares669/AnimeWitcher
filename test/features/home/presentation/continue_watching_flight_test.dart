@@ -276,35 +276,35 @@ Rect? _clip(WidgetTester t) {
       .outerRect;
 }
 
+Future<List<int>> _pixels(WidgetTester t, Rect slot) async {
+  final boundary = t.renderObject<RenderRepaintBoundary>(find.byKey(_screen));
+  final layer = boundary.debugLayer! as OffsetLayer;
+  return (await t.runAsync(() async {
+    final image = await layer.toImage(slot);
+    try {
+      final bytes = (await image.toByteData(
+        format: ui.ImageByteFormat.rawRgba,
+      ))!;
+      return bytes.buffer.asUint32List(
+        bytes.offsetInBytes,
+        bytes.lengthInBytes ~/ 4,
+      );
+    } finally {
+      image.dispose();
+    }
+  }))!;
+}
+
 // Inspect the layer actually presented, not the source's opacity: disposal can
 // restore the render object after painting a blank frame. The first pump must
 // cross 250 ms, not land exactly on it and give the route an extra build.
 Future<void> _expectLanding(WidgetTester t, Rect slot, {int step = 8}) async {
-  Future<List<int>> frame() async {
-    final boundary = t.renderObject<RenderRepaintBoundary>(find.byKey(_screen));
-    final layer = boundary.debugLayer! as OffsetLayer;
-    return (await t.runAsync(() async {
-      final image = await layer.toImage(slot);
-      try {
-        final bytes = (await image.toByteData(
-          format: ui.ImageByteFormat.rawRgba,
-        ))!;
-        return bytes.buffer.asUint32List(
-          bytes.offsetInBytes,
-          bytes.lengthInBytes ~/ 4,
-        );
-      } finally {
-        image.dispose();
-      }
-    }))!;
-  }
-
   expect(_clip(t), isNotNull);
   await t.pump(Duration(milliseconds: step));
   expect(_clip(t), isNull);
-  final landed = await frame();
+  final landed = await _pixels(t, slot);
   await t.pump(Duration(milliseconds: step));
-  final next = await frame();
+  final next = await _pixels(t, slot);
   expect(
     next.any((pixel) => pixel != next.first),
     isTrue,
@@ -329,6 +329,51 @@ enum _Reorder {
 }
 
 void main() {
+  testWidgets('Home resume: late progress appears on the returning card', (
+    t,
+  ) async {
+    final j = _Journey();
+    await j.mount(t);
+    Finder progress(String title) => find.descendant(
+      of: _face(title),
+      matching: find.byType(LinearProgressIndicator),
+    );
+    final middle = Rect.fromCenter(
+      center: t.getCenter(progress(_neighbor.item.title)),
+      width: 8,
+      height: 2,
+    );
+    final old = await _pixels(t, middle);
+    await j.open(t);
+    await t.pumpAndSettle();
+    await t.binding.handlePopRoute();
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 196));
+    final lift = find.byKey(const ValueKey('card-flight-lift'));
+    expect(lift, findsOneWidget);
+
+    // Updating while the face is already retained must refresh its pixels,
+    // not just the hidden indicator's value. The bar crosses its midpoint.
+    j.feed.publish([_updated, _neighbor]);
+    await t.pump(const Duration(milliseconds: 13));
+    await t.pump(const Duration(milliseconds: 38));
+    expect(lift, findsOneWidget);
+    final bar = progress(_title);
+    expect(t.widget<LinearProgressIndicator>(bar).value, .72);
+    expect(t.getCenter(bar), middle.center);
+    final approaching = await _pixels(t, middle);
+    await t.pump(const Duration(milliseconds: 11));
+    expect(lift, findsNothing);
+    final landed = await _pixels(t, middle);
+    expect(listEquals(old, landed), isFalse);
+    expect(
+      listEquals(approaching, landed),
+      isTrue,
+      reason: 'The lifted card still shows the previous progress',
+    );
+    await t.pumpAndSettle();
+  });
+
   testWidgets(
     'Home resume: interrupted lifts release before reopening the same card',
     (t) async {
