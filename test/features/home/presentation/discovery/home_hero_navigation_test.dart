@@ -18,6 +18,7 @@ import 'package:animewitcher/features/settings/presentation/general_settings_pro
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -192,6 +193,30 @@ Future<void> _settleRoute(WidgetTester t) async {
 }
 
 void main() {
+  testWidgets('hover keeps the Home Play control and its focus node mounted', (
+    tester,
+  ) async {
+    final router = await _mount(tester);
+    final hero = find.byType(HomeHeroCarousel);
+    final play = tester.renderObject(_playLabel());
+    final focus = Focus.of(tester.element(_playLabel()));
+    final pointer = await tester.createGesture(kind: PointerDeviceKind.mouse);
+
+    await pointer.addPointer(location: tester.getCenter(hero));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 87));
+    expect(tester.renderObject(_playLabel()), same(play));
+    expect(Focus.of(tester.element(_playLabel())), same(focus));
+    await pointer.removePointer();
+    await tester.pumpAndSettle();
+    expect(Focus.of(tester.element(_playLabel())), same(focus));
+
+    await tester.tap(_playLabel());
+    await _settleRoute(tester);
+    expect(_opened(router)?.item, same(_hero));
+    expect(_opened(router)?.autoPlay, isTrue);
+  });
+
   testWidgets(
     '290 transparent Home hero Play does not intercept a normal poster content tap',
     (t) async {

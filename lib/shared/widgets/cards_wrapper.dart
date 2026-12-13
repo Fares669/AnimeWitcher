@@ -96,7 +96,9 @@ class _CardsWrapperState extends State<CardsWrapper>
     final isDpad =
         FocusManager.instance.highlightMode == FocusHighlightMode.traditional;
     final shouldScale = _isHovered || (_isFocused && !isDpad);
-    if (shouldScale) {
+    // Fixed-size banners still pause on hover. Inserting a no-op scale
+    // transition here would remount their Play button on first entry.
+    if (shouldScale && widget.scaleFactor != 1) {
       _ensureController();
       _controller!.forward();
     } else {
@@ -170,6 +172,12 @@ class _CardsWrapperState extends State<CardsWrapper>
       CardFlight.run(context, widget.onTap, identity: widget.key);
 
   void _onHover(bool isHovered) {
+    // A fixed banner has no hover chrome; still refresh a focused card's
+    // keyboard border or let an existing transition return to rest.
+    if (widget.scaleFactor == 1 && !_isFocused && _controller == null) {
+      _isHovered = isHovered;
+      return;
+    }
     setState(() {
       _isHovered = isHovered;
     });
