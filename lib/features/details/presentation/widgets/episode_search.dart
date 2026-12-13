@@ -40,6 +40,7 @@ class EpisodeSearchButton extends StatefulWidget {
 class _EpisodeSearchButtonState extends State<EpisodeSearchButton> {
   final _controller = TextEditingController();
   final _focusNode = FocusNode();
+  final _launcherFocus = FocusNode(debugLabel: 'Episode search launcher');
   bool _open = false;
 
   ValueNotifier<String> get _query => widget.query ?? episodeSearchQuery;
@@ -47,15 +48,6 @@ class _EpisodeSearchButtonState extends State<EpisodeSearchButton> {
   @override
   void initState() {
     super.initState();
-    _focusNode.onKeyEvent = (node, event) {
-      if (event is KeyDownEvent &&
-          event.logicalKey == LogicalKeyboardKey.escape &&
-          _open) {
-        _close();
-        return KeyEventResult.handled;
-      }
-      return KeyEventResult.ignored;
-    };
     _controller.text = _query.value;
     _open = _controller.text.isNotEmpty;
     _focusNode.addListener(_onFocusChanged);
@@ -88,6 +80,7 @@ class _EpisodeSearchButtonState extends State<EpisodeSearchButton> {
     _query.removeListener(_onQueryChanged);
     _focusNode.removeListener(_onFocusChanged);
     _focusNode.dispose();
+    _launcherFocus.dispose();
     _controller.dispose();
     super.dispose();
   }
@@ -102,10 +95,12 @@ class _EpisodeSearchButtonState extends State<EpisodeSearchButton> {
     }
   }
 
-  void _close() {
+  void _close({bool restoreLauncherFocus = false}) {
     _controller.clear();
     _query.value = '';
     setState(() => _open = false);
+    // FocusNode defers the request until the collapsed button is mounted.
+    if (restoreLauncherFocus) _launcherFocus.requestFocus();
   }
 
   @override
@@ -131,7 +126,20 @@ class _EpisodeSearchButtonState extends State<EpisodeSearchButton> {
       child: ConstrainedBox(
         constraints: BoxConstraints(minHeight: height),
         child: _open
-            ? _buildField(context, colors, label, height)
+            ? Focus(
+                canRequestFocus: false,
+                skipTraversal: true,
+                includeSemantics: false,
+                onKeyEvent: (_, event) {
+                  if (event is KeyDownEvent &&
+                      event.logicalKey == LogicalKeyboardKey.escape) {
+                    _close(restoreLauncherFocus: true);
+                    return KeyEventResult.handled;
+                  }
+                  return KeyEventResult.ignored;
+                },
+                child: _buildField(context, colors, label, height),
+              )
             : Tooltip(
                 message: label,
                 child: Semantics(
@@ -142,6 +150,7 @@ class _EpisodeSearchButtonState extends State<EpisodeSearchButton> {
                     shape: const CircleBorder(),
                     clipBehavior: Clip.antiAlias,
                     child: InkWell(
+                      focusNode: _launcherFocus,
                       onTap: () {
                         setState(() => _open = true);
                         _focusNode.requestFocus();
