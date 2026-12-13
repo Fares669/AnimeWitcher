@@ -844,6 +844,8 @@ class _ListEditor extends ConsumerStatefulWidget {
 
 class _ListEditorState extends ConsumerState<_ListEditor> {
   final _form = GlobalKey<FormState>();
+  final _nameFieldAnchor = GlobalKey();
+  final _nameFocus = FocusNode(debugLabel: 'Custom list name');
   late final _name = TextEditingController(text: widget.list?.name);
   late final _description = TextEditingController(
     text: widget.list?.description,
@@ -852,7 +854,22 @@ class _ListEditorState extends ConsumerState<_ListEditor> {
   String? _error;
 
   Future<void> _save() async {
-    if (_saving || _form.currentState?.validate() != true) return;
+    if (_saving) return;
+    if (_form.currentState?.validate() != true) {
+      _nameFocus.requestFocus();
+      // The inline error changes the field height. Reveal the complete field
+      // after layout, if the person is still correcting the name here.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted ||
+            ModalRoute.isCurrentOf(context) != true ||
+            !_nameFocus.hasFocus) {
+          return;
+        }
+        final field = _nameFieldAnchor.currentContext;
+        if (field != null) unawaited(Scrollable.ensureVisible(field));
+      });
+      return;
+    }
     setState(() {
       _saving = true;
       _error = null;
@@ -890,6 +907,7 @@ class _ListEditorState extends ConsumerState<_ListEditor> {
 
   @override
   void dispose() {
+    _nameFocus.dispose();
     _name.dispose();
     _description.dispose();
     super.dispose();
@@ -950,28 +968,32 @@ class _ListEditorState extends ConsumerState<_ListEditor> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            _field(
-              context,
-              label: appText(
+            KeyedSubtree(
+              key: _nameFieldAnchor,
+              child: _field(
                 context,
-                english: 'List name',
-                arabic: 'اسم القائمة',
-              ),
-              editor: (decoration, accent) => TextFormField(
-                key: const ValueKey('custom-list-name'),
-                controller: _name,
-                enabled: !_saving,
-                maxLength: customListNameLimit,
-                textInputAction: TextInputAction.next,
-                cursorColor: accent,
-                decoration: decoration,
-                validator: (value) => isCustomListNameValid(value ?? '')
-                    ? null
-                    : appText(
-                        context,
-                        english: 'Enter a list name',
-                        arabic: 'اكتب اسمًا للقائمة',
-                      ),
+                label: appText(
+                  context,
+                  english: 'List name',
+                  arabic: 'اسم القائمة',
+                ),
+                editor: (decoration, accent) => TextFormField(
+                  key: const ValueKey('custom-list-name'),
+                  controller: _name,
+                  focusNode: _nameFocus,
+                  enabled: !_saving,
+                  maxLength: customListNameLimit,
+                  textInputAction: TextInputAction.next,
+                  cursorColor: accent,
+                  decoration: decoration.copyWith(errorMaxLines: 3),
+                  validator: (value) => isCustomListNameValid(value ?? '')
+                      ? null
+                      : appText(
+                          context,
+                          english: 'Enter a list name',
+                          arabic: 'اكتب اسمًا للقائمة',
+                        ),
+                ),
               ),
             ),
             _field(

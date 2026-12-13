@@ -138,10 +138,12 @@ final class _BuiltInShelves extends Library {
 final class _Memory {
   final text = <String, String>{};
   final pickerInvocations = <String>[];
+  int writes = 0;
 
   CustomLibraryListStore get store => CustomLibraryListStore(
     readText: (key) => text[key],
     writeText: (key, value) async {
+      writes++;
       text[key] = value;
     },
   );
@@ -377,6 +379,109 @@ double _contrast(Color foreground, Color background) {
 
 void main() {
   setUpAll(loadArabicSurfaceFonts);
+
+  for (final (locale, light, name, draft, error) in [
+    (
+      const Locale('ar'),
+      Brightness.dark,
+      'مغامرات عطلة الأسبوع',
+      'وصف جاهز للاحتفاظ به عندما أكتب الاسم.',
+      'اكتب اسمًا للقائمة',
+    ),
+    (
+      const Locale('en'),
+      Brightness.light,
+      'Weekend Adventures',
+      'Keep this optional draft when I enter the name.',
+      'Enter a list name',
+    ),
+  ]) {
+    testWidgets(
+      'L518 custom list editor reveals invalid name from ${locale.languageCode}',
+      (t) async {
+        final fx = await _open(
+          t,
+          locale: locale,
+          size: const Size(320, 600),
+          textScale: 2,
+          brightness: light,
+        );
+        await _tap(t, _action('open-custom-lists'));
+        await _tap(t, _action('custom-list-create'));
+        final nameField = _action('custom-list-name');
+        final descriptionField = _action('custom-list-description');
+        final save = _action('custom-list-save');
+        final scroll = find.ancestor(
+          of: find.byType(Form),
+          matching: find.byWidgetPredicate(
+            (w) => w is Scrollable && w.axisDirection == AxisDirection.down,
+          ),
+        );
+        expect(scroll, findsOneWidget);
+        final description = find.descendant(
+          of: descriptionField,
+          matching: find.byType(EditableText),
+        );
+        final nameEditor = find.descendant(
+          of: nameField,
+          matching: find.byType(EditableText),
+        );
+        await t.enterText(descriptionField, draft);
+        t.view.viewInsets = const FakeViewPadding(bottom: 230);
+        await t.pumpAndSettle();
+        await t.ensureVisible(description);
+        await t.pumpAndSettle();
+        expect(
+          t.widget<EditableText>(description).focusNode.hasPrimaryFocus,
+          isTrue,
+        );
+        final startOffset = t.state<ScrollableState>(scroll).position.pixels;
+        expect(startOffset, greaterThan(0));
+        await _tap(t, save);
+
+        final validation = find.text(error);
+        expect(validation, findsOneWidget);
+        final truncated = t
+            .renderObject<RenderParagraph>(validation)
+            .didExceedMaxLines;
+        final viewport = t.getRect(scroll);
+        final message = t.getRect(validation);
+        final fullyVisible =
+            message.top >= viewport.top - 0.5 &&
+            message.bottom <= viewport.bottom + 0.5;
+        final focused = t
+            .widget<EditableText>(nameEditor)
+            .focusNode
+            .hasPrimaryFocus;
+        debugPrint(
+          'L518 ${locale.languageCode} offset=$startOffset viewport=$viewport '
+          'validation=$message fullyVisible=$fullyVisible truncated=$truncated focus=$focused '
+          'writes=${fx.memory.writes}',
+        );
+        await captureArabicSurface(t, _capture, 'L518-${locale.languageCode}');
+        expect(fx.memory.writes, 0, reason: 'Invalid data is never saved');
+        expect(
+          (focused, fullyVisible, truncated),
+          (true, true, false),
+          reason:
+              'Show the whole validation message and focus the required name',
+        );
+        expect(t.widget<EditableText>(description).controller.text, draft);
+        // Use the focused editor, not a second focus request in the test.
+        t.testTextInput.updateEditingValue(TextEditingValue(text: name));
+        await t.pumpAndSettle();
+        expect(t.widget<EditableText>(nameEditor).controller.text, name);
+        await _tap(t, save);
+        t.view.resetViewInsets();
+        await t.pumpAndSettle();
+        expect(find.byType(AlertDialog), findsNothing);
+        expect(find.widgetWithText(ListTile, name), findsOneWidget);
+        expect(fx.memory.writes, 1);
+        expect(t.takeException(), isNull);
+      },
+      variant: _iphone,
+    );
+  }
 
   testWidgets(
     'Custom lists Library flow creates, opens, adds, edits and safely removes',
