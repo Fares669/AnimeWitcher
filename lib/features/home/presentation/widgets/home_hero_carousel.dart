@@ -676,6 +676,14 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
           fillController: _fillController,
           reduceMotion: _reducedMotion == true,
         );
+        // A focus ring can resize this row on each tick. Reuse the dots
+        // for the active selection without building a long compact rail.
+        late final fullDots = List<Widget>.generate(
+          total,
+          dot,
+          growable: false,
+        );
+        late final compactDot = dot(currentIndex);
         return Semantics(
           container: true,
           excludeSemantics: true,
@@ -713,12 +721,9 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
                             ),
                           ),
                           const SizedBox(width: 6),
-                          dot(currentIndex),
+                          compactDot,
                         ]
-                      : [
-                          for (var index = 0; index < total; index++)
-                            dot(index),
-                        ],
+                      : fullDots,
                 );
               },
             ),
@@ -1353,10 +1358,9 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
 /// (35 px) width. The active dot also renders a fill bar driven by
 /// [fillController] that grows from 0 % → 100 % over the auto-advance interval.
 ///
-/// Each dot manages its own [AnimationController] for the spring width
-/// transition — only two dots tick per toggle. The fill bar is a separate
-/// [AnimatedBuilder] that exists only on the active dot, so per-frame fill
-/// rebuilds are limited to exactly one dot.
+/// Each dot's width spring drives its [AnimatedBuilder]. Only the active
+/// dot has a fill painter, which listens to [fillController] independently
+/// so advancing the fill does not rebuild the dots.
 class _ProgressDot extends StatefulWidget {
   final bool isActive;
   final AnimationController fillController;
@@ -1420,30 +1424,33 @@ class _ProgressDotState extends State<_ProgressDot>
 
   @override
   Widget build(BuildContext context) {
-    return AnimatedBuilder(
-      animation: _controller,
-      builder: (context, _) {
-        final t = _controller.value;
-        final width = _inactiveWidth + (_activeWidth - _inactiveWidth) * t;
-
-        return Container(
-          width: width,
-          height: _height,
-          margin: const EdgeInsets.symmetric(horizontal: _margin),
+    const radius = BorderRadius.all(Radius.circular(2));
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: _margin),
+      child: AnimatedBuilder(
+        animation: _controller,
+        // The spring changes only the width. Keep the active fill's
+        // painter and listener attached while its clip follows the box.
+        child: DecoratedBox(
           decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(2),
+            borderRadius: radius,
             color: Colors.white.withValues(alpha: widget.isActive ? 0.3 : 0.2),
           ),
           child: widget.isActive
               ? ClipRRect(
-                  borderRadius: BorderRadius.circular(2),
+                  borderRadius: radius,
                   child: CustomPaint(
                     painter: _ProgressDotFill(widget.fillController),
                   ),
                 )
               : null,
-        );
-      },
+        ),
+        builder: (context, child) {
+          final t = _controller.value;
+          final width = _inactiveWidth + (_activeWidth - _inactiveWidth) * t;
+          return SizedBox(width: width, height: _height, child: child);
+        },
+      ),
     );
   }
 }
