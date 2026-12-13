@@ -119,6 +119,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
           widget.item.contentType == MultimediaContentType.series);
 
   bool _isExiting = false;
+  Future<void>? _committedStop;
   ModalRoute<dynamic>? _deferredExitRoute;
   bool _isTv = false;
   bool _isTablet = false;
@@ -557,7 +558,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     _startupWatchdog.close();
     _playerController.disposeController(player: _player);
 
-    unawaited(disposePlayerAfterExit(_player));
+    unawaited(
+      _committedStop?.then((_) => disposePlayerAfterExit(_player)) ??
+          disposePlayerAfterExit(_player),
+    );
     _videoViewController.dispose();
     _controlsVisible.removeListener(_syncWindowControls);
     windowControlsHidden.value = false;
@@ -876,15 +880,29 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   Future<void> _restoreOrientation() =>
       _platformService.restoreOrientation(isTablet: _isTablet, isTv: _isTv);
 
-  Future<void> _handleBack() async {
-    if (!context.mounted || _isExiting) return;
-    final exitRoute = ModalRoute.of(context);
+  void _detachPlayback() {
     _isExiting = true;
-    final orientationRestored = _restoreOrientation();
     _startupWatchdog.close();
     // Invalidate startup/resume work BEFORE stop yields. A late cloud bookmark
     // must not reopen the engine after stop, or target a subsequently opened route.
     _playerController.disposeController(player: _player);
+  }
+
+  // Cupertino commits the pop itself. Stop immediately, never pop the
+  // revealed route, and let disposal wait for the bounded media_kit stop.
+  void _onEpisodePopped() {
+    if (!mounted || _isExiting) return;
+    _detachPlayback();
+    unawaited(_restoreOrientation());
+    _committedStop = stopPlayerBeforeExit(_player);
+    _closeAdaptivePlayer();
+  }
+
+  Future<void> _handleBack() async {
+    if (!context.mounted || _isExiting) return;
+    final exitRoute = ModalRoute.of(context);
+    _detachPlayback();
+    final orientationRestored = _restoreOrientation();
 
     // Silence the audio before leaving rather than relying on disposal to do
     // it. Player.dispose() reaches its own stop() only after awaiting player
@@ -892,16 +910,20 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     // synchronous dispose() can start that and return, leaving the episode
     // audible over whatever screen comes next.
     await stopPlayerBeforeExit(_player);
+    if (!mounted) return;
+    _closeAdaptivePlayer();
+    await orientationRestored;
+    await _finishPlayerExit(exitRoute);
+  }
+
+  void _closeAdaptivePlayer() {
     try {
       // The native engine only carries live streams, but it is closed the
       // same way rather than left to whatever teardown happens later.
       _videoViewController.close();
     } catch (e) {
-      if (kDebugMode) debugPrint('PlayerScreen._handleBack close: $e');
+      if (kDebugMode) debugPrint('PlayerScreen._closeAdaptivePlayer: $e');
     }
-
-    await orientationRestored;
-    await _finishPlayerExit(exitRoute);
   }
 
   Future<void> _finishPlayerExit(ModalRoute<dynamic>? route) async {
@@ -1112,7 +1134,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
 
     Future<void> popCallback(bool didPop, Object? _) async {
       if (didPop) return;
-      if (!_usesEpisodePage && _consumeBack()) return;
+      if (_consumeBack()) return;
       await _handleBack();
     }
 
@@ -1164,9 +1186,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
         );
       }
 
-      return PopScope(
-        canPop: false,
-        onPopInvokedWithResult: popCallback,
+      return EpisodePageBackScope(
+        allowSwipe: !_episodeFullscreen && !_episodeInPip && !_isExiting,
+        onBack: _handleBack,
+        onPopped: _onEpisodePopped,
         child: ListenableBuilder(
           listenable: _videoViewController.videoSize,
           builder: (_, _) => page(

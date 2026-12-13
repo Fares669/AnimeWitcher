@@ -735,6 +735,7 @@ class PlayerPlayPauseButton extends StatelessWidget {
   /// instead. Used for the corner button on desktop/TV so the spinner isn't
   /// hidden away where it's easy to miss.
   final bool showBufferingSpinner;
+  final bool bareSpinner;
 
   /// The glyph's own size, when it should differ from the button's circle.
   ///
@@ -762,6 +763,7 @@ class PlayerPlayPauseButton extends StatelessWidget {
     this.focusNode,
     this.onPressed,
     this.showBufferingSpinner = true,
+    this.bareSpinner = false,
   });
 
   @override
@@ -831,7 +833,7 @@ class PlayerPlayPauseButton extends StatelessWidget {
           height: size,
           child: Center(
             child: isSpinning
-                ? const _PlayerSpinner()
+                ? _PlayerSpinner(bare: bareSpinner)
                 : _HoverTintedIcon(
                     icon: isPlaying
                         ? LucideIcons200.pause
@@ -1193,7 +1195,9 @@ class _PlayerVolumeControlState extends ConsumerState<PlayerVolumeControl> {
 }
 
 class _PlayerSpinner extends StatelessWidget {
-  const _PlayerSpinner();
+  const _PlayerSpinner({required this.bare});
+
+  final bool bare;
 
   @override
   Widget build(BuildContext context) {
@@ -1216,10 +1220,11 @@ class _PlayerSpinner extends StatelessWidget {
       child: SizedBox.square(
         dimension: 42,
         child: DecoratedBox(
-          decoration: const BoxDecoration(
+          decoration: BoxDecoration(
             shape: BoxShape.circle,
-            // A white indicator must stay visible over bright video, too.
-            color: Color(0xB8000000),
+            // Only the standalone player uses a contrast plate. Episode
+            // playback leaves the picture visible through the ring.
+            color: bare ? null : const Color(0xB8000000),
           ),
           child: Padding(
             padding: const EdgeInsets.all(6),
@@ -1228,6 +1233,7 @@ class _PlayerSpinner extends StatelessWidget {
                     Icons.hourglass_empty_rounded,
                     size: 24,
                     color: Colors.white,
+                    shadows: HotstarPlayerStyle.glyphShadows,
                   )
                 : const CircularProgressIndicator(
                     color: Colors.white,
@@ -1250,10 +1256,13 @@ class PlayerBufferingIndicator extends StatelessWidget {
   /// stall is easy to miss.
   final bool isTouch;
 
+  final bool bareSpinner;
+
   const PlayerBufferingIndicator({
     super.key,
     this.isVisible = false,
     this.isTouch = false,
+    this.bareSpinner = false,
   });
 
   @override
@@ -1274,7 +1283,9 @@ class PlayerBufferingIndicator extends StatelessWidget {
         // While the blocking loading UI is up, defer to it.
         if (isLoading) return const SizedBox.shrink();
 
-        return const IgnorePointer(child: Center(child: _PlayerSpinner()));
+        return IgnorePointer(
+          child: Center(child: _PlayerSpinner(bare: bareSpinner)),
+        );
       },
     );
   }

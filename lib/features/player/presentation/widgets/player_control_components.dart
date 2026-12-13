@@ -137,9 +137,15 @@ class PlayerTopBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final padding = MediaQuery.viewPaddingOf(context);
+    final episodeHeader = trailing != null && !isTv;
     final edge = isTv
         ? HotstarPlayerStyle.tvEdgeInset
+        : episodeHeader
+        ? AppBackButton.artworkInset
         : HotstarPlayerStyle.edgeInset;
+    final top = episodeHeader
+        ? (kToolbarHeight - AppBackButton.defaultSize) / 2
+        : 4.0;
     final double leftPadding = isTv
         ? edge
         : (padding.left > edge ? padding.left : edge);
@@ -151,7 +157,7 @@ class PlayerTopBar extends StatelessWidget {
       right: false,
       bottom: false,
       child: Padding(
-        padding: EdgeInsets.fromLTRB(leftPadding, 4, rightPadding, 14),
+        padding: EdgeInsets.fromLTRB(leftPadding, top, rightPadding, 14),
         child: Row(
           children: [
             AppBackButton(onPressed: onBack, focusNode: backFocusNode),
@@ -297,10 +303,7 @@ class PlayerBottomBar extends StatelessWidget {
         gradient: HotstarPlayerStyle.bottomGradient,
       ),
       child: compactPortrait
-          ? Padding(
-              padding: const EdgeInsets.only(top: 18),
-              child: progressBar,
-            )
+          ? Padding(padding: const EdgeInsets.only(top: 18), child: progressBar)
           : SafeArea(
               left: false,
               right: false,

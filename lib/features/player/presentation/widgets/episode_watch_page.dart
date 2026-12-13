@@ -25,6 +25,37 @@ import '../../../library/presentation/history_provider.dart';
 import '../episode_navigation.dart';
 import '../player_episode_rows.dart';
 
+/// Use the app's physical-left Cupertino route transition, not a second
+/// drag recognizer over the video. A short/cancelled swipe never commits
+/// a pop. Non-iOS and expanded playback keep the guarded Back path.
+class EpisodePageBackScope extends StatelessWidget {
+  const EpisodePageBackScope({
+    super.key,
+    required this.allowSwipe,
+    required this.onBack,
+    required this.onPopped,
+    required this.child,
+  });
+
+  final bool allowSwipe;
+  final VoidCallback onBack;
+  final VoidCallback onPopped;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => PopScope(
+    canPop: allowSwipe && Theme.of(context).platform == TargetPlatform.iOS,
+    onPopInvokedWithResult: (didPop, _) {
+      if (didPop) {
+        onPopped();
+      } else {
+        onBack();
+      }
+    },
+    child: child,
+  );
+}
+
 /// Holds the same video surface at the top of the watch page and in full
 /// screen. The catalog scrolls separately so the picture stays in view.
 class EpisodeWatchPage extends HookConsumerWidget {

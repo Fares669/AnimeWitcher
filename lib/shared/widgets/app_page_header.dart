@@ -32,10 +32,12 @@ PreferredSizeWidget buildDesktopArtworkBackBar(BuildContext context) {
                   ? const SizedBox.shrink()
                   : Padding(
                       padding: EdgeInsets.only(
-                        left: 8 + windowControlsLeadingInset,
+                        left:
+                            AppBackButton.artworkInset +
+                            windowControlsLeadingInset,
                       ),
                       child: AppleLiquidGlassBackButton(
-                        size: 46,
+                        size: AppBackButton.defaultSize,
                         foregroundColor: theme.colorScheme.onSurface,
                         fallbackColor: isDark ? Colors.black45 : Colors.white54,
                         onPressed: () => Navigator.of(context).maybePop(),

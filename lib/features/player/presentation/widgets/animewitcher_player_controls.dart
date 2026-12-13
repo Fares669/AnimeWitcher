@@ -14,6 +14,7 @@ import 'package:flutter_volume_controller/flutter_volume_controller.dart';
 import 'package:video_view/video_view.dart' as vv;
 
 import '../../../../l10n/generated/app_localizations.dart';
+import '../../../../shared/widgets/app_back_button.dart';
 import '../episode_navigation.dart';
 import '../playback_chrome_deadline.dart';
 import '../player_controller.dart';
@@ -248,19 +249,30 @@ class AnimeWitcherPlayerControlsState
 
   Widget _episodeFullscreenButton() {
     final l10n = AppLocalizations.of(context)!;
-    return PlayerIconButton(
-      key: const ValueKey('episode-fullscreen'),
-      tooltip: widget.episodeFullscreen
-          ? appText(
-              context,
-              english: 'Exit fullscreen',
-              arabic: 'تصغير الفيديو',
-            )
-          : l10n.fullscreen,
-      icon: widget.episodeFullscreen
-          ? LucideIcons200.minimize
-          : LucideIcons200.maximize,
-      onPressed: toggleFullscreen,
+    // Match the physical back target. The transport's TextButton adds
+    // asymmetric padding and pulls the glyph away from the screen edge.
+    return SizedBox.square(
+      dimension: AppBackButton.defaultSize,
+      child: IconButton(
+        key: const ValueKey('episode-fullscreen'),
+        tooltip: widget.episodeFullscreen
+            ? appText(
+                context,
+                english: 'Exit fullscreen',
+                arabic: 'تصغير الفيديو',
+              )
+            : l10n.fullscreen,
+        padding: EdgeInsets.zero,
+        icon: Icon(
+          widget.episodeFullscreen
+              ? LucideIcons200.minimize
+              : LucideIcons200.maximize,
+          size: 26,
+          color: Colors.white,
+          shadows: HotstarPlayerStyle.glyphShadows,
+        ),
+        onPressed: toggleFullscreen,
+      ),
     );
   }
 
@@ -2166,7 +2178,7 @@ class AnimeWitcherPlayerControlsState
       );
     }
 
-    return MouseRegion(
+    final surface = MouseRegion(
       // Keep the cursor visible while the side panel owns the screen â the
       // chrome is hidden then, but the panel still needs a pointer.
       cursor: (_isVisible || _panelOpen)
@@ -2293,6 +2305,7 @@ class AnimeWitcherPlayerControlsState
                                 isLoading: widget.isLoading,
                                 isTv: _isTv,
                                 size: widget.inline ? 62 : 82,
+                                bareSpinner: widget.hasEpisodePage,
                                 onPressed: _togglePlay,
                               ),
                               if (showSeekButtons) ...[
@@ -2322,7 +2335,10 @@ class AnimeWitcherPlayerControlsState
                 // desktop/TV (play/pause in the corner) it stays centered.
                 PlayerBufferingIndicator(
                   isVisible: _isVisible,
-                  isTouch: !_isTv && (Platform.isAndroid || Platform.isIOS),
+                  isTouch:
+                      !_isTv &&
+                      (widget.inline || Platform.isAndroid || Platform.isIOS),
+                  bareSpinner: widget.hasEpisodePage,
                 ),
 
                 // Seek kick animation â a single Align (no nested Stack):
@@ -2539,6 +2555,12 @@ class AnimeWitcherPlayerControlsState
         ),
       ),
     );
+    // An open chooser or input lock must not yield to the iOS edge swipe.
+    if (widget.hasEpisodePage &&
+        Theme.of(context).platform == TargetPlatform.iOS) {
+      return PopScope(canPop: !_pictureInputBlocked, child: surface);
+    }
+    return surface;
   }
 
   Widget _buildActionButton({
@@ -3066,6 +3088,7 @@ class AnimeWitcherPlayerControlsState
     final failed = phase == PlaybackUiPhaseKind.error;
     final label = error ?? _blockingSurfaceLabel(phase);
     final portraitWatchHeader = _portraitWatchHeader;
+    final showErrorCard = portraitWatchHeader && failed;
     return GestureDetector(
       onTapUp: (details) {
         if (!_isSecondTap(details)) return;
@@ -3096,13 +3119,13 @@ class AnimeWitcherPlayerControlsState
                       vertical: 8,
                     ),
                     child: Container(
-                      padding: portraitWatchHeader
+                      padding: showErrorCard
                           ? const EdgeInsets.symmetric(
                               horizontal: 16,
                               vertical: 10,
                             )
                           : EdgeInsets.zero,
-                      decoration: portraitWatchHeader
+                      decoration: showErrorCard
                           ? BoxDecoration(
                               color: Colors.black.withValues(alpha: 0.64),
                               borderRadius: BorderRadius.circular(12),
@@ -3127,6 +3150,7 @@ class AnimeWitcherPlayerControlsState
                               Icon(
                                 Icons.hourglass_empty_rounded,
                                 color: Theme.of(context).colorScheme.primary,
+                                shadows: HotstarPlayerStyle.glyphShadows,
                                 size: 34,
                               )
                             else
@@ -3145,6 +3169,7 @@ class AnimeWitcherPlayerControlsState
                               style: const TextStyle(
                                 color: HotstarPlayerStyle.primaryText,
                                 fontSize: 14,
+                                shadows: HotstarPlayerStyle.glyphShadows,
                               ),
                             ),
                           ],

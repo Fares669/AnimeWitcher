@@ -1,0 +1,245 @@
+import 'dart:ui' as ui;
+
+import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
+import 'package:animewitcher/core/providers/device_info_provider.dart';
+import 'package:animewitcher/core/theme/app_theme.dart';
+import 'package:animewitcher/core/utils/window_controls_inset.dart';
+import 'package:animewitcher/features/player/presentation/player_controller.dart';
+import 'package:animewitcher/features/player/presentation/player_platform_service.dart';
+import 'package:animewitcher/features/player/presentation/widgets/animewitcher_player_controls.dart';
+import 'package:animewitcher/features/player/presentation/widgets/player_ltr.dart';
+import 'package:animewitcher/features/player/presentation/widgets/player_stream_widgets.dart';
+import 'package:animewitcher/features/settings/presentation/player_settings_provider.dart';
+import 'package:animewitcher/l10n/generated/app_localizations.dart';
+import 'package:animewitcher/shared/widgets/app_back_button.dart';
+import 'package:animewitcher/shared/widgets/app_page_header.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:media_kit/media_kit.dart' as mk;
+
+import '../../../../support/arabic_surface_capture.dart';
+import '../../../../support/player_ui_fonts.dart';
+
+const _frame = ValueKey('inert-episode-frame');
+const _fullscreen = ValueKey('episode-fullscreen');
+const _still = Color(0xff6d5973);
+
+class _InertPlayer extends mk.PlatformPlayer {
+  _InertPlayer() : super(configuration: const mk.PlayerConfiguration());
+}
+
+class _LocalSettings extends PlayerSettingsNotifier {
+  @override
+  Future<PlayerSettings> build() async => const PlayerSettings();
+}
+
+class _Phases extends PlayerController {
+  @override
+  PlayerState build() => const PlayerState(uiPhase: PlaybackUiPhase.idle());
+
+  @override
+  Episode? get currentEpisode => null;
+
+  @override
+  String? get currentEpisodeUrl => null;
+
+  @override
+  Future<double> getVolumeLevel() async => .25;
+
+  void show(PlaybackUiPhaseKind phase) {
+    state = state.copyWith(
+      uiPhase: PlaybackUiPhase(
+        kind: phase,
+        fullscreenBlocking: phase != PlaybackUiPhaseKind.bufferingRuntime,
+      ),
+    );
+  }
+}
+
+Future<Color> _sample(WidgetTester tester, Offset point) async {
+  final frame = tester.renderObject<RenderRepaintBoundary>(find.byKey(_frame));
+  final local = frame.globalToLocal(point);
+  final sample = await tester.runAsync(() async {
+    final image = await frame.toImage();
+    try {
+      final rgba = (await image.toByteData(
+        format: ui.ImageByteFormat.rawRgba,
+      ))!;
+      final start = (local.dy.floor() * image.width + local.dx.floor()) * 4;
+      return Color.fromARGB(
+        rgba.getUint8(start + 3),
+        rgba.getUint8(start),
+        rgba.getUint8(start + 1),
+        rgba.getUint8(start + 2),
+      );
+    } finally {
+      image.dispose();
+    }
+  });
+  return sample!;
+}
+
+void main() {
+  testWidgets(
+    'inline episode indicators leave the still visible and corners align with Details',
+    (tester) async {
+      tester.view
+        ..physicalSize = const Size(428, 926)
+        ..devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      debugWindowControlsInsetOverride = 0;
+      addTearDown(() => debugWindowControlsInsetOverride = null);
+      await loadPlayerUiFonts(tester);
+      await tester.runAsync(() async {
+        await (FontLoader('packages/lucide_icons_flutter/Lucide200')..addFont(
+              rootBundle.load(
+                'packages/lucide_icons_flutter/assets/build_font/LucideVariable-w200.ttf',
+              ),
+            ))
+            .load();
+      });
+      final messenger = tester.binding.defaultBinaryMessenger;
+      for (final channel in const [
+        MethodChannel('com.yosemiteyss.flutter_volume_controller/method'),
+        MethodChannel('com.yosemiteyss.flutter_volume_controller/event'),
+      ]) {
+        messenger.setMockMethodCallHandler(channel, (_) async => null);
+        addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      }
+      final theme = AppTheme.createDarkTheme(null);
+      final back = find.byType(AppBackButton);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: theme,
+          home: Builder(
+            builder: (context) =>
+                Scaffold(appBar: buildDesktopArtworkBackBar(context)),
+          ),
+        ),
+      );
+      final reference = tester.getCenter(back);
+      var backs = 0;
+      var toggles = 0;
+      final player = mk.Player(platformPlayer: _InertPlayer());
+      final phases = _Phases();
+      try {
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              playerControllerProvider.overrideWith(() => phases),
+              playerSettingsProvider.overrideWith(_LocalSettings.new),
+              deviceProfileProvider.overrideWithValue(
+                const AsyncData(DeviceProfile()),
+              ),
+            ],
+            child: MaterialApp(
+              locale: const Locale('ar'),
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              theme: theme.copyWith(
+                colorScheme: theme.colorScheme.copyWith(
+                  primary: Colors.lightBlueAccent,
+                ),
+              ),
+              home: Scaffold(
+                body: AspectRatio(
+                  aspectRatio: 16 / 9,
+                  child: RepaintBoundary(
+                    key: _frame,
+                    child: ColoredBox(
+                      color: _still,
+                      child: PlayerLtr(
+                        child: AnimeWitcherPlayerControls(
+                          player: player,
+                          platformService: PlayerPlatformService(
+                            nativePip: false,
+                          ),
+                          onBackPointer: () => backs++,
+                          onToggleEpisodeFullscreen: () => toggles++,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final samples = <Color>[];
+        for (final kind in [
+          PlaybackUiPhaseKind.bufferingInitial,
+          PlaybackUiPhaseKind.fetchingSources,
+          PlaybackUiPhaseKind.openingSource,
+          PlaybackUiPhaseKind.loadingNextEpisode,
+        ]) {
+          phases.show(kind);
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 350));
+          final spinner = find.byType(CircularProgressIndicator);
+          expect(spinner, findsOneWidget);
+          samples.add(await _sample(tester, tester.getCenter(spinner)));
+          final status = find.byWidgetPredicate(
+            (w) => w is Text && (w.data?.isNotEmpty ?? false),
+          );
+          expect(status, findsOneWidget);
+          samples.add(
+            await _sample(
+              tester,
+              tester.getRect(status).centerLeft - const Offset(13, 0),
+            ),
+          );
+          await captureArabicSurface(tester, _frame, 'episode-${kind.name}');
+        }
+        final left = tester.getCenter(back);
+        final right = tester.getCenter(find.byKey(_fullscreen));
+        await tester.tap(back);
+        await tester.tap(find.byKey(_fullscreen));
+        expect((backs, toggles), (1, 1));
+        final controls = tester.state<AnimeWitcherPlayerControlsState>(
+          find.byType(AnimeWitcherPlayerControls),
+        );
+        controls.hideControls();
+        phases.show(PlaybackUiPhaseKind.bufferingRuntime);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+        final overlay = find.descendant(
+          of: find.byType(PlayerBufferingIndicator),
+          matching: find.byType(CircularProgressIndicator),
+        );
+        samples.add(await _sample(tester, tester.getCenter(overlay)));
+        await captureArabicSurface(tester, _frame, 'episode-buffering');
+        controls.showControls();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+        final play = find.descendant(
+          of: find.byType(PlayerPlayPauseButton),
+          matching: find.byType(CircularProgressIndicator),
+        );
+        samples.add(await _sample(tester, tester.getCenter(play)));
+        await captureArabicSurface(tester, _frame, 'episode-touch-buffering');
+        debugPrint(
+          'Episode header: Details=$reference Player=$left Fullscreen=$right; samples=$samples',
+        );
+        expect(overlay, findsNothing);
+        expect(play, findsOneWidget);
+        expect(tester.getCenter(back), reference);
+        expect(
+          tester.getCenter(find.byKey(_fullscreen)),
+          Offset(428 - reference.dx, reference.dy),
+        );
+        expect(left, reference);
+        expect(right, Offset(428 - reference.dx, reference.dy));
+        expect(samples, everyElement(_still));
+        expect(tester.takeException(), isNull);
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await player.dispose();
+      }
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+  );
+}
