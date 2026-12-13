@@ -312,7 +312,13 @@ class _WatchStageState extends State<_WatchStage>
     value: widget.expanded ? 1 : 0,
     duration: const Duration(milliseconds: 300),
     reverseDuration: const Duration(milliseconds: 250),
-  );
+  )..addStatusListener(_finishExpansion);
+
+  void _finishExpansion(AnimationStatus status) {
+    // Drop the covered list once, without rebuilding the stage on each tick.
+    if (status == AnimationStatus.completed) setState(() {});
+  }
+
   bool _reduced = false;
 
   @override
@@ -374,12 +380,9 @@ class _WatchStageState extends State<_WatchStage>
                 ),
               )
             : null;
-        final catalog = Positioned(
+        final catalog = LayoutId(
           key: const ValueKey('episode-catalog-slot'),
-          left: inline.left,
-          width: width,
-          top: inline.bottom,
-          bottom: 0,
+          id: _StageSlot.catalog,
           child: IgnorePointer(
             ignoring: widget.expanded,
             child: ExcludeSemantics(
@@ -392,47 +395,77 @@ class _WatchStageState extends State<_WatchStage>
           ),
         );
         final display = widget.expanded ? full : inline;
-        final target = widget.displayTarget;
-        final measurement = target == null
-            ? null
-            : Positioned.fromRect(
+        return CustomMultiChildLayout(
+          delegate: _EpisodeFrame(inline, display, _motion),
+          children: [
+            if (band != null) LayoutId(id: _StageSlot.band, child: band),
+            if (!widget.expanded || !_motion.isCompleted) catalog,
+            if (widget.displayTarget case final target?)
+              LayoutId(
                 key: const ValueKey('episode-display-slot'),
-                rect: display,
+                id: _StageSlot.display,
                 child: target,
-              );
-        return AnimatedBuilder(
-          animation: _motion,
-          child: EpisodeArtworkViewport(
-            width: display.width,
-            child: MediaQuery.removePadding(
-              context: context,
-              removeTop: !widget.expanded,
-              removeLeft: !widget.expanded,
-              removeRight: !widget.expanded,
-              removeBottom: !widget.expanded,
-              child: widget.player,
-            ),
-          ),
-          builder: (context, player) {
-            final t = Curves.easeInOut.transform(_motion.value);
-            return Stack(
-              children: [
-                if (band != null)
-                  Positioned(top: 0, left: 0, right: 0, child: band),
-                if (!widget.expanded || t < 1) catalog,
-                ?measurement,
-                Positioned.fromRect(
-                  key: const ValueKey('episode-live-frame'),
-                  rect: Rect.lerp(inline, full, t)!,
-                  child: player!,
+              ),
+            LayoutId(
+              key: const ValueKey('episode-live-frame'),
+              id: _StageSlot.player,
+              child: EpisodeArtworkViewport(
+                width: display.width,
+                child: MediaQuery.removePadding(
+                  context: context,
+                  removeTop: !widget.expanded,
+                  removeLeft: !widget.expanded,
+                  removeRight: !widget.expanded,
+                  removeBottom: !widget.expanded,
+                  child: widget.player,
                 ),
-              ],
-            );
-          },
+              ),
+            ),
+          ],
         );
       },
     );
   }
+}
+
+enum _StageSlot { band, catalog, display, player }
+
+// Listen in layout, not build. Only the player gets changing constraints;
+// the catalogue and native target retain theirs throughout the flight.
+class _EpisodeFrame extends MultiChildLayoutDelegate {
+  _EpisodeFrame(this.inline, this.display, this.motion)
+    : super(relayout: motion);
+
+  final Rect inline;
+  final Rect display;
+  final Animation<double> motion;
+
+  void _place(_StageSlot slot, Rect rect) {
+    layoutChild(slot, BoxConstraints.tight(rect.size));
+    positionChild(slot, rect.topLeft);
+  }
+
+  @override
+  void performLayout(Size size) {
+    if (hasChild(_StageSlot.band)) {
+      layoutChild(_StageSlot.band, BoxConstraints.tightFor(width: size.width));
+    }
+    if (hasChild(_StageSlot.catalog)) {
+      _place(
+        _StageSlot.catalog,
+        Rect.fromLTRB(inline.left, inline.bottom, inline.right, size.height),
+      );
+    }
+    if (hasChild(_StageSlot.display)) _place(_StageSlot.display, display);
+    final t = Curves.easeInOut.transform(motion.value);
+    _place(_StageSlot.player, Rect.lerp(inline, Offset.zero & size, t)!);
+  }
+
+  @override
+  bool shouldRelayout(_EpisodeFrame oldDelegate) =>
+      inline != oldDelegate.inline ||
+      display != oldDelegate.display ||
+      motion != oldDelegate.motion;
 }
 
 class _WatchEpisodeHeading extends HookConsumerWidget {

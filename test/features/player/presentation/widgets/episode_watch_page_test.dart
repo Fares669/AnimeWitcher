@@ -360,7 +360,11 @@ void main() {
     await frame('inline', 0);
     await tester.tap(find.byKey(toggle));
     final start = await frame('open-start', 0);
+    final slot = find.byKey(const ValueKey('episode-live-frame'));
+    final expanding = tester.widget(slot);
     final early = await frame('open-early', 40);
+    // Geometry belongs to layout; the stage should not rebuild to move it.
+    expect(tester.widget(slot), same(expanding));
     progress.value++;
     final middle = await frame('open-half', 110);
     expect(find.text('1:27 / 23:40'), findsOneWidget);
@@ -392,7 +396,9 @@ void main() {
     expect(await frame('upright-settled', 320), full);
     await tester.tap(find.byKey(toggle));
     final exit = await frame('close-start', 0);
+    final shrinking = tester.widget(slot);
     final closing = await frame('close-half', 125);
+    expect(tester.widget(slot), same(shrinking));
     await tester.pumpAndSettle();
     final closed = await frame('closed', 0);
     expect(start, inline);
