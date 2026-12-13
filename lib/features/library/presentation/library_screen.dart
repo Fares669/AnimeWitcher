@@ -37,8 +37,9 @@ class LibraryScreen extends ConsumerStatefulWidget {
 }
 
 class _LibraryScreenState extends ConsumerState<LibraryScreen> {
-  /// The side column's "آخر المشاهدات" is picked rather than a list.
-  bool _recent = false;
+  /// The side column's "آخر المشاهدات" (anime) or "آخر القراءة" (manga) is
+  /// picked rather than a list category.
+  LibraryMediaKind? _recentKind;
 
   /// The favourite characters are picked rather than a list.
   bool _characters = false;
@@ -166,8 +167,8 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
         .categoryCounts(witanimeAnime: witanimeActive);
     final title = _characters
         ? libraryCharactersLabel(context)
-        : _recent
-        ? libraryRecentLabel(context)
+        : _recentKind != null
+        ? libraryRecentLabel(context, _recentKind!)
         : libraryCategoryLabel(context, category, kind);
     final theme = Theme.of(context);
     final showPageMenu =
@@ -190,28 +191,33 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                     // selected shelf or the other counts' storage projection.
                     child: Consumer(
                       builder: (context, ref, _) {
-                        final recentCount = _prefs.showsRecent() || _recent
+                        final recentCounts =
+                            _prefs.showsRecent() || _recentKind != null
                             ? ref.watch(
                                 watchHistoryProvider.select(
-                                  animeLibraryRecentCount,
+                                  libraryRecentCounts,
                                 ),
                               )
-                            : 0;
+                            : (anime: 0, manga: 0);
                         return LibrarySideList(
                           kind: kind,
                           category: category,
                           witanimeAnime: witanimeActive,
-                          recentSelected: _recent,
+                          recentSelected:
+                              _recentKind == LibraryMediaKind.anime,
+                          mangaRecentSelected:
+                              _recentKind == LibraryMediaKind.manga,
                           charactersSelected: _characters,
                           onCharacters: () {
                             if (!libraryControlsActive(context)) return;
                             setState(() {
-                              _recent = false;
+                              _recentKind = null;
                               _characters = true;
                             });
                           },
                           counts: counts,
-                          recentCount: recentCount,
+                          recentCount: recentCounts.anime,
+                          mangaRecentCount: recentCounts.manga,
                           prefs: _prefs,
                           onCustomLists: showCustomLists
                               ? () {
@@ -228,14 +234,21 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                           onRecent: () {
                             if (!libraryControlsActive(context)) return;
                             setState(() {
-                              _recent = true;
+                              _recentKind = LibraryMediaKind.anime;
+                              _characters = false;
+                            });
+                          },
+                          onMangaRecent: () {
+                            if (!libraryControlsActive(context)) return;
+                            setState(() {
+                              _recentKind = LibraryMediaKind.manga;
                               _characters = false;
                             });
                           },
                           onSelect: (listKind, listCategory) {
                             if (!libraryControlsActive(context)) return;
                             setState(() {
-                              _recent = false;
+                              _recentKind = null;
                               _characters = false;
                             });
                             unawaited(
@@ -275,7 +288,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                             child: Semantics(
                               header: true,
                               child: Text(
-                                _recent || _characters
+                                _recentKind != null || _characters
                                     ? title
                                     : '${libraryKindLabel(context, kind)} · $title',
                                 key: const ValueKey<String>(
@@ -295,9 +308,14 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                                   favoritesOnly: true,
                                   embedded: true,
                                 )
-                              : _recent
+                              : _recentKind != null
                               ? RecentWatchedBody(
-                                  key: const ValueKey<String>('library-recent'),
+                                  key: ValueKey<String>(
+                                    _recentKind == LibraryMediaKind.manga
+                                        ? 'library-manga-recent'
+                                        : 'library-recent',
+                                  ),
+                                  mediaKind: _recentKind!,
                                   sort: _prefs.sort,
                                 )
                               // Keep the active shelf widget stable on display-

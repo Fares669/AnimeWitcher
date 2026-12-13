@@ -35,6 +35,7 @@ import '../../../details/presentation/playback_launcher.dart';
 import '../download_progress_v2_provider.dart';
 import '../download_delete_confirmation.dart';
 import '../downloads_provider.dart';
+import '../history_provider.dart';
 import '../library_lists.dart' show libraryTabStrip;
 import '../download_playback_catalog.dart';
 import '../../../../core/services/download_v2/download_v2_identity.dart';
@@ -1987,6 +1988,17 @@ class _ArchiveDownloadRow extends ConsumerWidget {
         for (final entry in albums)
           if (entry.chapter != null) entry.chapter!,
       ];
+      try {
+        unawaited(
+          ref
+              .read(watchHistoryProvider.notifier)
+              .recordOpened(
+                item.item,
+                lastEpisodeUrl: chapter.url,
+                episodeTitle: chapter.name,
+              ),
+        );
+      } catch (_) {}
       MangaReaderRoute(
         $extra: MangaReaderRouteExtra(
           manga: item.item,

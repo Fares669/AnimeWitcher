@@ -169,8 +169,14 @@ IconData libraryCategoryIcon(LibraryCategory category) => switch (category) {
   LibraryCategory.notInterested => Icons.block_rounded,
 };
 
-/// "آخر المشاهدات", the history that moved here from the More page.
-String libraryRecentLabel(BuildContext context) => 'آخر المشاهدات';
+/// "آخر المشاهدات" for anime and "آخر القراءة" for manga.
+String libraryRecentLabel(
+  BuildContext context, [
+  LibraryMediaKind kind = LibraryMediaKind.anime,
+]) => switch (kind) {
+  LibraryMediaKind.anime => 'آخر المشاهدات',
+  LibraryMediaKind.manga => 'آخر القراءة',
+};
 
 const IconData libraryRecentIcon = Icons.history_rounded;
 
@@ -184,28 +190,49 @@ String libraryKindLabel(BuildContext context, LibraryMediaKind kind) =>
       LibraryMediaKind.manga => 'مانجا',
     };
 
-/// Only anime has a watch history; the reader keeps its place per chapter,
-/// not per title.
-bool libraryKindHasRecent(LibraryMediaKind kind) =>
-    kind == LibraryMediaKind.anime;
+/// Both anime ("آخر المشاهدات") and manga ("آخر القراءة") have synced recent
+/// history in AnimeWitcher (`last_watched` and `last_watched_manga`).
+bool libraryKindHasRecent(LibraryMediaKind kind) => true;
 
-/// Matching watch history without copying or sorting it just to count a tab.
+/// Matching watch/read history without copying or sorting it just to count a tab.
 Iterable<HistoryItem> libraryRecentEntries(
   List<HistoryItem> history,
   LibraryMediaKind kind,
-) => libraryKindHasRecent(kind)
-    ? history.where((entry) => kind.accepts(entry.item))
-    : const <HistoryItem>[];
+) => history.where((entry) => kind.accepts(entry.item));
 
-/// Count the anime tab's history without constructing a filtered iterable
-/// and a predicate for every published progress snapshot.
-int animeLibraryRecentCount(Iterable<HistoryItem> history) {
+/// Count one media kind's recent history without allocating a filtered iterable.
+int libraryRecentCountFor(
+  Iterable<HistoryItem> history,
+  LibraryMediaKind kind,
+) {
   var count = 0;
   for (final entry in history) {
-    if (LibraryMediaKind.anime.accepts(entry.item)) count++;
+    if (kind.accepts(entry.item)) count++;
   }
   return count;
 }
+
+/// Count both anime and manga recent history in a single pass.
+({int anime, int manga}) libraryRecentCounts(Iterable<HistoryItem> history) {
+  var anime = 0;
+  var manga = 0;
+  for (final entry in history) {
+    if (LibraryMediaKind.manga.accepts(entry.item)) {
+      manga++;
+    } else {
+      anime++;
+    }
+  }
+  return (anime: anime, manga: manga);
+}
+
+/// Count the anime tab's history without constructing a filtered iterable
+/// and a predicate for every published progress snapshot.
+int animeLibraryRecentCount(Iterable<HistoryItem> history) =>
+    libraryRecentCountFor(history, LibraryMediaKind.anime);
+
+int mangaLibraryRecentCount(Iterable<HistoryItem> history) =>
+    libraryRecentCountFor(history, LibraryMediaKind.manga);
 
 /// How a shelf orders its titles.
 enum LibrarySort { added, name, year }

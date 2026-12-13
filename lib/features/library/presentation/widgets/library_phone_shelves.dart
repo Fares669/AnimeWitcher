@@ -42,6 +42,7 @@ LibraryMediaKind? _sectionKind(LibraryPhoneSection section) =>
     };
 
 final _animeHistoryCount = watchHistoryProvider.select(animeLibraryRecentCount);
+final _mangaHistoryCount = watchHistoryProvider.select(mangaLibraryRecentCount);
 
 typedef _LibraryListTab = ({
   String key,
@@ -98,7 +99,7 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
   }
 
   final _canClear = ValueNotifier(false);
-  bool _startedHistorySync = false;
+  final Set<LibraryMediaKind> _startedHistorySync = <LibraryMediaKind>{};
   final _historySync = RecentHistorySync();
   bool _filterOpen = false;
   ModalRoute<void>? _filterRoute;
@@ -150,7 +151,8 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
       _deferredQuery = null;
       _updateQuery(deferred);
     }
-    if (_startedHistorySync) return;
+    final kind = _sectionKind(_section);
+    if (kind == null || _startedHistorySync.contains(kind)) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !TickerMode.valuesOf(context).enabled) return;
       _syncHistoryIfNeeded();
@@ -158,18 +160,19 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
   }
 
   void _syncHistoryIfNeeded() {
-    if (_startedHistorySync ||
-        _section != LibraryPhoneSection.anime ||
+    final kind = _sectionKind(_section);
+    if (kind == null ||
+        _startedHistorySync.contains(kind) ||
         !_prefs.showsRecent()) {
       return;
     }
-    _startedHistorySync = true;
-    unawaited(_syncHistory());
+    _startedHistorySync.add(kind);
+    unawaited(_syncHistory(kind));
   }
 
-  Future<void> _syncHistory() async {
+  Future<void> _syncHistory(LibraryMediaKind kind) async {
     try {
-      await _historySync.warm(ref);
+      await _historySync.warm(ref, mediaKind: kind);
     } catch (_) {
       // Keep the latest local history when the account is temporarily offline.
     }
@@ -432,7 +435,7 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
       if (!_prefs.hideEmpty || recentCount > 0) {
         tabs.add((
           key: LibraryShelfPrefs.recentKey,
-          label: libraryRecentLabel(context),
+          label: libraryRecentLabel(context, kind),
           count: recentCount,
           category: null,
         ));
@@ -491,7 +494,12 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
   }) {
     if (tab.key == LibraryShelfPrefs.recentKey) {
       return RecentWatchedBody(
-        key: const ValueKey<String>('library-recent'),
+        key: ValueKey<String>(
+          kind == LibraryMediaKind.manga
+              ? 'library-manga-recent'
+              : 'library-recent',
+        ),
+        mediaKind: kind,
         historySync: _historySync,
         sort: _prefs.sort,
         isActive: isActive,
@@ -585,11 +593,17 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
     final dataRevision = ref.watch(accountDataRevisionProvider);
     final query = _parsedQuery;
     final searching = !query.isEmpty;
-    final showsRecent =
-        _section == LibraryPhoneSection.anime && _prefs.showsRecent();
+    final kindForSection = _sectionKind(_section);
+    final showsRecent = kindForSection != null && _prefs.showsRecent();
     // A hidden Recent tab contributes neither a badge nor searchable rows.
     // Drop both history subscriptions until the user enables it again.
-    final recentCount = showsRecent ? ref.watch(_animeHistoryCount) : 0;
+    final recentCount = showsRecent
+        ? ref.watch(
+            kindForSection == LibraryMediaKind.manga
+                ? _mangaHistoryCount
+                : _animeHistoryCount,
+          )
+        : 0;
     final history = showsRecent && searching
         ? ref.watch(watchHistoryProvider)
         : const <HistoryItem>[];
@@ -1096,11 +1110,13 @@ class LibraryFilterPanel extends ConsumerWidget {
 
         final controls = SingleChildScrollView(
           padding: const EdgeInsets.only(bottom: 12),
-          child: Column(
+          child: MetaData(
             key: const ValueKey<String>('library-filter-sheet'),
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: [
+            behavior: HitTestBehavior.translucent,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
               if (phoneSection != null) ...[
                 heading(_t(context, 'Library section', 'القسم')),
                 wrap([
@@ -1130,7 +1146,7 @@ class LibraryFilterPanel extends ConsumerWidget {
                   if (libraryKindHasRecent(activeKind))
                     FilterChip(
                       key: const ValueKey<String>('library-filter-recent'),
-                      label: Text(libraryRecentLabel(context)),
+                      label: Text(libraryRecentLabel(context, activeKind)),
                       selected: prefs.showsRecent(),
                       showCheckmark: true,
                       onSelected: (on) {
@@ -1191,6 +1207,7 @@ class LibraryFilterPanel extends ConsumerWidget {
                 ),
               ],
             ],
+          ),
           ),
         );
         return Column(

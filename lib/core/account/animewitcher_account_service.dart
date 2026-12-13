@@ -114,6 +114,8 @@ class AnimeWitcherAccountService {
       'animewitcher_account_pending_continue_deletes_v1';
   static const String _pendingLastWatchedDeletesKey =
       'animewitcher_account_pending_last_watched_deletes_v1';
+  static const String _pendingLastWatchedMangaDeletesKey =
+      'animewitcher_account_pending_last_watched_manga_deletes_v1';
   static const String animeWitcherProvider = 'com.fares669.animewitcher.native';
 
   final StorageService _storage;
@@ -2095,6 +2097,204 @@ class AnimeWitcherAccountService {
       await _deleteLastWatchedRemote(animeId, profile);
       await _removePendingMutation(
         _pendingLastWatchedDeletesKey,
+        entry.key,
+        revision,
+      );
+    }
+  }
+
+  /// Refreshes the Recently Read manga list from AnimeWitcher's cloud
+  /// `users/{profileId}/last_watched_manga` collection, matching Android v1.5.1.
+  Future<void> syncRecentManga() async {
+    if (!isSignedIn) return;
+    final profile = _profile!;
+    final generation = _sessionGeneration;
+    bool isCurrent() =>
+        generation == _sessionGeneration && _isCurrentProfile(profile);
+    await _pendingStorageWrite;
+    if (!isCurrent()) return;
+    await _flushPendingLastWatchedMangaDeletes(profile);
+    if (!isCurrent()) return;
+
+    final recentDocs = await _authenticated(
+      (token) => _firestore.listDocuments(
+        'users/${profile.documentId}/last_watched_manga',
+        token,
+      ),
+    );
+    if (!isCurrent()) return;
+    final ordered = _sortRecentHistoryDocuments(recentDocs);
+
+    final localByManga = <String, Map<String, dynamic>>{};
+    for (final raw in _storage.getWatchHistory()) {
+      final url = (raw['url'] ?? '').toString();
+      final mangaId = _mangaIdFromUrl(url);
+      if (mangaId != null) localByManga[mangaId] = raw;
+    }
+
+    final known = <RecentHistoryUpdate>[];
+    final missingDocs = <(FirestoreDocument doc, String mangaId, int timestamp)>[];
+    for (final (recent, timestamp) in ordered) {
+      final mangaId = _mangaIdFromListDocument(recent)?.trim() ?? '';
+      if (mangaId.isEmpty) continue;
+      final local = localByManga[mangaId];
+      if (local != null) {
+        final url = _optionalString(local['url']);
+        if (url != null && timestamp > 0) {
+          known.add((
+            url: url,
+            episodeUrl: _optionalString(local['lastEpisodeUrl']),
+            timestamp: timestamp,
+            position: _intValue(local['position']),
+          ));
+        }
+        continue;
+      }
+      missingDocs.add((recent, mangaId, timestamp));
+    }
+
+    if (known.isNotEmpty) {
+      await _storage.syncKnownRecentHistoryRows(
+        known,
+        accountUid: profile.uid,
+        isCurrent: isCurrent,
+      );
+      if (!isCurrent()) return;
+    }
+
+    if (missingDocs.isEmpty) return;
+
+    // Resolve embedded manga data first; batch-fetch only un-migrated docs
+    // from manga_list in a single :batchGet call.
+    final resolvedById = <String, MultimediaItem>{};
+    final uncachedIds = <String>[];
+    for (final (doc, mangaId, _) in missingDocs) {
+      final embedded = _mangaItemFromRemoteDocument(
+        doc,
+        mangaId,
+        cached: _resolvedMangaCache[mangaId],
+      );
+      if (embedded != null) {
+        resolvedById[mangaId] = embedded;
+      } else {
+        uncachedIds.add(mangaId);
+      }
+    }
+
+    if (uncachedIds.isNotEmpty) {
+      final fetched = await _authenticated(
+        (token) => _firestore.fetchCatalogLibraryFields(
+          uncachedIds,
+          token,
+          manga: true,
+        ),
+      );
+      if (!isCurrent()) return;
+      for (final entry in fetched.entries) {
+        final mapped = _mangaItemFromFields(entry.value, entry.key);
+        if (mapped != null) {
+          _resolvedMangaCache[entry.key] = mapped;
+          resolvedById[entry.key] = mapped;
+        }
+      }
+    }
+
+    for (final (_, mangaId, timestamp) in missingDocs) {
+      if (!isCurrent()) return;
+      final item = resolvedById[mangaId] ?? await _itemForMangaId(mangaId);
+      if (item == null || !isCurrent()) continue;
+      final effectiveTs = timestamp > 0
+          ? timestamp
+          : DateTime.now().millisecondsSinceEpoch;
+      await _storage.saveProgress(
+        item,
+        0,
+        0,
+        timestamp: effectiveTs,
+        syncedAccountUid: profile.uid,
+        syncedAt: effectiveTs,
+      );
+    }
+  }
+
+  /// Records a manga visit in `users/{profileId}/last_watched_manga/{mangaId}`
+  /// with a Firestore server timestamp `date`, matching Android v1.5.1.
+  Future<void> recordLastWatchedManga({required MultimediaItem item}) async {
+    if (!isSignedIn) return;
+    final mangaId = _mangaIdFromItem(item);
+    final profile = _profile;
+    if (mangaId.isEmpty || profile == null) return;
+    await _enqueueProgressWrite('manga:$mangaId', () async {
+      if (!_isCurrentProfile(profile)) return;
+      await _authenticated(
+        (token) => _firestore.setDocumentWithServerTimestamps(
+          'users/${profile.documentId}/last_watched_manga/$mangaId',
+          const <String, dynamic>{},
+          token,
+          serverTimestampFields: const <String>{'date'},
+          merge: false,
+        ),
+      );
+      if (!_isCurrentProfile(profile)) return;
+      await _storage.markHistoryItemSynced(
+        item.url,
+        accountUid: profile.uid,
+        syncedAt: DateTime.now().millisecondsSinceEpoch,
+      );
+    });
+  }
+
+  Future<void> removeLastWatchedManga(String mainUrl) async {
+    final mangaId = _mangaIdFromUrl(mainUrl);
+    final profile = _profile;
+    if (mangaId == null || profile == null) return;
+    final mutationId = _pendingMutationId(mangaId);
+    final revision = _nextMutationRevision();
+    await _mutatePending(_pendingLastWatchedMangaDeletesKey, (values) {
+      values[mutationId] = <String, dynamic>{
+        'manga_id': mangaId,
+        'owner_uid': profile.uid,
+        'revision': revision,
+      };
+    });
+    if (!isSignedIn) return;
+    await _deleteLastWatchedMangaRemote(mangaId, profile);
+    await _removePendingMutation(
+      _pendingLastWatchedMangaDeletesKey,
+      mutationId,
+      revision,
+    );
+  }
+
+  Future<void> _deleteLastWatchedMangaRemote(
+    String mangaId,
+    AnimeWitcherProfile profile,
+  ) {
+    return _enqueueProgressWrite('manga:$mangaId', () async {
+      if (!_isCurrentProfile(profile)) return;
+      await _authenticated(
+        (token) => _firestore.deleteDocument(
+          'users/${profile.documentId}/last_watched_manga/$mangaId',
+          token,
+        ),
+      );
+    });
+  }
+
+  Future<void> _flushPendingLastWatchedMangaDeletes(
+    AnimeWitcherProfile profile,
+  ) async {
+    final pending = _readPendingMutations(_pendingLastWatchedMangaDeletesKey);
+    for (final entry in pending.entries) {
+      if (!_isCurrentProfile(profile)) return;
+      final mutation = entry.value;
+      if (!_mutationBelongsToProfile(mutation, profile)) continue;
+      final mangaId = _optionalString(mutation['manga_id']);
+      final revision = _optionalString(mutation['revision']);
+      if (mangaId == null || revision == null) continue;
+      await _deleteLastWatchedMangaRemote(mangaId, profile);
+      await _removePendingMutation(
+        _pendingLastWatchedMangaDeletesKey,
         entry.key,
         revision,
       );

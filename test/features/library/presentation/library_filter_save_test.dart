@@ -854,7 +854,8 @@ void main() {
         final bg = Color.alphaBlend(theme.secondarySelectedColor!, surface(t));
         final fg = foreground(t, inRow(choice, 'مانجا'));
         expect(ratio(fg, bg), greaterThanOrEqualTo(4.5));
-        expect(_recent, findsNothing);
+        expect(_recent, findsOneWidget);
+        expect(inRow(_recent, 'آخر القراءة'), findsOneWidget);
       },
     );
     testWidgets(

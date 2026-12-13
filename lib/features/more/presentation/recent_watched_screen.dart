@@ -15,6 +15,7 @@ import '../../../shared/widgets/catalog_page.dart';
 import '../../../shared/widgets/multimedia_card.dart';
 import '../../library/presentation/history_provider.dart';
 import '../../library/presentation/library_lists.dart';
+import '../../library/presentation/library_media_kind.dart';
 import '../../library/presentation/widgets/bookmarks_tab.dart'
     show openLibraryItem;
 
@@ -52,43 +53,60 @@ _HistoryOwner _historyOwner(WidgetRef ref) {
 /// Share only the pending read, not its result or the view's error handling.
 /// This coordinator belongs to a single Library route, never a global cache.
 class RecentHistorySync {
-  ({_HistoryOwner owner, Future<void> task})? _running;
+  final Map<LibraryMediaKind?, ({_HistoryOwner owner, Future<void> task})>
+  _running =
+      <LibraryMediaKind?, ({_HistoryOwner owner, Future<void> task})>{};
 
-  Future<void> warm(WidgetRef ref) => _read(_historyOwner(ref));
+  Future<void> warm(
+    WidgetRef ref, {
+    LibraryMediaKind? mediaKind = LibraryMediaKind.anime,
+  }) => _read(_historyOwner(ref), mediaKind);
 
-  Future<void> _read(_HistoryOwner owner) {
-    final pending = _running;
+  Future<void> _read(_HistoryOwner owner, LibraryMediaKind? mediaKind) {
+    final pending = _running[mediaKind];
     if (pending != null && pending.owner == owner) return pending.task;
     late final Future<void> task;
-    task = Future<void>.sync(owner.history.refreshFromServer).whenComplete(() {
-      if (identical(_running?.task, task)) _running = null;
+    task = Future<void>.sync(
+      mediaKind == LibraryMediaKind.manga
+          ? owner.history.refreshMangaFromServer
+          : owner.history.refreshFromServer,
+    ).whenComplete(() {
+      if (identical(_running[mediaKind]?.task, task)) {
+        _running.remove(mediaKind);
+      }
     });
-    _running = (owner: owner, task: task);
+    _running[mediaKind] = (owner: owner, task: task);
     return task;
   }
 }
 
 class _RecentRefresh {
-  _RecentRefresh(this.owner, this.manual);
+  _RecentRefresh(this.owner, this.mediaKind, this.manual);
 
   final _HistoryOwner owner;
+  final LibraryMediaKind? mediaKind;
   bool manual;
   late final Future<void> task;
 }
 
-/// The watch history as a poster grid, latest first, synced from the
+/// The watch/read history as a poster grid, latest first, synced from the
 /// account when it opens. Long press takes a title off it. The library's
-/// "آخر المشاهدات" and the full page both show this.
+/// "آخر المشاهدات" (anime), "آخر القراءة" (manga), and the full page all
+/// share this view.
 class RecentWatchedBody extends ConsumerStatefulWidget {
   const RecentWatchedBody({
     super.key,
+    this.mediaKind,
     this.sort = LibrarySort.added,
     this.topPadding = 0,
     this.isActive = true,
     this.historySync,
   });
 
-  /// The library filter's order; "latest added" here is latest watched.
+  /// Restricts the grid to one media kind when set; null shows mixed history.
+  final LibraryMediaKind? mediaKind;
+
+  /// The library filter's order; "latest added" here is latest watched/read.
   final LibrarySort sort;
   final double topPadding;
 
@@ -108,7 +126,12 @@ class _RecentWatchedBodyState extends ConsumerState<RecentWatchedBody> {
   final _pendingRemovals = <String>{};
   List<HistoryItem>? _sortedSource;
   LibrarySort? _sortedOrder;
+  LibraryMediaKind? _sortedKind;
   List<HistoryItem> _sortedHistory = const [];
+
+  bool get _isManga => widget.mediaKind == LibraryMediaKind.manga;
+
+  String get _sectionTitle => _isManga ? 'آخر القراءة' : 'آخر المشاهدات';
 
   bool get _foreground =>
       mounted && widget.isActive && libraryControlsActive(context);
@@ -122,6 +145,15 @@ class _RecentWatchedBodyState extends ConsumerState<RecentWatchedBody> {
   @override
   void didUpdateWidget(covariant RecentWatchedBody oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (widget.mediaKind != oldWidget.mediaKind) {
+      _entryRequested = false;
+      _initialSyncRunning = false;
+      _pendingRefresh = null;
+      _failedOwner = null;
+      _sortedSource = null;
+      _refreshOnEntry();
+      return;
+    }
     if (!widget.isActive) _entryRequested = false;
     if (widget.isActive && !oldWidget.isActive) _refreshOnEntry();
   }
@@ -141,11 +173,13 @@ class _RecentWatchedBodyState extends ConsumerState<RecentWatchedBody> {
     // sign-in, session revision, or provider replacement.
     final owner = _historyOwner(ref);
     final pending = _pendingRefresh;
-    if (pending != null && pending.owner == owner) {
+    if (pending != null &&
+        pending.owner == owner &&
+        pending.mediaKind == widget.mediaKind) {
       pending.manual |= manual;
       return pending.task;
     }
-    final request = _RecentRefresh(owner, manual);
+    final request = _RecentRefresh(owner, widget.mediaKind, manual);
     _pendingRefresh = request;
     return request.task = _runRefresh(request);
   }
@@ -155,7 +189,9 @@ class _RecentWatchedBodyState extends ConsumerState<RecentWatchedBody> {
     // synchronous failure as a pending request.
     await Future<void>.value();
     if (!identical(_pendingRefresh, request)) return;
-    if (!_foreground || request.owner != _historyOwner(ref)) {
+    if (!_foreground ||
+        request.owner != _historyOwner(ref) ||
+        request.mediaKind != widget.mediaKind) {
       if (_initialSyncRunning) _entryRequested = false;
       _finish(request);
       return;
@@ -165,8 +201,10 @@ class _RecentWatchedBodyState extends ConsumerState<RecentWatchedBody> {
     }
     _failedOwner = null;
     try {
-      await (widget.historySync?._read(request.owner) ??
-          request.owner.history.refreshFromServer());
+      await (widget.historySync?._read(request.owner, request.mediaKind) ??
+          (request.mediaKind == LibraryMediaKind.manga
+              ? request.owner.history.refreshMangaFromServer()
+              : request.owner.history.refreshFromServer()));
     } catch (_) {
       if (!mounted ||
           !identical(_pendingRefresh, request) ||
@@ -178,7 +216,7 @@ class _RecentWatchedBodyState extends ConsumerState<RecentWatchedBody> {
         ref
             .read(notificationServiceProvider)
             .showError(
-              'تعذّر تحديث آخر المشاهدات. السجل المحفوظ لا يزال متاحًا.',
+              'تعذّر تحديث $_sectionTitle. السجل المحفوظ لا يزال متاحًا.',
             );
       }
     } finally {
@@ -205,12 +243,12 @@ class _RecentWatchedBodyState extends ConsumerState<RecentWatchedBody> {
       if (!_foreground) return;
       ref
           .read(notificationServiceProvider)
-          .showSuccess('تم حذف ${item.title} من آخر المشاهدات');
+          .showSuccess('تم حذف ${item.title} من $_sectionTitle');
     } catch (_) {
       if (!_foreground) return;
       ref
           .read(notificationServiceProvider)
-          .showError('تعذّر الحذف من آخر المشاهدات. حاول مجددًا.');
+          .showError('تعذّر الحذف من $_sectionTitle. حاول مجددًا.');
     } finally {
       _pendingRemovals.remove(item.url);
     }
@@ -223,8 +261,10 @@ class _RecentWatchedBodyState extends ConsumerState<RecentWatchedBody> {
     if (widget.sort != LibrarySort.added || source is! WatchHistorySnapshot) {
       return false;
     }
-    for (var i = 1; i < source.length; i++) {
-      if (source[i - 1].timestamp <= source[i].timestamp) return false;
+    final kind = widget.mediaKind;
+    for (var i = 0; i < source.length; i++) {
+      if (kind != null && !kind.accepts(source[i].item)) return false;
+      if (i > 0 && source[i - 1].timestamp <= source[i].timestamp) return false;
     }
     return true;
   }
@@ -232,12 +272,21 @@ class _RecentWatchedBodyState extends ConsumerState<RecentWatchedBody> {
   @override
   Widget build(BuildContext context) {
     final source = ref.watch(watchHistoryProvider);
-    if (!identical(_sortedSource, source) || _sortedOrder != widget.sort) {
+    if (!identical(_sortedSource, source) ||
+        _sortedOrder != widget.sort ||
+        _sortedKind != widget.mediaKind) {
+      final kind = widget.mediaKind;
       _sortedHistory = _canUsePublishedOrder(source)
           ? source
-          : sortLibraryHistory(source, widget.sort);
+          : sortLibraryHistory(
+              kind == null
+                  ? source
+                  : libraryRecentEntries(source, kind).toList(),
+              widget.sort,
+            );
       _sortedSource = source;
       _sortedOrder = widget.sort;
+      _sortedKind = widget.mediaKind;
     }
     final history = _sortedHistory;
     // A previous account may never resolve. Retire its UI immediately, not
@@ -264,6 +313,7 @@ class _RecentWatchedBodyState extends ConsumerState<RecentWatchedBody> {
       itemsHaveRepaintBoundaries: true,
       emptyWidget: _EmptyRecentWatched(
         active: widget.isActive,
+        isManga: _isManga,
         retry: failure == null
             ? null
             : () {
@@ -297,10 +347,14 @@ class _RecentWatchedBodyState extends ConsumerState<RecentWatchedBody> {
 }
 
 class _EmptyRecentWatched extends StatelessWidget {
-  const _EmptyRecentWatched({required this.active, this.retry});
+  const _EmptyRecentWatched({
+    required this.active,
+    this.isManga = false,
+    this.retry,
+  });
 
   final bool active;
-
+  final bool isManga;
   final Future<void> Function()? retry;
 
   @override
@@ -325,8 +379,12 @@ class _EmptyRecentWatched extends StatelessWidget {
               liveRegion: active && libraryControlsActive(context),
               child: Text(
                 retry == null
-                    ? 'لا توجد مشاهدات حتى الآن'
-                    : 'تعذّر تحميل آخر المشاهدات',
+                    ? (isManga
+                          ? 'لا توجد قراءات حتى الآن'
+                          : 'لا توجد مشاهدات حتى الآن')
+                    : (isManga
+                          ? 'تعذّر تحميل آخر القراءة'
+                          : 'تعذّر تحميل آخر المشاهدات'),
                 style: Theme.of(context).textTheme.titleMedium,
                 textAlign: TextAlign.center,
               ),

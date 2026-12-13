@@ -19,6 +19,9 @@ class LibrarySideList extends StatelessWidget {
     required this.counts,
     required this.recentCount,
     required this.onRecent,
+    this.mangaRecentSelected = false,
+    this.mangaRecentCount = 0,
+    this.onMangaRecent,
     this.charactersSelected = false,
     this.onCharacters,
     required this.onSelect,
@@ -34,6 +37,9 @@ class LibrarySideList extends StatelessWidget {
   final Map<LibraryMediaKind, Map<LibraryCategory, int?>> counts;
   final int recentCount;
   final VoidCallback onRecent;
+  final bool mangaRecentSelected;
+  final int mangaRecentCount;
+  final VoidCallback? onMangaRecent;
 
   /// The favourite characters, which moved here from the More page, are
   /// showing rather than a list.
@@ -83,13 +89,13 @@ class LibrarySideList extends StatelessWidget {
         ],
       ),
     );
-    final special = recentSelected || charactersSelected;
+    final special = recentSelected || mangaRecentSelected || charactersSelected;
     bool shown(bool listShown, int? count, bool selected) =>
         selected || (listShown && (count != 0 || !prefs.hideEmpty));
 
     return ListView(
       key: const ValueKey<String>('library-side-list'),
-      padding: const EdgeInsets.fromLTRB(12, 8, 12, 100),
+      padding: const EdgeInsets.fromLTRB(12, 8, 12, 24),
       children: [
         if (onCustomLists != null) ...[
           LibrarySideRow(
@@ -116,15 +122,32 @@ class LibrarySideList extends StatelessWidget {
                   )
                 : null,
           ),
-          if (libraryKindHasRecent(listKind) &&
+          if (listKind == LibraryMediaKind.anime &&
+              libraryKindHasRecent(listKind) &&
               shown(prefs.showsRecent(), recentCount, recentSelected))
             LibrarySideRow(
               key: const ValueKey<String>('library-side-recent'),
               icon: libraryRecentIcon,
-              label: libraryRecentLabel(context),
+              label: libraryRecentLabel(context, LibraryMediaKind.anime),
               count: recentCount,
               selected: recentSelected,
               onTap: onRecent,
+            ),
+          if (listKind == LibraryMediaKind.manga &&
+              onMangaRecent != null &&
+              libraryKindHasRecent(listKind) &&
+              shown(
+                prefs.showsRecent(),
+                mangaRecentCount,
+                mangaRecentSelected,
+              ))
+            LibrarySideRow(
+              key: const ValueKey<String>('library-side-manga-recent'),
+              icon: libraryRecentIcon,
+              label: libraryRecentLabel(context, LibraryMediaKind.manga),
+              count: mangaRecentCount,
+              selected: mangaRecentSelected,
+              onTap: onMangaRecent!,
             ),
           for (final listCategory in LibraryCategory.valuesForCatalog(
             witanimeAnime: witanimeAnime && listKind == LibraryMediaKind.anime,

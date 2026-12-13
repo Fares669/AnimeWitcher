@@ -1462,7 +1462,10 @@ void main() {
   testWidgets(
     'UI038 hidden shelves explain their absence and can be restored in place',
     (tester) async {
-      final hidden = LibraryCategory.values.map((c) => c.storageKey).join(',');
+      final hidden = [
+        'recent',
+        ...LibraryCategory.values.map((c) => c.storageKey),
+      ].join(',');
       await _pump(
         tester,
         size: const Size(390, 844),
@@ -2360,6 +2363,10 @@ void main() {
       greaterThan(tester.getBottomLeft(find.text('الشخصيات')).dy),
     );
 
+    await tester.ensureVisible(
+      find.byKey(const ValueKey('library-side-characters')),
+    );
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('library-side-characters')));
     await tester.pump();
     await tester.pump();
@@ -2374,18 +2381,93 @@ void main() {
     await tester.pump(const Duration(milliseconds: 100));
   });
 
-  testWidgets('phone: manga bar has the six reading lists and no recent', (
+  testWidgets('phone: manga bar has recent reading and the six reading lists', (
     tester,
   ) async {
-    await _pump(tester, size: const Size(400, 860), kind: 'manga');
+    await _pump(
+      tester,
+      size: const Size(400, 860),
+      kind: 'manga',
+      history: [
+        HistoryItem(
+          item: _item('Kingdom', type: MultimediaContentType.manga),
+          position: 0,
+          duration: 0,
+          timestamp: 20,
+        ),
+        HistoryItem(
+          item: _item('One Piece', type: MultimediaContentType.anime),
+          position: 0,
+          duration: 0,
+          timestamp: 30,
+        ),
+      ],
+    );
 
-    expect(find.byKey(const ValueKey('library-list-tab-recent')), findsNothing);
+    expect(
+      find.byKey(const ValueKey('library-list-tab-recent')),
+      findsOneWidget,
+    );
+    expect(find.text('آخر القراءة 1'), findsOneWidget);
     expect(find.text('المفضلة 0'), findsOneWidget);
     expect(find.text('أقرأها حاليًا 2'), findsOneWidget);
     expect(find.text('أكملها لاحقًا 0'), findsOneWidget);
     expect(find.text('أرغب بقراءتها 1'), findsOneWidget);
     expect(find.text('تمت قراءتها 0'), findsOneWidget);
     expect(find.text('لا أرغب بقراءتها 0'), findsOneWidget);
+
+    await tester.drag(find.byType(TabBar), const Offset(-260, 0));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('library-list-tab-recent')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('library-manga-recent')), findsOneWidget);
+    expect(find.text('Kingdom'), findsWidgets);
+    expect(find.text('One Piece'), findsNothing);
+    await tester.pump(const Duration(milliseconds: 100));
+  });
+
+  testWidgets('PC: manga sidebar has آخر القراءة separate from anime آخر المشاهدات', (
+    tester,
+  ) async {
+    await _pump(
+      tester,
+      size: const Size(1400, 900),
+      kind: 'manga',
+      history: [
+        HistoryItem(
+          item: _item('Kingdom', type: MultimediaContentType.manga),
+          position: 0,
+          duration: 0,
+          timestamp: 20,
+        ),
+        HistoryItem(
+          item: _item('One Piece', type: MultimediaContentType.anime),
+          position: 0,
+          duration: 0,
+          timestamp: 30,
+        ),
+      ],
+    );
+
+    expect(find.byKey(const ValueKey('library-side-recent')), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('library-side-manga-recent')),
+      findsOneWidget,
+    );
+    expect(find.text('آخر القراءة'), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('library-side-manga-recent')));
+    await tester.pump();
+    await tester.pump();
+    expect(find.byKey(const ValueKey('library-manga-recent')), findsOneWidget);
+    expect(
+      tester
+          .widget<Text>(find.byKey(const ValueKey('library-pane-title')))
+          .data,
+      'آخر القراءة',
+    );
+    expect(find.text('Kingdom'), findsWidgets);
+    expect(find.text('One Piece'), findsNothing);
     await tester.pump(const Duration(milliseconds: 100));
   });
 

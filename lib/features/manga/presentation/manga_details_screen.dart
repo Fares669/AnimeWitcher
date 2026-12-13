@@ -33,6 +33,7 @@ import '../../details/presentation/widgets/details_rating_actions.dart';
 import '../../details/presentation/widgets/details_rotating_arrow.dart';
 import '../../library/presentation/download_delete_confirmation.dart';
 import '../../library/presentation/downloads_provider.dart';
+import '../../library/presentation/history_provider.dart';
 import '../../library/presentation/library_auth.dart';
 import '../../library/presentation/library_provider.dart';
 import '../../settings/presentation/account_screen.dart';
@@ -456,6 +457,17 @@ class _MangaDetailsScreenState extends ConsumerState<MangaDetailsScreen>
         downloads,
         chapter,
       );
+      try {
+        unawaited(
+          ref
+              .read(watchHistoryProvider.notifier)
+              .recordOpened(
+                item,
+                lastEpisodeUrl: chapter.url,
+                episodeTitle: chapter.name,
+              ),
+        );
+      } catch (_) {}
       await MangaReaderRoute(
         $extra: MangaReaderRouteExtra(
           manga: item,
