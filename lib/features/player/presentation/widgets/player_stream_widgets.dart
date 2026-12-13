@@ -751,6 +751,7 @@ class PlayerPlayPauseButton extends StatelessWidget {
                   videoViewController!.playbackState.value ==
                   vv.VideoControllerPlaybackState.playing;
               return _buildButton(
+                context,
                 isPlaying: isPlaying,
                 isSpinning: isBuffering,
               );
@@ -766,6 +767,7 @@ class PlayerPlayPauseButton extends StatelessWidget {
           initialData: player.state.playing,
           builder: (context, snapshot) {
             return _buildButton(
+              context,
               isPlaying: snapshot.data ?? false,
               isSpinning: isBuffering,
             );
@@ -775,15 +777,23 @@ class PlayerPlayPauseButton extends StatelessWidget {
     );
   }
 
-  Widget _buildButton({required bool isPlaying, required bool isSpinning}) {
+  Widget _buildButton(
+    BuildContext context, {
+    required bool isPlaying,
+    required bool isSpinning,
+  }) {
     return CustomButton(
       focusNode: focusNode,
       onPressed: onPressed ?? () => player.playOrPause(),
       showFocusHighlight: isTv,
       shape: const CircleBorder(),
       child: Semantics(
-        label: isPlaying ? 'إيقاف مؤقت' : 'تشغيل',
-        textDirection: TextDirection.rtl,
+        label: isPlaying
+            ? appText(context, english: 'Pause', arabic: 'إيقاف مؤقت')
+            : appText(context, english: 'Play', arabic: 'تشغيل'),
+        textDirection: appUsesEnglish(context)
+            ? TextDirection.ltr
+            : TextDirection.rtl,
         child: SizedBox(
           width: size,
           height: size,
@@ -1156,26 +1166,42 @@ class _PlayerSpinner extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final reduceMotion = MediaQuery.disableAnimationsOf(context);
-    return SizedBox.square(
-      dimension: 42,
-      child: DecoratedBox(
-        decoration: const BoxDecoration(
-          shape: BoxShape.circle,
-          // A white indicator must stay visible over bright video, too.
-          color: Color(0xB8000000),
-        ),
-        child: Padding(
-          padding: const EdgeInsets.all(6),
-          child: reduceMotion
-              ? const Icon(
-                  Icons.hourglass_empty_rounded,
-                  size: 24,
-                  color: Colors.white,
-                )
-              : const CircularProgressIndicator(
-                  color: Colors.white,
-                  strokeWidth: 3.5,
-                ),
+    // The same spinner can live in the touch Play/Pause button or in
+    // the standalone overlay. Announce the stall in either location without
+    // borrowing or replacing the surrounding transport action.
+    return Semantics(
+      container: true,
+      excludeSemantics: true,
+      liveRegion: true,
+      textDirection: appUsesEnglish(context)
+          ? TextDirection.ltr
+          : TextDirection.rtl,
+      label: appText(
+        context,
+        english: 'Buffering',
+        arabic: 'جارٍ التخزين المؤقت',
+      ),
+      child: SizedBox.square(
+        dimension: 42,
+        child: DecoratedBox(
+          decoration: const BoxDecoration(
+            shape: BoxShape.circle,
+            // A white indicator must stay visible over bright video, too.
+            color: Color(0xB8000000),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.all(6),
+            child: reduceMotion
+                ? const Icon(
+                    Icons.hourglass_empty_rounded,
+                    size: 24,
+                    color: Colors.white,
+                  )
+                : const CircularProgressIndicator(
+                    color: Colors.white,
+                    strokeWidth: 3.5,
+                  ),
+          ),
         ),
       ),
     );
@@ -1216,22 +1242,7 @@ class PlayerBufferingIndicator extends StatelessWidget {
         // While the blocking loading UI is up, defer to it.
         if (isLoading) return const SizedBox.shrink();
 
-        return IgnorePointer(
-          child: Center(
-            child: Semantics(
-              container: true,
-              excludeSemantics: true,
-              liveRegion: true,
-              textDirection: TextDirection.rtl,
-              label: appText(
-                context,
-                english: 'Buffering',
-                arabic: 'جارٍ التخزين المؤقت',
-              ),
-              child: const _PlayerSpinner(),
-            ),
-          ),
-        );
+        return const IgnorePointer(child: Center(child: _PlayerSpinner()));
       },
     );
   }
