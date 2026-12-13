@@ -7,6 +7,7 @@ import WebKit
 
 @main
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
+  private var episodeOrientationChannel: FlutterEventChannel?
   private var downloadContinuedProcessingChannel: FlutterMethodChannel?
   private var downloadChunkProgressObserver: NSObjectProtocol?
   private var downloadTaskProgressObserver: NSObjectProtocol?
@@ -68,6 +69,12 @@ import WebKit
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
 
     let messenger = engineBridge.applicationRegistrar.messenger()
+    let orientationChannel = FlutterEventChannel(
+      name: "com.animewitcher.app.player/episode_orientation",
+      binaryMessenger: messenger
+    )
+    orientationChannel.setStreamHandler(EpisodeOrientationStream())
+    episodeOrientationChannel = orientationChannel
 
     let persistentHeaderChannel = FlutterMethodChannel(
       name: "com.animewitcher.app/persistent_glass_header",
@@ -3745,3 +3752,53 @@ private final class Anime3rbNativeChallengeSession: NSObject,
 }
 
 
+
+
+/// Physical posture still changes while the inline player requests portrait.
+/// The device's notification reference count is balanced per subscription.
+private final class EpisodeOrientationStream: NSObject, FlutterStreamHandler {
+  private var observer: NSObjectProtocol?
+  private var lastLandscape: Bool?
+
+  func onListen(
+    withArguments arguments: Any?,
+    eventSink events: @escaping FlutterEventSink
+  ) -> FlutterError? {
+    stop()
+    let device = UIDevice.current
+    guard device.userInterfaceIdiom == .phone else { return nil }
+    device.beginGeneratingDeviceOrientationNotifications()
+    observer = NotificationCenter.default.addObserver(
+      forName: UIDevice.orientationDidChangeNotification, object: device, queue: .main
+    ) { [weak self] _ in
+      self?.publish(to: events)
+    }
+    publish(to: events)
+    return nil
+  }
+
+  private func publish(to events: FlutterEventSink) {
+    guard observer != nil else { return }
+    let orientation = UIDevice.current.orientation
+    guard orientation.isLandscape || orientation.isPortrait else { return }
+    let landscape = orientation.isLandscape
+    guard landscape != lastLandscape else { return }
+    lastLandscape = landscape
+    events(landscape)
+  }
+
+  func onCancel(withArguments arguments: Any?) -> FlutterError? {
+    stop()
+    return nil
+  }
+
+  private func stop() {
+    guard let observer = observer else { return }
+    self.observer = nil
+    NotificationCenter.default.removeObserver(observer)
+    UIDevice.current.endGeneratingDeviceOrientationNotifications()
+    lastLandscape = nil
+  }
+
+  deinit { stop() }
+}

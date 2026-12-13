@@ -182,6 +182,53 @@ class PlayerPlatformService {
     }
   }
 
+  // Physical orientation is independent of our portrait/landscape locks.
+  // Share one event handler so an old route cannot cancel its replacement.
+  static final _phonePosture = const EventChannel(
+    'com.animewitcher.app.player/episode_orientation',
+  ).receiveBroadcastStream();
+  StreamSubscription<dynamic>? _postureSubscription;
+  bool _waitForPortrait = false;
+
+  void _stopEpisodeRotation() {
+    final current = _postureSubscription;
+    _postureSubscription = null;
+    unawaited(current?.cancel());
+  }
+
+  /// Watch only a visible, inline episode on a phone. An explicit minimize
+  /// while still sideways wins until the device is held upright again.
+  void syncEpisodeRotation({
+    required bool active,
+    required bool isTablet,
+    required bool isTv,
+    required VoidCallback onLandscape,
+  }) {
+    if (!active ||
+        !_isMobile ||
+        isTablet ||
+        isTv ||
+        _orientationEnded ||
+        _manualOrientation != Orientation.portrait) {
+      _stopEpisodeRotation();
+      return;
+    }
+    _postureSubscription ??= _phonePosture.listen(
+      (value) {
+        if (_orientationEnded || _postureSubscription == null) return;
+        if (value == false) {
+          _waitForPortrait = false;
+        } else if (value == true && !_waitForPortrait) {
+          onLandscape();
+        }
+      },
+      onError: (Object error) {
+        // Sensor unavailable: leave the normal buttons in charge.
+        if (kDebugMode) debugPrint('Episode rotation unavailable: $error');
+      },
+    );
+  }
+
   Future<void> _orientationChange = Future<void>.value();
   Future<void>? _orientationRestore;
   List<DeviceOrientation>? _requestedOrientations;
@@ -235,6 +282,7 @@ class PlayerPlatformService {
     required bool isTv,
   }) {
     _orientationEnded = true;
+    _stopEpisodeRotation();
     return _orientationRestore ??= _orientationChange
         .then((_) async {
           if (!_isMobile || isTv) return;
@@ -249,6 +297,11 @@ class PlayerPlatformService {
 
   void setEpisodePageOrientation({required bool fullscreen}) {
     if (!_isMobile || _orientationEnded) return;
+    if (fullscreen) {
+      _stopEpisodeRotation();
+    } else if (_manualOrientation == Orientation.landscape) {
+      _waitForPortrait = true;
+    }
     _manualOrientation = fullscreen
         ? Orientation.landscape
         : Orientation.portrait;

@@ -313,6 +313,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || _isExiting) return;
       _initializedWatchRoute = true;
+      _syncEpisodeRotation();
       _playerController.init(
         player: _player,
         item: widget.item,
@@ -438,6 +439,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    _syncEpisodeRotation();
     if (state == AppLifecycleState.hidden ||
         state == AppLifecycleState.paused ||
         state == AppLifecycleState.resumed) {
@@ -1005,12 +1007,46 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     }
   }
 
+  void _syncEpisodeRotation() {
+    if (!_usesEpisodePage || !_initializedWatchRoute || _isExiting) return;
+    _platformService.syncEpisodeRotation(
+      active:
+          !_episodeInPip &&
+          !_episodeFullscreen &&
+          WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed,
+      isTablet: _isTablet,
+      isTv: _isTv,
+      onLandscape: _expandOnRotation,
+    );
+  }
+
+  void _expandOnRotation() {
+    if (!mounted ||
+        _isExiting ||
+        _episodeFullscreen ||
+        _episodeInPip ||
+        _playerController.isInPip ||
+        WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed ||
+        ModalRoute.isCurrentOf(context) != true ||
+        Navigator.of(context).userGestureInProgress) {
+      return;
+    }
+    _toggleEpisodeFullscreen();
+  }
+
+  void _onEpisodePipChanged(bool active) {
+    if (!mounted || _isExiting || _episodeInPip == active) return;
+    setState(() => _episodeInPip = active);
+    _syncEpisodeRotation();
+  }
+
   void _toggleEpisodeFullscreen() {
     if (_isExiting) return;
     final fullscreen = !_episodeFullscreen;
     setState(() => _episodeFullscreen = fullscreen);
     _syncWindowControls();
     _platformService.setEpisodePageOrientation(fullscreen: fullscreen);
+    _syncEpisodeRotation();
     if (Platform.isIOS || Platform.isAndroid) {
       holdImmersiveFullScreen(fullscreen);
     } else {
@@ -1327,8 +1363,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                             waitingForEpisodeFrame: waitingForEpisodeFrame,
                             episodePlaybackError: episodePlaybackError,
                             onPipChanged: _usesEpisodePage
-                                ? (active) =>
-                                      setState(() => _episodeInPip = active)
+                                ? _onEpisodePipChanged
                                 : null,
                             onRequestRootFocus: () =>
                                 _rootFocusNode.requestFocus(),
