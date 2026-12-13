@@ -37,11 +37,17 @@ PreferredSizeWidget buildDesktopArtworkBackBar(BuildContext context) {
                             AppBackButton.artworkInset +
                             windowControlsLeadingInset,
                       ),
-                      child: AppleLiquidGlassBackButton(
-                        size: AppBackButton.defaultSize,
-                        foregroundColor: theme.colorScheme.onSurface,
-                        fallbackColor: isDark ? Colors.black45 : Colors.white54,
-                        onPressed: () => Navigator.of(context).maybePop(),
+                      // Keep the Back ripple from repainting the entire
+                      // artwork scaffold during the card's return.
+                      child: RepaintBoundary(
+                        child: AppleLiquidGlassBackButton(
+                          size: AppBackButton.defaultSize,
+                          foregroundColor: theme.colorScheme.onSurface,
+                          fallbackColor: isDark
+                              ? Colors.black45
+                              : Colors.white54,
+                          onPressed: () => Navigator.of(context).maybePop(),
+                        ),
                       ),
                     ),
             ),
