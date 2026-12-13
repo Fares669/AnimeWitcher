@@ -200,6 +200,7 @@ class AnimeWitcherPlayerControlsState
     VoidCallback onBack,
     bool isTv,
     bool? episodeFullscreen,
+    bool startupSettings,
     bool showScrim,
     PlayerTopBar child,
   })?
@@ -217,12 +218,14 @@ class AnimeWitcherPlayerControlsState
         ? widget.episodeFullscreen
         : null;
     final showScrim = !_portraitWatchHeader;
+    final startupSettings = _blockingSurfaceActive && _canRecoverSource;
     if (previous != null &&
         previous.title == title &&
         previous.caption == caption &&
         previous.onBack == onBack &&
         previous.isTv == _isTv &&
         previous.episodeFullscreen == episodeFullscreen &&
+        previous.startupSettings == startupSettings &&
         previous.showScrim == showScrim) {
       return previous.child;
     }
@@ -232,7 +235,20 @@ class AnimeWitcherPlayerControlsState
       onBack: onBack,
       isTv: _isTv,
       backFocusNode: _backFocusNode,
-      trailing: episodeFullscreen == null ? null : _episodeFullscreenButton(),
+      trailing: episodeFullscreen == null
+          ? null
+          : startupSettings
+          ? Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                SizedBox.square(
+                  dimension: AppBackButton.defaultSize,
+                  child: _settingsButton(),
+                ),
+                _episodeFullscreenButton(),
+              ],
+            )
+          : _episodeFullscreenButton(),
       showScrim: showScrim,
     );
     _topBar = (
@@ -241,6 +257,7 @@ class AnimeWitcherPlayerControlsState
       onBack: onBack,
       isTv: _isTv,
       episodeFullscreen: episodeFullscreen,
+      startupSettings: startupSettings,
       showScrim: showScrim,
       child: child,
     );
@@ -1394,7 +1411,13 @@ class AnimeWitcherPlayerControlsState
     onUserInteraction();
   }
 
-  /// Opens or closes the desktop ⚙ panel — its button, and the S key.
+  // Server inventory belongs to the episode, not to the first successful
+  // stream. Local playback and a standalone player have no recovery picker.
+  bool get _canRecoverSource =>
+      widget.hasEpisodePage &&
+      ref.read(playerControllerProvider.notifier).canChooseEpisodeSource;
+
+  /// Opens or closes the ⚙ panel — its button, and the S key.
   void toggleSettingsPanel() {
     if (!_settingsOpen) {
       final settings =
@@ -1405,7 +1428,7 @@ class AnimeWitcherPlayerControlsState
         showAnime4k: settings.showAnime4kButton && _anime4kSupported(),
         showResize: settings.showResize,
         showSpeed: playback.supportsPlaybackSpeed && settings.showPlaybackSpeed,
-        hasQuality: playback.currentStream != null,
+        hasQuality: playback.currentStream != null || _canRecoverSource,
       )) {
         return;
       }
@@ -1486,6 +1509,7 @@ class AnimeWitcherPlayerControlsState
           .read(playerControllerProvider.notifier)
           .setPlaybackSpeed(speed, persist: true),
       qualityLabel: _currentQualityLabel(),
+      recoverSource: _blockingSurfaceActive && _canRecoverSource,
       loadQualityChoices: () => _loadQualityChoices(qualityContext),
       qualityContext: qualityContext,
       qualitySelection: _qualityDisplay?.selection,
@@ -1660,18 +1684,7 @@ class AnimeWitcherPlayerControlsState
           'E',
           enabled: keyHints,
         ),
-      if (hasPanel)
-        _withKeyHint(
-          PlayerIconButton(
-            key: const ValueKey<String>('playerSettingsButton'),
-            icon: LucideIcons200.settings,
-            tooltip: appText(context, english: 'Settings', arabic: 'الإعدادات'),
-            onPressed: toggleSettingsPanel,
-            highlight: _settingsOpen,
-          ),
-          'S',
-          enabled: keyHints,
-        ),
+      if (hasPanel) _withKeyHint(_settingsButton(), 'S', enabled: keyHints),
       if (chromeActions.contains(PlayerChromeAction.desktopFullscreen))
         _withKeyHint(
           PlayerIconButton(
@@ -1686,6 +1699,14 @@ class AnimeWitcherPlayerControlsState
         ),
     ];
   }
+
+  Widget _settingsButton() => PlayerIconButton(
+    key: const ValueKey<String>('playerSettingsButton'),
+    icon: LucideIcons200.settings,
+    tooltip: appText(context, english: 'Settings', arabic: 'الإعدادات'),
+    onPressed: toggleSettingsPanel,
+    highlight: _settingsOpen,
+  );
 
   Object _qualityContext() {
     final controller = ref.read(playerControllerProvider.notifier);
@@ -1725,7 +1746,9 @@ class AnimeWitcherPlayerControlsState
     );
     if (current == null) {
       _qualityDisplay = null;
-      return null;
+      return _canRecoverSource
+          ? appText(context, english: 'Choose server', arabic: 'اختيار السيرفر')
+          : null;
     }
     final previous = _qualityDisplay;
     if (previous != null && identical(previous.stream, current)) {
@@ -1796,6 +1819,7 @@ class AnimeWitcherPlayerControlsState
       return;
     }
     final request = ++_qualityRequest;
+    if (_blockingSurfaceActive && _canRecoverSource) closeSettingsPanel();
     final initial = ref.read(playerControllerProvider);
     final message = appText(
       context,
@@ -2155,7 +2179,7 @@ class AnimeWitcherPlayerControlsState
         _isLocked ||
         _isInPip ||
         isSmallWindow ||
-        showStartup) {
+        (showStartup && !widget.hasEpisodePage)) {
       _qualityDisplay = null;
     }
     if (_isLocked || _isInPip || isSmallWindow || showStartup) {
@@ -2167,14 +2191,72 @@ class AnimeWitcherPlayerControlsState
     }
 
     _syncBlockingSurface(showStartup);
+    List<Widget> settingsOverlay() => [
+      Positioned.fill(
+        child: Semantics(
+          button: true,
+          label: appText(
+            context,
+            english: 'Close player settings',
+            arabic: 'إغلاق إعدادات المشغّل',
+          ),
+          child: GestureDetector(
+            behavior: HitTestBehavior.translucent,
+            onTap: closeSettingsPanel,
+          ),
+        ),
+      ),
+      Positioned(
+        right: math.max(inlinePortrait ? 12.0 : 20.0, safeInsets.right),
+        left: math.max(inlinePortrait ? 12.0 : 20.0, safeInsets.left),
+        top: inlinePortrait ? 10 : math.max(8.0, safeInsets.top),
+        bottom: inlinePortrait
+            ? 12
+            : safeInsets.bottom +
+                  (size.shortestSide < 600
+                      ? 92
+                      : HotstarPlayerStyle.bottomChromeHeight + 8),
+        child: Align(
+          alignment: Alignment.bottomRight,
+          child: _buildSettingsPanel(
+            supportsPlaybackSpeed: supportsPlaybackSpeed,
+            playbackSpeed: playbackSpeed,
+            maxPlaybackSpeed: maxPlaybackSpeed,
+            inlinePortrait: inlinePortrait,
+          ),
+        ),
+      ),
+    ];
+
+    // Keep an open picker mounted across source discovery, failure and the
+    // first decoded frame. A late automatic result must not close the list.
+    Widget withEpisodeSettings(Widget child) {
+      if (!widget.hasEpisodePage) return child;
+      final surface = Stack(
+        fit: StackFit.expand,
+        children: [
+          child,
+          if (showStartup && _qualityRequest != 0) _osdOverlay,
+          if (_settingsOpen && (!_isLocked || showStartup))
+            ...settingsOverlay(),
+        ],
+      );
+      // An open chooser or input lock must not yield to the iOS edge swipe.
+      return Theme.of(context).platform == TargetPlatform.iOS
+          ? PopScope(canPop: !_pictureInputBlocked, child: surface)
+          : surface;
+    }
+
     if (showStartup) {
-      return _buildLoadingUI(
-        title: title,
-        episodeLabel: episodeLabel,
-        phase: episodeError != null
-            ? PlaybackUiPhaseKind.error
-            : blockingPhase?.kind ?? PlaybackUiPhaseKind.bufferingInitial,
-        error: episodeError,
+      return withEpisodeSettings(
+        _buildLoadingUI(
+          title: title,
+          episodeLabel: episodeLabel,
+          phase: episodeError != null
+              ? PlaybackUiPhaseKind.error
+              : blockingPhase?.kind ?? PlaybackUiPhaseKind.bufferingInitial,
+          error: episodeError,
+        ),
       );
     }
 
@@ -2412,49 +2494,8 @@ class AnimeWitcherPlayerControlsState
                     ),
                   ),
 
-                // A tap outside the picture and speed panel dismisses it.
-                if (_settingsOpen && !_isLocked) ...[
-                  Positioned.fill(
-                    child: Semantics(
-                      button: true,
-                      label: appText(
-                        context,
-                        english: 'Close player settings',
-                        arabic: 'إغلاق إعدادات المشغّل',
-                      ),
-                      child: GestureDetector(
-                        behavior: HitTestBehavior.translucent,
-                        onTap: closeSettingsPanel,
-                      ),
-                    ),
-                  ),
-                  Positioned(
-                    right: math.max(
-                      inlinePortrait ? 12.0 : 20.0,
-                      safeInsets.right,
-                    ),
-                    left: math.max(
-                      inlinePortrait ? 12.0 : 20.0,
-                      safeInsets.left,
-                    ),
-                    top: inlinePortrait ? 10 : math.max(8.0, safeInsets.top),
-                    bottom: inlinePortrait
-                        ? 12
-                        : safeInsets.bottom +
-                              (size.shortestSide < 600
-                                  ? 92
-                                  : HotstarPlayerStyle.bottomChromeHeight + 8),
-                    child: Align(
-                      alignment: Alignment.bottomRight,
-                      child: _buildSettingsPanel(
-                        supportsPlaybackSpeed: supportsPlaybackSpeed,
-                        playbackSpeed: playbackSpeed,
-                        maxPlaybackSpeed: maxPlaybackSpeed,
-                        inlinePortrait: inlinePortrait,
-                      ),
-                    ),
-                  ),
-                ],
+                if (!widget.hasEpisodePage && _settingsOpen && !_isLocked)
+                  ...settingsOverlay(),
 
                 // Skip Segment Overlay (Skip Intro / Skip Recap / Skip Outro)
                 // Suppressed while the next-episode prompt is active.
@@ -2555,12 +2596,7 @@ class AnimeWitcherPlayerControlsState
         ),
       ),
     );
-    // An open chooser or input lock must not yield to the iOS edge swipe.
-    if (widget.hasEpisodePage &&
-        Theme.of(context).platform == TargetPlatform.iOS) {
-      return PopScope(canPop: !_pictureInputBlocked, child: surface);
-    }
-    return surface;
+    return withEpisodeSettings(surface);
   }
 
   Widget _buildActionButton({
@@ -3109,77 +3145,80 @@ class AnimeWitcherPlayerControlsState
               widget.inline ? '' : title,
               widget.inline ? null : episodeLabel,
             ),
-            Expanded(
-              child: SafeArea(
-                top: false,
-                child: Center(
-                  child: SingleChildScrollView(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 20,
-                      vertical: 8,
-                    ),
-                    child: Container(
-                      padding: showErrorCard
-                          ? const EdgeInsets.symmetric(
-                              horizontal: 16,
-                              vertical: 10,
-                            )
-                          : EdgeInsets.zero,
-                      decoration: showErrorCard
-                          ? BoxDecoration(
-                              color: Colors.black.withValues(alpha: 0.64),
-                              borderRadius: BorderRadius.circular(12),
-                            )
-                          : null,
-                      child: Semantics(
-                        container: true,
-                        liveRegion: true,
-                        excludeSemantics: true,
-                        textDirection: TextDirection.rtl,
-                        label: label,
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            if (failed)
-                              const Icon(
-                                Icons.error_outline_rounded,
-                                color: Colors.redAccent,
-                                size: 34,
+            if (!_settingsOpen || !_canRecoverSource)
+              Expanded(
+                child: SafeArea(
+                  top: false,
+                  child: Center(
+                    child: SingleChildScrollView(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 20,
+                        vertical: 8,
+                      ),
+                      child: Container(
+                        padding: showErrorCard
+                            ? const EdgeInsets.symmetric(
+                                horizontal: 16,
+                                vertical: 10,
                               )
-                            else if (MediaQuery.disableAnimationsOf(context))
-                              Icon(
-                                Icons.hourglass_empty_rounded,
-                                color: Theme.of(context).colorScheme.primary,
-                                shadows: HotstarPlayerStyle.glyphShadows,
-                                size: 34,
+                            : EdgeInsets.zero,
+                        decoration: showErrorCard
+                            ? BoxDecoration(
+                                color: Colors.black.withValues(alpha: 0.64),
+                                borderRadius: BorderRadius.circular(12),
                               )
-                            else
-                              SizedBox.square(
-                                dimension: widget.inline ? 26 : 34,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 3,
+                            : null,
+                        child: Semantics(
+                          container: true,
+                          liveRegion: true,
+                          excludeSemantics: true,
+                          textDirection: TextDirection.rtl,
+                          label: label,
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              if (failed)
+                                const Icon(
+                                  Icons.error_outline_rounded,
+                                  color: Colors.redAccent,
+                                  size: 34,
+                                )
+                              else if (MediaQuery.disableAnimationsOf(context))
+                                Icon(
+                                  Icons.hourglass_empty_rounded,
                                   color: Theme.of(context).colorScheme.primary,
+                                  shadows: HotstarPlayerStyle.glyphShadows,
+                                  size: 34,
+                                )
+                              else
+                                SizedBox.square(
+                                  dimension: widget.inline ? 26 : 34,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 3,
+                                    color: Theme.of(context)
+                                        .colorScheme
+                                        .primary,
+                                  ),
+                                ),
+                              const SizedBox(height: 12),
+                              Text(
+                                label,
+                                textDirection: TextDirection.rtl,
+                                textAlign: TextAlign.center,
+                                style: const TextStyle(
+                                  color: HotstarPlayerStyle.primaryText,
+                                  fontSize: 14,
+                                  shadows: HotstarPlayerStyle.glyphShadows,
                                 ),
                               ),
-                            const SizedBox(height: 12),
-                            Text(
-                              label,
-                              textDirection: TextDirection.rtl,
-                              textAlign: TextAlign.center,
-                              style: const TextStyle(
-                                color: HotstarPlayerStyle.primaryText,
-                                fontSize: 14,
-                                shadows: HotstarPlayerStyle.glyphShadows,
-                              ),
-                            ),
-                          ],
+                            ],
+                          ),
                         ),
                       ),
                     ),
                   ),
                 ),
               ),
-            ),
           ],
         ),
       ),

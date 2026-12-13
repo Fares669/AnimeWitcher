@@ -36,6 +36,7 @@ class PlayerSettingsPanel extends StatefulWidget {
     this.adaptiveLines,
     this.onAdaptiveLines,
     this.qualityLabel,
+    this.recoverSource = false,
     this.loadQualityChoices,
     this.qualityContext,
     this.qualitySelection,
@@ -64,6 +65,10 @@ class PlayerSettingsPanel extends StatefulWidget {
 
   /// What is playing now, shown on the quality row; null hides the row.
   final String? qualityLabel;
+
+  /// On startup or failure, open the server list in one tap. Its Back
+  /// button still leads to the ordinary settings, not out of the episode.
+  final bool recoverSource;
 
   /// Every source the episode has, fetched when the quality list opens —
   /// the same list the picker before playback shows.
@@ -271,7 +276,9 @@ class _LanguageSources {
 
 class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
   late _Tab _tab = _tabs.first;
-  _Sub _sub = _Sub.none;
+  late _Sub _sub = widget.recoverSource && widget.qualityLabel != null
+      ? _Sub.quality
+      : _Sub.none;
   final _scope = FocusScopeNode(debugLabel: 'player_settings_scope');
   final _sizeFocus = FocusNode(debugLabel: 'player_settings_size');
   final _qualityFocus = FocusNode(debugLabel: 'player_settings_quality');
@@ -645,7 +652,16 @@ extension on _PlayerSettingsPanelState {
             ),
         ],
       ),
-      _ => (appText(context, english: 'Quality', arabic: 'الجودة'), null),
+      _ => (
+        widget.recoverSource
+            ? appText(
+                context,
+                english: 'Server & quality',
+                arabic: 'السيرفر والجودة',
+              )
+            : appText(context, english: 'Quality', arabic: 'الجودة'),
+        null,
+      ),
     };
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -714,18 +730,27 @@ extension on _PlayerSettingsPanelState {
                   ),
                 );
               }
-              if (snapshot.hasError) {
+              final loaded = snapshot.data;
+              if (snapshot.hasError ||
+                  (widget.recoverSource &&
+                      (loaded == null || loaded.isEmpty))) {
                 return Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Semantics(
                       liveRegion: true,
                       child: Text(
-                        appText(
-                          context,
-                          english: 'Could not load episode sources',
-                          arabic: 'تعذّر تحميل مصادر الحلقة',
-                        ),
+                        snapshot.hasError
+                            ? appText(
+                                context,
+                                english: 'Could not load episode sources',
+                                arabic: 'تعذّر تحميل مصادر الحلقة',
+                              )
+                            : appText(
+                                context,
+                                english: 'No playback sources found',
+                                arabic: 'لم يتم العثور على مصادر تشغيل',
+                              ),
                         style: const TextStyle(
                           color: Colors.white70,
                           fontSize: 13,
@@ -751,7 +776,6 @@ extension on _PlayerSettingsPanelState {
                   ],
                 );
               }
-              final loaded = snapshot.data;
               if (loaded == null || loaded.isEmpty) {
                 return Padding(
                   padding: const EdgeInsets.all(12),

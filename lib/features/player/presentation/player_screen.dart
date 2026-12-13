@@ -300,7 +300,13 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       },
       hasConfirmed: () => _playerController.hasConfirmedPlaybackFrame,
       onTimeout: () {
-        if (mounted) unawaited(_handleBack());
+        // The episode page has an in-place server picker. A slow or failed
+        // automatic attempt must not dismiss the page or a manual choice.
+        if (!mounted ||
+            (_usesEpisodePage && _playerController.canChooseEpisodeSource)) {
+          return;
+        }
+        unawaited(_handleBack());
       },
     );
 

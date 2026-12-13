@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ui' as ui;
 
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
@@ -8,7 +9,9 @@ import 'package:animewitcher/features/player/presentation/player_controller.dart
 import 'package:animewitcher/features/player/presentation/player_platform_service.dart';
 import 'package:animewitcher/features/player/presentation/widgets/animewitcher_player_controls.dart';
 import 'package:animewitcher/features/player/presentation/widgets/player_ltr.dart';
+import 'package:animewitcher/features/player/presentation/widgets/player_settings_panel.dart';
 import 'package:animewitcher/features/player/presentation/widgets/player_stream_widgets.dart';
+import 'package:animewitcher/features/settings/presentation/general_settings_provider.dart';
 import 'package:animewitcher/features/settings/presentation/player_settings_provider.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/shared/widgets/app_back_button.dart';
@@ -23,6 +26,12 @@ import 'package:media_kit/media_kit.dart' as mk;
 import '../../../../support/arabic_surface_capture.dart';
 import '../../../../support/player_ui_fonts.dart';
 
+const _gear = ValueKey('playerSettingsButton');
+const _candidate = StreamResult(
+  url: 'fixture:server-B',
+  source: 'Backup',
+  quality: '720p',
+);
 const _frame = ValueKey('inert-episode-frame');
 const _fullscreen = ValueKey('episode-fullscreen');
 const _still = Color(0xff6d5973);
@@ -37,6 +46,41 @@ class _LocalSettings extends PlayerSettingsNotifier {
 }
 
 class _Phases extends PlayerController {
+  bool eligible = true;
+  int lookups = 0;
+  var inventory = Completer<List<StreamResult>>();
+  final selected = <StreamResult>[];
+
+  @override
+  bool get canChooseEpisodeSource => eligible;
+
+  @override
+  Future<List<StreamResult>> episodeSources() {
+    lookups++;
+    return inventory.future;
+  }
+
+  @override
+  Future<bool> switchToSource(StreamResult source) async {
+    selected.add(source);
+    state = PlayerState(
+      currentStream: source,
+      uiPhase: const PlaybackUiPhase.idle(),
+    );
+    return true;
+  }
+
+  void autoSucceeded() {
+    state = const PlayerState(
+      currentStream: StreamResult(
+        url: 'fixture:auto-A',
+        source: 'Primary',
+        quality: '1080p',
+      ),
+      uiPhase: PlaybackUiPhase.idle(),
+    );
+  }
+
   @override
   PlayerState build() => const PlayerState(uiPhase: PlaybackUiPhase.idle());
 
@@ -82,33 +126,203 @@ Future<Color> _sample(WidgetTester tester, Offset point) async {
   return sample!;
 }
 
+Future<void> _prepare(WidgetTester tester) async {
+  tester.view
+    ..physicalSize = const Size(428, 926)
+    ..devicePixelRatio = 1;
+  addTearDown(tester.view.reset);
+  debugWindowControlsInsetOverride = 0;
+  addTearDown(() => debugWindowControlsInsetOverride = null);
+  await loadPlayerUiFonts(tester);
+  await tester.runAsync(() async {
+    await (FontLoader('packages/lucide_icons_flutter/Lucide200')..addFont(
+          rootBundle.load(
+            'packages/lucide_icons_flutter/assets/build_font/LucideVariable-w200.ttf',
+          ),
+        ))
+        .load();
+  });
+  final messenger = tester.binding.defaultBinaryMessenger;
+  for (final channel in const [
+    MethodChannel('com.yosemiteyss.flutter_volume_controller/method'),
+    MethodChannel('com.yosemiteyss.flutter_volume_controller/event'),
+  ]) {
+    messenger.setMockMethodCallHandler(channel, (_) async => null);
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+  }
+}
+
+Future<void> _mount(
+  WidgetTester tester,
+  mk.Player player,
+  _Phases phases, {
+  VoidCallback? onBack,
+  VoidCallback? onToggle,
+  String? error,
+  bool waiting = false,
+}) async {
+  final theme = AppTheme.createDarkTheme(null);
+  await tester.pumpWidget(
+    ProviderScope(
+      overrides: [
+        playerControllerProvider.overrideWith(() => phases),
+        generalSettingsProvider.overrideWithValue(
+          const GeneralSettings(autoSelectStreamSource: true),
+        ),
+        playerSettingsProvider.overrideWith(_LocalSettings.new),
+        deviceProfileProvider.overrideWithValue(
+          const AsyncData(DeviceProfile()),
+        ),
+      ],
+      child: MaterialApp(
+        locale: const Locale('ar'),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        theme: theme.copyWith(
+          colorScheme: theme.colorScheme.copyWith(
+            primary: Colors.lightBlueAccent,
+          ),
+        ),
+        home: Scaffold(
+          body: AspectRatio(
+            aspectRatio: 16 / 9,
+            child: RepaintBoundary(
+              key: _frame,
+              child: ColoredBox(
+                color: _still,
+                child: PlayerLtr(
+                  child: AnimeWitcherPlayerControls(
+                    player: player,
+                    platformService: PlayerPlatformService(nativePip: false),
+                    episodePlaybackError: error,
+                    waitingForEpisodeFrame: waiting,
+                    onBackPointer: onBack ?? () {},
+                    onToggleEpisodeFullscreen: onToggle ?? () {},
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+  await tester.pump();
+}
+
 void main() {
+  for (final scenario in [
+    'automatic loading',
+    'first frame',
+    'terminal error',
+  ]) {
+    final failed = scenario == 'terminal error';
+    testWidgets('episode settings pick another server during $scenario', (
+      tester,
+    ) async {
+      await _prepare(tester);
+      final player = mk.Player(platformPlayer: _InertPlayer());
+      final phases = _Phases();
+      try {
+        await _mount(
+          tester,
+          player,
+          phases,
+          error: failed ? 'لم يتم العثور على مصادر تشغيل.' : null,
+        );
+        phases.show(
+          failed
+              ? PlaybackUiPhaseKind.error
+              : PlaybackUiPhaseKind.fetchingSources,
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 350));
+        expect(phases.lookups, 0);
+        final gear = find.byKey(_gear);
+        expect(gear.hitTestable(), findsOneWidget);
+        if (failed) {
+          await captureArabicSurface(tester, _frame, 'episode-no-sources');
+        }
+        final container = ProviderScope.containerOf(
+          tester.element(gear),
+          listen: false,
+        );
+        expect(
+          container.read(generalSettingsProvider).autoSelectStreamSource,
+          isTrue,
+        );
+        await tester.tap(gear);
+        await tester.pump();
+        expect(phases.lookups, 1);
+        expect(find.byType(PlayerSettingsPanel), findsOneWidget);
+        if (failed) {
+          phases.inventory.complete(const []);
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 120));
+          final retry = find.text('إعادة المحاولة');
+          await tester.ensureVisible(retry);
+          await tester.pump();
+          phases.inventory = Completer<List<StreamResult>>();
+          await tester.tap(retry);
+          await tester.pump();
+          expect(phases.lookups, 2);
+        } else if (scenario == 'first frame') {
+          // A first frame must not discard the open menu or its pending request.
+          phases.autoSucceeded();
+          await tester.pump();
+          expect(find.byType(PlayerSettingsPanel), findsOneWidget);
+          expect(phases.lookups, 1);
+        }
+        phases.inventory.complete(const [_candidate]);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 350));
+        final backup = find.text('Backup');
+        await tester.ensureVisible(backup);
+        await tester.pump();
+        if (failed) {
+          await captureArabicSurface(tester, _frame, 'episode-choose-server');
+        }
+        await tester.tap(backup);
+        await tester.pump();
+        expect(phases.selected, [_candidate]);
+        expect(
+          container.read(generalSettingsProvider).autoSelectStreamSource,
+          isTrue,
+        );
+        expect(tester.takeException(), isNull);
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await player.dispose();
+      }
+    }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+  }
+
+  testWidgets(
+    'episode settings are available before first frame but not for local recovery',
+    (tester) async {
+      await _prepare(tester);
+      final player = mk.Player(platformPlayer: _InertPlayer());
+      final phases = _Phases();
+      try {
+        await _mount(tester, player, phases, waiting: true);
+        expect(find.byKey(_gear).hitTestable(), findsOneWidget);
+        phases.eligible = false;
+        phases.show(PlaybackUiPhaseKind.openingSource);
+        await tester.pump();
+        expect(find.byKey(_gear), findsNothing);
+        expect(phases.lookups, 0);
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await player.dispose();
+      }
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+  );
+
   testWidgets(
     'inline episode indicators leave the still visible and corners align with Details',
     (tester) async {
-      tester.view
-        ..physicalSize = const Size(428, 926)
-        ..devicePixelRatio = 1;
-      addTearDown(tester.view.reset);
-      debugWindowControlsInsetOverride = 0;
-      addTearDown(() => debugWindowControlsInsetOverride = null);
-      await loadPlayerUiFonts(tester);
-      await tester.runAsync(() async {
-        await (FontLoader('packages/lucide_icons_flutter/Lucide200')..addFont(
-              rootBundle.load(
-                'packages/lucide_icons_flutter/assets/build_font/LucideVariable-w200.ttf',
-              ),
-            ))
-            .load();
-      });
-      final messenger = tester.binding.defaultBinaryMessenger;
-      for (final channel in const [
-        MethodChannel('com.yosemiteyss.flutter_volume_controller/method'),
-        MethodChannel('com.yosemiteyss.flutter_volume_controller/event'),
-      ]) {
-        messenger.setMockMethodCallHandler(channel, (_) async => null);
-        addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
-      }
+      await _prepare(tester);
       final theme = AppTheme.createDarkTheme(null);
       final back = find.byType(AppBackButton);
       await tester.pumpWidget(
@@ -126,49 +340,13 @@ void main() {
       final player = mk.Player(platformPlayer: _InertPlayer());
       final phases = _Phases();
       try {
-        await tester.pumpWidget(
-          ProviderScope(
-            overrides: [
-              playerControllerProvider.overrideWith(() => phases),
-              playerSettingsProvider.overrideWith(_LocalSettings.new),
-              deviceProfileProvider.overrideWithValue(
-                const AsyncData(DeviceProfile()),
-              ),
-            ],
-            child: MaterialApp(
-              locale: const Locale('ar'),
-              localizationsDelegates: AppLocalizations.localizationsDelegates,
-              supportedLocales: AppLocalizations.supportedLocales,
-              theme: theme.copyWith(
-                colorScheme: theme.colorScheme.copyWith(
-                  primary: Colors.lightBlueAccent,
-                ),
-              ),
-              home: Scaffold(
-                body: AspectRatio(
-                  aspectRatio: 16 / 9,
-                  child: RepaintBoundary(
-                    key: _frame,
-                    child: ColoredBox(
-                      color: _still,
-                      child: PlayerLtr(
-                        child: AnimeWitcherPlayerControls(
-                          player: player,
-                          platformService: PlayerPlatformService(
-                            nativePip: false,
-                          ),
-                          onBackPointer: () => backs++,
-                          onToggleEpisodeFullscreen: () => toggles++,
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ),
+        await _mount(
+          tester,
+          player,
+          phases,
+          onBack: () => backs++,
+          onToggle: () => toggles++,
         );
-        await tester.pumpAndSettle();
         final samples = <Color>[];
         for (final kind in [
           PlaybackUiPhaseKind.bufferingInitial,
@@ -181,6 +359,7 @@ void main() {
           await tester.pump(const Duration(milliseconds: 350));
           final spinner = find.byType(CircularProgressIndicator);
           expect(spinner, findsOneWidget);
+          expect(find.byKey(_gear).hitTestable(), findsOneWidget);
           samples.add(await _sample(tester, tester.getCenter(spinner)));
           final status = find.byWidgetPredicate(
             (w) => w is Text && (w.data?.isNotEmpty ?? false),
