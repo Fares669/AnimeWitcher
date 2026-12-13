@@ -54,6 +54,14 @@ class AnimeWitcherPlayerControls extends ConsumerStatefulWidget {
   final vv.VideoController? videoViewController;
   final String? title;
   final VoidCallback? onBackPointer;
+  final VoidCallback? onToggleEpisodeFullscreen;
+  final ValueChanged<bool>? onPipChanged;
+  final bool episodeFullscreen;
+  final bool waitingForEpisodeFrame;
+  final String? episodePlaybackError;
+
+  bool get hasEpisodePage => onToggleEpisodeFullscreen != null;
+  bool get inline => hasEpisodePage && !episodeFullscreen;
   final List<StreamResult>? streams;
   final StreamResult? currentStream;
 
@@ -76,6 +84,11 @@ class AnimeWitcherPlayerControls extends ConsumerStatefulWidget {
     this.videoViewController,
     this.title,
     this.onBackPointer,
+    this.onToggleEpisodeFullscreen,
+    this.onPipChanged,
+    this.episodeFullscreen = false,
+    this.waitingForEpisodeFrame = false,
+    this.episodePlaybackError,
     this.streams,
     this.currentStream,
     this.onStreamSelected,
@@ -185,17 +198,31 @@ class AnimeWitcherPlayerControlsState
     String? caption,
     VoidCallback onBack,
     bool isTv,
+    bool? episodeFullscreen,
+    bool showScrim,
     PlayerTopBar child,
-  })? _topBar;
+  })?
+  _topBar;
+
+  bool get _portraitWatchHeader =>
+      widget.inline &&
+      context.isHandset &&
+      MediaQuery.orientationOf(context) == Orientation.portrait;
 
   PlayerTopBar _topBarFor(String title, String? caption) {
     final onBack = widget.onBackPointer ?? _popFromTopBar;
     final previous = _topBar;
+    final episodeFullscreen = widget.hasEpisodePage
+        ? widget.episodeFullscreen
+        : null;
+    final showScrim = !_portraitWatchHeader;
     if (previous != null &&
         previous.title == title &&
         previous.caption == caption &&
         previous.onBack == onBack &&
-        previous.isTv == _isTv) {
+        previous.isTv == _isTv &&
+        previous.episodeFullscreen == episodeFullscreen &&
+        previous.showScrim == showScrim) {
       return previous.child;
     }
     final child = PlayerTopBar(
@@ -204,15 +231,37 @@ class AnimeWitcherPlayerControlsState
       onBack: onBack,
       isTv: _isTv,
       backFocusNode: _backFocusNode,
+      trailing: episodeFullscreen == null ? null : _episodeFullscreenButton(),
+      showScrim: showScrim,
     );
     _topBar = (
       title: title,
       caption: caption,
       onBack: onBack,
       isTv: _isTv,
+      episodeFullscreen: episodeFullscreen,
+      showScrim: showScrim,
       child: child,
     );
     return child;
+  }
+
+  Widget _episodeFullscreenButton() {
+    final l10n = AppLocalizations.of(context)!;
+    return PlayerIconButton(
+      key: const ValueKey('episode-fullscreen'),
+      tooltip: widget.episodeFullscreen
+          ? appText(
+              context,
+              english: 'Exit fullscreen',
+              arabic: 'تصغير الفيديو',
+            )
+          : l10n.fullscreen,
+      icon: widget.episodeFullscreen
+          ? LucideIcons200.minimize
+          : LucideIcons200.maximize,
+      onPressed: toggleFullscreen,
+    );
   }
 
   void togglePlayPause() => _togglePlay();
@@ -341,54 +390,50 @@ class AnimeWitcherPlayerControlsState
     _isIpad = Platform.isIOS && (deviceProfile?.isTablet ?? false);
 
     _deviceGestureHandler = ref.read(playerGestureHandlerProvider.notifier);
-    _deviceControlSession = _deviceGestureHandler
-        .init(
-          getSettings: () async =>
-              await ref.read(playerSettingsProvider.future),
-          isTv: _isTv,
-          isDesktop: Platform.isMacOS || Platform.isWindows || Platform.isLinux,
-          getDuration: () => _duration,
-          getPosition: _positionAtSwipeStart,
-          canSeek: () => ref.read(playerControllerProvider).canSeek,
-          getMaxVolumeLevel: () =>
-              ref.read(playerControllerProvider).supportsVolumeBoost
-              ? 2.0
-              : 1.0,
-          onInteraction: () {
-            if (!_isVisible) {
-              setState(() => _isVisible = true);
-              widget.onVisibilityChanged?.call(true);
-            }
-            _startHideTimer();
-          },
-          onHideControls: () {
-            _cancelHideTimer();
-            if (_isVisible && mounted) {
-              setState(() => _isVisible = false);
-              widget.onVisibilityChanged?.call(false);
-            }
-          },
-          onSeekRelative: (amount) async {
-            _seekRelative(amount);
-          },
-          onSeekTo: (position) =>
-              ref.read(playerControllerProvider.notifier).seekTo(position),
-          getVolumeLevel: () =>
-              ref.read(playerControllerProvider.notifier).getVolumeLevel(),
-          setVolumeLevel: (value) =>
-              ref.read(playerControllerProvider.notifier).setVolumeLevel(value),
-          onVolumeChange: (step) =>
-              ref.read(playerControllerProvider.notifier).changeVolume(step),
-          toggleMuteLevel: () =>
-              ref.read(playerControllerProvider.notifier).toggleMute(),
-          onDoubleTapAnimationStart: (isLeft, tapPos, seconds) {
-            _showSeekFeedback(
-              isLeft: isLeft,
-              seconds: seconds,
-              tapPosition: tapPos,
-            );
-          },
+    _deviceControlSession = _deviceGestureHandler.init(
+      getSettings: () async => await ref.read(playerSettingsProvider.future),
+      isTv: _isTv,
+      isDesktop: Platform.isMacOS || Platform.isWindows || Platform.isLinux,
+      getDuration: () => _duration,
+      getPosition: _positionAtSwipeStart,
+      canSeek: () => ref.read(playerControllerProvider).canSeek,
+      getMaxVolumeLevel: () =>
+          ref.read(playerControllerProvider).supportsVolumeBoost ? 2.0 : 1.0,
+      onInteraction: () {
+        if (!_isVisible) {
+          setState(() => _isVisible = true);
+          widget.onVisibilityChanged?.call(true);
+        }
+        _startHideTimer();
+      },
+      onHideControls: () {
+        _cancelHideTimer();
+        if (_isVisible && mounted) {
+          setState(() => _isVisible = false);
+          widget.onVisibilityChanged?.call(false);
+        }
+      },
+      onSeekRelative: (amount) async {
+        _seekRelative(amount);
+      },
+      onSeekTo: (position) =>
+          ref.read(playerControllerProvider.notifier).seekTo(position),
+      getVolumeLevel: () =>
+          ref.read(playerControllerProvider.notifier).getVolumeLevel(),
+      setVolumeLevel: (value) =>
+          ref.read(playerControllerProvider.notifier).setVolumeLevel(value),
+      onVolumeChange: (step) =>
+          ref.read(playerControllerProvider.notifier).changeVolume(step),
+      toggleMuteLevel: () =>
+          ref.read(playerControllerProvider.notifier).toggleMute(),
+      onDoubleTapAnimationStart: (isLeft, tapPos, seconds) {
+        _showSeekFeedback(
+          isLeft: isLeft,
+          seconds: seconds,
+          tapPosition: tapPos,
         );
+      },
+    );
 
     _playFocusNode = FocusNode();
     _backFocusNode = FocusNode(debugLabel: 'back_button');
@@ -436,7 +481,9 @@ class AnimeWitcherPlayerControlsState
     );
     // Curves stay attached to the same controller for the entire session.
     // These are forward-only transforms and need no status listeners.
-    _seekFade = _seekAnimController.drive(CurveTween(curve: Curves.easeOutCubic));
+    _seekFade = _seekAnimController.drive(
+      CurveTween(curve: Curves.easeOutCubic),
+    );
     _seekScale = _seekAnimController
         .drive(CurveTween(curve: Curves.easeOut))
         .drive(Tween<double>(begin: 0.94, end: 1.0));
@@ -453,9 +500,7 @@ class AnimeWitcherPlayerControlsState
             final controller = ref.read(playerControllerProvider.notifier);
             controller.setInPip(mode.active);
             if (mounted) {
-              setState(() {
-                _isInPip = mode.active;
-              });
+              _setPipMode(mode.active);
             }
             break;
           case 'play':
@@ -722,9 +767,13 @@ class AnimeWitcherPlayerControlsState
       }
       return;
     }
-    if (mounted) {
-      setState(() => _isInPip = true);
-    }
+    if (mounted) _setPipMode(true);
+  }
+
+  void _setPipMode(bool active) {
+    if (_isInPip == active) return;
+    setState(() => _isInPip = active);
+    widget.onPipChanged?.call(active);
   }
 
   void _toggleOrientation() {
@@ -836,6 +885,11 @@ class AnimeWitcherPlayerControlsState
   }
 
   Future<void> toggleFullscreen() async {
+    final toggleEpisodeFullscreen = widget.onToggleEpisodeFullscreen;
+    if (toggleEpisodeFullscreen != null) {
+      toggleEpisodeFullscreen();
+      return;
+    }
     if (_windowRequest != null) return;
     final token = _windowRequest = Object();
     try {
@@ -990,6 +1044,7 @@ class AnimeWitcherPlayerControlsState
 
   /// Open the episodes side panel.
   void openEpisodesPanel() {
+    if (widget.inline) return;
     _enterPanelMode();
     ref.read(playerControllerProvider.notifier).openEpisodeList();
   }
@@ -1373,6 +1428,7 @@ class AnimeWitcherPlayerControlsState
     required bool supportsPlaybackSpeed,
     required double playbackSpeed,
     required double maxPlaybackSpeed,
+    required bool inlinePortrait,
   }) {
     final l10n = AppLocalizations.of(context)!;
     final playerSettings = ref.watch(
@@ -1395,7 +1451,8 @@ class AnimeWitcherPlayerControlsState
     // just because a backend reconnects to the same episode.
     ref.watch(playerControllerProvider.select((s) => s.sourceSessionId));
     final qualityContext = _qualityContext();
-    return PlayerSettingsPanel(
+    final panel = PlayerSettingsPanel(
+      scrollInsidePanel: inlinePortrait,
       showAnime4k: showEnhancement,
       anime4kMode: playerSettings.anime4kEnabled
           ? playerSettings.anime4kMode
@@ -1422,6 +1479,7 @@ class AnimeWitcherPlayerControlsState
       qualitySelection: _qualityDisplay?.selection,
       onDismiss: closeSettingsPanel,
     );
+    return inlinePortrait ? panel : SingleChildScrollView(child: panel);
   }
 
   Future<void> _selectAnime4kMode(Anime4kMode mode) {
@@ -2056,6 +2114,11 @@ class AnimeWitcherPlayerControlsState
         (s) => s.uiPhase.fullscreenBlocking ? s.uiPhase : null,
       ),
     );
+    final episodeError = widget.episodePlaybackError;
+    final showStartup =
+        blockingPhase != null ||
+        widget.waitingForEpisodeFrame ||
+        episodeError != null;
     final showSeekButtons =
         ref.watch(
           playerSettingsProvider.select((s) => s.asData?.value.showSeekButtons),
@@ -2073,16 +2136,17 @@ class AnimeWitcherPlayerControlsState
     final size = MediaQuery.sizeOf(context);
     final isSmallWindow = size.width < 300 || size.height < 200;
     final safeInsets = MediaQuery.viewPaddingOf(context);
+    final inlinePortrait = _portraitWatchHeader;
 
     // The closed/hidden panel should not retain an old stream and headers.
     if (!_settingsOpen ||
         _isLocked ||
         _isInPip ||
         isSmallWindow ||
-        blockingPhase != null) {
+        showStartup) {
       _qualityDisplay = null;
     }
-    if (_isLocked || _isInPip || isSmallWindow || blockingPhase != null) {
+    if (_isLocked || _isInPip || isSmallWindow || showStartup) {
       _topBar = null;
     }
     if (_isInPip || isSmallWindow) {
@@ -2090,12 +2154,15 @@ class AnimeWitcherPlayerControlsState
       return const SizedBox.shrink();
     }
 
-    _syncBlockingSurface(blockingPhase != null);
-    if (blockingPhase != null) {
+    _syncBlockingSurface(showStartup);
+    if (showStartup) {
       return _buildLoadingUI(
         title: title,
         episodeLabel: episodeLabel,
-        phase: blockingPhase.kind,
+        phase: episodeError != null
+            ? PlaybackUiPhaseKind.error
+            : blockingPhase?.kind ?? PlaybackUiPhaseKind.bufferingInitial,
+        error: episodeError,
       );
     }
 
@@ -2192,9 +2259,10 @@ class AnimeWitcherPlayerControlsState
                 // chrome's shorter middle band) so it lines up vertically with
                 // the OSD and seek animations. Fades with the chrome.
                 if (!_isTv &&
-                    (Platform.isAndroid || Platform.isIOS) &&
+                    (widget.inline || Platform.isAndroid || Platform.isIOS) &&
                     !_isLocked)
                   Positioned.fill(
+                    bottom: _portraitWatchHeader ? 12 : 0,
                     child: IgnorePointer(
                       ignoring: !_isVisible,
                       child: AnimatedOpacity(
@@ -2224,7 +2292,7 @@ class AnimeWitcherPlayerControlsState
                                 videoViewController: widget.videoViewController,
                                 isLoading: widget.isLoading,
                                 isTv: _isTv,
-                                size: 82,
+                                size: widget.inline ? 62 : 82,
                                 onPressed: _togglePlay,
                               ),
                               if (showSeekButtons) ...[
@@ -2264,7 +2332,10 @@ class AnimeWitcherPlayerControlsState
                 // feedback changes or its timer clears it.
                 _seekOverlayVisible
                     ? Align(
-                        alignment: Alignment(_isSeekingLeft ? -0.84 : 0.84, 0.0),
+                        alignment: Alignment(
+                          _isSeekingLeft ? -0.84 : 0.84,
+                          0.0,
+                        ),
                         child: _buildKickAnimation(),
                       )
                     : const SizedBox.shrink(),
@@ -2306,8 +2377,11 @@ class AnimeWitcherPlayerControlsState
                             nextEpisodeIsFinal: nextEpisode.isFinal,
                             nextEpisodeServerName: nextEpisode.serverName,
                             nextEpisodeIsFiller: showsFillerNote,
-                            skipFillerLabel: showsFillerNote ? storyEpisodeLabel : null,
-                            onSkipFiller: showsFillerNote && storyEpisodeLabel != null
+                            skipFillerLabel: showsFillerNote
+                                ? storyEpisodeLabel
+                                : null,
+                            onSkipFiller:
+                                showsFillerNote && storyEpisodeLabel != null
                                 ? _playStoryEpisodeWithSourcePicker
                                 : null,
                             onPlayNext: _playNextEpisodeWithSourcePicker,
@@ -2322,8 +2396,7 @@ class AnimeWitcherPlayerControlsState
                     ),
                   ),
 
-                // Desktop ⚙ panel: picture and speed choices, above the bar
-                // at its right end. A click anywhere else closes it.
+                // A tap outside the picture and speed panel dismisses it.
                 if (_settingsOpen && !_isLocked) ...[
                   Positioned.fill(
                     child: Semantics(
@@ -2340,23 +2413,28 @@ class AnimeWitcherPlayerControlsState
                     ),
                   ),
                   Positioned(
-                    right: math.max(20.0, safeInsets.right),
-                    left: math.max(20.0, safeInsets.left),
-                    top: math.max(8.0, safeInsets.top),
-                    // Above the bar: a phone's bar is much shorter.
-                    bottom:
-                        safeInsets.bottom +
-                        (size.shortestSide < 600
-                            ? 92
-                            : HotstarPlayerStyle.bottomChromeHeight + 8),
+                    right: math.max(
+                      inlinePortrait ? 12.0 : 20.0,
+                      safeInsets.right,
+                    ),
+                    left: math.max(
+                      inlinePortrait ? 12.0 : 20.0,
+                      safeInsets.left,
+                    ),
+                    top: inlinePortrait ? 10 : math.max(8.0, safeInsets.top),
+                    bottom: inlinePortrait
+                        ? 12
+                        : safeInsets.bottom +
+                              (size.shortestSide < 600
+                                  ? 92
+                                  : HotstarPlayerStyle.bottomChromeHeight + 8),
                     child: Align(
                       alignment: Alignment.bottomRight,
-                      child: SingleChildScrollView(
-                        child: _buildSettingsPanel(
-                          supportsPlaybackSpeed: supportsPlaybackSpeed,
-                          playbackSpeed: playbackSpeed,
-                          maxPlaybackSpeed: maxPlaybackSpeed,
-                        ),
+                      child: _buildSettingsPanel(
+                        supportsPlaybackSpeed: supportsPlaybackSpeed,
+                        playbackSpeed: playbackSpeed,
+                        maxPlaybackSpeed: maxPlaybackSpeed,
+                        inlinePortrait: inlinePortrait,
                       ),
                     ),
                   ),
@@ -2432,28 +2510,29 @@ class AnimeWitcherPlayerControlsState
                 // Sits over the paused video as a left-anchored gradient panel
                 // with logo/title, meta line, and description. Appears after
                 // 8 s of pause; hides on resume or dialog open.
-                PlayerMetadataScrim(
-                  key: _metadataScrimKey,
-                  item: ref
-                      .read(playerControllerProvider.notifier)
-                      .multimediaItem,
-                  episode: ref
-                      .read(playerControllerProvider.notifier)
-                      .currentEpisode,
-                  isSeries: ref
-                      .read(playerControllerProvider.notifier)
-                      .isSeries,
-                  isPaused: !_isPlaying,
-                  isDialogOpen:
-                      chooserOwnsScreen ||
-                      showNextEpOverlay ||
-                      _anime4kSheetOpen ||
-                      _rateDialog != null ||
-                      _isLocked,
-                  controlsVisible: _isVisible,
-                  isTv: _isTv,
-                  onHidePlayerUI: hideControls,
-                ),
+                if (!widget.inline)
+                  PlayerMetadataScrim(
+                    key: _metadataScrimKey,
+                    item: ref
+                        .read(playerControllerProvider.notifier)
+                        .multimediaItem,
+                    episode: ref
+                        .read(playerControllerProvider.notifier)
+                        .currentEpisode,
+                    isSeries: ref
+                        .read(playerControllerProvider.notifier)
+                        .isSeries,
+                    isPaused: !_isPlaying,
+                    isDialogOpen:
+                        chooserOwnsScreen ||
+                        showNextEpOverlay ||
+                        _anime4kSheetOpen ||
+                        _rateDialog != null ||
+                        _isLocked,
+                    controlsVisible: _isVisible,
+                    isTv: _isTv,
+                    onHidePlayerUI: hideControls,
+                  ),
               ],
             ),
           ),
@@ -2514,7 +2593,8 @@ class AnimeWitcherPlayerControlsState
     final l10n = AppLocalizations.of(context)!;
     final isTouch = !_isTv && (Platform.isAndroid || Platform.isIOS);
     final isDesktop =
-        Platform.isMacOS || Platform.isWindows || Platform.isLinux;
+        !widget.inline &&
+        (Platform.isMacOS || Platform.isWindows || Platform.isLinux);
     // Subtitle appearance, buffering and other preferences are owned by
     // their own consumers. Only preferences that draw this chrome belong here.
     final playerSettings = ref.watch(
@@ -2581,7 +2661,7 @@ class AnimeWitcherPlayerControlsState
             ],
           ],
         ),
-      if (isTouch) ...[
+      if (isTouch && !widget.inline) ...[
         if (playerSettings.showLock || _isLocked)
           PlayerIconButton(
             icon: _isLocked ? LucideIcons200.lock : LucideIcons200.lockOpen,
@@ -2728,12 +2808,13 @@ class AnimeWitcherPlayerControlsState
       supportsPlaybackSpeed: supportsPlaybackSpeed,
       showPip: playerSettings.showPip,
       pipSupported: pipSupported,
-      showRotate: playerSettings.showRotate,
+      showRotate: playerSettings.showRotate && !widget.hasEpisodePage,
       canRotate: canRotate,
-      showEpisodes: playerSettings.showEpisodes,
+      showEpisodes: playerSettings.showEpisodes && !widget.inline,
       hasEpisodePicker: hasEpisodePicker,
       showResize: playerSettings.showResize,
-      isDesktop: isDesktop && playerSettings.showFullscreen,
+      isDesktop:
+          isDesktop && playerSettings.showFullscreen && !widget.hasEpisodePage,
       // The button follows the feature, not the mode. Choosing "off"
       // from its own list must not retire the control that chose it.
       anime4kOn: playerSettings.showAnime4kButton,
@@ -2820,6 +2901,10 @@ class AnimeWitcherPlayerControlsState
     // can always reach a neighbouring control. The chrome is also fully gated
     // off while the sources side panel owns the screen.
     final chromeVisible = _isVisible && !_panelOpen;
+    final compactPortrait = _portraitWatchHeader;
+    final bottomActions = _isTv
+        ? actions
+        : _compactActions(chromeActions, l10n, keyHints: isDesktop);
     return FocusTraversalGroup(
       policy: ReadingOrderTraversalPolicy(),
       child: ExcludeFocus(
@@ -2831,7 +2916,12 @@ class AnimeWitcherPlayerControlsState
             duration: _animDuration,
             child: Column(
               children: [
-                _absorbGestures(_topBarFor(title, episodeLabel)),
+                _absorbGestures(
+                  _topBarFor(
+                    widget.inline ? '' : title,
+                    widget.inline ? null : episodeLabel,
+                  ),
+                ),
                 // Center zone stays empty: the touch play/pause is rendered as
                 // a screen-centered overlay in the root Stack (build()) so it
                 // lines up with the OSD / seek animations, instead of being
@@ -2841,11 +2931,13 @@ class AnimeWitcherPlayerControlsState
                   PlayerBottomBar(
                     isTv: _isTv,
                     isTouch: isTouch,
+                    compactPortrait: compactPortrait,
                     progressBar: PlayerProgressBar(
                       player: widget.player,
                       videoViewController: widget.videoViewController,
                       onSeekStart: _cancelHideTimer,
                       onSeekEnd: _startHideTimer,
+                      edgeActions: compactPortrait ? bottomActions : null,
                       isTv: _isTv,
                       focusNode: _scrubFocusNode,
                       onArrowUp: () {
@@ -2876,13 +2968,7 @@ class AnimeWitcherPlayerControlsState
                     // Desktop, phone and tablet share one bar: episodes, the
                     // ⚙ panel and the window or screen controls. TV keeps its
                     // own row, built for a remote.
-                    actions: _isTv
-                        ? actions
-                        : _compactActions(
-                            chromeActions,
-                            l10n,
-                            keyHints: isDesktop,
-                          ),
+                    actions: bottomActions,
                   ),
                 ),
               ],
@@ -2975,9 +3061,11 @@ class AnimeWitcherPlayerControlsState
     required String title,
     String? episodeLabel,
     required PlaybackUiPhaseKind phase,
+    String? error,
   }) {
     final failed = phase == PlaybackUiPhaseKind.error;
-    final label = _blockingSurfaceLabel(phase);
+    final label = error ?? _blockingSurfaceLabel(phase);
+    final portraitWatchHeader = _portraitWatchHeader;
     return GestureDetector(
       onTapUp: (details) {
         if (!_isSecondTap(details)) return;
@@ -2986,16 +3074,17 @@ class AnimeWitcherPlayerControlsState
       },
       behavior: HitTestBehavior.translucent,
       child: ColoredBox(
-        color: Colors.black,
+        color: portraitWatchHeader
+            ? Colors.transparent
+            : widget.hasEpisodePage
+            ? const Color(0x40000000)
+            : Colors.black,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            PlayerTopBar(
-              title: title,
-              episodeLabel: episodeLabel,
-              onBack: widget.onBackPointer ?? () => context.pop(),
-              isTv: _isTv,
-              backFocusNode: _backFocusNode,
+            _topBarFor(
+              widget.inline ? '' : title,
+              widget.inline ? null : episodeLabel,
             ),
             Expanded(
               child: SafeArea(
@@ -3006,46 +3095,60 @@ class AnimeWitcherPlayerControlsState
                       horizontal: 20,
                       vertical: 8,
                     ),
-                    child: Semantics(
-                      container: true,
-                      liveRegion: true,
-                      excludeSemantics: true,
-                      textDirection: TextDirection.rtl,
-                      label: label,
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          if (failed)
-                            const Icon(
-                              Icons.error_outline_rounded,
-                              color: Colors.redAccent,
-                              size: 34,
+                    child: Container(
+                      padding: portraitWatchHeader
+                          ? const EdgeInsets.symmetric(
+                              horizontal: 16,
+                              vertical: 10,
                             )
-                          else if (MediaQuery.disableAnimationsOf(context))
-                            Icon(
-                              Icons.hourglass_empty_rounded,
-                              color: Theme.of(context).colorScheme.primary,
-                              size: 34,
+                          : EdgeInsets.zero,
+                      decoration: portraitWatchHeader
+                          ? BoxDecoration(
+                              color: Colors.black.withValues(alpha: 0.64),
+                              borderRadius: BorderRadius.circular(12),
                             )
-                          else
-                            SizedBox.square(
-                              dimension: 34,
-                              child: CircularProgressIndicator(
-                                strokeWidth: 3,
+                          : null,
+                      child: Semantics(
+                        container: true,
+                        liveRegion: true,
+                        excludeSemantics: true,
+                        textDirection: TextDirection.rtl,
+                        label: label,
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (failed)
+                              const Icon(
+                                Icons.error_outline_rounded,
+                                color: Colors.redAccent,
+                                size: 34,
+                              )
+                            else if (MediaQuery.disableAnimationsOf(context))
+                              Icon(
+                                Icons.hourglass_empty_rounded,
                                 color: Theme.of(context).colorScheme.primary,
+                                size: 34,
+                              )
+                            else
+                              SizedBox.square(
+                                dimension: widget.inline ? 26 : 34,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 3,
+                                  color: Theme.of(context).colorScheme.primary,
+                                ),
+                              ),
+                            const SizedBox(height: 12),
+                            Text(
+                              label,
+                              textDirection: TextDirection.rtl,
+                              textAlign: TextAlign.center,
+                              style: const TextStyle(
+                                color: HotstarPlayerStyle.primaryText,
+                                fontSize: 14,
                               ),
                             ),
-                          const SizedBox(height: 12),
-                          Text(
-                            label,
-                            textDirection: TextDirection.rtl,
-                            textAlign: TextAlign.center,
-                            style: const TextStyle(
-                              color: HotstarPlayerStyle.primaryText,
-                              fontSize: 14,
-                            ),
-                          ),
-                        ],
+                          ],
+                        ),
                       ),
                     ),
                   ),

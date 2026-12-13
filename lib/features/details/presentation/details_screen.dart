@@ -34,7 +34,6 @@ import 'package:animewitcher/core/utils/responsive_breakpoints.dart';
 
 import 'package:animewitcher/shared/widgets/app_page_header.dart';
 import 'package:animewitcher/shared/widgets/apple_liquid_glass.dart';
-import 'package:animewitcher/shared/widgets/custom_widgets.dart';
 import 'package:animewitcher/shared/widgets/recoverable_network_state.dart';
 
 import '../../library/presentation/library_provider.dart';
@@ -70,6 +69,8 @@ import 'widgets/next_airing_chip.dart';
 import 'widgets/details_comments_preview.dart';
 import 'widgets/details_artwork_viewer.dart';
 import 'widgets/details_anime_news.dart';
+import 'widgets/episode_card.dart';
+import 'widgets/episode_selection_dock.dart';
 import 'details_ratings.dart';
 import 'widgets/details_rating_actions.dart';
 
@@ -193,6 +194,7 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
   bool _didTriggerAutoPlay = false;
   bool _episodesExpanded = false;
   bool _episodesVisible = false;
+  static const _episodeLoadingRowCount = 10;
   late final AnimationController _episodesRevealController;
   late final Animation<double> _episodesReveal;
   final GlobalKey _extraTabsKey = GlobalKey();
@@ -351,7 +353,8 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
         title: item.title,
         targetUrl: item.url,
       );
-    } else if (AnimeWitcherTitleReportTarget.fromItem(item) case final report?) {
+    } else if (AnimeWitcherTitleReportTarget.fromItem(item)
+        case final report?) {
       tooltip = animeWitcherReportLabel;
       onPressed = () => showAnimeWitcherReportDialog(
         context,
@@ -1110,6 +1113,25 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
 
     final ready =
         episodesState.hasValue && (episodesState.value?.isNotEmpty ?? false);
+    if (!ready && episodesState.isLoading) {
+      return <Widget>[
+        header,
+        SliverSemantics(
+          container: true,
+          liveRegion: true,
+          excludeSemantics: true,
+          label: AppLocalizations.of(context)!.loading,
+          sliver: SliverFadeTransition(
+            opacity: _episodesReveal,
+            sliver: SliverEpisodeCardGrid(
+              key: const ValueKey('details-episode-loading-rows'),
+              itemCount: _episodeLoadingRowCount,
+              itemBuilder: (_, _) => const EpisodeLoadingRow(),
+            ),
+          ),
+        ),
+      ];
+    }
     if (!ready) {
       return <Widget>[
         header,
@@ -1179,10 +1201,6 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
   }
 
   Widget _buildEpisodeSelectionBar(BuildContext context, int selectedCount) {
-    final theme = Theme.of(context);
-    final colors = theme.colorScheme;
-
-    final selectedLabel = 'تم تحديد $selectedCount';
     final controller = ref.read(
       detailsControllerProvider(detailsControllerKey(widget.item)).notifier,
     );
@@ -1200,141 +1218,13 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
           .launchBatch(context, item, episodes);
     }
 
-    return SafeArea(
-      top: false,
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(12, 6, 12, 10),
-        child: buildBatchSelectionDockFrame(
-          colors: colors,
-          child: SizedBox(
-            height: 168,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              child: LayoutBuilder(
-                builder: (context, constraints) {
-                  Widget actionButton({
-                    required String label,
-                    required IconData icon,
-                    required VoidCallback onPressed,
-                    required bool outlined,
-                  }) {
-                    final style = outlined
-                        ? OutlinedButton.styleFrom(
-                            minimumSize: const Size.fromHeight(48),
-                            visualDensity: VisualDensity.compact,
-                          )
-                        : FilledButton.styleFrom(
-                            minimumSize: const Size.fromHeight(48),
-                            visualDensity: VisualDensity.compact,
-                          );
-
-                    if (outlined) {
-                      return OutlinedButton.icon(
-                        onPressed: onPressed,
-                        icon: Icon(icon, size: 21),
-                        label: Text(label),
-                        style: style,
-                      );
-                    }
-
-                    return FilledButton.icon(
-                      onPressed: onPressed,
-                      icon: Icon(icon, size: 21),
-                      label: Text(label),
-                      style: style,
-                    );
-                  }
-
-                  return Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Row(
-                        children: [
-                          Icon(
-                            Icons.checklist_rounded,
-                            color: colors.primary,
-                            size: 22,
-                          ),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: Text(
-                              selectedLabel,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: theme.textTheme.titleSmall?.copyWith(
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                          ),
-                          IconButton(
-                            tooltip: 'إلغاء التحديد',
-                            visualDensity: VisualDensity.compact,
-                            onPressed: controller.clearEpisodeSelection,
-                            icon: const Icon(Icons.close_rounded),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 4),
-                      SizedBox(
-                        width: double.infinity,
-                        height: 42,
-                        child: FilledButton.icon(
-                          key: const ValueKey('batch-download-episodes'),
-                          onPressed: downloadSelected,
-                          icon: const Icon(Icons.download_rounded),
-                          label: Text('تنزيل $selectedCount حلقة'),
-                        ),
-                      ),
-                      const SizedBox(height: 6),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: actionButton(
-                              label: 'تمت مشاهدته',
-                              icon: Icons.visibility_rounded,
-                              outlined: false,
-                              onPressed: () async {
-                                await controller.setSelectedEpisodesWatched(
-                                  widget.item.url,
-                                  true,
-                                );
-                              },
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: actionButton(
-                              label: 'غير مشاهدة',
-                              icon: Icons.visibility_off_rounded,
-                              outlined: true,
-                              onPressed: () async {
-                                await controller.setSelectedEpisodesWatched(
-                                  widget.item.url,
-                                  false,
-                                );
-                              },
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          IconButton.filledTonal(
-                            tooltip: 'تحديد جميع الحلقات',
-                            onPressed: controller.selectAllEpisodes,
-                            icon: const Icon(Icons.select_all_rounded),
-                            style: IconButton.styleFrom(
-                              minimumSize: const Size(48, 48),
-                              maximumSize: const Size(48, 48),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ],
-                  );
-                },
-              ),
-            ),
-          ),
-        ),
-      ),
+    return EpisodeSelectionDock(
+      selectedCount: selectedCount,
+      onClear: controller.clearEpisodeSelection,
+      onDownload: downloadSelected,
+      onSetWatched: (watched) =>
+          controller.setSelectedEpisodesWatched(widget.item.url, watched),
+      onSelectAll: controller.selectAllEpisodes,
     );
   }
 
@@ -1591,18 +1481,6 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
     BuildContext context,
     AsyncValue<List<Episode>> episodesState,
   ) {
-    if (episodesState.isLoading) {
-      return Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.center,
-        children: [
-          const AppLoadingIndicator(),
-          const SizedBox(height: 12),
-          Text('يتم تحميل الحلقات…', textAlign: TextAlign.center),
-        ],
-      );
-    }
-
     if (episodesState.hasError) {
       return _DetailsLoadFailure(
         onRetry: () => ref
@@ -1620,12 +1498,7 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
       );
     }
 
-    final episodes = episodesState.asData?.value ?? const <Episode>[];
-    if (episodes.isEmpty) {
-      return Text('لا توجد حلقات متاحة', textAlign: TextAlign.center);
-    }
-
-    return const SizedBox.shrink();
+    return const Text('لا توجد حلقات متاحة', textAlign: TextAlign.center);
   }
 
   String _detailsRecoveryMessage(BuildContext context) {
@@ -1818,15 +1691,8 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
         if (_episodesVisible) ...<Widget>[
           const SizedBox(height: 12),
           _episodeReveal(
-            !ready
-                ? SizedBox(
-                    height: 280,
-                    width: double.infinity,
-                    child: Center(
-                      child: _episodeLoadStatus(context, episodesState),
-                    ),
-                  )
-                : Column(
+            ready
+                ? Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: <Widget>[
                       DetailsSeasonListWrapper(
@@ -1841,6 +1707,28 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
                         search: _episodeSearch,
                       ),
                     ],
+                  )
+                : episodesState.isLoading
+                ? Semantics(
+                    container: true,
+                    liveRegion: true,
+                    excludeSemantics: true,
+                    label: AppLocalizations.of(context)!.loading,
+                    child: Column(
+                      key: const ValueKey('details-episode-loading-rows'),
+                      spacing: 16,
+                      children: List<Widget>.filled(
+                        _episodeLoadingRowCount,
+                        const EpisodeLoadingRow(),
+                      ),
+                    ),
+                  )
+                : SizedBox(
+                    height: 280,
+                    width: double.infinity,
+                    child: Center(
+                      child: _episodeLoadStatus(context, episodesState),
+                    ),
                   ),
           ),
         ],

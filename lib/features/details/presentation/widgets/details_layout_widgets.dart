@@ -641,6 +641,18 @@ class SliverEpisodeCardGrid extends StatelessWidget {
   }
 }
 
+Widget _moviePlayControl(
+  MultimediaItem item,
+  MultimediaItem? details,
+  String itemUrl,
+) => Padding(
+  padding: const EdgeInsets.only(bottom: LayoutConstants.spacingMd),
+  child: Align(
+    alignment: AlignmentDirectional.centerStart,
+    child: DetailsHeroPlayPill(item: item, details: details, itemUrl: itemUrl),
+  ),
+);
+
 class _EpisodeSearchEmpty extends StatelessWidget {
   const _EpisodeSearchEmpty(this.query);
 
@@ -766,17 +778,8 @@ class SliverDetailsEpisodeList extends HookConsumerWidget {
               trailing: DetailsEpisodeSortButton(itemUrl: itemUrl),
             ),
           ),
-          Padding(
-            padding: const EdgeInsets.only(bottom: LayoutConstants.spacingMd),
-            child: Align(
-              alignment: AlignmentDirectional.centerStart,
-              child: DetailsHeroPlayPill(
-                item: parentItem,
-                details: details,
-                itemUrl: itemUrl,
-              ),
-            ),
-          ),
+          if (parentItem.contentType == MultimediaContentType.movie)
+            _moviePlayControl(parentItem, details, itemUrl),
         ],
       ),
       key: const ValueKey<String>('details-episode-controls-reveal'),
@@ -1140,17 +1143,8 @@ class DetailsDesktopEpisodeColumn extends HookConsumerWidget {
         trailing: DetailsEpisodeSortButton(itemUrl: itemUrl),
       ),
     ),
-    Padding(
-      padding: const EdgeInsets.only(bottom: LayoutConstants.spacingMd),
-      child: Align(
-        alignment: AlignmentDirectional.centerStart,
-        child: DetailsHeroPlayPill(
-          item: parentItem,
-          details: details,
-          itemUrl: itemUrl,
-        ),
-      ),
-    ),
+    if (parentItem.contentType == MultimediaContentType.movie)
+      _moviePlayControl(parentItem, details, itemUrl),
   ];
 
   Widget _buildEpisodesSection(

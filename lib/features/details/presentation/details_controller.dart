@@ -268,6 +268,11 @@ class DetailsController extends _$DetailsController {
       (_, _) => _refreshPlaybackTarget(),
     );
 
+    ref.listen(episodeSortAscendingProvider, (_, ascending) {
+      if (state.isAscending != ascending) {
+        state = state.copyWith(isAscending: ascending);
+      }
+    });
     final savedAscending = ref.read(episodeSortAscendingProvider);
 
     return DetailsState(isAscending: savedAscending);

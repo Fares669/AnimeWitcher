@@ -13,6 +13,7 @@ import '../../../../core/utils/artwork_quality.dart';
 import '../../../../core/utils/storyblok_image.dart';
 import '../../../../core/utils/image_fallbacks.dart';
 import '../../../../core/utils/window_controls_inset.dart';
+import '../../../../shared/widgets/artwork_status_bar_band.dart';
 import '../../../../shared/widgets/thumbnail_error_placeholder.dart';
 import '../../../../shared/widgets/fallback_poster_image.dart';
 import 'premium_details_widgets.dart';
@@ -169,11 +170,6 @@ class DetailsDesktopHero extends ConsumerWidget {
         final viewport = MediaQuery.sizeOf(context);
         final isPortraitPhone = compact && viewport.height > viewport.width;
         final mediaTopInset = MediaQuery.viewPaddingOf(context).top;
-        final view = View.of(context);
-        final rawTopInset = view.viewPadding.top / view.devicePixelRatio;
-        final topIsolation = isPortraitPhone
-            ? (rawTopInset > mediaTopInset ? rawTopInset : mediaTopInset)
-            : 0.0;
         final portraitBannerHeight = isPortraitPhone
             ? constraints.maxWidth * 9 / 16
             : 0.0;
@@ -269,12 +265,9 @@ class DetailsDesktopHero extends ConsumerWidget {
         final page = Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            if (isPortraitPhone && topIsolation > 0)
-              SizedBox(
-                key: const ValueKey<String>('details-hero-top-isolation'),
-                width: double.infinity,
-                height: topIsolation,
-                child: ColoredBox(color: scaffoldColor),
+            if (isPortraitPhone)
+              const ArtworkStatusBarBand(
+                key: ValueKey<String>('details-hero-top-isolation'),
               ),
             // The artwork and what sits on it are one piece of the page,
             // so they leave together as it is scrolled. Pinned behind the

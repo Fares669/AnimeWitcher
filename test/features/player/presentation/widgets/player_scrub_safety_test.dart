@@ -22,6 +22,27 @@ void main() {
   group('scrub journey', _registerScrubJourneys);
   group('live status presentation', _registerLiveStatus);
   group('clock preference feedback', _registerClockPreferenceFeedback);
+  testWidgets('portrait rail seeks across the full bottom edge', (
+    tester,
+  ) async {
+    final fixture = await _mount(tester, edgeAligned: true);
+    final footer = tester.getRect(find.byType(PlayerBottomBar));
+    final track = tester.getRect(fixture.track);
+
+    expect(track.left, footer.left);
+    expect(track.right, footer.right);
+    expect(track.bottom, footer.bottom);
+    final clock = tester.getRect(find.text('0:05 / 2:00'));
+    expect(clock.bottom, lessThan(track.bottom - 4));
+    expect(clock.left, lessThanOrEqualTo(footer.left + 16));
+    await tester.tapAt(
+      Offset(track.left + track.width * .75, track.bottom - 1),
+    );
+    await tester.pump();
+    expect(fixture.controller.seeks, [const Duration(seconds: 90)]);
+    await fixture.unmount();
+  });
+
   testWidgets('904 a slow scrub begins without seeking on tentative press', (
     tester,
   ) async {
@@ -333,7 +354,8 @@ class _Controller extends PlayerController {
   @override
   PlayerState build() => PlayerState(isLive: live, sourceSessionId: 1);
 
-  void replaceEpisode() => state = state.copyWith(activeEpisodeUrl: 'new');
+  void publishEpisodeChange() =>
+      state = state.copyWith(activeEpisodeUrl: 'new');
 
   void switchSource() =>
       state = state.copyWith(sourceSessionId: state.sourceSessionId + 1);
@@ -411,6 +433,7 @@ Future<_Fixture> _mount(
   WidgetTester tester, {
   bool tv = false,
   bool external = true,
+  bool edgeAligned = false,
   double width = 430,
   bool live = false,
   double textScale = 1,
@@ -460,15 +483,19 @@ Future<_Fixture> _mount(
                   isTv: fixture.mode.value,
                   focusNode: fixture.focusOwner.value,
                   onSeekEnd: () => fixture.ends++,
+                  edgeActions: edgeAligned
+                      ? const [SizedBox(width: 48, height: 48)]
+                      : null,
                 ),
               );
               final frame = Center(
                 child: SizedBox(
                   width: width,
-                  child: liveBackdrop == null
+                  child: liveBackdrop == null && !edgeAligned
                       ? bar
                       : PlayerBottomBar(
                           isTv: tv,
+                          compactPortrait: edgeAligned,
                           progressBar: bar,
                           // The normal transport row's height, with no
                           // interactive button or backend in the visual probe.

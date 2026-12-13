@@ -5,6 +5,7 @@ import 'dart:ui' as ui;
 
 import 'package:animewitcher/core/providers/episode_sort_provider.dart';
 import 'package:animewitcher/core/storage/episode_watch_repository.dart';
+import 'package:animewitcher/core/theme/app_theme.dart';
 import 'package:animewitcher/features/details/presentation/downloaded_file_provider.dart';
 import 'package:animewitcher/features/details/presentation/widgets/episode_browse.dart';
 import 'package:animewitcher/features/details/presentation/widgets/episode_search.dart';
@@ -37,6 +38,7 @@ import 'package:animewitcher/features/library/presentation/library_provider.dart
 import 'package:animewitcher/features/library/presentation/library_state.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/shared/widgets/paged_rail.dart';
+import 'package:animewitcher/shared/widgets/shimmer_placeholder.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -57,6 +59,7 @@ import 'package:animewitcher/shared/widgets/app_back_button.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import '../../../support/arabic_surface_capture.dart';
 import '../../../support/memory_storage_service.dart';
 
 final class _Storage extends MemoryStorageService {
@@ -295,6 +298,28 @@ final class _ProjectionDetails extends _ReadyDetailsController {
   );
 }
 
+final class _PendingEpisodeDetails extends _ReadyDetailsController {
+  _PendingEpisodeDetails(super.item);
+
+  final response = Completer<List<Episode>>();
+  var requests = 0;
+
+  @override
+  DetailsState build(String itemUrl) => super
+      .build(itemUrl)
+      .copyWith(episodes: const AsyncLoading<List<Episode>>());
+
+  @override
+  Future<void> loadEpisodesOnDemand({bool forceReload = false}) async {
+    requests++;
+    final episodes = await response.future;
+    state = state.copyWith(
+      episodes: AsyncData(episodes),
+      seasonMap: {1: episodes},
+    );
+  }
+}
+
 MultimediaItem _projectionItem() => MultimediaItem(
   title: 'مختبر الحلقات',
   url: 'https://example.test/episode-projection',
@@ -435,7 +460,7 @@ final class _OfflineTitleNewsAccount extends AnimeWitcherAccountController {
 final class _ReadyTitleNewsDetails extends _ReadyDetailsController {
   _ReadyTitleNewsDetails(super.item);
   @override
-  Future<LibraryMembership?>? prepareAnimePageRead(MultimediaItem item) => null;
+  AnimeLibraryRead? prepareAnimePageRead(MultimediaItem item) => null;
 }
 
 final class _TitleNewsCall {
@@ -657,6 +682,164 @@ Future<void> _testTitleNewsOverlappingAppend(
 }
 
 void main() {
+  Directory? episodeArtworkCache;
+  tearDownAll(() => episodeArtworkCache?.deleteSync(recursive: true));
+
+  for (final wide in [false, true]) {
+    testWidgets('episode loading rows on ${wide ? 'desktop' : 'phone'}', (
+      tester,
+    ) async {
+      tester.view.physicalSize = wide
+          ? const Size(1120, 960)
+          : const Size(430, 860);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final cache = episodeArtworkCache ??= Directory.systemTemp.createTempSync(
+        'episode-loading-artwork-',
+      );
+      const paths = MethodChannel('plugins.flutter.io/path_provider');
+      const secure = MethodChannel(
+        'plugins.it_nomads.com/flutter_secure_storage',
+      );
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(paths, (_) async => cache.path);
+      messenger.setMockMethodCallHandler(secure, (_) async => null);
+      addTearDown(() {
+        messenger.setMockMethodCallHandler(paths, null);
+        messenger.setMockMethodCallHandler(secure, null);
+      });
+      await tester.runAsync(loadArabicSurfaceFonts);
+      const banner = 'https://example.test/loading-episode-banner.jpg';
+      final image = (await tester.runAsync(() async {
+        final bytes = await rootBundle.load('assets/images/anime4k_sample.jpg');
+        final codec = await ui.instantiateImageCodec(
+          bytes.buffer.asUint8List(),
+        );
+        try {
+          return (await codec.getNextFrame()).image;
+        } finally {
+          codec.dispose();
+        }
+      }))!;
+      for (final width in <int?>[null, 192, 576, 1408]) {
+        final key = await ResizeImage.resizeIfNeeded(
+          width,
+          null,
+          const CachedNetworkImageProvider(banner),
+        ).obtainKey(ImageConfiguration.empty);
+        imageCache.putIfAbsent(
+          key,
+          () => OneFrameImageStreamCompleter(
+            SynchronousFuture(ImageInfo(image: image.clone())),
+          ),
+        );
+        addTearDown(() => imageCache.evict(key));
+      }
+      image.dispose();
+      const boundary = ValueKey('episode-loading-capture');
+      final item = MultimediaItem(
+        title: 'رحلة إلى البحر',
+        url: 'https://example.test/loading-episodes',
+        posterUrl: '',
+        bannerUrl: banner,
+        description: 'تبدأ رحلة جديدة إلى البحر.',
+        contentType: MultimediaContentType.anime,
+      );
+      final controller = _PendingEpisodeDetails(item);
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            storageServiceProvider.overrideWithValue(_Storage()),
+            detailsControllerProvider(item.url).overrideWith(() => controller),
+            libraryProvider.overrideWith(_EmptyLibrary.new),
+            logicalDownloadStoreV2Provider.overrideWithValue(
+              InMemoryLogicalDownloadStoreV2(),
+            ),
+            downloadsProvider.overrideWith(_EmptyDownloads.new),
+            downloadedFilesProvider.overrideWith(_ProjectionFiles.new),
+          ],
+          child: MaterialApp(
+            locale: const Locale('ar'),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            theme: AppTheme.createDarkTheme(null)
+                .copyWith(platform: TargetPlatform.iOS),
+            builder: (_, child) =>
+                RepaintBoundary(key: boundary, child: child!),
+            home: DetailsScreen(item: item),
+          ),
+        ),
+      );
+
+      await tester.pumpAndSettle();
+      expect(controller.requests, 0);
+      final toggle = _projectionKey('details-episodes-toggle');
+      await _positionProjection(tester, toggle);
+      await tester.tap(toggle.hitTestable());
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(controller.requests, 1);
+      if (!wide) {
+        await captureArabicSurface(tester, boundary, 'episode-loading-phone');
+      }
+      final rows = _projectionKey('details-episode-loading-rows');
+      expect(find.text('يتم تحميل الحلقات…'), findsNothing);
+      expect(rows, findsOneWidget);
+      if (wide) {
+        expect(tester.widget<Column>(rows).children, hasLength(10));
+      } else {
+        expect(tester.widget<SliverEpisodeCardGrid>(rows).itemCount, 10);
+      }
+      final placeholders = find.descendant(
+        of: rows,
+        matching: find.byType(EpisodeLoadingRow),
+      );
+      expect(
+        find.descendant(
+          of: placeholders.first,
+          matching: find.byType(ShimmerPlaceholder),
+        ),
+        findsNWidgets(3),
+      );
+      expect(
+        find.descendant(
+          of: rows,
+          matching: find.byWidgetPredicate(
+            (widget) =>
+                widget is Text ||
+                widget is CachedNetworkImage ||
+                widget is Image ||
+                widget is InkWell,
+          ),
+        ),
+        findsNothing,
+      );
+
+      final episode = Episode(
+        name: 'البداية',
+        serverName: 'الحلقة 1',
+        url: 'episode://loading-episodes/1',
+        season: 1,
+        episode: 1,
+      );
+      controller.response.complete([episode]);
+      await tester.pumpAndSettle();
+      expect(rows, findsNothing);
+      final first = find.byKey(ValueKey(episode.url));
+      await _positionProjection(tester, first);
+      expect(first.hitTestable(), findsOneWidget);
+      expect(find.byType(DetailsHeroPlayPill), findsNothing);
+      final filters = find.byType(EpisodeBrowseBar);
+      expect(
+        tester.getTopLeft(first).dy - tester.getBottomLeft(filters).dy,
+        lessThan(45),
+      );
+      if (!wide) {
+        await captureArabicSurface(tester, boundary, 'episodes-ready-phone');
+      }
+    });
+  }
+
   Future<
     ({MultimediaItem first, MultimediaItem second, NavigatorState navigation})
   >
@@ -1652,7 +1835,7 @@ void main() {
   });
 
   for (final width in [1280.0, 730.0]) {
-    testWidgets('RTL episode typing preserves the playback toolbar at $width', (
+    testWidgets('RTL episode typing preserves the browse controls at $width', (
       tester,
     ) async {
       await tester.binding.setSurfaceSize(Size(width, 950));
@@ -1711,10 +1894,7 @@ void main() {
       await tester.pumpAndSettle();
       final pill = find.byType(DetailsHeroPlayPill);
       final browse = find.byType(EpisodeBrowseBar);
-      expect(
-        find.descendant(of: pill, matching: find.textContaining('تشغيل')),
-        findsOneWidget,
-      );
+      expect(pill, findsNothing);
       expect(Directionality.of(tester.element(browse)), TextDirection.rtl);
       await tester.tap(find.byTooltip('ابحث عن حلقة'));
       await tester.pumpAndSettle();
@@ -1725,16 +1905,13 @@ void main() {
       expect(_shownProjection(tester), [12]);
       final focus = tester.widget<TextField>(text).focusNode;
       expect(focus?.hasFocus, isTrue);
-      final pillRect = tester.getRect(pill);
       final browseRect = tester.getRect(browse);
 
       final oldHook = debugOnRebuildDirtyWidget;
-      var pillBuilds = 0;
       var browseBuilds = 0;
       storage.targetReads = 0;
       debugOnRebuildDirtyWidget = (element, builtOnce) {
         oldHook?.call(element, builtOnce);
-        if (element.widget is DetailsHeroPlayPill) pillBuilds++;
         if (element.widget is EpisodeBrowseBar) browseBuilds++;
       };
       final edits = <(String, List<int>)>[
@@ -1752,7 +1929,6 @@ void main() {
           expect(_shownProjection(tester), rows);
           expect(tester.widget<TextField>(text).focusNode, same(focus));
           expect(focus?.hasFocus, isTrue);
-          expect(tester.getRect(pill), pillRect);
           expect(tester.getRect(browse), browseRect);
         }
       } finally {
@@ -1762,28 +1938,21 @@ void main() {
       debugPrint(
         'DETAILS_EPISODE_TOOLBAR width=${width.toInt()} '
         'edits=${edits.length} resume_reads=${storage.targetReads} '
-        'pill_builds=$pillBuilds browse_builds=$browseBuilds '
-        'pill=$pillRect browse=$browseRect',
+        'browse_builds=$browseBuilds browse=$browseRect',
       );
       const stock = bool.fromEnvironment('AW_DETAILS_EPISODE_TOOLBAR_STOCK');
       final expected = stock ? edits.length : 0;
       expect(storage.targetReads, expected);
-      expect(pillBuilds, expected);
       expect(browseBuilds, expected);
 
-      // The play pill still owns its live state even though typing no longer
-      // sends it through another resume lookup.
+      // A history update must not bring the series play button back.
       storage.playPosition = 45000;
       history.publish(
         HistoryItem(item: item, position: 45000, duration: 90000, timestamp: 1),
       );
       await tester.pumpAndSettle();
       expect(container.read(provider).targetEpisode, same(target));
-      expect(storage.targetReads, greaterThan(expected));
-      expect(
-        find.descendant(of: pill, matching: find.textContaining('استئناف')),
-        findsOneWidget,
-      );
+      expect(pill, findsNothing);
       expect(_shownProjection(tester), [102]);
 
       await tester.tap(_projectionKey('episode-range-menu'));

@@ -17,7 +17,11 @@ const _episode = 'الحلقة ١٨';
 const _rasterScale = 2.0;
 const _surface = ValueKey('white-frame-player-header');
 
-Future<void> _mountHeader(WidgetTester tester, VoidCallback onBack) async {
+Future<void> _mountHeader(
+  WidgetTester tester,
+  VoidCallback onBack, {
+  bool showScrim = true,
+}) async {
   tester.view.physicalSize = _viewport;
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.resetDevicePixelRatio);
@@ -44,9 +48,10 @@ Future<void> _mountHeader(WidgetTester tester, VoidCallback onBack) async {
                 Align(
                   alignment: Alignment.topCenter,
                   child: PlayerTopBar(
-                    title: _title,
-                    episodeLabel: _episode,
+                    title: showScrim ? _title : '',
+                    episodeLabel: showScrim ? _episode : null,
                     onBack: onBack,
+                    showScrim: showScrim,
                   ),
                 ),
               ],
@@ -166,6 +171,21 @@ void main() {
     expect(number.ratio, greaterThanOrEqualTo(4.5));
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+    'the portrait header leaves the picture clear around its controls',
+    (tester) async {
+      var backCount = 0;
+      await _mountHeader(tester, () => backCount++, showScrim: false);
+      final back = find.byType(AppBackButton);
+      final capture = await _pixels(tester);
+      expect(capture.atPoint(_viewport.width / 2, 24), Colors.white);
+      expect(capture.atPoint(_viewport.width / 2, 72), Colors.white);
+      expect(capture.atPoint(tester.getRect(back).left + 11, 24), Colors.white);
+      await tester.tap(back);
+      expect(backCount, 1);
+    },
+  );
 
   testWidgets('P580 header keeps Back and RTL labels over a smooth fade', (
     tester,

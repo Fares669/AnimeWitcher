@@ -12,6 +12,7 @@ import '../../../core/extensions/base_provider.dart';
 import '../../../core/extensions/provider_stream_exception.dart';
 import '../../../core/extensions/providers/animewitcher_native_provider.dart';
 import '../../../core/extensions/providers/witanime_provider.dart';
+import '../../player/presentation/episode_navigation.dart';
 import '../../settings/presentation/player_settings_provider.dart';
 import '../../settings/presentation/general_settings_provider.dart';
 
@@ -104,7 +105,11 @@ class PlaybackLauncher {
     final episodes = item.episodes;
     if (episodes == null || episodes.isEmpty) return episode;
 
-    return matchResumeEpisode(
+    final exact = episodes.firstWhereOrNull(
+      (value) => samePlaybackEpisode(value, episode),
+    );
+    return exact ??
+        matchResumeEpisode(
           episodes,
           resumeEpisodeUrl: progressUrl,
           resumeEpisodeNumber: episode?.episode,
@@ -622,7 +627,7 @@ class PlaybackLauncher {
     final savedEpisodes = <Episode>[...?catalogueItem.episodes];
     final episodeToAdd = currentEpisode;
     if (episodeToAdd != null &&
-        !savedEpisodes.any((value) => value.url == episodeToAdd.url)) {
+        !savedEpisodes.any((value) => samePlaybackEpisode(value, episodeToAdd))) {
       savedEpisodes.add(episodeToAdd);
     }
     final playerItem = savedEpisodes.isEmpty

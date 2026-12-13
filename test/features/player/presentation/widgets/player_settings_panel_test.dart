@@ -46,6 +46,58 @@ void main() {
   _addSourceProjectionTest();
   _addPlayerRouteTest();
   _addNativeQualityTests();
+  testWidgets('portrait settings keep rounded corners while scrolling', (
+    tester,
+  ) async {
+    Anime4kMode? chosenMode;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Center(
+            child: SizedBox(
+              width: 300,
+              height: 140,
+              child: PlayerSettingsPanel(
+                scrollInsidePanel: true,
+                showAnime4k: true,
+                anime4kMode: Anime4kMode.a,
+                onAnime4kMode: (mode) => chosenMode = mode,
+                showResize: false,
+                resizeIndex: 0,
+                resizeLabels: const [],
+                onResize: (_) {},
+                showSpeed: true,
+                speed: 1,
+                maxSpeed: 3,
+                onSpeed: (_) {},
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final surface = find.descendant(
+      of: find.byType(PlayerSettingsPanel),
+      matching: find.byWidgetPredicate(
+        (widget) => widget is Container && widget.clipBehavior == Clip.antiAlias,
+      ),
+    );
+    final off = find.text('إيقاف');
+    expect(tester.getSize(surface).height, 140);
+    expect(
+      (tester.widget<Container>(surface).decoration as BoxDecoration)
+          .borderRadius,
+      BorderRadius.circular(14),
+    );
+    expect(off.hitTestable(), findsNothing);
+    await tester.ensureVisible(off);
+    await tester.pumpAndSettle();
+    await tester.tap(off);
+    expect(chosenMode, Anime4kMode.off);
+    expect(tester.getSize(surface).height, 140);
+  });
+
   for (final (id, input) in [
     (924, const Color(0xFF223046)),
     (925, const Color(0xFFFFCF47)),

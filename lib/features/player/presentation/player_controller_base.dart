@@ -241,6 +241,7 @@ class PlayerState {
 
   PlayerState copyWith({
     String? errorMessage,
+    bool clearError = false,
     String? playerTitle,
     List<StreamResult>? streams,
     int? currentStreamIndex,
@@ -278,7 +279,7 @@ class PlayerState {
     // card: an omitted field from a new episode is not previous metadata.
     final retainPrompt = showNextEpisodeOverlay == null;
     return PlayerState(
-      errorMessage: errorMessage ?? this.errorMessage,
+      errorMessage: clearError ? null : errorMessage ?? this.errorMessage,
       playerTitle: playerTitle ?? this.playerTitle,
       streams: streams ?? this.streams,
       currentStreamIndex: currentStreamIndex ?? this.currentStreamIndex,
@@ -1148,7 +1149,13 @@ class PlayerController extends Notifier<PlayerState> {
       // Reconcile the episode that is active now, never the one that started
       // this request or a same-number entry from a different dub/server.
       final progressUrl = _currentProgressUrl;
-      _episode = updated.firstWhereOrNull((e) => e.url == progressUrl) ?? _episode;
+      final active = _episode;
+      _episode =
+          updated.firstWhereOrNull((row) => samePlaybackEpisode(row, active)) ??
+          (active == null || active.dubStatus == DubStatus.none
+              ? updated.firstWhereOrNull((row) => row.url == progressUrl)
+              : null) ??
+          active;
       // Item/episode equality omits artwork; an actual new list notifies
       // the drawer, but an unchanged metadata response has nothing to publish.
       if (!identical(updated, state.episodes)) {
@@ -1161,7 +1168,7 @@ class PlayerController extends Notifier<PlayerState> {
         final fetched = await provider.getEpisodes(url);
         if (!isCurrent() || fetched.isEmpty) return;
         Map<String, Episode>? saved;
-        final merged = <String, Episode>{};
+        final merged = <(Episode, DubStatus), Episode>{};
         for (final episode in fetched) {
           String? fallback;
           if (episode.posterUrl == null) {
@@ -1174,13 +1181,21 @@ class PlayerController extends Notifier<PlayerState> {
           }
           // The provider already supplies an immutable episode object.
           // Only a missing poster needs a replacement.
-          merged[episode.url] = fallback == null
+          merged[(episode, episode.dubStatus)] = fallback == null
               ? episode
               : episode.copyWith(posterUrl: fallback);
         }
-        // An unavailable server entry must not hide its saved offline variant.
+        // Keep saved editions that the server no longer lists. An untagged
+        // history hint for a fetched episode is replaced by its catalog entry.
+        Set<Episode>? fetchedIdentities;
         for (final episode in episodes) {
-          merged.putIfAbsent(episode.url, () => episode);
+          final key = (episode, episode.dubStatus);
+          if (episode.dubStatus == DubStatus.none &&
+              !merged.containsKey(key) &&
+              (fetchedIdentities ??= fetched.toSet()).contains(episode)) {
+            continue;
+          }
+          merged.putIfAbsent(key, () => episode);
         }
         episodes = merged.values.toList(growable: false);
         publish();
@@ -4435,61 +4450,10 @@ class PlayerController extends Notifier<PlayerState> {
     // to the one filler-skipping landed on.
     if (nextEpisode.url != adjacent.url) selectedSource = null;
 
-    // Smart Next Episode: downloaded files bypass network source selection.
-    final localFile = await ref
-        .read(downloadedFilesProvider.notifier)
-        .resolveFile(_item, episode: nextEpisode);
-
-    if (!_isCurrentSourceSession(sourceSessionId)) return;
-    final bool isLocal = localFile != null;
-    final bool useDirectSelectedSource =
-        !isLocal &&
-        selectedSource != null &&
-        !selectedSource.requiresResolution;
-    final String finalUrl =
-        localFile?.path ??
-        ((selectedSource?.requiresResolution ?? false)
-            ? selectedSource!.url
-            : nextEpisode.url);
-    final sourceResolution = _startDeferredSourceResolution(finalUrl);
-
-    // Save current episode's progress BEFORE updating _episode/_videoUrl.
-    saveProgress();
-    await pause();
-    if (!_isCurrentSourceSession(sourceSessionId)) return;
-
-    _suppressNextEpisodeDetection = true;
-    _hasConfirmedPlaybackFrame = false;
-    _videoUrl = finalUrl;
-    _episode = nextEpisode;
-    _progressUrl = nextEpisode.url;
-    await _recordEpisodeOpened(nextEpisode);
-    if (!_isCurrentSourceSession(sourceSessionId)) return;
-    _resetPerEpisodeState();
-    _maybeFetchSkipSegments();
-
-    state = state.copyWith(
-      playerTitle: _item.title,
-      activeEpisodeUrl: nextEpisode.url,
-      showNextEpisodeOverlay: false,
-    );
-
-    if (useDirectSelectedSource) {
-      // `selectedSource` is already promoted to non-null by the
-      // `useDirectSelectedSource` guard computed above, so no `!` is needed.
-      final sourceSessionId = _beginSourceSession(resetAttempts: true);
-      state = state.copyWith(
-        streams: <StreamResult>[selectedSource],
-        currentStreamIndex: 0,
-      );
-      _setSourceAttemptsFromStreams(<StreamResult>[selectedSource]);
-      await _loadStreamAtIndex(0, sourceSessionId: sourceSessionId);
-      return;
-    }
-
-    await _initStream(
-      requestedPhaseKind: PlaybackUiPhaseKind.loadingNextEpisode,
-      sourceResolution: sourceResolution,
+    await _loadEpisode(
+      nextEpisode,
+      selectedSource: selectedSource,
+      replacePending: true,
     );
   }
 
@@ -4520,9 +4484,21 @@ class PlayerController extends Notifier<PlayerState> {
   Future<void> loadEpisode(
     Episode episode, {
     StreamResult? selectedSource,
+  }) => _loadEpisode(episode, selectedSource: selectedSource);
+
+  Future<void> replaceEpisode(Episode episode, StreamResult selectedSource) =>
+      _loadEpisode(episode, selectedSource: selectedSource, replacePending: true);
+
+  Future<void> _loadEpisode(
+    Episode episode, {
+    StreamResult? selectedSource,
+    bool replacePending = false,
   }) async {
     final sourceSessionId = state.sourceSessionId;
-    if (!_isCurrentSourceSession(sourceSessionId) || state.isLoading) return;
+    if (!_isCurrentSourceSession(sourceSessionId) ||
+        (state.isLoading && !replacePending)) {
+      return;
+    }
     state = state.copyWith(showEpisodeList: false);
 
     saveProgress();
@@ -4547,11 +4523,10 @@ class PlayerController extends Notifier<PlayerState> {
     await pause();
     if (!_isCurrentSourceSession(sourceSessionId)) return;
 
+    final episodeSession = _beginSourceSession(resetAttempts: true);
     _episode = episode;
     _videoUrl = finalUrl;
     _progressUrl = episode.url;
-    await _recordEpisodeOpened(episode);
-    if (!_isCurrentSourceSession(sourceSessionId)) return;
     _hasConfirmedPlaybackFrame = false;
     _suppressNextEpisodeDetection = true;
     _resetPerEpisodeState();
@@ -4561,23 +4536,30 @@ class PlayerController extends Notifier<PlayerState> {
       playerTitle: _item.title,
       activeEpisodeUrl: episode.url,
       showNextEpisodeOverlay: false,
+      clearError: true,
+      uiPhase: const PlaybackUiPhase(
+        kind: PlaybackUiPhaseKind.loadingNextEpisode,
+        fullscreenBlocking: true,
+      ),
     );
+    await _recordEpisodeOpened(episode);
+    if (!_isCurrentSourceSession(episodeSession)) return;
 
     if (useDirectSelectedSource) {
       // `selectedSource` is already promoted to non-null by the
       // `useDirectSelectedSource` guard computed above, so no `!` is needed.
-      final sourceSessionId = _beginSourceSession(resetAttempts: true);
       state = state.copyWith(
         streams: <StreamResult>[selectedSource],
         currentStreamIndex: 0,
       );
       _setSourceAttemptsFromStreams(<StreamResult>[selectedSource]);
-      await _loadStreamAtIndex(0, sourceSessionId: sourceSessionId);
+      await _loadStreamAtIndex(0, sourceSessionId: episodeSession);
       return;
     }
 
     await _initStream(
       requestedPhaseKind: PlaybackUiPhaseKind.loadingNextEpisode,
+      forceNewSourceSession: false,
       sourceResolution: sourceResolution,
     );
   }

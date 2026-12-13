@@ -1,22 +1,15 @@
 import 'dart:async';
-import 'dart:io';
 
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
-import 'package:background_downloader/background_downloader.dart';
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/account/account_providers.dart';
-import 'package:animewitcher/core/account/anime3rb_comment_models.dart';
-import 'package:animewitcher/core/account/animewitcher_comment_models.dart';
 import 'package:animewitcher/core/extensions/providers/witanime_provider.dart';
-import 'package:animewitcher/features/comments/presentation/anime3rb_comments_screen.dart';
-import 'package:animewitcher/features/comments/presentation/animewitcher_comments_screen.dart';
 import 'package:animewitcher/core/storage/history_repository.dart';
 import 'package:animewitcher/core/storage/episode_watch_repository.dart';
-import 'package:animewitcher/core/utils/localized_text.dart';
 import 'package:animewitcher/core/utils/artwork_quality.dart';
 import 'package:animewitcher/core/utils/episode_label.dart';
 import 'package:animewitcher/core/utils/image_fallbacks.dart';
@@ -27,31 +20,64 @@ import 'package:animewitcher/shared/widgets/episode_filler_badge.dart';
 import 'package:animewitcher/shared/widgets/episode_watch_presentation.dart';
 
 import '../../../../shared/widgets/thumbnail_error_placeholder.dart';
-import '../../../library/presentation/download_delete_confirmation.dart';
-import '../../../library/presentation/download_progress_v2_provider.dart';
-import '../../../library/presentation/downloads_provider.dart';
+import '../../../../shared/widgets/shimmer_placeholder.dart';
 import '../../../library/presentation/history_provider.dart';
 import '../details_controller.dart';
-import '../download_launcher.dart';
-import '../downloaded_file_provider.dart';
 import 'episode_action_chip.dart';
-import 'episode_download_index.dart';
-import 'download_progress_dialog.dart';
-import 'download_management_dialog.dart';
+import 'episode_actions.dart';
 import 'witanime_report_dialog.dart';
 import '../../../../l10n/generated/app_localizations.dart';
 
-String _downloadDialogTitle(MultimediaItem parentItem, Episode episode) =>
-    formatEpisodeLabel(
-      episode: episode.episode,
-      title: episode.name,
-      isFinal: episode.isFinal,
-      serverName: episode.serverName,
-      whenEmpty: () => parentItem.title,
+class EpisodeLoadingRow extends StatelessWidget {
+  const EpisodeLoadingRow({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final textScaler = MediaQuery.textScalerOf(context);
+    return Padding(
+      padding: const EdgeInsets.all(LayoutConstants.spacingSm + 1),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          ShimmerPlaceholder.rectangular(
+            width: EpisodeCard._thumbnailWidth,
+            height:
+                EpisodeCard._thumbnailWidth / EpisodeCard._thumbnailAspectRatio,
+            borderRadius: EpisodeCard._thumbnailRadius,
+          ),
+          const SizedBox(width: LayoutConstants.spacingMd),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                FractionallySizedBox(
+                  widthFactor: 0.82,
+                  child: ShimmerPlaceholder.rectangular(
+                    height: textScaler.scale(13) * 1.2,
+                    borderRadius: 4,
+                  ),
+                ),
+                const SizedBox(height: LayoutConstants.spacingXs),
+                FractionallySizedBox(
+                  widthFactor: 0.52,
+                  child: ShimmerPlaceholder.rectangular(
+                    height: textScaler.scale(11) * 1.2,
+                    borderRadius: 4,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
     );
+  }
+}
 
 class EpisodeCard extends HookConsumerWidget {
   static const double _thumbnailAspectRatio = 16 / 9;
+  static const double _thumbnailWidth = 140;
+  static const double _thumbnailRadius = 8;
   static const double _focusedBorderWidth = 2;
   static const double _actionSpacing = 8;
 
@@ -102,6 +128,9 @@ class EpisodeCard extends HookConsumerWidget {
   final Episode episode;
   final MultimediaItem parentItem;
   final double? width;
+  final bool isCurrent;
+  final VoidCallback? onPlay;
+  final ({bool active, bool selected, VoidCallback toggle})? selection;
 
   /// Drops the panel and the outline, leaving the still and the words on the
   /// page itself.
@@ -134,19 +163,10 @@ class EpisodeCard extends HookConsumerWidget {
     this.plain = false,
     this.vertical = false,
     this.showDescription = true,
+    this.isCurrent = false,
+    this.onPlay,
+    this.selection,
   });
-
-  Future<void> _deleteCompletedDownload(
-    BuildContext context,
-    WidgetRef ref,
-    DownloadItem item,
-  ) async {
-    await confirmAndRemoveDownload(context, ref, item);
-    if (!context.mounted) return;
-    await ref
-        .read(downloadedFilesProvider.notifier)
-        .checkFile(parentItem, episode: episode);
-  }
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -154,10 +174,9 @@ class EpisodeCard extends HookConsumerWidget {
 
     // Progress, focus and selection can rebuild a card without changing its
     // raw episode labels. The two display lines have independent inputs.
-    final episodeTitle = useMemoized(
-      () => realEpisodeTitle(episode.name),
-      [episode.name],
-    );
+    final episodeTitle = useMemoized(() => realEpisodeTitle(episode.name), [
+      episode.name,
+    ]);
     final episodeNumberLabel = useMemoized(
       () => formatEpisodePrimaryLabel(
         episode: episode.episode,
@@ -196,57 +215,26 @@ class EpisodeCard extends HookConsumerWidget {
       explicitWatchState: explicitWatchState,
     );
 
-    final episodeTrackingUrl = episode.url.trim();
-    final scope = ref.watch(
-      episodeDownloadScopeProvider((
-        provider: parentItem.provider,
-        url: parentItem.url,
-      )),
+    final download = useEpisodeDownloadAction(
+      context,
+      ref,
+      parentItem,
+      episode,
     );
-    final downloadIndex = episodeDownloadsForDetailsProvider(scope);
-    final (:completedDownload, :isDownloading) = ref.watch(
-      downloadIndex.select((index) {
-        final (:completed, :active) = index.forEpisode(episodeTrackingUrl);
-        return (completedDownload: completed, isDownloading: active != null);
-      }),
-    );
-
     final detailsProvider = detailsControllerProvider(
       detailsControllerKey(parentItem),
     );
     final selectionKey = episodeSelectionKey(episode);
-    final (:isSelectionMode, :isSelected) = ref.watch(
-      detailsProvider.select(
-        (state) => (
-          isSelectionMode: state.selectedEpisodeKeys.isNotEmpty,
-          isSelected: state.selectedEpisodeKeys.contains(selectionKey),
-        ),
-      ),
-    );
-
-    final fileKey = useMemoized(
-      () => downloadedFileKeyInScope(episode.url, providerScope: scope.$1),
-      [episode.url, scope.$1],
-    );
-    // Each visible row resolves its file asynchronously. Watching the whole
-    // map rebuilds every row for every result as the user scrolls.
-    final downloadedFile = ref.watch(
-      downloadedFilesProvider.select((files) => files[fileKey]),
-    );
-
-    // Check for downloaded file on load
-    useEffect(() {
-      if (!isDownloading) {
-        Future.microtask(() {
-          if (ref.context.mounted) {
-            ref
-                .read(downloadedFilesProvider.notifier)
-                .checkFile(parentItem, episode: episode);
-          }
-        });
-      }
-      return null;
-    }, [episode.url, isDownloading]);
+    final (isSelectionMode, isSelected) = selection == null
+        ? ref.watch(
+            detailsProvider.select(
+              (state) => (
+                state.selectedEpisodeKeys.isNotEmpty,
+                state.selectedEpisodeKeys.contains(selectionKey),
+              ),
+            ),
+          )
+        : (selection!.active, selection!.selected);
 
     final isFocused = useState(false);
     final downloadFocusNode = useFocusNode(debugLabel: 'ep_download');
@@ -262,122 +250,41 @@ class EpisodeCard extends HookConsumerWidget {
     );
     final episodeNumberStyle = Theme.of(context).textTheme.titleSmall?.copyWith(
       fontWeight: FontWeight.bold,
-      color: isWatched
+      color: isWatched && !isCurrent
           ? theme.colorScheme.onSurface.withValues(alpha: 0.65)
           : theme.colorScheme.onSurface,
     );
 
-    void showActiveDownload() {
-      // The card body does not watch progress, so a Menu key or chip tap
-      // must resolve the currently owned task when it is pressed.
-      final active = ref
-          .read(downloadIndex)
-          .forEpisode(episodeTrackingUrl)
-          .active;
-      if (active == null) return;
-      final logicalId = active.logicalId?.trim();
-      final hasLogicalId = logicalId != null && logicalId.isNotEmpty;
-      if (!hasLogicalId &&
-          ref.read(downloadProgressProvider)[episode.url]?.taskId !=
-              active.id) {
-        return;
-      }
-      DownloadProgressDialog.show(
-        context,
-        _downloadDialogTitle(parentItem, episode),
-        hasLogicalId ? logicalId : episode.url,
-      );
-    }
-
-    Widget activeDownloadAction() => Consumer(
-      builder: (context, actionRef, _) {
-        final active = actionRef.watch(
-          downloadIndex.select((index) {
-            final item = index.forEpisode(episodeTrackingUrl).active;
-            if (item == null) return null;
-            return (item.id, item.logicalId?.trim(), item.progress);
-          }),
-        );
-        if (active == null) return const SizedBox.shrink();
-        final (taskId, logicalId, fallback) = active;
-        final (value, status) = logicalId != null && logicalId.isNotEmpty
-            ? actionRef.watch(
-                downloadProgressProvider.select((items) {
-                  final current = items[logicalId];
-                  if (current == null || current.taskId != taskId) {
-                    return (null, null);
-                  }
-                  return (current.progress, current.status);
-                }),
-              )
-            : (null, null);
-        return _buildDownloadProgressChip(
-          context,
-          value ?? fallback,
-          status,
-          showActiveDownload,
-        );
-      },
-    );
-
-    void triggerDownload() {
-      if (completedDownload != null && !isDownloading) {
-        unawaited(_deleteCompletedDownload(context, ref, completedDownload));
-      } else if (downloadedFile != null && !isDownloading) {
-        DownloadManagementDialog.show(
-          context,
-          ref.read(detailsProvider).item ?? parentItem,
-          downloadedFile,
-          episode: episode,
-        );
-      } else if (isDownloading) {
-        showActiveDownload();
-      } else {
-        ref
-            .read(downloadLauncherProvider)
-            .launch(
-              context,
-              parentItem,
-              episodeUrl: episode.url,
-              episode: episode,
-            );
-      }
-    }
-
     void updateSelection() {
       HapticFeedback.selectionClick();
-
-      ref
-          .read(
-            detailsControllerProvider(detailsControllerKey(parentItem))
-                .notifier,
-          )
-          .toggleEpisodeSelection(episode);
+      final rowSelection = selection;
+      if (rowSelection != null) {
+        rowSelection.toggle();
+      } else {
+        ref.read(detailsProvider.notifier).toggleEpisodeSelection(episode);
+      }
     }
 
     void handleEpisodeTap() {
-      final selectionActive = ref
-          .read(detailsControllerProvider(detailsControllerKey(parentItem)))
-          .selectedEpisodeKeys
-          .isNotEmpty;
-
-      if (selectionActive) {
+      if (selection?.active ??
+          ref.read(detailsProvider).selectedEpisodeKeys.isNotEmpty) {
         updateSelection();
         return;
       }
-
-      ref
-          .read(
-            detailsControllerProvider(detailsControllerKey(parentItem))
-                .notifier,
-          )
-          .handlePlayPress(context, parentItem, specificEpisode: episode);
+      final play = onPlay;
+      if (play != null) {
+        play();
+      } else {
+        ref
+            .read(detailsProvider.notifier)
+            .handlePlayPress(context, parentItem, specificEpisode: episode);
+      }
     }
 
     final selectKeyDown = useRef(false);
     final longPressTriggered = useRef(false);
 
-    return Focus(
+    final card = Focus(
       // Passive observer — let the inner InkWell be the real focus target so
       // OK plays and Right can traverse into the download icon (a descendant).
       canRequestFocus: false,
@@ -412,7 +319,7 @@ class EpisodeCard extends HookConsumerWidget {
               event.logicalKey == LogicalKeyboardKey.contextMenu ||
               event.logicalKey == LogicalKeyboardKey.f10;
           if (event is KeyDownEvent && isMenu) {
-            triggerDownload();
+            download.onPressed();
             return KeyEventResult.handled;
           }
 
@@ -453,7 +360,7 @@ class EpisodeCard extends HookConsumerWidget {
             decoration: BoxDecoration(
               color: isSelected
                   ? primary.withValues(alpha: 0.24)
-                  : isFocused.value
+                  : isFocused.value || isCurrent
                   ? primary.withValues(alpha: 0.18)
                   : plain
                   ? Colors.transparent
@@ -552,7 +459,9 @@ class EpisodeCard extends HookConsumerWidget {
                     // onKeyEvent.
                     if (isSelectionMode)
                       SizedBox(
-                        height: vertical ? 30 : 140 / _thumbnailAspectRatio,
+                        height: vertical
+                            ? 30
+                            : _thumbnailWidth / _thumbnailAspectRatio,
                         width: 30,
                         child: Center(
                           child: Icon(
@@ -570,9 +479,7 @@ class EpisodeCard extends HookConsumerWidget {
                       _buildActionButtons(
                         context,
                         ref,
-                        completedDownload,
-                        downloadedFile,
-                        isDownloading ? activeDownloadAction() : null,
+                        download.button,
                         downloadFocusNode,
                         bodyFocusNode,
                       ),
@@ -602,209 +509,62 @@ class EpisodeCard extends HookConsumerWidget {
         ),
       ),
     );
+    return Semantics(
+      selected: isCurrent || isSelected ? true : null,
+      child: card,
+    );
   }
 
   Widget _buildActionButtons(
     BuildContext context,
     WidgetRef ref,
-    DownloadItem? completedDownload,
-    File? downloadedFile,
-    Widget? activeAction,
+    Widget download,
     FocusNode focusNode,
     FocusNode bodyFocusNode,
   ) {
-    final rawDownload =
-        activeAction ??
-        _buildRawActionButton(context, ref, completedDownload, downloadedFile);
-    final Widget? downloadAction;
-    // No download permission must not also hide the independent comments.
-    if (rawDownload == null) {
-      downloadAction = null;
-    } else if (context.isDesktop) {
-      downloadAction = ExcludeFocus(child: rawDownload);
-    } else {
-      downloadAction = _FocusableActionWrapper(
-        focusNode: focusNode,
-        bodyFocusNode: bodyFocusNode,
-        child: rawDownload,
-      );
-    }
-
-    final commentsTarget = isAnimeWitcherCommentItem(parentItem)
-        ? animeWitcherEpisodeCommentTarget(parentItem, episode)
-        : null;
-    final anime3rbCommentsTarget = Anime3rbCommentTarget.fromEpisode(
-      parentItem,
-      episode,
-    );
+    final downloadAction = context.isDesktop
+        ? ExcludeFocus(child: download)
+        : _FocusableActionWrapper(
+            focusNode: focusNode,
+            bodyFocusNode: bodyFocusNode,
+            child: download,
+          );
+    final openComments = episodeCommentsAction(context, parentItem, episode);
     final showWitanimeReport = parentItem.provider == WitanimeProvider.id;
-    if (commentsTarget == null &&
-        anime3rbCommentsTarget == null &&
-        !showWitanimeReport) {
-      return downloadAction ?? const SizedBox.shrink();
-    }
-
-    final extraButtons = <Widget>[
-      if (commentsTarget != null)
-        ExcludeFocus(
-          child: EpisodeActionChip(
-            tooltip: 'تعليقات الحلقة',
-            icon: Icons.chat_bubble_outline_rounded,
-            onPressed: () {
-              Navigator.of(context).push(
-                MaterialPageRoute<void>(
-                  builder: (_) =>
-                      AnimeWitcherCommentsScreen(target: commentsTarget),
-                ),
-              );
-            },
-          ),
-        ),
-      if (anime3rbCommentsTarget != null)
-        ExcludeFocus(
-          child: EpisodeActionChip(
-            tooltip: 'تعليقات الحلقة',
-            icon: Icons.chat_bubble_outline_rounded,
-            onPressed: () {
-              Navigator.of(context).push(
-                MaterialPageRoute<void>(
-                  builder: (_) =>
-                      Anime3rbCommentsScreen(target: anime3rbCommentsTarget),
-                ),
-              );
-            },
-          ),
-        ),
-      if (showWitanimeReport)
-        ExcludeFocus(
-          child: EpisodeActionChip(
-            tooltip: 'الإبلاغ عن مشكلة',
-            icon: Icons.flag_outlined,
-            onPressed: () => unawaited(
-              showWitanimeReportDialog(
-                context,
-                ref,
-                title: _downloadDialogTitle(parentItem, episode),
-                targetUrl: episode.url,
-              ),
-            ),
-          ),
-        ),
-    ];
+    if (openComments == null && !showWitanimeReport) return downloadAction;
 
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        if (downloadAction != null) downloadAction,
-        for (var i = 0; i < extraButtons.length; i++) ...[
-          if (downloadAction != null || i > 0)
-            const SizedBox(height: _actionSpacing),
-          extraButtons[i],
+        downloadAction,
+        if (openComments != null) ...[
+          const SizedBox(height: _actionSpacing),
+          ExcludeFocus(
+            child: EpisodeActionChip(
+              tooltip: 'تعليقات الحلقة',
+              icon: Icons.chat_bubble_outline_rounded,
+              onPressed: openComments,
+            ),
+          ),
+        ],
+        if (showWitanimeReport) ...[
+          const SizedBox(height: _actionSpacing),
+          ExcludeFocus(
+            child: EpisodeActionChip(
+              tooltip: 'الإبلاغ عن مشكلة',
+              icon: Icons.flag_outlined,
+              onPressed: () => unawaited(
+                showWitanimeReportDialog(
+                  context,
+                  ref,
+                  title: episodeActionTitle(parentItem, episode),
+                  targetUrl: episode.url,
+                ),
+              ),
+            ),
+          ),
         ],
       ],
-    );
-  }
-
-  Widget? _buildRawActionButton(
-    BuildContext context,
-    WidgetRef ref,
-    DownloadItem? completedDownload,
-    File? downloadedFile,
-  ) {
-    if (completedDownload != null) {
-      return EpisodeActionChip(
-        tooltip: appText(
-          context,
-          english: 'Delete episode',
-          arabic: 'حذف الحلقة',
-        ),
-        icon: Icons.delete_outline_rounded,
-        color: Theme.of(context).colorScheme.error,
-        onPressed: () => unawaited(
-          _deleteCompletedDownload(context, ref, completedDownload),
-        ),
-      );
-    } else if (downloadedFile != null) {
-      return EpisodeActionChip(
-        tooltip: appText(
-          context,
-          english: 'Delete episode',
-          arabic: 'حذف الحلقة',
-        ),
-        icon: Icons.delete_outline_rounded,
-        color: Theme.of(context).colorScheme.error,
-        onPressed: () {
-          DownloadManagementDialog.show(
-            context,
-            ref
-                    .read(
-                      detailsControllerProvider(
-                        detailsControllerKey(parentItem),
-                      ),
-                    )
-                    .item ??
-                parentItem,
-            downloadedFile,
-            episode: episode,
-          );
-        },
-      );
-    } else {
-      return EpisodeActionChip(
-        tooltip: appText(
-          context,
-          english: 'Download episode',
-          arabic: 'تنزيل الحلقة',
-        ),
-        icon: Icons.save_alt_rounded,
-        onPressed: () {
-          ref
-              .read(downloadLauncherProvider)
-              .launch(
-                context,
-                parentItem,
-                episodeUrl: episode.url,
-                episode: episode,
-              );
-        },
-      );
-    }
-  }
-
-  Widget _buildDownloadProgressChip(
-    BuildContext context,
-    double downloadProgress,
-    TaskStatus? downloadProgressStatus,
-    VoidCallback onPressed,
-  ) {
-    return EpisodeActionChip(
-      tooltip: appText(context, english: 'Downloading', arabic: 'جارٍ التنزيل'),
-      onPressed: onPressed,
-      child: Padding(
-        padding: const EdgeInsets.all(4.0),
-        child: downloadProgressStatus == TaskStatus.paused
-            ? Icon(
-                Icons.pause_rounded,
-                size: 16,
-                color: Theme.of(context).colorScheme.primary,
-              )
-            : Stack(
-                alignment: Alignment.center,
-                children: [
-                  CircularProgressIndicator(
-                    value: downloadProgress > 0 ? downloadProgress : null,
-                    strokeWidth: 2,
-                  ),
-                  Text(
-                    "${(downloadProgress * 100).toInt()}%", // Display the percentage
-                    style: const TextStyle(
-                      fontSize: 10,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                ],
-              ),
-      ),
     );
   }
 
@@ -864,16 +624,16 @@ class EpisodeCard extends HookConsumerWidget {
 
     Widget buildArtwork() => LayoutBuilder(
       builder: (_, constraints) => buildThumbnailImage(
-        constraints.hasBoundedWidth ? constraints.maxWidth : 140.0,
+        constraints.hasBoundedWidth ? constraints.maxWidth : _thumbnailWidth,
       ),
     );
 
     return Stack(
       children: [
         ClipRRect(
-          borderRadius: BorderRadius.circular(8),
+          borderRadius: BorderRadius.circular(_thumbnailRadius),
           child: SizedBox(
-            width: width ?? 140,
+            width: width ?? _thumbnailWidth,
             child: AspectRatio(
               aspectRatio: _thumbnailAspectRatio,
               // The still needn't rebuild with badges or selection. Reuse
@@ -896,9 +656,20 @@ class EpisodeCard extends HookConsumerWidget {
             child: IgnorePointer(
               child: Container(
                 decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(8),
+                  borderRadius: BorderRadius.circular(_thumbnailRadius),
                   color: Colors.black.withValues(alpha: 0.28),
                 ),
+              ),
+            ),
+          ),
+        if (isCurrent)
+          const Positioned.fill(
+            child: Align(
+              child: Icon(
+                Icons.play_arrow_rounded,
+                color: Colors.white,
+                size: 36,
+                shadows: [Shadow(color: Colors.black87, blurRadius: 10)],
               ),
             ),
           ),

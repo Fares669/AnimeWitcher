@@ -91,6 +91,9 @@ class PlayerProgressBar extends ConsumerStatefulWidget {
   final VoidCallback? onSeekStart;
   final VoidCallback? onSeekEnd;
 
+  /// Actions next to the clock when the rail meets the edge of the video.
+  final List<Widget>? edgeActions;
+
   /// On TV the scrubber becomes a focusable element: D-pad Left/Right seek by
   /// the configured step and the thumb enlarges while focused. Off TV the
   /// slider stays pointer-only (it is reached by touch/mouse, not focus).
@@ -105,6 +108,7 @@ class PlayerProgressBar extends ConsumerStatefulWidget {
     this.videoViewController,
     this.onSeekStart,
     this.onSeekEnd,
+    this.edgeActions,
     this.isTv = false,
     this.focusNode,
     this.onArrowUp,
@@ -144,6 +148,7 @@ class _PlayerProgressBarState extends ConsumerState<PlayerProgressBar> {
     // The clock adapts, but an in-flight seek still belongs to the old object.
     if (!identical(oldBackend, newBackend) ||
         oldWidget.focusNode != widget.focusNode ||
+        (oldWidget.edgeActions == null) != (widget.edgeActions == null) ||
         oldWidget.isTv != widget.isTv) {
       _invalidateScrubAfterLayout();
     }
@@ -228,10 +233,11 @@ class _PlayerProgressBarState extends ConsumerState<PlayerProgressBar> {
     required bool showRemaining,
     Widget? label,
   }) {
+    final inset = widget.edgeActions == null ? _sliderTrackInset : 0.0;
     if (isLive) {
-      return const Padding(
-        padding: EdgeInsets.symmetric(horizontal: _sliderTrackInset),
-        child: Align(
+      return Padding(
+        padding: EdgeInsets.symmetric(horizontal: inset),
+        child: const Align(
           alignment: Alignment.centerLeft,
           child: _LivePlaybackBadge(),
         ),
@@ -251,7 +257,7 @@ class _PlayerProgressBarState extends ConsumerState<PlayerProgressBar> {
           );
 
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: _sliderTrackInset),
+      padding: EdgeInsets.symmetric(horizontal: inset),
       child: Align(
         alignment: Alignment.centerLeft,
         child: Semantics(
@@ -294,6 +300,7 @@ class _PlayerProgressBarState extends ConsumerState<PlayerProgressBar> {
         ? widget.videoViewController
         : null;
     final isLive = ref.watch(playerControllerProvider.select((s) => s.isLive));
+    final edgeActions = widget.edgeActions;
 
     final showRemaining =
         !isLive &&
@@ -322,70 +329,95 @@ class _PlayerProgressBarState extends ConsumerState<PlayerProgressBar> {
         final fixedPosition = _dragValue == null
             ? null
             : Duration(milliseconds: _dragValue!.toInt());
-        return Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            if (isLive)
-              _buildTimeHeader(isLive: true, showRemaining: false)
-            else
-              _buildTimeHeader(
-                isLive: false,
-                showRemaining: showRemaining,
-                label: _TimelineTime(
+        final timeHeader = _buildTimeHeader(
+          isLive: isLive,
+          showRemaining: showRemaining,
+          label: isLive
+              ? null
+              : _TimelineTime(
                   duration: duration,
                   position: signals.position,
                   fixedPosition: fixedPosition,
                   showRemaining: showRemaining,
                 ),
+        );
+        final seekBar = _SeekBar(
+          // A reassigned remote must not inherit the previous focus
+          // listener or a delayed seek from the previous owner.
+          key: ObjectKey(_scrubFocusNode),
+          focusable: widget.isTv && canScrub,
+          edgeAligned: edgeActions != null,
+          signals: signals,
+          fixedValue: _dragValue,
+          durationMs: durationMs,
+          min: 0.0,
+          max: durationMs > 0 ? durationMs : 1.0,
+          step: 30 * 1000.0, // D-pad Left/Right jump 30 seconds.
+          focusNode: _scrubFocusNode,
+          onArrowUp: widget.onArrowUp,
+          onArrowDown: widget.onArrowDown,
+          canSeek: canScrub,
+          gestureRevision: _gestureRevision,
+          skipSegments: skipSegments,
+          onChanged: canScrub
+              ? (val) {
+                  if (_dragValue == null) return;
+                  setState(() => _dragValue = val);
+                }
+              : null,
+          onChangeStart: canScrub
+              ? (val) {
+                  widget.onSeekStart?.call();
+                  setState(() => _dragValue = val);
+                }
+              : null,
+          onChangeEnd: canScrub
+              ? (val) {
+                  if (_dragValue == null) return;
+                  ref
+                      .read(playerControllerProvider.notifier)
+                      .seekTo(
+                        Duration(
+                          milliseconds: val.clamp(0, durationMs).toInt(),
+                        ),
+                      );
+                  _cancelGesture();
+                }
+              : null,
+          onChangeCancel: _cancelGesture,
+        );
+        if (edgeActions != null) {
+          return Stack(
+            clipBehavior: Clip.none,
+            children: [
+              // Give the thin line a taller touch target, with the control
+              // buttons taking precedence where the targets meet.
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: 0,
+                height: 24,
+                child: seekBar,
               ),
-            SizedBox(
-              height: 36,
-              child: _SeekBar(
-                // A reassigned remote must not inherit the previous focus
-                // listener or a delayed seek from the previous owner.
-                key: ObjectKey(_scrubFocusNode),
-                focusable: widget.isTv && canScrub,
-                signals: signals,
-                fixedValue: _dragValue,
-                durationMs: durationMs,
-                min: 0.0,
-                max: durationMs > 0 ? durationMs : 1.0,
-                step: 30 * 1000.0, // D-pad Left/Right jump 30 seconds.
-                focusNode: _scrubFocusNode,
-                onArrowUp: widget.onArrowUp,
-                onArrowDown: widget.onArrowDown,
-                canSeek: canScrub,
-                gestureRevision: _gestureRevision,
-                skipSegments: skipSegments,
-                onChanged: canScrub
-                    ? (val) {
-                        if (_dragValue == null) return;
-                        setState(() => _dragValue = val);
-                      }
-                    : null,
-                onChangeStart: canScrub
-                    ? (val) {
-                        widget.onSeekStart?.call();
-                        setState(() => _dragValue = val);
-                      }
-                    : null,
-                onChangeEnd: canScrub
-                    ? (val) {
-                        if (_dragValue == null) return;
-                        ref
-                            .read(playerControllerProvider.notifier)
-                            .seekTo(
-                              Duration(
-                                milliseconds: val.clamp(0, durationMs).toInt(),
-                              ),
-                            );
-                        _cancelGesture();
-                      }
-                    : null,
-                onChangeCancel: _cancelGesture,
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 0, 4, 4),
+                child: Row(
+                  children: [
+                    Expanded(child: timeHeader),
+                    ...edgeActions,
+                  ],
+                ),
               ),
-            ),
+            ],
+          );
+        }
+
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            timeHeader,
+            SizedBox(height: 36, child: seekBar),
           ],
         );
       },
@@ -1272,6 +1304,7 @@ class _SeekBar extends StatefulWidget {
   final VoidCallback? onArrowDown;
   final bool canSeek;
   final bool focusable;
+  final bool edgeAligned;
   final int gestureRevision;
   final VoidCallback onChangeCancel;
   final List<SkipSegment> skipSegments;
@@ -1282,6 +1315,7 @@ class _SeekBar extends StatefulWidget {
   const _SeekBar({
     super.key,
     required this.focusable,
+    required this.edgeAligned,
     required this.signals,
     required this.fixedValue,
     required this.durationMs,
@@ -1320,6 +1354,8 @@ class _SeekBar extends StatefulWidget {
 }
 
 class _SeekBarState extends State<_SeekBar> with DpadSliderLifecycle<_SeekBar> {
+  static const double _edgeRailHeight = 4;
+
   bool _isDragging = false;
   bool _pointerDragging = false;
   double? _pendingDpadSeek;
@@ -1525,14 +1561,16 @@ class _SeekBarState extends State<_SeekBar> with DpadSliderLifecycle<_SeekBar> {
         previous.extent.motion == motion &&
         identical(previous.intervals, intervals) &&
         previous.hoveredIndex == hoveredIndex &&
-        previous.accent == accent) {
+        previous.accent == accent &&
+        previous.edgeAligned == widget.edgeAligned) {
       return previous;
     }
 
     final extent = previous != null && previous.extent.motion == motion
         ? previous.extent
         : _TrackExtentCache(motion);
-    double height(int i) => i == hoveredIndex ? 7.0 : 5.0;
+    double height(int i) =>
+        widget.edgeAligned ? _edgeRailHeight : (i == hoveredIndex ? 7 : 5);
     final children = [
       for (var i = 0; i < intervals.length; i++)
         _buildIntervalBackground(intervals[i], height(i)),
@@ -1551,6 +1589,7 @@ class _SeekBarState extends State<_SeekBar> with DpadSliderLifecycle<_SeekBar> {
       intervals: intervals,
       hoveredIndex: hoveredIndex,
       accent: accent,
+      edgeAligned: widget.edgeAligned,
       children: children,
     );
   }
@@ -1558,6 +1597,7 @@ class _SeekBarState extends State<_SeekBar> with DpadSliderLifecycle<_SeekBar> {
   Widget _buildIntervalBackground(_TrackInterval interval, double height) =>
       Positioned(
         left: interval.start,
+        bottom: widget.edgeAligned ? 0 : null,
         width: interval.end - interval.start,
         child: Align(
           alignment: Alignment.center,
@@ -1567,7 +1607,9 @@ class _SeekBarState extends State<_SeekBar> with DpadSliderLifecycle<_SeekBar> {
             height: height,
             width: double.infinity,
             decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(4.0),
+              borderRadius: widget.edgeAligned
+                  ? null
+                  : BorderRadius.circular(4),
               color: interval.isSkipSegment
                   ? HotstarPlayerStyle.skipSegment.withValues(alpha: 0.35)
                   : const Color(0x4DCFDEF6), // rgba(207, 222, 246, 0.30)
@@ -1653,19 +1695,23 @@ class _SeekBarState extends State<_SeekBar> with DpadSliderLifecycle<_SeekBar> {
         return KeyEventResult.ignored;
       },
       child: Container(
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(24),
-          border: sliderFocused
-              ? Border.all(
-                  color: Theme.of(context).colorScheme.primary,
-                  width: 2,
-                )
-              : Border.all(color: Colors.transparent, width: 2),
-        ),
-        padding: EdgeInsets.symmetric(
-          horizontal: sliderFocused ? 6.0 : 8.0,
-          vertical: sliderFocused ? 2.0 : 4.0,
-        ),
+        decoration: widget.edgeAligned
+            ? null
+            : BoxDecoration(
+                borderRadius: BorderRadius.circular(24),
+                border: sliderFocused
+                    ? Border.all(
+                        color: Theme.of(context).colorScheme.primary,
+                        width: 2,
+                      )
+                    : Border.all(color: Colors.transparent, width: 2),
+              ),
+        padding: widget.edgeAligned
+            ? null
+            : EdgeInsets.symmetric(
+                horizontal: sliderFocused ? 6.0 : 8.0,
+                vertical: sliderFocused ? 2.0 : 4.0,
+              ),
         child: LayoutBuilder(
           builder: (context, constraints) {
             final trackWidth = constraints.maxWidth;
@@ -1802,9 +1848,10 @@ class _SeekBarState extends State<_SeekBar> with DpadSliderLifecycle<_SeekBar> {
                   // which can otherwise report end for an already-won drag.
                   onPointerCancel: (_) => _cancelPointerDrag(),
                   child: Container(
-                    height: 36.0,
                     width: double.infinity,
-                    padding: const EdgeInsets.symmetric(vertical: 12.0),
+                    padding: widget.edgeAligned
+                        ? null
+                        : const EdgeInsets.symmetric(vertical: 12),
                     child: Stack(
                       alignment: Alignment.centerLeft,
                       clipBehavior: Clip.none,
@@ -1820,6 +1867,7 @@ class _SeekBarState extends State<_SeekBar> with DpadSliderLifecycle<_SeekBar> {
 
                             return Positioned(
                               left: _hoverX,
+                              bottom: widget.edgeAligned ? 0 : null,
                               child: FractionalTranslation(
                                 translation: const Offset(-0.5, 0.0),
                                 child: Align(
@@ -1904,11 +1952,17 @@ class _SeekBarState extends State<_SeekBar> with DpadSliderLifecycle<_SeekBar> {
                         if (widget.canSeek)
                           Positioned(
                             left: 0,
+                            bottom: widget.edgeAligned
+                                ? _edgeRailHeight / 2
+                                : null,
                             child: IgnorePointer(
                               child: _PlayheadOffset(
                                 extent: extent,
                                 child: FractionalTranslation(
-                                  translation: const Offset(-0.5, 0.0),
+                                  translation: Offset(
+                                    -0.5,
+                                    widget.edgeAligned ? 0.5 : 0,
+                                  ),
                                   child: AnimatedContainer(
                                     duration: const Duration(milliseconds: 150),
                                     curve: const Cubic(0.4, 0.0, 0.2, 1.0),
@@ -1949,6 +2003,7 @@ class _SeekBarState extends State<_SeekBar> with DpadSliderLifecycle<_SeekBar> {
   }) {
     return Positioned(
       left: interval.start,
+      bottom: widget.edgeAligned ? 0 : null,
       width: interval.end - interval.start,
       child: Align(
         alignment: Alignment.center,
@@ -1962,6 +2017,9 @@ class _SeekBarState extends State<_SeekBar> with DpadSliderLifecycle<_SeekBar> {
               extent,
               interval.start,
               buffered: buffered,
+              radius: widget.edgeAligned
+                  ? Radius.zero
+                  : const Radius.circular(4),
             ),
             child: ColoredBox(
               color: buffered
@@ -1982,6 +2040,7 @@ typedef _SeekTrackLayers = ({
   List<_TrackInterval> intervals,
   int hoveredIndex,
   Color accent,
+  bool edgeAligned,
   List<Widget> children,
 });
 
@@ -2052,12 +2111,17 @@ class _TrackExtentCache {
 }
 
 class _TimelineClipper extends CustomClipper<RRect> {
-  _TimelineClipper(this.extent, this.start, {required this.buffered})
-    : _signal = buffered ? extent.liveBuffer : extent.motion.livePlayhead;
+  _TimelineClipper(
+    this.extent,
+    this.start, {
+    required this.buffered,
+    required this.radius,
+  }) : _signal = buffered ? extent.liveBuffer : extent.motion.livePlayhead;
 
   final _TrackExtentCache extent;
   final double start;
   final bool buffered;
+  final Radius radius;
   final ValueListenable<Duration>? _signal;
   double? _laidOutWidth;
   double? _lastClipWidth;
@@ -2105,7 +2169,7 @@ class _TimelineClipper extends CustomClipper<RRect> {
     _lastClipWidth = width;
     return RRect.fromRectAndRadius(
       Rect.fromLTWH(0, 0, width, size.height),
-      const Radius.circular(4),
+      radius,
     );
   }
 
@@ -2113,7 +2177,8 @@ class _TimelineClipper extends CustomClipper<RRect> {
   bool shouldReclip(_TimelineClipper oldClipper) =>
       oldClipper.extent.motion != extent.motion ||
       oldClipper.start != start ||
-      oldClipper.buffered != buffered;
+      oldClipper.buffered != buffered ||
+      oldClipper.radius != radius;
 }
 
 class _PlayheadOffset extends SingleChildRenderObjectWidget {

@@ -40,6 +40,7 @@ class PlayerSettingsPanel extends StatefulWidget {
     this.qualityContext,
     this.qualitySelection,
     this.onDismiss,
+    this.scrollInsidePanel = false,
   });
 
   /// Independent line enhancement can still be selected with Anime4K Off.
@@ -76,6 +77,9 @@ class PlayerSettingsPanel extends StatefulWidget {
 
   /// The in-player overlay takes keyboard focus and lets its host close it.
   final VoidCallback? onDismiss;
+
+  /// Keep the rounded panel surface in place while its contents scroll.
+  final bool scrollInsidePanel;
 
   /// Whether the panel has anything to show; the ⚙ button is left out
   /// when it would open an empty panel.
@@ -476,129 +480,129 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
   }
 
   Widget _buildPanel(BuildContext context, List<_Tab> tabs, Color accent) {
+    final content = Material(
+      type: MaterialType.transparency,
+      child: _sub != _Sub.none
+          ? _buildSubList(context, accent)
+          : Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Wrap(
+                  spacing: 16,
+                  children: [
+                    for (final tab in tabs)
+                      _TabLabel(
+                        label: switch (tab) {
+                          _Tab.picture => appText(
+                            context,
+                            english: 'Picture',
+                            arabic: 'الصورة',
+                          ),
+                          _Tab.speed => appText(
+                            context,
+                            english: 'Speed',
+                            arabic: 'السرعة',
+                          ),
+                        },
+                        selected: tab == _tab,
+                        accent: accent,
+                        autofocus: widget.onDismiss != null && tab == _tab,
+                        onTap: () => setState(() => _tab = tab),
+                      ),
+                  ],
+                ),
+                Divider(color: Colors.white.withValues(alpha: 0.1), height: 18),
+                ...switch (_tab) {
+                  _Tab.picture => [
+                    if (widget.showAnime4k) ...[
+                      _RowLabel('Anime4K'),
+                      _Chips<Anime4kMode>(
+                        values: [
+                          for (final mode in Anime4kMode.values)
+                            if (mode != Anime4kMode.off) mode,
+                          Anime4kMode.off,
+                        ],
+                        selected: widget.anime4kMode,
+                        label: (mode) => mode == Anime4kMode.off
+                            ? appText(context, english: 'Off', arabic: 'إيقاف')
+                            : mode.label,
+                        accent: accent,
+                        exposeSelection: true,
+                        onSelected: widget.onAnime4kMode,
+                      ),
+                      const SizedBox(height: 12),
+                    ],
+                    if (widget.adaptiveLines case final level?) ...[
+                      _RowLabel(adaptiveLineTitle(context)),
+                      _Chips<AdaptiveLines>(
+                        values: AdaptiveLines.values,
+                        selected: level,
+                        label: (option) => option.label(context),
+                        accent: accent,
+                        exposeSelection: true,
+                        onSelected: (option) =>
+                            widget.onAdaptiveLines?.call(option),
+                      ),
+                      const SizedBox(height: 12),
+                    ],
+                    // Size and quality are a row each — the name, the current
+                    // value and › — opening a short list of their own.
+                    if (widget.showResize)
+                      _ValueRow(
+                        label: appText(
+                          context,
+                          english: 'Size',
+                          arabic: 'الحجم',
+                        ),
+                        value:
+                            widget.resizeLabels[widget.resizeIndex.clamp(
+                              0,
+                              widget.resizeLabels.length - 1,
+                            )],
+                        focusNode: _sizeFocus,
+                        onTap: () => _openSub(_Sub.size, _sizeFocus),
+                      ),
+                    if (widget.qualityLabel != null)
+                      _ValueRow(
+                        label: appText(
+                          context,
+                          english: 'Quality',
+                          arabic: 'الجودة',
+                        ),
+                        value: widget.qualityLabel!.isNotEmpty
+                            ? widget.qualityLabel!
+                            : appText(
+                                context,
+                                english: 'Unknown',
+                                arabic: 'غير معروف',
+                              ),
+                        focusNode: _qualityFocus,
+                        onTap: () => _openSub(_Sub.quality, _qualityFocus),
+                      ),
+                  ],
+                  _Tab.speed => [_speedOptions(accent)],
+                },
+              ],
+            ),
+    );
+    final paddedContent = Padding(
+      padding: const EdgeInsets.all(14),
+      child: content,
+    );
     return Directionality(
       textDirection: TextDirection.rtl,
       child: Container(
-        width: 300,
-        padding: const EdgeInsets.all(14),
+        width: widget.scrollInsidePanel ? 344 : 300,
+        clipBehavior: widget.scrollInsidePanel ? Clip.antiAlias : Clip.none,
         decoration: BoxDecoration(
           color: const Color(0xEE141412),
           borderRadius: BorderRadius.circular(14),
           border: Border.all(color: Colors.white.withValues(alpha: 0.14)),
         ),
-        child: Material(
-          type: MaterialType.transparency,
-          child: _sub != _Sub.none
-              ? _buildSubList(context, accent)
-              : Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Wrap(
-                      spacing: 16,
-                      children: [
-                        for (final tab in tabs)
-                          _TabLabel(
-                            label: switch (tab) {
-                              _Tab.picture => appText(
-                                context,
-                                english: 'Picture',
-                                arabic: 'الصورة',
-                              ),
-                              _Tab.speed => appText(
-                                context,
-                                english: 'Speed',
-                                arabic: 'السرعة',
-                              ),
-                            },
-                            selected: tab == _tab,
-                            accent: accent,
-                            autofocus: widget.onDismiss != null && tab == _tab,
-                            onTap: () => setState(() => _tab = tab),
-                          ),
-                      ],
-                    ),
-                    Divider(
-                      color: Colors.white.withValues(alpha: 0.1),
-                      height: 18,
-                    ),
-                    ...switch (_tab) {
-                      _Tab.picture => [
-                        if (widget.showAnime4k) ...[
-                          _RowLabel('Anime4K'),
-                          _Chips<Anime4kMode>(
-                            values: [
-                              for (final mode in Anime4kMode.values)
-                                if (mode != Anime4kMode.off) mode,
-                              Anime4kMode.off,
-                            ],
-                            selected: widget.anime4kMode,
-                            label: (mode) => mode == Anime4kMode.off
-                                ? appText(
-                                    context,
-                                    english: 'Off',
-                                    arabic: 'إيقاف',
-                                  )
-                                : mode.label,
-                            accent: accent,
-                            exposeSelection: true,
-                            onSelected: widget.onAnime4kMode,
-                          ),
-                          const SizedBox(height: 12),
-                        ],
-                        if (widget.adaptiveLines case final level?) ...[
-                          _RowLabel(adaptiveLineTitle(context)),
-                          _Chips<AdaptiveLines>(
-                            values: AdaptiveLines.values,
-                            selected: level,
-                            label: (option) => option.label(context),
-                            accent: accent,
-                            exposeSelection: true,
-                            onSelected: (option) =>
-                                widget.onAdaptiveLines?.call(option),
-                          ),
-                          const SizedBox(height: 12),
-                        ],
-                        // Size and quality are a row each — the name, the current
-                        // value and › — opening a short list of their own.
-                        if (widget.showResize)
-                          _ValueRow(
-                            label: appText(
-                              context,
-                              english: 'Size',
-                              arabic: 'الحجم',
-                            ),
-                            value:
-                                widget.resizeLabels[widget.resizeIndex.clamp(
-                                  0,
-                                  widget.resizeLabels.length - 1,
-                                )],
-                            focusNode: _sizeFocus,
-                            onTap: () => _openSub(_Sub.size, _sizeFocus),
-                          ),
-                        if (widget.qualityLabel != null)
-                          _ValueRow(
-                            label: appText(
-                              context,
-                              english: 'Quality',
-                              arabic: 'الجودة',
-                            ),
-                            value: widget.qualityLabel!.isNotEmpty
-                                ? widget.qualityLabel!
-                                : appText(
-                                    context,
-                                    english: 'Unknown',
-                                    arabic: 'غير معروف',
-                                  ),
-                            focusNode: _qualityFocus,
-                            onTap: () => _openSub(_Sub.quality, _qualityFocus),
-                          ),
-                      ],
-                      _Tab.speed => [_speedOptions(accent)],
-                    },
-                  ],
-                ),
-        ),
+        child: widget.scrollInsidePanel
+            ? SingleChildScrollView(child: paddedContent)
+            : paddedContent,
       ),
     );
   }

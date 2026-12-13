@@ -121,6 +121,7 @@ class PlayerTopBar extends StatelessWidget {
   final bool isTv;
   final FocusNode? backFocusNode;
   final Widget? trailing;
+  final bool showScrim;
 
   const PlayerTopBar({
     super.key,
@@ -130,6 +131,7 @@ class PlayerTopBar extends StatelessWidget {
     this.isTv = false,
     this.backFocusNode,
     this.trailing,
+    this.showScrim = true,
   });
 
   @override
@@ -202,6 +204,7 @@ class PlayerTopBar extends StatelessWidget {
         ),
       ),
     );
+    if (!showScrim) return content;
     return Stack(
       clipBehavior: Clip.none,
       children: [
@@ -236,6 +239,7 @@ class PlayerBottomBar extends StatelessWidget {
   final List<Widget> leading;
   final List<Widget> actions;
   final bool isTv;
+  final bool compactPortrait;
 
   /// On touch the [actions] go in a finger-scrollable strip (so a long list is
   /// reachable); on TV/desktop they stay a fixed right-aligned group navigated
@@ -253,6 +257,7 @@ class PlayerBottomBar extends StatelessWidget {
     this.leading = const [],
     this.actions = const [],
     this.isTv = false,
+    this.compactPortrait = false,
     this.isTouch = false,
     this.center,
   });
@@ -291,18 +296,23 @@ class PlayerBottomBar extends StatelessWidget {
       decoration: const BoxDecoration(
         gradient: HotstarPlayerStyle.bottomGradient,
       ),
-      child: SafeArea(
-        left: false,
-        right: false,
-        top: false,
-        child: Padding(
-          padding: EdgeInsets.fromLTRB(leftPadding, 18, rightPadding, 6),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [progressBar, _buildRow()],
-          ),
-        ),
-      ),
+      child: compactPortrait
+          ? Padding(
+              padding: const EdgeInsets.only(top: 18),
+              child: progressBar,
+            )
+          : SafeArea(
+              left: false,
+              right: false,
+              top: false,
+              child: Padding(
+                padding: EdgeInsets.fromLTRB(leftPadding, 18, rightPadding, 6),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [progressBar, _buildRow()],
+                ),
+              ),
+            ),
     );
   }
 

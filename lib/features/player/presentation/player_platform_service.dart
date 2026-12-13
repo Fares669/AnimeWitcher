@@ -247,6 +247,14 @@ class PlayerPlatformService {
         });
   }
 
+  void setEpisodePageOrientation({required bool fullscreen}) {
+    if (!_isMobile || _orientationEnded) return;
+    _manualOrientation = fullscreen
+        ? Orientation.landscape
+        : Orientation.portrait;
+    _setOrientation(fullscreen ? _landscape : _portrait);
+  }
+
   void toggleOrientation(BuildContext context) {
     if (!_isMobile || _orientationEnded) return;
     // The device viewport can still report the old size while the channel

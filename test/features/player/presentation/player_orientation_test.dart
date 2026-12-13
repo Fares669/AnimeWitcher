@@ -82,6 +82,32 @@ void main() {
     }, variant: TargetPlatformVariant.only(platform));
   }
 
+  testWidgets(
+    'the watch page rotates only when fullscreen changes',
+    (tester) async {
+      final service = PlayerPlatformService();
+      service.setEpisodePageOrientation(fullscreen: false);
+      service.updateOrientation(1920, 1080);
+      await tester.pump();
+      expect(requests.single, contains('DeviceOrientation.portraitUp'));
+
+      service.setEpisodePageOrientation(fullscreen: true);
+      service.updateOrientation(720, 1280);
+      await tester.pump();
+      expect(requests.last, contains('DeviceOrientation.landscapeLeft'));
+      expect(requests, hasLength(2));
+
+      service.setEpisodePageOrientation(fullscreen: false);
+      await tester.pump();
+      expect(requests.last, contains('DeviceOrientation.portraitUp'));
+      expect(requests, hasLength(3));
+    },
+    variant: const TargetPlatformVariant({
+      TargetPlatform.android,
+      TargetPlatform.iOS,
+    }),
+  );
+
   testWidgets('same policy metadata does not repeat the platform rotation', (
     tester,
   ) async {

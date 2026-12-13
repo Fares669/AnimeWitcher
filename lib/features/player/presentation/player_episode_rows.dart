@@ -1,9 +1,12 @@
 import '../../../core/domain/entity/multimedia_item.dart';
 
 /// The episode drawer uses the original display order within a season and
-/// always shows season groups in ascending order. Single-season catalogues
+/// defaults to ascending season groups. Single-season catalogues
 /// need no group map, header list, or duplicate episode row descriptors.
-List<Object> buildPlayerEpisodeRows(List<Episode> ordered) {
+List<Object> buildPlayerEpisodeRows(
+  List<Episode> ordered, {
+  bool seasonsAscending = true,
+}) {
   if (ordered.isEmpty) return ordered;
   final firstSeason = ordered.first.season;
   for (var index = 1; index < ordered.length; index++) {
@@ -16,7 +19,7 @@ List<Object> buildPlayerEpisodeRows(List<Episode> ordered) {
     }
     final seasons = groups.keys.toList()..sort();
     final rows = <Object>[];
-    for (final season in seasons) {
+    for (final season in seasonsAscending ? seasons : seasons.reversed) {
       rows.add(season);
       rows.addAll(groups[season]!);
     }

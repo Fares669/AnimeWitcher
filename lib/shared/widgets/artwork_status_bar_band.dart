@@ -1,0 +1,22 @@
+import 'dart:math' as math;
+
+import 'package:flutter/material.dart';
+
+/// The page-colored area above artwork on portrait phones.
+class ArtworkStatusBarBand extends StatelessWidget {
+  const ArtworkStatusBarBand({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final view = View.of(context);
+    final height = math.max(
+      MediaQuery.viewPaddingOf(context).top,
+      view.viewPadding.top / view.devicePixelRatio,
+    );
+    return SizedBox(
+      width: double.infinity,
+      height: height,
+      child: ColoredBox(color: Theme.of(context).scaffoldBackgroundColor),
+    );
+  }
+}

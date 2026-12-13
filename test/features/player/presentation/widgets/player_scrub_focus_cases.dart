@@ -119,7 +119,7 @@ void _registerScrubJourneys() {
             );
             await drag.moveBy(const Offset(35, 0));
             await tester.pump();
-            fixture.controller.replaceEpisode();
+            fixture.controller.publishEpisodeChange();
             await tester.pump();
             await drag.up();
             await tester.pumpAndSettle();
