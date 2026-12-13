@@ -428,17 +428,27 @@ void main() {
       await tester.pump();
       await tester.tap(toggle.hitTestable());
 
+      // Narrow only the visible rows; the Reader must still receive the
+      // complete published catalog regardless of its original ordering.
+      final downloaded = find.byKey(
+        const ValueKey('manga-chapter-filter-downloaded'),
+      );
+      await waitFor('Download filter', () => downloaded.evaluate().isNotEmpty);
+      await Scrollable.ensureVisible(
+        tester.element(downloaded),
+        alignment: .25,
+      );
+      await tester.pump(const Duration(milliseconds: 320));
+      await tester.tap(downloaded.hitTestable());
+      await tester.pump();
+
       Future<void> openSecond() async {
-        final pill = find.byKey(const ValueKey('manga-read-pill'));
-        await waitFor('Details read action', () => pill.evaluate().isNotEmpty);
-        await Scrollable.ensureVisible(tester.element(pill), alignment: .25);
+        final row = find.byKey(ValueKey('manga-chapter-row-${second.id}'));
+        await waitFor('Second chapter', () => row.evaluate().isNotEmpty);
+        await Scrollable.ensureVisible(tester.element(row), alignment: .25);
         await tester.pump(const Duration(milliseconds: 320));
-        final action = find.text('تابع · ${second.name}').hitTestable();
-        await waitFor(
-          'Resume second chapter',
-          () => action.evaluate().isNotEmpty,
-        );
-        await tester.tap(action);
+        expect(find.byKey(const ValueKey('manga-read-pill')), findsNothing);
+        await tester.tap(row.hitTestable());
         await expectPage(second, 1);
       }
 

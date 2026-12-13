@@ -138,7 +138,6 @@ class MangaChapterList extends ConsumerStatefulWidget {
     this.onDeleteDownload,
     this.embedded = false,
     this.onSelectionBarChanged,
-    this.topAction,
     this.transition,
     this.revealKey,
   });
@@ -151,7 +150,6 @@ class MangaChapterList extends ConsumerStatefulWidget {
   final List<DownloadItem> downloads;
   final ValueChanged<DownloadItem>? onDeleteDownload;
   final ValueChanged<Widget?>? onSelectionBarChanged;
-  final Widget? topAction;
   final Animation<double>? transition;
   final Key? revealKey;
 
@@ -814,10 +812,6 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
         ),
         const SizedBox(height: 10),
         _filterChips(context),
-        if (widget.topAction != null) ...<Widget>[
-          const SizedBox(height: 10),
-          widget.topAction!,
-        ],
       ],
     );
   }

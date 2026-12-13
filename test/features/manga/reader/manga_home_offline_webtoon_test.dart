@@ -269,6 +269,24 @@ Widget _offlineApp({
   ),
 );
 
+Future<void> _openChapterRow(
+  WidgetTester tester,
+  MangaChapter chapter,
+  Future<void> Function(String, bool Function()) waitFor,
+) async {
+  // The rows below the toolbar are built lazily on the small phone.
+  final filters = find.byKey(const ValueKey('manga-chapter-filter-all'));
+  await waitFor('Chapter filters', () => filters.evaluate().isNotEmpty);
+  await Scrollable.ensureVisible(tester.element(filters), alignment: .25);
+  await tester.pump(const Duration(milliseconds: 260));
+  final row = find.byKey(ValueKey('manga-chapter-row-${chapter.id}'));
+  await waitFor('Chapter ${chapter.id}', () => row.evaluate().isNotEmpty);
+  await Scrollable.ensureVisible(tester.element(row), alignment: .5);
+  await tester.pump();
+  expect(find.byKey(const ValueKey('manga-read-pill')), findsNothing);
+  await tester.tap(row.hitTestable());
+}
+
 void main() {
   testWidgets(
     'single-page Webtoon centers the persisted page with multiple seams',
@@ -524,19 +542,7 @@ void main() {
       );
       await tester.pump();
       await tester.tap(chapterToggle.hitTestable());
-      final readPill = find.byKey(const ValueKey('manga-read-pill'));
-      await waitFor(
-        'Details read action',
-        () => readPill.evaluate().isNotEmpty,
-      );
-      await Scrollable.ensureVisible(tester.element(readPill), alignment: .25);
-      await tester.pump(const Duration(milliseconds: 260));
-      final continueFirst = find.text('تابع · ${_first.name}');
-      await waitFor(
-        'Details resume',
-        () => continueFirst.hitTestable().evaluate().isNotEmpty,
-      );
-      await tester.tap(continueFirst);
+      await _openChapterRow(tester, _first, waitFor);
       await waitFor('Initial download', () => webtoon.evaluate().isNotEmpty);
       expect(Directionality.of(tester.element(webtoon)), TextDirection.rtl);
       expect(reader().initialPage, _resumePage);
@@ -711,12 +717,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 300));
       final reopenPage = savedPage(_second)!;
       expect(reopenPage, greaterThan(0));
-      final continueSecond = find.text('تابع · ${_second.name}');
-      await waitFor(
-        'Details saved chapter two',
-        () => continueSecond.hitTestable().evaluate().isNotEmpty,
-      );
-      await tester.tap(continueSecond);
+      await _openChapterRow(tester, _second, waitFor);
       await waitFor(
         'Reopen second download',
         () => webtoon.evaluate().isNotEmpty,
@@ -915,26 +916,7 @@ void main() {
       );
       await tester.pump();
       await tester.tap(chapterToggle.hitTestable());
-      Future<void> resume(MangaChapter chapter) async {
-        final readPill = find.byKey(const ValueKey('manga-read-pill'));
-        await waitFor(
-          'Details read action',
-          () => readPill.evaluate().isNotEmpty,
-        );
-        await Scrollable.ensureVisible(
-          tester.element(readPill),
-          alignment: .25,
-        );
-        await tester.pump(const Duration(milliseconds: 260));
-        final action = find.text('تابع · ${chapter.name}').hitTestable();
-        await waitFor(
-          'Resume ${chapter.id}',
-          () => action.evaluate().isNotEmpty,
-        );
-        await tester.tap(action);
-      }
-
-      await resume(_first);
+      await _openChapterRow(tester, _first, waitFor);
       await expectPage(_first, _resumePage, next: _second);
       for (final (key, index) in [
         (LogicalKeyboardKey.arrowLeft, _resumePage + 1),
@@ -958,26 +940,7 @@ void main() {
         () => paged.evaluate().isEmpty && details.evaluate().isNotEmpty,
       );
       await tester.pump(const Duration(milliseconds: 320));
-      // The Details resume pill intentionally points to the first
-      // unfinished chapter. Here choose the second chapter explicitly.
-      final firstAction = find.text('تابع · ${_first.name}');
-      await waitFor(
-        'First unfinished chapter',
-        () => firstAction.evaluate().isNotEmpty,
-      );
-      await Scrollable.ensureVisible(
-        tester.element(firstAction),
-        alignment: .25,
-      );
-      await tester.pump();
-      final secondRow = find.byKey(ValueKey('manga-chapter-row-${_second.id}'));
-      await waitFor(
-        'Second chapter row',
-        () => secondRow.evaluate().isNotEmpty,
-      );
-      await Scrollable.ensureVisible(tester.element(secondRow), alignment: .5);
-      await tester.pump();
-      await tester.tap(secondRow.hitTestable());
+      await _openChapterRow(tester, _second, waitFor);
       await expectPage(_second, 14, next: null);
       await tester.sendKeyEvent(LogicalKeyboardKey.escape);
       await waitFor(

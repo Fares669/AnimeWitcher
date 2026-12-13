@@ -583,7 +583,7 @@ void main() {
       GlobalKey<NavigatorState> nav,
       GoRouter router,
       _ChapterRouteObserver observer,
-      Finder pill,
+      Finder chapterRow,
     })
   >
   mountReaderHandoff(WidgetTester tester) async {
@@ -639,38 +639,39 @@ void main() {
     await Scrollable.ensureVisible(tester.element(toggle), alignment: .25);
     await tester.pump();
     await tester.tap(toggle.hitTestable());
-    final pill = find.byKey(const ValueKey('manga-read-pill'));
-    await _pumpUntil(tester, () => pill.evaluate().isNotEmpty);
-    await Scrollable.ensureVisible(tester.element(pill), alignment: .25);
+    final row = find.byKey(const ValueKey('manga-chapter-row-1'));
+    await _pumpUntil(tester, () => row.evaluate().isNotEmpty);
+    await Scrollable.ensureVisible(tester.element(row), alignment: .25);
     await tester.pump(const Duration(milliseconds: 280));
-    expect(pill.hitTestable(), findsOneWidget);
+    expect(find.byKey(const ValueKey('manga-read-pill')), findsNothing);
+    expect(row.hitTestable(), findsOneWidget);
+    expect(tester.widget<MangaChapterRow>(row).progressLabel, '3/20');
     return (
       downloads: downloads,
       nav: nav,
       router: router,
       observer: observer,
-      pill: pill,
+      chapterRow: row,
     );
   }
 
-  testWidgets(
-    'C466 opening the manga resume pill twice starts one reader route',
-    (tester) async {
-      final handoff = await mountReaderHandoff(tester);
-      await tester.tap(handoff.pill.hitTestable());
-      await tester.tap(handoff.pill.hitTestable());
-      handoff.downloads.complete([]);
-      await tester.pumpAndSettle();
-      expect(handoff.observer.opens.map((r) => r.chapter.id), ['1']);
-      expect(find.text('صفحة القارئ').hitTestable(), findsOneWidget);
-    },
-  );
+  testWidgets('C466 tapping a saved chapter twice starts one reader route', (
+    tester,
+  ) async {
+    final handoff = await mountReaderHandoff(tester);
+    await tester.tap(handoff.chapterRow.hitTestable());
+    await tester.tap(handoff.chapterRow.hitTestable());
+    handoff.downloads.complete([]);
+    await tester.pumpAndSettle();
+    expect(handoff.observer.opens.map((r) => r.chapter.id), ['1']);
+    expect(find.text('صفحة القارئ').hitTestable(), findsOneWidget);
+  });
 
   testWidgets('C467 a late manga open cannot cover another screen', (
     tester,
   ) async {
     final handoff = await mountReaderHandoff(tester);
-    await tester.tap(handoff.pill.hitTestable());
+    await tester.tap(handoff.chapterRow.hitTestable());
     unawaited(
       handoff.nav.currentState!.push<void>(
         MaterialPageRoute<void>(builder: (_) => const _CoveringPage()),
@@ -688,7 +689,7 @@ void main() {
     'C468 returning to manga details after an interrupted open restores the action',
     (tester) async {
       final handoff = await mountReaderHandoff(tester);
-      await tester.tap(handoff.pill.hitTestable());
+      await tester.tap(handoff.chapterRow.hitTestable());
       unawaited(
         handoff.nav.currentState!.push<void>(
           MaterialPageRoute<void>(builder: (_) => const _CoveringPage()),
@@ -699,8 +700,8 @@ void main() {
       await tester.pumpAndSettle();
       handoff.nav.currentState!.pop();
       await tester.pumpAndSettle();
-      expect(handoff.pill.hitTestable(), findsOneWidget);
-      await tester.tap(handoff.pill.hitTestable());
+      expect(handoff.chapterRow.hitTestable(), findsOneWidget);
+      await tester.tap(handoff.chapterRow.hitTestable());
       await tester.pumpAndSettle();
       expect(handoff.observer.opens.map((r) => r.chapter.id), ['1']);
     },
@@ -710,7 +711,7 @@ void main() {
     'C469 an available downloaded chapter retains its local destination and ordered catalogue',
     (tester) async {
       final handoff = await mountReaderHandoff(tester);
-      await tester.tap(handoff.pill.hitTestable());
+      await tester.tap(handoff.chapterRow.hitTestable());
       handoff.downloads.complete([
         _TrackedChapterDownload(
           counter: _ChapterDownloadReadCounter(),
@@ -731,7 +732,7 @@ void main() {
     'C470 a replaced manga route cannot launch its old queued chapter',
     (tester) async {
       final handoff = await mountReaderHandoff(tester);
-      await tester.tap(handoff.pill.hitTestable());
+      await tester.tap(handoff.chapterRow.hitTestable());
       handoff.router.go('/away');
       await tester.pumpAndSettle();
       handoff.downloads.complete([]);
@@ -741,7 +742,7 @@ void main() {
     },
   );
 
-  Future<Finder> mountReadPill(
+  Future<Finder> mountSavedChapter(
     WidgetTester t, {
     required String chapterName,
     required double scale,
@@ -774,48 +775,47 @@ void main() {
     await Scrollable.ensureVisible(t.element(toggle), alignment: .25);
     await t.pump();
     await t.tap(toggle.hitTestable());
-    final readPill = find.byKey(const ValueKey('manga-read-pill'));
-    await _pumpUntil(t, () => readPill.evaluate().isNotEmpty);
-    await Scrollable.ensureVisible(t.element(readPill), alignment: .15);
+    final row = find.byKey(const ValueKey('manga-chapter-row-12.5'));
+    await _pumpUntil(t, () => row.evaluate().isNotEmpty);
+    await Scrollable.ensureVisible(t.element(row), alignment: .15);
     await t.pumpAndSettle();
-    return readPill;
+    expect(find.byKey(const ValueKey('manga-read-pill')), findsNothing);
+    expect(find.text('تابع · $chapterName'), findsNothing);
+    return row;
   }
 
-  testWidgets('C457 long manga resume action fits a narrow details page', (
+  testWidgets('C457 a long saved chapter fits a narrow details page', (
     t,
   ) async {
     const name =
         'الفصل الثاني عشر والنصف: عندما نعود إلى رحلة الأصدقاء بعد زمن طويل';
-    final pill = await mountReadPill(
+    final row = await mountSavedChapter(
       t,
       chapterName: name,
       scale: 1,
       onOpen: (_) {},
     );
     expect(t.takeException(), isNull);
-    final label = find.descendant(
-      of: pill,
-      matching: find.text('تابع · $name'),
-    );
-    expect(pill.hitTestable(), findsOneWidget);
-    expect(t.getRect(pill).contains(t.getCenter(label)), isTrue);
-    expect(t.getRect(label).width, lessThan(t.getRect(pill).width));
+    final label = find.descendant(of: row, matching: find.byType(Text));
+    expect(row.hitTestable(), findsOneWidget);
+    expect(t.getRect(row).contains(t.getCenter(label)), isTrue);
+    expect(t.getRect(label).width, lessThan(t.getRect(row).width));
   });
 
   testWidgets(
-    'C458 200% Arabic manga resume stays tappable with the original chapter identity',
+    'C458 200% Arabic manga row stays tappable with the original chapter identity',
     (t) async {
       const name =
           'الفصل الثاني عشر والنصف: عندما نعود إلى رحلة الأصدقاء بعد زمن طويل';
       MangaChapter? opened;
-      final pill = await mountReadPill(
+      final row = await mountSavedChapter(
         t,
         chapterName: name,
         scale: 2,
         onOpen: (chapter) => opened = chapter,
       );
       expect(t.takeException(), isNull);
-      await t.tap(pill.hitTestable());
+      await t.tap(row.hitTestable());
       await t.pumpAndSettle();
       expect(opened?.id, '12.5');
       expect(opened?.name, name);
@@ -823,19 +823,20 @@ void main() {
   );
 
   testWidgets(
-    'C459 a short resume action still names the current chapter at default scale',
+    'C459 saved progress stays in its chapter row directly below the filters',
     (t) async {
-      final pill = await mountReadPill(
+      final row = await mountSavedChapter(
         t,
         chapterName: 'الفصل 12.5',
         scale: 1,
         onOpen: (_) {},
       );
-      expect(
-        find.descendant(of: pill, matching: find.text('تابع · الفصل 12.5')),
-        findsOneWidget,
+      expect(t.widget<MangaChapterRow>(row).progressLabel, '3/20');
+      final filters = find.byKey(
+        const ValueKey('manga-chapter-filter-downloaded'),
       );
-      expect(t.getSize(pill).height, 46);
+      final gap = t.getTopLeft(row).dy - t.getBottomLeft(filters).dy;
+      expect(gap, closeTo(8, .01));
       expect(t.takeException(), isNull);
     },
   );
@@ -1567,7 +1568,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('Manga resume skips loading cloud-completed local progress', (
+  testWidgets('Manga rows skip catalog-wide reads for cloud progress', (
     tester,
   ) async {
     _usePhoneWindow(tester);
@@ -1599,11 +1600,13 @@ void main() {
     await tester.pump();
     await tester.tap(toggle.hitTestable());
     final readPill = find.byKey(const ValueKey('manga-read-pill'));
-    await _pumpUntil(tester, () => readPill.evaluate().isNotEmpty);
-    await Scrollable.ensureVisible(tester.element(readPill), alignment: .25);
+    final unread = find.byKey(const ValueKey('manga-chapter-filter-unread'));
+    await _pumpUntil(tester, () => unread.evaluate().isNotEmpty);
+    await Scrollable.ensureVisible(tester.element(unread), alignment: .25);
     await tester.pump(const Duration(milliseconds: 260));
-    expect(find.text('اقرأ · الفصل 1201'), findsOneWidget);
-    final routeScope = ProviderScope.containerOf(tester.element(readPill));
+    expect(readPill, findsNothing);
+    expect(find.text('اقرأ · الفصل 1201'), findsNothing);
+    final routeScope = ProviderScope.containerOf(tester.element(unread));
     final revision = routeScope.read(mangaReadingRevisionProvider.notifier);
 
     const revisions = 8;
@@ -1611,22 +1614,20 @@ void main() {
     for (var i = 0; i < revisions; i++) {
       revision.bump();
       await tester.pump();
-      expect(find.text('اقرأ · الفصل 1201'), findsOneWidget);
+      expect(readPill, findsNothing);
     }
-    const stock = bool.fromEnvironment('AW_CYCLE0243_STOCK');
     debugPrint(
       'DETAILS0243 cloud-completed local reads='
       '${storage.watchedProgressLookups}',
     );
     // Mounted chapter rows still legitimately inspect their own progress.
     // They add only a viewport's worth of reads, not another catalog scan.
-    final resumeReads = stock ? completed * revisions : 0;
-    expect(
-      storage.watchedProgressLookups - resumeReads,
-      inInclusiveRange(0, 30 * revisions),
-    );
+    expect(storage.watchedProgressLookups, inInclusiveRange(0, 30 * revisions));
 
-    await tester.tap(readPill.hitTestable());
+    await tester.tap(unread.hitTestable());
+    await tester.pumpAndSettle();
+    final next = find.byKey(const ValueKey('manga-chapter-row-1201'));
+    await tester.tap(next.hitTestable());
     await tester.pump();
     expect(opened, ['1201']);
     expect(source.chaptersCalls, 1);
@@ -1647,7 +1648,9 @@ void main() {
           ),
         );
     await tester.pump();
-    expect(find.text('تابع · الفصل 1'), findsOneWidget);
+    expect(readPill, findsNothing);
+    final first = find.byKey(const ValueKey('manga-chapter-row-1'));
+    expect(tester.widget<MangaChapterRow>(first).progressLabel, '3/12');
   });
 
   testWidgets('Manga Details keeps reading work scoped to reading changes', (
@@ -1701,7 +1704,7 @@ void main() {
     account._cloudRead.add('9');
     routeScope.read(accountDataRevisionProvider.notifier).bump();
     await tester.pump();
-    expect(find.text('اقرأ · الفصل 1'), findsOneWidget);
+    expect(readPill, findsNothing);
 
     account._signedIn = false;
     routeScope.read(accountDataRevisionProvider.notifier).bump();
@@ -1720,29 +1723,15 @@ void main() {
           ),
         );
     await tester.pump();
-    expect(find.text('تابع · الفصل 1'), findsOneWidget);
-
-    var orderProofs = 0;
-    final originalDebugPrint = debugPrint;
-    debugPrint = (message, {wrapWidth}) {
-      if (message == 'DETAILS0233_RESUME_ORDER') orderProofs++;
-    };
-    try {
-      final revision = routeScope.read(mangaReadingRevisionProvider.notifier);
-      for (var i = 0; i < 8; i++) {
-        revision.bump();
-        await tester.pump();
-        expect(find.text('تابع · الفصل 1'), findsOneWidget);
-      }
-    } finally {
-      debugPrint = originalDebugPrint;
+    final first = find.byKey(const ValueKey('manga-chapter-row-1'));
+    final revision = routeScope.read(mangaReadingRevisionProvider.notifier);
+    for (var i = 0; i < 8; i++) {
+      revision.bump();
+      await tester.pump();
+      expect(readPill, findsNothing);
+      expect(tester.widget<MangaChapterRow>(first).progressLabel, '4/20');
     }
-    if (const bool.fromEnvironment('AW_CYCLE0233_INSTRUMENTED')) {
-      const stock = bool.fromEnvironment('AW_CYCLE0233_STOCK');
-      debugPrint('DETAILS0233 repeated resume reading-order proofs=$orderProofs');
-      expect(orderProofs, stock ? 8 : 0);
-    }
-    await tester.tap(readPill.hitTestable());
+    await tester.tap(first.hitTestable());
     await tester.pump();
     expect(opened, ['1']);
 
@@ -2303,21 +2292,16 @@ void main() {
       await tester.tap(
         find.byKey(const ValueKey<String>('manga-chapters-toggle')),
       );
+      final row = find.byKey(const ValueKey('manga-chapter-row-12.5'));
       await _pumpUntil(
         tester,
-        () => find
-            .byKey(const ValueKey<String>('manga-read-pill'))
-            .evaluate()
-            .isNotEmpty,
-        reason: 'opening chapters did not reveal the read button',
+        () => row.evaluate().isNotEmpty,
+        reason: 'opening chapters did not reveal the saved chapter',
       );
-      expect(
-        find.descendant(
-          of: find.byKey(const ValueKey<String>('manga-read-pill')),
-          matching: find.text('تابع · $chapterName'),
-        ),
-        findsOneWidget,
-      );
+      expect(find.byKey(const ValueKey('manga-read-pill')), findsNothing);
+      final chapter = tester.widget<MangaChapterRow>(row);
+      expect(chapter.chapter.name, chapterName);
+      expect(chapter.progressLabel, '3/20');
       await tester.scrollUntilVisible(
         find.byKey(const ValueKey<String>('manga-genre-Action')),
         200,

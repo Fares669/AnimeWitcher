@@ -14,7 +14,6 @@ import '../../../core/services/download_v2/download_v2_models.dart';
 import '../../../core/services/notification_service.dart';
 import '../../../core/storage/library_category.dart';
 import '../../../core/theme/app_theme.dart';
-import '../../../core/storage/manga_reading_repository.dart';
 import '../../../core/utils/localized_text.dart';
 import '../../../core/utils/responsive_breakpoints.dart';
 import '../../../l10n/generated/app_localizations.dart';
@@ -40,7 +39,6 @@ import '../../settings/presentation/account_screen.dart';
 import '../reader/manga_reader_cover_provider.dart';
 import 'manga_details_controller.dart';
 import 'manga_details_state.dart';
-import 'manga_resume_chapter.dart';
 import 'widgets/manga_chapter_list.dart';
 import 'widgets/manga_genre_chips.dart';
 import 'widgets/manga_information_section.dart';
@@ -81,31 +79,6 @@ final _chapterDownloadsProvider = Provider.autoDispose<List<DownloadItem>>((
   final projection = ref.watch(_chapterDownloadProjectionProvider);
   return ref.watch(downloadsProvider.select(projection.resolve));
 });
-
-/// Keep the same reading-order plan while the published catalog is current.
-final _mangaDetailsResumeOrderProvider = Provider.autoDispose
-    .family<MangaResumeChapterPlan?, String>((ref, itemUrl) {
-      final chapters = ref.watch(
-        mangaDetailsControllerProvider(itemUrl)
-            .select((state) => state.chapters.asData?.value),
-      );
-      return chapters == null || chapters.isEmpty
-          ? null
-          : MangaResumeChapterPlan(chapters);
-    });
-
-/// The Read button should still react immediately to current saved progress.
-final _mangaDetailsResumeTargetProvider = Provider.autoDispose
-    .family<MangaResumeTarget?, String>((ref, itemUrl) {
-      final order = ref.watch(_mangaDetailsResumeOrderProvider(itemUrl));
-      if (order == null) return null;
-
-      ref.watch(mangaReadingRevisionProvider);
-      final repository = ref.watch(mangaReadingRepositoryProvider);
-      return order.resolveState(
-        (chapter) => repository.resumeState(chapter.mangaId, chapter.id),
-      );
-    });
 
 @visibleForTesting
 MultimediaItem mangaDetailsItemWithCustomCover(
@@ -485,59 +458,6 @@ class _MangaDetailsScreenState extends ConsumerState<MangaDetailsScreen>
   Future<void> _showPoster(MultimediaItem item) =>
       showDetailsArtworkViewer(context, item, fade: false);
 
-  /// Keep the shortcut for a chapter in progress or the next unread one.
-  Widget? _readPill(
-    BuildContext context,
-    MangaResumeTarget? target,
-    ValueChanged<MangaChapter> open,
-  ) {
-    if (target == null || target.kind == MangaResumeKind.start) return null;
-
-    final chapterName = target.chapter.name;
-    final label = target.kind == MangaResumeKind.resume
-        ? appText(
-            context,
-            english: 'Continue · $chapterName',
-            arabic: 'تابع · $chapterName',
-          )
-        : appText(
-            context,
-            english: 'Read · $chapterName',
-            arabic: 'اقرأ · $chapterName',
-          );
-    final colors = Theme.of(context).colorScheme;
-    final foreground = colors.onPrimary;
-    final pill = buildDetailsHeroPrimaryPill(
-      label: label,
-      background: colors.primary,
-      materialKey: const ValueKey<String>('manga-read-pill'),
-      onTap: () => open(target.chapter),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: <Widget>[
-          Icon(Icons.menu_book_rounded, size: 22, color: foreground),
-          const SizedBox(width: 8),
-          Flexible(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 320),
-              child: Text(
-                label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  color: foreground,
-                  fontSize: 15,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-    return Align(alignment: AlignmentDirectional.centerStart, child: pill);
-  }
-
   Widget _heroActions(
     BuildContext context,
     MultimediaItem item, {
@@ -834,18 +754,11 @@ class _MangaDetailsScreenState extends ConsumerState<MangaDetailsScreen>
               // Subscribe only once the chapter list is mounted. Download
               // snapshots don't change the manga's hero or metadata.
               data: (chapters) => Consumer(
-                builder: (context, chapterRef, _) => MangaChapterList(
+                builder: (_, chapterRef, _) => MangaChapterList(
                   embedded: true,
                   chapters: chapters,
                   transition: _chaptersReveal,
                   revealKey: const ValueKey<String>('manga-chapters-reveal'),
-                  topAction: _readPill(
-                    context,
-                    chapterRef.watch(
-                      _mangaDetailsResumeTargetProvider(widget.item.url),
-                    ),
-                    open,
-                  ),
                   onSelectionBarChanged: (bar) {
                     if (mounted) _chapterSelectionBar.value = bar;
                   },
