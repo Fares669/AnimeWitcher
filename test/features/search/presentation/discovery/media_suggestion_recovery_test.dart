@@ -13,6 +13,7 @@ import 'package:animewitcher/features/search/data/recent_searches.dart';
 import 'package:animewitcher/features/search/presentation/search_provider.dart';
 import 'package:animewitcher/features/search/presentation/search_screen.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
+import 'package:animewitcher/shared/widgets/multimedia_card.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 // Match SearchScreen's existing Material import.
@@ -43,6 +44,12 @@ Finder get _desktopPanel => find.byKey(const ValueKey('search-results-panel'));
 Finder get _desktopAll =>
     find.byKey(const ValueKey('search-empty-preview-see-all'));
 
+SemanticsFinder _catalogueAction(String title) =>
+    find.semantics.byPredicate((node) {
+      final data = node.getSemanticsData();
+      return data.label.contains(title) && data.hasAction(SemanticsAction.tap);
+    });
+
 class _Draft {
   _Draft(this.text, this.token);
   final String text;
@@ -66,6 +73,7 @@ class _Local extends WitanimeProvider {
   final drafts = <_Draft>[];
   final committed = <String>[];
   bool refuseStart = false;
+  MultimediaItem? catalogueItem;
 
   @override
   Future<List<MultimediaItem>> search(
@@ -87,7 +95,11 @@ class _Local extends WitanimeProvider {
     CancelToken? cancelToken,
   }) async {
     committed.add(query);
-    return const ProviderMediaPage(items: [], nextOffset: 0, hasMore: false);
+    return ProviderMediaPage(
+      items: [?catalogueItem],
+      nextOffset: 0,
+      hasMore: false,
+    );
   }
 }
 
@@ -200,6 +212,136 @@ class _Page {
 VoidCallback _action(WidgetTester t) =>
     t.widget<ButtonStyleButton>(_retry).onPressed!;
 void main() {
+  for (final (language, scale) in [('en', 1.0), ('ar', 2.0)]) {
+    testWidgets(
+      'Wide preview isolation: $language draft excludes the dimmed catalogue',
+      (t) async {
+        final semantics = t.ensureSemantics();
+        try {
+          final title = language == 'ar'
+              ? 'عنوان الكتالوج المحلي'
+              : 'Local catalogue title';
+          final p = _Page()
+            ..source.catalogueItem = MultimediaItem(
+              title: title,
+              provider: 'local',
+              posterUrl: '',
+              url: '/synthetic/under-the-preview',
+              contentType: MultimediaContentType.anime,
+            );
+          final card = find.byWidgetPredicate(
+            (widget) => widget is MultimediaCard && widget.title == title,
+          );
+          final cardSemantics = _catalogueAction(title);
+          await p.start(t, size: _wide, locale: Locale(language), scale: scale);
+          final original = t.element(card);
+          final catalogueFocus = t.widget<MultimediaCard>(card).focusNode!;
+          expect(card.hitTestable(), findsOneWidget);
+          expect(cardSemantics, findsOne);
+
+          await p.type(t, language == 'ar' ? _word : 'Cloud');
+          expect(
+            t.widget<TextField>(_field).focusNode!.hasPrimaryFocus,
+            isTrue,
+          );
+          expect(p.state.isLoading, isTrue);
+          expect(_desktopPanel, findsOneWidget);
+          expect(card.hitTestable(), findsNothing);
+          expect(t.element(card), same(original));
+          await captureDiscovery(t, 'wide-isolation-$language-pending');
+          final gates = <(bool, int)>[
+            (catalogueFocus.canRequestFocus, cardSemantics.evaluate().length),
+          ];
+
+          p.drafts.single.fail();
+          await _tick(t);
+          expect(_retry.hitTestable(), findsOneWidget);
+          expect(_desktopAll.hitTestable(), findsOneWidget);
+          final seenByTraversal = <bool>[];
+          for (var index = 0; index < 9; index++) {
+            await _arrow(t, LogicalKeyboardKey.tab);
+            seenByTraversal.add(catalogueFocus.hasPrimaryFocus);
+          }
+          gates.add((
+            catalogueFocus.canRequestFocus,
+            cardSemantics.evaluate().length,
+          ));
+          debugPrint(
+            'D535 $language focus/semantics=$gates '
+            'catalogueTabVisits=${seenByTraversal.where((seen) => seen).length}',
+          );
+          final fieldFocus = t.widget<TextField>(_field).focusNode!;
+          fieldFocus.requestFocus();
+          await _tick(t);
+          await captureDiscovery(t, 'wide-isolation-$language-failed');
+          await _arrow(t, LogicalKeyboardKey.arrowDown);
+          expect(
+            t.widget<ButtonStyleButton>(_retry).focusNode!.hasPrimaryFocus,
+            isTrue,
+          );
+          await _arrow(t, LogicalKeyboardKey.arrowUp);
+          expect(fieldFocus.hasPrimaryFocus, isTrue);
+          await _arrow(t, LogicalKeyboardKey.escape);
+          expect(_desktopPanel, findsNothing);
+          expect(t.element(card), same(original));
+          expect(cardSemantics, findsOne);
+          expect(card.hitTestable(), findsOneWidget);
+          expect(p.source.committed, ['']);
+          expect(p.history, isEmpty);
+          expect(catalogueFocus.canRequestFocus, isTrue);
+          catalogueFocus.requestFocus();
+          await _tick(t);
+          expect(catalogueFocus.hasPrimaryFocus, isTrue);
+          expect(t.takeException(), isNull);
+
+          expect(
+            [...gates, seenByTraversal.any((seen) => seen)],
+            [(false, 0), (false, 0), false],
+            reason: 'D535 masked gallery still offers a hidden keyboard or screen reader action',
+          );
+        } finally {
+          semantics.dispose();
+        }
+      },
+    );
+  }
+
+  testWidgets(
+    'Wide preview isolation: phone suggestion does not make the catalogue inert',
+    (t) async {
+      const title = 'عنوان الكتالوج المحلي';
+      final p = _Page()
+        ..source.catalogueItem = MultimediaItem(
+          title: title,
+          provider: 'local',
+          posterUrl: '',
+          url: '/synthetic/under-the-preview',
+          contentType: MultimediaContentType.anime,
+        );
+      final semantics = t.ensureSemantics();
+      try {
+        await p.start(t);
+        final card = find.byWidgetPredicate(
+          (widget) => widget is MultimediaCard && widget.title == title,
+        );
+        final original = t.element(card);
+        final cardFocus = t.widget<MultimediaCard>(card).focusNode!;
+        await p.type(t);
+        expect(_panel, findsOneWidget);
+        expect(_desktopPanel, findsNothing);
+        expect(t.element(card), same(original));
+        expect(cardFocus.canRequestFocus, isTrue);
+        expect(_catalogueAction(title), findsOne);
+        await captureDiscovery(t, 'phone-isolation-ar');
+        expect(p.source.committed, ['']);
+        expect(p.history, isEmpty);
+        expect(t.takeException(), isNull);
+      } finally {
+        semantics.dispose();
+      }
+    },
+  );
+
   for (final (lang, scale, keyboard, failed, constrained) in [
     ('en', 2.0, 0.0, true, false),
     ('ar', 2.0, 0.0, true, false),

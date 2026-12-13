@@ -939,12 +939,17 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
         visible = suggestionQuery != committedQuery;
       }
     }
-    // Keep the first child mounted in the same slot when adding/removing
-    // the overlay. The base has the same full-screen constraints as before.
+    final hasModalPreview = visible && !phone;
+    // Keep the gallery mounted behind the desktop pointer barrier, but
+    // don't offer its masked actions to a keyboard or a screen reader.
+    // The inline phone preview does not make the gallery modal.
     return Stack(
       fit: StackFit.expand,
       children: [
-        base,
+        ExcludeFocus(
+          excluding: hasModalPreview,
+          child: ExcludeSemantics(excluding: hasModalPreview, child: base),
+        ),
         if (visible && phone)
           Positioned(
             top: topInset - 4,
@@ -974,7 +979,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
               ),
             ),
           ),
-        if (visible && !phone) ...[
+        if (hasModalPreview) ...[
           GestureDetector(
             key: const ValueKey<String>('search-results-barrier'),
             onTap: _dismissDraftSuggestions,
