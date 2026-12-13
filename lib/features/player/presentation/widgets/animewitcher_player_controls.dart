@@ -199,6 +199,7 @@ class AnimeWitcherPlayerControlsState
     VoidCallback onBack,
     bool isTv,
     bool episodeHeader,
+    String? rotateLabel,
     bool showScrim,
     PlayerTopBar child,
   })?
@@ -209,10 +210,47 @@ class AnimeWitcherPlayerControlsState
       context.isHandset &&
       MediaQuery.orientationOf(context) == Orientation.portrait;
 
+  // Match the episode route's orientation service for presentation. Native
+  // integrations (PiP, brightness, etc.) still check the actual host OS.
+  bool get _touchChrome =>
+      !_isTv &&
+      (widget.hasEpisodePage
+          ? !kIsWeb &&
+                (defaultTargetPlatform == TargetPlatform.android ||
+                    defaultTargetPlatform == TargetPlatform.iOS)
+          : Platform.isAndroid || Platform.isIOS);
+
+  bool get _showRotate => ref.watch(
+    playerSettingsProvider.select((s) => s.asData?.value.showRotate ?? true),
+  );
+
+  // Episode orientation is independent of minimizing. Keep it reachable
+  // above the picture even when the lower action strip needs to scroll.
+  String? get _episodeRotateLabel {
+    if (!widget.episodeFullscreen ||
+        !widget.hasEpisodePage ||
+        !_touchChrome ||
+        !_showRotate) {
+      return null;
+    }
+    return MediaQuery.orientationOf(context) == Orientation.landscape
+        ? appText(
+            context,
+            english: 'Rotate to portrait',
+            arabic: 'تدوير إلى الوضع العمودي',
+          )
+        : appText(
+            context,
+            english: 'Rotate to landscape',
+            arabic: 'تدوير إلى الوضع الأفقي',
+          );
+  }
+
   PlayerTopBar _topBarFor(String title, String? caption) {
     final onBack = widget.onBackPointer ?? _popFromTopBar;
     final previous = _topBar;
     final episodeHeader = widget.hasEpisodePage;
+    final rotateLabel = _episodeRotateLabel;
     final showScrim = !_portraitWatchHeader;
     if (previous != null &&
         previous.title == title &&
@@ -220,6 +258,7 @@ class AnimeWitcherPlayerControlsState
         previous.onBack == onBack &&
         previous.isTv == _isTv &&
         previous.episodeHeader == episodeHeader &&
+        previous.rotateLabel == rotateLabel &&
         previous.showScrim == showScrim) {
       return previous.child;
     }
@@ -230,6 +269,12 @@ class AnimeWitcherPlayerControlsState
       isTv: _isTv,
       backFocusNode: _backFocusNode,
       useEpisodeInsets: episodeHeader,
+      trailing: rotateLabel == null
+          ? null
+          : SizedBox.square(
+              dimension: kMinInteractiveDimension,
+              child: MergeSemantics(child: _rotationButton(rotateLabel)),
+            ),
       showScrim: showScrim,
     );
     _topBar = (
@@ -238,11 +283,20 @@ class AnimeWitcherPlayerControlsState
       onBack: onBack,
       isTv: _isTv,
       episodeHeader: episodeHeader,
+      rotateLabel: rotateLabel,
       showScrim: showScrim,
       child: child,
     );
     return child;
   }
+
+  Widget _rotationButton(String tooltip) => PlayerIconButton(
+    icon: LucideIcons200.rotateCw,
+    iconBuilder: (color, size) => RotateScreenIcon(size: size, color: color),
+    tooltip: tooltip,
+    onPressed: _toggleOrientation,
+    isTv: _isTv,
+  );
 
   Widget _episodeFullscreenButton() => PlayerIconButton(
     key: const ValueKey<String>('episode-fullscreen'),
@@ -1634,13 +1688,7 @@ class AnimeWitcherPlayerControlsState
           onPressed: () => unawaited(_enterPip()),
         ),
       if (chromeActions.contains(PlayerChromeAction.rotate))
-        PlayerIconButton(
-          icon: LucideIcons200.rotateCw,
-          iconBuilder: (color, size) =>
-              RotateScreenIcon(size: size, color: color),
-          tooltip: l10n.rotate,
-          onPressed: _toggleOrientation,
-        ),
+        _rotationButton(l10n.rotate),
       if (chromeActions.contains(PlayerChromeAction.episodes))
         _withKeyHint(
           PlayerIconButton(
@@ -2142,6 +2190,7 @@ class AnimeWitcherPlayerControlsState
     final isSmallWindow = size.width < 300 || size.height < 200;
     final safeInsets = MediaQuery.viewPaddingOf(context);
     final inlinePortrait = _portraitWatchHeader;
+    final centeredTransport = !_isTv && (widget.inline || _touchChrome);
 
     // The closed/hidden panel should not retain an old stream and headers.
     if (!_settingsOpen ||
@@ -2321,9 +2370,7 @@ class AnimeWitcherPlayerControlsState
                 // Touch play/pause â a screen-centered overlay (not inside the
                 // chrome's shorter middle band) so it lines up vertically with
                 // the OSD and seek animations. Fades with the chrome.
-                if (!_isTv &&
-                    (widget.inline || Platform.isAndroid || Platform.isIOS) &&
-                    !_isLocked)
+                if (centeredTransport && !_isLocked)
                   Positioned.fill(
                     bottom: _portraitWatchHeader ? 12 : 0,
                     child: IgnorePointer(
@@ -2386,9 +2433,7 @@ class AnimeWitcherPlayerControlsState
                 // desktop/TV (play/pause in the corner) it stays centered.
                 PlayerBufferingIndicator(
                   isVisible: _isVisible,
-                  isTouch:
-                      !_isTv &&
-                      (widget.inline || Platform.isAndroid || Platform.isIOS),
+                  isTouch: centeredTransport,
                   bareSpinner: widget.hasEpisodePage,
                 ),
 
@@ -2618,8 +2663,9 @@ class AnimeWitcherPlayerControlsState
     required double playbackSpeed,
   }) {
     final l10n = AppLocalizations.of(context)!;
-    final isTouch = !_isTv && (Platform.isAndroid || Platform.isIOS);
+    final isTouch = _touchChrome;
     final isDesktop =
+        !isTouch &&
         !widget.inline &&
         (Platform.isMacOS || Platform.isWindows || Platform.isLinux);
     // Subtitle appearance, buffering and other preferences are owned by
@@ -2634,7 +2680,6 @@ class AnimeWitcherPlayerControlsState
           seekDuration: settings.seekDuration,
           showPlaybackSpeed: settings.showPlaybackSpeed,
           showPip: settings.showPip,
-          showRotate: settings.showRotate,
           showEpisodes: settings.showEpisodes,
           showResize: settings.showResize,
           showFullscreen: settings.showFullscreen,
@@ -2835,7 +2880,8 @@ class AnimeWitcherPlayerControlsState
       supportsPlaybackSpeed: supportsPlaybackSpeed,
       showPip: playerSettings.showPip,
       pipSupported: pipSupported,
-      showRotate: playerSettings.showRotate && !widget.hasEpisodePage,
+      // Expanded episodes use the fixed header action, not this strip.
+      showRotate: !widget.hasEpisodePage && _showRotate,
       canRotate: canRotate,
       showEpisodes: playerSettings.showEpisodes && !widget.inline,
       hasEpisodePicker: hasEpisodePicker,
@@ -2872,14 +2918,7 @@ class AnimeWitcherPlayerControlsState
             onPressed: () => unawaited(_enterPip()),
             isTv: _isTv,
           ),
-          PlayerChromeAction.rotate => PlayerIconButton(
-            icon: LucideIcons200.rotateCw,
-            iconBuilder: (color, size) =>
-                RotateScreenIcon(size: size, color: color),
-            tooltip: l10n.rotate,
-            onPressed: _toggleOrientation,
-            isTv: _isTv,
-          ),
+          PlayerChromeAction.rotate => _rotationButton(l10n.rotate),
           PlayerChromeAction.episodes => PlayerIconButton(
             icon: LucideIcons200.listVideo,
             tooltip: l10n.episodes,

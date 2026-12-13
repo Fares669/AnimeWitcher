@@ -3,13 +3,16 @@ import 'dart:ui' as ui;
 
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/providers/device_info_provider.dart';
+import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/core/theme/app_theme.dart';
 import 'package:animewitcher/core/utils/window_controls_inset.dart';
 import 'package:animewitcher/features/player/presentation/player_controller.dart';
 import 'package:animewitcher/features/player/presentation/player_gesture_handler.dart';
 import 'package:animewitcher/features/player/presentation/player_platform_service.dart';
 import 'package:animewitcher/features/player/presentation/widgets/animewitcher_player_controls.dart';
+import 'package:animewitcher/features/player/presentation/widgets/episode_watch_page.dart';
 import 'package:animewitcher/features/player/presentation/widgets/hotstar_edge_rail.dart';
+import 'package:animewitcher/features/player/presentation/widgets/player_control_components.dart';
 import 'package:animewitcher/features/player/presentation/widgets/player_ltr.dart';
 import 'package:animewitcher/features/player/presentation/widgets/player_settings_panel.dart';
 import 'package:animewitcher/features/player/presentation/widgets/player_stream_widgets.dart';
@@ -27,6 +30,7 @@ import 'package:lucide_icons_flutter/lucide_icons_200.dart';
 import 'package:media_kit/media_kit.dart' as mk;
 
 import '../../../../support/arabic_surface_capture.dart';
+import '../../../../support/memory_storage_service.dart';
 import '../../../../support/player_ui_fonts.dart';
 
 const _gear = ValueKey('playerSettingsButton');
@@ -46,6 +50,11 @@ class _InertPlayer extends mk.PlatformPlayer {
 class _LocalSettings extends PlayerSettingsNotifier {
   @override
   Future<PlayerSettings> build() async => const PlayerSettings();
+
+  @override
+  Future<void> setShowRotate(bool val) async {
+    state = AsyncData(state.requireValue.copyWith(showRotate: val));
+  }
 }
 
 class _LevelDisplay extends PlayerGestureHandler {
@@ -173,6 +182,8 @@ Future<void> _mount(
   _Phases phases, {
   VoidCallback? onBack,
   VoidCallback? onToggle,
+  ValueNotifier<bool>? expanded,
+  ValueChanged<BoxFit>? onResize,
   String? error,
   bool waiting = false,
   bool fullscreen = false,
@@ -180,10 +191,41 @@ Future<void> _mount(
   _LevelDisplay? levels,
 }) async {
   final theme = AppTheme.createDarkTheme(null);
+  final service = PlayerPlatformService(nativePip: false);
+  if (expanded != null) {
+    service.setEpisodePageOrientation(fullscreen: expanded.value);
+  }
+  Widget frame(bool full) => RepaintBoundary(
+    key: _frame,
+    child: ColoredBox(
+      color: _still,
+      child: PlayerLtr(
+        child: AnimeWitcherPlayerControls(
+          player: player,
+          title: expanded != null ? 'مدينة النجوم' : null,
+          platformService: service,
+          episodePlaybackError: error,
+          waitingForEpisodeFrame: waiting,
+          episodeFullscreen: full,
+          onBackPointer: onBack ?? () {},
+          onResize: onResize,
+          onToggleEpisodeFullscreen: () {
+            onToggle?.call();
+            if (expanded != null) {
+              expanded.value = !full;
+              service.setEpisodePageOrientation(fullscreen: !full);
+            }
+          },
+        ),
+      ),
+    ),
+  );
   await tester.pumpWidget(
     ProviderScope(
       overrides: [
         playerControllerProvider.overrideWith(() => phases),
+        if (expanded != null)
+          storageServiceProvider.overrideWithValue(MemoryStorageService()),
         if (levels != null)
           playerGestureHandlerProvider.overrideWith(() => levels),
         generalSettingsProvider.overrideWithValue(
@@ -203,30 +245,30 @@ Future<void> _mount(
             primary: Colors.lightBlueAccent,
           ),
         ),
-        home: Scaffold(
-          body: AspectRatio(
-            aspectRatio: fullscreen
-                ? tester.view.physicalSize.aspectRatio
-                : 16 / 9,
-            child: RepaintBoundary(
-              key: _frame,
-              child: ColoredBox(
-                color: _still,
-                child: PlayerLtr(
-                  child: AnimeWitcherPlayerControls(
-                    player: player,
-                    platformService: PlayerPlatformService(nativePip: false),
-                    episodePlaybackError: error,
-                    waitingForEpisodeFrame: waiting,
-                    episodeFullscreen: fullscreen,
-                    onBackPointer: onBack ?? () {},
-                    onToggleEpisodeFullscreen: onToggle ?? () {},
+        home: expanded == null
+            ? Scaffold(
+                body: AspectRatio(
+                  aspectRatio: fullscreen
+                      ? tester.view.physicalSize.aspectRatio
+                      : 16 / 9,
+                  child: frame(fullscreen),
+                ),
+              )
+            : ValueListenableBuilder<bool>(
+                valueListenable: expanded,
+                builder: (_, full, _) => EpisodeWatchPage(
+                  item: MultimediaItem(
+                    title: 'مدينة النجوم',
+                    url: 'fixture:anime',
+                    posterUrl: '',
                   ),
+                  episodes: const [],
+                  current: null,
+                  expanded: full,
+                  player: frame(full),
+                  onPlay: (_) {},
                 ),
               ),
-            ),
-          ),
-        ),
       ),
     ),
   );
@@ -234,6 +276,199 @@ Future<void> _mount(
 }
 
 void main() {
+  for (final (platform, locale) in [
+    (TargetPlatform.iOS, 'ar'),
+    (TargetPlatform.android, 'en'),
+  ]) {
+    testWidgets('expanded episode rotates without minimizing on $platform', (
+      tester,
+    ) async {
+      await _prepare(tester);
+      final platformCalls = <List<dynamic>>[];
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'SystemChrome.setPreferredOrientations') {
+          platformCalls.add(List.of(call.arguments as List));
+        }
+        return null;
+      });
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+      );
+      final player = mk.Player(platformPlayer: _InertPlayer());
+      final phases = _Phases();
+      final expanded = ValueNotifier(false);
+      addTearDown(expanded.dispose);
+      final fits = <BoxFit>[];
+      var toggles = 0;
+      final rotate = find.byType(RotateScreenIcon);
+      final toggle = find.byKey(_fullscreen);
+      final gear = find.byKey(_gear);
+      final back = find.byType(AppBackButton);
+      final frame = find.byKey(_frame);
+      final controls = find.byType(AnimeWitcherPlayerControls);
+      Future<void> resize(Size size, FakeViewPadding padding) async {
+        tester.view
+          ..physicalSize = size
+          ..viewPadding = padding
+          ..padding = padding;
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+      }
+
+      void checkActions(String label) {
+        expect(expanded.value, isTrue);
+        expect(tester.getRect(frame), Offset.zero & tester.view.physicalSize);
+        expect(rotate.hitTestable(), findsOneWidget);
+        final button = find.byTooltip(label);
+        expect(button.hitTestable(), findsOneWidget);
+        final rect = tester.getRect(button);
+        expect(rect.width, greaterThanOrEqualTo(48));
+        expect(rect.height, greaterThanOrEqualTo(48));
+        expect(
+          tester.view.physicalSize.width - rect.right,
+          tester.view.viewPadding.right == 0
+              ? AppBackButton.artworkInset
+              : tester.view.viewPadding.right,
+        );
+        expect(rect.bottom, lessThan(tester.view.physicalSize.height / 2));
+        expect(rect.top, greaterThanOrEqualTo(tester.view.viewPadding.top));
+        expect(tester.getCenter(back).dx, lessThan(rect.left));
+        for (final action in [back, gear, toggle]) {
+          expect(action.hitTestable(), findsOneWidget);
+          expect(rect.overlaps(tester.getRect(action)), isFalse);
+        }
+        final action = tester.getSemantics(button).getSemanticsData();
+        expect(action.flagsCollection.isButton, isTrue);
+        expect(action.hasAction(ui.SemanticsAction.tap), isTrue);
+        expect([action.label, action.tooltip], contains(label));
+      }
+
+      const landscape = Size(844, 390);
+      const notch = FakeViewPadding(left: 44, right: 44, bottom: 12);
+      const portrait = Size(320, 640);
+      const status = FakeViewPadding(top: 36, bottom: 20);
+      final toPortrait = locale == 'ar'
+          ? 'تدوير إلى الوضع العمودي'
+          : 'Rotate to portrait';
+      final toLandscape = locale == 'ar'
+          ? 'تدوير إلى الوضع الأفقي'
+          : 'Rotate to landscape';
+      try {
+        await _mount(
+          tester,
+          player,
+          phases,
+          locale: Locale(locale),
+          expanded: expanded,
+          onToggle: () => toggles++,
+          onResize: fits.add,
+        );
+        phases.show(PlaybackUiPhaseKind.fetchingSources);
+        await tester.pump();
+        final initial = tester.state<AnimeWitcherPlayerControlsState>(controls);
+        expect(rotate, findsNothing);
+        expect(platformCalls.single, contains('DeviceOrientation.portraitUp'));
+        await tester.tap(toggle);
+        await resize(landscape, notch);
+        expect(platformCalls.last, contains('DeviceOrientation.landscapeLeft'));
+        await captureArabicSurface(tester, _frame, 'rotate-loading-$locale');
+        checkActions(toPortrait);
+
+        phases.show(PlaybackUiPhaseKind.error);
+        await tester.pump();
+        checkActions(toPortrait);
+        await tester.tap(gear);
+        await tester.pump();
+        expect(find.byType(PlayerSettingsPanel), findsOneWidget);
+        expect(phases.lookups, 1);
+        await tester.tapAt(const Offset(4, 10));
+        await tester.pump();
+        phases.inventory.complete(const []);
+        phases.autoSucceeded();
+        initial.showControls();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+        checkActions(toPortrait);
+        expect(
+          tester.widget<PlayerBottomBar>(find.byType(PlayerBottomBar)).isTouch,
+          isTrue,
+        );
+        await captureArabicSurface(tester, _frame, 'rotate-landscape-$locale');
+        await tester.tap(rotate);
+        await resize(portrait, status);
+        expect(platformCalls.last, contains('DeviceOrientation.portraitUp'));
+        checkActions(toLandscape);
+        expect(tester.state(controls), same(initial));
+        await captureArabicSurface(tester, _frame, 'rotate-portrait-$locale');
+
+        final container = ProviderScope.containerOf(
+          tester.element(controls),
+          listen: false,
+        );
+        final settings = container.read(playerSettingsProvider.notifier);
+        await settings.setShowRotate(false);
+        await tester.pump();
+        expect(rotate, findsNothing);
+        await settings.setShowRotate(true);
+        await tester.pump();
+        checkActions(toLandscape);
+
+        final focus = Focus.of(tester.element(rotate));
+        focus.requestFocus();
+        await tester.pump();
+        expect(focus.hasFocus, isTrue);
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await resize(landscape, notch);
+        expect(platformCalls.last, contains('DeviceOrientation.landscapeLeft'));
+        expect(platformCalls, hasLength(4));
+        checkActions(toPortrait);
+        expect(fits, isEmpty);
+        expect(toggles, 1);
+        await tester.tap(toggle);
+        await resize(const Size(428, 926), status);
+        expect(expanded.value, isFalse);
+        expect(toggles, 2);
+        expect(rotate, findsNothing);
+        expect(platformCalls.last, contains('DeviceOrientation.portraitUp'));
+        expect(tester.state(controls), same(initial));
+        expect(tester.takeException(), isNull);
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await player.dispose();
+      }
+    }, variant: TargetPlatformVariant.only(platform));
+  }
+
+  testWidgets('desktop expanded episode keeps window controls without Rotate', (
+    tester,
+  ) async {
+    await _prepare(tester);
+    tester.view.physicalSize = const Size(1024, 600);
+    final player = mk.Player(platformPlayer: _InertPlayer());
+    final phases = _Phases();
+    try {
+      await _mount(tester, player, phases, fullscreen: true);
+      phases.show(PlaybackUiPhaseKind.fetchingSources);
+      await tester.pump();
+      expect(find.byType(RotateScreenIcon), findsNothing);
+      phases.autoSucceeded();
+      tester
+          .state<AnimeWitcherPlayerControlsState>(
+            find.byType(AnimeWitcherPlayerControls),
+          )
+          .showControls();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.byType(RotateScreenIcon), findsNothing);
+      expect(find.byKey(_fullscreen).hitTestable(), findsOneWidget);
+      expect(find.byKey(_gear).hitTestable(), findsOneWidget);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await player.dispose();
+    }
+  }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
+
   for (final (locale, fullscreen) in [('ar', false), ('en', true)]) {
     testWidgets(
       'episode bottom buttons stay at the right screen edge in $locale '
@@ -277,9 +512,7 @@ void main() {
             expect(tester.getCenter(back).dy, lessThan(frame.center.dy));
             expect(tester.getCenter(back).dx, lessThan(frame.center.dx));
             if (fullscreen) {
-              // Linux's desktop Wrap centers its narrow transport within the
-              // safe width; a handset anchors the horizontal action strip.
-              expect(frame.right - right.right, inInclusiveRange(44, 56));
+              expect(frame.right - right.right, 44);
               expect(frame.bottom - right.bottom, greaterThanOrEqualTo(12));
             } else {
               expect(frame.right - right.right, 4);
