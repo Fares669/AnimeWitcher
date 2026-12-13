@@ -36,6 +36,7 @@ import 'package:animewitcher/shared/widgets/multimedia_card.dart';
 import 'package:animewitcher/shared/widgets/taskbar_visibility.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderOpacity;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
@@ -223,9 +224,14 @@ void _testIos(String description, WidgetTesterCallback body) => testWidgets(
 );
 
 void main() {
-  for (final manga in [false, true]) {
+  for (final (manga, accessible) in [
+    (false, false),
+    (true, false),
+    (true, true),
+  ]) {
     _testIos(
-      'card flight opens a real ${manga ? "manga" : "anime"} poster and returns to the same grid',
+      'card flight opens a real ${manga ? "manga" : "anime"} poster and returns to the same grid'
+      '${accessible ? " via semantic activation" : ""}',
       (tester) async {
         final router = await _pumpApp(tester);
         final item = manga ? _manga : _anime;
@@ -249,11 +255,22 @@ void main() {
         final card = find.byType(MultimediaCard);
         final start = tester.getRect(card);
         final original = tester.element(card);
-        await tester.tap(card);
+        final marker = tester.renderObject<RenderOpacity>(
+          find.descendant(of: card, matching: find.byType(CardFlightSource)),
+        );
+        if (accessible) {
+          final semantics = tester.widget<Semantics>(
+            find.descendant(of: card, matching: find.byType(Semantics)).first,
+          );
+          semantics.properties.onTap!();
+        } else {
+          await tester.tap(card);
+        }
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 100));
         final screen = find.byType(manga ? MangaDetailsScreen : DetailsScreen);
         final route = ModalRoute.of(tester.element(screen))!;
+        expect(marker.opacity, inExclusiveRange(0, 1));
         expect(route.settings, isA<CardFlightPage<void>>());
         expect(route.settings.arguments, isEmpty);
         final clip = tester.widget<ClipRRect>(
@@ -264,6 +281,8 @@ void main() {
         expect(rect.height, inExclusiveRange(start.height, 844));
         await tester.pumpAndSettle();
         await _swipeBack(tester, screen);
+        expect(marker.opacity, 1);
+        expect(marker.isRepaintBoundary, isFalse);
         expect(tester.element(card), same(original));
         expect(tester.getRect(card), start);
         expect(router.canPop(), isTrue);

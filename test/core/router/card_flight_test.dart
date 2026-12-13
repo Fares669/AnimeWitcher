@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' as ui;
 
 import 'package:animewitcher/core/account/animewitcher_character_models.dart';
 import 'package:animewitcher/core/theme/app_theme.dart';
@@ -7,9 +8,11 @@ import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/shared/widgets/card_flight.dart';
 import 'package:animewitcher/shared/widgets/cards_wrapper.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+const _frame = ValueKey('flight-raster');
 const _viewport = Size(390, 844);
 const _source = ValueKey('second-copy');
 const _page = ValueKey('destination');
@@ -17,6 +20,41 @@ final _clip = find.byKey(const ValueKey('card-flight-clip'));
 
 RRect? _geometry(WidgetTester tester) =>
     tester.widget<ClipRRect>(_clip).clipper?.getClip(tester.getSize(_clip));
+
+RenderOpacity _pageOpacity(WidgetTester tester) {
+  final transform = tester.widget<ClipRRect>(_clip).child! as Transform;
+  return tester.renderObject<RenderOpacity>(find.byWidget(transform.child!));
+}
+
+class _PaintProbe extends CustomPainter {
+  _PaintProbe(this.onPaint);
+  final VoidCallback onPaint;
+
+  @override
+  void paint(Canvas canvas, Size size) => onPaint();
+
+  @override
+  bool shouldRepaint(_PaintProbe oldDelegate) => false;
+}
+
+Future<List<int>> _pixel(WidgetTester tester, Offset position) async {
+  final boundary = tester.renderObject<RenderRepaintBoundary>(
+    find.byKey(_frame),
+  );
+  return (await tester.runAsync(() async {
+    final image = await boundary.toImage();
+    try {
+      final rgba = (await image.toByteData(
+        format: ui.ImageByteFormat.rawRgba,
+      ))!;
+      final start =
+          (position.dy.floor() * image.width + position.dx.floor()) * 4;
+      return List<int>.generate(4, (i) => rgba.getUint8(start + i));
+    } finally {
+      image.dispose();
+    }
+  }))!;
+}
 
 class _Deck {
   final scroll = ScrollController(initialScrollOffset: 120);
@@ -26,6 +64,8 @@ class _Deck {
   int builds = 0;
   int origins = 0;
   int opens = 0;
+  int cardPaints = 0;
+  int otherPaints = 0;
 
   Future<void> mount(WidgetTester tester, {bool reduced = false}) async {
     tester.view.physicalSize = _viewport;
@@ -42,7 +82,7 @@ class _Deck {
         supportedLocales: AppLocalizations.supportedLocales,
         builder: (context, child) => MediaQuery(
           data: MediaQuery.of(context).copyWith(disableAnimations: reduced),
-          child: child!,
+          child: RepaintBoundary(key: _frame, child: child!),
         ),
         home: Builder(
           builder: (context) {
@@ -59,6 +99,7 @@ class _Deck {
                         expect(constraints.biggest, _viewport);
                         return const Scaffold(
                           key: _page,
+                          backgroundColor: Color(0xff0000ff),
                           body: Text('صفحة العمل'),
                         );
                       },
@@ -69,6 +110,7 @@ class _Deck {
             }
 
             return Scaffold(
+              backgroundColor: Colors.black,
               body: SingleChildScrollView(
                 controller: scroll,
                 child: Column(
@@ -87,10 +129,24 @@ class _Deck {
                                       : const ValueKey('first-copy'),
                                   focusNode: second ? focus : null,
                                   onTap: open,
-                                  child: const SizedBox(
-                                    width: 118,
-                                    height: 190,
-                                    child: Text('نفس العمل'),
+                                  child: CustomPaint(
+                                    painter: _PaintProbe(() {
+                                      if (second) {
+                                        cardPaints++;
+                                      } else {
+                                        otherPaints++;
+                                      }
+                                    }),
+                                    child: ColoredBox(
+                                      color: second
+                                          ? const Color(0xffff0000)
+                                          : const Color(0xff00ff00),
+                                      child: const SizedBox(
+                                        width: 118,
+                                        height: 190,
+                                        child: Text('نفس العمل'),
+                                      ),
+                                    ),
                                   ),
                                 ),
                         ),
@@ -192,6 +248,94 @@ void main() {
   );
 
   testWidgets(
+    'card flight crossfades only the tapped copy and its page, then releases both layers',
+    (tester) async {
+      final deck = _Deck();
+      await deck.mount(tester);
+      final source = tester.renderObject<RenderOpacity>(find.byKey(_source));
+      final other = tester.renderObject<RenderOpacity>(
+        find.byKey(const ValueKey('first-copy')),
+      );
+      final spot = tester.getCenter(find.byKey(_source));
+      expect(source.isRepaintBoundary, isFalse);
+      expect(other.isRepaintBoundary, isFalse);
+      expect(await _pixel(tester, spot), [255, 0, 0, 255]);
+      await deck.enter(tester);
+      final page = _pageOpacity(tester);
+      bool hit(RenderOpacity box) => box.hitTest(
+        BoxHitTestResult(),
+        position: box.size.center(Offset.zero),
+      );
+      expect(page.opacity, 0);
+      expect(hit(page), isFalse);
+      expect(source.opacity, 1);
+      expect(await _pixel(tester, spot), [255, 0, 0, 255]);
+
+      await tester.pump(const Duration(milliseconds: 78));
+      final sourceLayer = source.debugLayer;
+      final pageLayer = page.debugLayer;
+      expect(sourceLayer, isA<OpacityLayer>());
+      expect(pageLayer, isA<OpacityLayer>());
+      final atEntry = (source.opacity, page.opacity);
+      final paints = (deck.cardPaints, deck.otherPaints);
+      for (var i = 0; i < 4; i++) {
+        await tester.pump(const Duration(milliseconds: 13));
+        expect(source.debugLayer, same(sourceLayer));
+        expect(page.debugLayer, same(pageLayer));
+        expect(other.opacity, 1);
+        expect(other.isRepaintBoundary, isFalse);
+      }
+      expect((deck.cardPaints, deck.otherPaints), paints);
+      expect(source.opacity, inExclusiveRange(0, atEntry.$1));
+      expect(page.opacity, inExclusiveRange(atEntry.$2, 1));
+      final half = (source.opacity, page.opacity);
+      final pixel = await _pixel(tester, spot);
+      expect(pixel[0], closeTo(255 * source.opacity * (1 - page.opacity), 2));
+      expect(pixel[1], 0);
+      expect(pixel[2], closeTo(255 * page.opacity, 2));
+      expect(pixel[3], 255);
+
+      await tester.pump(const Duration(milliseconds: 52));
+      expect(source.opacity, 0);
+      expect(hit(source), isFalse);
+      expect(page.opacity, 1);
+      expect(source.isRepaintBoundary, isFalse);
+      expect(page.isRepaintBoundary, isFalse);
+      await tester.pumpAndSettle();
+      expect(await _pixel(tester, spot), [0, 0, 255, 255]);
+      await tester.binding.handlePopRoute();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 110));
+      expect((source.opacity, page.opacity), half);
+      expect(await _pixel(tester, spot), pixel);
+      await tester.pumpAndSettle();
+      expect(source.opacity, 1);
+      expect(hit(source), isTrue);
+      expect(source.isRepaintBoundary, isFalse);
+      expect(await _pixel(tester, spot), [255, 0, 0, 255]);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+  );
+
+  testWidgets('card flight restores the origin if a route vanishes mid-push', (
+    tester,
+  ) async {
+    final deck = _Deck();
+    await deck.mount(tester);
+    final source = tester.renderObject<RenderOpacity>(find.byKey(_source));
+    await deck.enter(tester);
+    await tester.pump(const Duration(milliseconds: 130));
+    expect(source.opacity, inExclusiveRange(0, 1));
+    final context = tester.element(find.byKey(_page));
+    Navigator.of(context).removeRoute(ModalRoute.of(context)!);
+    await tester.pumpAndSettle();
+    expect(find.byKey(_page), findsNothing);
+    expect(source.opacity, 1);
+    expect(source.isRepaintBoundary, isFalse);
+    expect(deck.opens, 1);
+  });
+
+  testWidgets(
     'card flight starts at the activated duplicate and reverses without relayout',
     (tester) async {
       final deck = _Deck();
@@ -208,7 +352,8 @@ void main() {
         return transform.transform.getTranslation().y;
       }
 
-      expect(pageTop(), closeTo(start.bottom, 0.01));
+      expect(pageTop(), closeTo(start.top, 0.01));
+      expect(_pageOpacity(tester).opacity, 0);
       final originBuilds = deck.origins;
       final pageBuilds = deck.builds;
       final pageLayouts = deck.layouts;
@@ -218,11 +363,7 @@ void main() {
         final rect = _geometry(tester)!.outerRect;
         expect(rect.width, inExclusiveRange(start.width, _viewport.width));
         expect(rect.height, inExclusiveRange(start.height, _viewport.height));
-        if (i == 1) {
-          expect(pageTop(), inExclusiveRange(rect.top, rect.bottom));
-        } else {
-          expect(pageTop(), closeTo(rect.top, 0.01));
-        }
+        expect(pageTop(), closeTo(rect.top, 0.01));
       }
       final halfway = _geometry(tester)!;
       expect(halfway.width, closeTo((start.width + _viewport.width) / 2, 0.3));
@@ -256,13 +397,18 @@ void main() {
       await tester.pumpAndSettle();
       final context = tester.element(find.byKey(_page));
       final route = ModalRoute.of(context)!;
+      final source = tester.renderObject<RenderOpacity>(
+        find.byKey(_source, skipOffstage: false),
+      );
       expect(Directionality.of(context), TextDirection.rtl);
       for (final cancel in [true, false]) {
         final gesture = await tester.startGesture(const Offset(1, 400));
         await gesture.moveBy(const Offset(28, 0));
-        await gesture.moveBy(const Offset(72, 0));
+        await gesture.moveBy(const Offset(105, 0));
         await tester.pump();
         expect(route.popGestureInProgress, isTrue);
+        expect(source.opacity, inExclusiveRange(0, 1));
+        expect(_pageOpacity(tester).opacity, inExclusiveRange(0, 1));
         expect(_geometry(tester)!.width, inExclusiveRange(118, 390));
         await tester.pump(const Duration(milliseconds: 200));
         if (cancel) {
@@ -273,6 +419,9 @@ void main() {
         await gesture.up();
         await tester.pumpAndSettle();
         expect(find.byKey(_page), cancel ? findsOneWidget : findsNothing);
+        expect(source.opacity, 1);
+        expect(source.isRepaintBoundary, isFalse);
+        if (cancel) expect(_pageOpacity(tester).opacity, 1);
       }
       expect(deck.scroll.offset, 120);
       expect(deck.opens, 1);
@@ -285,7 +434,12 @@ void main() {
     (tester) async {
       final deck = _Deck();
       await deck.mount(tester, reduced: true);
+      final source = tester.renderObject<RenderOpacity>(find.byKey(_source));
       await deck.enter(tester);
+      expect(source.opacity, 1);
+      expect(source.isRepaintBoundary, isFalse);
+      expect(_pageOpacity(tester).opacity, 1);
+      expect(_pageOpacity(tester).isRepaintBoundary, isFalse);
       expect(_geometry(tester), isNull);
       expect(
         ModalRoute.of(tester.element(find.byKey(_page)))!

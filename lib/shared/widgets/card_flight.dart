@@ -4,6 +4,54 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 
+/// A passive paint boundary for one tappable card. There is no controller,
+/// listener, or opacity layer on any idle card. Its route borrows it only
+/// during a flight and holds no strong reference to this subtree.
+class CardFlightSource extends SingleChildRenderObjectWidget {
+  const CardFlightSource({super.key, required super.child});
+
+  CardFlightSource.builder({super.key, required WidgetBuilder builder})
+    : super(child: Builder(builder: builder));
+
+  @override
+  RenderOpacity createRenderObject(BuildContext context) => _OriginOpacity();
+}
+
+// RenderOpacity already skips paint and semantics at zero, and updates just
+// the composited layer between fractional values. At 1 we don't need a layer
+// either: this is the long-lived state for an entire list of source cards.
+class _FlightOpacity extends RenderOpacity {
+  _FlightOpacity({super.opacity});
+
+  @override
+  bool get alwaysNeedsCompositing =>
+      opacity < 1 && super.alwaysNeedsCompositing;
+
+  @override
+  bool hitTest(BoxHitTestResult result, {required Offset position}) =>
+      opacity > 0 && super.hitTest(result, position: position);
+}
+
+class _OriginOpacity extends _FlightOpacity {
+  Object? activeFlight;
+
+  // If a keyed card moves while covered, never leave it faded on reattach.
+  @override
+  void detach() {
+    super.detach();
+    activeFlight = null;
+    opacity = 1;
+  }
+}
+
+class _PageFade extends Opacity {
+  const _PageFade({required super.opacity, required super.child});
+
+  @override
+  RenderOpacity createRenderObject(BuildContext context) =>
+      _FlightOpacity(opacity: opacity);
+}
+
 /// One launch, not one tag per title. Two copies of a show on different rails
 /// can coexist. Holding a route must never keep its source list or images alive.
 class CardFlight {
@@ -29,8 +77,22 @@ class CardFlight {
             ?.data
             .disableAnimations ??
         false;
-    final launch = _Launch(CardFlight._(box, identity, reduced));
+    final launch = _Launch(CardFlight._(_originOf(box), identity, reduced));
     return runZoned(action, zoneValues: {CardFlight: launch});
+  }
+
+  static RenderBox _originOf(RenderBox box) {
+    // VoiceOver can activate the outer Semantics instead of its CardsWrapper.
+    // Follow only its single-child, size-preserving proxies, never a row/list.
+    for (RenderBox? node = box; node is RenderProxyBox; node = node.child) {
+      if (node is _OriginOpacity) return node;
+    }
+    // A pill or keyboard handler may have supplied a context inside its card.
+    for (RenderObject? node = box.parent; node != null; node = node.parent) {
+      if (node is _OriginOpacity) return node;
+      if (node is RenderAbstractViewport || node is _FlightOpacity) break;
+    }
+    return box;
   }
 
   /// Consume only the first supported push; auto-play can open a second page.
@@ -115,6 +177,21 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
   final CardFlight flight;
   Rect? _origin;
   bool _checked = false;
+  final _owner = Object();
+
+  void _restoreCard() {
+    final box = flight._box.target;
+    if (box is _OriginOpacity && box.activeFlight == _owner) {
+      box.activeFlight = null;
+      box.opacity = 1;
+    }
+  }
+
+  @override
+  void dispose() {
+    _restoreCard();
+    super.dispose();
+  }
 
   @override
   Duration get transitionDuration =>
@@ -149,6 +226,7 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
         overlay is RenderBox &&
         overlay.hasSize;
     if (!moving) {
+      if (_checked) _restoreCard();
       _checked = false;
       _origin = null;
     } else if (!_checked) {
@@ -160,6 +238,7 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
     // a player must not detach its video surface when the transition settles.
     final matrix = Matrix4.identity();
     RRect? clip;
+    var incoming = 1.0;
     final origin = _origin;
     if (moving && origin != null) {
       final progress = popGestureInProgress
@@ -171,13 +250,22 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
         rect.width / size.width,
         rect.height / size.height,
       );
-      // Expose the card at rest, never a mostly-black miniature page. Reveal
-      // the first few pixels inside the same clip, without a second layer.
-      final remaining = math.max(0.0, 1 - animation.value * 5);
+      // Overlap the two fades slightly so the background never flashes
+      // between the card and page. Finish while the page is still clipped.
+      // Quantize once: 0/255 bypass fractional compositing and hit test
+      // visibility matches what the engine actually paints.
+      final t = math.min(1.0, progress / .75);
+      incoming = (t * 255).round() / 255;
+      final source = flight._box.target;
+      if (source is _OriginOpacity && source.attached) {
+        source
+          ..activeFlight = _owner
+          ..opacity = 1 - (t * t * 255).round() / 255;
+      }
       matrix
         ..translateByDouble(
           rect.center.dx - size.width * scale / 2,
-          rect.top + origin.height * remaining * remaining,
+          rect.top,
           0,
           1,
         )
@@ -191,7 +279,10 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
       key: const ValueKey('card-flight-clip'),
       clipper: clip == null ? null : _PageClipper(clip),
       clipBehavior: clip == null ? Clip.none : Clip.antiAlias,
-      child: Transform(transform: matrix, child: child),
+      child: Transform(
+        transform: matrix,
+        child: _PageFade(opacity: incoming, child: child),
+      ),
     );
     // Retain the application's Cupertino edge recognizer and predictive back
     // handling, but never stack the stock slide/zoom on the card's expansion.

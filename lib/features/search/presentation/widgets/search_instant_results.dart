@@ -572,7 +572,7 @@ class _CharacterBubble extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final image = character.image?.trim() ?? '';
-    return InkWell(
+    final target = InkWell(
       key: ValueKey<String>('search-instant-character-${character.id}'),
       borderRadius: BorderRadius.circular(12),
       onTap: onOpen == null
@@ -613,6 +613,7 @@ class _CharacterBubble extends StatelessWidget {
         ),
       ),
     );
+    return CardFlightSource(key: ValueKey(character.id), child: target);
   }
 }
 
@@ -835,7 +836,9 @@ class _TopMatch extends StatelessWidget {
         ),
       ),
     );
-    return MergeSemantics(child: Semantics(button: true, child: card));
+    return CardFlightSource(
+      child: MergeSemantics(child: Semantics(button: true, child: card)),
+    );
   }
 }
 
@@ -962,7 +965,7 @@ class _RelatedPoster extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    return InkWell(
+    final target = InkWell(
       borderRadius: BorderRadius.circular(12),
       onTap: () =>
           CardFlight.run(context, () => onOpen(item), identity: item.url),
@@ -995,6 +998,7 @@ class _RelatedPoster extends StatelessWidget {
         ),
       ),
     );
+    return CardFlightSource(child: target);
   }
 }
 
@@ -1019,7 +1023,7 @@ class _Section extends StatelessWidget {
         _Heading(text: title),
         const SizedBox(height: 8),
         for (final (index, item) in items.indexed)
-          Builder(
+          CardFlightSource.builder(
             key: ValueKey(('row', item.url, index)),
             builder: (context) => InkWell(
               key: ValueKey<String>('search-instant-row-${item.url}'),

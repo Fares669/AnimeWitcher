@@ -42,7 +42,7 @@ class CommentContextTag extends StatelessWidget {
         ],
       ),
     );
-    return Semantics(
+    final tag = Semantics(
       button: onTap == null ? null : true,
       // Visible text already supplies the full name, including when ellipsized.
       container: true,
@@ -67,6 +67,9 @@ class CommentContextTag extends StatelessWidget {
               ),
       ),
     );
+    return onTap == null
+        ? tag
+        : CardFlightSource(key: ValueKey(label), child: tag);
   }
 }
 

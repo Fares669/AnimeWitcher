@@ -178,7 +178,7 @@ class _CardsWrapperState extends State<CardsWrapper>
 
   @override
   Widget build(BuildContext context) {
-    return Focus(
+    final controls = Focus(
       focusNode: _node,
       onFocusChange: _onFocusChange,
       onKeyEvent: (node, event) {
@@ -249,5 +249,6 @@ class _CardsWrapperState extends State<CardsWrapper>
         ),
       ),
     );
+    return CardFlightSource(child: controls);
   }
 }

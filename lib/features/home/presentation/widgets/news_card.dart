@@ -109,7 +109,7 @@ class NewsCard extends StatelessWidget {
       ],
     );
 
-    return SizedBox(
+    final card = SizedBox(
       width: width,
       child: Card(
         // A refresh may reuse an ID with a different story or anime URL.
@@ -194,6 +194,12 @@ class NewsCard extends StatelessWidget {
         ),
       ),
     );
+    return onAnimeTap == null
+        ? card
+        : CardFlightSource(
+            key: ValueKey((item.id, item.newsUrl, item.docRef, item.animeId)),
+            child: card,
+          );
   }
 
   Widget _buildImage(BuildContext context) {
