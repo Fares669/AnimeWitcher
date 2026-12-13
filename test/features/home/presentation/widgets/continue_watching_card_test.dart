@@ -18,6 +18,7 @@ import 'package:animewitcher/features/details/presentation/playback_launcher.dar
 import 'package:animewitcher/features/home/presentation/widgets/continue_watching_card.dart';
 import 'package:animewitcher/features/library/presentation/history_provider.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
+import 'package:animewitcher/shared/widgets/card_flight.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -48,6 +49,7 @@ class _RecordingPlaybackLauncher extends PlaybackLauncher {
   _RecordingPlaybackLauncher(super.ref);
 
   HistoryItem? played;
+  CardFlight? tappedCard;
   int playCalls = 0;
 
   @override
@@ -57,6 +59,8 @@ class _RecordingPlaybackLauncher extends PlaybackLauncher {
   ) async {
     playCalls += 1;
     played = history;
+    await Future<void>.value();
+    tappedCard = CardFlight.take();
   }
 }
 
@@ -561,6 +565,8 @@ void main() {
 
     expect(recorder.playCalls, 1);
     expect(recorder.played?.lastEpisodeUrl, 'abc|ep9');
+    expect(recorder.tappedCard, isNotNull);
+    expect(CardFlight.take(), isNull);
     expect(find.text('عرض التفاصيل'), findsNothing);
     expect(find.text('taskbar'), findsOneWidget);
   });

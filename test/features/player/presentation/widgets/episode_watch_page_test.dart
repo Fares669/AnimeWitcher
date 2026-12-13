@@ -12,11 +12,13 @@ import 'package:animewitcher/features/library/presentation/downloads_provider.da
 import 'package:animewitcher/features/library/presentation/history_provider.dart';
 import 'package:animewitcher/features/player/presentation/widgets/episode_watch_page.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
+import 'package:animewitcher/shared/widgets/card_flight.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import '../../../../support/arabic_surface_capture.dart';
 import '../../../../support/memory_storage_service.dart';
 
 class _Storage extends MemoryStorageService {
@@ -102,7 +104,160 @@ class _RouteObserver extends NavigatorObserver {
   }
 }
 
+/// Real episode cards and catalogue, but no network or renderer.
+class _MotionDetails extends DetailsController {
+  @override
+  DetailsState build(String itemUrl) => const DetailsState();
+
+  int opens = 0;
+  Object? inPlaceOrigin;
+
+  @override
+  Future<void> handlePlayPress(
+    BuildContext context,
+    MultimediaItem details, {
+    Episode? specificEpisode,
+    String? overrideUrl,
+  }) async {
+    opens++;
+    // A real source may resolve asynchronously after tapping the row.
+    await Future<void>.value();
+    if (!context.mounted) return;
+    final page = CardFlight.route<void>(
+      builder: (_) => EpisodeWatchPage(
+        item: details,
+        episodes: details.episodes!,
+        current: specificEpisode!,
+        expanded: false,
+        player: const ColoredBox(
+          key: ValueKey('motion-video'),
+          color: Color(0xff171625),
+          child: Center(
+            child: Icon(
+              Icons.play_arrow_rounded,
+              size: 50,
+              color: Colors.white,
+            ),
+          ),
+        ),
+        onPlay: (_) => inPlaceOrigin = CardFlight.take() ?? 'in-place',
+      ),
+    );
+    await Navigator.of(context).push(page);
+  }
+}
+
 void main() {
+  testWidgets('episode motion: only the tapped card grows and returns in RTL', (
+    tester,
+  ) async {
+    await tester.runAsync(loadArabicSurfaceFonts);
+    tester.view.physicalSize = const Size(402, 874);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final list = [
+      for (final (number, name) in [
+        (1, 'البداية'),
+        (2, 'الرحلة'),
+        (3, 'العودة'),
+      ])
+        Episode(episode: number, name: name, url: 'series|ep-$number'),
+    ];
+    final item = MultimediaItem(
+      title: 'مدينة النجوم',
+      url: 'show://series',
+      posterUrl: '',
+      episodes: list,
+    );
+    late _MotionDetails launcher;
+    const capture = ValueKey('card-motion-screen');
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          storageServiceProvider.overrideWithValue(_Storage()),
+          downloadsProvider.overrideWith(_Downloads.new),
+          downloadedFilesProvider.overrideWith(_Files.new),
+          watchHistoryProvider.overrideWith(_History.new),
+          detailsControllerProvider.overrideWith2(
+            (_) => launcher = _MotionDetails(),
+          ),
+        ],
+        child: RepaintBoundary(
+          key: capture,
+          child: MaterialApp(
+            debugShowCheckedModeBanner: false,
+            theme: AppTheme.createPaletteTheme(AppTheme.oceanPalette)
+                .copyWith(platform: TargetPlatform.iOS),
+            locale: const Locale('ar'),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              appBar: AppBar(title: Text(item.title)),
+              body: ListView(
+                padding: const EdgeInsets.all(16),
+                children: [
+                  for (final ep in list)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 12),
+                      child: EpisodeCard(
+                        key: ValueKey(ep.url),
+                        episode: ep,
+                        parentItem: item,
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final selected = find.byKey(ValueKey(list[1].url));
+    final origin = tester.getRect(selected);
+    final clipFinder = find.byKey(const ValueKey('card-flight-clip'));
+    Rect flightRect() {
+      final clip = tester.widget<ClipRRect>(clipFinder);
+      return clip.clipper!.getClip(tester.getSize(clipFinder)).outerRect;
+    }
+
+    await captureArabicSurface(tester, capture, '01-episode-list');
+    await tester.tap(selected);
+    await tester.idle();
+    await tester.pump();
+    expect(launcher.opens, 1);
+    // Flutter measures the new route offstage before the first painted tick.
+    await tester.pump();
+    expect(clipFinder, findsOneWidget);
+    expect(flightRect(), origin);
+    const videoKey = ValueKey('motion-video');
+    final video = tester.element(find.byKey(videoKey));
+    await tester.pump(const Duration(milliseconds: 130));
+    final opening = flightRect();
+    expect(opening.width, greaterThan(origin.width));
+    expect(opening.height, greaterThan(origin.height));
+    expect(opening.height, lessThan(874));
+    await captureArabicSurface(tester, capture, '02-episode-enter');
+    await tester.pumpAndSettle();
+    expect(tester.element(find.byKey(videoKey)), same(video));
+    await captureArabicSurface(tester, capture, '03-episode-open');
+    await tester.tap(find.byKey(ValueKey(episodeSelectionKey(list.first))));
+    await tester.pump();
+    await tester.pumpAndSettle();
+    expect(launcher.inPlaceOrigin, 'in-place');
+    expect(launcher.opens, 1);
+    Navigator.of(video).pop();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 110));
+    expect(flightRect().left, closeTo(opening.left, .02));
+    expect(flightRect().bottom, closeTo(opening.bottom, .02));
+    await captureArabicSurface(tester, capture, '04-episode-return');
+    await tester.pumpAndSettle();
+    expect(tester.getRect(selected), origin);
+    expect(clipFinder, findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('the status band follows the raw inset on portrait phones only', (
     tester,
   ) async {

@@ -16,6 +16,7 @@ import 'package:animewitcher/core/utils/image_fallbacks.dart';
 import 'package:animewitcher/core/utils/layout_constants.dart';
 import 'package:animewitcher/core/utils/responsive_breakpoints.dart';
 
+import 'package:animewitcher/shared/widgets/card_flight.dart';
 import 'package:animewitcher/shared/widgets/episode_filler_badge.dart';
 import 'package:animewitcher/shared/widgets/episode_watch_presentation.dart';
 
@@ -273,11 +274,16 @@ class EpisodeCard extends HookConsumerWidget {
       }
       final play = onPlay;
       if (play != null) {
+        // The episode page switches streams in place, not via a new route.
         play();
       } else {
-        ref
-            .read(detailsProvider.notifier)
-            .handlePlayPress(context, parentItem, specificEpisode: episode);
+        CardFlight.run(
+          context,
+          () => ref
+              .read(detailsProvider.notifier)
+              .handlePlayPress(context, parentItem, specificEpisode: episode),
+          identity: (episode.season, episode.episode),
+        );
       }
     }
 

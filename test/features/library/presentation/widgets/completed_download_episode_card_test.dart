@@ -11,6 +11,7 @@ import 'package:animewitcher/features/library/presentation/widgets/completed_dow
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:background_downloader/background_downloader.dart';
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:animewitcher/shared/widgets/card_flight.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -57,17 +58,22 @@ class _Paths extends PathProviderPlatform {
 Future<void> _mountCard(
   WidgetTester tester,
   ProviderContainer container,
-  DownloadItem item,
-) => tester.pumpWidget(
+  DownloadItem item, {
+  VoidCallback? onPlay,
+  bool selecting = false,
+}) => tester.pumpWidget(
   UncontrolledProviderScope(
     container: container,
     child: MaterialApp(
+      // The fixture exercises the Arabic badge and RTL card target.
+      locale: const Locale('ar'),
       localizationsDelegates: AppLocalizations.localizationsDelegates,
       supportedLocales: AppLocalizations.supportedLocales,
       home: Scaffold(
         body: CompletedDownloadEpisodeCard(
           item: item,
-          onPlay: () {},
+          selecting: selecting,
+          onPlay: onPlay ?? () {},
           onDelete: () {},
         ),
       ),
@@ -130,8 +136,15 @@ void main() {
         ),
         timestamp: 1,
       );
-      await _mountCard(tester, container, item);
+      final taps = <Object?>[];
+      void open() => taps.add(CardFlight.take()?.identity);
+      await _mountCard(tester, container, item, onPlay: open, selecting: true);
       await tester.pumpAndSettle();
+      await tester.tap(find.byType(CompletedDownloadEpisodeCard));
+      await _mountCard(tester, container, item, onPlay: open);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byType(CompletedDownloadEpisodeCard));
+      expect(taps, [null, item.id]);
       final badge = find.text('آخر مشاهدة');
       expect(badge, findsOneWidget);
 

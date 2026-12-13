@@ -16,6 +16,7 @@ import 'package:animewitcher/features/details/presentation/widgets/episode_actio
 import 'package:animewitcher/features/library/presentation/history_provider.dart'
     show watchHistoryProvider;
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
+import 'package:animewitcher/shared/widgets/card_flight.dart';
 import 'package:animewitcher/shared/widgets/episode_filler_badge.dart';
 import 'package:animewitcher/shared/widgets/episode_watch_presentation.dart';
 import 'package:animewitcher/shared/widgets/thumbnail_error_placeholder.dart';
@@ -223,7 +224,13 @@ class _CompletedDownloadEpisodeCardState
     return Directionality(
       textDirection: TextDirection.rtl,
       child: InkWell(
-        onTap: widget.onPlay,
+        onTap: widget.selecting
+            ? widget.onPlay
+            : () => CardFlight.run(
+                context,
+                widget.onPlay,
+                identity: widget.item.id,
+              ),
         borderRadius: BorderRadius.circular(12),
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 150),

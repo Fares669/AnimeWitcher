@@ -13,6 +13,7 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import '../../../../core/domain/entity/multimedia_item.dart';
 import '../../../../shared/widgets/apple_liquid_glass.dart';
+import '../../../../shared/widgets/card_flight.dart';
 import '../details_controller.dart';
 import 'details_layout_widgets.dart';
 
@@ -205,15 +206,19 @@ Widget buildDetailsHeroPrimaryPill({
     color: onTap != null ? background : background.withValues(alpha: 0.38),
     borderRadius: BorderRadius.circular(kDetailsHeroActionHeight / 2),
     clipBehavior: Clip.antiAlias,
-    child: InkWell(
-      onTap: onTap,
-      child: SizedBox(
-        height: kDetailsHeroActionHeight,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 22),
-          // The full caption already names the button. Keep InkWell's
-          // focus and activation semantics, not a second copy of the text.
-          child: ExcludeSemantics(child: child),
+    child: Builder(
+      builder: (context) => InkWell(
+        onTap: onTap == null
+            ? null
+            : () => CardFlight.run(context, onTap, identity: materialKey),
+        child: SizedBox(
+          height: kDetailsHeroActionHeight,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 22),
+            // The full caption already names the button. Keep InkWell's
+            // focus and activation semantics, not a second copy of the text.
+            child: ExcludeSemantics(child: child),
+          ),
         ),
       ),
     ),

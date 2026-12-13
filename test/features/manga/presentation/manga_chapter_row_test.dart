@@ -1,6 +1,7 @@
 import 'package:animewitcher/core/domain/entity/manga.dart';
 import 'package:animewitcher/core/storage/manga_reading_repository.dart';
 import 'package:animewitcher/features/manga/presentation/widgets/manga_chapter_row.dart';
+import 'package:animewitcher/shared/widgets/card_flight.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -103,6 +104,33 @@ void main() {
       actionCenter,
     );
   });
+
+  testWidgets(
+    'chapter motion: selection and long press never launch a reader',
+    (tester) async {
+      final activations = <Object?>[];
+      Future<void> render(bool selecting) => tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: MangaChapterRow(
+              key: ValueKey(chapter.id),
+              chapter: chapter,
+              selecting: selecting,
+              onTap: () => activations.add(CardFlight.take()?.identity),
+              onLongPress: () => activations.add(CardFlight.take()?.identity),
+            ),
+          ),
+        ),
+      );
+      final row = find.byType(MangaChapterRow);
+      await render(true);
+      await tester.tap(row);
+      await render(false);
+      await tester.longPress(row);
+      await tester.tap(row);
+      expect(activations, [null, null, (chapter.mangaId, chapter.id)]);
+    },
+  );
 
   testWidgets('an unread chapter has no label', (tester) async {
     final row = await pumpRow(tester, null);

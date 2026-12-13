@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import '../../../../shared/widgets/card_flight.dart';
 import '../../../../shared/widgets/confirm_dialog.dart';
 import '../../../../shared/widgets/custom_widgets.dart';
 
@@ -2385,6 +2386,14 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
     final shown = item;
     final status = _displayedStatus = progressData?.$2 ?? shown.status;
     final isDone = status == TaskStatus.complete;
+    // The play icon and tapping anywhere on a finished tile both open from
+    // the whole card, never just the small icon.
+    void openVideo() => CardFlight.run(
+      context,
+      () => _playLocalFile(context, ref, l10n),
+      identity: shown.id,
+    );
+
     final isQueued = status == TaskStatus.enqueued;
     final isWorking = _canPauseDownload(status);
     final isPaused = status == TaskStatus.paused;
@@ -2589,7 +2598,7 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
                           Icons.play_circle_fill_rounded,
                           color: Colors.green,
                         ),
-                        onPressed: () => _playLocalFile(context, ref, l10n),
+                        onPressed: openVideo,
                         iconSize: 28,
                       ),
                     IconButton(
@@ -2626,7 +2635,7 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
         onTap: widget.selecting
             ? widget.onToggleSelection
             : isDone
-            ? () => _playLocalFile(context, ref, l10n)
+            ? openVideo
             : null,
         borderRadius: BorderRadius.circular(LayoutConstants.radiusLg),
         child: content,

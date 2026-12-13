@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../../../core/domain/entity/manga.dart';
 import '../../../../core/storage/manga_reading_repository.dart';
+import '../../../../shared/widgets/card_flight.dart';
 
 class MangaChapterRow extends StatelessWidget {
   const MangaChapterRow({
@@ -54,6 +55,7 @@ class MangaChapterRow extends StatelessWidget {
         ? 0
         : state.pagesRead;
     final label = _progressLabel(pagesRead, pageCount);
+    final open = onTap;
 
     return Directionality(
       textDirection: TextDirection.rtl,
@@ -67,7 +69,13 @@ class MangaChapterRow extends StatelessWidget {
           selected: selecting || selected ? selected : null,
           child: InkWell(
             borderRadius: BorderRadius.circular(10),
-            onTap: onTap,
+            onTap: selecting || open == null
+                ? open
+                : () => CardFlight.run(
+                    context,
+                    open,
+                    identity: (chapter.mangaId, chapter.id),
+                  ),
             onLongPress: onLongPress,
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),

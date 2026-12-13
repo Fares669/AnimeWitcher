@@ -5,6 +5,7 @@ import 'package:animewitcher/core/storage/manga_reading_repository.dart';
 import 'package:animewitcher/features/library/presentation/downloads_provider.dart';
 import 'package:animewitcher/features/library/presentation/widgets/completed_download_chapter_card.dart';
 import 'package:background_downloader/background_downloader.dart';
+import 'package:animewitcher/shared/widgets/card_flight.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -56,6 +57,7 @@ void main() {
         ),
       );
       var deletes = 0, opens = 0;
+      CardFlight? tappedRow;
       await tester.pumpWidget(
         ProviderScope(
           overrides: [mangaReadingRepositoryProvider.overrideWithValue(repo)],
@@ -63,8 +65,14 @@ void main() {
             home: Scaffold(
               body: CompletedDownloadChapterCard(
                 item: item,
-                onOpen: () => opens++,
-                onDelete: () => deletes++,
+                onOpen: () {
+                  opens++;
+                  tappedRow = CardFlight.take();
+                },
+                onDelete: () {
+                  deletes++;
+                  expect(CardFlight.take(), isNull);
+                },
               ),
             ),
           ),
@@ -77,6 +85,9 @@ void main() {
       await tester.pumpAndSettle();
       expect(deletes, 1);
       expect(opens, 0);
+      await tester.tap(find.byType(CompletedDownloadChapterCard));
+      expect(opens, 1);
+      expect(tappedRow?.identity, (item.chapter!.mangaId, item.chapter!.id));
     },
   );
   testWidgets('completed manga chapter mirrors chapter read progress row', (
