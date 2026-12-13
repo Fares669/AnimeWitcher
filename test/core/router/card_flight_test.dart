@@ -12,6 +12,9 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+const _slot = ValueKey('slot-raster');
+final _lift = find.byKey(const ValueKey('card-flight-lift'));
+final _incoming = find.byKey(const ValueKey('card-flight-page'));
 const _frame = ValueKey('flight-raster');
 const _viewport = Size(390, 844);
 const _source = ValueKey('second-copy');
@@ -22,7 +25,7 @@ RRect? _geometry(WidgetTester tester) =>
     tester.widget<ClipRRect>(_clip).clipper?.getClip(tester.getSize(_clip));
 
 RenderOpacity _pageOpacity(WidgetTester tester) {
-  final transform = tester.widget<ClipRRect>(_clip).child! as Transform;
+  final transform = tester.widget<Transform>(_incoming);
   return tester.renderObject<RenderOpacity>(find.byWidget(transform.child!));
 }
 
@@ -37,10 +40,12 @@ class _PaintProbe extends CustomPainter {
   bool shouldRepaint(_PaintProbe oldDelegate) => false;
 }
 
-Future<List<int>> _pixel(WidgetTester tester, Offset position) async {
-  final boundary = tester.renderObject<RenderRepaintBoundary>(
-    find.byKey(_frame),
-  );
+Future<List<int>> _pixel(
+  WidgetTester tester,
+  Offset position, {
+  Key key = _frame,
+}) async {
+  final boundary = tester.renderObject<RenderRepaintBoundary>(find.byKey(key));
   return (await tester.runAsync(() async {
     final image = await boundary.toImage();
     try {
@@ -110,12 +115,14 @@ class _Deck {
             }
 
             return Scaffold(
-              backgroundColor: Colors.black,
+              backgroundColor: const Color(0xffffff00),
               body: SingleChildScrollView(
                 controller: scroll,
                 child: Column(
+                  textDirection: TextDirection.ltr,
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const SizedBox(height: 180),
+                    SizedBox(height: 180, width: _viewport.width),
                     for (final second in [false, true])
                       Padding(
                         padding: const EdgeInsets.only(bottom: 44),
@@ -123,28 +130,31 @@ class _Deck {
                           valueListenable: present,
                           builder: (_, visible, _) => (second && !visible)
                               ? const SizedBox(width: 118, height: 190)
-                              : CardsWrapper(
-                                  key: second
-                                      ? _source
-                                      : const ValueKey('first-copy'),
-                                  focusNode: second ? focus : null,
-                                  onTap: open,
-                                  child: CustomPaint(
-                                    painter: _PaintProbe(() {
-                                      if (second) {
-                                        cardPaints++;
-                                      } else {
-                                        otherPaints++;
-                                      }
-                                    }),
-                                    child: ColoredBox(
-                                      color: second
-                                          ? const Color(0xffff0000)
-                                          : const Color(0xff00ff00),
-                                      child: const SizedBox(
-                                        width: 118,
-                                        height: 190,
-                                        child: Text('نفس العمل'),
+                              : RepaintBoundary(
+                                  key: second ? _slot : null,
+                                  child: CardsWrapper(
+                                    key: second
+                                        ? _source
+                                        : const ValueKey('first-copy'),
+                                    focusNode: second ? focus : null,
+                                    onTap: open,
+                                    child: CustomPaint(
+                                      painter: _PaintProbe(() {
+                                        if (second) {
+                                          cardPaints++;
+                                        } else {
+                                          otherPaints++;
+                                        }
+                                      }),
+                                      child: ColoredBox(
+                                        color: second
+                                            ? const Color(0xffff0000)
+                                            : const Color(0xff00ff00),
+                                        child: const SizedBox(
+                                          width: 118,
+                                          height: 190,
+                                          child: Text('نفس العمل'),
+                                        ),
                                       ),
                                     ),
                                   ),
@@ -248,7 +258,7 @@ void main() {
   );
 
   testWidgets(
-    'card flight crossfades only the tapped copy and its page, then releases both layers',
+    'card flight lifts only the tapped copy from a black slot, then releases both layers',
     (tester) async {
       final deck = _Deck();
       await deck.mount(tester);
@@ -272,25 +282,51 @@ void main() {
       expect(await _pixel(tester, spot), [255, 0, 0, 255]);
 
       await tester.pump(const Duration(milliseconds: 78));
-      final sourceLayer = source.debugLayer;
+      final lifted = tester.renderObject<RenderOpacity>(_lift);
+      expect(source.opacity, 0);
+      expect(hit(source), isFalse);
+      final sourceLayer = lifted.debugLayer;
       final pageLayer = page.debugLayer;
       expect(sourceLayer, isA<OpacityLayer>());
       expect(pageLayer, isA<OpacityLayer>());
-      final atEntry = (source.opacity, page.opacity);
+      final atEntry = (lifted.opacity, page.opacity);
       final paints = (deck.cardPaints, deck.otherPaints);
       for (var i = 0; i < 4; i++) {
         await tester.pump(const Duration(milliseconds: 13));
-        expect(source.debugLayer, same(sourceLayer));
+        expect(lifted.debugLayer, same(sourceLayer));
         expect(page.debugLayer, same(pageLayer));
         expect(other.opacity, 1);
         expect(other.isRepaintBoundary, isFalse);
       }
       expect((deck.cardPaints, deck.otherPaints), paints);
-      expect(source.opacity, inExclusiveRange(0, atEntry.$1));
+      expect(lifted.opacity, inExclusiveRange(0, atEntry.$1));
       expect(page.opacity, inExclusiveRange(atEntry.$2, 1));
-      final half = (source.opacity, page.opacity);
+      final half = (lifted.opacity, page.opacity);
+      expect(
+        await _pixel(tester, source.size.center(Offset.zero), key: _slot),
+        [0, 0, 0, 255],
+      );
+      // The blue page is translucent. Away from the original slot, its
+      // background is yellow, so a moving red face cuts the green value.
+      final slot = tester.getRect(find.byKey(_source));
+      final flight = _geometry(tester)!.outerRect;
+      final besideSlot = Offset(
+        slot.center.dx < _viewport.width / 2
+            ? (slot.right + flight.right) / 2
+            : (slot.left + flight.left) / 2,
+        spot.dy,
+      );
+      expect(flight.contains(besideSlot), isTrue);
+      expect(slot.contains(besideSlot), isFalse);
+      final outside = await _pixel(tester, besideSlot);
+      expect(outside[0], closeTo(255 * (1 - page.opacity), 2));
+      expect(
+        outside[1],
+        closeTo(255 * (1 - lifted.opacity) * (1 - page.opacity), 2),
+      );
+      expect(outside[2], closeTo(255 * page.opacity, 2));
       final pixel = await _pixel(tester, spot);
-      expect(pixel[0], closeTo(255 * source.opacity * (1 - page.opacity), 2));
+      expect(pixel[0], closeTo(255 * lifted.opacity * (1 - page.opacity), 2));
       expect(pixel[1], 0);
       expect(pixel[2], closeTo(255 * page.opacity, 2));
       expect(pixel[3], 255);
@@ -298,6 +334,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 52));
       expect(source.opacity, 0);
       expect(hit(source), isFalse);
+      expect(_lift, findsNothing);
       expect(page.opacity, 1);
       expect(source.isRepaintBoundary, isFalse);
       expect(page.isRepaintBoundary, isFalse);
@@ -306,7 +343,12 @@ void main() {
       await tester.binding.handlePopRoute();
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 110));
-      expect((source.opacity, page.opacity), half);
+      expect(source.opacity, 0);
+      expect((
+        tester.renderObject<RenderOpacity>(_lift).opacity,
+        page.opacity,
+      ), half);
+      expect(await _pixel(tester, besideSlot), outside);
       expect(await _pixel(tester, spot), pixel);
       await tester.pumpAndSettle();
       expect(source.opacity, 1);
@@ -325,7 +367,11 @@ void main() {
     final source = tester.renderObject<RenderOpacity>(find.byKey(_source));
     await deck.enter(tester);
     await tester.pump(const Duration(milliseconds: 130));
-    expect(source.opacity, inExclusiveRange(0, 1));
+    expect(source.opacity, 0);
+    expect(
+      tester.renderObject<RenderOpacity>(_lift).opacity,
+      inExclusiveRange(0, 1),
+    );
     final context = tester.element(find.byKey(_page));
     Navigator.of(context).removeRoute(ModalRoute.of(context)!);
     await tester.pumpAndSettle();
@@ -348,7 +394,7 @@ void main() {
       // The first presented frame must leave the tapped card intact. A
       // destination without decoded artwork must not flash over it.
       double pageTop() {
-        final transform = tester.widget<ClipRRect>(_clip).child! as Transform;
+        final transform = tester.widget<Transform>(_incoming);
         return transform.transform.getTranslation().y;
       }
 
@@ -407,16 +453,40 @@ void main() {
         await gesture.moveBy(const Offset(105, 0));
         await tester.pump();
         expect(route.popGestureInProgress, isTrue);
-        expect(source.opacity, inExclusiveRange(0, 1));
+        expect(source.opacity, 0);
+        expect(
+          tester.renderObject<RenderOpacity>(_lift).opacity,
+          inExclusiveRange(0, 1),
+        );
         expect(_pageOpacity(tester).opacity, inExclusiveRange(0, 1));
-        expect(_geometry(tester)!.width, inExclusiveRange(118, 390));
+        final drag = _geometry(tester)!.outerRect;
+        expect(drag.width, inExclusiveRange(118, 390));
+        expect(drag.left, closeTo(28 + 105, 0.1));
+        final spot = tester.getCenter(find.byKey(_source));
+        expect(spot.dx, lessThan(drag.left));
+        // Read actual composite pixels, not a visibility flag: against a
+        // bright yellow list the whole vacated area should still be black.
+        for (final dx in [-53.0, 0.0, 53.0]) {
+          expect(await _pixel(tester, spot + Offset(dx, 0)), [0, 0, 0, 255]);
+        }
+        expect(
+          await _pixel(
+            tester,
+            tester.getCenter(find.byKey(const ValueKey('first-copy'))),
+          ),
+          [0, 255, 0, 255],
+        );
         await tester.pump(const Duration(milliseconds: 200));
         if (cancel) {
           await gesture.moveBy(const Offset(-35, 0));
         } else {
           await gesture.moveBy(const Offset(222, 0));
         }
+        await tester.pump();
+        final beforeRelease = _geometry(tester);
         await gesture.up();
+        await tester.pump();
+        expect(_geometry(tester), beforeRelease);
         await tester.pumpAndSettle();
         expect(find.byKey(_page), cancel ? findsOneWidget : findsNothing);
         expect(source.opacity, 1);

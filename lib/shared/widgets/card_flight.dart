@@ -35,6 +35,17 @@ class _FlightOpacity extends RenderOpacity {
 class _OriginOpacity extends _FlightOpacity {
   Object? activeFlight;
 
+  // Keep the original in layout, but lend its paint to the overlay. A dark
+  // wallpaper, gradient or another poster must never show through this slot.
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    if (activeFlight != null) {
+      context.canvas.drawRect(offset & size, Paint()..color = Colors.black);
+    } else {
+      super.paint(context, offset);
+    }
+  }
+
   // If a keyed card moves while covered, never leave it faded on reattach.
   @override
   void detach() {
@@ -44,8 +55,48 @@ class _OriginOpacity extends _FlightOpacity {
   }
 }
 
+// This leaf borrows only the selected source's existing paint subtree. It
+// never lays out, reparents, hit tests or duplicates the card's widgets.
+// The source skips that child while lent, so a retained child layer can
+// only have one paint parent at any time. No bitmap or video is captured.
+class _LiftedCard extends LeafRenderObjectWidget {
+  const _LiftedCard(this.source, this.token);
+
+  final WeakReference<RenderBox> source;
+  final Object token;
+
+  @override
+  RenderBox createRenderObject(BuildContext context) =>
+      _RenderLiftedCard(source, token);
+}
+
+class _RenderLiftedCard extends RenderBox {
+  _RenderLiftedCard(this.source, this.token);
+
+  final WeakReference<RenderBox> source;
+  final Object token;
+
+  @override
+  bool get alwaysNeedsCompositing => true;
+
+  @override
+  void performLayout() => size = constraints.biggest;
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    final box = source.target;
+    if (box is! _OriginOpacity || !box.attached || box.activeFlight != token) {
+      return;
+    }
+    final face = box.child;
+    if (face != null && face.attached && face.hasSize) {
+      context.paintChild(face, offset);
+    }
+  }
+}
+
 class _PageFade extends Opacity {
-  const _PageFade({required super.opacity, required super.child});
+  const _PageFade({super.key, required super.opacity, required super.child});
 
   @override
   RenderOpacity createRenderObject(BuildContext context) =>
@@ -113,7 +164,7 @@ class CardFlight {
   // Resolve once on entry and once on return, not on every animation tick.
   // Clip against scroll viewports too: an offscreen keep-alive rail can still
   // have a perfectly valid global rectangle in a neighbouring row.
-  Rect? _bounds(RenderBox overlay) {
+  ({Rect visible, Rect card})? _bounds(RenderBox overlay) {
     final source = _box.target;
     if (source == null ||
         !source.attached ||
@@ -121,6 +172,7 @@ class CardFlight {
         source.size.isEmpty) {
       return null;
     }
+    Rect? card;
     Rect bounds = Offset.zero & overlay.size;
     for (RenderObject? node = source; node != overlay; node = node.parent) {
       if (node == null || (node is RenderOffstage && node.offstage)) {
@@ -134,11 +186,12 @@ class CardFlight {
           Offset.zero & node.size,
         );
         if (!local.isFinite || local.isEmpty) return null;
+        card ??= local;
         bounds = bounds.intersect(local);
         if (bounds.isEmpty) return null;
       }
     }
-    return bounds;
+    return (visible: bounds, card: card ?? bounds);
   }
 }
 
@@ -175,7 +228,7 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
     : super(allowSnapshotting: false);
 
   final CardFlight flight;
-  Rect? _origin;
+  ({Rect visible, Rect card})? _origin;
   bool _checked = false;
   final _owner = Object();
 
@@ -238,14 +291,30 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
     // a player must not detach its video surface when the transition settles.
     final matrix = Matrix4.identity();
     RRect? clip;
+    Widget? lift;
     var incoming = 1.0;
     final origin = _origin;
     if (moving && origin != null) {
-      final progress = popGestureInProgress
+      final dragging = popGestureInProgress;
+      final progress = dragging
           ? animation.value
           : Curves.easeInOut.transform(animation.value);
       final size = overlay.size;
-      final rect = Rect.lerp(origin, Offset.zero & size, progress)!;
+      // The app's Cupertino edge is physically left even in RTL. Follow the
+      // finger to the right, exposing the black slot. As the page approaches
+      // its card, ease the same translation back to zero. At both ends this
+      // matches the non-interactive path exactly, including cancellation.
+      final shift = dragging
+          ? Offset(
+              (size.width - origin.visible.left) *
+                  (1 - progress) *
+                  Curves.easeInOut.transform(math.min(1.0, progress * 2)),
+              0,
+            )
+          : Offset.zero;
+      Rect expand(Rect start) =>
+          Rect.lerp(start, Offset.zero & size, progress)!.shift(shift);
+      final rect = expand(origin.visible);
       final scale = math.max(
         rect.width / size.width,
         rect.height / size.height,
@@ -257,10 +326,39 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
       final t = math.min(1.0, progress / .75);
       incoming = (t * 255).round() / 255;
       final source = flight._box.target;
-      if (source is _OriginOpacity && source.attached) {
+      if (incoming > 0 &&
+          source is _OriginOpacity &&
+          source.attached &&
+          source.hasSize &&
+          !source.size.isEmpty) {
         source
           ..activeFlight = _owner
-          ..opacity = 1 - (t * t * 255).round() / 255;
+          ..opacity = 0;
+        if (incoming < 1) {
+          // Keep the face in its natural aspect, even for wide episodes or
+          // a card partially clipped by a rail. Only the clip morphs shape.
+          final face = expand(origin.card);
+          final factor = math.max(
+            face.width / source.size.width,
+            face.height / source.size.height,
+          );
+          final at = face.center - source.size.center(Offset.zero) * factor;
+          lift = Positioned.fromRect(
+            rect: Offset.zero & source.size,
+            child: Transform(
+              transform: Matrix4.identity()
+                ..translateByDouble(at.dx, at.dy, 0, 1)
+                ..scaleByDouble(factor, factor, 1, 1),
+              child: _PageFade(
+                key: const ValueKey('card-flight-lift'),
+                opacity: 1 - (t * t * 255).round() / 255,
+                child: _LiftedCard(flight._box, _owner),
+              ),
+            ),
+          );
+        }
+      } else {
+        _restoreCard();
       }
       matrix
         ..translateByDouble(
@@ -279,9 +377,17 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
       key: const ValueKey('card-flight-clip'),
       clipper: clip == null ? null : _PageClipper(clip),
       clipBehavior: clip == null ? Clip.none : Clip.antiAlias,
-      child: Transform(
-        transform: matrix,
-        child: _PageFade(opacity: incoming, child: child),
+      child: Stack(
+        fit: StackFit.expand,
+        clipBehavior: Clip.none,
+        children: [
+          ?lift,
+          Transform(
+            key: const ValueKey('card-flight-page'),
+            transform: matrix,
+            child: _PageFade(opacity: incoming, child: child),
+          ),
+        ],
       ),
     );
     // Retain the application's Cupertino edge recognizer and predictive back

@@ -270,7 +270,12 @@ void main() {
         await tester.pump(const Duration(milliseconds: 100));
         final screen = find.byType(manga ? MangaDetailsScreen : DetailsScreen);
         final route = ModalRoute.of(tester.element(screen))!;
-        expect(marker.opacity, inExclusiveRange(0, 1));
+        expect(marker.opacity, 0);
+        final lift = find.byKey(const ValueKey('card-flight-lift'));
+        expect(
+          tester.renderObject<RenderOpacity>(lift).opacity,
+          inExclusiveRange(0, 1),
+        );
         expect(route.settings, isA<CardFlightPage<void>>());
         expect(route.settings.arguments, isEmpty);
         final clip = tester.widget<ClipRRect>(
