@@ -26,8 +26,9 @@ internal class EpisodeOrientationStream(private val context: Context) : EventCha
                 if (last == landscape) return
                 last = landscape
                 // Check the system toggle on transitions, not every sample.
-                // A manual tap remains available with auto-rotate disabled.
-                if (landscape && !automaticRotationEnabled()) return
+                // Both directions now rotate fullscreen. With rotation locked,
+                // neither may override an explicit tap on the rotate button.
+                if (!automaticRotationEnabled()) return
                 events.success(landscape)
             }
         }

@@ -188,7 +188,10 @@ class PlayerPlatformService {
     'com.animewitcher.app.player/episode_orientation',
   ).receiveBroadcastStream();
   StreamSubscription<dynamic>? _postureSubscription;
-  bool _waitForPortrait = false;
+  // Null for the standalone player. Orientation and presentation are separate:
+  // a fullscreen episode can be held either upright or sideways.
+  bool? _episodeFullscreen;
+  bool? _lastLandscape;
 
   void _stopEpisodeRotation() {
     final current = _postureSubscription;
@@ -196,12 +199,13 @@ class PlayerPlatformService {
     unawaited(current?.cancel());
   }
 
-  /// Watch only a visible, inline episode on a phone. An explicit minimize
-  /// while still sideways wins until the device is held upright again.
+  /// One listener follows the visible phone episode across expand/minimize.
+  /// Only a new sideways posture can expand an inline episode.
   void syncEpisodeRotation({
     required bool active,
     required bool isTablet,
     required bool isTv,
+    required bool Function() canRotate,
     required VoidCallback onLandscape,
   }) {
     if (!active ||
@@ -209,16 +213,26 @@ class PlayerPlatformService {
         isTablet ||
         isTv ||
         _orientationEnded ||
-        _manualOrientation != Orientation.portrait) {
+        _episodeFullscreen == null) {
       _stopEpisodeRotation();
       return;
     }
     _postureSubscription ??= _phonePosture.listen(
       (value) {
-        if (_orientationEnded || _postureSubscription == null) return;
-        if (value == false) {
-          _waitForPortrait = false;
-        } else if (value == true && !_waitForPortrait) {
+        if (_orientationEnded ||
+            _postureSubscription == null ||
+            value is! bool ||
+            value == _lastLandscape ||
+            !canRotate()) {
+          return;
+        }
+        final first = _lastLandscape == null;
+        _lastLandscape = value;
+        if (_episodeFullscreen == true) {
+          // A late first sample (or replay on resume) isn't a turn. Don't
+          // immediately reverse an explicit Expand/Rotate button press.
+          if (!first) _lockOrientation(landscape: value);
+        } else if (value) {
           onLandscape();
         }
       },
@@ -297,32 +311,34 @@ class PlayerPlatformService {
 
   void setEpisodePageOrientation({required bool fullscreen}) {
     if (!_isMobile || _orientationEnded) return;
-    if (fullscreen) {
-      _stopEpisodeRotation();
-    } else if (_manualOrientation == Orientation.landscape) {
-      _waitForPortrait = true;
+    if (!fullscreen && _episodeFullscreen == true) {
+      // Minimize while sideways must survive a resume/PiP replay. If the
+      // phone hasn't reported yet, wait for upright before auto-expanding.
+      _lastLandscape ??= true;
     }
-    _manualOrientation = fullscreen
+    _episodeFullscreen = fullscreen;
+    _lockOrientation(landscape: fullscreen);
+  }
+
+  void _lockOrientation({required bool landscape}) {
+    _manualOrientation = landscape
         ? Orientation.landscape
         : Orientation.portrait;
-    _setOrientation(fullscreen ? _landscape : _portrait);
+    _setOrientation(landscape ? _landscape : _portrait);
   }
 
   void toggleOrientation(BuildContext context) {
-    if (!_isMobile || _orientationEnded) return;
+    if (!_isMobile || _orientationEnded || _episodeFullscreen == false) return;
     // The device viewport can still report the old size while the channel
     // is applying the previous tap. Toggle from the user's latest intent.
     final previous = _manualOrientation ?? MediaQuery.orientationOf(context);
-    final next = previous == Orientation.landscape
-        ? Orientation.portrait
-        : Orientation.landscape;
-    _manualOrientation = next;
-    _setOrientation(next == Orientation.landscape ? _landscape : _portrait);
+    _lockOrientation(landscape: previous != Orientation.landscape);
   }
 
   void updateOrientation(int? width, int? height) {
-    // An explicit choice owns the route until exit or a native rejection.
-    if (_manualOrientation != null ||
+    // A video's aspect never decides whether a watch page is upright.
+    if (_episodeFullscreen != null ||
+        _manualOrientation != null ||
         width == null ||
         height == null ||
         width <= 0 ||

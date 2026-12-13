@@ -1013,27 +1013,22 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     _platformService.syncEpisodeRotation(
       active:
           !_episodeInPip &&
-          !_episodeFullscreen &&
           WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed,
       isTablet: _isTablet,
       isTv: _isTv,
-      onLandscape: _expandOnRotation,
+      canRotate: _canRotateEpisode,
+      onLandscape: _toggleEpisodeFullscreen,
     );
   }
 
-  void _expandOnRotation() {
-    if (!mounted ||
-        _isExiting ||
-        _episodeFullscreen ||
-        _episodeInPip ||
-        _playerController.isInPip ||
-        WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed ||
-        ModalRoute.isCurrentOf(context) != true ||
-        Navigator.of(context).userGestureInProgress) {
-      return;
-    }
-    _toggleEpisodeFullscreen();
-  }
+  bool _canRotateEpisode() =>
+      mounted &&
+      !_isExiting &&
+      !_episodeInPip &&
+      !_playerController.isInPip &&
+      WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed &&
+      ModalRoute.isCurrentOf(context) == true &&
+      !Navigator.of(context).userGestureInProgress;
 
   void _onEpisodePipChanged(bool active) {
     if (!mounted || _isExiting || _episodeInPip == active) return;

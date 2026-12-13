@@ -163,6 +163,7 @@ void main() {
     addTearDown(progress.dispose);
     const screen = ValueKey('episode-transition-frame');
     const surface = ValueKey('episode-transition-video');
+    const picture = ValueKey('episode-transition-picture');
     const toggle = ValueKey('episode-transition-toggle');
     final episodes = [
       for (var i = 1; i <= 26; i++)
@@ -189,6 +190,7 @@ void main() {
             children: [
               Center(
                 child: AspectRatio(
+                  key: picture,
                   aspectRatio: 16 / 9,
                   child: DecoratedBox(
                     decoration: const BoxDecoration(
@@ -284,6 +286,30 @@ void main() {
     expect(find.text('1:27 / 23:40'), findsOneWidget);
     await tester.pumpAndSettle();
     final opened = await frame('full', 0);
+    // Display metrics can change well after the expansion has finished.
+    // Rotating the same episode upright must not restart that animation,
+    // reinsert the catalogue, or center the picture in only the safe area.
+    const wide = Size(844, 390);
+    tester.view.physicalSize = wide;
+    expect(await frame('wide', 0), Offset.zero & wide);
+    expect(find.byType(CustomScrollView), findsNothing);
+    progress.value++;
+    tester.view
+      ..physicalSize = phone
+      ..padding = const FakeViewPadding(top: 47, bottom: 34)
+      ..viewPadding = const FakeViewPadding(top: 47, bottom: 34);
+    expect(await frame('upright', 0), full);
+    expect(
+      tester.getRect(find.byKey(picture)),
+      Rect.fromCenter(center: full.center, width: 390, height: 219.375),
+    );
+    expect(find.byType(CustomScrollView), findsNothing);
+    expect(
+      find.byKey(const ValueKey('watch-player-status-band')),
+      findsNothing,
+    );
+    expect(find.text('1:28 / 23:40'), findsOneWidget);
+    expect(await frame('upright-settled', 320), full);
     await tester.tap(find.byKey(toggle));
     final exit = await frame('close-start', 0);
     final closing = await frame('close-half', 125);
