@@ -181,6 +181,7 @@ Widget buildDetailsHeroPrimaryPill({
   Key? materialKey,
 }) => Semantics(
   button: true,
+  enabled: onTap != null,
   label: label,
   child: Material(
     key: materialKey,
@@ -193,7 +194,9 @@ Widget buildDetailsHeroPrimaryPill({
         height: kDetailsHeroActionHeight,
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 22),
-          child: child,
+          // The full caption already names the button. Keep InkWell's
+          // focus and activation semantics, not a second copy of the text.
+          child: ExcludeSemantics(child: child),
         ),
       ),
     ),
