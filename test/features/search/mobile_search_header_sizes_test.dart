@@ -1,10 +1,33 @@
 import 'dart:io';
 
+import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
+import 'package:animewitcher/core/extensions/extension_manager.dart';
+import 'package:animewitcher/core/providers/device_info_provider.dart';
+import 'package:animewitcher/core/storage/storage_service.dart';
+import 'package:animewitcher/core/utils/artwork_host_fallback.dart';
+import 'package:animewitcher/features/search/presentation/search_provider.dart';
+import 'package:animewitcher/features/search/presentation/search_screen.dart';
+import 'package:animewitcher/features/search/presentation/widgets/phone_suggestion_box.dart';
 import 'package:animewitcher/features/search/presentation/widgets/search_action_buttons.dart';
 import 'package:animewitcher/features/search/presentation/widgets/search_glass_surface.dart';
+import 'package:animewitcher/features/search/presentation/widgets/search_result_section.dart';
+import 'package:animewitcher/l10n/generated/app_localizations.dart';
+import 'package:animewitcher/shared/widgets/anime_catalog_shimmer.dart';
+import 'package:animewitcher/shared/widgets/app_page_header.dart';
 import 'package:animewitcher/shared/widgets/apple_liquid_glass.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show BackdropFilterLayer;
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import '../../support/memory_storage_service.dart';
+
+class _HeaderResults extends PagedSearchNotifier {
+  @override
+  SearchAggregateState build() => const SearchAggregateState(isLoading: true);
+
+  void show(SearchAggregateState next) => state = next;
+}
 
 /// The phone's search bar is a field and a sort/filter group sharing one line,
 /// and the group rides in an `AppBar` slot rather than beside the field in a
@@ -22,28 +45,132 @@ void main() {
     expect(12 + 22, 34);
   });
 
-  test('search headers reuse the shared progressive blur backdrop', () {
-    final source = File(
-      'lib/features/search/presentation/search_screen.dart',
-    ).readAsStringSync();
+  testWidgets(
+    'phone header follows restored results, previews and safe areas',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.viewPadding = const FakeViewPadding(top: 47, bottom: 34);
+      tester.view.padding = const FakeViewPadding(top: 47, bottom: 34);
+      addTearDown(tester.view.reset);
+      final oldFallback = artworkFallbackEnabled.value;
+      artworkFallbackEnabled.value = false;
+      addTearDown(() => artworkFallbackEnabled.value = oldFallback);
+      final provider = _HeaderResults();
+      const query = 'result';
+      final visible = ValueNotifier(true);
+      addTearDown(visible.dispose);
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            storageServiceProvider.overrideWithValue(MemoryStorageService()),
+            searchPagedResultsProvider.overrideWith(() => provider),
+            activeProviderProvider.overrideWithValue(null),
+            deviceProfileProvider.overrideWith(
+              (_) async => const DeviceProfile(),
+            ),
+          ],
+          child: MaterialApp(
+            locale: const Locale('en'),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: ValueListenableBuilder<bool>(
+              valueListenable: visible,
+              child: const SearchScreen(key: PageStorageKey('search')),
+              builder: (_, show, child) =>
+                  show ? child! : const SizedBox.shrink(),
+            ),
+          ),
+        ),
+      );
+      final field = find.byType(TextField);
+      final section = find.byType(SearchResultSection);
+      final first = find.byKey(const ValueKey('/result/0'));
+      final header = find.byType(AppProgressiveHeaderBackdrop);
+      bool blurred() =>
+          tester.layers.whereType<BackdropFilterLayer>().isNotEmpty;
+      ScrollPosition position() => tester
+          .widget<CustomScrollView>(find.byType(CustomScrollView))
+          .controller!
+          .position;
+      expect(header, findsOneWidget);
+      expect(find.byType(AnimeCatalogShimmer), findsOneWidget);
+      expect(blurred(), isFalse);
+      provider.show(const SearchAggregateState());
+      await tester.pumpAndSettle();
+      expect(blurred(), isFalse);
+      await tester.enterText(field, query);
+      await tester.testTextInput.receiveAction(TextInputAction.search);
+      provider.show(
+        SearchAggregateState(
+          results: [
+            ProviderSearchResult(
+              providerId: 'offline',
+              providerName: 'offline',
+              results: [
+                for (var i = 0; i < 30; i++)
+                  MultimediaItem(
+                    title: 'Result $i',
+                    url: '/result/$i',
+                    posterUrl: '',
+                  ),
+              ],
+            ),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(blurred(), isFalse);
+      final grid = tester.widget(section);
+      final card = tester.widget(first);
+      final before = tester.getRect(first);
+      tester.view.padding = const FakeViewPadding(top: 47);
+      await tester.pump();
+      expect(tester.widget(section), same(grid));
+      expect(tester.widget(first), same(card));
+      tester.view.viewPadding = const FakeViewPadding(top: 59, bottom: 34);
+      tester.view.padding = const FakeViewPadding(top: 59, bottom: 34);
+      await tester.pump();
+      expect(tester.getRect(first).top, closeTo(before.top + 12, 0.01));
+      expect(
+        tester.getRect(first).top,
+        greaterThan(tester.getRect(header).bottom),
+      );
 
-    expect(
-      source,
-      contains("import '../../../shared/widgets/app_page_header.dart';"),
-    );
-    expect(
-      RegExp(
-        r'flexibleSpace:\s*const AppProgressiveHeaderBackdrop\(\)',
-      ).hasMatch(source),
-      isTrue,
-    );
-    expect(
-      RegExp(
-        r'height:\s*_floatingHeaderExtent\s*\+\s*MediaQuery\.paddingOf\(context\)\.top[\s\S]*?const AppProgressiveHeaderBackdrop\(\)',
-      ).hasMatch(source),
-      isTrue,
-    );
-  });
+      position().jumpTo(80);
+      await tester.pump();
+      expect(blurred(), isTrue);
+      visible.value = false;
+      await tester.pump();
+      visible.value = true;
+      await tester.pump();
+      expect(section, findsOneWidget);
+      expect(position().pixels, 80);
+      expect(blurred(), isTrue);
+      position().jumpTo(0);
+      await tester.pump();
+      expect(blurred(), isFalse);
+      await tester.enterText(field, 'title');
+      await tester.pump();
+      expect(find.byType(PhoneSuggestionBox), findsOneWidget);
+      expect(blurred(), isTrue, reason: 'the raised preview casts a shadow');
+      await tester.enterText(field, query);
+      await tester.testTextInput.receiveAction(TextInputAction.search);
+      await tester.pumpAndSettle();
+      expect(find.byType(PhoneSuggestionBox), findsNothing);
+      expect(blurred(), isFalse);
+      tester.view.physicalSize = const Size(1024, 800);
+      await tester.pumpAndSettle();
+      expect(header, findsOneWidget);
+      expect(
+        blurred(),
+        isTrue,
+        reason: 'wide headers still use the full backdrop',
+      );
+      expect(tester.takeException(), isNull);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+  );
 
   testWidgets('characters immediately give the missing sort width to search', (
     tester,

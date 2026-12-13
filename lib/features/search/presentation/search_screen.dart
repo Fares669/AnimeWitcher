@@ -87,7 +87,11 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
   final FocusNode _firstSuggestionFocusNode = FocusNode();
   final FocusNode _firstResultFocusNode = FocusNode();
   final _recentHistory = GlobalKey<SearchStartPageState>();
-  final ScrollController _resultsScrollController = ScrollController();
+  final _resultsUnderHeader = ValueNotifier(false);
+  late final _resultsScrollController = ScrollController(
+    onAttach: _updateResultsUnderHeader,
+    onDetach: (_) => _resultsUnderHeader.value = false,
+  );
   ProviderSubscription<int>? _clearRequestSub;
   ProviderSubscription<int>? _focusRequestSub;
   final _filterLoading = ValueNotifier<bool>(false);
@@ -211,9 +215,17 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     _focusNode.requestFocus();
   }
 
+  void _updateResultsUnderHeader(ScrollPosition position) {
+    // All result slivers start with an empty header inset. A restored offset
+    // can already be nonzero on attach, before the first scroll notification.
+    _resultsUnderHeader.value = !position.hasPixels || position.pixels > 0;
+  }
+
   void _onResultsScroll() {
     if (!_resultsScrollController.hasClients) return;
-    if (_resultsScrollController.position.extentAfter < 600) {
+    final position = _resultsScrollController.position;
+    _updateResultsUnderHeader(position);
+    if (position.extentAfter < 600) {
       ref.read(searchPagedResultsProvider.notifier).loadMore();
     }
   }
@@ -225,6 +237,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     _controller.removeListener(_onTextChanged);
     _resultsScrollController.removeListener(_onResultsScroll);
     _resultsScrollController.dispose();
+    _resultsUnderHeader.dispose();
     _controller.dispose();
     _fieldText.dispose();
     _filterLoading.dispose();
@@ -787,8 +800,10 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
         (Theme.of(context).appBarTheme.toolbarHeight ?? kToolbarHeight) +
         fieldExtent -
         AppSearchField.height;
+    // Only the top safe area positions the toolbar. Bottom keyboard padding
+    // still reaches Scaffold and the suggestion panel, not the whole grid.
     final barExtent =
-        MediaQuery.paddingOf(context).top +
+        MediaQuery.viewPaddingOf(context).top +
         toolbarHeight +
         (hasFilterChips ? chipsHeight : 0);
 
@@ -803,7 +818,20 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
         shadowColor: Colors.transparent,
         elevation: 0,
         scrolledUnderElevation: 0,
-        flexibleSpace: const AppProgressiveHeaderBackdrop(),
+        flexibleSpace: Consumer(
+          builder: (_, headerRef, _) {
+            // The raised phone preview can cast a shadow under the bar even
+            // when the catalogue itself is at the top.
+            final preview = headerRef.watch(
+              searchSuggestionControllerProvider.select(
+                (state) => state.query.trim().length >= 2,
+              ),
+            );
+            return AppProgressiveHeaderBackdrop(
+              blurEnabled: preview ? null : _resultsUnderHeader,
+            );
+          },
+        ),
         bottom: !hasFilterChips
             ? null
             : PreferredSize(

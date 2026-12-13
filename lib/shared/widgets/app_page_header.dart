@@ -1,5 +1,6 @@
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/rendering.dart';
 
 import 'package:flutter/material.dart';
@@ -64,6 +65,7 @@ class AppProgressiveHeaderBackdrop extends StatefulWidget {
     super.key,
     this.maxSigma = _defaultSigma,
     this.falloff = 1.2,
+    this.blurEnabled,
     this.foregroundColor,
   });
 
@@ -71,6 +73,10 @@ class AppProgressiveHeaderBackdrop extends StatefulWidget {
 
   final double maxSigma;
   final double falloff;
+
+  /// Skip the filter, not the contrast tint, over a known empty backdrop.
+  /// Defaults to always filtering.
+  final ValueListenable<bool>? blurEnabled;
 
   /// The header text or control color used to choose the opposite tint.
   final Color? foregroundColor;
@@ -192,12 +198,67 @@ class _AppProgressiveHeaderBackdropState
         child: Stack(
           fit: StackFit.expand,
           children: [
-            blur,
+            if (widget.blurEnabled case final enabled?)
+              _HeaderBlurGate(enabled: enabled, child: blur)
+            else
+              blur,
             DecoratedBox(decoration: BoxDecoration(gradient: tint)),
           ],
         ),
       ),
     );
+  }
+}
+
+// A scroll position may be restored while the viewport is being built.
+// Read its signal at paint time, without scheduling a build during layout,
+// adding a layer, or recreating shader state as we cross the top edge.
+class _HeaderBlurGate extends SingleChildRenderObjectWidget {
+  const _HeaderBlurGate({required this.enabled, required super.child});
+
+  final ValueListenable<bool> enabled;
+
+  @override
+  _RenderHeaderBlurGate createRenderObject(BuildContext context) =>
+      _RenderHeaderBlurGate(enabled);
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    _RenderHeaderBlurGate renderObject,
+  ) {
+    renderObject.enabled = enabled;
+  }
+}
+
+class _RenderHeaderBlurGate extends RenderProxyBox {
+  _RenderHeaderBlurGate(this._enabled);
+
+  ValueListenable<bool> _enabled;
+
+  set enabled(ValueListenable<bool> value) {
+    if (identical(value, _enabled)) return;
+    if (attached) _enabled.removeListener(markNeedsPaint);
+    _enabled = value;
+    if (attached) _enabled.addListener(markNeedsPaint);
+    markNeedsPaint();
+  }
+
+  @override
+  void attach(PipelineOwner owner) {
+    super.attach(owner);
+    _enabled.addListener(markNeedsPaint);
+  }
+
+  @override
+  void detach() {
+    _enabled.removeListener(markNeedsPaint);
+    super.detach();
+  }
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    if (_enabled.value) super.paint(context, offset);
   }
 }
 
