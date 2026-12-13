@@ -72,7 +72,12 @@ class _Deck {
   int cardPaints = 0;
   int otherPaints = 0;
 
-  Future<void> mount(WidgetTester tester, {bool reduced = false}) async {
+  Future<void> mount(
+    WidgetTester tester, {
+    bool reduced = false,
+    ThemeData? theme,
+    bool gradient = false,
+  }) async {
     tester.view.physicalSize = _viewport;
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -81,7 +86,7 @@ class _Deck {
     addTearDown(focus.dispose);
     await tester.pumpWidget(
       MaterialApp(
-        theme: AppTheme.createDarkTheme(null),
+        theme: theme ?? AppTheme.createDarkTheme(null),
         locale: const Locale('ar'),
         localizationsDelegates: AppLocalizations.localizationsDelegates,
         supportedLocales: AppLocalizations.supportedLocales,
@@ -114,8 +119,12 @@ class _Deck {
               );
             }
 
-            return Scaffold(
-              backgroundColor: const Color(0xffffff00),
+            final list = Scaffold(
+              backgroundColor: gradient
+                  ? Colors.transparent
+                  : theme == null
+                  ? const Color(0xffffff00)
+                  : null,
               body: SingleChildScrollView(
                 controller: scroll,
                 child: Column(
@@ -165,6 +174,18 @@ class _Deck {
                   ],
                 ),
               ),
+            );
+            if (!gradient) return list;
+            return DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  colors: [
+                    Theme.of(context).scaffoldBackgroundColor,
+                    Theme.of(context).colorScheme.primary,
+                  ],
+                ),
+              ),
+              child: list,
             );
           },
         ),
@@ -258,7 +279,7 @@ void main() {
   );
 
   testWidgets(
-    'card flight lifts only the tapped copy from a black slot, then releases both layers',
+    'card flight lifts only the tapped copy, leaving a transparent slot, then releases both layers',
     (tester) async {
       final deck = _Deck();
       await deck.mount(tester);
@@ -304,7 +325,7 @@ void main() {
       final half = (lifted.opacity, page.opacity);
       expect(
         await _pixel(tester, source.size.center(Offset.zero), key: _slot),
-        [0, 0, 0, 255],
+        [0, 0, 0, 0],
       );
       // The blue page is translucent. Away from the original slot, its
       // background is yellow, so a moving red face cuts the green value.
@@ -326,10 +347,8 @@ void main() {
       );
       expect(outside[2], closeTo(255 * page.opacity, 2));
       final pixel = await _pixel(tester, spot);
-      expect(pixel[0], closeTo(255 * lifted.opacity * (1 - page.opacity), 2));
-      expect(pixel[1], 0);
-      expect(pixel[2], closeTo(255 * page.opacity, 2));
-      expect(pixel[3], 255);
+      // Inside the vacated slot, the same yellow backing must show through.
+      expect(pixel, outside);
 
       await tester.pump(const Duration(milliseconds: 52));
       expect(source.opacity, 0);
@@ -465,9 +484,14 @@ void main() {
         final spot = tester.getCenter(find.byKey(_source));
         expect(spot.dx, lessThan(drag.left));
         // Read actual composite pixels, not a visibility flag: against a
-        // bright yellow list the whole vacated area should still be black.
+        // bright yellow list the whole vacated area should still be yellow.
         for (final dx in [-53.0, 0.0, 53.0]) {
-          expect(await _pixel(tester, spot + Offset(dx, 0)), [0, 0, 0, 255]);
+          expect(await _pixel(tester, spot + Offset(dx, 0)), [
+            255,
+            255,
+            0,
+            255,
+          ]);
         }
         expect(
           await _pixel(
@@ -498,6 +522,54 @@ void main() {
     },
     variant: TargetPlatformVariant.only(TargetPlatform.iOS),
   );
+
+  for (final (label, light, gradient) in [
+    ('light', true, false),
+    ('amber dark', false, false),
+    ('gradient', false, true),
+  ]) {
+    testWidgets(
+      'card flight reveals the actual $label backing during a back swipe',
+      (tester) async {
+        final deck = _Deck();
+        final theme = light
+            ? AppTheme.createLightTheme(null)
+            : AppTheme.createAmberTheme();
+        await deck.mount(tester, theme: theme, gradient: gradient);
+        final spot = tester.getCenter(find.byKey(_source));
+        final points = [spot - const Offset(45, 0), spot + const Offset(45, 0)];
+        Future<List<List<int>>> sample() async => [
+          for (final point in points) await _pixel(tester, point),
+        ];
+
+        // Compare with these exact pixels of the visible list, without
+        // assuming its color is ThemeData.scaffoldBackgroundColor.
+        deck.present.value = false;
+        await tester.pumpAndSettle();
+        final background = await sample();
+        expect(background.first, isNot([0, 0, 0, 255]));
+        if (gradient) expect(background.first, isNot(background.last));
+        deck.present.value = true;
+        await tester.pumpAndSettle();
+        final original = await sample();
+        expect(original, isNot(background));
+        await deck.enter(tester);
+        await tester.pumpAndSettle();
+        final gesture = await tester.startGesture(const Offset(1, 400));
+        await gesture.moveBy(const Offset(28, 0));
+        await gesture.moveBy(const Offset(135, 0));
+        await tester.pump();
+        expect(_geometry(tester)!.left, greaterThan(points.last.dx));
+        expect(await sample(), background);
+        await gesture.moveBy(const Offset(180, 0));
+        await gesture.up();
+        await tester.pumpAndSettle();
+        expect(await sample(), original);
+        expect(deck.scroll.offset, 120);
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+    );
+  }
 
   testWidgets(
     'card flight honors reduced motion on first paint and on return',

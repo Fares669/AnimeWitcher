@@ -35,17 +35,6 @@ class _FlightOpacity extends RenderOpacity {
 class _OriginOpacity extends _FlightOpacity {
   Object? activeFlight;
 
-  // Keep the original in layout, but lend its paint to the overlay. A dark
-  // wallpaper, gradient or another poster must never show through this slot.
-  @override
-  void paint(PaintingContext context, Offset offset) {
-    if (activeFlight != null) {
-      context.canvas.drawRect(offset & size, Paint()..color = Colors.black);
-    } else {
-      super.paint(context, offset);
-    }
-  }
-
   // If a keyed card moves while covered, never leave it faded on reattach.
   @override
   void detach() {
@@ -301,7 +290,7 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
           : Curves.easeInOut.transform(animation.value);
       final size = overlay.size;
       // The app's Cupertino edge is physically left even in RTL. Follow the
-      // finger to the right, exposing the black slot. As the page approaches
+      // finger to the right, revealing the list below. As the page approaches
       // its card, ease the same translation back to zero. At both ends this
       // matches the non-interactive path exactly, including cancellation.
       final shift = dragging
@@ -331,6 +320,8 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
           source.attached &&
           source.hasSize &&
           !source.size.isEmpty) {
+        // Let the actual surface (theme, gradient or artwork) show through
+        // the vacated slot. The card keeps its size and paints only in flight.
         source
           ..activeFlight = _owner
           ..opacity = 0;
