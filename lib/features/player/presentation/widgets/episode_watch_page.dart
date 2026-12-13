@@ -24,6 +24,7 @@ import '../../../details/presentation/widgets/episode_selection_dock.dart';
 import '../../../library/presentation/history_provider.dart';
 import '../episode_navigation.dart';
 import '../player_episode_rows.dart';
+import 'episode_startup_artwork.dart';
 
 /// Use the app's physical-left Cupertino route transition, not a second
 /// drag recognizer over the video. A short/cancelled swipe never commits
@@ -390,23 +391,27 @@ class _WatchStageState extends State<_WatchStage>
             ),
           ),
         );
+        final display = widget.expanded ? full : inline;
         final target = widget.displayTarget;
         final measurement = target == null
             ? null
             : Positioned.fromRect(
                 key: const ValueKey('episode-display-slot'),
-                rect: widget.expanded ? full : inline,
+                rect: display,
                 child: target,
               );
         return AnimatedBuilder(
           animation: _motion,
-          child: MediaQuery.removePadding(
-            context: context,
-            removeTop: !widget.expanded,
-            removeLeft: !widget.expanded,
-            removeRight: !widget.expanded,
-            removeBottom: !widget.expanded,
-            child: widget.player,
+          child: EpisodeArtworkViewport(
+            width: display.width,
+            child: MediaQuery.removePadding(
+              context: context,
+              removeTop: !widget.expanded,
+              removeLeft: !widget.expanded,
+              removeRight: !widget.expanded,
+              removeBottom: !widget.expanded,
+              child: widget.player,
+            ),
           ),
           builder: (context, player) {
             final t = Curves.easeInOut.transform(_motion.value);

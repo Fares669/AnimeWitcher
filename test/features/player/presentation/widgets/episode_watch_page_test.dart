@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/core/theme/app_theme.dart';
+import 'package:animewitcher/core/utils/artwork_quality.dart';
 import 'package:animewitcher/features/comments/presentation/animewitcher_comments_screen.dart';
 import 'package:animewitcher/features/details/presentation/details_controller.dart';
 import 'package:animewitcher/features/details/presentation/download_launcher.dart';
@@ -10,9 +11,11 @@ import 'package:animewitcher/features/details/presentation/downloaded_file_provi
 import 'package:animewitcher/features/details/presentation/widgets/episode_card.dart';
 import 'package:animewitcher/features/library/presentation/downloads_provider.dart';
 import 'package:animewitcher/features/library/presentation/history_provider.dart';
+import 'package:animewitcher/features/player/presentation/widgets/episode_startup_artwork.dart';
 import 'package:animewitcher/features/player/presentation/widgets/episode_watch_page.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/shared/widgets/card_flight.dart';
+import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show RenderOpacity;
@@ -149,6 +152,83 @@ class _MotionDetails extends DetailsController {
 }
 
 void main() {
+  testWidgets(
+    'startup image uses only the target width throughout fullscreen motion',
+    (tester) async {
+      const cutout = FakeViewPadding(left: 44, right: 44);
+      tester.view
+        ..physicalSize = const Size(844, 390)
+        ..devicePixelRatio = 1
+        ..padding = cutout
+        ..viewPadding = cutout;
+      addTearDown(tester.view.reset);
+      final old = highQualityArtwork.value;
+      highQualityArtwork.value = true;
+      addTearDown(() => highQualityArtwork.value = old);
+      const url = 'https://example.test/episode-still.jpg';
+      final image = (await tester.runAsync(
+        () => createTestImage(cache: false),
+      ))!;
+      for (final width in [960, 1024, 1088, 756]) {
+        final key = await ResizeImage.resizeIfNeeded(
+          width,
+          null,
+          const CachedNetworkImageProvider(url),
+        ).obtainKey(ImageConfiguration.empty);
+        imageCache.putIfAbsent(
+          key,
+          () => OneFrameImageStreamCompleter(
+            SynchronousFuture(ImageInfo(image: image.clone())),
+          ),
+        );
+        addTearDown(() => imageCache.evict(key));
+      }
+      image.dispose();
+      final expanded = ValueNotifier(false);
+      addTearDown(expanded.dispose);
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [storageServiceProvider.overrideWithValue(_Storage())],
+          child: MaterialApp(
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            home: ValueListenableBuilder<bool>(
+              valueListenable: expanded,
+              builder: (_, full, _) => EpisodeWatchPage(
+                item: MultimediaItem(
+                  title: 'Fixture',
+                  url: 'fixture',
+                  posterUrl: '',
+                ),
+                episodes: const [],
+                current: null,
+                expanded: full,
+                player: const EpisodeStartupArtwork(still: url, fallback: null),
+                onPlay: (_) {},
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final art = find.byType(CachedNetworkImage);
+      for (final full in [true, false]) {
+        expanded.value = full;
+        await tester.pump();
+        final first = tester.widget<CachedNetworkImage>(art);
+        expect(first.memCacheWidth, full ? 1088 : 960);
+        for (var i = 0; i < 6; i++) {
+          await tester.pump(const Duration(milliseconds: 35));
+          expect(tester.widget(art), same(first));
+        }
+        await tester.pumpAndSettle();
+      }
+      highQualityArtwork.value = false;
+      await tester.pump();
+      expect(tester.widget<CachedNetworkImage>(art).memCacheWidth, 756);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets('episode fullscreen opens and closes around one live surface', (
     tester,
   ) async {
