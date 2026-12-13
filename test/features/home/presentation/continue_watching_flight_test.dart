@@ -1,0 +1,519 @@
+import 'dart:io';
+
+import 'package:animewitcher/core/account/animewitcher_comment_models.dart'
+    show animeWitcherNativeProviderId;
+import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
+import 'package:animewitcher/core/extensions/base_provider.dart';
+import 'package:animewitcher/core/extensions/extension_manager.dart';
+import 'package:animewitcher/core/extensions/providers/animewitcher_native_provider.dart';
+import 'package:animewitcher/core/providers/device_info_provider.dart';
+import 'package:animewitcher/core/router/app_router.dart';
+import 'package:animewitcher/core/storage/settings_repository.dart';
+import 'package:animewitcher/core/storage/storage_service.dart';
+import 'package:animewitcher/core/theme/app_theme.dart';
+import 'package:animewitcher/features/details/presentation/downloaded_file_provider.dart';
+import 'package:animewitcher/features/home/presentation/home_provider.dart';
+import 'package:animewitcher/features/home/presentation/home_state.dart';
+import 'package:animewitcher/features/home/presentation/widgets/continue_watching_card.dart';
+import 'package:animewitcher/features/library/presentation/downloads_provider.dart';
+import 'package:animewitcher/features/library/presentation/history_provider.dart';
+import 'package:animewitcher/features/player/presentation/widgets/episode_watch_page.dart';
+import 'package:animewitcher/features/search/data/mal_rankings.dart';
+import 'package:animewitcher/features/settings/presentation/player_settings_provider.dart';
+import 'package:animewitcher/l10n/generated/app_localizations.dart';
+import 'package:animewitcher/shared/widgets/card_flight.dart';
+import 'package:animewitcher/shared/widgets/paged_rail.dart';
+import 'package:dio/dio.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderOpacity;
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
+
+import '../../../support/arabic_surface_capture.dart';
+import '../../../support/memory_storage_service.dart';
+
+class _Local extends MemoryStorageService {
+  @override
+  List<Map<String, dynamic>> getWatchHistory() => const [];
+
+  @override
+  int getEpisodePosition(
+    String url, {
+    String? mainUrl,
+    int? season,
+    int? episode,
+  }) => 0;
+
+  @override
+  int getEpisodeDuration(
+    String url, {
+    String? mainUrl,
+    int? season,
+    int? episode,
+  }) => 0;
+}
+
+class _Settings extends PlayerSettingsNotifier {
+  @override
+  Future<PlayerSettings> build() async => const PlayerSettings();
+}
+
+class _Catalogue extends HomeData {
+  @override
+  HomeState build() => const HomeSuccess({});
+}
+
+class _Resume extends ContinueWatchingNotifier {
+  _Resume(this.rows);
+  final List<HistoryItem> rows;
+
+  @override
+  List<HistoryItem> build() => rows;
+
+  void publish(List<HistoryItem> rows) => state = rows;
+}
+
+class _Files extends DownloadedFiles {
+  @override
+  Map<String, File?> build() => const {};
+
+  @override
+  Future<File?> resolveFileForTrackingUrl(
+    String trackingUrl, {
+    required MultimediaItem item,
+    Episode? episode,
+  }) async => File('/tmp/fixture.mp4');
+
+  @override
+  Future<void> checkFile(MultimediaItem item, {Episode? episode}) async {}
+}
+
+class _Downloads extends DownloadsNotifier {
+  @override
+  Future<List<DownloadItem>> build() async => [];
+}
+
+class _History extends WatchHistory {
+  @override
+  List<HistoryItem> build() => [];
+
+  @override
+  Future<void> recordOpened(
+    MultimediaItem item, {
+    String? lastEpisodeUrl,
+    int? season,
+    int? episode,
+    String? episodeTitle,
+    String? episodeServerName,
+    String? episodeServerNumber,
+    String? episodePosterUrl,
+  }) async {}
+}
+
+// Keep the real page, typed route, launcher and rail, but never start a renderer.
+class _Video extends PlayerRoute {
+  const _Video({required super.$extra});
+
+  @override
+  Widget build(BuildContext context, GoRouterState state) => EpisodeWatchPage(
+    item: $extra.item,
+    current: $extra.episode,
+    episodes: $extra.item.episodes!,
+    expanded: false,
+    onPlay: (_) {},
+    player: const ColoredBox(
+      color: Color(0xff14629c),
+      child: Center(child: Icon(Icons.play_arrow, size: 56)),
+    ),
+  );
+}
+
+HistoryItem _entry(
+  String title, {
+  int episode = 9,
+  int? season = 1,
+  int position = 20,
+  String? url,
+  String? tracking,
+  String provider = animeWitcherNativeProviderId,
+}) => HistoryItem(
+  item: MultimediaItem(
+    title: title,
+    url: url ?? 'https://animewitcher.com/watch/$title',
+    posterUrl: '',
+    provider: provider,
+    contentType: MultimediaContentType.anime,
+  ),
+  position: position,
+  duration: 100,
+  timestamp: position,
+  episode: episode,
+  season: season,
+  lastEpisodeUrl: tracking ?? '$title|$episode',
+  episodeServerName: 'الحلقة $episode',
+);
+
+const _screen = ValueKey('home-flight');
+const _phone = Size(428, 926);
+const _title = 'القناع';
+final _neighbor = _entry('الجسر', episode: 7);
+final _target = _entry(_title);
+final _updated = _entry(_title, position: 72);
+
+class _Journey {
+  _Journey([List<HistoryItem>? initial])
+    : feed = _Resume(initial ?? [_neighbor, _target]);
+  final _Resume feed;
+  late ScrollController scroll;
+
+  Future<void> open(WidgetTester t) async {
+    final visible = t.getRect(_face(_title)).intersect(Offset.zero & _phone);
+    await t.tapAt(visible.center);
+    await t.idle();
+    await t.pump();
+    await t.pump();
+    expect(
+      t.widget<EpisodeWatchPage>(find.byType(EpisodeWatchPage)).current!.url,
+      _target.lastEpisodeUrl,
+    );
+  }
+
+  Future<void> mount(WidgetTester t, {bool reduced = false}) async {
+    t.view.physicalSize = _phone;
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    await t.runAsync(loadArabicSurfaceFonts);
+    final storage = _Local();
+    final source = AnimeWitcherNativeProvider(
+      Dio(),
+      SettingsRepository(storage),
+    );
+    final router = GoRouter(
+      routes: [
+        GoRoute(path: '/', pageBuilder: const HomeRoute().buildPage),
+        GoRoute(
+          path: '/player',
+          pageBuilder: (context, state) =>
+              _Video($extra: state.extra! as PlayerRouteExtra)
+                  .buildPage(context, state),
+        ),
+      ],
+    );
+    addTearDown(router.dispose);
+    await t.pumpWidget(
+      ProviderScope(
+        overrides: [
+          storageServiceProvider.overrideWithValue(storage),
+          homeDataProvider.overrideWith(_Catalogue.new),
+          activeProviderProvider.overrideWithValue(source),
+          extensionManagerProvider.overrideWithValue([source]),
+          homeMalRankingPageProvider.overrideWith(
+            (_, _) async => const ProviderMediaPage(
+              items: [],
+              nextOffset: 0,
+              hasMore: false,
+            ),
+          ),
+          deviceProfileProvider.overrideWith(
+            (_) async => const DeviceProfile(),
+          ),
+          downloadsProvider.overrideWith(_Downloads.new),
+          downloadedFilesProvider.overrideWith(_Files.new),
+          watchHistoryProvider.overrideWith(_History.new),
+          continueWatchingProvider.overrideWith(() => feed),
+          playerSettingsProvider.overrideWith(_Settings.new),
+        ],
+        child: RepaintBoundary(
+          key: _screen,
+          child: MaterialApp.router(
+            debugShowCheckedModeBanner: false,
+            routerConfig: router,
+            theme: AppTheme.createPaletteTheme(AppTheme.amberPalette)
+                .copyWith(platform: TargetPlatform.iOS),
+            locale: const Locale('ar'),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            builder: (context, child) => MediaQuery(
+              data: MediaQuery.of(context).copyWith(
+                disableAnimations: reduced,
+                viewPadding: const EdgeInsets.only(top: 47),
+              ),
+              child: child!,
+            ),
+          ),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    scroll = t.widget<PagedRail>(find.byType(PagedRail)).controller!;
+  }
+}
+
+Finder _face(String title) => find.descendant(
+  of: find.byWidgetPredicate(
+    (w) => w is ContinueWatchingCard && w.historyItem.item.title == title,
+    skipOffstage: false,
+  ),
+  matching: find.byType(CardFlightSource, skipOffstage: false),
+  skipOffstage: false,
+);
+
+Rect? _clip(WidgetTester t) {
+  final frame = find.byKey(const ValueKey('card-flight-clip'));
+  if (frame.evaluate().isEmpty) return null;
+  return t
+      .widget<ClipRRect>(frame)
+      .clipper
+      ?.getClip(t.getSize(frame))
+      .outerRect;
+}
+
+enum _Reorder {
+  opening,
+  covered,
+  sameFrame,
+  returning,
+  repeated,
+  quickBack,
+  partiallyVisible,
+  enriched,
+}
+
+void main() {
+  for (final mode in _Reorder.values) {
+    testWidgets('Home resume: RTL return follows the episode ($mode)', (
+      t,
+    ) async {
+      final cloud = mode == _Reorder.enriched;
+      final j = _Journey([
+        _neighbor,
+        if (cloud)
+          _entry(
+            _title,
+            season: null,
+            url: 'https://www.animewitcher.com/watch/$_title?from=home',
+          )
+        else
+          _target,
+      ]);
+      await j.mount(t);
+      final offset = mode == _Reorder.partiallyVisible ? 170.0 : 0.0;
+      if (offset > 0) {
+        j.scroll.jumpTo(offset);
+        await t.pumpAndSettle();
+      }
+      final source = _face(_title);
+      final other = _face(_neighbor.item.title);
+      final node = t.renderObject<RenderOpacity>(source);
+      final peer = t.renderObject<RenderOpacity>(other);
+      final screen = Offset.zero & _phone;
+      final left = t.getRect(source).intersect(screen);
+      final right = t.getRect(other).intersect(screen);
+      expect(left.center.dx, lessThan(right.center.dx));
+      if (mode == _Reorder.covered) {
+        await captureArabicSurface(t, _screen, 'home-start');
+      }
+      await j.open(t);
+      expect(_clip(t), left);
+      await t.pump(const Duration(milliseconds: 64));
+      expect(node.opacity, 0);
+      expect(peer.opacity, 1);
+
+      void promote() => j.feed.publish([_updated, _neighbor]);
+      if (mode == _Reorder.opening || mode == _Reorder.quickBack) {
+        promote();
+        await t.pump(const Duration(milliseconds: 16));
+      }
+      final quick = mode == _Reorder.quickBack;
+      if (!quick) await t.pumpAndSettle();
+      if (mode == _Reorder.sameFrame ||
+          mode == _Reorder.covered ||
+          mode == _Reorder.partiallyVisible ||
+          cloud) {
+        promote();
+        if (mode != _Reorder.sameFrame) {
+          await t.pump(const Duration(milliseconds: 32));
+        }
+      }
+      await t.binding.handlePopRoute();
+      await t.pump();
+      final samples = <Rect>[];
+      for (var frame = 1; frame <= 31; frame++) {
+        await t.pump(const Duration(milliseconds: 8));
+        final clip = _clip(t);
+        if (clip == null) break;
+        samples.add(clip);
+        if (frame == 8 &&
+            (mode == _Reorder.returning || mode == _Reorder.repeated)) {
+          promote();
+        }
+        if (mode == _Reorder.repeated) {
+          if (frame == 12) j.feed.publish([_neighbor, _target]);
+          if (frame == 16) promote();
+        }
+        if (mode == _Reorder.covered && frame == 25) {
+          await captureArabicSurface(t, _screen, 'home-return');
+        }
+        if (frame == 25) {
+          expect(node.opacity, 0);
+          expect(peer.opacity, 1);
+          expect(
+            find.byKey(const ValueKey('card-flight-lift')),
+            findsOneWidget,
+          );
+        }
+      }
+      expect(samples.length, greaterThan(3));
+      final maxStep = [
+        for (var i = 1; i < samples.length; i++)
+          (samples[i].center.dx - samples[i - 1].center.dx).abs(),
+      ].reduce((a, b) => a > b ? a : b);
+      debugPrint(
+        '$mode start=$left end=${samples.last} expected=$right maxStep=$maxStep',
+      );
+      expect(maxStep, lessThan(quick ? 60 : 38));
+      expect(samples.last.center.dx, closeTo(right.center.dx, 3));
+      expect(samples.last.width, closeTo(right.width, 4));
+      await t.pumpAndSettle();
+      expect(t.getRect(source).intersect(screen), right);
+      expect(t.renderObject(source), same(node));
+      expect(t.renderObject(other), same(peer));
+      expect(node.opacity, 1);
+      expect(peer.opacity, 1);
+      expect(j.scroll.offset, offset);
+      final row = t.widget<ContinueWatchingCard>(
+        find.byType(ContinueWatchingCard).first,
+      );
+      expect(row.historyItem.progress, .72);
+      if (mode == _Reorder.covered) {
+        await captureArabicSurface(t, _screen, 'home-settled');
+      }
+    });
+  }
+
+  for (final (reason, replacement) in <(String, List<HistoryItem>)>[
+    ('removed', [_neighbor]),
+    (
+      'different episode URL',
+      [_entry(_title, tracking: 'different|9'), _neighbor],
+    ),
+    (
+      'different work',
+      [_entry(_title, url: 'https://animewitcher.com/watch/else'), _neighbor],
+    ),
+    ('different episode', [_entry(_title, episode: 10), _neighbor]),
+    (
+      'reused tracking URL',
+      [
+        _entry(_title, episode: 10, tracking: _target.lastEpisodeUrl),
+        _neighbor,
+      ],
+    ),
+    ('different season', [_entry(_title, season: 2), _neighbor]),
+    ('different provider', [_entry(_title, provider: 'another'), _neighbor]),
+    ('ambiguous duplicates', [_target, _updated, _neighbor]),
+    (
+      'offscreen',
+      [_neighbor, for (var i = 0; i < 8; i++) _entry('عمل $i'), _updated],
+    ),
+  ]) {
+    testWidgets('Home resume: no stale landing after $reason', (t) async {
+      final j = _Journey();
+      await j.mount(t);
+      final node = t.renderObject<RenderOpacity>(_face(_title));
+      final peer = t.renderObject<RenderOpacity>(_face(_neighbor.item.title));
+      await j.open(t);
+      await t.pumpAndSettle();
+      j.feed.publish(replacement);
+      await t.binding.handlePopRoute();
+      await t.pump();
+      for (var i = 0; i < 12; i++) {
+        await t.pump(const Duration(milliseconds: 16));
+      }
+      expect(_clip(t), isNull);
+      expect(node.attached, isFalse);
+      expect(peer.opacity, 1);
+      expect(find.byKey(const ValueKey('card-flight-lift')), findsNothing);
+      await t.pumpAndSettle();
+      expect(j.scroll.offset, 0);
+      expect(find.byType(EpisodeWatchPage), findsNothing);
+      expect(t.takeException(), isNull);
+    });
+  }
+
+  testWidgets(
+    'Home resume: losing the episode mid-return never borrows its successor',
+    (t) async {
+      final j = _Journey();
+      await j.mount(t);
+      await j.open(t);
+      await t.pumpAndSettle();
+      j.feed.publish([_updated, _neighbor]);
+      await t.binding.handlePopRoute();
+      await t.pump();
+      for (var i = 0; i < 8; i++) {
+        await t.pump(const Duration(milliseconds: 16));
+      }
+      final before = _clip(t)!;
+      j.feed.publish([_entry(_title, episode: 10), _neighbor]);
+      for (var i = 0; i < 7; i++) {
+        await t.pump(const Duration(milliseconds: 16));
+        final clip = _clip(t)!;
+        expect(clip.width, lessThanOrEqualTo(before.width));
+        expect(clip.height, lessThanOrEqualTo(before.height));
+        expect(t.renderObject<RenderOpacity>(_face(_title)).opacity, 1);
+        expect(find.byKey(const ValueKey('card-flight-lift')), findsNothing);
+      }
+      final page = t.widget<Transform>(
+        find.byKey(const ValueKey('card-flight-page')),
+      );
+      expect((page.child! as Opacity).opacity, 0);
+      await t.pumpAndSettle();
+      expect(find.text('الحلقة 10'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'Home resume: a distant promotion keeps the existing scrolled viewport',
+    (t) async {
+      final others = [for (var i = 0; i < 16; i++) _entry('عمل $i')];
+      final j = _Journey([...others.take(10), _target, ...others.skip(10)]);
+      await j.mount(t);
+      final stride = t.widget<PagedRail>(find.byType(PagedRail)).itemExtent;
+      j.scroll.jumpTo(stride * 10);
+      await t.pumpAndSettle();
+      await j.open(t);
+      await t.pumpAndSettle();
+      j.feed.publish([_updated, ...others]);
+      await t.binding.handlePopRoute();
+      await t.pump();
+      for (var i = 0; i < 12; i++) {
+        await t.pump(const Duration(milliseconds: 16));
+      }
+      expect(_clip(t), isNull);
+      await t.pumpAndSettle();
+      expect(j.scroll.offset, stride * 10);
+      expect(_face(_title), findsNothing);
+      expect(t.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'Home resume: Reduce Motion still refreshes and restores the card',
+    (t) async {
+      final j = _Journey();
+      await j.mount(t, reduced: true);
+      final node = t.renderObject<RenderOpacity>(_face(_title));
+      await j.open(t);
+      expect(_clip(t), isNull);
+      j.feed.publish([_updated, _neighbor]);
+      await t.binding.handlePopRoute();
+      await t.pumpAndSettle();
+      expect(t.renderObject(_face(_title)), same(node));
+      expect(node.opacity, 1);
+      expect(t.getRect(_face(_title)).center.dx, greaterThan(_phone.width / 2));
+      expect(find.byType(EpisodeWatchPage), findsNothing);
+    },
+  );
+}

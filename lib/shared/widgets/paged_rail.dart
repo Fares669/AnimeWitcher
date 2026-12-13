@@ -27,6 +27,9 @@ class PagedRail extends StatefulWidget {
   /// Builder for each card.
   final IndexedWidgetBuilder itemBuilder;
 
+  /// Locate an existing keyed item after a reorder, excluding separators.
+  final ChildIndexGetter? findItemIndexCallback;
+
   /// Builder for separators between cards. Pass null for a uniform list.
   final IndexedWidgetBuilder? separatorBuilder;
 
@@ -63,6 +66,7 @@ class PagedRail extends StatefulWidget {
     required this.itemExtent,
     required this.itemCount,
     required this.itemBuilder,
+    this.findItemIndexCallback,
     this.separatorBuilder,
     this.padding = EdgeInsets.zero,
     this.controller,
@@ -199,6 +203,7 @@ class _PagedRailState extends State<PagedRail> {
             scrollDirection: Axis.horizontal,
             itemCount: widget.itemCount,
             separatorBuilder: widget.separatorBuilder!,
+            findItemIndexCallback: widget.findItemIndexCallback,
             padding: widget.padding,
             physics: widget.physics,
             reverse: widget.reverse,
@@ -211,6 +216,7 @@ class _PagedRailState extends State<PagedRail> {
             scrollDirection: Axis.horizontal,
             itemCount: widget.itemCount,
             itemExtent: widget.itemExtent,
+            findChildIndexCallback: widget.findItemIndexCallback,
             padding: widget.padding,
             physics: widget.physics,
             reverse: widget.reverse,

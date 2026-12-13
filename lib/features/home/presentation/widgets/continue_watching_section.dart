@@ -3,6 +3,9 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import 'package:animewitcher/core/account/animewitcher_comment_models.dart'
+    show animeWitcherNativeProviderId;
+import 'package:animewitcher/core/account/animewitcher_sync_ids.dart';
 import 'package:animewitcher/core/utils/responsive_breakpoints.dart';
 import 'package:animewitcher/core/extensions/extension_manager.dart';
 import 'package:animewitcher/core/utils/layout_constants.dart';
@@ -38,6 +41,7 @@ class ContinueWatchingSection extends ConsumerStatefulWidget {
 class _ContinueWatchingSectionState
     extends ConsumerState<ContinueWatchingSection> {
   final ScrollController _scrollController = ScrollController();
+  late _ResumeSlots _slots = _ResumeSlots(widget.items);
   bool _clearing = false;
   bool _saving = false;
 
@@ -49,6 +53,9 @@ class _ContinueWatchingSectionState
   @override
   void didUpdateWidget(covariant ContinueWatchingSection oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (identical(oldWidget.items, widget.items)) return;
+    final previous = _slots;
+    _slots = _ResumeSlots(widget.items, previous);
     if (!_scrollController.hasClients ||
         _scrollController.offset <= 0 ||
         oldWidget.items.isEmpty ||
@@ -58,10 +65,7 @@ class _ContinueWatchingSectionState
     }
     // A replacement history should begin at the newest entry, not inherit
     // an unrelated scroll position. Ordinary removals and updates stay put.
-    final previous = oldWidget.items.map(_identity).toSet();
-    if (widget.items.any((entry) => previous.contains(_identity(entry)))) {
-      return;
-    }
+    if (_slots.overlaps(previous)) return;
     final feed = widget.items;
     final priorOffset = _scrollController.offset;
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -213,6 +217,7 @@ class _ContinueWatchingSectionState
                       bottom: 8,
                     ),
                     itemCount: widget.items.length,
+                    findItemIndexCallback: _slots.indexOf,
                     itemBuilder: (context, index) {
                       final historyItem = widget.items[index];
                       // itemExtent hands children TIGHT width constraints, so
@@ -220,9 +225,9 @@ class _ContinueWatchingSectionState
                       // would stretch across the whole stride (losing the
                       // 16px gap). Padding deflates the constraints instead.
                       return Padding(
+                        key: _slots.keys[index],
                         padding: const EdgeInsetsDirectional.only(end: spacing),
                         child: ContinueWatchingCard(
-                          key: ValueKey(_identity(historyItem)),
                           historyItem: historyItem,
                           width: width,
                           isLarge: isLarge,
@@ -237,5 +242,83 @@ class _ContinueWatchingSectionState
         ],
       ),
     );
+  }
+}
+
+// The lazy list moves the outer keyed child. Keeping a key only on the card
+// below Padding would dispose its live paint source at the old index.
+final class _ResumeKey extends LocalKey {
+  _ResumeKey(this.id);
+  final Object id;
+}
+
+final class _ResumeSlots {
+  _ResumeSlots(List<HistoryItem> items, [_ResumeSlots? previous]) {
+    for (final (index, row) in items.indexed) {
+      final item = row.item;
+      final url = item.url.trim();
+      final nativeId = item.provider == animeWitcherNativeProviderId
+          ? AnimeWitcherSyncIds.animeIdFromUrl(url)
+          : null;
+      final tracking = row.lastEpisodeUrl?.trim() ?? '';
+      final id = (
+        item.provider,
+        item.contentType,
+        item.isDubbed,
+        nativeId == null ? url : AnimeWitcherSyncIds.mainUrl(nativeId),
+      );
+      if (url.isEmpty || _positions.containsKey(id)) {
+        // Ambiguous bookmarks aren't safe landing sites. Neither copy may
+        // take over a previous route, even if the labels happen to match.
+        final first = _positions[id];
+        if (first != null) keys[first.index] = UniqueKey();
+        _positions[id] = null;
+        keys.add(UniqueKey());
+        continue;
+      }
+
+      // Synced bookmarks may acquire the missing season/number on playback.
+      // Keep known coordinates across enrichment; some providers reuse URLs.
+      final old = previous?._positions[id];
+      final season = row.season ?? 0;
+      final number = row.episode ?? 0;
+      bool matches(int a, int b) =>
+          a == b || (tracking.isNotEmpty && (a == 0 || b == 0));
+      final reuse =
+          old != null &&
+          matches(season, old.season) &&
+          matches(number, old.number) &&
+          (tracking == old.tracking ||
+              ((tracking.isEmpty || old.tracking.isEmpty) &&
+                  number > 0 &&
+                  number == old.number &&
+                  season > 0 &&
+                  season == old.season));
+      final key = reuse ? old.key : _ResumeKey(id);
+      keys.add(key);
+      _positions[id] = (
+        index: index,
+        key: key,
+        tracking: reuse && tracking.isEmpty ? old.tracking : tracking,
+        season: reuse && season == 0 ? old.season : season,
+        number: reuse && number == 0 ? old.number : number,
+      );
+    }
+  }
+
+  final keys = <Key>[];
+  final _positions =
+      <
+        Object,
+        ({int index, _ResumeKey key, String tracking, int season, int number})?
+      >{};
+
+  bool overlaps(_ResumeSlots old) =>
+      _positions.keys.any(old._positions.containsKey);
+
+  int? indexOf(Key key) {
+    if (key is! _ResumeKey) return null;
+    final entry = _positions[key.id];
+    return entry?.key == key ? entry?.index : null;
   }
 }
