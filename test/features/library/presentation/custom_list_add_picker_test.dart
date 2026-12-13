@@ -106,21 +106,6 @@ class _CatalogFixture extends Fake implements AnimeWitcherProvider {
     limit: limit,
     cancelToken: cancelToken!,
   );
-
-  @override
-  Future<ProviderMediaPage> searchMangaPage(
-    String query,
-    ProviderSearchFilters filters, {
-    int offset = 0,
-    int limit = 30,
-    CancelToken? cancelToken,
-  }) => recording.call(
-    query,
-    kind: CustomListSearchKind.manga,
-    offset: offset,
-    limit: limit,
-    cancelToken: cancelToken!,
-  );
 }
 
 class _RegistryFixture extends ExtensionManager {
@@ -326,28 +311,28 @@ void main() {
     'superseded catalog results and errors cannot overwrite latest search',
     (t) async {
       final oldAnime = Completer<ProviderMediaPage>();
-      final oldManga = Completer<ProviderMediaPage>();
+      final secondOld = Completer<ProviderMediaPage>();
       final pending = Completer<ProviderMediaPage>();
-      final manga = _item('m', 'مانجا جديدة', manga: true);
+      final latest = _item('m', 'أنمي جديد');
       final search = _FixtureSearch(
-        (call) => switch ((call.kind, call.query)) {
-          (CustomListSearchKind.anime, 'قديم') => oldAnime.future,
-          (CustomListSearchKind.manga, 'قديم') => oldManga.future,
-          (CustomListSearchKind.manga, 'جديد') => _page([manga]),
+        (call) => switch (call.query) {
+          'قديم' => oldAnime.future,
+          'وسط' => secondOld.future,
+          'جديد' => _page([latest]),
           _ => pending.future,
         },
       );
       await _open(t, search: search);
+      expect(find.byType(ChoiceChip), findsNothing);
       await _type(t, 'قديم');
-      await t.tap(find.widgetWithText(ChoiceChip, 'مانجا'));
-      await t.pump(const Duration(milliseconds: 310));
+      await _type(t, 'وسط');
       expect(search.calls.first.token.isCancelled, isTrue);
       await _type(t, 'جديد');
       expect(search.calls[1].token.isCancelled, isTrue);
       oldAnime.complete(_page([_item('old', 'قديم غير معروض')]));
-      oldManga.completeError(StateError('retired request'));
+      secondOld.completeError(StateError('retired request'));
       await t.pumpAndSettle();
-      expect(find.text('مانجا جديدة'), findsOneWidget);
+      expect(find.text('أنمي جديد'), findsOneWidget);
       expect(find.text('قديم غير معروض'), findsNothing);
       expect(find.text(_retry), findsNothing);
       await _type(t, 'انتظر');
@@ -609,9 +594,7 @@ void main() {
     await t.pumpAndSettle();
     expect(find.text(_added), findsOneWidget);
     expect(find.text(three.title), findsOneWidget);
-    for (final chip in t.widgetList<ChoiceChip>(find.byType(ChoiceChip))) {
-      expect(chip.labelStyle?.fontFamily, AppTheme.appFontFamily);
-    }
+    expect(find.byType(ChoiceChip), findsNothing);
     const output = String.fromEnvironment('ANIMEWITCHER_PICKER_SCREENSHOT');
     if (output.isEmpty) return;
     await _capture(t, output);

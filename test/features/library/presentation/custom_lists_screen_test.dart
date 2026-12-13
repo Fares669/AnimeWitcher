@@ -10,6 +10,7 @@ import 'package:animewitcher/core/services/artwork_fallback_service.dart';
 import 'package:animewitcher/core/storage/library_category.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/core/theme/app_theme.dart';
+import 'package:animewitcher/features/library/domain/custom_library_list.dart';
 import 'package:animewitcher/features/library/presentation/custom_lists_provider.dart';
 import 'package:animewitcher/features/library/presentation/history_provider.dart';
 import 'package:animewitcher/features/library/presentation/library_media_kind.dart';
@@ -33,7 +34,7 @@ const _capture = ValueKey<String>('custom-library-fixture');
 const _listName = 'عطلة الأسبوع';
 const _description = 'رحلات وأصدقاء ونهاية أسبوع هادئة';
 const _animeName = 'رحلة إلى مدينة الجبال';
-const _mangaName = 'دفتر الرسائل القديم';
+const _secondAnimeName = 'أغنية البحر الهادئ';
 const _builtinName = 'عنوان في المفضلة الأصلية';
 const _iphone = TargetPlatformVariant(<TargetPlatform>{TargetPlatform.iOS});
 
@@ -168,6 +169,7 @@ Future<({ProviderContainer container, _Memory memory})> _open(
   TextDirection? textDirection,
   double textScale = 1,
   Brightness brightness = Brightness.dark,
+  ThemeData? themeOverride,
   Future<void>? searchGate,
 }) async {
   final memory = _Memory();
@@ -225,13 +227,10 @@ Future<({ProviderContainer container, _Memory memory})> _open(
                   if (searchGate != null) await searchGate;
                   return ProviderMediaPage(
                     items: [
-                      kind == CustomListSearchKind.anime
-                          ? _fakeTitle(_animeName, 'watch/fictional-mountain')
-                          : _fakeTitle(
-                              _mangaName,
-                              'manga/fictional-notebook',
-                              manga: true,
-                            ),
+                      if (query.contains('بحر'))
+                        _fakeTitle(_secondAnimeName, 'watch/fictional-sea')
+                      else
+                        _fakeTitle(_animeName, 'watch/fictional-mountain'),
                     ],
                     nextOffset: 1,
                     hasMore: false,
@@ -244,9 +243,11 @@ Future<({ProviderContainer container, _Memory memory})> _open(
         locale: locale,
         localizationsDelegates: AppLocalizations.localizationsDelegates,
         supportedLocales: AppLocalizations.supportedLocales,
-        theme: brightness == Brightness.dark
-            ? AppTheme.createDarkTheme(null)
-            : AppTheme.createLightTheme(null),
+        theme:
+            themeOverride ??
+            (brightness == Brightness.dark
+                ? AppTheme.createDarkTheme(null)
+                : AppTheme.createLightTheme(null)),
         builder: (context, child) {
           Widget surface = child!;
           if (textDirection != null) {
@@ -498,7 +499,7 @@ void main() {
       await _newList(t, 'مانجا خفيفة', description: 'قراءة قبل النوم');
       await _tap(t, find.text(_listName));
       expect(find.text(_description), findsOneWidget);
-      expect(find.text('عدد العناوين: 0'), findsOneWidget);
+      expect(find.text('عدد الأنميات: 0'), findsOneWidget);
       expect(find.text('القائمة فارغة'), findsOneWidget);
 
       await _tap(t, _action('custom-list-add-title'));
@@ -512,20 +513,21 @@ void main() {
       await captureArabicSurface(t, _capture, 'custom-lists-picker');
       await _tap(t, find.widgetWithText(FilledButton, 'إضافة'));
       expect(find.text('مضاف'), findsOneWidget);
-      await _tap(t, find.widgetWithText(ChoiceChip, 'مانجا'));
+      expect(find.byType(ChoiceChip), findsNothing);
+      await t.enterText(search, 'بحر');
       await t.pump(const Duration(milliseconds: 310));
       await t.pumpAndSettle();
-      expect(find.text(_mangaName).hitTestable(), findsOneWidget);
+      expect(find.text(_secondAnimeName).hitTestable(), findsOneWidget);
       await _tap(t, find.widgetWithText(FilledButton, 'إضافة'));
       expect(find.text('مضاف'), findsOneWidget);
       await _tap(t, close);
-      expect(find.text('عدد العناوين: 2'), findsOneWidget);
+      expect(find.text('عدد الأنميات: 2'), findsOneWidget);
       expect(find.text(_animeName).hitTestable(), findsOneWidget);
-      expect(find.text(_mangaName).hitTestable(), findsOneWidget);
+      expect(find.text(_secondAnimeName).hitTestable(), findsOneWidget);
       await captureArabicSurface(t, _capture, 'custom-lists-contents');
       await _back(t);
       expect(
-        find.textContaining('عدد العناوين: 2').hitTestable(),
+        find.textContaining('عدد الأنميات: 2').hitTestable(),
         findsOneWidget,
       );
       _expectForwardChevron(t, _listName, TextDirection.rtl);
@@ -552,8 +554,8 @@ void main() {
       await _tap(t, find.byTooltip('إزالة $_animeName'));
       await _tap(t, _action('custom-list-confirm-action'));
       expect(find.text(_animeName), findsNothing);
-      expect(find.text(_mangaName), findsOneWidget);
-      expect(find.text('عدد العناوين: 1'), findsOneWidget);
+      expect(find.text(_secondAnimeName), findsOneWidget);
+      expect(find.text('عدد الأنميات: 1'), findsOneWidget);
 
       await _tap(t, _action('custom-list-actions'));
       await _tap(t, find.text('حذف القائمة'));
@@ -677,7 +679,7 @@ void main() {
       await _tap(t, find.widgetWithText(FilledButton, 'Save'));
 
       _expectForwardChevron(t, name, TextDirection.ltr);
-      expect(find.text('Titles: 0 · $description'), findsOneWidget);
+      expect(find.text('Anime count: 0 · $description'), findsOneWidget);
       await _tap(t, find.text(name));
       expect(find.text('Custom list'), findsOneWidget);
       expect(find.text('This list is empty'), findsOneWidget);
@@ -688,18 +690,18 @@ void main() {
         name,
       );
 
-      await _tap(t, find.widgetWithText(FloatingActionButton, 'Add a title'));
+      await _tap(t, find.widgetWithText(FloatingActionButton, 'Add anime'));
       await t.enterText(_action('custom-list-title-query'), 'mountain');
       await t.pump(const Duration(milliseconds: 310));
       await t.pumpAndSettle();
       await _tap(t, find.widgetWithText(FilledButton, 'Add'));
       expect(find.text('Added'), findsOneWidget);
       await _tap(t, find.byTooltip('Close'));
-      expect(find.text('Titles: 1'), findsOneWidget);
+      expect(find.text('Anime count: 1'), findsOneWidget);
       expect(find.text('Anime'), findsOneWidget);
       final remove = find.byTooltip('Remove $_animeName');
       await _tap(t, remove);
-      expect(find.text('Remove title?'), findsOneWidget);
+      expect(find.text('Remove anime?'), findsOneWidget);
       await _tap(t, find.text('Cancel'));
       expect(find.text(_animeName), findsOneWidget);
 
@@ -841,7 +843,7 @@ void main() {
       final tile = find.widgetWithText(ListTile, name);
       final lead = find.descendant(
         of: tile,
-        matching: find.byIcon(Icons.collections_bookmark_outlined),
+        matching: find.byType(CustomListCoverView),
       );
       expect(t.getSize(lead).shortestSide, greaterThanOrEqualTo(20));
       if (ar) {
@@ -914,16 +916,20 @@ void main() {
       await _tap(t, close);
       await captureArabicSurface(t, _capture, '$mode-compact-contents');
 
-      final count = find.text(ar ? 'عدد العناوين: 1' : 'Titles: 1');
+      final count = find.text(ar ? 'عدد الأنميات: 1' : 'Anime count: 1');
       final countColor = t
           .renderObject<RenderParagraph>(count)
           .text
           .style!
           .color!;
+      final countCard = t.widget<Card>(
+        find.ancestor(of: count, matching: find.byType(Card)).first,
+      );
       final countTheme = Theme.of(t.element(count));
       final countContrast = _contrast(
         countColor,
-        countTheme.cardTheme.color ??
+        countCard.color ??
+            countTheme.cardTheme.color ??
             countTheme.colorScheme.surfaceContainerLow,
       );
       expect(countContrast, greaterThanOrEqualTo(4.5));
@@ -987,6 +993,45 @@ void main() {
       }
       await _tap(t, create);
       expect(_action('custom-list-name'), findsOneWidget);
+      expect(t.takeException(), isNull);
+    },
+    variant: _iphone,
+  );
+
+  testWidgets(
+    'Custom lists cover picker and Ocean theme tint FAB and cards in distinct shades',
+    (t) async {
+      final oceanTheme = AppTheme.createPaletteTheme(AppTheme.oceanPalette);
+      final fx = await _open(t, themeOverride: oceanTheme);
+      await _tap(t, _action('open-custom-lists'));
+      await _tap(t, _action('custom-list-create'));
+
+      // Choose the Action preset cover (style 2) from the cover picker dialog.
+      await _tap(t, _action('custom-list-cover-picker'));
+      expect(find.text('اختيار غلاف'), findsWidgets);
+      expect(find.text('الأكشن'), findsOneWidget);
+      await _tap(t, _action('custom-list-cover-style-2'));
+      await t.enterText(_action('custom-list-name'), 'مفضلة الأكشن');
+      await _tap(t, _action('custom-list-save'));
+
+      final saved = fx.container.read(customListsProvider).requireValue.single;
+      expect(saved.cover, CustomListCover.preset(2));
+      expect(find.text('عدد الأنميات: 0'), findsOneWidget);
+
+      final fab = t.widget<FloatingActionButton>(_action('custom-list-create'));
+      expect(fab.backgroundColor, AppTheme.oceanPalette.accent);
+      expect(fab.backgroundColor, isNot(AppTheme.animeWitcherAccent));
+      expect(fab.foregroundColor, AppTheme.oceanPalette.onAccent);
+
+      final card = t.widget<Card>(
+        find
+            .ancestor(of: find.text('مفضلة الأكشن'), matching: find.byType(Card))
+            .first,
+      );
+      expect(card.color, isNotNull);
+      expect(card.color, isNot(const Color(0xFF000000)));
+      expect(card.color, isNot(oceanTheme.scaffoldBackgroundColor));
+      expect(card.color, isNot(fab.backgroundColor));
       expect(t.takeException(), isNull);
     },
     variant: _iphone,

@@ -142,6 +142,21 @@ void main() {
         reason: '${style.name}: slider thumb',
       );
       expect(
+        theme.floatingActionButtonTheme.backgroundColor,
+        palette.accent,
+        reason: '${style.name}: FAB background',
+      );
+      expect(
+        theme.floatingActionButtonTheme.foregroundColor,
+        palette.onAccent,
+        reason: '${style.name}: FAB foreground',
+      );
+      expect(
+        theme.cardTheme.color,
+        palette.surface,
+        reason: '${style.name}: card surface',
+      );
+      expect(
         theme.textSelectionTheme.cursorColor,
         palette.accent,
         reason: '${style.name}: text caret',

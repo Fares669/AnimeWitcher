@@ -65,7 +65,7 @@ final class _Account extends AnimeWitcherAccountService {
 }
 
 final class _Details extends DetailsController {
-  _Details(this.item);
+  _Details(this.item, {this.trailers = const <Trailer>[]});
   final MultimediaItem item;
 
   @override
@@ -74,12 +74,14 @@ final class _Details extends DetailsController {
     details: AsyncData(item),
     episodes: const AsyncData(<Episode>[]),
     cast: const AsyncData(<Actor>[]),
-    trailers: const AsyncData(<Trailer>[]),
+    trailers: AsyncData(trailers),
     related: const AsyncData(<MultimediaItem>[]),
     recommendations: const AsyncData(<MultimediaItem>[]),
     basicDetailsResolved: true,
     nextAiringResolved: true,
   );
+
+  final List<Trailer> trailers;
 
   @override
   Future<void> loadDetails(
@@ -96,6 +98,7 @@ Future<_Account> _openDetails(
   bool light = false,
   ThemeData? theme,
   LibraryMembership? initial = _watching,
+  List<Trailer> trailers = const <Trailer>[],
 }) async {
   tester.view
     ..physicalSize = Size(width, 830)
@@ -137,7 +140,7 @@ Future<_Account> _openDetails(
           throw StateError('Details must not initialize the shelf');
         }),
         detailsControllerProvider(anime.url)
-            .overrideWith(() => _Details(anime)),
+            .overrideWith(() => _Details(anime, trailers: trailers)),
       ],
       child: RepaintBoundary(
         key: _boundary,
@@ -421,6 +424,30 @@ void main() {
       expect(account.targetedReads, 1);
       expect(tester.takeException(), isNull);
       await _capture(tester, 'ar-dark-375-retry');
+    },
+  );
+
+  testWidgets(
+    '390pt phone keeps list pill and all five utility actions on one row',
+    (tester) async {
+      await _openDetails(
+        tester,
+        width: 390,
+        trailers: [
+          Trailer(url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ'),
+        ],
+      );
+      _expectFullLabel(tester, 'أشاهده حاليًا');
+      final pill = find.byType(DetailsHeroLibraryMenu);
+      final heart = find.byType(DetailsHeroFavoriteButton);
+      final comments = find.byTooltip('التعليقات');
+      final report = find.byTooltip('الإبلاغ عن مشكلة');
+      final rowY = tester.getCenter(pill).dy;
+      expect(tester.getCenter(heart).dy, closeTo(rowY, 0.5));
+      expect(tester.getCenter(comments).dy, closeTo(rowY, 0.5));
+      expect(tester.getCenter(report).dy, closeTo(rowY, 0.5));
+      expect(tester.getSize(pill).width, lessThanOrEqualTo(150));
+      expect(tester.takeException(), isNull);
     },
   );
 }

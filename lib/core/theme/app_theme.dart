@@ -368,6 +368,11 @@ class AppTheme {
         thumbColor: p.accent,
         overlayColor: p.accent.withValues(alpha: 0.12),
       ),
+      floatingActionButtonTheme: FloatingActionButtonThemeData(
+        backgroundColor: p.accent,
+        foregroundColor: p.onAccent,
+      ),
+      cardTheme: base.cardTheme.copyWith(color: p.surface),
       splashColor: p.accent.withValues(alpha: 0.10),
       hoverColor: p.accent.withValues(alpha: 0.06),
       highlightColor: p.accent.withValues(alpha: 0.05),

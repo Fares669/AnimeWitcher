@@ -18,8 +18,8 @@ import '../../../../shared/widgets/fallback_poster_image.dart';
 import '../../../../shared/widgets/poster_plate.dart';
 import '../library_lists.dart' show libraryForegroundAccent;
 
-/// The two title catalogs backed by the AnimeWitcher provider.
-enum CustomListSearchKind { anime, manga }
+/// The catalog kind supported by AnimeWitcher custom lists (anime only).
+enum CustomListSearchKind { anime }
 
 typedef CustomListTitleSearch = Future<ProviderMediaPage> Function(
   String query, {
@@ -198,22 +198,13 @@ class _PickerState extends ConsumerState<_CustomListAddPicker> {
       throw StateError('AnimeWitcher catalog unavailable');
     }
     const filters = ProviderSearchFilters();
-    return switch (kind) {
-      CustomListSearchKind.anime => provider.searchPage(
-        query,
-        filters,
-        offset: offset,
-        limit: _pageSize,
-        cancelToken: token,
-      ),
-      CustomListSearchKind.manga => provider.searchMangaPage(
-        query,
-        filters,
-        offset: offset,
-        limit: _pageSize,
-        cancelToken: token,
-      ),
-    };
+    return provider.searchPage(
+      query,
+      filters,
+      offset: offset,
+      limit: _pageSize,
+      cancelToken: token,
+    );
   }
 
   Future<void> _search(int generation, {bool more = false}) async {
@@ -234,6 +225,7 @@ class _PickerState extends ConsumerState<_CustomListAddPicker> {
       if (!mounted || !_ownerIsCurrent || generation != _generation) return;
       setState(() {
         for (final item in page.items) {
+          if (item.contentType == MultimediaContentType.manga) continue;
           final key = _titleKey(item);
           if (key.$2.isNotEmpty && _seen.add(key)) _results.add(item);
         }
@@ -289,8 +281,8 @@ class _PickerState extends ConsumerState<_CustomListAddPicker> {
         icon: Icons.search_rounded,
         message: appText(
           context,
-          english: 'Find a title and add it directly to this list.',
-          arabic: 'ابحث عن عنوان وأضفه مباشرةً إلى هذه القائمة.',
+          english: 'Find an anime and add it directly to this list.',
+          arabic: 'ابحث عن أنمي وأضفه مباشرةً إلى هذه القائمة.',
         ),
       ),
       _Stage.loading || _Stage.loadingMore => _PickerNotice(
@@ -342,8 +334,8 @@ class _PickerState extends ConsumerState<_CustomListAddPicker> {
     );
     final fieldLabel = appText(
       context,
-      english: 'Search by title',
-      arabic: 'ابحث بالاسم',
+      english: 'Search anime by name',
+      arabic: 'ابحث باسم الأنمي',
     );
     return Dialog(
       insetPadding: const EdgeInsets.all(12),
@@ -448,32 +440,6 @@ class _PickerState extends ConsumerState<_CustomListAddPicker> {
                         borderSide: BorderSide(color: colors.outlineVariant),
                       ),
                     ),
-                  ),
-                  const SizedBox(height: 10),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 4,
-                    children: [
-                      for (final kind in CustomListSearchKind.values)
-                        ChoiceChip(
-                          label: Text(switch (kind) {
-                            CustomListSearchKind.anime =>
-                              l10n.searchDomainAnime,
-                            CustomListSearchKind.manga =>
-                              l10n.searchDomainManga,
-                          }),
-                          // Material chips can inherit a platform typeface
-                          // instead of the bundled Arabic typeface.
-                          labelStyle: TextStyle(
-                            fontFamily: theme.textTheme.labelLarge?.fontFamily,
-                          ),
-                          checkmarkColor: fieldAccent,
-                          selected: _kind == kind,
-                          onSelected: (selected) {
-                            if (selected) _updateQuery(_query, kind: kind);
-                          },
-                        ),
-                    ],
                   ),
                 ],
               ),

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/foundation.dart' show ValueListenable;
@@ -95,6 +96,31 @@ TextStyle? _captionStyle(BuildContext context) {
   );
 }
 
+Color _customListCardColor(ColorScheme colors) {
+  final isDark = colors.brightness == Brightness.dark;
+  return Color.alphaBlend(
+    colors.primary.withValues(alpha: isDark ? 0.08 : 0.06),
+    colors.surfaceContainerHigh,
+  );
+}
+
+ShapeBorder _customListCardShape(ColorScheme colors) {
+  final isDark = colors.brightness == Brightness.dark;
+  return RoundedRectangleBorder(
+    borderRadius: BorderRadius.circular(14),
+    side: BorderSide(
+      color: colors.primary.withValues(alpha: isDark ? 0.22 : 0.24),
+    ),
+  );
+}
+
+String _coverPresetLabel(BuildContext context, CustomListCoverPreset preset) =>
+    appText(
+      context,
+      english: preset.englishLabel,
+      arabic: preset.arabicLabel,
+    );
+
 class CustomListsScreen extends ConsumerWidget {
   const CustomListsScreen({super.key});
 
@@ -104,6 +130,84 @@ class CustomListsScreen extends ConsumerWidget {
     final scope = current?.isCurrentAccount == true ? current : null;
     final snapshot = ref.watch(customListsProvider);
     final lists = scope == null ? null : snapshot.asData?.value;
+    final colors = Theme.of(context).colorScheme;
+    final listView = lists == null || lists.isEmpty
+        ? null
+        : ListView.separated(
+            physics: const AlwaysScrollableScrollPhysics(),
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 98),
+            itemCount: lists.length + 1,
+            separatorBuilder: (_, _) => const SizedBox(height: 8),
+            itemBuilder: (context, index) {
+              if (index == 0) {
+                return Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 6,
+                    vertical: 4,
+                  ),
+                  child: Text(
+                    scope!.isSynced
+                        ? appText(
+                            context,
+                            english:
+                                'Your lists sync with your AnimeWitcher account.',
+                            arabic: 'قوائمك متزامنة مع حسابك في AnimeWitcher.',
+                          )
+                        : appText(
+                            context,
+                            english: 'Your lists are saved on this device.',
+                            arabic: 'قوائمك محفوظة على هذا الجهاز.',
+                          ),
+                    style: _captionStyle(context),
+                  ),
+                );
+              }
+              final list = lists[index - 1];
+              final count = _titleCount(context, list.items.length);
+              return Card(
+                margin: EdgeInsets.zero,
+                elevation: 0,
+                color: _customListCardColor(colors),
+                shape: _customListCardShape(colors),
+                clipBehavior: Clip.antiAlias,
+                child: ListTile(
+                  key: ValueKey('custom-list-${list.id}'),
+                  onTap: () {
+                    if (!_ownsScope(
+                      ref.read(customListScopeProvider),
+                      scope!,
+                    )) {
+                      return;
+                    }
+                    unawaited(
+                      Navigator.of(context).push<void>(
+                        MaterialPageRoute<void>(
+                          builder: (_) => CustomListContentsScreen(
+                            owner: scope,
+                            listId: list.id,
+                          ),
+                        ),
+                      ),
+                    );
+                  },
+                  leading: CustomListCoverView(
+                    cover: list.cover,
+                    width: 48,
+                    height: 48,
+                  ),
+                  title: _nameText(context, list.name),
+                  subtitle: Text(
+                    list.description.isEmpty
+                        ? count
+                        : '$count · ${list.description}',
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                ),
+              );
+            },
+          );
     return Scaffold(
       appBar: _listPageHeader(
         context,
@@ -113,6 +217,8 @@ class CustomListsScreen extends ConsumerWidget {
           ? null
           : FloatingActionButton.extended(
               key: const ValueKey('custom-list-create'),
+              backgroundColor: colors.primary,
+              foregroundColor: colors.onPrimary,
               onPressed: () => _editList(context, ref, scope),
               icon: const Icon(Icons.add_rounded),
               label: Text(_newListLabel(context)),
@@ -127,7 +233,8 @@ class CustomListsScreen extends ConsumerWidget {
               ),
               description: appText(
                 context,
-                english: 'Your lists appear with your account and the AnimeWitcher catalog.',
+                english:
+                    'Your lists appear with your account and the AnimeWitcher catalog.',
                 arabic: 'تظهر قوائمك مع حسابك وكتالوج AnimeWitcher.',
               ),
             )
@@ -145,11 +252,21 @@ class CustomListsScreen extends ConsumerWidget {
                 english: 'No custom lists yet',
                 arabic: 'ما عندك قوائم مخصصة',
               ),
-              description: appText(
-                context,
-                english: 'Collect the anime and manga you like. Lists are saved on this device.',
-                arabic: 'اجمع الأنمي والمانجا اللي تحبها. القوائم محفوظة على هذا الجهاز.',
-              ),
+              description: scope.isSynced
+                  ? appText(
+                      context,
+                      english:
+                          'Collect the anime you like. Lists sync with your AnimeWitcher account.',
+                      arabic:
+                          'اجمع الأنميات اللي تحبها. القوائم متزامنة مع حسابك في AnimeWitcher.',
+                    )
+                  : appText(
+                      context,
+                      english:
+                          'Collect the anime you like. Lists are saved on this device.',
+                      arabic:
+                          'اجمع الأنميات اللي تحبها. القوائم محفوظة على هذا الجهاز.',
+                    ),
               action: FilledButton.icon(
                 key: const ValueKey('custom-list-create'),
                 onPressed: () => _editList(context, ref, scope),
@@ -159,71 +276,14 @@ class CustomListsScreen extends ConsumerWidget {
             )
           : SafeArea(
               top: false,
-              child: ListView.separated(
-                padding: const EdgeInsets.fromLTRB(16, 12, 16, 98),
-                itemCount: lists.length + 1,
-                separatorBuilder: (_, _) => const SizedBox(height: 8),
-                itemBuilder: (context, index) {
-                  if (index == 0) {
-                    return Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 6,
-                        vertical: 4,
-                      ),
-                      child: Text(
-                        appText(
-                          context,
-                          english: 'Your lists are saved on this device.',
-                          arabic: 'قوائمك محفوظة على هذا الجهاز.',
-                        ),
-                        style: _captionStyle(context),
-                      ),
-                    );
-                  }
-                  final list = lists[index - 1];
-                  final count = _titleCount(context, list.items.length);
-                  return Card(
-                    margin: EdgeInsets.zero,
-                    elevation: 0,
-                    clipBehavior: Clip.antiAlias,
-                    child: ListTile(
-                      key: ValueKey('custom-list-${list.id}'),
-                      onTap: () {
-                        if (!_ownsScope(
-                          ref.read(customListScopeProvider),
-                          scope,
-                        )) {
-                          return;
-                        }
-                        unawaited(
-                          Navigator.of(context).push<void>(
-                            MaterialPageRoute<void>(
-                              builder: (_) => CustomListContentsScreen(
-                                owner: scope,
-                                listId: list.id,
-                              ),
-                            ),
-                          ),
-                        );
-                      },
-                      leading: _ListArtwork(
-                        url: list.coverUrl,
-                        width: 48,
-                        height: 48,
-                      ),
-                      title: _nameText(context, list.name),
-                      subtitle: Text(
-                        list.description.isEmpty
-                            ? count
-                            : '$count · ${list.description}',
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      trailing: const Icon(Icons.chevron_right_rounded),
-                    ),
-                  );
-                },
-              ),
+              child: scope.isSynced
+                  ? RefreshIndicator(
+                      onRefresh: () => ref
+                          .read(customListsProvider.notifier)
+                          .refreshFromServer(scope),
+                      child: listView!,
+                    )
+                  : listView!,
             ),
     );
   }
@@ -363,19 +423,19 @@ class _CustomListContentsScreenState
       owner: owner,
       title: appText(
         context,
-        english: 'Remove title?',
-        arabic: 'إزالة العنوان؟',
+        english: 'Remove anime?',
+        arabic: 'إزالة الأنمي؟',
       ),
       subject: item.title,
       description: appText(
         context,
-        english: 'This title will only be removed from this list.',
-        arabic: 'يزال العنوان من هذه القائمة فقط.',
+        english: 'This anime will only be removed from this list.',
+        arabic: 'يزال الأنمي من هذه القائمة فقط.',
       ),
       confirm: appText(
         context,
-        english: 'Remove title',
-        arabic: 'إزالة العنوان',
+        english: 'Remove anime',
+        arabic: 'إزالة الأنمي',
       ),
     );
     if (!approved ||
@@ -399,6 +459,7 @@ class _CustomListContentsScreenState
     final snapshot = ref.watch(customListsProvider);
     final rows = owned ? snapshot.asData?.value : null;
     final list = rows == null ? null : customListById(rows, widget.listId);
+    final colors = Theme.of(context).colorScheme;
     return Scaffold(
       appBar: _listPageHeader(
         context,
@@ -440,10 +501,12 @@ class _CustomListContentsScreenState
           ? null
           : FloatingActionButton.extended(
               key: const ValueKey('custom-list-add-title'),
+              backgroundColor: colors.primary,
+              foregroundColor: colors.onPrimary,
               onPressed: () => _addTitles(list),
               icon: const Icon(Icons.add_rounded),
               label: Text(
-                appText(context, english: 'Add a title', arabic: 'إضافة عنوان'),
+                appText(context, english: 'Add anime', arabic: 'إضافة أنمي'),
               ),
             ),
       body: !owned
@@ -486,8 +549,8 @@ class _CustomListContentsScreenState
                         ),
                         description: appText(
                           context,
-                          english: 'Find anime or manga to add to this list.',
-                          arabic: 'ابحث عن أنمي أو مانجا وأضفه إلى القائمة.',
+                          english: 'Find anime to add to this list.',
+                          arabic: 'ابحث عن أنمي وأضفه إلى القائمة.',
                         ),
                       ),
                     )
@@ -502,6 +565,8 @@ class _CustomListContentsScreenState
                             key: ValueKey(item.url),
                             margin: const EdgeInsets.only(bottom: 8),
                             elevation: 0,
+                            color: _customListCardColor(colors),
+                            shape: _customListCardShape(colors),
                             clipBehavior: Clip.antiAlias,
                             child: ListTile(
                               leading: _ListArtwork(
@@ -511,17 +576,13 @@ class _CustomListContentsScreenState
                               ),
                               title: _nameText(context, item.title),
                               subtitle: Text(
-                                item.contentType == MultimediaContentType.manga
+                                item.year == null
                                     ? appText(
-                                        context,
-                                        english: 'Manga',
-                                        arabic: 'مانجا',
-                                      )
-                                    : appText(
                                         context,
                                         english: 'Anime',
                                         arabic: 'أنمي',
-                                      ),
+                                      )
+                                    : '${appText(context, english: 'Anime', arabic: 'أنمي')} · ${item.year}',
                               ),
                               onTap: () {
                                 if (_ownsScope(
@@ -555,8 +616,11 @@ class _CustomListContentsScreenState
   }
 }
 
-String _titleCount(BuildContext context, int count) =>
-    appText(context, english: 'Titles: $count', arabic: 'عدد العناوين: $count');
+String _titleCount(BuildContext context, int count) => appText(
+  context,
+  english: 'Anime count: $count',
+  arabic: 'عدد الأنميات: $count',
+);
 
 class _ListHeading extends StatelessWidget {
   const _ListHeading({required this.list});
@@ -565,6 +629,7 @@ class _ListHeading extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final colors = theme.colorScheme;
     final titleStyle = theme.textTheme.titleLarge;
     final name = Semantics(
       header: true,
@@ -580,6 +645,8 @@ class _ListHeading extends StatelessWidget {
     return Card(
       margin: EdgeInsets.zero,
       elevation: 0,
+      color: _customListCardColor(colors),
+      shape: _customListCardShape(colors),
       child: Padding(
         padding: const EdgeInsets.all(16),
         child: LayoutBuilder(
@@ -590,7 +657,7 @@ class _ListHeading extends StatelessWidget {
                 32;
             if (box.maxWidth < 320 && largeText) {
               // Let long names use the entire width instead of sharing the
-              // enlarged heading line with the poster.
+              // enlarged heading line with the cover.
               return Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -598,7 +665,11 @@ class _ListHeading extends StatelessWidget {
                   const SizedBox(height: 8),
                   Row(
                     children: [
-                      _ListArtwork(url: list.coverUrl, width: 36, height: 48),
+                      CustomListCoverView(
+                        cover: list.cover,
+                        width: 44,
+                        height: 44,
+                      ),
                       const SizedBox(width: 12),
                       Expanded(child: count),
                     ],
@@ -613,7 +684,7 @@ class _ListHeading extends StatelessWidget {
             return Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                _ListArtwork(url: list.coverUrl, width: 64, height: 84),
+                CustomListCoverView(cover: list.cover, width: 64, height: 64),
                 const SizedBox(width: 14),
                 Expanded(
                   child: Column(
@@ -632,6 +703,79 @@ class _ListHeading extends StatelessWidget {
               ],
             );
           },
+        ),
+      ),
+    );
+  }
+}
+
+/// Renders a custom list cover (one of the 24 Android v1.5.1 presets or a
+/// chosen anime poster) with 10dp rounded corners.
+class CustomListCoverView extends StatelessWidget {
+  const CustomListCoverView({
+    super.key,
+    required this.cover,
+    required this.width,
+    required this.height,
+    this.borderRadius = 10,
+  });
+
+  final CustomListCover cover;
+  final double width;
+  final double height;
+  final double borderRadius;
+
+  Widget _presetBox(CustomListCoverPreset preset) {
+    final baseColor = Color(preset.colorValue);
+    final symbolSize = (math.min(width, height) * 0.48).clamp(16.0, 32.0);
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: preset.isGradient ? null : baseColor,
+        gradient: preset.isGradient
+            ? LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [
+                  baseColor,
+                  Color.lerp(baseColor, Colors.black, 0.45)!,
+                ],
+              )
+            : null,
+      ),
+      child: Center(
+        child: Text(
+          preset.symbol,
+          textScaler: TextScaler.noScaling,
+          style: TextStyle(
+            fontSize: symbolSize,
+            color: Colors.white,
+            height: 1,
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final fallback = _presetBox(cover.preset);
+    final poster = cover.posterUrl;
+    return ExcludeSemantics(
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(borderRadius),
+        child: SizedBox(
+          width: width,
+          height: height,
+          child: !cover.isPoster || poster == null || poster.isEmpty
+              ? fallback
+              : CachedNetworkImage(
+                  imageUrl: poster,
+                  fit: BoxFit.cover,
+                  memCacheWidth:
+                      (width * MediaQuery.devicePixelRatioOf(context)).ceil(),
+                  placeholder: (_, _) => fallback,
+                  errorWidget: (_, _, _) => fallback,
+                ),
         ),
       ),
     );
@@ -850,8 +994,37 @@ class _ListEditorState extends ConsumerState<_ListEditor> {
   late final _description = TextEditingController(
     text: widget.list?.description,
   );
+  late CustomListCover _cover =
+      widget.list?.cover ?? CustomListCover.defaultCover;
   bool _saving = false;
   String? _error;
+
+  Future<void> _pickCover() async {
+    if (_saving) return;
+    final posterCandidates = <({String animeId, String title, String posterUrl})>[];
+    final items = widget.list?.items ?? const <MultimediaItem>[];
+    for (final item in items) {
+      final animeId = customListAnimeId(item);
+      if (animeId != null && item.posterUrl.trim().isNotEmpty) {
+        posterCandidates.add((
+          animeId: animeId,
+          title: item.title,
+          posterUrl: item.posterUrl.trim(),
+        ));
+      }
+    }
+    final picked = await _ownedDialog<CustomListCover>(
+      context,
+      widget.owner,
+      _CoverPickerDialog(
+        selected: _cover,
+        posterCandidates: posterCandidates,
+      ),
+    );
+    if (picked != null && mounted) {
+      setState(() => _cover = picked);
+    }
+  }
 
   Future<void> _save() async {
     if (_saving) return;
@@ -882,6 +1055,7 @@ class _ListEditorState extends ConsumerState<_ListEditor> {
           widget.owner,
           name: _name.text,
           description: _description.text,
+          cover: _cover,
         );
       } else {
         await controller.updateList(
@@ -889,6 +1063,7 @@ class _ListEditorState extends ConsumerState<_ListEditor> {
           list.id,
           name: _name.text,
           description: _description.text,
+          cover: _cover,
         );
       }
       if (mounted &&
@@ -968,6 +1143,32 @@ class _ListEditorState extends ConsumerState<_ListEditor> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
+            InkWell(
+              key: const ValueKey('custom-list-cover-picker'),
+              borderRadius: BorderRadius.circular(12),
+              onTap: _saving ? null : _pickCover,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 2),
+                child: Row(
+                  children: [
+                    CustomListCoverView(cover: _cover, width: 48, height: 48),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Text(
+                        appText(
+                          context,
+                          english: 'Choose cover',
+                          arabic: 'اختيار غلاف',
+                        ),
+                        style: Theme.of(context).textTheme.titleSmall,
+                      ),
+                    ),
+                    const Icon(Icons.chevron_right_rounded),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
             KeyedSubtree(
               key: _nameFieldAnchor,
               child: _field(
@@ -1044,6 +1245,137 @@ class _ListEditorState extends ConsumerState<_ListEditor> {
   );
 }
 
+class _CoverPickerDialog extends StatefulWidget {
+  const _CoverPickerDialog({
+    required this.selected,
+    required this.posterCandidates,
+  });
+
+  final CustomListCover selected;
+  final List<({String animeId, String title, String posterUrl})>
+  posterCandidates;
+
+  @override
+  State<_CoverPickerDialog> createState() => _CoverPickerDialogState();
+}
+
+class _CoverPickerDialogState extends State<_CoverPickerDialog> {
+  late bool _showPosters = widget.selected.isPoster;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final hasPosters = widget.posterCandidates.isNotEmpty;
+    return AlertDialog(
+      title: Text(
+        appText(context, english: 'Choose cover', arabic: 'اختيار غلاف'),
+      ),
+      contentPadding: const EdgeInsets.fromLTRB(12, 12, 12, 4),
+      content: SizedBox(
+        width: 320,
+        height: 400,
+        child: ListView(
+          children: [
+            if (hasPosters) ...[
+              ListTile(
+                key: const ValueKey('custom-list-toggle-posters'),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                leading: const Icon(Icons.photo_library_outlined),
+                title: Text(
+                  _showPosters
+                      ? appText(
+                          context,
+                          english: 'Hide anime posters',
+                          arabic: 'إخفاء ملصقات الأنمي',
+                        )
+                      : appText(
+                          context,
+                          english: 'Show anime posters',
+                          arabic: 'عرض ملصقات الأنمي',
+                        ),
+                ),
+                trailing: Icon(
+                  _showPosters
+                      ? Icons.expand_less_rounded
+                      : Icons.expand_more_rounded,
+                ),
+                onTap: () => setState(() => _showPosters = !_showPosters),
+              ),
+              if (_showPosters)
+                for (final candidate in widget.posterCandidates)
+                  Builder(
+                    builder: (context) {
+                      final cover = CustomListCover.poster(
+                        animeId: candidate.animeId,
+                        posterUrl: candidate.posterUrl,
+                      );
+                      final selected = widget.selected == cover;
+                      return ListTile(
+                        key: ValueKey('custom-list-cover-poster-${candidate.animeId}'),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        selected: selected,
+                        selectedTileColor: colors.primary.withValues(
+                          alpha: 0.14,
+                        ),
+                        leading: CustomListCoverView(
+                          cover: cover,
+                          width: 44,
+                          height: 44,
+                        ),
+                        title: _nameText(context, candidate.title),
+                        trailing: selected
+                            ? Icon(Icons.check_rounded, color: colors.primary)
+                            : null,
+                        onTap: () => Navigator.of(context).pop(cover),
+                      );
+                    },
+                  ),
+              const Divider(height: 16),
+            ],
+            for (final style in CustomListCover.pickerOrder)
+              Builder(
+                builder: (context) {
+                  final preset = CustomListCover.presets[style];
+                  final cover = CustomListCover.preset(style);
+                  final selected = widget.selected == cover;
+                  return ListTile(
+                    key: ValueKey('custom-list-cover-style-$style'),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    selected: selected,
+                    selectedTileColor: colors.primary.withValues(alpha: 0.14),
+                    leading: CustomListCoverView(
+                      cover: cover,
+                      width: 44,
+                      height: 44,
+                    ),
+                    title: Text(_coverPresetLabel(context, preset)),
+                    trailing: selected
+                        ? Icon(Icons.check_rounded, color: colors.primary)
+                        : null,
+                    onTap: () => Navigator.of(context).pop(cover),
+                  );
+                },
+              ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: Text(_cancelLabel(context)),
+        ),
+      ],
+    );
+  }
+}
+
 String _listErrorText(BuildContext context, Object error) {
   // Only surface the feature's authored action feedback; never show raw
   // storage or underlying errors. Unknown messages use the retry copy in EN.
@@ -1057,8 +1389,12 @@ String _listErrorText(BuildContext context, Object error) {
         'The account or source changed. Reopen your lists.',
       'تغيّر اسم القائمة. راجعها وحاول مجددًا.' =>
         'The list name changed. Review it and try again.',
+      'القوائم المخصصة تدعم الأنمي من كتالوج AnimeWitcher فقط.' =>
+        'Custom lists only support anime from the AnimeWitcher catalog.',
       'هذا العنوان ليس من كتالوج AnimeWitcher.' =>
         'This title is not in the AnimeWitcher catalog.',
+      'تعذّرت مزامنة التغيير مع السيرفر.' =>
+        'Could not sync this change with the server. Try again.',
       'القائمة لم تعد موجودة.' => 'This list no longer exists.',
       'اكتب اسمًا صالحًا للقائمة.' => 'Enter a valid list name.',
       'وصف القائمة طويل جدًا.' => 'The list description is too long.',

@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:dio/dio.dart' show CancelToken;
 import 'package:flutter/foundation.dart';
 
+import '../../features/library/domain/custom_library_list.dart';
 import '../domain/entity/multimedia_item.dart';
 import '../extensions/providers/animewitcher_manga_mapping.dart';
 import '../services/app_diagnostics.dart';
@@ -5712,6 +5713,240 @@ class AnimeWitcherAccountService {
     return generation == _sessionGeneration &&
         current != null &&
         current.uid == expected.uid;
+  }
+
+  // -------------------------------------------------------------------------
+  // Custom anime lists (AnimeWitcher Android v1.5.1 Firestore protocol)
+  // -------------------------------------------------------------------------
+
+  String _customListsCollection(String profileDocumentId) =>
+      'users/$profileDocumentId/custom_lists';
+
+  String _customListPath(String profileDocumentId, String listId) =>
+      'users/$profileDocumentId/custom_lists/$listId';
+
+  String _customListAnimeCollection(String profileDocumentId, String listId) =>
+      'users/$profileDocumentId/custom_lists/$listId/anime';
+
+  String _customListAnimePath(
+    String profileDocumentId,
+    String listId,
+    String animeId,
+  ) => 'users/$profileDocumentId/custom_lists/$listId/anime/$animeId';
+
+  Future<List<CustomLibraryList>> loadCustomLists() async {
+    final profile = _profile;
+    if (profile == null || _session == null) {
+      return const <CustomLibraryList>[];
+    }
+    return _authenticated((token) async {
+      final listDocs = await _firestore.listDocuments(
+        _customListsCollection(profile.documentId),
+        token,
+      );
+      final activeDocs = listDocs
+          .where((doc) {
+            if (doc.fields['deleting'] == true) return false;
+            final name = _optionalString(doc.fields['name']) ?? '';
+            return isCustomListNameValid(name);
+          })
+          .toList(growable: false);
+
+      final loaded = await Future.wait(
+        activeDocs.map((doc) async {
+          final animeDocs = await _firestore.listDocuments(
+            _customListAnimeCollection(profile.documentId, doc.id),
+            token,
+          );
+          final orderedAnime = [
+            for (final animeDoc in animeDocs)
+              (
+                animeDoc,
+                _dateValue(
+                      animeDoc.fields['created_at'],
+                    )?.millisecondsSinceEpoch ??
+                    0,
+              ),
+          ]..sort((a, b) {
+              final byDate = b.$2.compareTo(a.$2);
+              return byDate != 0 ? byDate : a.$1.id.compareTo(b.$1.id);
+            });
+
+          final seenUrls = <String>{};
+          final items = <MultimediaItem>[];
+          for (final (animeDoc, _) in orderedAnime) {
+            final animeId = animeDoc.id.trim();
+            if (animeId.isEmpty) continue;
+            final name = _optionalString(animeDoc.fields['name']) ?? animeId;
+            final posterUrl =
+                _optionalString(animeDoc.fields['poster_uri']) ?? '';
+            final year = _yearValue(animeDoc.fields['year']);
+            final snapshot = customListTitleSnapshot(
+              MultimediaItem(
+                title: name,
+                url: AnimeWitcherSyncIds.mainUrl(animeId),
+                posterUrl: posterUrl,
+                contentType: MultimediaContentType.anime,
+                provider: animeWitcherProvider,
+                year: year,
+              ),
+            );
+            if (snapshot != null && seenUrls.add(snapshot.url)) {
+              items.add(snapshot);
+            }
+          }
+
+          final rawName = (_optionalString(doc.fields['name']) ?? '').trim();
+          final rawDescription =
+              (doc.fields['description']?.toString() ?? '').trim();
+          final description = isCustomListDescriptionValid(rawDescription)
+              ? rawDescription
+              : rawDescription.substring(
+                  0,
+                  rawDescription.length.clamp(0, customListDescriptionLimit),
+                );
+          return CustomLibraryList(
+            id: doc.id,
+            name: rawName,
+            description: description,
+            cover: CustomListCover.fromFirestore(doc.fields['cover']),
+            items: items,
+          );
+        }),
+      );
+
+      loaded.sort(
+        (a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()),
+      );
+      return List<CustomLibraryList>.unmodifiable(loaded);
+    });
+  }
+
+  Future<void> createRemoteCustomList(CustomLibraryList list) async {
+    final profile = _requireSignedInProfile();
+    await _authenticated(
+      (token) => _firestore.setDocumentWithServerTimestamps(
+        _customListPath(profile.documentId, list.id),
+        <String, dynamic>{
+          'name': list.name,
+          'description': list.description,
+          'cover': list.cover.toFirestoreMap(),
+        },
+        token,
+        serverTimestampFields: const <String>{'created_at'},
+        merge: false,
+      ),
+    );
+  }
+
+  Future<void> updateRemoteCustomList(
+    String listId, {
+    String? name,
+    String? description,
+    CustomListCover? cover,
+  }) async {
+    final profile = _requireSignedInProfile();
+    final fields = <String, dynamic>{
+      'name': ?name,
+      'description': ?description,
+      if (cover != null) 'cover': cover.toFirestoreMap(),
+    };
+    if (fields.isEmpty) return;
+    await _authenticated(
+      (token) => _firestore.patchDocument(
+        _customListPath(profile.documentId, listId),
+        fields,
+        token,
+        requireExisting: true,
+      ),
+    );
+  }
+
+  Future<void> deleteRemoteCustomList(String listId) async {
+    final profile = _requireSignedInProfile();
+    final listPath = _customListPath(profile.documentId, listId);
+    final animeCollection = _customListAnimeCollection(
+      profile.documentId,
+      listId,
+    );
+    await _authenticated((token) async {
+      try {
+        await _firestore.patchDocument(
+          listPath,
+          const <String, dynamic>{'deleting': true},
+          token,
+          requireExisting: true,
+        );
+      } on AnimeWitcherAccountException catch (error) {
+        final message = error.message.toUpperCase();
+        final missing =
+            message.contains('NOT_FOUND') ||
+            message.contains('NO DOCUMENT TO UPDATE');
+        if (!missing) rethrow;
+      }
+
+      final animeDocs = await _firestore.listDocuments(animeCollection, token);
+      for (final animeDoc in animeDocs) {
+        await _firestore.deleteDocument(
+          _customListAnimePath(profile.documentId, listId, animeDoc.id),
+          token,
+        );
+      }
+      await _firestore.deleteDocument(listPath, token);
+    });
+  }
+
+  Future<void> addRemoteCustomListAnime(
+    String listId,
+    MultimediaItem item,
+  ) async {
+    final profile = _requireSignedInProfile();
+    final animeId = customListAnimeId(item);
+    if (animeId == null) {
+      throw const AnimeWitcherAccountException(
+        'invalid-anime',
+        'Custom lists support AnimeWitcher anime only.',
+      );
+    }
+    await _authenticated(
+      (token) => _firestore.setDocumentWithServerTimestamps(
+        _customListAnimePath(profile.documentId, listId, animeId),
+        <String, dynamic>{
+          'name': item.title.trim(),
+          'year': item.year?.toString() ?? '',
+          'poster_uri': item.posterUrl.trim(),
+        },
+        token,
+        serverTimestampFields: const <String>{'created_at'},
+        merge: false,
+      ),
+    );
+  }
+
+  Future<void> removeRemoteCustomListAnime(
+    String listId,
+    String animeId, {
+    bool resetCoverToDefault = false,
+  }) async {
+    final profile = _requireSignedInProfile();
+    final normalizedId = animeId.trim();
+    if (normalizedId.isEmpty) return;
+    await _authenticated((token) async {
+      if (resetCoverToDefault) {
+        await _firestore.patchDocument(
+          _customListPath(profile.documentId, listId),
+          <String, dynamic>{
+            'cover': CustomListCover.defaultCover.toFirestoreMap(),
+          },
+          token,
+          requireExisting: true,
+        );
+      }
+      await _firestore.deleteDocument(
+        _customListAnimePath(profile.documentId, listId, normalizedId),
+        token,
+      );
+    });
   }
 
   String _lastSyncKey(String uid) =>

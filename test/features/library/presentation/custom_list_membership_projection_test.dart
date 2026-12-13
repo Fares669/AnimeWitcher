@@ -235,51 +235,43 @@ void main() {
   );
 
   testWidgets(
-    'Library membership follows replaced snapshots, URL aliases and anime or manga type',
+    'Library membership follows replaced snapshots and anime URL aliases',
     (t) async {
-      final anime = _title(
-        'Saved anime',
-        'https://animewitcher.com/watch/shared',
+      final animeA = _title(
+        'Saved anime A',
+        'https://animewitcher.com/watch/shared-a',
       );
-      final manga = _title(
-        'Saved manga',
-        'https://animewitcher.com/manga/shared',
-        manga: true,
+      final animeB = _title(
+        'Saved anime B',
+        'https://animewitcher.com/watch/shared-b',
       );
-      final model = _FakeLists(_list([anime]));
-      final aliasAnime = _title(
-        'نتيجة تجريبية',
-        'http://www.animewitcher.com/watch/shared/?fixture=1',
+      final model = _FakeLists(_list([animeA]));
+      final aliasA = _title(
+        'نتيجة تجريبية أ',
+        'http://www.animewitcher.com/watch/shared-a/?fixture=1',
       );
-      final aliasManga = _title(
-        'مانجا تجريبية',
-        'http://www.animewitcher.com/manga/shared/?fixture=1',
-        manga: true,
+      final aliasB = _title(
+        'نتيجة تجريبية ب',
+        'http://www.animewitcher.com/watch/shared-b/?fixture=1',
       );
       await _openPicker(
         t,
         lists: model,
         locale: const Locale('ar'),
-        results: (_, kind) => [
-          kind == CustomListSearchKind.anime ? aliasAnime : aliasManga,
+        results: (query, _) => [
+          if (query.contains('ثانية')) aliasB else aliasA,
         ],
       );
       await _search(t, 'تجربة');
       expect(find.text('مضاف').hitTestable(), findsOneWidget);
-      final mangaChoice = find.widgetWithText(ChoiceChip, 'مانجا');
-      await t.tap(mangaChoice);
-      await t.pump(const Duration(milliseconds: 310));
-      await t.pumpAndSettle();
+      await _search(t, 'تجربة ثانية');
       expect(_action('إضافة').hitTestable(), findsOneWidget);
 
-      model.publish(_list([manga]));
+      model.publish(_list([animeB]));
       await t.pumpAndSettle();
-      await _search(t, 'تجربة ثانية');
+      await _search(t, 'تجربة ثانية أخرى');
       expect(find.text('مضاف').hitTestable(), findsOneWidget);
-      final animeChoice = find.widgetWithText(ChoiceChip, 'أنمي');
-      await t.tap(animeChoice);
-      await t.pump(const Duration(milliseconds: 310));
-      await t.pumpAndSettle();
+      await _search(t, 'تجربة أ');
       expect(_action('إضافة').hitTestable(), findsOneWidget);
       expect(model.requests, isEmpty);
       expect(t.takeException(), isNull);

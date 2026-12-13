@@ -299,10 +299,9 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
       readablePrimaryLabels: readableMembership
           ? [
               addToList,
-              _checkingListLabel(context),
-              _retryListLabel(context),
               for (final category in LibraryCategory.values)
-                _libraryCategoryLabel(context, category),
+                if (category != LibraryCategory.favorite)
+                  _libraryCategoryLabel(context, category),
             ]
           : const [],
       children: [

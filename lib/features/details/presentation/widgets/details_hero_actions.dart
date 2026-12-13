@@ -28,13 +28,13 @@ const double kDetailsHeroActionHeight = 46;
 const Color kDetailsHeroGlassFallback = Color(0x73000000);
 
 const _membershipLabelStyle = TextStyle(
-  fontSize: 14.5,
+  fontSize: 14.0,
   fontWeight: FontWeight.w500,
 );
-const _membershipPadding = 8.0;
-const _membershipIconWidth = 19.0;
-const _membershipIconGap = 4.0;
-const kDetailsHeroPillTrailingSize = 20.0;
+const _membershipPadding = 7.0;
+const _membershipIconWidth = 18.0;
+const _membershipIconGap = 3.0;
+const kDetailsHeroPillTrailingSize = 18.0;
 const _membershipWidthWithoutTrailing =
     2 * _membershipPadding + _membershipIconWidth + _membershipIconGap + 2;
 const _membershipTrailingSpace =
@@ -55,6 +55,16 @@ double _membershipLabelWidth(BuildContext context, String text) {
   return width;
 }
 
+double _longestMembershipWordWidth(BuildContext context, List<String> labels) {
+  final words = <String>{
+    for (final label in labels)
+      for (final word in label.split(RegExp(r'\s+')))
+        if (word.isNotEmpty) word,
+  };
+  if (words.isEmpty) return 0;
+  return _membershipLabelWidth(context, words.join('\n'));
+}
+
 /// Keep the list and utility actions on one line when there is room.
 class DetailsHeroActionRow extends StatelessWidget {
   const DetailsHeroActionRow({
@@ -69,11 +79,16 @@ class DetailsHeroActionRow extends StatelessWidget {
   final List<String> readablePrimaryLabels;
 
   Widget _readableRow(BuildContext context, double width) {
-    final minimumPrimaryWidth =
+    final fullLabelPrimaryWidth =
         _membershipLabelWidth(context, readablePrimaryLabels.join('\n')) +
         _membershipWidthWithoutTrailing;
     final preferredPrimaryWidth =
-        minimumPrimaryWidth + _membershipTrailingSpace;
+        fullLabelPrimaryWidth + _membershipTrailingSpace;
+    final minimumPrimaryWidth = math.max(
+      96.0,
+      _longestMembershipWordWidth(context, readablePrimaryLabels) +
+          _membershipWidthWithoutTrailing,
+    );
 
     const minTarget = 44.0;
     const minGap = 4.0;
@@ -99,7 +114,7 @@ class DetailsHeroActionRow extends StatelessWidget {
 
     final iconWidth =
         width <
-            minimumPrimaryWidth + count * (kDetailsHeroActionHeight + minGap)
+            preferredPrimaryWidth + count * (kDetailsHeroActionHeight + minGap)
         ? minTarget
         : kDetailsHeroActionHeight;
     final primaryWidth = math.min(
@@ -112,6 +127,7 @@ class DetailsHeroActionRow extends StatelessWidget {
     );
     return Row(
       mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         SizedBox(width: primaryWidth, child: children.first),
         for (final action in children.skip(1)) ...[
@@ -140,6 +156,7 @@ class DetailsHeroActionRow extends StatelessWidget {
           scrollDirection: Axis.horizontal,
           child: Row(
             mainAxisSize: MainAxisSize.min,
+            mainAxisAlignment: MainAxisAlignment.center,
             children: [
               for (var i = 0; i < children.length; i++) ...[
                 if (i != 0) const SizedBox(width: minGap),
@@ -334,6 +351,7 @@ class DetailsHeroPill extends StatelessWidget {
           ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
+            mainAxisAlignment: MainAxisAlignment.center,
             children: [
               Icon(icon, size: _membershipIconWidth, color: foreground),
               const SizedBox(width: _membershipIconGap),

@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:animewitcher/core/account/animewitcher_comment_models.dart';
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
+import 'package:animewitcher/features/library/domain/custom_library_list.dart';
 import 'package:animewitcher/features/library/presentation/custom_lists_provider.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -80,9 +81,11 @@ void main() {
       owner,
       name: '  عطلة الأسبوع  ',
       description: ' مختارات ',
+      cover: CustomListCover.preset(4),
     );
     expect(list.name, 'عطلة الأسبوع');
     expect(list.description, 'مختارات');
+    expect(list.cover, CustomListCover.preset(4));
     final first = _title();
     final alias = _title(
       url: 'http://www.animewitcher.com/watch/shared/?unused=yes',
@@ -90,9 +93,12 @@ void main() {
     final writes = await Future.wait([
       lists.addTitle(owner, list.id, first),
       lists.addTitle(owner, list.id, alias),
-      lists.addTitle(owner, list.id, _title(manga: true)),
     ]);
-    expect(writes, [true, false, true]);
+    expect(writes, [true, false]);
+    await expectLater(
+      lists.addTitle(owner, list.id, _title(manga: true)),
+      throwsA(isA<CustomListException>()),
+    );
     await expectLater(
       lists.addTitle(owner, list.id, _title(provider: 'witanime')),
       throwsA(isA<CustomListException>()),
@@ -121,11 +127,7 @@ void main() {
       memory.text[owner.storageKey],
       isNot(contains('fictional-metadata')),
     );
-    expect(memory.writeKeys, [
-      owner.storageKey,
-      owner.storageKey,
-      owner.storageKey,
-    ]);
+    expect(memory.writeKeys, [owner.storageKey, owner.storageKey]);
 
     final reopened = _container(memory);
     final freshOwner = CustomLibraryScope.native(uid: 'fixture-owner');
@@ -134,16 +136,15 @@ void main() {
     expect(restored.id, list.id);
     expect(restored.name, 'عطلة الأسبوع');
     expect(restored.description, 'مختارات');
-    expect(restored.coverUrl, 'https://artwork.invalid/public-fixture.jpg');
+    expect(restored.cover, CustomListCover.preset(4));
+    expect(restored.coverUrl, isNull);
     expect(restored.items.map((row) => row.contentType), [
-      MultimediaContentType.manga,
       MultimediaContentType.anime,
     ]);
     expect(restored.items.map((row) => row.url), [
-      'https://animewitcher.com/manga/shared',
       'https://animewitcher.com/watch/shared',
     ]);
-    expect(restored.items.length, 2);
+    expect(restored.items.length, 1);
     expect(() => restored.items.clear(), throwsUnsupportedError);
     expect(restored.containsTitle(alias), isTrue);
     expect(
@@ -282,4 +283,140 @@ void main() {
     expect(memory.text[owner.storageKey], unreadable);
     expect(memory.writeKeys, isEmpty);
   });
+
+  test('Custom lists sync covers and anime mutations with remote server and reset poster cover on removal', () async {
+    final memory = _Memory();
+    final remote = _FakeRemote([
+      CustomLibraryList(
+        id: 'remote-list-1',
+        name: 'قائمة السيرفر',
+        description: 'من أندرويد',
+        cover: CustomListCover.preset(17),
+      ),
+    ]);
+    final owner = CustomLibraryScope.native(
+      uid: 'synced-owner',
+      remote: remote,
+    );
+    final c = _container(memory);
+    _use(c, owner);
+    await c.read(customListsProvider.notifier).refreshFromServer(owner);
+    final loaded = await c.read(customListsProvider.future);
+    expect(loaded.single.id, 'remote-list-1');
+    expect(loaded.single.cover, CustomListCover.preset(17));
+    expect(loaded.single.cover.preset.isGradient, isTrue);
+
+    final notifier = c.read(customListsProvider.notifier);
+    final created = await notifier.createList(
+      owner,
+      name: 'أكشن',
+      description: 'حماس',
+      cover: CustomListCover.preset(2),
+    );
+    expect(remote.created.single.id, created.id);
+    expect(remote.created.single.cover.toFirestoreMap(), {'style': 2});
+
+    final anime = _title();
+    expect(await notifier.addTitle(owner, created.id, anime), isTrue);
+    expect(remote.addedAnime.single.$1, created.id);
+    expect(remote.addedAnime.single.$2.url, 'https://animewitcher.com/watch/shared');
+
+    final posterCover = CustomListCover.poster(
+      animeId: 'shared',
+      posterUrl: 'https://artwork.invalid/public-fixture.jpg',
+    );
+    expect(posterCover.toFirestoreMap(), {
+      'anime_id': 'shared',
+      'poster_uri': 'https://artwork.invalid/public-fixture.jpg',
+    });
+    await notifier.updateList(
+      owner,
+      created.id,
+      name: 'أكشن',
+      description: 'حماس',
+      cover: posterCover,
+    );
+    expect(remote.updated.single.cover, posterCover);
+    expect(
+      customListById(await c.read(customListsProvider.future), created.id)!.cover,
+      posterCover,
+    );
+
+    // Removing the anime used as cover resets the cover back to preset 0.
+    expect(await notifier.removeTitle(owner, created.id, anime), isTrue);
+    expect(remote.removedAnime.single, (created.id, 'shared', true));
+    expect(
+      customListById(await c.read(customListsProvider.future), created.id)!.cover,
+      CustomListCover.defaultCover,
+    );
+
+    await notifier.deleteList(owner, created.id, confirmedName: 'أكشن');
+    expect(remote.deletedIds, [created.id]);
+  });
+
+  test('CustomListCover supports all 24 Android v1.5.1 presets and Firestore roundtrip', () {
+    expect(CustomListCover.presets.length, 24);
+    expect(CustomListCover.pickerOrder.toSet().length, 24);
+    for (var style = 0; style < 24; style++) {
+      final cover = CustomListCover.preset(style);
+      final parsed = CustomListCover.fromFirestore(cover.toFirestoreMap());
+      expect(parsed, cover);
+      expect(parsed.preset.isGradient, style >= 16);
+    }
+    final poster = CustomListCover.fromFirestore(const {
+      'anime_id': 'one-piece',
+      'poster_uri': 'https://cdn.invalid/op.jpg',
+    });
+    expect(poster.isPoster, isTrue);
+    expect(poster.animeId, 'one-piece');
+    expect(poster.posterUrl, 'https://cdn.invalid/op.jpg');
+  });
+}
+
+final class _FakeRemote implements CustomListsRemote {
+  _FakeRemote(this.remoteLists);
+
+  final List<CustomLibraryList> remoteLists;
+  final created = <CustomLibraryList>[];
+  final updated = <({String id, String? name, String? description, CustomListCover? cover})>[];
+  final deletedIds = <String>[];
+  final addedAnime = <(String, MultimediaItem)>[];
+  final removedAnime = <(String, String, bool)>[];
+
+  @override
+  Future<List<CustomLibraryList>> loadLists() async => remoteLists;
+
+  @override
+  Future<void> createList(CustomLibraryList list) async {
+    created.add(list);
+  }
+
+  @override
+  Future<void> updateList(
+    String id, {
+    String? name,
+    String? description,
+    CustomListCover? cover,
+  }) async {
+    updated.add((id: id, name: name, description: description, cover: cover));
+  }
+
+  @override
+  Future<void> deleteList(String id) async {
+    deletedIds.add(id);
+  }
+
+  @override
+  Future<void> addAnime(String id, MultimediaItem item) async {
+    addedAnime.add((id, item));
+  }
+
+  @override
+  Future<void> removeAnime(
+    String id,
+    String animeId, {
+    bool resetCoverToDefault = false,
+  }) async {
+    removedAnime.add((id, animeId, resetCoverToDefault));
+  }
 }
