@@ -1643,7 +1643,11 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
               children: [
                 failure ??
                     Text(
-                      'لم يتم العثور على اقتراحات',
+                      appText(
+                        context,
+                        english: 'No suggestions found',
+                        arabic: 'لم يتم العثور على اقتراحات',
+                      ),
                       textAlign: TextAlign.center,
                       style: TextStyle(
                         color: Theme.of(context).colorScheme.onSurfaceVariant,
@@ -1654,7 +1658,13 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                   key: const ValueKey<String>('search-empty-preview-see-all'),
                   focusNode: failure == null ? _firstSuggestionFocusNode : null,
                   onPressed: () => _submitPreview(suggestionState),
-                  child: const Text('عرض كل النتائج'),
+                  child: Text(
+                    appText(
+                      context,
+                      english: 'View all results',
+                      arabic: 'عرض كل النتائج',
+                    ),
+                  ),
                 ),
               ],
             ),

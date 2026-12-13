@@ -199,6 +199,77 @@ class _Page {
 VoidCallback _action(WidgetTester t) =>
     t.widget<ButtonStyleButton>(_retry).onPressed!;
 void main() {
+  for (final (language, failed, scale) in [
+    ('en', false, 2.0),
+    ('en', true, 2.0),
+    ('ar', false, 2.0),
+  ]) {
+    testWidgets(
+      'Wide anime fallback: $language ${failed ? 'failed' : 'empty'} preview',
+      (t) async {
+        final semantics = t.ensureSemantics();
+        try {
+          final p = _Page();
+          final arabic = language == 'ar';
+          final query = arabic ? _word : 'Cloud';
+          await p.start(t, size: _wide, scale: scale, locale: Locale(language));
+          await p.type(t, query);
+          if (failed) {
+            p.drafts.single.fail();
+          } else {
+            p.drafts.single.success();
+          }
+          await _tick(t);
+          await captureDiscovery(
+            t,
+            'wide-catalog-$language-${failed ? 'failed' : 'empty'}',
+          );
+
+          final label = arabic ? 'عرض كل النتائج' : 'View all results';
+          final copy = failed
+              ? 'Could not load suggestions.'
+              : (arabic ? _desktopEmpty : 'No suggestions found');
+          final action = find.descendant(
+            of: _desktopAll,
+            matching: find.text(label),
+          );
+          expect(action, findsOneWidget);
+          expect(find.text(copy), findsOneWidget);
+          if (!arabic) {
+            expect(find.text('عرض كل النتائج'), findsNothing);
+            expect(find.text(_desktopEmpty), findsNothing);
+          }
+          final data = t.getSemantics(_desktopAll).getSemanticsData();
+          expect(data.label, label);
+          expect(data.hasAction(SemanticsAction.tap), isTrue);
+          expect(
+            data.textDirection,
+            arabic ? TextDirection.rtl : TextDirection.ltr,
+          );
+          expect(_retry, failed ? findsOneWidget : findsNothing);
+          expect(p.source.committed, ['']);
+          expect(p.history, isEmpty);
+          if (failed) {
+            await _touch(t, _desktopAll);
+          } else {
+            await _arrow(t, LogicalKeyboardKey.arrowDown);
+            expect(
+              t.widget<FilledButton>(_desktopAll).focusNode?.hasFocus,
+              isTrue,
+            );
+            await _arrow(t, LogicalKeyboardKey.enter);
+          }
+          expect(p.source.committed, ['', query]);
+          expect(p.history, [query]);
+          expect(p.drafts, hasLength(1));
+          expect(_desktopAll, findsNothing);
+          expect(t.takeException(), isNull);
+        } finally {
+          semantics.dispose();
+        }
+      },
+    );
+  }
   for (final (layout, size, scale) in [
     ('phone', const Size(390, 844), 1.0),
     ('wide at 200%', _wide, 2.0),
