@@ -485,39 +485,33 @@ class _MangaDetailsScreenState extends ConsumerState<MangaDetailsScreen>
   Future<void> _showPoster(MultimediaItem item) =>
       showDetailsArtworkViewer(context, item, fade: false);
 
-  /// The white read pill: the chapter the reader is up to, named.
-  Widget _readPill(
+  /// Keep the shortcut for a chapter in progress or the next unread one.
+  Widget? _readPill(
     BuildContext context,
     MangaResumeTarget? target,
     ValueChanged<MangaChapter> open,
   ) {
-    final chapterName = target?.chapter.name ?? '';
-    final label = switch (target?.kind) {
-      null => appText(context, english: 'Read', arabic: 'اقرأ'),
-      MangaResumeKind.start => appText(
-        context,
-        english: 'Start reading',
-        arabic: 'ابدأ القراءة',
-      ),
-      MangaResumeKind.resume => appText(
-        context,
-        english: 'Continue · $chapterName',
-        arabic: 'تابع · $chapterName',
-      ),
-      MangaResumeKind.next => appText(
-        context,
-        english: 'Read · $chapterName',
-        arabic: 'اقرأ · $chapterName',
-      ),
-    };
+    if (target == null || target.kind == MangaResumeKind.start) return null;
 
+    final chapterName = target.chapter.name;
+    final label = target.kind == MangaResumeKind.resume
+        ? appText(
+            context,
+            english: 'Continue · $chapterName',
+            arabic: 'تابع · $chapterName',
+          )
+        : appText(
+            context,
+            english: 'Read · $chapterName',
+            arabic: 'اقرأ · $chapterName',
+          );
     final colors = Theme.of(context).colorScheme;
     final foreground = colors.onPrimary;
-    return buildDetailsHeroPrimaryPill(
+    final pill = buildDetailsHeroPrimaryPill(
       label: label,
       background: colors.primary,
       materialKey: const ValueKey<String>('manga-read-pill'),
-      onTap: target == null ? null : () => open(target.chapter),
+      onTap: () => open(target.chapter),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
@@ -541,6 +535,7 @@ class _MangaDetailsScreenState extends ConsumerState<MangaDetailsScreen>
         ],
       ),
     );
+    return Align(alignment: AlignmentDirectional.centerStart, child: pill);
   }
 
   Widget _heroActions(
@@ -839,22 +834,17 @@ class _MangaDetailsScreenState extends ConsumerState<MangaDetailsScreen>
               // Subscribe only once the chapter list is mounted. Download
               // snapshots don't change the manga's hero or metadata.
               data: (chapters) => Consumer(
-                builder: (_, chapterRef, _) => MangaChapterList(
+                builder: (context, chapterRef, _) => MangaChapterList(
                   embedded: true,
                   chapters: chapters,
                   transition: _chaptersReveal,
                   revealKey: const ValueKey<String>('manga-chapters-reveal'),
-                  topAction: Align(
-                    alignment: AlignmentDirectional.centerStart,
-                    child: Consumer(
-                      builder: (context, ref, child) => _readPill(
-                        context,
-                        ref.watch(
-                          _mangaDetailsResumeTargetProvider(widget.item.url),
-                        ),
-                        open,
-                      ),
+                  topAction: _readPill(
+                    context,
+                    chapterRef.watch(
+                      _mangaDetailsResumeTargetProvider(widget.item.url),
                     ),
+                    open,
                   ),
                   onSelectionBarChanged: (bar) {
                     if (mounted) _chapterSelectionBar.value = bar;

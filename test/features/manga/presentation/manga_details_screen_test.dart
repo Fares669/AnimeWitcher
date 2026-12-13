@@ -592,11 +592,22 @@ void main() {
     final nav = GlobalKey<NavigatorState>();
     final observer = _ChapterRouteObserver();
     final source = _MangaProvider(chapterCount: 2);
+    final progress = MangaReadingRepository(_MangaDetailsReadingStorage());
+    await progress.save(
+      const MangaReadingProgress(
+        mangaId: 'm1',
+        chapterId: '1',
+        pageIndex: 2,
+        pageCount: 20,
+        updatedAt: 1,
+      ),
+    );
     late GoRouter router;
     await tester.pumpWidget(
       _app(
         source,
         account: _MembershipAccount(_MangaDetailsReadingStorage()),
+        progressRepository: progress,
         downloadFeed: _MangaDetailsDownloadFeed(pending: downloads.future),
         fixtureRouter: (screen) {
           router = GoRouter(
@@ -1499,15 +1510,15 @@ void main() {
     await Scrollable.ensureVisible(tester.element(toggle), alignment: .25);
     await tester.pump();
     await tester.tap(toggle.hitTestable());
-    final readPill = find.byKey(const ValueKey('manga-read-pill'));
-    await _pumpUntil(tester, () => readPill.evaluate().isNotEmpty);
-    await Scrollable.ensureVisible(tester.element(readPill), alignment: .15);
+    final filters = find.byKey(const ValueKey('manga-chapter-filter-all'));
+    await _pumpUntil(tester, () => filters.evaluate().isNotEmpty);
+    await Scrollable.ensureVisible(tester.element(filters), alignment: .15);
     await tester.pump(const Duration(milliseconds: 300));
 
     expect(find.text('2026-12-01'), findsNWidgets(2));
     expect(find.text('00-1-02-03'), findsOneWidget);
     expect(find.byType(MangaChapterRow), findsNWidgets(4));
-    final scope = ProviderScope.containerOf(tester.element(readPill));
+    final scope = ProviderScope.containerOf(tester.element(filters));
     final revision = scope.read(mangaReadingRevisionProvider.notifier);
     var formats = 0;
     final oldDebugPrint = debugPrint;
@@ -1623,7 +1634,7 @@ void main() {
     account._signedIn = false;
     routeScope.read(accountDataRevisionProvider.notifier).bump();
     await tester.pump();
-    expect(find.text('ابدأ القراءة'), findsOneWidget);
+    expect(readPill, findsNothing);
     await routeScope
         .read(mangaReadingRepositoryProvider)
         .save(
@@ -1666,24 +1677,22 @@ void main() {
     expect(toggle.hitTestable(), findsOneWidget);
     await tester.tap(toggle.hitTestable());
     final readPill = find.byKey(const ValueKey('manga-read-pill'));
-    await _pumpUntil(tester, () => readPill.evaluate().isNotEmpty);
-    await Scrollable.ensureVisible(tester.element(readPill), alignment: .25);
+    final filters = find.byKey(const ValueKey('manga-chapter-filter-all'));
+    await _pumpUntil(tester, () => filters.evaluate().isNotEmpty);
+    await Scrollable.ensureVisible(tester.element(filters), alignment: .25);
     await tester.pump(const Duration(milliseconds: 260));
-    expect(readPill.hitTestable(), findsOneWidget);
-    expect(find.text('ابدأ القراءة'), findsOneWidget);
+    expect(filters.hitTestable(), findsOneWidget);
+    expect(readPill, findsNothing);
     expect(source.chaptersCalls, 1);
-    final routeScope = ProviderScope.containerOf(tester.element(readPill));
-    final firstOffset = Scrollable.of(tester.element(readPill)).position.pixels;
+    final routeScope = ProviderScope.containerOf(tester.element(filters));
+    final firstOffset = Scrollable.of(tester.element(filters)).position.pixels;
     storage.readingLookups = 0;
     for (var tick = 0; tick < tickCount; tick++) {
       feed.publishProgress((tick + 1) / 10);
       await tester.pump(const Duration(milliseconds: 90));
     }
-    expect(
-      Scrollable.of(tester.element(readPill)).position.pixels,
-      firstOffset,
-    );
-    expect(find.text('ابدأ القراءة'), findsOneWidget);
+    expect(Scrollable.of(tester.element(filters)).position.pixels, firstOffset);
+    expect(readPill, findsNothing);
     expect(source.chaptersCalls, 1);
     // Visible chapter rows still rebuild to display download actions, but
     // unrelated transport ticks must not re-read every chapter's progress.
@@ -1697,7 +1706,7 @@ void main() {
     account._signedIn = false;
     routeScope.read(accountDataRevisionProvider.notifier).bump();
     await tester.pump();
-    expect(find.text('ابدأ القراءة'), findsOneWidget);
+    expect(readPill, findsNothing);
 
     await routeScope
         .read(mangaReadingRepositoryProvider)
@@ -1761,10 +1770,11 @@ void main() {
         .loadChaptersOnDemand(forceReload: true);
     await tester.pump();
     expect(source.chaptersCalls, 2);
-    expect(find.text('ابدأ القراءة'), findsOneWidget);
-    await Scrollable.ensureVisible(tester.element(readPill), alignment: .25);
+    expect(readPill, findsNothing);
+    final newChapter = find.byKey(const ValueKey('manga-chapter-row-new'));
+    await Scrollable.ensureVisible(tester.element(newChapter), alignment: .25);
     await tester.pump();
-    await tester.tap(readPill.hitTestable());
+    await tester.tap(newChapter.hitTestable());
     await tester.pump();
     expect(opened, ['1', 'new']);
   });
@@ -1905,6 +1915,41 @@ void main() {
       expect(provider.chaptersCalls, 1);
     },
   );
+
+  testWidgets('unread manga places chapters directly below the filters', (
+    tester,
+  ) async {
+    _usePhoneWindow(tester);
+    final source = _MangaProvider(chapterCount: 17);
+    final opened = <String>[];
+    await tester.pumpWidget(
+      _app(source, onOpenChapter: (chapter) => opened.add(chapter.id)),
+    );
+    await _pumpUntil(tester, () => source.detailsFinished);
+    final toggle = find.byKey(const ValueKey('manga-chapters-toggle'));
+    await Scrollable.ensureVisible(tester.element(toggle), alignment: .2);
+    await tester.pump();
+    await tester.tap(toggle.hitTestable());
+    await tester.pumpAndSettle();
+
+    final sort = find.byKey(const ValueKey('manga-chapter-sort-toggle'));
+    await Scrollable.ensureVisible(tester.element(sort), alignment: .2);
+    await tester.pump();
+    await tester.tap(sort.hitTestable());
+    await tester.pumpAndSettle();
+    final filters = find.byKey(
+      const ValueKey('manga-chapter-filter-downloaded'),
+    );
+    final first = find.byType(MangaChapterRow).first;
+    expect(find.byKey(const ValueKey('manga-read-pill')), findsNothing);
+    expect(find.text('ابدأ القراءة'), findsNothing);
+    final gap = tester.getTopLeft(first).dy - tester.getBottomLeft(filters).dy;
+    expect(gap, closeTo(8, .01));
+    expect(tester.widget<MangaChapterRow>(first).chapter.id, '17');
+    await tester.tap(first.hitTestable());
+    await tester.pump();
+    expect(opened, ['17']);
+  });
 
   testWidgets('Manga Details shares current pages across fraction and bar', (
     tester,
