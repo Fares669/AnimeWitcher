@@ -27,6 +27,7 @@ import 'package:path_provider_platform_interface/path_provider_platform_interfac
 import '../../../support/arabic_surface_capture.dart';
 
 const _entry = 'فتح التنزيلات';
+const _archiveCountCapture = ValueKey<String>('archive-count-capture');
 const _alpha = 'أطلس الجبال';
 const _beta = 'حكاية البحر';
 const _alphaKey = 'mountains';
@@ -72,7 +73,12 @@ final class _ArchiveFixture extends DownloadsNotifier {
       throw StateError('The fixture never removes a local group.');
 }
 
-List<DownloadItem> _series(String title, String key, int count) => [
+List<DownloadItem> _series(
+  String title,
+  String key,
+  int count, {
+  bool manga = true,
+}) => [
   for (var n = 1; n <= count; n++)
     DownloadItem(
       task: DownloadTask(
@@ -84,16 +90,25 @@ List<DownloadItem> _series(String title, String key, int count) => [
         title: title,
         url: 'fixture:$key',
         posterUrl: '',
-        contentType: MultimediaContentType.manga,
+        contentType: manga
+            ? MultimediaContentType.manga
+            : MultimediaContentType.anime,
       ),
-      chapter: MangaChapter(
-        id: '$key-$n',
-        mangaId: key,
-        url: 'fixture:$key/$n',
-        name: 'الفصل $n',
-        number: n.toDouble(),
-      ),
-      mediaKind: DownloadMediaKind.mangaChapter,
+      chapter: manga
+          ? MangaChapter(
+              id: '$key-$n',
+              mangaId: key,
+              url: 'fixture:$key/$n',
+              name: 'الفصل $n',
+              number: n.toDouble(),
+            )
+          : null,
+      episode: manga
+          ? null
+          : Episode(name: 'Episode $n', url: 'fixture:$key/$n', episode: n),
+      mediaKind: manga
+          ? DownloadMediaKind.mangaChapter
+          : DownloadMediaKind.videoEpisode,
       logicalId: 'fixture-$key-$n',
       status: TaskStatus.complete,
       progress: 1,
@@ -149,14 +164,18 @@ final class _ArchiveProbeRow extends DownloadItem {
 
 Future<_ArchiveFixture> _openDownloads(
   WidgetTester t,
-  List<DownloadItem> rows,
-) async {
+  List<DownloadItem> rows, {
+  Locale locale = const Locale('ar'),
+  Size size = const Size(390, 844),
+  double scale = 1.3,
+  bool captureCounts = false,
+}) async {
   final previousPaths = PathProviderPlatform.instance;
   PathProviderPlatform.instance = _NoArtworkPaths();
   addTearDown(() => PathProviderPlatform.instance = previousPaths);
-  t.view.physicalSize = const Size(780, 1688);
+  t.view.physicalSize = size * 2;
   t.view.devicePixelRatio = 2;
-  t.platformDispatcher.textScaleFactorTestValue = 1.3;
+  t.platformDispatcher.textScaleFactorTestValue = scale;
   addTearDown(t.view.reset);
   addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
   final archive = _ArchiveFixture(rows);
@@ -176,10 +195,14 @@ Future<_ArchiveFixture> _openDownloads(
         deviceProfileProvider.overrideWith((_) async => const DeviceProfile()),
       ],
       child: MaterialApp(
-        locale: const Locale('ar'),
+        locale: locale,
         localizationsDelegates: AppLocalizations.localizationsDelegates,
         supportedLocales: AppLocalizations.supportedLocales,
         theme: AppTheme.createDarkTheme(null),
+        builder: captureCounts
+            ? (_, child) =>
+                  RepaintBoundary(key: _archiveCountCapture, child: child)
+            : null,
         home: Builder(
           builder: (context) => Scaffold(
             body: Center(
@@ -277,6 +300,122 @@ Future<void> _sendShiftF10(WidgetTester t) async {
 
 void main() {
   setUpAll(loadArabicSurfaceFonts);
+
+  for (final (language, size, scale, id) in [
+    ('en', const Size(320, 800), 2.0, 'L514'),
+    ('ar', const Size(320, 800), 2.0, 'L515'),
+    ('ar', const Size(390, 844), 1.0, 'L516'),
+  ]) {
+    final english = language == 'en';
+    final large = scale > 1;
+    testWidgets(
+      '$id completed archive counts preserve units and readable layout ($language/$scale)',
+      (t) async {
+        await _openDownloads(
+          t,
+          [
+            ..._series('Garden', 'garden', 1, manga: false),
+            ..._series('Desert', 'desert', 2, manga: false),
+            ..._series('Lantern', 'lantern', 1),
+            ..._series('Forest', 'forest', 2),
+          ],
+          locale: Locale(language),
+          size: size,
+          scale: scale,
+          captureCounts: true,
+        );
+        await _selectTab(t, completed: true);
+        await t.pump();
+        await captureArabicSurface(t, _archiveCountCapture, 'count-$id');
+        final seen = <({String text, TextDirection direction, int lines})>[];
+        for (final name in ['Garden', 'Desert', 'Lantern', 'Forest']) {
+          final title = find.text(name);
+          await t.ensureVisible(title);
+          await t.pumpAndSettle();
+          final tile = find.ancestor(
+            of: title,
+            matching: find.byType(ExpansionTile),
+          );
+          final count = find.descendant(
+            of: tile,
+            matching: find.byWidgetPredicate(
+              (w) =>
+                  w is Text &&
+                  w.textAlign == TextAlign.left &&
+                  w.textDirection != null,
+            ),
+          );
+          expect(count, findsOneWidget);
+          await t.ensureVisible(count);
+          await t.pumpAndSettle();
+          expect(count.hitTestable(), findsOneWidget);
+          final label = t.widget<Text>(count).data!;
+          final para = t.renderObject<RenderParagraph>(count);
+          final boxes = para.getBoxesForSelection(
+            TextSelection(baseOffset: 0, extentOffset: label.length),
+          );
+          expect(boxes, isNotEmpty);
+          expect(para.didExceedMaxLines, isFalse);
+          expect(
+            boxes.every(
+              (box) =>
+                  box.left >= -.5 &&
+                  box.top >= -.5 &&
+                  box.right <= para.size.width + .5 &&
+                  box.bottom <= para.size.height + .5,
+            ),
+            isTrue,
+          );
+          seen.add((
+            text: label,
+            direction: para.textDirection,
+            lines: boxes.map((b) => b.top.round()).toSet().length,
+          ));
+          final action = find.descendant(
+            of: tile,
+            matching: find.byType(IconButton),
+          );
+          await t.ensureVisible(action);
+          await t.pumpAndSettle();
+          expect(action.hitTestable(), findsOneWidget);
+          expect(t.getSize(action).shortestSide, greaterThanOrEqualTo(48));
+          expect(t.getRect(count).overlaps(t.getRect(action)), isFalse);
+          if (!large) {
+            // The ordinary title and count share the column next to the
+            // delete action. The count need not be precisely centered on it.
+            final actionBounds = t.getRect(action);
+            final labelCenter = t.getRect(count).center;
+            expect(
+              labelCenter.dy,
+              inInclusiveRange(actionBounds.top, actionBounds.bottom),
+            );
+            expect(labelCenter.dx, lessThan(actionBounds.left));
+          }
+        }
+        debugPrint('ARCHIVE_COUNT $id $language $seen');
+        expect(
+          seen.map((x) => x.text),
+          orderedEquals(
+            english
+                ? ['1 episode', '2 episodes', '1 chapter', '2 chapters']
+                : ['حلقة', 'حلقتان', 'فصل', 'فصلان'],
+          ),
+        );
+        expect(
+          seen.map((x) => x.direction),
+          everyElement(english ? TextDirection.ltr : TextDirection.rtl),
+        );
+        expect(seen.map((x) => x.lines), everyElement(1));
+        // Expansion uses the inert record only; no reader or player route.
+        await t.ensureVisible(find.text('Forest'));
+        await t.pumpAndSettle();
+        await _tapTitle(t, 'Forest');
+        expect(_chapter('forest', 1), findsOneWidget);
+        expect(t.takeException(), isNull);
+      },
+      variant: _useIos,
+    );
+  }
 
   testWidgets(
     'Completed archive retains independent expanded groups across download tabs',

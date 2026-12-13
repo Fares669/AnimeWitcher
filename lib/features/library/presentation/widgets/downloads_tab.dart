@@ -1689,6 +1689,7 @@ class _GroupedDownloadTileState extends ConsumerState<_GroupedDownloadTile> {
       (item) => widget.selectedIds.contains(item.id),
     );
     final isManga = firstItem.mediaKind == DownloadMediaKind.mangaChapter;
+    final english = appUsesEnglish(context);
 
     final title = Text(
       firstItem.item.title,
@@ -1699,44 +1700,46 @@ class _GroupedDownloadTileState extends ConsumerState<_GroupedDownloadTile> {
       maxLines: largeType ? null : 2,
       overflow: largeType ? TextOverflow.clip : TextOverflow.ellipsis,
     );
+    final count = Row(
+      children: [
+        Icon(
+          Icons.library_books_rounded,
+          size: 14,
+          color: theme.colorScheme.onSurfaceVariant,
+        ),
+        const SizedBox(width: 4),
+        Flexible(
+          child: Text(
+            completedDownloadUnitCountLabel(
+              kind: firstItem.mediaKind,
+              count: items.length,
+              english: english,
+            ),
+            // The poster stays on the left, but the count's number and noun
+            // follow the app language rather than the card's physical order.
+            textDirection: english ? TextDirection.ltr : TextDirection.rtl,
+            textAlign: TextAlign.left,
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
+          ),
+        ),
+      ],
+    );
     final summary = Row(
       textDirection: TextDirection.ltr,
       children: [
         _posterFor(_remotePosterUrl, theme.dividerColor),
         const SizedBox(width: LayoutConstants.spacingMd),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              if (!largeType) ...[title, const SizedBox(height: 4)],
-              Row(
-                children: [
-                  Icon(
-                    Icons.library_books_rounded,
-                    size: 14,
-                    color: theme.colorScheme.onSurfaceVariant,
-                  ),
-                  const SizedBox(width: 4),
-                  Flexible(
-                    child: Text(
-                      completedDownloadUnitCountLabel(
-                        kind: firstItem.mediaKind,
-                        count: items.length,
-                      ),
-                      // The card stays poster-left, but an Arabic count
-                      // needs its own RTL paragraph for number/noun order.
-                      textDirection: TextDirection.rtl,
-                      textAlign: TextAlign.left,
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: theme.colorScheme.onSurfaceVariant,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ],
+        if (largeType)
+          const Spacer()
+        else
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [title, const SizedBox(height: 4), count],
+            ),
           ),
-        ),
         const SizedBox(width: LayoutConstants.spacingSm),
         ValueListenableBuilder<bool>(
           valueListenable: _deleteGuard,
@@ -1820,10 +1823,12 @@ class _GroupedDownloadTileState extends ConsumerState<_GroupedDownloadTile> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              // Give enlarged titles the whole header width instead of
-              // squeezing them between the poster and action button.
+              // Give enlarged metadata the whole header width instead of
+              // splitting count words between the poster and action button.
               if (largeType) ...[
                 title,
+                const SizedBox(height: 4),
+                count,
                 const SizedBox(height: LayoutConstants.spacingSm),
               ],
               summary,
