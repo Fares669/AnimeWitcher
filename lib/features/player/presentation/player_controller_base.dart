@@ -244,6 +244,7 @@ class PlayerState {
   PlayerState copyWith({
     String? errorMessage,
     bool clearError = false,
+    bool clearEpisodeSources = false,
     String? playerTitle,
     List<StreamResult>? streams,
     int? currentStreamIndex,
@@ -283,12 +284,20 @@ class PlayerState {
     return PlayerState(
       errorMessage: clearError ? null : errorMessage ?? this.errorMessage,
       playerTitle: playerTitle ?? this.playerTitle,
-      streams: streams ?? this.streams,
-      currentStreamIndex: currentStreamIndex ?? this.currentStreamIndex,
-      currentStream: currentStream ?? this.currentStream,
+      streams: clearEpisodeSources ? const [] : streams ?? this.streams,
+      currentStreamIndex: clearEpisodeSources
+          ? 0
+          : currentStreamIndex ?? this.currentStreamIndex,
+      currentStream: clearEpisodeSources
+          ? null
+          : currentStream ?? this.currentStream,
       activeEpisodeUrl: activeEpisodeUrl ?? this.activeEpisodeUrl,
-      previousStream: previousStream ?? this.previousStream,
-      externalSubtitles: externalSubtitles ?? this.externalSubtitles,
+      previousStream: clearEpisodeSources
+          ? null
+          : previousStream ?? this.previousStream,
+      externalSubtitles: clearEpisodeSources
+          ? const []
+          : externalSubtitles ?? this.externalSubtitles,
       showNextEpisodeOverlay:
           showNextEpisodeOverlay ?? this.showNextEpisodeOverlay,
       nextEpisodeTitle:
@@ -641,6 +650,9 @@ class PlayerController extends Notifier<PlayerState> {
   })? _nextEpisodeWarmAttempt;
   bool _manualSelectionPending = false;
   int _manualChoice = 0;
+  int _episodeChoice = 0;
+  // The renderer still reports the old episode while the new list resolves.
+  bool _awaitingEpisodeMedia = false;
   int _previousStreamIndex = -1;
   int? _manualOpenSession;
   List<StreamResult>? _startupSourceChoices;
@@ -977,6 +989,7 @@ class PlayerController extends Notifier<PlayerState> {
     _cancelAutoSubtitleSelection();
     if (_isInitialized && !_isDisposed) releaseOptionalUpscaling();
     _isDisposed = false;
+    _awaitingEpisodeMedia = false;
     _openingVideoView = null;
     _cancelBufferOverlayTimers();
     _latestBufferDepletionTime = null;
@@ -1756,7 +1769,10 @@ class PlayerController extends Notifier<PlayerState> {
   bool get _videoViewOwnsEvents => _openingVideoView ?? state.useExoPlayer;
 
   bool _acceptMediaEvents(Player player) =>
-      !_isDisposed && identical(_player, player) && !_videoViewOwnsEvents;
+      !_isDisposed &&
+      !_awaitingEpisodeMedia &&
+      identical(_player, player) &&
+      !_videoViewOwnsEvents;
 
   final _videoViewListenerCancels = <VoidCallback>[];
 
@@ -1775,6 +1791,7 @@ class PlayerController extends Notifier<PlayerState> {
       final metadata = identical(source, controller.mediaInfo);
       void accepted() {
         if (_isDisposed ||
+            _awaitingEpisodeMedia ||
             !identical(_videoViewController, controller) ||
             (!metadata && !_videoViewOwnsEvents)) {
           return;
@@ -3216,6 +3233,7 @@ class PlayerController extends Notifier<PlayerState> {
       if (!_isCurrentSourceSession(sourceSessionId)) return;
     }
 
+    _awaitingEpisodeMedia = false;
     final opening = ++_rendererOpen;
     _userSeek = null;
     _cancelBufferOverlayTimers();
@@ -4587,16 +4605,28 @@ class PlayerController extends Notifier<PlayerState> {
   Future<void> replaceEpisode(Episode episode, StreamResult selectedSource) =>
       _loadEpisode(episode, selectedSource: selectedSource, replacePending: true);
 
+  /// Start automatic discovery inside this route, after the usual local-file
+  /// check. Settings and newer episode choices can supersede that discovery.
+  Future<void> replaceEpisodeAutomatically(Episode episode) => _loadEpisode(
+    episode,
+    replacePending: true,
+    autoSelectEpisodeSource: true,
+  );
+
   Future<void> _loadEpisode(
     Episode episode, {
     StreamResult? selectedSource,
     bool replacePending = false,
+    bool autoSelectEpisodeSource = false,
   }) async {
     final sourceSessionId = state.sourceSessionId;
     if (!_isCurrentSourceSession(sourceSessionId) ||
         (state.isLoading && !replacePending)) {
       return;
     }
+    final choice = ++_episodeChoice;
+    bool ownsChoice() =>
+        choice == _episodeChoice && _isCurrentSourceSession(sourceSessionId);
     state = state.copyWith(showEpisodeList: false);
 
     saveProgress();
@@ -4605,8 +4635,9 @@ class PlayerController extends Notifier<PlayerState> {
         .read(downloadedFilesProvider.notifier)
         .resolveFile(_item, episode: episode);
 
-    if (!_isCurrentSourceSession(sourceSessionId)) return;
+    if (!ownsChoice()) return;
     final bool isLocal = localFile != null;
+    final automatic = autoSelectEpisodeSource && !isLocal;
     final bool useDirectSelectedSource =
         !isLocal &&
         selectedSource != null &&
@@ -4616,12 +4647,15 @@ class PlayerController extends Notifier<PlayerState> {
         ((selectedSource?.requiresResolution ?? false)
             ? selectedSource!.url
             : episode.url);
-    final sourceResolution = _startDeferredSourceResolution(finalUrl);
+    final sourceResolution = automatic
+        ? null
+        : _startDeferredSourceResolution(finalUrl);
 
     await pause();
-    if (!_isCurrentSourceSession(sourceSessionId)) return;
+    if (!ownsChoice()) return;
 
     final episodeSession = _beginSourceSession(resetAttempts: true);
+    _awaitingEpisodeMedia = automatic;
     _episode = episode;
     _videoUrl = finalUrl;
     _progressUrl = episode.url;
@@ -4633,6 +4667,7 @@ class PlayerController extends Notifier<PlayerState> {
     state = state.copyWith(
       playerTitle: _item.title,
       activeEpisodeUrl: episode.url,
+      clearEpisodeSources: automatic,
       showNextEpisodeOverlay: false,
       clearError: true,
       uiPhase: const PlaybackUiPhase(
@@ -4659,10 +4694,13 @@ class PlayerController extends Notifier<PlayerState> {
       requestedPhaseKind: PlaybackUiPhaseKind.loadingNextEpisode,
       forceNewSourceSession: false,
       sourceResolution: sourceResolution,
+      autoSelectEpisodeSource: automatic,
     );
+    if (automatic) await _applyStartupSettings(episodeSession, _player);
   }
 
   void saveProgress() {
+    if (_awaitingEpisodeMedia) return;
     try {
       // Read position/duration from whichever engine is currently active.
       int pos;

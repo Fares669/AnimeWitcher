@@ -24,6 +24,7 @@ import '../../../core/providers/device_info_provider.dart';
 import '../../../core/storage/settings_repository.dart';
 import '../../../core/services/notification_service.dart';
 import '../../details/presentation/playback_launcher.dart';
+import '../../settings/presentation/general_settings_provider.dart';
 import '../../settings/presentation/player_settings_provider.dart';
 import '../data/anime4k.dart';
 import '../data/adaptive_line_source.dart';
@@ -1078,8 +1079,17 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
             initial.sourceSessionId &&
         samePlaybackEpisode(anchor, _playerController.currentEpisode);
 
-    _choosingWatchEpisode = true;
+    // Only the explicit picker needs a modal lock. The inline automatic
+    // request has controller ownership and can be superseded by another row.
+    final automatic =
+        _playerController.canChooseEpisodeSource &&
+        ref.read(generalSettingsProvider).autoSelectStreamSource;
+    if (!automatic) _choosingWatchEpisode = true;
     try {
+      if (automatic) {
+        await _playerController.replaceEpisodeAutomatically(episode);
+        return;
+      }
       final source = await ref
           .read(playbackLauncherProvider)
           .chooseSourceForItem(context, item, episode.url, episode: episode);
@@ -1094,7 +1104,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
             .showError(AppLocalizations.of(context)!.playbackError);
       }
     } finally {
-      _choosingWatchEpisode = false;
+      if (!automatic) _choosingWatchEpisode = false;
     }
   }
 

@@ -10,8 +10,14 @@ import 'package:animewitcher/core/extensions/extension_manager.dart';
 import 'package:animewitcher/core/providers/anime_data_source_settings_provider.dart';
 import 'package:animewitcher/core/storage/history_repository.dart';
 import 'package:animewitcher/core/storage/settings_repository.dart';
+import 'package:animewitcher/core/storage/storage_service.dart';
+import 'package:animewitcher/core/theme/app_theme.dart';
 import 'package:animewitcher/features/details/presentation/downloaded_file_provider.dart';
 import 'package:animewitcher/features/details/presentation/playback_launcher.dart';
+import 'package:animewitcher/features/details/presentation/widgets/episode_card.dart';
+import 'package:animewitcher/features/library/presentation/downloads_provider.dart';
+import 'package:animewitcher/features/player/presentation/widgets/episode_watch_page.dart';
+import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/features/player/presentation/player_episode_rows.dart';
 import 'package:animewitcher/features/library/presentation/history_provider.dart';
 import 'package:animewitcher/features/player/presentation/player_controller_base.dart';
@@ -19,12 +25,15 @@ import 'package:animewitcher/features/settings/presentation/general_settings_pro
 import 'package:animewitcher/features/settings/presentation/player_settings_provider.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:media_kit/media_kit.dart' as media;
 import 'package:video_view/video_view.dart' as vv;
+
+import '../../../support/memory_storage_service.dart';
 
 part 'player_seek_controller_cases.dart';
 
@@ -619,7 +628,37 @@ class _ContinueWatching extends ContinueWatchingNotifier {
   }
 }
 
+class _RowStorage extends MemoryStorageService {
+  @override
+  List<Map<String, dynamic>> getWatchHistory() => const [];
+
+  @override
+  int getEpisodePosition(
+    String url, {
+    String? mainUrl,
+    int? season,
+    int? episode,
+  }) => 0;
+
+  @override
+  int getEpisodeDuration(
+    String url, {
+    String? mainUrl,
+    int? season,
+    int? episode,
+  }) => 0;
+}
+
+class _RowDownloads extends DownloadsNotifier {
+  @override
+  Future<List<DownloadItem>> build() async => [];
+}
+
 class _Files extends DownloadedFiles {
+  bool saved = true;
+  @override
+  Future<void> checkFile(MultimediaItem item, {Episode? episode}) async {}
+
   @override
   Map<String, File?> build() => const {};
   @override
@@ -627,7 +666,7 @@ class _Files extends DownloadedFiles {
     MultimediaItem item, {
     Episode? episode,
     String? logicalId,
-  }) async => File('/saved/${episode!.url}.mp4');
+  }) async => saved ? File('/saved/${episode!.url}.mp4') : null;
 }
 
 Episode _episode(
@@ -959,6 +998,151 @@ void main() {
         expect(catalog.sourceRequests, ['episode-1']);
       });
     }
+  });
+
+  group('in-page automatic', () {
+    const link = StreamResult(
+      url: 'https://video.test/link',
+      source: 'First',
+      requiresResolution: true,
+    );
+    const second = StreamResult(
+      url: 'https://video.test/two.mp4',
+      source: 'Second',
+    );
+
+    void useOnlineEpisodes() {
+      (container.read(downloadedFilesProvider.notifier) as _Files).saved =
+          false;
+    }
+
+    testWidgets('a real row changes the existing player with one extraction', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(402, 874);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      useOnlineEpisodes();
+      final episodes = [_episode(1), _episode(2)];
+      final item = _item(episodes);
+      final active = ValueNotifier(episodes.first);
+      addTearDown(active.dispose);
+      await controller.init(
+        player: player,
+        item: item,
+        videoUrl: episodes.first.url,
+        episode: episodes.first,
+        selectedSource: const StreamResult(
+          url: 'https://video.test/one.mp4',
+          source: 'First',
+        ),
+      );
+      player.advance(const Duration(seconds: 5));
+      final pending = Completer<List<StreamResult>>();
+      catalog.choices = [link];
+      catalog.results[link.url] = pending.future;
+      final subscription = container.listen(playerControllerProvider, (
+        _,
+        state,
+      ) {
+        active.value = controller.currentEpisode ?? episodes.first;
+      });
+      addTearDown(subscription.close);
+      const surface = ValueKey('same-player');
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            storageServiceProvider.overrideWithValue(_RowStorage()),
+            downloadsProvider.overrideWith(_RowDownloads.new),
+            downloadedFilesProvider.overrideWith(_Files.new),
+            watchHistoryProvider.overrideWith(_History.new),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.createPaletteTheme(AppTheme.oceanPalette),
+            locale: const Locale('ar'),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: ValueListenableBuilder<Episode>(
+              valueListenable: active,
+              builder: (_, current, _) => EpisodeWatchPage(
+                item: item,
+                episodes: episodes,
+                current: current,
+                expanded: false,
+                player: const ColoredBox(key: surface, color: Colors.black),
+                onPlay: controller.replaceEpisodeAutomatically,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final viewport = tester.element(find.byKey(surface));
+      final row = find.byWidgetPredicate(
+        (w) => w is EpisodeCard && w.episode == episodes.last,
+      );
+      await tester.tap(row);
+      await tester.pump();
+      await tester.pump();
+      expect(controller.currentState.activeEpisodeUrl, episodes.last.url);
+      expect(controller.currentState.currentStream, isNull);
+      expect(controller.canChooseEpisodeSource, isTrue);
+      expect(tester.widget<EpisodeCard>(row).isCurrent, isTrue);
+      expect(catalog.sourceRequests, [episodes.last.url]);
+      expect(catalog.extractions, [link.url]);
+      pending.complete([second]);
+      await tester.pumpAndSettle();
+      expect(player.opened.last, second.url);
+      expect(catalog.extractions, [link.url]);
+      expect(tester.element(find.byKey(surface)), same(viewport));
+      expect(Navigator.of(viewport).canPop(), isFalse);
+      await tester.pumpWidget(const SizedBox.shrink());
+      controller.disposeController(player: player);
+    });
+
+    test('late previous episode cannot overwrite a newer row or transfer its clock', () async {
+      useOnlineEpisodes();
+      player.value = player.value.copyWith(
+        duration: const Duration(minutes: 24),
+      );
+      await startSource();
+      final pending = Completer<List<StreamResult>>();
+      catalog.choices = [link];
+      catalog.results[link.url] = pending.future;
+      final older = controller.replaceEpisodeAutomatically(_episode(2));
+      await flush();
+      expect(catalog.extractions, [link.url]);
+      player.advance(const Duration(minutes: 3));
+      controller.saveProgress();
+      final bookmarks = container.read(
+        continueWatchingProvider.notifier,
+      ) as _ContinueWatching;
+      expect(bookmarks.savedLastEpisodeUrl, isNot('episode-2'));
+      expect(controller.hasConfirmedPlaybackFrame, isFalse);
+      catalog.choices = [second];
+      await controller.replaceEpisodeAutomatically(_episode(3));
+      pending.complete([
+        const StreamResult(
+          url: 'https://video.test/stale.mp4',
+          source: 'First',
+        ),
+      ]);
+      await older;
+      expect(controller.currentEpisode?.episode, 3);
+      expect(controller.currentState.activeEpisodeUrl, 'episode-3');
+      expect(catalog.sourceRequests, ['episode-2', 'episode-3']);
+      expect(player.opened.skip(1), [second.url]);
+    });
+
+    test('a downloaded next episode still needs no provider sources', () async {
+      await startSource();
+      await controller.replaceEpisodeAutomatically(_episode(2));
+      expect(controller.currentEpisode?.episode, 2);
+      expect(player.opened.last, '/saved/episode-2.mp4');
+      expect(catalog.sourceRequests, isEmpty);
+      expect(catalog.extractions, isEmpty);
+    });
   });
 
   group('quality controller', () {
