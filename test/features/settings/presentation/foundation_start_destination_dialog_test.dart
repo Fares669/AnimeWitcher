@@ -1,12 +1,21 @@
 import 'dart:async';
+import 'dart:io';
+import 'dart:ui' as ui;
 
+import 'package:animewitcher/core/theme/app_theme.dart';
 import 'package:animewitcher/features/settings/presentation/general_settings_provider.dart';
 import 'package:animewitcher/features/settings/presentation/widgets/settings_dialogs.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import '../../../support/test_fonts.dart';
+
+const _dialogCaptureKey = ValueKey('start-page-dialog-capture');
+const _failureText = 'تعذّر حفظ صفحة البداية. جرّب مرة ثانية.';
 
 class _Preferences extends GeneralSettingsNotifier {
   final writes = <String>[];
@@ -32,7 +41,18 @@ Future<_Preferences> _open(
   String current = '/home',
   Size size = const Size(390, 844),
   double scale = 1,
+  bool useAppTheme = false,
 }) async {
+  if (useAppTheme) {
+    await tester.runAsync(
+      () => TestFonts.loadFamily(AppTheme.appFontFamily, [
+        'assets/fonts/readex_pro/ReadexPro-Regular.ttf',
+        'assets/fonts/readex_pro/ReadexPro-Medium.ttf',
+        'assets/fonts/readex_pro/ReadexPro-SemiBold.ttf',
+        'assets/fonts/readex_pro/ReadexPro-Bold.ttf',
+      ]),
+    );
+  }
   tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1;
   debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
@@ -45,13 +65,14 @@ Future<_Preferences> _open(
     ProviderScope(
       overrides: [generalSettingsProvider.overrideWith(() => notifier)],
       child: MaterialApp(
+        theme: useAppTheme ? AppTheme.createAmberTheme() : null,
         locale: const Locale('ar'),
         localizationsDelegates: AppLocalizations.localizationsDelegates,
         supportedLocales: AppLocalizations.supportedLocales,
         builder: (context, child) => MediaQuery(
           data: MediaQuery.of(context)
               .copyWith(textScaler: TextScaler.linear(scale)),
-          child: child!,
+          child: RepaintBoundary(key: _dialogCaptureKey, child: child!),
         ),
         home: Consumer(
           builder: (context, ref, _) => Scaffold(
@@ -70,6 +91,23 @@ Future<_Preferences> _open(
   await tester.tap(find.text('فتح'));
   await tester.pumpAndSettle();
   return notifier;
+}
+
+Future<void> _capture(WidgetTester tester) async {
+  const output = String.fromEnvironment('START_PAGE_FEEDBACK_PNG');
+  if (output.isEmpty) return;
+  await tester.runAsync(() async {
+    final boundary = tester.renderObject<RenderRepaintBoundary>(
+      find.byKey(_dialogCaptureKey),
+    );
+    final image = await boundary.toImage(pixelRatio: 2);
+    try {
+      final png = await image.toByteData(format: ui.ImageByteFormat.png);
+      await File(output).writeAsBytes(png!.buffer.asUint8List());
+    } finally {
+      image.dispose();
+    }
+  });
 }
 
 void main() {
@@ -114,10 +152,7 @@ void main() {
       held.completeError(StateError('settings fixture unavailable'));
       await t.pumpAndSettle();
       expect(t.takeException(), isNull);
-      expect(
-        find.text('تعذّر حفظ صفحة البداية. جرّب مرة ثانية.'),
-        findsOneWidget,
-      );
+      expect(find.text(_failureText), findsOneWidget);
       expect(
         t
             .widget<RadioGroup<String>>(find.byType(RadioGroup<String>))
@@ -173,4 +208,70 @@ void main() {
     expect(find.byType(AlertDialog), findsNothing);
     expect(prefs.saved, '/search');
   });
+
+  testWidgets(
+    'F10K-045 compact start page shows failed save beside a reachable retry',
+    (t) async {
+      final prefs = await _open(
+        t,
+        size: const Size(390, 350),
+        scale: 2.4,
+        useAppTheme: true,
+      );
+      final scroll = find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.byType(Scrollable),
+      );
+      expect(scroll, findsOneWidget);
+      final position = t.state<ScrollableState>(scroll).position;
+      expect(position.maxScrollExtent, greaterThan(0));
+      position.jumpTo(position.maxScrollExtent);
+      await t.pumpAndSettle();
+      final lastOption = find.text('المكتبة');
+      expect(position.pixels, greaterThan(0));
+      expect(lastOption.hitTestable(), findsOneWidget);
+
+      final waiting = prefs.gate = Completer<void>();
+      await t.tap(lastOption);
+      await t.pumpAndSettle();
+      expect(prefs.writes, ['/library']);
+      expect(prefs.saved, '/home');
+      expect(find.text('جارٍ حفظ صفحة البداية…'), findsOneWidget);
+      expect(
+        t
+            .widget<TextButton>(find.widgetWithText(TextButton, 'إلغاء'))
+            .onPressed,
+        isNull,
+      );
+      waiting.completeError(StateError('fixture rejects write'));
+      await t.pumpAndSettle();
+
+      final error = find.text(_failureText);
+      expect(error, findsOneWidget);
+      expect(t.takeException(), isNull);
+      expect(
+        t
+            .widget<RadioGroup<String>>(find.byType(RadioGroup<String>))
+            .groupValue,
+        '/home',
+      );
+      final noticeRect = t.getRect(error);
+      final viewport = t.getRect(scroll);
+      debugPrint(
+        'F10K-045 offset=${position.pixels}; notice=$noticeRect; viewport=$viewport',
+      );
+      await _capture(t);
+      // Laid-out text outside the scroll clip is not feedback a viewer can see.
+      expect(noticeRect.top, greaterThanOrEqualTo(viewport.top - 0.5));
+      expect(noticeRect.bottom, lessThanOrEqualTo(viewport.bottom + 0.5));
+      expect(lastOption.hitTestable(), findsOneWidget);
+
+      prefs.gate = null;
+      await t.tap(lastOption);
+      await t.pumpAndSettle();
+      expect(prefs.writes, ['/library', '/library']);
+      expect(prefs.saved, '/library');
+      expect(find.byType(AlertDialog), findsNothing);
+    },
+  );
 }

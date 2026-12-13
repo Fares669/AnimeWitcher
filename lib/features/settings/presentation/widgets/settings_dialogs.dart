@@ -186,7 +186,8 @@ void showDefaultHomeScreenDialog(
   final l10n = AppLocalizations.of(context)!;
   final initial = ref.read(generalSettingsProvider).defaultHomeScreen;
   String? pending;
-  bool saveFailed = false;
+  String? failedRoute;
+  final feedbackAnchor = GlobalKey();
 
   showGlassDialog<void>(
     context: context,
@@ -212,6 +213,23 @@ void showDefaultHomeScreenDialog(
             final route = ModalRoute.of(context)!;
             bool editable() =>
                 context.mounted && route.isCurrent && pending == null;
+            void revealFeedback(String attempt) {
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (!context.mounted ||
+                    !route.isCurrent ||
+                    (pending ?? failedRoute) != attempt) {
+                  return;
+                }
+                final status = feedbackAnchor.currentContext;
+                if (status == null) return;
+                Scrollable.ensureVisible(
+                  status,
+                  alignmentPolicy:
+                      ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
+                );
+              });
+            }
+
             Future<void> save(String? value) async {
               if (value == null || value == selected || !editable()) return;
               // A pending inline Manga switch can finish while this page is open.
@@ -225,8 +243,9 @@ void showDefaultHomeScreenDialog(
               final navigator = Navigator.of(context);
               setState(() {
                 pending = value;
-                saveFailed = false;
+                failedRoute = null;
               });
+              revealFeedback(value);
               try {
                 await dialogRef
                     .read(generalSettingsProvider.notifier)
@@ -236,10 +255,19 @@ void showDefaultHomeScreenDialog(
                 if (!context.mounted) return;
                 setState(() {
                   pending = null;
-                  saveFailed = true;
+                  failedRoute = value;
                 });
+                revealFeedback(value);
               }
             }
+
+            final attempt = pending ?? failedRoute;
+            // Keep feedback beside the attempted choice. If that destination
+            // disappears while saving, retain feedback after the remaining rows.
+            final feedbackRoute =
+                attempt == null || options.any((item) => item.route == attempt)
+                ? attempt
+                : options.last.route;
 
             return PopScope(
               canPop: pending == null,
@@ -254,26 +282,39 @@ void showDefaultHomeScreenDialog(
                     mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      if (pending != null || saveFailed)
-                        Semantics(
-                          liveRegion: true,
-                          child: Text(
-                            saveFailed
-                                ? 'تعذّر حفظ صفحة البداية. جرّب مرة ثانية.'
-                                : 'جارٍ حفظ صفحة البداية…',
-                            style: saveFailed
-                                ? TextStyle(
-                                    color: Theme.of(context).colorScheme.error,
-                                  )
-                                : null,
-                          ),
-                        ),
-                      for (final option in options)
+                      for (final option in options) ...[
                         RadioListTile<String>(
+                          key: ValueKey(option.route),
                           title: Text(option.label(l10n)),
                           value: option.route,
                           enabled: pending == null,
                         ),
+                        if (option.route == feedbackRoute)
+                          Semantics(
+                            key: feedbackAnchor,
+                            liveRegion: true,
+                            child: Padding(
+                              padding: const EdgeInsetsDirectional.fromSTEB(
+                                16,
+                                4,
+                                16,
+                                8,
+                              ),
+                              child: Text(
+                                failedRoute != null
+                                    ? 'تعذّر حفظ صفحة البداية. جرّب مرة ثانية.'
+                                    : 'جارٍ حفظ صفحة البداية…',
+                                style: failedRoute != null
+                                    ? TextStyle(
+                                        color: Theme.of(context)
+                                            .colorScheme
+                                            .error,
+                                      )
+                                    : null,
+                              ),
+                            ),
+                          ),
+                      ],
                     ],
                   ),
                 ),
