@@ -59,7 +59,6 @@ void main() {
       <String>[
         'home',
         'anime-search',
-        'alphabetical-anime-catalog',
         'manga-search',
         'animation-search',
         'seasons',
@@ -75,6 +74,10 @@ void main() {
       ],
     );
     expect(
+      entries.any((entry) => entry.id == 'alphabetical-anime-catalog'),
+      isFalse,
+    );
+    expect(
       entries.where((entry) => entry.dividerBefore).map((entry) => entry.id),
       <String>[
         'global-statistics',
@@ -87,7 +90,6 @@ void main() {
     expect(entries.map((entry) => entry.label), containsAllInOrder(<String>[
       'الرئيسية',
       'الأنمي',
-      'قائمة الأنمي',
       'المانجا',
       'الانميشن',
       'المواسم',

@@ -31,6 +31,7 @@ class MediaHorizontalList extends StatefulWidget {
   final bool forcePortrait;
   final bool warmProviderPosters;
   final Set<MultimediaItem> highlightedWatching;
+  final bool highlightWatchingInViewAll;
 
   /// The Home preview can pin a subset without changing View All's cursor
   /// and source order.
@@ -51,6 +52,7 @@ class MediaHorizontalList extends StatefulWidget {
     this.forcePortrait = false,
     this.warmProviderPosters = false,
     this.highlightedWatching = const {},
+    this.highlightWatchingInViewAll = false,
     this.viewAllSeed,
   });
 
@@ -197,6 +199,7 @@ class _MediaHorizontalListState extends State<MediaHorizontalList> {
                           initialOffset: widget.initialViewAllOffset,
                           initialHasMore: widget.initialViewAllHasMore,
                           forcePortrait: widget.forcePortrait,
+                          highlightWatching: widget.highlightWatchingInViewAll,
                         ),
                       ).push<void>(context);
                     },

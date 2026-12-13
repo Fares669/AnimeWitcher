@@ -281,18 +281,6 @@ Finder _card(String title) => find.byWidgetPredicate(
   description: 'catalog card $title',
 );
 
-Future<void> _openDrawerEntry(WidgetTester tester) async {
-  await tester.tap(find.byKey(const ValueKey('app-side-menu-button')));
-  await tester.pumpAndSettle();
-  final entry = find.byKey(
-    const ValueKey('app-side-menu-page-alphabetical-anime-catalog'),
-  );
-  await tester.ensureVisible(entry);
-  await tester.pumpAndSettle();
-  await tester.tap(entry);
-  await tester.pump();
-}
-
 ProviderMediaPage _catalogPage() =>
     ProviderMediaPage(items: _results, nextOffset: 30, hasMore: false);
 
@@ -309,14 +297,33 @@ void main() {
   });
 
   testWidgets(
-    'phone drawer browses first-party alphabetical cards three across and opens the chosen title',
+    'phone drawer omits alphabetical anime catalog and pushed catalog renders three across',
     (tester) async {
       final native = _CatalogFake(
         animeWitcherNativeProviderId,
         (_) => _catalogPage(),
       );
       final app = await _open(tester, native);
-      await _openDrawerEntry(tester);
+      await tester.tap(find.byKey(const ValueKey('app-side-menu-button')));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(
+          const ValueKey('app-side-menu-page-alphabetical-anime-catalog'),
+        ),
+        findsNothing,
+      );
+      expect(find.text('قائمة الأنمي'), findsNothing);
+      final nav = Navigator.of(
+        tester.element(find.byType(AppSideMenuShell)),
+        rootNavigator: true,
+      );
+      unawaited(
+        nav.push(
+          MaterialPageRoute<void>(
+            builder: (_) => const AlphabeticalAnimeCatalog(),
+          ),
+        ),
+      );
       await tester.pumpAndSettle();
       expect(find.byType(AlphabeticalAnimeCatalog), findsOneWidget);
       expect(find.byType(AppBackButton), findsOneWidget);

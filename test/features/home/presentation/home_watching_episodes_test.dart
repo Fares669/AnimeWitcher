@@ -22,6 +22,7 @@ import 'package:animewitcher/core/utils/catalog_label.dart'
 import 'package:animewitcher/features/home/presentation/home_provider.dart';
 import 'package:animewitcher/features/home/presentation/home_screen.dart';
 import 'package:animewitcher/features/home/presentation/home_state.dart';
+import 'package:animewitcher/features/home/presentation/view_all_screen.dart';
 import 'package:animewitcher/features/home/presentation/widgets/media_horizontal_list.dart';
 import 'package:animewitcher/features/library/presentation/history_provider.dart';
 import 'package:animewitcher/features/search/data/mal_rankings.dart';
@@ -619,88 +620,99 @@ void main() {
     );
   }
 
-  testWidgets('Home Watching pins matching anime in stable original cohorts', (
-    tester,
-  ) async {
-    final response = Completer<Map<String, String>>();
-    final batches = _AccountBatches()..pending['a'] = response;
-    final (:container, account: _, tokens: _) = await _openHome(
-      tester,
-      batches,
-    );
-    expect(_order(tester), orderedEquals(_recent));
-    expect(_markers(), findsNothing);
-    await _capture(tester, 'home-watching-before');
-    response.complete({
-      'watch-one': 'watching',
-      'watch-two': 'watching',
-      'new-two': 'pin',
-    });
-    await _pump(tester);
-    await _capture(tester, 'home-watching-after');
+  testWidgets(
+    'Home Watching highlights matching anime in original chronological order',
+    (tester) async {
+      final response = Completer<Map<String, String>>();
+      final batches = _AccountBatches()..pending['a'] = response;
+      final (:container, account: _, tokens: _) = await _openHome(
+        tester,
+        batches,
+      );
+      expect(_order(tester), orderedEquals(_recent));
+      expect(_markers(), findsNothing);
+      await _capture(tester, 'home-watching-before');
+      response.complete({
+        'watch-one': 'watching',
+        'watch-two': 'watching',
+        'new-two': 'pin',
+      });
+      await _pump(tester);
+      await _capture(tester, 'home-watching-after');
 
-    final expected = [
-      _recent[1],
-      _recent[3],
-      _recent[0],
-      _recent[2],
-      _recent[4],
-    ];
-    expect(_order(tester), orderedEquals(expected));
-    expect(_recent.first.title, 'نجمة الصباح');
-    expect(_markers(), findsNWidgets(2));
-    expect(_order(tester, _otherTitle), orderedEquals(_other));
-    expect(_markers(_otherTitle), findsNothing);
-    final firstWatch = find.semantics.byLabel(
-      RegExp('رحلة إلى القمر.*$_watchingLabel'),
-    );
-    expect(firstWatch, findsOne);
-    expect(
-      firstWatch.evaluate().single.getSemanticsData().hasAction(
-        ui.SemanticsAction.tap,
-      ),
-      isTrue,
-    );
-    expect(find.text('الحلقة 11'), findsOneWidget);
-    Finder episodeCard(MultimediaItem item) => find.descendant(
-      of: _rail(_latestTitle),
-      matching: find.byKey(
-        ValueKey((item.provider, item.url, item.contentType)),
-      ),
-    );
-    final firstRight = tester.getTopRight(episodeCard(_recent[1])).dx;
-    final secondRight = tester.getTopRight(episodeCard(_recent[3])).dx;
-    expect(firstRight, greaterThan(secondRight));
-    expect(secondRight, greaterThan(0));
-    debugPrint(
-      'HOME_WATCHING RTL right edges=$firstRight,$secondRight '
-      'order=${_order(tester).map((item) => item.title).toList()}',
-    );
-    final call = batches.calls.single;
-    expect(call.owner, 'a');
-    expect(
-      call.ids,
-      unorderedEquals(['new-one', 'watch-one', 'new-two', 'watch-two']),
-    );
-    expect(call.mask, {
-      'fieldPaths': ['type'],
-    });
+      // Keep the provider's original chronological order without boosting
+      // watching titles ahead of newer releases.
+      expect(_order(tester), orderedEquals(_recent));
+      expect(_recent.first.title, 'نجمة الصباح');
+      expect(
+        tester.widget<MediaHorizontalList>(_rail(_latestTitle))
+            .highlightWatchingInViewAll,
+        isTrue,
+      );
+      expect(
+        tester.widget<MediaHorizontalList>(_rail(_otherTitle))
+            .highlightWatchingInViewAll,
+        isFalse,
+      );
+      expect(
+        tester.widget<MediaHorizontalList>(_rail(_latestTitle))
+            .highlightedWatching,
+        unorderedEquals([_recent[1], _recent[3]]),
+      );
+      expect(_markers(), findsOneWidget);
+      expect(_order(tester, _otherTitle), orderedEquals(_other));
+      expect(_markers(_otherTitle), findsNothing);
+      final firstWatch = find.semantics.byLabel(
+        RegExp('رحلة إلى القمر.*$_watchingLabel'),
+      );
+      expect(firstWatch, findsOne);
+      expect(
+        firstWatch.evaluate().single.getSemanticsData().hasAction(
+          ui.SemanticsAction.tap,
+        ),
+        isTrue,
+      );
+      expect(find.text('الحلقة 11'), findsOneWidget);
+      Finder episodeCard(MultimediaItem item) => find.descendant(
+        of: _rail(_latestTitle),
+        matching: find.byKey(
+          ValueKey((item.provider, item.url, item.contentType)),
+        ),
+      );
+      final newestRight = tester.getTopRight(episodeCard(_recent[0])).dx;
+      final firstWatchRight = tester.getTopRight(episodeCard(_recent[1])).dx;
+      expect(newestRight, greaterThan(firstWatchRight));
+      expect(firstWatchRight, greaterThan(0));
+      debugPrint(
+        'HOME_WATCHING RTL right edges=$newestRight,$firstWatchRight '
+        'order=${_order(tester).map((item) => item.title).toList()}',
+      );
+      final call = batches.calls.single;
+      expect(call.owner, 'a');
+      expect(
+        call.ids,
+        unorderedEquals(['new-one', 'watch-one', 'new-two', 'watch-two']),
+      );
+      expect(call.mask, {
+        'fieldPaths': ['type'],
+      });
 
-    await tester.pumpWidget(_app(container, AppTheme.sakuraPalette));
-    await tester.pump(const Duration(milliseconds: 240));
-    await _pump(tester);
-    expect(_order(tester), orderedEquals(expected));
-    expect(batches.calls, hasLength(1));
-    final glyphs = find.descendant(
-      of: _markers(),
-      matching: find.byIcon(Icons.play_circle_fill_rounded),
-    );
-    expect(glyphs, findsNWidgets(2));
-    for (final glyph in tester.widgetList<Icon>(glyphs)) {
-      expect(glyph.color, AppTheme.sakuraPalette.accent);
-    }
-    await tester.pumpWidget(const SizedBox.shrink());
-  });
+      await tester.pumpWidget(_app(container, AppTheme.sakuraPalette));
+      await tester.pump(const Duration(milliseconds: 240));
+      await _pump(tester);
+      expect(_order(tester), orderedEquals(_recent));
+      expect(batches.calls, hasLength(1));
+      final glyphs = find.descendant(
+        of: _markers(),
+        matching: find.byIcon(Icons.play_circle_fill_rounded),
+      );
+      expect(glyphs, findsOneWidget);
+      for (final glyph in tester.widgetList<Icon>(glyphs)) {
+        expect(glyph.color, AppTheme.sakuraPalette.accent);
+      }
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
 
   testWidgets('Home Watching ignores delayed previous owner and guest lists', (
     tester,
@@ -728,16 +740,23 @@ void main() {
     expect(_markers(), findsNothing);
     second.complete({'watch-two': 'watching'});
     await _pump(tester);
+    expect(_order(tester), orderedEquals(_recent));
     expect(
-      _order(tester),
-      orderedEquals([
-        _recent[3],
-        _recent[0],
-        _recent[1],
-        _recent[2],
-        _recent[4],
-      ]),
+      tester.widget<MediaHorizontalList>(_rail(_latestTitle))
+          .highlightedWatching,
+      unorderedEquals([_recent[3]]),
     );
+    await tester.scrollUntilVisible(
+      find.byKey(
+        ValueKey((_recent[3].provider, _recent[3].url, _recent[3].contentType)),
+      ),
+      200,
+      scrollable: find.descendant(
+        of: _rail(_latestTitle),
+        matching: find.byType(Scrollable),
+      ),
+    );
+    await _pump(tester);
     expect(_markers(), findsOneWidget);
     expect(batches.calls.map((call) => call.owner), ['a', 'b']);
     await tester.pumpWidget(const SizedBox.shrink());
@@ -766,7 +785,7 @@ void main() {
         );
         point.category.complete('watching');
         await _pump(tester);
-        expect(_order(tester).first, _recent[1]);
+        expect(_order(tester), orderedEquals(_recent));
         expect(_markers(), findsOneWidget);
         expect(membershipFinished, isFalse);
         expect(batches.calls, hasLength(1));
@@ -779,6 +798,70 @@ void main() {
         await _pump(tester);
       }
       expect(membershipFinished, isTrue);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'View All for New Episodes keeps watching badges visible in original order',
+    (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+
+      final response = Completer<Map<String, String>>();
+      final batches = _AccountBatches()..pending['a'] = response;
+      final storage = _HomeStorage();
+      final tokens = _MemoryTokens(storage)..seed('a');
+      final account = AnimeWitcherAccountService(
+        storage: storage,
+        secureStorage: tokens,
+        firestore: FirestoreRestClient(dio: batches.dio),
+      );
+      await account.restoreCachedSession();
+      final container = _container(_NativeSource(storage), storage, account);
+      addTearDown(container.dispose);
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            locale: const Locale('ar'),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            theme: AppTheme.createPaletteTheme(AppTheme.amberPalette),
+            home: ViewAllScreen(
+              title: _latestTitle,
+              initialMediaList: _recent,
+              category: ViewAllCategory.providerContent,
+              initialHasMore: false,
+              forcePortrait: true,
+              highlightWatching: true,
+            ),
+          ),
+        ),
+      );
+      await _pump(tester);
+      expect(find.byKey(_markerKey), findsNothing);
+
+      response.complete({
+        'watch-one': 'watching',
+        'watch-two': 'watching',
+      });
+      await _pump(tester);
+
+      final cards = tester
+          .widgetList<MultimediaCard>(find.byType(MultimediaCard))
+          .toList();
+      expect(
+        cards.map((c) => c.title).toList(),
+        _recent.take(4).map((item) => item.title).toList(),
+      );
+      expect(find.byKey(_markerKey), findsNWidgets(2));
+      expect(cards[0].highlightWatching, isFalse);
+      expect(cards[1].highlightWatching, isTrue);
+      expect(cards[2].highlightWatching, isFalse);
+      expect(cards[3].highlightWatching, isTrue);
       await tester.pumpWidget(const SizedBox.shrink());
     },
   );

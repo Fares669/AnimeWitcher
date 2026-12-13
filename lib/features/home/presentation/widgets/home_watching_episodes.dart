@@ -79,6 +79,10 @@ class HomeWatchingEpisodes extends ConsumerStatefulWidget {
 class _HomeWatchingEpisodesState extends ConsumerState<HomeWatchingEpisodes> {
   late Map<MultimediaItem, String> _itemsToId;
   late Set<String> _ids;
+  int _indexedLength = -1;
+  MultimediaItem? _indexedFirst;
+  Object? _lastOwner;
+  Set<String> _lastWatchingIds = const {};
 
   @override
   void initState() {
@@ -89,12 +93,19 @@ class _HomeWatchingEpisodesState extends ConsumerState<HomeWatchingEpisodes> {
   @override
   void didUpdateWidget(HomeWatchingEpisodes oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (!identical(oldWidget.items, widget.items)) _indexCandidates();
+    final first = widget.items.isEmpty ? null : widget.items.first;
+    if (!identical(oldWidget.items, widget.items) ||
+        widget.items.length != _indexedLength ||
+        !identical(first, _indexedFirst)) {
+      _indexCandidates();
+    }
   }
 
   void _indexCandidates() {
     _itemsToId = Map.identity();
     _ids = {};
+    _indexedLength = widget.items.length;
+    _indexedFirst = widget.items.isEmpty ? null : widget.items.first;
     for (final item in widget.items) {
       if (item.provider != AnimeWitcherAccountService.animeWitcherProvider ||
           (item.contentType != MultimediaContentType.anime &&
@@ -118,34 +129,37 @@ class _HomeWatchingEpisodesState extends ConsumerState<HomeWatchingEpisodes> {
         (_) => account.animeLibrarySessionIdentity,
       ),
     );
-    if (owner == null) return widget.builder(items, const {});
+    if (owner == null) {
+      _lastOwner = null;
+      _lastWatchingIds = const {};
+      return widget.builder(items, const {});
+    }
+    if (_lastOwner != owner) {
+      _lastOwner = owner;
+      _lastWatchingIds = const {};
+    }
     final membership = ref.watch(
       _watchingEpisodesProvider(_WatchingDemand(account, owner, _ids)),
     );
-    final ids = membership.isLoading ? null : membership.asData?.value;
+    final Set<String>? ids;
+    if (membership.isLoading) {
+      // Keep badges already resolved for the same account while pagination
+      // appends new items so existing cards do not flicker off.
+      ids = _lastWatchingIds.isEmpty ? null : _lastWatchingIds;
+    } else {
+      final resolved = membership.asData?.value ?? const <String>{};
+      _lastWatchingIds = resolved;
+      ids = resolved;
+    }
     if (ids == null || ids.isEmpty) return widget.builder(items, const {});
 
     final watching = Set<MultimediaItem>.identity();
-    var haveOrdinary = false;
-    var shouldReorder = false;
     for (final item in items) {
       if (ids.contains(_itemsToId[item])) {
         watching.add(item);
-        if (haveOrdinary) shouldReorder = true;
-      } else {
-        haveOrdinary = true;
       }
     }
-    return widget.builder(
-      shouldReorder
-          ? [
-              for (final item in items)
-                if (watching.contains(item)) item,
-              for (final item in items)
-                if (!watching.contains(item)) item,
-            ]
-          : items,
-      watching,
-    );
+    // Preserve the source chronological order; only highlight watching titles.
+    return widget.builder(items, watching);
   }
 }

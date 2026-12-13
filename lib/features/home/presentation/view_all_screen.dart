@@ -14,6 +14,7 @@ import '../../../core/utils/localized_text.dart';
 import '../../../core/utils/responsive_breakpoints.dart';
 import '../../../shared/widgets/catalog_page.dart';
 import '../../../shared/widgets/multimedia_card.dart';
+import 'widgets/home_watching_episodes.dart';
 
 enum ViewAllCategory {
   popularMovies,
@@ -57,6 +58,9 @@ class ViewAllScreen extends StatefulWidget {
   /// Displayed for an exhausted, genuinely empty collection.
   final String? emptyMessage;
 
+  /// Marks titles currently in the signed-in user's Watching list.
+  final bool highlightWatching;
+
   const ViewAllScreen({
     super.key,
     required this.title,
@@ -70,6 +74,7 @@ class ViewAllScreen extends StatefulWidget {
     this.canPop = true,
     this.fitHeaderTitle = false,
     this.emptyMessage,
+    this.highlightWatching = false,
   });
 
   @override
@@ -446,7 +451,7 @@ class _ViewAllScreenState extends State<ViewAllScreen> {
         // At accessibility text sizes the retry can't fit in one poster
         // cell. Keep a single full-width recovery panel outside the grid.
         final useWideRetry = MediaQuery.textScalerOf(context).scale(14) > 22;
-        final body = CatalogBody(
+        Widget buildCatalogBody(Set<MultimediaItem> watching) => CatalogBody(
           topInset: topInset,
           isLoading: isLoading,
           emptyMessage: !_providerHasMore
@@ -509,6 +514,7 @@ class _ViewAllScreenState extends State<ViewAllScreen> {
               timing: timing,
               heroTag: uniqueTag,
               isPortrait: _isPortrait,
+              highlightWatching: watching.contains(item),
               onTap: () {
                 if (widget.onTap != null) {
                   widget.onTap!(item);
@@ -519,6 +525,12 @@ class _ViewAllScreenState extends State<ViewAllScreen> {
             );
           },
         );
+        final body = widget.highlightWatching && items.isNotEmpty
+            ? HomeWatchingEpisodes(
+                items: items,
+                builder: (_, watching) => buildCatalogBody(watching),
+              )
+            : buildCatalogBody(const {});
         return NotificationListener<ScrollMetricsNotification>(
           onNotification: _onGridMetrics,
           child: SafeArea(

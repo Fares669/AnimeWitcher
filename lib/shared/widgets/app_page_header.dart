@@ -456,8 +456,9 @@ class AppPageAppBar extends StatelessWidget implements PreferredSizeWidget {
     VoidCallback? onBack,
     List<Widget> actions = const [],
     double? titleActionClearance,
+    TextDirection? titleDirection,
   }) {
-    final direction = Directionality.of(context);
+    final direction = titleDirection ?? Directionality.of(context);
     final usableWidth = paneWidth - MediaQuery.paddingOf(context).horizontal;
     final clearance = _pageTitleClearance(
       canPop,

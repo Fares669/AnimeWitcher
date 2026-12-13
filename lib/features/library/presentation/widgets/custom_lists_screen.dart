@@ -6,12 +6,15 @@ import 'package:flutter/foundation.dart' show ValueListenable;
 // Match existing Material widgets until AnimeWitcher migrates its UI.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show HapticFeedback;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../core/domain/entity/multimedia_item.dart';
 import '../../../../core/utils/catalog_text_direction.dart';
 import '../../../../core/utils/localized_text.dart';
 import '../../../../shared/widgets/app_page_header.dart';
+import '../../../../shared/widgets/catalog_page.dart';
+import '../../../../shared/widgets/multimedia_card.dart';
 import '../../domain/custom_library_list.dart';
 import '../custom_lists_provider.dart';
 import '../library_lists.dart' show libraryForegroundAccent;
@@ -75,6 +78,10 @@ PreferredSizeWidget _listPageHeader(
   actions: actions,
   // The full-screen list details has only the standard 48dp overflow action.
   titleActionClearance: 56,
+  titleDirection: catalogTextDirection(
+    title,
+    fallback: Directionality.of(context),
+  ),
 );
 
 Text _nameText(BuildContext context, String name, {TextStyle? style}) {
@@ -86,13 +93,6 @@ Text _nameText(BuildContext context, String name, {TextStyle? style}) {
     // Keep the text aligned to the poster/list start, even when the name
     // itself reads in the opposite direction.
     textAlign: flow == TextDirection.rtl ? TextAlign.right : TextAlign.left,
-  );
-}
-
-TextStyle? _captionStyle(BuildContext context) {
-  final theme = Theme.of(context);
-  return theme.textTheme.bodySmall?.copyWith(
-    color: theme.colorScheme.onSurfaceVariant,
   );
 }
 
@@ -136,33 +136,10 @@ class CustomListsScreen extends ConsumerWidget {
         : ListView.separated(
             physics: const AlwaysScrollableScrollPhysics(),
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 98),
-            itemCount: lists.length + 1,
+            itemCount: lists.length,
             separatorBuilder: (_, _) => const SizedBox(height: 8),
             itemBuilder: (context, index) {
-              if (index == 0) {
-                return Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 6,
-                    vertical: 4,
-                  ),
-                  child: Text(
-                    scope!.isSynced
-                        ? appText(
-                            context,
-                            english:
-                                'Your lists sync with your AnimeWitcher account.',
-                            arabic: 'قوائمك متزامنة مع حسابك في AnimeWitcher.',
-                          )
-                        : appText(
-                            context,
-                            english: 'Your lists are saved on this device.',
-                            arabic: 'قوائمك محفوظة على هذا الجهاز.',
-                          ),
-                    style: _captionStyle(context),
-                  ),
-                );
-              }
-              final list = lists[index - 1];
+              final list = lists[index];
               final count = _titleCount(context, list.items.length);
               return Card(
                 margin: EdgeInsets.zero,
@@ -252,21 +229,11 @@ class CustomListsScreen extends ConsumerWidget {
                 english: 'No custom lists yet',
                 arabic: 'ما عندك قوائم مخصصة',
               ),
-              description: scope.isSynced
-                  ? appText(
-                      context,
-                      english:
-                          'Collect the anime you like. Lists sync with your AnimeWitcher account.',
-                      arabic:
-                          'اجمع الأنميات اللي تحبها. القوائم متزامنة مع حسابك في AnimeWitcher.',
-                    )
-                  : appText(
-                      context,
-                      english:
-                          'Collect the anime you like. Lists are saved on this device.',
-                      arabic:
-                          'اجمع الأنميات اللي تحبها. القوائم محفوظة على هذا الجهاز.',
-                    ),
+              description: appText(
+                context,
+                english: 'Collect the anime you like.',
+                arabic: 'اجمع الأنميات اللي تحبها.',
+              ),
               action: FilledButton.icon(
                 key: const ValueKey('custom-list-create'),
                 onPressed: () => _editList(context, ref, scope),
@@ -309,6 +276,7 @@ class CustomListContentsScreen extends ConsumerStatefulWidget {
 class _CustomListContentsScreenState
     extends ConsumerState<CustomListContentsScreen> {
   bool _isShowingPicker = false;
+  final _pendingRemovals = <String>{};
 
   Future<void> _addTitles(CustomLibraryList list) async {
     final owner = widget.owner;
@@ -416,39 +384,40 @@ class _CustomListContentsScreenState
     }
   }
 
-  Future<void> _remove(CustomLibraryList list, MultimediaItem item) async {
+  Future<void> _removeImmediately(
+    CustomLibraryList list,
+    MultimediaItem item,
+  ) async {
     final owner = widget.owner;
-    final approved = await _confirmListAction(
-      context,
-      owner: owner,
-      title: appText(
-        context,
-        english: 'Remove anime?',
-        arabic: 'إزالة الأنمي؟',
-      ),
-      subject: item.title,
-      description: appText(
-        context,
-        english: 'This anime will only be removed from this list.',
-        arabic: 'يزال الأنمي من هذه القائمة فقط.',
-      ),
-      confirm: appText(
-        context,
-        english: 'Remove anime',
-        arabic: 'إزالة الأنمي',
-      ),
-    );
-    if (!approved ||
-        !mounted ||
-        !_ownsScope(ref.read(customListScopeProvider), owner)) {
+    if (!mounted ||
+        !_ownsScope(ref.read(customListScopeProvider), owner) ||
+        !_pendingRemovals.add(item.url)) {
       return;
     }
+    unawaited(HapticFeedback.mediumImpact());
     try {
       await ref
           .read(customListsProvider.notifier)
           .removeTitle(owner, list.id, item);
+      if (!mounted) return;
+      final messenger = ScaffoldMessenger.maybeOf(context);
+      messenger?.hideCurrentSnackBar();
+      messenger?.showSnackBar(
+        SnackBar(
+          content: Text(
+            appText(
+              context,
+              english: 'Removed ${item.title} from list',
+              arabic: 'تمت إزالة ${item.title} من القائمة',
+            ),
+          ),
+          duration: const Duration(seconds: 2),
+        ),
+      );
     } catch (error) {
       if (mounted) _showListError(context, error);
+    } finally {
+      _pendingRemovals.remove(item.url);
     }
   }
 
@@ -463,7 +432,8 @@ class _CustomListContentsScreenState
     return Scaffold(
       appBar: _listPageHeader(
         context,
-        appText(context, english: 'Custom list', arabic: 'قائمة مخصصة'),
+        list?.name ??
+            appText(context, english: 'Custom list', arabic: 'قائمة مخصصة'),
         actions: [
           if (list != null)
             PopupMenuButton<_ListAction>(
@@ -532,84 +502,58 @@ class _CustomListContentsScreenState
             )
           : SafeArea(
               top: false,
-              child: CustomScrollView(
-                slivers: [
-                  SliverPadding(
-                    padding: const EdgeInsets.all(16),
-                    sliver: SliverToBoxAdapter(child: _ListHeading(list: list)),
+              child: CatalogBody(
+                topInset: 12,
+                bottomPadding: 100,
+                itemsHaveRepaintBoundaries: true,
+                onRefresh: owner.isSynced
+                    ? () => ref
+                          .read(customListsProvider.notifier)
+                          .refreshFromServer(owner)
+                    : null,
+                emptyWidget: _ListNotice(
+                  icon: Icons.video_library_outlined,
+                  title: appText(
+                    context,
+                    english: 'This list is empty',
+                    arabic: 'القائمة فارغة',
                   ),
-                  if (list.items.isEmpty)
-                    SliverToBoxAdapter(
-                      child: _ListNotice(
-                        icon: Icons.video_library_outlined,
-                        title: appText(
-                          context,
-                          english: 'This list is empty',
-                          arabic: 'القائمة فارغة',
-                        ),
-                        description: appText(
-                          context,
-                          english: 'Find anime to add to this list.',
-                          arabic: 'ابحث عن أنمي وأضفه إلى القائمة.',
-                        ),
-                      ),
-                    )
-                  else
-                    SliverPadding(
-                      padding: const EdgeInsets.symmetric(horizontal: 16),
-                      sliver: SliverList.builder(
-                        itemCount: list.items.length,
-                        itemBuilder: (context, index) {
-                          final item = list.items[index];
-                          return Card(
-                            key: ValueKey(item.url),
-                            margin: const EdgeInsets.only(bottom: 8),
-                            elevation: 0,
-                            color: _customListCardColor(colors),
-                            shape: _customListCardShape(colors),
-                            clipBehavior: Clip.antiAlias,
-                            child: ListTile(
-                              leading: _ListArtwork(
-                                url: item.posterUrl,
-                                width: 36,
-                                height: 48,
-                              ),
-                              title: _nameText(context, item.title),
-                              subtitle: Text(
-                                item.year == null
-                                    ? appText(
-                                        context,
-                                        english: 'Anime',
-                                        arabic: 'أنمي',
-                                      )
-                                    : '${appText(context, english: 'Anime', arabic: 'أنمي')} · ${item.year}',
-                              ),
-                              onTap: () {
-                                if (_ownsScope(
-                                  ref.read(customListScopeProvider),
-                                  owner,
-                                )) {
-                                  openLibraryItem(context, item);
-                                }
-                              },
-                              trailing: IconButton(
-                                tooltip: appText(
-                                  context,
-                                  english: 'Remove ${item.title}',
-                                  arabic: 'إزالة ${item.title}',
-                                ),
-                                onPressed: () => _remove(list, item),
-                                icon: const Icon(
-                                  Icons.remove_circle_outline_rounded,
-                                ),
-                              ),
-                            ),
-                          );
-                        },
-                      ),
+                  description: appText(
+                    context,
+                    english: 'Find anime to add to this list.',
+                    arabic: 'ابحث عن أنمي وأضفه إلى القائمة.',
+                  ),
+                ),
+                itemCount: list.items.length,
+                itemBuilder: (context, index) {
+                  final item = list.items[index];
+                  return MultimediaCard.fromItem(
+                    key: ValueKey(item.url),
+                    item: item,
+                    heroTag: heroTagWithId(
+                      'custom-list-${list.id}',
+                      item,
+                      index,
+                      dashed: true,
                     ),
-                  const SliverToBoxAdapter(child: SizedBox(height: 100)),
-                ],
+                    onTap: () {
+                      if (_ownsScope(
+                        ref.read(customListScopeProvider),
+                        owner,
+                      )) {
+                        openLibraryItem(context, item);
+                      }
+                    },
+                    onLongPress: () {
+                      if (_ownsScope(
+                        ref.read(customListScopeProvider),
+                        owner,
+                      )) {
+                        unawaited(_removeImmediately(list, item));
+                      }
+                    },
+                  );
+                },
               ),
             ),
     );
@@ -621,93 +565,6 @@ String _titleCount(BuildContext context, int count) => appText(
   english: 'Anime count: $count',
   arabic: 'عدد الأنميات: $count',
 );
-
-class _ListHeading extends StatelessWidget {
-  const _ListHeading({required this.list});
-  final CustomLibraryList list;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final colors = theme.colorScheme;
-    final titleStyle = theme.textTheme.titleLarge;
-    final name = Semantics(
-      header: true,
-      child: _nameText(context, list.name, style: titleStyle),
-    );
-    final count = Text(
-      _titleCount(context, list.items.length),
-      style: _captionStyle(context),
-    );
-    final description = list.description.isEmpty
-        ? null
-        : Text(list.description);
-    return Card(
-      margin: EdgeInsets.zero,
-      elevation: 0,
-      color: _customListCardColor(colors),
-      shape: _customListCardShape(colors),
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: LayoutBuilder(
-          builder: (context, box) {
-            final largeText =
-                MediaQuery.textScalerOf(context)
-                    .scale(titleStyle?.fontSize ?? 22) >
-                32;
-            if (box.maxWidth < 320 && largeText) {
-              // Let long names use the entire width instead of sharing the
-              // enlarged heading line with the cover.
-              return Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  name,
-                  const SizedBox(height: 8),
-                  Row(
-                    children: [
-                      CustomListCoverView(
-                        cover: list.cover,
-                        width: 44,
-                        height: 44,
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(child: count),
-                    ],
-                  ),
-                  if (description != null) ...[
-                    const SizedBox(height: 8),
-                    description,
-                  ],
-                ],
-              );
-            }
-            return Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                CustomListCoverView(cover: list.cover, width: 64, height: 64),
-                const SizedBox(width: 14),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      name,
-                      const SizedBox(height: 4),
-                      count,
-                      if (description != null) ...[
-                        const SizedBox(height: 8),
-                        description,
-                      ],
-                    ],
-                  ),
-                ),
-              ],
-            );
-          },
-        ),
-      ),
-    );
-  }
-}
 
 /// Renders a custom list cover (one of the 24 Android v1.5.1 presets or a
 /// chosen anime poster) with 10dp rounded corners.
@@ -775,51 +632,6 @@ class CustomListCoverView extends StatelessWidget {
                       (width * MediaQuery.devicePixelRatioOf(context)).ceil(),
                   placeholder: (_, _) => fallback,
                   errorWidget: (_, _, _) => fallback,
-                ),
-        ),
-      ),
-    );
-  }
-}
-
-class _ListArtwork extends StatelessWidget {
-  const _ListArtwork({
-    required this.url,
-    required this.width,
-    required this.height,
-  });
-  final String? url;
-  final double width;
-  final double height;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
-    final local = ColoredBox(
-      color: colors.primaryContainer,
-      child: Center(
-        child: Icon(
-          Icons.collections_bookmark_outlined,
-          color: colors.onPrimaryContainer,
-        ),
-      ),
-    );
-    final poster = url;
-    return ExcludeSemantics(
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(10),
-        child: SizedBox(
-          width: width,
-          height: height,
-          child: poster == null || poster.isEmpty
-              ? local
-              : CachedNetworkImage(
-                  imageUrl: poster,
-                  fit: BoxFit.cover,
-                  memCacheWidth:
-                      (width * MediaQuery.devicePixelRatioOf(context)).ceil(),
-                  placeholder: (_, _) => local,
-                  errorWidget: (_, _, _) => local,
                 ),
         ),
       ),
@@ -1406,5 +1218,6 @@ String _listErrorText(BuildContext context, Object error) {
 
 void _showListError(BuildContext context, Object error) {
   ScaffoldMessenger.maybeOf(context)
-      ?.showSnackBar(SnackBar(content: Text(_listErrorText(context, error))));
+    ?..hideCurrentSnackBar()
+    ..showSnackBar(SnackBar(content: Text(_listErrorText(context, error))));
 }

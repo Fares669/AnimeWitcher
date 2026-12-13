@@ -272,6 +272,7 @@ class ViewAllRouteExtra {
     this.initialOffset,
     this.initialHasMore = true,
     this.forcePortrait = false,
+    this.highlightWatching = false,
   });
   final String title;
   final List<MultimediaItem> initialMediaList;
@@ -281,6 +282,7 @@ class ViewAllRouteExtra {
   final int? initialOffset;
   final bool initialHasMore;
   final bool forcePortrait;
+  final bool highlightWatching;
 }
 
 // --- Full Screen Routes ---
@@ -489,6 +491,7 @@ class ViewAllRoute extends _AppGoRouteData with $ViewAllRoute {
       initialOffset: $extra.initialOffset,
       initialHasMore: $extra.initialHasMore,
       forcePortrait: $extra.forcePortrait,
+      highlightWatching: $extra.highlightWatching,
     );
   }
 }

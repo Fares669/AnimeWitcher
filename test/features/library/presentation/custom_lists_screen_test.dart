@@ -21,6 +21,7 @@ import 'package:animewitcher/features/library/presentation/widgets/custom_list_a
 import 'package:animewitcher/features/library/presentation/widgets/custom_lists_screen.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/shared/widgets/app_back_button.dart';
+import 'package:animewitcher/shared/widgets/multimedia_card.dart';
 // Match the compatibility Material import used by the app.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
@@ -39,6 +40,9 @@ const _builtinName = 'عنوان في المفضلة الأصلية';
 const _iphone = TargetPlatformVariant(<TargetPlatform>{TargetPlatform.iOS});
 
 Finder _action(String key) => find.byKey(ValueKey<String>(key));
+Finder _posterCard(String title) => find.byWidgetPredicate(
+  (widget) => widget is MultimediaCard && widget.title == title,
+);
 final _ownerProvider = NotifierProvider<_Owners, CustomLibraryScope>(
   _Owners.new,
 );
@@ -496,10 +500,17 @@ void main() {
       await t.pumpAndSettle();
       await captureArabicSurface(t, _capture, 'custom-lists-editor');
       await _tap(t, _action('custom-list-save'));
+      expect(
+        find.text('قوائمك متزامنة مع حسابك في AnimeWitcher.'),
+        findsNothing,
+      );
+      expect(find.text('قوائمك محفوظة على هذا الجهاز.'), findsNothing);
       await _newList(t, 'مانجا خفيفة', description: 'قراءة قبل النوم');
       await _tap(t, find.text(_listName));
-      expect(find.text(_description), findsOneWidget);
-      expect(find.text('عدد الأنميات: 0'), findsOneWidget);
+      // The page header displays the list's own name without a top summary card.
+      expect(find.text(_listName), findsOneWidget);
+      expect(find.text('قائمة مخصصة'), findsNothing);
+      expect(find.text(_description), findsNothing);
       expect(find.text('القائمة فارغة'), findsOneWidget);
 
       await _tap(t, _action('custom-list-add-title'));
@@ -521,9 +532,9 @@ void main() {
       await _tap(t, find.widgetWithText(FilledButton, 'إضافة'));
       expect(find.text('مضاف'), findsOneWidget);
       await _tap(t, close);
-      expect(find.text('عدد الأنميات: 2'), findsOneWidget);
-      expect(find.text(_animeName).hitTestable(), findsOneWidget);
-      expect(find.text(_secondAnimeName).hitTestable(), findsOneWidget);
+      expect(find.byType(MultimediaCard), findsNWidgets(2));
+      expect(_posterCard(_animeName).hitTestable(), findsOneWidget);
+      expect(_posterCard(_secondAnimeName).hitTestable(), findsOneWidget);
       await captureArabicSurface(t, _capture, 'custom-lists-contents');
       await _back(t);
       expect(
@@ -548,14 +559,15 @@ void main() {
       await _tap(t, _action('custom-list-save'));
       expect(find.text('سهرة الأنمي'), findsOneWidget);
 
-      await _tap(t, find.byTooltip('إزالة $_animeName'));
-      await _tap(t, find.text('إلغاء'));
-      expect(find.text(_animeName), findsOneWidget);
-      await _tap(t, find.byTooltip('إزالة $_animeName'));
-      await _tap(t, _action('custom-list-confirm-action'));
-      expect(find.text(_animeName), findsNothing);
-      expect(find.text(_secondAnimeName), findsOneWidget);
-      expect(find.text('عدد الأنميات: 1'), findsOneWidget);
+      // Long-pressing an anime card immediately removes it from the list.
+      await t.longPress(
+        find.byKey(const ValueKey('https://animewitcher.com/watch/fictional-mountain')),
+      );
+      await t.pumpAndSettle();
+      expect(find.text('إزالة الأنمي؟'), findsNothing);
+      expect(_posterCard(_animeName), findsNothing);
+      expect(_posterCard(_secondAnimeName), findsOneWidget);
+      expect(find.byType(MultimediaCard), findsOneWidget);
 
       await _tap(t, _action('custom-list-actions'));
       await _tap(t, find.text('حذف القائمة'));
@@ -679,11 +691,17 @@ void main() {
       await _tap(t, find.widgetWithText(FilledButton, 'Save'));
 
       _expectForwardChevron(t, name, TextDirection.ltr);
+      expect(
+        find.text('Your lists sync with your AnimeWitcher account.'),
+        findsNothing,
+      );
+      expect(find.text('Your lists are saved on this device.'), findsNothing);
       expect(find.text('Anime count: 0 · $description'), findsOneWidget);
       await _tap(t, find.text(name));
-      expect(find.text('Custom list'), findsOneWidget);
+      expect(find.text(name), findsOneWidget);
+      expect(find.text('Custom list'), findsNothing);
       expect(find.text('This list is empty'), findsOneWidget);
-      expect(find.text(description), findsOneWidget);
+      expect(find.text(description), findsNothing);
       expect(find.byTooltip('List options'), findsOneWidget);
       expect(
         fx.container.read(customListsProvider).requireValue.single.name,
@@ -697,13 +715,14 @@ void main() {
       await _tap(t, find.widgetWithText(FilledButton, 'Add'));
       expect(find.text('Added'), findsOneWidget);
       await _tap(t, find.byTooltip('Close'));
-      expect(find.text('Anime count: 1'), findsOneWidget);
-      expect(find.text('Anime'), findsOneWidget);
-      final remove = find.byTooltip('Remove $_animeName');
-      await _tap(t, remove);
-      expect(find.text('Remove anime?'), findsOneWidget);
-      await _tap(t, find.text('Cancel'));
-      expect(find.text(_animeName), findsOneWidget);
+      expect(find.byType(MultimediaCard), findsOneWidget);
+      expect(_posterCard(_animeName), findsOneWidget);
+      await t.longPress(
+        find.byKey(const ValueKey('https://animewitcher.com/watch/fictional-mountain')),
+      );
+      await t.pumpAndSettle();
+      expect(_posterCard(_animeName), findsNothing);
+      expect(find.text('This list is empty'), findsOneWidget);
 
       await _tap(t, _action('custom-list-actions'));
       await _tap(t, find.text('Delete list'));
@@ -769,7 +788,6 @@ void main() {
   ]) {
     final mode = ar ? 'ar-dark' : 'en-light';
     final overview = ar ? 'قوائمي' : 'My lists';
-    final details = ar ? 'قائمة مخصصة' : 'Custom list';
     testWidgets('Custom lists visual QA $mode 320dp 2x journey', (t) async {
       final searchGate = Completer<void>();
       await _open(
@@ -860,16 +878,10 @@ void main() {
         defects.add('$mode reverses direction of an opposite-script list name');
       }
       await _tap(t, title);
-      final back = _inspectListHeader(t, details, defects);
+      final back = _inspectListHeader(t, name, defects);
       final detailName = t.renderObject<RenderParagraph>(title);
       if (detailName.textDirection != nameDirection) {
         defects.add('$mode reverses direction of the details heading name');
-      }
-      if (ar) {
-        final firstWord = detailName.getBoxesForSelection(
-          const TextSelection(baseOffset: 0, extentOffset: 7),
-        );
-        expect(firstWord.map((box) => box.top).toSet(), hasLength(1));
       }
       final add = _action('custom-list-add-title');
       expect(t.getSize(add).shortestSide, greaterThanOrEqualTo(44));
@@ -880,7 +892,7 @@ void main() {
       expect(
         t
             .getRect(_action('custom-list-actions'))
-            .overlaps(t.getRect(find.text(details))),
+            .overlaps(t.getRect(find.text(name))),
         isFalse,
       );
       await _tap(t, add);
@@ -916,31 +928,10 @@ void main() {
       await _tap(t, close);
       await captureArabicSurface(t, _capture, '$mode-compact-contents');
 
-      final count = find.text(ar ? 'عدد الأنميات: 1' : 'Anime count: 1');
-      final countColor = t
-          .renderObject<RenderParagraph>(count)
-          .text
-          .style!
-          .color!;
-      final countCard = t.widget<Card>(
-        find.ancestor(of: count, matching: find.byType(Card)).first,
-      );
-      final countTheme = Theme.of(t.element(count));
-      final countContrast = _contrast(
-        countColor,
-        countCard.color ??
-            countTheme.cardTheme.color ??
-            countTheme.colorScheme.surfaceContainerLow,
-      );
-      expect(countContrast, greaterThanOrEqualTo(4.5));
-
-      final removeLabel = ar ? 'إزالة $_animeName' : 'Remove $_animeName';
-      final remove = find.byWidgetPredicate(
-        (w) => w is IconButton && w.tooltip == removeLabel,
-      );
-      final removeArea = t.getSize(remove);
-      expect(removeArea.shortestSide, greaterThanOrEqualTo(44));
-      await _tap(t, remove);
+      expect(find.byType(MultimediaCard), findsOneWidget);
+      expect(_posterCard(_animeName), findsOneWidget);
+      await _tap(t, _action('custom-list-actions'));
+      await _tap(t, find.text(ar ? 'حذف القائمة' : 'Delete list'));
       final confirm = _action('custom-list-confirm-action');
       final confirmStyle = t.widget<FilledButton>(confirm).style!;
       final contrast = _contrast(
@@ -950,16 +941,19 @@ void main() {
       debugPrint(
         '$mode: caret=${caretContrast.toStringAsFixed(2)}:1, '
         'search=${labelContrast.toStringAsFixed(2)}:1, '
-        'caption=${countContrast.toStringAsFixed(2)}:1, '
-        'destructive=${contrast.toStringAsFixed(2)}:1, remove=$removeArea',
+        'destructive=${contrast.toStringAsFixed(2)}:1',
       );
       expect(contrast, greaterThanOrEqualTo(4.5));
       expect(t.getSize(confirm).shortestSide, greaterThanOrEqualTo(44));
       await captureArabicSurface(t, _capture, '$mode-compact-remove');
       await _tap(t, find.text(ar ? 'إلغاء' : 'Cancel'));
-      expect(find.text(_animeName), findsOneWidget);
+      expect(_posterCard(_animeName), findsOneWidget);
       await _tap(t, back);
       expect(find.text(overview), findsOneWidget);
+      expect(
+        find.text(ar ? 'عدد الأنميات: 1' : 'Anime count: 1'),
+        findsOneWidget,
+      );
       await _tap(
         t,
         find.byType(AppBackButton).evaluate().isEmpty

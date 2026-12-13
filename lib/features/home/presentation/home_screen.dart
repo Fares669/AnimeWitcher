@@ -492,7 +492,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
           title,
           data[title]!,
           forcePortrait: forcePortrait,
-          prioritizeWatching:
+          highlightWatching:
               ordinal == latestEpisodesIndex &&
               provider.packageName == animeWitcherNativeProviderId,
         );
@@ -532,7 +532,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     List<MultimediaItem> mediaList, {
     String? title,
     required bool forcePortrait,
-    bool prioritizeWatching = false,
+    bool highlightWatching = false,
   }) {
     final key = ValueKey((provider.packageName, sectionTitle));
     Widget buildRail(
@@ -543,8 +543,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
       key: railKey,
       title: title ?? sectionTitle,
       mediaList: items,
-      viewAllSeed: prioritizeWatching ? mediaList : null,
       highlightedWatching: watching,
+      highlightWatchingInViewAll: highlightWatching,
       warmProviderPosters: true,
       category: ViewAllCategory.providerContent,
       loadViewAllPage: (offset) => provider.getHomeSectionPage(
@@ -556,7 +556,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
       heroTagPrefix: title == null ? 'home' : 'home_${provider.packageName}',
       forcePortrait: forcePortrait,
     );
-    if (!prioritizeWatching || mediaList.isEmpty) {
+    if (!highlightWatching || mediaList.isEmpty) {
       return buildRail(mediaList, const {}, railKey: key);
     }
     return HomeWatchingEpisodes(
