@@ -2068,6 +2068,57 @@ void main() {
     });
   }
 
+  for (final side in [false, true]) {
+    testWidgets(
+      'reader dock slides without repainting a still slider: side=$side',
+      (tester) async {
+        tester.view.physicalSize = const Size(430, 932);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        var lookups = 0;
+        await _pumpReader(
+          tester,
+          MangaReaderMode.webtoon,
+          verticalBar: side,
+          providers: [
+            _Provider(id: 'test.reader.gestures', onRequest: () => lookups++),
+          ],
+        );
+        final image = find.byType(SubsamplingImageRenderWidget).first;
+        final page = tester.renderObject(image);
+        final dock = find.byKey(
+          side
+              ? const ValueKey<String>('manga-reader-page-bar-vertical')
+              : _bottomBar,
+        );
+        final slider = tester.renderObject(
+          find.descendant(of: dock, matching: find.byType(Slider)),
+        );
+        await tester.tapAt(tester.getCenter(find.byType(MangaReaderScreen)));
+        await tester.pump(const Duration(milliseconds: 350));
+        await tester.pump(const Duration(milliseconds: 30));
+        final start = tester.getCenter(dock);
+
+        final painted = <RenderObject>[];
+        final previous = debugOnProfilePaint;
+        try {
+          debugOnProfilePaint = painted.add;
+          await tester.pump(const Duration(milliseconds: 50));
+        } finally {
+          debugOnProfilePaint = previous;
+        }
+        expect(tester.getCenter(dock), isNot(start));
+        expect(painted, isNotEmpty);
+        expect(painted, isNot(contains(slider)));
+        await tester.pump(const Duration(milliseconds: 300));
+        _expectBars(tester, visible: false, vertical: side);
+        expect(tester.renderObject(image), same(page));
+        expect(lookups, 0);
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+  }
+
   testWidgets('portrait phone toggles both floating bars with one tap', (
     tester,
   ) async {

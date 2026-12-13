@@ -2256,6 +2256,11 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
         slider: slider,
       ),
     );
+    // The dock slides as a single unit. Reuse its contents between
+    // offsets; actual changes (scrubbing, chapter, theme) still repaint.
+    Widget dockChrome(Widget child) =>
+        RepaintBoundary(child: _visibleReaderChrome(child));
+
     Widget divider({required bool vertical}) => Container(
       width: vertical ? 28 : 1,
       height: vertical ? 1 : 28,
@@ -2283,7 +2288,7 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
           width: sideWidth,
           left: left ? offset : null,
           right: left ? null : offset,
-          child: _visibleReaderChrome(
+          child: dockChrome(
             IconTheme(
               data: IconThemeData(color: colors.onSurface),
               child: Material(
@@ -2365,7 +2370,7 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
         left: media.padding.left + 12,
         right: media.padding.right + 12,
         bottom: _controlsVisible ? media.padding.bottom + 12 : -220,
-        child: _visibleReaderChrome(
+        child: dockChrome(
           Center(
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 820),
