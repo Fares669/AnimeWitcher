@@ -113,8 +113,7 @@ class RotateScreenIcon extends StatelessWidget {
   }
 }
 
-/// Top zone: back button + title/subtitle. Paints its own top scrim so the
-/// chrome no longer needs a separate fixed-height Positioned gradient.
+/// Top zone: back button + title/subtitle with a scrim behind the header.
 class PlayerTopBar extends StatelessWidget {
   final String title;
   final String? episodeLabel;
@@ -145,66 +144,75 @@ class PlayerTopBar extends StatelessWidget {
     final double rightPadding = isTv
         ? edge
         : (padding.right > edge ? padding.right : edge);
-    return DecoratedBox(
-      decoration: const BoxDecoration(gradient: HotstarPlayerStyle.topGradient),
-      child: SafeArea(
-        left: false,
-        right: false,
-        bottom: false,
-        child: Padding(
-          padding: EdgeInsets.fromLTRB(leftPadding, 4, rightPadding, 14),
-          child: Row(
-            children: [
-              AppBackButton(onPressed: onBack, focusNode: backFocusNode),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
+    final content = SafeArea(
+      left: false,
+      right: false,
+      bottom: false,
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(leftPadding, 4, rightPadding, 14),
+        child: Row(
+          children: [
+            AppBackButton(onPressed: onBack, focusNode: backFocusNode),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    title,
+                    // Only the transport keeps its physical direction. A
+                    // bilingual title must anchor punctuation to its script.
+                    textDirection: Bidi.startsWithRtl(title)
+                        ? TextDirection.rtl
+                        : TextDirection.ltr,
+                    textAlign: TextAlign.start,
+                    style: TextStyle(
+                      color: HotstarPlayerStyle.primaryText,
+                      fontSize: isTv ? 22 : 18,
+                      fontWeight: FontWeight.w700,
+                      shadows: HotstarPlayerStyle.glyphShadows,
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  if (episodeLabel != null && episodeLabel!.isNotEmpty) ...[
+                    const SizedBox(height: 2),
                     Text(
-                      title,
-                      // Only the transport keeps its physical direction. A
-                      // bilingual title must anchor punctuation to its script.
-                      textDirection: Bidi.startsWithRtl(title)
+                      episodeLabel!,
+                      textDirection: Bidi.startsWithRtl(episodeLabel!)
                           ? TextDirection.rtl
                           : TextDirection.ltr,
-                      textAlign: TextAlign.start,
                       style: TextStyle(
-                        color: HotstarPlayerStyle.primaryText,
-                        fontSize: isTv ? 22 : 18,
-                        fontWeight: FontWeight.w700,
+                        color: HotstarPlayerStyle.secondaryText,
+                        fontSize: isTv ? 16 : 13,
+                        fontWeight: FontWeight.w500,
+                        height: 1.25,
                         shadows: HotstarPlayerStyle.glyphShadows,
                       ),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                     ),
-                    if (episodeLabel != null && episodeLabel!.isNotEmpty) ...[
-                      const SizedBox(height: 2),
-                      Text(
-                        episodeLabel!,
-                        textDirection: Bidi.startsWithRtl(episodeLabel!)
-                            ? TextDirection.rtl
-                            : TextDirection.ltr,
-                        style: TextStyle(
-                          color: HotstarPlayerStyle.secondaryText,
-                          fontSize: isTv ? 16 : 13,
-                          fontWeight: FontWeight.w500,
-                          height: 1.25,
-                          shadows: HotstarPlayerStyle.glyphShadows,
-                        ),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ],
                   ],
-                ),
+                ],
               ),
-              ?trailing,
-            ],
-          ),
+            ),
+            ?trailing,
+          ],
         ),
       ),
+    );
+    return Stack(
+      clipBehavior: Clip.none,
+      children: [
+        const Positioned.fill(
+          bottom: -HotstarPlayerStyle.topScrimExtension,
+          child: DecoratedBox(
+            decoration: BoxDecoration(gradient: HotstarPlayerStyle.topGradient),
+          ),
+        ),
+        content,
+      ],
     );
   }
 }

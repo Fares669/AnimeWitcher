@@ -167,7 +167,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('P580 header keeps Back, RTL labels and the video below it', (
+  testWidgets('P580 header keeps Back and RTL labels over a smooth fade', (
     tester,
   ) async {
     var backs = 0;
@@ -187,11 +187,13 @@ void main() {
     expect(tester.getRect(back).right, lessThan(tester.getRect(title).left));
     expect(tester.getRect(title).bottom, lessThan(tester.getRect(episode).top));
     final capture = await _pixels(tester);
-    expect(capture.atPoint(_viewport.width / 2, body.bottom + 2), Colors.white);
-    expect(
-      capture.atPoint(_viewport.width - 4, body.bottom - 1).r,
-      greaterThanOrEqualTo(230 / 255),
-    );
+    final x = _viewport.width - 4;
+    final aboveEdge = capture.atPoint(x, body.bottom - 1).r;
+    final belowEdge = capture.atPoint(x, body.bottom + 1).r;
+    expect(belowEdge, greaterThan(aboveEdge));
+    expect(belowEdge, closeTo(aboveEdge, 12 / 255));
+    expect(belowEdge, lessThan(230 / 255));
+    expect(capture.atPoint(x, body.bottom + 50), Colors.white);
     debugPrint(
       'TOP580 header=$body back=${tester.getRect(back)} '
       'title=${tester.getRect(title)} episode=${tester.getRect(episode)}',
