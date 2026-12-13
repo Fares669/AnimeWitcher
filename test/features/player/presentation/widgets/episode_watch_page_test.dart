@@ -149,6 +149,312 @@ class _MotionDetails extends DetailsController {
 }
 
 void main() {
+  testWidgets('episode fullscreen opens and closes around one live surface', (
+    tester,
+  ) async {
+    const phone = Size(390, 844);
+    tester.view.physicalSize = phone;
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.runAsync(loadArabicSurfaceFonts);
+    final expanded = ValueNotifier(false);
+    final progress = ValueNotifier(86);
+    addTearDown(expanded.dispose);
+    addTearDown(progress.dispose);
+    const screen = ValueKey('episode-transition-frame');
+    const surface = ValueKey('episode-transition-video');
+    const toggle = ValueKey('episode-transition-toggle');
+    final episodes = [
+      for (var i = 1; i <= 26; i++)
+        Episode(
+          episode: i,
+          name: i == 1 ? 'البداية' : 'الرحلة',
+          url: 'show|$i',
+        ),
+    ];
+    final item = MultimediaItem(
+      title: 'مدينة النجوم',
+      url: 'show',
+      posterUrl: '',
+      episodes: episodes,
+    );
+    var builds = 0;
+    final player = Builder(
+      key: surface,
+      builder: (context) {
+        builds++;
+        return ColoredBox(
+          color: Colors.black,
+          child: Stack(
+            children: [
+              Center(
+                child: AspectRatio(
+                  aspectRatio: 16 / 9,
+                  child: DecoratedBox(
+                    decoration: const BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topLeft,
+                        end: Alignment.bottomRight,
+                        colors: [Color(0xff3265cd), Color(0xff122144)],
+                      ),
+                    ),
+                    child: Center(
+                      child: ValueListenableBuilder(
+                        valueListenable: progress,
+                        builder: (_, value, _) => Text(
+                          '1:${value - 60} / 23:40',
+                          textDirection: TextDirection.ltr,
+                          style: const TextStyle(color: Colors.white),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              Positioned(
+                bottom: 4,
+                right: 4,
+                child: IconButton(
+                  key: toggle,
+                  icon: const Icon(Icons.fullscreen, color: Colors.white),
+                  onPressed: () => expanded.value = !expanded.value,
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          storageServiceProvider.overrideWithValue(_Storage()),
+          downloadsProvider.overrideWith(_Downloads.new),
+          downloadedFilesProvider.overrideWith(_Files.new),
+          watchHistoryProvider.overrideWith(_History.new),
+        ],
+        child: RepaintBoundary(
+          key: screen,
+          child: MaterialApp(
+            debugShowCheckedModeBanner: false,
+            theme: AppTheme.createPaletteTheme(AppTheme.oceanPalette),
+            locale: const Locale('ar'),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: ValueListenableBuilder(
+              valueListenable: expanded,
+              builder: (context, full, _) => MediaQuery(
+                data: MediaQuery.of(context)
+                    .copyWith(viewPadding: const EdgeInsets.only(top: 47)),
+                child: EpisodeWatchPage(
+                  item: item,
+                  episodes: episodes,
+                  current: episodes.first,
+                  expanded: full,
+                  onPlay: (_) {},
+                  player: player,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final video = find.byKey(surface);
+    final original = tester.element(video);
+    final baselineBuilds = builds;
+    final inline = tester.getRect(video);
+    expect(inline, const Rect.fromLTWH(0, 47, 390, 219.375));
+    final full = Offset.zero & phone;
+    Future<Rect> frame(String name, int step) async {
+      await tester.pump(Duration(milliseconds: step));
+      expect(tester.element(video), same(original));
+      final rect = tester.getRect(video);
+      await captureArabicSurface(tester, screen, 'stage-$name');
+      return rect;
+    }
+
+    await frame('inline', 0);
+    await tester.tap(find.byKey(toggle));
+    final start = await frame('open-start', 0);
+    final early = await frame('open-early', 40);
+    progress.value++;
+    final middle = await frame('open-half', 110);
+    expect(find.text('1:27 / 23:40'), findsOneWidget);
+    await tester.pumpAndSettle();
+    final opened = await frame('full', 0);
+    await tester.tap(find.byKey(toggle));
+    final exit = await frame('close-start', 0);
+    final closing = await frame('close-half', 125);
+    await tester.pumpAndSettle();
+    final closed = await frame('closed', 0);
+    expect(start, inline);
+    expect(early.height, inExclusiveRange(inline.height, middle.height));
+    expect(middle.height, inExclusiveRange(early.height, full.height));
+    expect(middle.top, inExclusiveRange(full.top, inline.top));
+    expect(opened, full);
+    expect(exit, full);
+    expect(closing.height, closeTo(middle.height, .01));
+    expect(closed, inline);
+    expect(builds, baselineBuilds);
+    expect(tester.takeException(), isNull);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
+  for (final rotate in [false, true]) {
+    testWidgets(
+      'episode fullscreen reverses in place and retains scroll (rotation=$rotate)',
+      (tester) async {
+        const phone = Size(390, 844);
+        const wide = Size(844, 390);
+        tester.view.physicalSize = phone;
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        final wideMode = ValueNotifier(false);
+        final pip = ValueNotifier(false);
+        final reduced = ValueNotifier(false);
+        for (final setting in [wideMode, pip, reduced]) {
+          addTearDown(setting.dispose);
+        }
+        const surface = ValueKey('retained-surface');
+        const measure = ValueKey('display-probe');
+        final item = MultimediaItem(
+          title: 'Fixture',
+          url: 'show',
+          posterUrl: '',
+        );
+        final list = [
+          for (var i = 1; i < 30; i++)
+            Episode(episode: i, name: 'Title', url: 'show|$i'),
+        ];
+        final targets = <Size>[];
+        final target = LayoutBuilder(
+          key: measure,
+          builder: (context, bounds) {
+            targets.add(bounds.biggest);
+            return const SizedBox.expand();
+          },
+        );
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              storageServiceProvider.overrideWithValue(_Storage()),
+              downloadsProvider.overrideWith(_Downloads.new),
+              downloadedFilesProvider.overrideWith(_Files.new),
+              watchHistoryProvider.overrideWith(_History.new),
+            ],
+            child: MaterialApp(
+              theme: AppTheme.createLightTheme(null),
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              home: ListenableBuilder(
+                listenable: Listenable.merge([wideMode, pip, reduced]),
+                builder: (context, _) => MediaQuery(
+                  data: MediaQuery.of(context)
+                      .copyWith(disableAnimations: reduced.value),
+                  child: EpisodeWatchPage(
+                    item: item,
+                    episodes: list,
+                    current: null,
+                    expanded: wideMode.value || pip.value,
+                    inPip: pip.value,
+                    onPlay: (_) {},
+                    displayTarget: target,
+                    player: const ColoredBox(key: surface, color: Colors.teal),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final video = find.byKey(surface);
+        final original = tester.element(video);
+        final inline = tester.getRect(video);
+        final catalog = find.byType(CustomScrollView);
+        await tester.drag(catalog, const Offset(0, -328));
+        await tester.pumpAndSettle();
+        double scrollOffset() => tester
+            .state<ScrollableState>(
+              find
+                  .descendant(of: catalog, matching: find.byType(Scrollable))
+                  .first,
+            )
+            .position
+            .pixels;
+        final scroll = scrollOffset();
+        expect(scroll, greaterThan(0));
+        Future<Rect> step(int ms) async {
+          await tester.pump(Duration(milliseconds: ms));
+          expect(tester.element(video), same(original));
+          expect(tester.takeException(), isNull);
+          return tester.getRect(video);
+        }
+
+        // Reverse before opening finishes. There must not be a restart
+        // from full or inline, even after a second change of direction.
+        targets.clear();
+        wideMode.value = true;
+        expect(await step(0), inline);
+        final midway = await step(112);
+        expect(midway.height, inExclusiveRange(inline.height, phone.height));
+        expect(targets, [phone]);
+        wideMode.value = false;
+        expect(await step(0), midway);
+        final closing = await step(52);
+        expect(closing.height, inExclusiveRange(inline.height, midway.height));
+        wideMode.value = true;
+        expect(await step(0), closing);
+        targets.clear();
+        if (rotate) tester.view.physicalSize = wide;
+        final size = rotate ? wide : phone;
+        final first = await step(0);
+        expect(first.height, lessThan(size.height));
+        expect(first.left, greaterThanOrEqualTo(0));
+        expect(first.right, lessThanOrEqualTo(size.width));
+        var previous = first;
+        for (var i = 0; i < 20; i++) {
+          final rect = await step(16);
+          expect(rect.height, greaterThanOrEqualTo(previous.height));
+          previous = rect;
+        }
+        expect(previous, Offset.zero & size);
+        expect(targets, rotate ? [wide] : isEmpty);
+        expect(catalog, findsNothing);
+
+        wideMode.value = false;
+        expect(await step(0), Offset.zero & size);
+        await step(68);
+        tester.view.physicalSize = phone;
+        final shrinking = await step(0);
+        expect(shrinking.height, inExclusiveRange(inline.height, phone.height));
+        expect(await step(260), inline);
+        expect(scrollOffset(), closeTo(scroll, .01));
+
+        // A changed accessibility setting finishes immediately. PiP owns its
+        // own system transition and must never start a second animation.
+        wideMode.value = true;
+        await step(0);
+        await step(70);
+        reduced.value = true;
+        expect(await step(0), Offset.zero & phone);
+        wideMode.value = false;
+        expect(await step(0), inline);
+        reduced.value = false;
+        pip.value = true;
+        expect(await step(0), Offset.zero & phone);
+        pip.value = false;
+        expect(await step(0), inline);
+        wideMode.value = true;
+        await step(0);
+        await step(60);
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+    );
+  }
+
   testWidgets('episode motion: only the tapped card grows and returns in RTL', (
     tester,
   ) async {
@@ -329,7 +635,7 @@ void main() {
             ),
           ),
         );
-        await tester.pump();
+        await tester.pumpAndSettle();
         final status = find.byKey(band);
         expect(status, hasBand ? findsOneWidget : findsNothing);
         expect(tester.getTopLeft(find.byKey(video)).dy, hasBand ? 47 : 0);

@@ -66,6 +66,8 @@ class EpisodeWatchPage extends HookConsumerWidget {
     required this.current,
     required this.expanded,
     required this.player,
+    this.displayTarget,
+    this.inPip = false,
     required this.onPlay,
   });
 
@@ -74,6 +76,8 @@ class EpisodeWatchPage extends HookConsumerWidget {
   final Episode? current;
   final bool expanded;
   final Widget player;
+  final Widget? displayTarget;
+  final bool inPip;
   final ValueChanged<Episode> onPlay;
 
   @override
@@ -101,7 +105,6 @@ class EpisodeWatchPage extends HookConsumerWidget {
       overflow: TextOverflow.ellipsis,
     );
     final portraitPhone =
-        !expanded &&
         context.isHandset &&
         MediaQuery.orientationOf(context) == Orientation.portrait;
 
@@ -130,7 +133,6 @@ class EpisodeWatchPage extends HookConsumerWidget {
     }
 
     return Scaffold(
-      backgroundColor: expanded ? Colors.black : null,
       bottomNavigationBar: expanded || keys.isEmpty
           ? null
           : EpisodeSelectionDock(
@@ -147,218 +149,283 @@ class EpisodeWatchPage extends HookConsumerWidget {
               onSelectAll: () =>
                   selected.value = ordered.map(episodeSelectionKey).toSet(),
             ),
-      body: SafeArea(
-        top: !expanded && !portraitPhone,
-        bottom: false,
-        left: !expanded,
-        right: !expanded,
-        child: Column(
-          children: [
-            if (portraitPhone)
-              AnnotatedRegion<SystemUiOverlayStyle>(
+      body: _WatchStage(
+        expanded: expanded,
+        inPip: inPip,
+        portraitPhone: portraitPhone,
+        player: player,
+        displayTarget: displayTarget,
+        catalog: CustomScrollView(
+          key: const PageStorageKey('watch-episode-catalog'),
+          slivers: [
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 16, 16, 12),
+                child: current == null
+                    ? Align(
+                        alignment: AlignmentDirectional.centerStart,
+                        child: animeName,
+                      )
+                    : _WatchEpisodeHeading(
+                        key: const ValueKey('watch-episode-heading'),
+                        item: item,
+                        episode: current!,
+                        animeName: animeName,
+                        iconsOnly: portraitPhone,
+                      ),
+              ),
+            ),
+            SliverPadding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              sliver: SliverToBoxAdapter(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Divider(height: 1, color: colors.outlineVariant),
+                    Padding(
+                      padding: EdgeInsets.symmetric(
+                        vertical: episodes.length > 1 ? 6 : 12,
+                      ),
+                      child: Row(
+                        textDirection: TextDirection.rtl,
+                        children: [
+                          Expanded(
+                            child: Semantics(
+                              header: true,
+                              child: Text(
+                                l10n.episodes,
+                                textAlign: TextAlign.right,
+                                style: theme.textTheme.titleMedium?.copyWith(
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                          ),
+                          if (episodes.length > 1) ...[
+                            const SizedBox(width: 8),
+                            buildDetailsSortToggle(
+                              context,
+                              ascending: ascending,
+                              inkWellKey: const ValueKey(
+                                'watch-episode-sort-toggle',
+                              ),
+                              onTap: () => ref
+                                  .read(episodeSortAscendingProvider.notifier)
+                                  .setAscending(
+                                    !ref.read(episodeSortAscendingProvider),
+                                  ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            if (rows.isEmpty)
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Text(
+                    l10n.noEpisodesFound,
+                    style: TextStyle(color: colors.onSurfaceVariant),
+                  ),
+                ),
+              )
+            else
+              SliverPadding(
+                padding: EdgeInsets.fromLTRB(
+                  16,
+                  0,
+                  16,
+                  16 + MediaQuery.paddingOf(context).bottom,
+                ),
+                sliver: SliverList.separated(
+                  itemCount: rows.length,
+                  separatorBuilder: (_, _) => const SizedBox(height: 12),
+                  itemBuilder: (context, index) {
+                    final row = rows[index];
+                    if (row is int) {
+                      return Text(
+                        l10n.seasonWithNumber(row),
+                        style: theme.textTheme.labelLarge,
+                      );
+                    }
+                    final episode = row as Episode;
+                    final key = episodeSelectionKey(episode);
+                    final active = samePlaybackEpisode(episode, current);
+                    return EpisodeCard(
+                      key: ValueKey(key),
+                      parentItem: item,
+                      episode: episode,
+                      plain: true,
+                      isCurrent: active,
+                      onPlay: () {
+                        if (!active) onPlay(episode);
+                      },
+                      selection: (
+                        active: keys.isNotEmpty,
+                        selected: keys.contains(key),
+                        toggle: () => toggleEpisode(episode),
+                      ),
+                    );
+                  },
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Animate a single, retained player over the catalogue. Only its frame
+/// changes during a flight. The native display target stays at the final
+/// size so mpv and the upscaler do not resize their surfaces on every tick.
+class _WatchStage extends StatefulWidget {
+  const _WatchStage({
+    required this.expanded,
+    required this.inPip,
+    required this.portraitPhone,
+    required this.player,
+    required this.displayTarget,
+    required this.catalog,
+  });
+
+  final bool expanded;
+  final bool inPip;
+  final bool portraitPhone;
+  final Widget player;
+  final Widget? displayTarget;
+  final Widget catalog;
+
+  @override
+  State<_WatchStage> createState() => _WatchStageState();
+}
+
+class _WatchStageState extends State<_WatchStage>
+    with SingleTickerProviderStateMixin {
+  late final _motion = AnimationController(
+    vsync: this,
+    value: widget.expanded ? 1 : 0,
+    duration: const Duration(milliseconds: 300),
+    reverseDuration: const Duration(milliseconds: 250),
+  );
+  bool _reduced = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _reduced = MediaQuery.disableAnimationsOf(context);
+    if (_reduced) _motion.value = widget.expanded ? 1 : 0;
+  }
+
+  @override
+  void didUpdateWidget(_WatchStage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.expanded == widget.expanded &&
+        oldWidget.inPip == widget.inPip)
+      return;
+    if (_reduced || widget.inPip || oldWidget.inPip) {
+      _motion.value = widget.expanded ? 1 : 0;
+    } else if (widget.expanded) {
+      _motion.forward();
+    } else {
+      _motion.reverse();
+    }
+  }
+
+  @override
+  void dispose() {
+    _motion.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final padding = MediaQuery.paddingOf(context);
+    final top = widget.portraitPhone
+        ? ArtworkStatusBarBand.heightOf(context)
+        : padding.top;
+    final theme = Theme.of(context);
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        // Reproject the same progress into each new set of constraints:
+        // rotation can arrive before, during or after the animation.
+        final full = Offset.zero & constraints.biggest;
+        final availableWidth = math.max(0.0, full.width - padding.horizontal);
+        final width = math.min(760.0, availableWidth);
+        final y = math.min(top, full.height);
+        final inline = Rect.fromLTWH(
+          padding.left + (availableWidth - width) / 2,
+          y,
+          width,
+          math.min(width * 9 / 16, (full.height - y) * .56),
+        );
+        final band = widget.portraitPhone && !widget.expanded
+            ? AnnotatedRegion<SystemUiOverlayStyle>(
                 value: theme.brightness == Brightness.dark
                     ? SystemUiOverlayStyle.light
                     : SystemUiOverlayStyle.dark,
                 child: const ArtworkStatusBarBand(
                   key: ValueKey('watch-player-status-band'),
                 ),
-              ),
-            Expanded(
-              child: LayoutBuilder(
-                builder: (context, constraints) {
-                  final width = expanded
-                      ? constraints.maxWidth
-                      : math.min(760.0, constraints.maxWidth);
-                  final height = expanded
-                      ? constraints.maxHeight
-                      : math.min(width * 9 / 16, constraints.maxHeight * 0.56);
-                  return Center(
-                    child: SizedBox(
-                      width: width,
-                      child: Column(
-                        children: [
-                          SizedBox(
-                            width: width,
-                            height: height,
-                            child: MediaQuery.removePadding(
-                              context: context,
-                              removeTop: !expanded,
-                              removeBottom: !expanded,
-                              child: player,
-                            ),
-                          ),
-                          if (!expanded)
-                            Expanded(
-                              child: CustomScrollView(
-                                key: const PageStorageKey(
-                                  'watch-episode-catalog',
-                                ),
-                                slivers: [
-                                  SliverToBoxAdapter(
-                                    child: Padding(
-                                      padding: const EdgeInsets.fromLTRB(
-                                        16,
-                                        16,
-                                        16,
-                                        12,
-                                      ),
-                                      child: current == null
-                                          ? Align(
-                                              alignment: AlignmentDirectional
-                                                  .centerStart,
-                                              child: animeName,
-                                            )
-                                          : _WatchEpisodeHeading(
-                                              key: const ValueKey(
-                                                'watch-episode-heading',
-                                              ),
-                                              item: item,
-                                              episode: current!,
-                                              animeName: animeName,
-                                              iconsOnly: portraitPhone,
-                                            ),
-                                    ),
-                                  ),
-                                  SliverPadding(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 16,
-                                    ),
-                                    sliver: SliverToBoxAdapter(
-                                      child: Column(
-                                        crossAxisAlignment:
-                                            CrossAxisAlignment.start,
-                                        children: [
-                                          Divider(
-                                            height: 1,
-                                            color: colors.outlineVariant,
-                                          ),
-                                          Padding(
-                                            padding: EdgeInsets.symmetric(
-                                              vertical: episodes.length > 1
-                                                  ? 6
-                                                  : 12,
-                                            ),
-                                            child: Row(
-                                              textDirection: TextDirection.rtl,
-                                              children: [
-                                                Expanded(
-                                                  child: Semantics(
-                                                    header: true,
-                                                    child: Text(
-                                                      l10n.episodes,
-                                                      textAlign:
-                                                          TextAlign.right,
-                                                      style: theme
-                                                          .textTheme
-                                                          .titleMedium
-                                                          ?.copyWith(
-                                                            fontWeight:
-                                                                FontWeight.w700,
-                                                          ),
-                                                    ),
-                                                  ),
-                                                ),
-                                                if (episodes.length > 1) ...[
-                                                  const SizedBox(width: 8),
-                                                  buildDetailsSortToggle(
-                                                    context,
-                                                    ascending: ascending,
-                                                    inkWellKey: const ValueKey(
-                                                      'watch-episode-sort-toggle',
-                                                    ),
-                                                    onTap: () => ref
-                                                        .read(
-                                                          episodeSortAscendingProvider
-                                                              .notifier,
-                                                        )
-                                                        .setAscending(
-                                                          !ref.read(
-                                                            episodeSortAscendingProvider,
-                                                          ),
-                                                        ),
-                                                  ),
-                                                ],
-                                              ],
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                    ),
-                                  ),
-                                  if (rows.isEmpty)
-                                    SliverToBoxAdapter(
-                                      child: Padding(
-                                        padding: const EdgeInsets.all(16),
-                                        child: Text(
-                                          l10n.noEpisodesFound,
-                                          style: TextStyle(
-                                            color: colors.onSurfaceVariant,
-                                          ),
-                                        ),
-                                      ),
-                                    )
-                                  else
-                                    SliverPadding(
-                                      padding: EdgeInsets.fromLTRB(
-                                        16,
-                                        0,
-                                        16,
-                                        16 +
-                                            MediaQuery.paddingOf(context)
-                                                .bottom,
-                                      ),
-                                      sliver: SliverList.separated(
-                                        itemCount: rows.length,
-                                        separatorBuilder: (_, _) =>
-                                            const SizedBox(height: 12),
-                                        itemBuilder: (context, index) {
-                                          final row = rows[index];
-                                          if (row is int) {
-                                            return Text(
-                                              l10n.seasonWithNumber(row),
-                                              style: theme.textTheme.labelLarge,
-                                            );
-                                          }
-                                          final episode = row as Episode;
-                                          final key = episodeSelectionKey(
-                                            episode,
-                                          );
-                                          final active = samePlaybackEpisode(
-                                            episode,
-                                            current,
-                                          );
-                                          return EpisodeCard(
-                                            key: ValueKey(key),
-                                            parentItem: item,
-                                            episode: episode,
-                                            plain: true,
-                                            isCurrent: active,
-                                            onPlay: () {
-                                              if (!active) onPlay(episode);
-                                            },
-                                            selection: (
-                                              active: keys.isNotEmpty,
-                                              selected: keys.contains(key),
-                                              toggle: () =>
-                                                  toggleEpisode(episode),
-                                            ),
-                                          );
-                                        },
-                                      ),
-                                    ),
-                                ],
-                              ),
-                            ),
-                        ],
-                      ),
-                    ),
-                  );
-                },
+              )
+            : null;
+        final catalog = Positioned(
+          key: const ValueKey('episode-catalog-slot'),
+          left: inline.left,
+          width: width,
+          top: inline.bottom,
+          bottom: 0,
+          child: IgnorePointer(
+            ignoring: widget.expanded,
+            child: ExcludeSemantics(
+              excluding: widget.expanded,
+              child: ExcludeFocus(
+                excluding: widget.expanded,
+                child: widget.catalog,
               ),
             ),
-          ],
-        ),
-      ),
+          ),
+        );
+        final target = widget.displayTarget;
+        final measurement = target == null
+            ? null
+            : Positioned.fromRect(
+                key: const ValueKey('episode-display-slot'),
+                rect: widget.expanded ? full : inline,
+                child: target,
+              );
+        return AnimatedBuilder(
+          animation: _motion,
+          child: MediaQuery.removePadding(
+            context: context,
+            removeTop: !widget.expanded,
+            removeLeft: !widget.expanded,
+            removeRight: !widget.expanded,
+            removeBottom: !widget.expanded,
+            child: widget.player,
+          ),
+          builder: (context, player) {
+            final t = Curves.easeInOut.transform(_motion.value);
+            return Stack(
+              children: [
+                if (band != null)
+                  Positioned(top: 0, left: 0, right: 0, child: band),
+                if (!widget.expanded || t < 1) catalog,
+                ?measurement,
+                Positioned.fromRect(
+                  key: const ValueKey('episode-live-frame'),
+                  rect: Rect.lerp(inline, full, t)!,
+                  child: player!,
+                ),
+              ],
+            );
+          },
+        );
+      },
     );
   }
 }

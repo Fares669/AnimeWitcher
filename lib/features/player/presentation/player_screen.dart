@@ -1223,6 +1223,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
           episodes: episodes.isEmpty && episode != null ? [episode] : episodes,
           current: episode,
           expanded: _episodeFullscreen || _episodeInPip,
+          inPip: _episodeInPip,
+          displayTarget: _measureViewport(const SizedBox.expand()),
           onPlay: _playFromEpisodePage,
           player: _buildPlayerViewport(
             isLoading: isLoading,
@@ -1263,7 +1265,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     return PopScope(
       canPop: false,
       onPopInvokedWithResult: popCallback,
-      child: Scaffold(body: _buildPlayerViewport(isLoading: isLoading)),
+      child: Scaffold(
+        body: _measureViewport(_buildPlayerViewport(isLoading: isLoading)),
+      ),
     );
   }
 
@@ -1288,110 +1292,100 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
           shortcuts: const <ShortcutActivator, Intent>{
             SingleActivator(LogicalKeyboardKey.select): ActivateIntent(),
           },
-          child: NotificationListener<SizeChangedLayoutNotification>(
-            onNotification: (_) {
-              _scheduleDisplayGeometry();
-              WidgetsBinding.instance.addPostFrameCallback((_) {
-                if (mounted && !_isExiting) {
-                  _playerController.upscalingViewportChanged(_player);
-                }
-              });
-              return false;
-            },
-            child: SizeChangedLayoutNotifier(
-              child: ClipRect(
-                key: _playerViewport,
-                clipper: inlinePortrait ? const _PortraitPlayerClipper() : null,
-                child: ColoredBox(
-                  color: Colors.black,
-                  child: Stack(
-                    fit: StackFit.expand,
-                    children: [
-                      RepaintBoundary(
-                        child: ValueListenableBuilder<BoxFit>(
-                          valueListenable: _videoFit,
-                          builder: (_, fit, _) => Center(
-                            child: Consumer(
-                              builder: (context, ref, _) {
-                                final useAdaptive = ref.watch(
-                                  playerControllerProvider.select(
-                                    (s) => s.useExoPlayer,
-                                  ),
-                                );
-                                final video = useAdaptive
-                                    ? vv.VideoView(
-                                        controller: _videoViewController,
-                                        videoFit: fit,
-                                      )
-                                    : Video(
-                                        controller: _videoController,
-                                        fit: fit,
-                                        // The drawable is already sized in physical pixels.
-                                        filterQuality: FilterQuality.none,
-                                        subtitleViewConfiguration:
-                                            const SubtitleViewConfiguration(
-                                              visible: false,
-                                              style: TextStyle(
-                                                color: Colors.transparent,
-                                              ),
-                                            ),
-                                        controls: (state) =>
-                                            const SizedBox.shrink(),
-                                      );
-                                // The rail's handle can paint below the
-                                // picture in the portrait watch page.
-                                return inlinePortrait
-                                    ? ClipRect(child: video)
-                                    : video;
-                              },
-                            ),
-                          ),
+          child: ClipRect(
+            clipper: inlinePortrait ? const _PortraitPlayerClipper() : null,
+            child: ColoredBox(
+              color: Colors.black,
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  RepaintBoundary(
+                    child: ValueListenableBuilder<BoxFit>(
+                      valueListenable: _videoFit,
+                      builder: (_, fit, _) => Center(
+                        child: Consumer(
+                          builder: (context, ref, _) {
+                            final useAdaptive = ref.watch(
+                              playerControllerProvider.select(
+                                (s) => s.useExoPlayer,
+                              ),
+                            );
+                            final video = useAdaptive
+                                ? vv.VideoView(
+                                    controller: _videoViewController,
+                                    videoFit: fit,
+                                  )
+                                : Video(
+                                    controller: _videoController,
+                                    fit: fit,
+                                    // The drawable is already sized in physical pixels.
+                                    filterQuality: FilterQuality.none,
+                                    subtitleViewConfiguration:
+                                        const SubtitleViewConfiguration(
+                                          visible: false,
+                                          style: TextStyle(
+                                            color: Colors.transparent,
+                                          ),
+                                        ),
+                                    controls: (state) =>
+                                        const SizedBox.shrink(),
+                                  );
+                            // The rail's handle can paint below the
+                            // picture in the portrait watch page.
+                            // Removing a wrapper on rotation also removes
+                            // the actual video texture. Only switch clipping.
+                            return ClipRect(
+                              clipBehavior: inlinePortrait
+                                  ? Clip.hardEdge
+                                  : Clip.none,
+                              child: video,
+                            );
+                          },
                         ),
                       ),
-                      PlayerSubtitleOverlay(
-                        controller: _videoController,
-                        controlsVisible: _controlsVisible,
-                      ),
-                      Positioned.fill(
-                        child: startupArtwork ?? const SizedBox.shrink(),
-                      ),
-                      Positioned.fill(
-                        child: RepaintBoundary(
-                          child: AnimeWitcherPlayerControls(
-                            platformService: _platformService,
-                            key: _controlsKeyFinal,
-                            isLoading: isLoading,
-                            player: _player,
-                            videoViewController: _videoViewController,
-                            title: widget.item.title,
-                            backdropUrl: widget.item.backdropImageUrl,
-                            logoUrl: widget.item.logoUrl,
-                            onResize: _updateResizeMode,
-                            onBackPointer: _handleBack,
-                            onToggleEpisodeFullscreen: _usesEpisodePage
-                                ? _toggleEpisodeFullscreen
-                                : null,
-                            episodeFullscreen: _episodeFullscreen,
-                            waitingForEpisodeFrame: waitingForEpisodeFrame,
-                            episodePlaybackError: episodePlaybackError,
-                            onPipChanged: _usesEpisodePage
-                                ? _onEpisodePipChanged
-                                : null,
-                            onRequestRootFocus: () =>
-                                _rootFocusNode.requestFocus(),
-                            onVisibilityChanged: (visible) {
-                              if (!mounted) return;
-                              _controlsVisible.value = visible;
-                              _publishPersistentPlayerHeader(
-                                controlsVisible: visible,
-                              );
-                            },
-                          ),
-                        ),
-                      ),
-                    ],
+                    ),
                   ),
-                ),
+                  PlayerSubtitleOverlay(
+                    controller: _videoController,
+                    controlsVisible: _controlsVisible,
+                  ),
+                  Positioned.fill(
+                    child: startupArtwork ?? const SizedBox.shrink(),
+                  ),
+                  Positioned.fill(
+                    child: RepaintBoundary(
+                      child: AnimeWitcherPlayerControls(
+                        platformService: _platformService,
+                        key: _controlsKeyFinal,
+                        isLoading: isLoading,
+                        player: _player,
+                        videoViewController: _videoViewController,
+                        title: widget.item.title,
+                        backdropUrl: widget.item.backdropImageUrl,
+                        logoUrl: widget.item.logoUrl,
+                        onResize: _updateResizeMode,
+                        onBackPointer: _handleBack,
+                        onToggleEpisodeFullscreen: _usesEpisodePage
+                            ? _toggleEpisodeFullscreen
+                            : null,
+                        episodeFullscreen: _episodeFullscreen,
+                        waitingForEpisodeFrame: waitingForEpisodeFrame,
+                        episodePlaybackError: episodePlaybackError,
+                        onPipChanged: _usesEpisodePage
+                            ? _onEpisodePipChanged
+                            : null,
+                        onRequestRootFocus: () => _rootFocusNode.requestFocus(),
+                        onVisibilityChanged: (visible) {
+                          if (!mounted) return;
+                          _controlsVisible.value = visible;
+                          _publishPersistentPlayerHeader(
+                            controlsVisible: visible,
+                          );
+                        },
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ),
           ),
@@ -1399,6 +1393,20 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       ),
     );
   }
+
+  Widget _measureViewport(Widget child) =>
+      NotificationListener<SizeChangedLayoutNotification>(
+        onNotification: (_) {
+          _scheduleDisplayGeometry();
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted && !_isExiting) {
+              _playerController.upscalingViewportChanged(_player);
+            }
+          });
+          return false;
+        },
+        child: SizeChangedLayoutNotifier(key: _playerViewport, child: child),
+      );
 }
 
 class _PortraitPlayerClipper extends CustomClipper<Rect> {

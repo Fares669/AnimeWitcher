@@ -6,16 +6,19 @@ import 'package:flutter/material.dart';
 class ArtworkStatusBarBand extends StatelessWidget {
   const ArtworkStatusBarBand({super.key});
 
-  @override
-  Widget build(BuildContext context) {
+  static double heightOf(BuildContext context) {
     final view = View.of(context);
-    final height = math.max(
+    return math.max(
       MediaQuery.viewPaddingOf(context).top,
       view.viewPadding.top / view.devicePixelRatio,
     );
+  }
+
+  @override
+  Widget build(BuildContext context) {
     return SizedBox(
       width: double.infinity,
-      height: height,
+      height: heightOf(context),
       child: ColoredBox(color: Theme.of(context).scaffoldBackgroundColor),
     );
   }
