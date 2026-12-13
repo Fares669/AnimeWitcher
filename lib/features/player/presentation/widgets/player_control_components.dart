@@ -121,6 +121,7 @@ class PlayerTopBar extends StatelessWidget {
   final bool isTv;
   final FocusNode? backFocusNode;
   final Widget? trailing;
+  final bool useEpisodeInsets;
   final bool showScrim;
 
   const PlayerTopBar({
@@ -131,13 +132,14 @@ class PlayerTopBar extends StatelessWidget {
     this.isTv = false,
     this.backFocusNode,
     this.trailing,
+    this.useEpisodeInsets = false,
     this.showScrim = true,
   });
 
   @override
   Widget build(BuildContext context) {
     final padding = MediaQuery.viewPaddingOf(context);
-    final episodeHeader = trailing != null && !isTv;
+    final episodeHeader = (useEpisodeInsets || trailing != null) && !isTv;
     final edge = isTv
         ? HotstarPlayerStyle.tvEdgeInset
         : episodeHeader

@@ -23,6 +23,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:lucide_icons_flutter/lucide_icons_200.dart';
 import 'package:media_kit/media_kit.dart' as mk;
 
 import '../../../../support/arabic_surface_capture.dart';
@@ -174,6 +175,8 @@ Future<void> _mount(
   VoidCallback? onToggle,
   String? error,
   bool waiting = false,
+  bool fullscreen = false,
+  Locale locale = const Locale('ar'),
   _LevelDisplay? levels,
 }) async {
   final theme = AppTheme.createDarkTheme(null);
@@ -192,7 +195,7 @@ Future<void> _mount(
         ),
       ],
       child: MaterialApp(
-        locale: const Locale('ar'),
+        locale: locale,
         localizationsDelegates: AppLocalizations.localizationsDelegates,
         supportedLocales: AppLocalizations.supportedLocales,
         theme: theme.copyWith(
@@ -202,7 +205,9 @@ Future<void> _mount(
         ),
         home: Scaffold(
           body: AspectRatio(
-            aspectRatio: 16 / 9,
+            aspectRatio: fullscreen
+                ? tester.view.physicalSize.aspectRatio
+                : 16 / 9,
             child: RepaintBoundary(
               key: _frame,
               child: ColoredBox(
@@ -213,6 +218,7 @@ Future<void> _mount(
                     platformService: PlayerPlatformService(nativePip: false),
                     episodePlaybackError: error,
                     waitingForEpisodeFrame: waiting,
+                    episodeFullscreen: fullscreen,
                     onBackPointer: onBack ?? () {},
                     onToggleEpisodeFullscreen: onToggle ?? () {},
                   ),
@@ -228,6 +234,130 @@ Future<void> _mount(
 }
 
 void main() {
+  for (final (locale, fullscreen) in [('ar', false), ('en', true)]) {
+    testWidgets(
+      'episode bottom buttons stay at the right screen edge in $locale '
+      '(fullscreen=$fullscreen)',
+      (tester) async {
+        await _prepare(tester);
+        if (fullscreen) {
+          tester.view
+            ..physicalSize = const Size(844, 390)
+            ..viewPadding = const FakeViewPadding(
+              left: 44,
+              right: 44,
+              bottom: 12,
+            )
+            ..padding = const FakeViewPadding(left: 44, right: 44, bottom: 12);
+        }
+        final player = mk.Player(platformPlayer: _InertPlayer());
+        final phases = _Phases();
+        var toggles = 0;
+        try {
+          await _mount(
+            tester,
+            player,
+            phases,
+            onToggle: () => toggles++,
+            fullscreen: fullscreen,
+            locale: Locale(locale),
+          );
+          final toggle = find.byKey(_fullscreen);
+          final gear = find.byKey(_gear);
+          final back = find.byType(AppBackButton);
+          final frame = tester.getRect(find.byKey(_frame));
+          Rect checkPair() {
+            expect(toggle, findsOneWidget);
+            expect(gear, findsOneWidget);
+            final right = tester.getRect(toggle);
+            final settings = tester.getRect(gear);
+            expect(settings.right, closeTo(right.left, .01));
+            expect(settings.center.dy, closeTo(right.center.dy, .01));
+            expect(right.center.dy, greaterThan(frame.center.dy));
+            expect(tester.getCenter(back).dy, lessThan(frame.center.dy));
+            expect(tester.getCenter(back).dx, lessThan(frame.center.dx));
+            if (fullscreen) {
+              // Linux's desktop Wrap centers its narrow transport within the
+              // safe width; a handset anchors the horizontal action strip.
+              expect(frame.right - right.right, inInclusiveRange(44, 56));
+              expect(frame.bottom - right.bottom, greaterThanOrEqualTo(12));
+            } else {
+              expect(frame.right - right.right, 4);
+            }
+            expect(
+              find.descendant(
+                of: toggle,
+                matching: find.byIcon(
+                  fullscreen
+                      ? LucideIcons200.minimize
+                      : LucideIcons200.maximize,
+                ),
+              ),
+              findsOneWidget,
+            );
+            return right;
+          }
+
+          phases.show(PlaybackUiPhaseKind.fetchingSources);
+          await tester.pump();
+          final pending = checkPair();
+          expect(find.byType(PlayerProgressBar), findsNothing);
+          expect(toggle.hitTestable(), findsOneWidget);
+          expect(gear.hitTestable(), findsOneWidget);
+          await captureArabicSurface(
+            tester,
+            _frame,
+            'bottom-actions-loading-$locale',
+          );
+          await tester.tap(toggle);
+          expect(toggles, 1);
+
+          phases.show(PlaybackUiPhaseKind.error);
+          await tester.pump();
+          expect(checkPair(), pending);
+          expect(find.byType(PlayerProgressBar), findsNothing);
+          await captureArabicSurface(
+            tester,
+            _frame,
+            'bottom-actions-error-$locale',
+          );
+
+          phases.autoSucceeded();
+          final controls = tester.state<AnimeWitcherPlayerControlsState>(
+            find.byType(AnimeWitcherPlayerControls),
+          );
+          await tester.pump();
+          controls.showControls();
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 350));
+          final playing = checkPair();
+          if (!fullscreen) {
+            expect(playing, pending);
+            final time = find.text('0:00 / 0:00');
+            expect(time, findsOneWidget);
+            expect(
+              tester.getRect(time).right,
+              lessThanOrEqualTo(tester.getRect(gear).left),
+            );
+          }
+          expect(find.byType(PlayerProgressBar), findsOneWidget);
+          await captureArabicSurface(
+            tester,
+            _frame,
+            'bottom-actions-playing-$locale',
+          );
+          await tester.tap(toggle);
+          expect(toggles, 2);
+          expect(tester.takeException(), isNull);
+        } finally {
+          await tester.pumpWidget(const SizedBox.shrink());
+          await player.dispose();
+        }
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+    );
+  }
+
   testWidgets('inline episode side rails stay clear of both chrome rows', (
     tester,
   ) async {
@@ -399,7 +529,7 @@ void main() {
   );
 
   testWidgets(
-    'inline episode indicators leave the still visible and corners align with Details',
+    'inline episode indicators leave the still visible and Back aligns with Details',
     (tester) async {
       await _prepare(tester);
       final theme = AppTheme.createDarkTheme(null);
@@ -485,12 +615,10 @@ void main() {
         expect(overlay, findsNothing);
         expect(play, findsOneWidget);
         expect(tester.getCenter(back), reference);
-        expect(
-          tester.getCenter(find.byKey(_fullscreen)),
-          Offset(428 - reference.dx, reference.dy),
-        );
         expect(left, reference);
-        expect(right, Offset(428 - reference.dx, reference.dy));
+        expect(tester.getCenter(find.byKey(_fullscreen)), right);
+        expect(right.dy, greaterThan(tester.getCenter(find.byKey(_frame)).dy));
+        expect(tester.getRect(find.byKey(_fullscreen)).right, 428 - 4);
         expect(samples, everyElement(_still));
         expect(tester.takeException(), isNull);
       } finally {

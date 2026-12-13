@@ -14,7 +14,6 @@ import 'package:flutter_volume_controller/flutter_volume_controller.dart';
 import 'package:video_view/video_view.dart' as vv;
 
 import '../../../../l10n/generated/app_localizations.dart';
-import '../../../../shared/widgets/app_back_button.dart';
 import '../episode_navigation.dart';
 import '../playback_chrome_deadline.dart';
 import '../player_controller.dart';
@@ -199,8 +198,7 @@ class AnimeWitcherPlayerControlsState
     String? caption,
     VoidCallback onBack,
     bool isTv,
-    bool? episodeFullscreen,
-    bool startupSettings,
+    bool episodeHeader,
     bool showScrim,
     PlayerTopBar child,
   })?
@@ -214,18 +212,14 @@ class AnimeWitcherPlayerControlsState
   PlayerTopBar _topBarFor(String title, String? caption) {
     final onBack = widget.onBackPointer ?? _popFromTopBar;
     final previous = _topBar;
-    final episodeFullscreen = widget.hasEpisodePage
-        ? widget.episodeFullscreen
-        : null;
+    final episodeHeader = widget.hasEpisodePage;
     final showScrim = !_portraitWatchHeader;
-    final startupSettings = _blockingSurfaceActive && _canRecoverSource;
     if (previous != null &&
         previous.title == title &&
         previous.caption == caption &&
         previous.onBack == onBack &&
         previous.isTv == _isTv &&
-        previous.episodeFullscreen == episodeFullscreen &&
-        previous.startupSettings == startupSettings &&
+        previous.episodeHeader == episodeHeader &&
         previous.showScrim == showScrim) {
       return previous.child;
     }
@@ -235,20 +229,7 @@ class AnimeWitcherPlayerControlsState
       onBack: onBack,
       isTv: _isTv,
       backFocusNode: _backFocusNode,
-      trailing: episodeFullscreen == null
-          ? null
-          : startupSettings
-          ? Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                SizedBox.square(
-                  dimension: AppBackButton.defaultSize,
-                  child: _settingsButton(),
-                ),
-                _episodeFullscreenButton(),
-              ],
-            )
-          : _episodeFullscreenButton(),
+      useEpisodeInsets: episodeHeader,
       showScrim: showScrim,
     );
     _topBar = (
@@ -256,42 +237,23 @@ class AnimeWitcherPlayerControlsState
       caption: caption,
       onBack: onBack,
       isTv: _isTv,
-      episodeFullscreen: episodeFullscreen,
-      startupSettings: startupSettings,
+      episodeHeader: episodeHeader,
       showScrim: showScrim,
       child: child,
     );
     return child;
   }
 
-  Widget _episodeFullscreenButton() {
-    final l10n = AppLocalizations.of(context)!;
-    // Match the physical back target. The transport's TextButton adds
-    // asymmetric padding and pulls the glyph away from the screen edge.
-    return SizedBox.square(
-      dimension: AppBackButton.defaultSize,
-      child: IconButton(
-        key: const ValueKey('episode-fullscreen'),
-        tooltip: widget.episodeFullscreen
-            ? appText(
-                context,
-                english: 'Exit fullscreen',
-                arabic: 'تصغير الفيديو',
-              )
-            : l10n.fullscreen,
-        padding: EdgeInsets.zero,
-        icon: Icon(
-          widget.episodeFullscreen
-              ? LucideIcons200.minimize
-              : LucideIcons200.maximize,
-          size: 26,
-          color: Colors.white,
-          shadows: HotstarPlayerStyle.glyphShadows,
-        ),
-        onPressed: toggleFullscreen,
-      ),
-    );
-  }
+  Widget _episodeFullscreenButton() => PlayerIconButton(
+    key: const ValueKey<String>('episode-fullscreen'),
+    icon: widget.episodeFullscreen
+        ? LucideIcons200.minimize
+        : LucideIcons200.maximize,
+    tooltip: widget.episodeFullscreen
+        ? appText(context, english: 'Exit fullscreen', arabic: 'تصغير الفيديو')
+        : AppLocalizations.of(context)!.fullscreen,
+    onPressed: toggleFullscreen,
+  );
 
   void togglePlayPause() => _togglePlay();
 
@@ -1645,9 +1607,9 @@ class AnimeWitcherPlayerControlsState
       true;
 
   /// The right end of the bar: picture-in-picture and rotate on a phone or
-  /// tablet, then episodes (E), ⚙ (S) and, on a desktop, fullscreen (F).
-  /// Speed, Anime4K and the picture size are in the ⚙ panel, which is there
-  /// only when it has something in it. Key names show on a desktop only.
+  /// tablet, then episodes (E), ⚙ (S) and fullscreen (F) on an episode page
+  /// or a supported desktop. Speed, Anime4K and picture size are in the ⚙ panel,
+  /// which appears only when it has content. Key names show on a desktop only.
   List<Widget> _compactActions(
     List<PlayerChromeAction> chromeActions,
     AppLocalizations l10n, {
@@ -1690,6 +1652,8 @@ class AnimeWitcherPlayerControlsState
           enabled: keyHints,
         ),
       if (hasPanel) _withKeyHint(_settingsButton(), 'S', enabled: keyHints),
+      if (widget.hasEpisodePage)
+        _withKeyHint(_episodeFullscreenButton(), 'F', enabled: keyHints),
       if (chromeActions.contains(PlayerChromeAction.desktopFullscreen))
         _withKeyHint(
           PlayerIconButton(
@@ -3120,6 +3084,41 @@ class AnimeWitcherPlayerControlsState
     _ => AppLocalizations.of(context)!.loading,
   };
 
+  // Keep the utility pair in the normal bottom row's position before a
+  // playable source exists, without drawing a scrubber for an empty clock.
+  Widget _episodeStartupActions(bool inlinePortrait) {
+    final safe = MediaQuery.viewPaddingOf(context);
+    return SafeArea(
+      left: false,
+      top: false,
+      right: false,
+      bottom: !inlinePortrait,
+      child: Padding(
+        padding: inlinePortrait
+            ? PlayerProgressBar.inlineActionsPaddingOf(context)
+            : EdgeInsets.fromLTRB(
+                math.max(HotstarPlayerStyle.edgeInset, safe.left),
+                0,
+                math.max(HotstarPlayerStyle.edgeInset, safe.right),
+                6,
+              ),
+        child: Align(
+          alignment: Alignment.centerRight,
+          child: _absorbGestures(
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              textDirection: TextDirection.ltr,
+              children: [
+                if (_canRecoverSource) _settingsButton(),
+                _episodeFullscreenButton(),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildLoadingUI({
     required String title,
     String? episodeLabel,
@@ -3154,6 +3153,7 @@ class AnimeWitcherPlayerControlsState
               Expanded(
                 child: SafeArea(
                   top: false,
+                  bottom: !widget.hasEpisodePage,
                   child: Center(
                     child: SingleChildScrollView(
                       padding: const EdgeInsets.symmetric(
@@ -3223,7 +3223,11 @@ class AnimeWitcherPlayerControlsState
                     ),
                   ),
                 ),
-              ),
+              )
+            else if (widget.hasEpisodePage)
+              const Spacer(),
+            if (widget.hasEpisodePage)
+              _episodeStartupActions(portraitWatchHeader),
           ],
         ),
       ),

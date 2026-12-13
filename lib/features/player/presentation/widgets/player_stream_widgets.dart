@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
@@ -86,6 +87,16 @@ class _PlayerTimelineVisibility extends InheritedWidget {
 
 /// The timeline handles clock-only updates without rebuilding the controls.
 class PlayerProgressBar extends ConsumerStatefulWidget {
+  static EdgeInsets inlineActionsPaddingOf(BuildContext context) {
+    final safe = MediaQuery.viewPaddingOf(context);
+    return EdgeInsets.fromLTRB(
+      math.max(12.0, safe.left),
+      0,
+      math.max(4.0, safe.right),
+      4,
+    );
+  }
+
   final Player player;
   final vv.VideoController? videoViewController;
   final VoidCallback? onSeekStart;
@@ -400,7 +411,7 @@ class _PlayerProgressBarState extends ConsumerState<PlayerProgressBar> {
                 child: seekBar,
               ),
               Padding(
-                padding: const EdgeInsets.fromLTRB(12, 0, 4, 4),
+                padding: PlayerProgressBar.inlineActionsPaddingOf(context),
                 child: Row(
                   children: [
                     Expanded(child: timeHeader),
