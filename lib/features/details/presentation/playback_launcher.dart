@@ -202,7 +202,8 @@ class PlaybackLauncher {
   Episode episodeFromContinueWatching(HistoryItem history) {
     return Episode(
       name: history.episodeTitle ?? '',
-      url: history.lastEpisodeUrl ?? '',
+      url: history.lastEpisodeUrl?.trim() ?? '',
+      isResumeHint: true,
       season: history.season ?? 0,
       episode: history.episode ?? 0,
       posterUrl: history.episodePosterUrl,
@@ -230,7 +231,9 @@ class PlaybackLauncher {
   ) async {
     final item = history.item;
     final savedUrl = history.lastEpisodeUrl?.trim() ?? '';
-    final hintEpisode = episodeFromContinueWatching(history);
+    final hint = episodeFromContinueWatching(history);
+    final hintEpisode =
+        resolvePlaybackHint(item.episodes ?? const [], hint) ?? hint;
 
     if (savedUrl.isNotEmpty) {
       final localFile = await launch.wait(

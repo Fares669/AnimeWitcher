@@ -730,6 +730,10 @@ class Episode {
   final String url;
   final int season;
   final int episode;
+
+  /// A temporary Continue Watching row, not a confirmed provider episode.
+  /// Only in memory: zero can mean missing history data or a real special.
+  final bool isResumeHint;
   final String? description;
   final String? posterUrl;
   final Map<String, String>? headers;
@@ -761,6 +765,7 @@ class Episode {
     required this.url,
     this.season = 0,
     this.episode = 0,
+    this.isResumeHint = false,
     this.description,
     this.posterUrl,
     this.headers,
@@ -800,6 +805,7 @@ class Episode {
       url: url ?? this.url,
       season: season ?? this.season,
       episode: episode ?? this.episode,
+      isResumeHint: isResumeHint,
       description: description ?? this.description,
       posterUrl: posterUrl ?? this.posterUrl,
       headers: headers ?? this.headers,

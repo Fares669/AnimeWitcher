@@ -5,6 +5,36 @@ import '../../../core/domain/entity/multimedia_item.dart';
 bool samePlaybackEpisode(Episode? left, Episode? right) =>
     left == right && left?.dubStatus == right?.dubStatus;
 
+/// A cloud bookmark can have a tracking URL but no season or edition.
+/// Match only on that URL, prefer a real season-zero row when present, and
+/// never guess between different seasons sharing a provider link.
+Episode? resolvePlaybackHint(Iterable<Episode> catalogue, Episode hint) {
+  final url = hint.url.trim();
+  if (!hint.isResumeHint || url.isEmpty) return null;
+  Episode? exact;
+  Episode? candidate;
+  var ambiguous = false;
+  for (final row in catalogue) {
+    if (row.isResumeHint ||
+        row.url.trim() != url ||
+        (hint.season > 0 && row.season != hint.season) ||
+        (hint.episode > 0 && row.episode != hint.episode) ||
+        (hint.dubStatus != DubStatus.none && row.dubStatus != hint.dubStatus)) {
+      continue;
+    }
+    if (samePlaybackEpisode(row, hint)) return row;
+    if (row == hint) exact ??= row;
+    // Episode equality ignores editions. When history has no dub, keep the
+    // first edition in provider order, but never choose a different season.
+    if (candidate == null) {
+      candidate = row;
+    } else if (candidate != row) {
+      ambiguous = true;
+    }
+  }
+  return exact ?? (ambiguous ? null : candidate);
+}
+
 /// Returns the episode directly before or after the active episode.
 ///
 /// The sequence preserves the provider order and, when the active episode has

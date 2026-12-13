@@ -970,6 +970,55 @@ void main() {
       await app.dispose(tester);
     },
   );
+  for (final local in [false, true]) {
+    testWidgets(
+      'Continue Watching reuses cached season without a duplicate (local=$local)',
+      (t) async {
+        final provider = _Provider();
+        final first = _episode(1)
+            .copyWith(season: 1, dubStatus: DubStatus.subbed);
+        final second = _episode(2)
+            .copyWith(season: 1, dubStatus: DubStatus.subbed);
+        final catalog = [first, second];
+        final item = _item.copyWith(
+          contentType: MultimediaContentType.anime,
+          provider: provider.packageName,
+          episodes: catalog,
+        );
+        final history = HistoryItem(
+          item: item,
+          timestamp: 1,
+          position: 15,
+          duration: 100,
+          lastEpisodeUrl: first.url,
+          episode: first.episode,
+        );
+        final app = _Harness(
+          provider: provider,
+          file: Future.value(local ? File('/tmp/saved.mp4') : null),
+          home: Align(
+            alignment: Alignment.topCenter,
+            child: ContinueWatchingCard(historyItem: history),
+          ),
+        );
+        provider.sources.complete([
+          const StreamResult(url: 'https://video.test/1.mp4', source: 'Test'),
+        ]);
+        await app.mount(t);
+        await t.tap(find.byType(ContinueWatchingCard));
+        await t.pumpAndSettle();
+        expect(app.pushes.count, 1);
+        expect(app.opened!.item.episodes, catalog);
+        expect(app.opened!.episode, same(first));
+        expect(app.opened!.progressUrl, first.url);
+        expect(app.watchHistory.calls, 1);
+        app.router.pop();
+        await t.pumpAndSettle();
+        await app.dispose(t);
+      },
+    );
+  }
+
   testWidgets(
     'Continue Watching card opens the same saved episode list as Downloads',
     (tester) async {

@@ -11,6 +11,8 @@ import 'package:animewitcher/core/providers/anime_data_source_settings_provider.
 import 'package:animewitcher/core/storage/history_repository.dart';
 import 'package:animewitcher/core/storage/settings_repository.dart';
 import 'package:animewitcher/features/details/presentation/downloaded_file_provider.dart';
+import 'package:animewitcher/features/details/presentation/playback_launcher.dart';
+import 'package:animewitcher/features/player/presentation/player_episode_rows.dart';
 import 'package:animewitcher/features/library/presentation/history_provider.dart';
 import 'package:animewitcher/features/player/presentation/player_controller_base.dart';
 import 'package:animewitcher/features/settings/presentation/player_settings_provider.dart';
@@ -552,6 +554,8 @@ class _ContinueWatching extends ContinueWatchingNotifier {
   MultimediaItem? saved;
   String? savedLastStreamUrl;
   String? savedLastEpisodeUrl;
+  int? savedSeason;
+  int? savedEpisode;
   MultimediaItem? removedItem;
   MultimediaItem? completedItem;
   int unqualifiedRemovals = 0;
@@ -589,6 +593,8 @@ class _ContinueWatching extends ContinueWatchingNotifier {
     saved = item;
     savedLastStreamUrl = lastStreamUrl;
     savedLastEpisodeUrl = lastEpisodeUrl;
+    savedSeason = season;
+    savedEpisode = episode;
   }
 }
 
@@ -2568,6 +2574,200 @@ void main() {
     expect(catalog.episodes, isNotEmpty);
     expect(catalog.artwork, isNotEmpty);
   }
+
+  Episode resumeHint({int? season, int? number = 1}) {
+    final history = HistoryItem.fromMap({
+      'title': 'Single-season show',
+      'url': 'anime-a',
+      'type': 'anime',
+      'lastEpisodeUrl': 'show|1',
+      'episode': number,
+      'season': season,
+      'episodeTitle': 'مركزية الشمس ماذا عن ذلك؟',
+      'episodePosterUrl': 'stored-poster',
+    });
+    return container
+        .read(playbackLauncherProvider)
+        .episodeFromContinueWatching(history);
+  }
+
+  for (final local in [false, true]) {
+    test(
+      'Continue Watching reconciles a seasonless hint once (local=$local)',
+      () async {
+        final hint = resumeHint(season: local ? 0 : null);
+        final first = _episode(1, url: hint.url, dubStatus: DubStatus.subbed);
+        final second = _episode(2, url: 'show|2', dubStatus: DubStatus.subbed);
+        final url = local
+            ? '/saved/episode.mp4'
+            : 'https://video.test/direct.mp4';
+        history.position = 15000;
+        player.value = player.value.copyWith(
+          duration: const Duration(minutes: 20),
+        );
+        await controller.init(
+          player: player,
+          item: _item([hint]),
+          videoUrl: local ? url : hint.url,
+          episode: hint,
+          selectedSource: local ? null : StreamResult(url: url, source: 'Test'),
+        );
+        final session = controller.currentState.sourceSessionId;
+        if (local) {
+          catalog.artwork.single.complete([
+            first.copyWith(posterUrl: 'artwork'),
+          ]);
+          await flush();
+        }
+        catalog.episodes.single.complete([first, second]);
+        await flush();
+        final rows = buildPlayerEpisodeRows(controller.currentState.episodes);
+        expect(rows, [
+          first,
+          second,
+        ], reason: 'One season, no headers or duplicates');
+        expect(controller.multimediaItem!.episodes, [first, second]);
+        expect(controller.currentEpisode, same(rows.first));
+        expect(controller.currentEpisode?.dubStatus, DubStatus.subbed);
+        expect(
+          controller.currentEpisode?.posterUrl,
+          local ? 'artwork' : 'stored-poster',
+        );
+        expect(controller.currentState.activeEpisodeUrl, hint.url);
+        expect(controller.currentState.sourceSessionId, session);
+        expect(controller.nextEpisode, same(second));
+        expect(controller.previousEpisode, isNull);
+        expect(player.opened, [url]);
+
+        controller.saveProgress();
+        await flush();
+        final checkpoint = container.read(
+          continueWatchingProvider.notifier,
+        ) as _ContinueWatching;
+        expect(checkpoint.savedLastEpisodeUrl, first.url);
+        expect(checkpoint.savedSeason, 1);
+        expect(checkpoint.savedEpisode, 1);
+      },
+    );
+  }
+
+  test(
+    'Continue Watching prefers the actual special when seasons reuse a URL',
+    () async {
+      final hint = resumeHint(season: 0);
+      final main = _episode(1, url: hint.url, dubStatus: DubStatus.subbed);
+      final special = main.copyWith(season: 0, name: 'Special');
+      await startCatalog([hint]);
+      catalog.episodes.single.complete([main, special]);
+      await flush();
+      expect(controller.currentState.episodes, [main, special]);
+      expect(controller.currentEpisode, special);
+      expect(controller.currentEpisode?.name, 'Special');
+      // The playback queue sorts seasons even if the provider sent 1 first.
+      expect(controller.multimediaItem!.episodes, [special, main]);
+      expect(controller.previousEpisode, isNull);
+      expect(controller.nextEpisode, main);
+    },
+  );
+
+  test(
+    'Continue Watching never drops an actual saved special or a different URL',
+    () async {
+      final special = _episode(1, url: 'show|1').copyWith(season: 0);
+      final other = _episode(1, url: 'show|2').copyWith(season: 0);
+      final main = _episode(1, url: special.url);
+      await startCatalog([special, other]);
+      catalog.episodes.single.complete([main]);
+      await flush();
+      expect(controller.currentState.episodes, [main, special, other]);
+      expect(controller.currentEpisode, same(special));
+      expect(controller.nextEpisode, same(other));
+    },
+  );
+
+  test(
+    'Continue Watching keeps distinct seasons and editions of one number',
+    () async {
+      final hint = resumeHint(season: 2);
+      final first = _episode(1, url: hint.url, dubStatus: DubStatus.subbed);
+      final dubbed = first.copyWith(season: 2, dubStatus: DubStatus.dubbed);
+      final subbed = first.copyWith(url: 'show|1-sub', season: 2);
+      final next = _episode(
+        2,
+        url: 'show|2',
+        dubStatus: DubStatus.dubbed,
+      ).copyWith(season: 2);
+      await startCatalog([hint]);
+      catalog.episodes.single.complete([first, dubbed, subbed, next]);
+      await flush();
+      final rows = controller.currentState.episodes;
+      expect(rows, [first, dubbed, subbed, next]);
+      expect(controller.currentEpisode, same(rows[1]));
+      expect(controller.currentEpisode?.dubStatus, DubStatus.dubbed);
+      expect(controller.nextEpisode, same(next));
+    },
+  );
+
+  test(
+    'Continue Watching keeps both editions without a third untagged row',
+    () async {
+      final hint = resumeHint();
+      final sub = _episode(1, url: hint.url, dubStatus: DubStatus.subbed);
+      final dub = sub.copyWith(dubStatus: DubStatus.dubbed);
+      await startCatalog([hint]);
+      catalog.episodes.single.complete([sub, dub]);
+      await flush();
+      final rows = controller.currentState.episodes;
+      expect(rows.map((e) => e.dubStatus), [
+        DubStatus.subbed,
+        DubStatus.dubbed,
+      ]);
+      expect(controller.currentEpisode, same(rows.first));
+    },
+  );
+
+  test(
+    'Continue Watching does not guess between seasons sharing a URL',
+    () async {
+      final hint = resumeHint();
+      final first = _episode(1, url: hint.url);
+      final second = first.copyWith(season: 2);
+      await startCatalog([hint]);
+      catalog.episodes.single.complete([first, second]);
+      await flush();
+      expect(controller.currentState.episodes, containsAll([first, second]));
+      expect(controller.currentEpisode, same(hint));
+    },
+  );
+
+  test(
+    'Continue Watching retains an unmatched URL despite the same number',
+    () async {
+      final hint = resumeHint();
+      final another = _episode(1, url: 'show|other');
+      await startCatalog([hint]);
+      catalog.episodes.single.complete([another]);
+      await flush();
+      expect(controller.currentState.episodes, [another, hint]);
+      expect(controller.currentEpisode, same(hint));
+      expect(controller.currentState.activeEpisodeUrl, hint.url);
+      expect(player.opened, ['/saved/episode.mp4']);
+    },
+  );
+
+  test('Continue Watching late hint hydration never undoes a switch', () async {
+    final hint = resumeHint(number: null);
+    final first = _episode(1, url: hint.url);
+    final second = _episode(2);
+    await startCatalog([hint, second]);
+    await controller.loadEpisode(second);
+    catalog.episodes.single.complete([first, second]);
+    await flush();
+    expect(controller.currentState.episodes, [first, second]);
+    expect(controller.currentEpisode, same(second));
+    expect(controller.currentState.activeEpisodeUrl, second.url);
+    expect(controller.previousEpisode, first);
+  });
 
   test('catalog refresh reuses episodes without poster changes', () async {
     const savedPoster = 'https://image.test/saved.jpg';

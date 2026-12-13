@@ -1128,7 +1128,7 @@ class PlayerController extends Notifier<PlayerState> {
     final posters = <String, String>{};
     bool isCurrent() => !_isDisposed && generation == _catalogGeneration;
 
-    void publish() {
+    void publish({Episode? resolvedHint}) {
       if (!isCurrent()) return;
       var updated = episodes;
       if (posters.isNotEmpty) {
@@ -1148,14 +1148,18 @@ class PlayerController extends Notifier<PlayerState> {
       }
       // Reconcile the episode that is active now, never the one that started
       // this request or a same-number entry from a different dub/server.
-      final progressUrl = _currentProgressUrl;
-      final active = _episode;
-      _episode =
-          updated.firstWhereOrNull((row) => samePlaybackEpisode(row, active)) ??
-          (active == null || active.dubStatus == DubStatus.none
-              ? updated.firstWhereOrNull((row) => row.url == progressUrl)
-              : null) ??
-          active;
+      final active = resolvedHint ?? _episode;
+      if (active == null) {
+        final progressUrl = _currentProgressUrl;
+        _episode = updated.firstWhereOrNull((row) => row.url == progressUrl);
+      } else {
+        _episode =
+            updated.firstWhereOrNull((row) => samePlaybackEpisode(row, active)) ??
+            (active.dubStatus == DubStatus.none
+                ? updated.firstWhereOrNull((row) => row == active)
+                : null) ??
+            active;
+      }
       // Item/episode equality omits artwork; an actual new list notifies
       // the drawer, but an unchanged metadata response has nothing to publish.
       if (!identical(updated, state.episodes)) {
@@ -1188,8 +1192,20 @@ class PlayerController extends Notifier<PlayerState> {
         // Keep saved editions that the server no longer lists. An untagged
         // history hint for a fetched episode is replaced by its catalog entry.
         Set<Episode>? fetchedIdentities;
+        Episode? resolvedHint;
         for (final episode in episodes) {
           final key = (episode, episode.dubStatus);
+          if (episode.isResumeHint) {
+            final row = resolvePlaybackHint(fetched, episode);
+            if (row != null) {
+              // A background response must not reverse an in-place switch.
+              if (_episode?.isResumeHint == true &&
+                  samePlaybackEpisode(_episode, episode)) {
+                resolvedHint = row;
+              }
+              continue;
+            }
+          }
           if (episode.dubStatus == DubStatus.none &&
               !merged.containsKey(key) &&
               (fetchedIdentities ??= fetched.toSet()).contains(episode)) {
@@ -1198,7 +1214,7 @@ class PlayerController extends Notifier<PlayerState> {
           merged.putIfAbsent(key, () => episode);
         }
         episodes = merged.values.toList(growable: false);
-        publish();
+        publish(resolvedHint: resolvedHint);
       } catch (error) {
         if (kDebugMode) _debugPrint('Player catalog refresh skipped: $error');
       }
