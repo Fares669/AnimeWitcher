@@ -33,7 +33,13 @@ void main() {
               key: state.pageKey,
               child: EpisodePageBackScope(
                 allowSwipe: !expanded,
-                onBack: () => requests++,
+                onBack: () {
+                  if (panel.value) {
+                    panel.value = false;
+                  } else {
+                    requests++;
+                  }
+                },
                 onPopped: () => exits++,
                 child: ValueListenableBuilder(
                   valueListenable: panel,
@@ -75,6 +81,14 @@ void main() {
       await tester.dragFrom(const Offset(85, 150), const Offset(255, 0));
       await tester.pumpAndSettle();
       expect((seeks, requests, exits), (1, 0, 0));
+      panel.value = true;
+      await tester.pump();
+      expect(route.popGestureEnabled, isFalse);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(panel.value, isFalse);
+      expect((requests, exits), (0, 0));
+      expect(screen, findsOneWidget);
       if (!interactive) {
         await tester.binding.handlePopRoute();
         await tester.pumpAndSettle();
@@ -83,11 +97,6 @@ void main() {
         return;
       }
 
-      panel.value = true;
-      await tester.pump();
-      expect(route.popGestureEnabled, isFalse);
-      panel.value = false;
-      await tester.pump();
       expect(route.popGestureEnabled, isTrue);
       await tester.timedDragFrom(
         const Offset(1, 420),

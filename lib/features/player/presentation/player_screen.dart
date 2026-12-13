@@ -1233,7 +1233,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
 
       return EpisodePageBackScope(
         allowSwipe: !_episodeFullscreen && !_episodeInPip && !_isExiting,
-        onBack: _handleBack,
+        // A vetoed pop (e.g. Android Back with the gear open) dismisses
+        // the overlay first, using the same guard as the standalone player.
+        onBack: () => unawaited(popCallback(false, null)),
         onPopped: _onEpisodePopped,
         child: ListenableBuilder(
           listenable: _videoViewController.videoSize,
