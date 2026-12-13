@@ -196,7 +196,7 @@ class _MangaZoomablePageState extends State<MangaZoomablePage>
       return;
     }
     _animationController.duration = transition;
-    _animation = Matrix4Tween(
+    _animation = _PageZoomTween(
       begin: Matrix4.copy(_controller.value),
       end: target,
     ).animate(_zoomProgress);
@@ -344,5 +344,33 @@ class _MangaZoomablePageState extends State<MangaZoomablePage>
               ),
       ),
     );
+  }
+}
+
+/// Double-tap and fit-height animations normally change only a scale and
+/// a 2D translation. Keep Matrix4Tween for pinches with depth or external
+/// controllers that also supply rotation, perspective or other transforms.
+class _PageZoomTween extends Matrix4Tween {
+  _PageZoomTween({required Matrix4 begin, required Matrix4 end})
+    : super(begin: begin, end: end);
+
+  static bool _isZoom(Matrix4 m) => switch (m.storage) {
+    [var sx, 0, 0, 0, 0, var sy, 0, 0, 0, 0, 1, 0, var dx, var dy, 0, 1] =>
+      sx == sy && sx > 0 && sx.isFinite && dx.isFinite && dy.isFinite,
+    _ => false,
+  };
+
+  @override
+  Matrix4 lerp(double t) {
+    final from = begin!;
+    final to = end!;
+    if (!_isZoom(from) || !_isZoom(to)) return super.lerp(t);
+
+    final a = from.storage;
+    final b = to.storage;
+    final u = 1 - t;
+    final scale = a[0] * u + b[0] * t;
+    return Matrix4.diagonal3Values(scale, scale, 1)
+      ..setTranslationRaw(a[12] * u + b[12] * t, a[13] * u + b[13] * t, 0);
   }
 }

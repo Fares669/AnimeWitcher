@@ -124,6 +124,45 @@ void main() {
   );
 
   testWidgets(
+    'reset zoom matches Matrix4Tween for page, pinch and supplied transforms',
+    (tester) async {
+      final transform = TransformationController();
+      addTearDown(transform.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: MangaZoomablePage(
+            transformationController: transform,
+            child: const SizedBox.expand(key: _artwork),
+          ),
+        ),
+      );
+      for (final start in [
+        Matrix4.diagonal3Values(1.7, 1.7, 1)..setTranslationRaw(-43, -78, 0),
+        Matrix4.diagonal3Values(1.7, 1.7, 1.7),
+        Matrix4.diagonal3Values(1.7, 1.2, 1),
+        Matrix4.rotationZ(.15)..scaleByDouble(1.3, 1.3, 1, 1),
+        Matrix4.skewX(.2)..scaleByDouble(1.3, 1.3, 1, 1),
+      ]) {
+        transform.value = Matrix4.copy(start);
+        await tester.pump();
+        await _doubleTap(tester);
+        final reference = Matrix4Tween(begin: start, end: Matrix4.identity());
+        var previous = 0;
+        for (final ms in [37, 139, 371, 643, 800]) {
+          await tester.pump(Duration(milliseconds: ms - previous));
+          previous = ms;
+          final progress = Curves.easeOutCubic.transform(ms / 800);
+          expect(
+            transform.value.storage,
+            reference.transform(progress).storage,
+          );
+        }
+        await tester.pump(const Duration(milliseconds: 1));
+      }
+    },
+  );
+
+  testWidgets(
     'R10K-027 Apple-style Reduce Motion snaps to the same anchored zoom without intermediate scale frames',
     (tester) async {
       final intermediateFrames = <List<double>>[];
