@@ -320,8 +320,11 @@ void main() {
           container.read(generalSettingsProvider).autoSelectStreamSource,
           isTrue,
         );
+        final route = ModalRoute.of(tester.element(gear))!;
+        expect(route.popDisposition, isNot(RoutePopDisposition.doNotPop));
         await tester.tap(gear);
         await tester.pump();
+        expect(route.popDisposition, RoutePopDisposition.doNotPop);
         expect(phases.lookups, 1);
         expect(find.byType(PlayerSettingsPanel), findsOneWidget);
         if (failed) {
@@ -351,9 +354,16 @@ void main() {
         if (failed) {
           await captureArabicSurface(tester, _frame, 'episode-choose-server');
         }
+        expect(route.popDisposition, RoutePopDisposition.doNotPop);
         await tester.tap(backup);
         await tester.pump();
         expect(phases.selected, [_candidate]);
+        if (scenario == 'first frame') {
+          // A now-playing quality change returns to the normal gear menu.
+          await tester.tapAt(const Offset(4, 10));
+          await tester.pump();
+        }
+        expect(route.popDisposition, isNot(RoutePopDisposition.doNotPop));
         expect(
           container.read(generalSettingsProvider).autoSelectStreamSource,
           isTrue,
