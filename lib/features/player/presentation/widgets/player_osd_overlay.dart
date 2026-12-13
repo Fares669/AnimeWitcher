@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart' show Bidi;
 
+import '../../../../core/utils/localized_text.dart';
 import '../player_gesture_handler.dart';
 import 'hotstar_edge_rail.dart';
 
@@ -141,7 +142,11 @@ class PlayerOsdOverlay extends StatelessWidget {
                 .clamp(0, isBrightness || !supportsVolumeBoost ? 1 : 2)
                 .toDouble()
           : 0.0;
-      final label = isBrightness ? 'مستوى السطوع' : 'مستوى الصوت';
+      // The player shell stays physically LTR; spoken copy follows the app.
+      final isEnglish = appUsesEnglish(context);
+      final label = isEnglish
+          ? (isBrightness ? 'Brightness level' : 'Volume level')
+          : (isBrightness ? 'مستوى السطوع' : 'مستوى الصوت');
       return IgnorePointer(
         child: Padding(
           padding: EdgeInsets.fromLTRB(
@@ -157,7 +162,7 @@ class PlayerOsdOverlay extends StatelessWidget {
             child: Semantics(
               label: label,
               value: '${(level * 100).round()}%',
-              textDirection: TextDirection.rtl,
+              textDirection: isEnglish ? TextDirection.ltr : TextDirection.rtl,
               child: ExcludeSemantics(
                 child: HotstarEdgeRail(
                   icon: osdIcon,
@@ -203,7 +208,9 @@ class PlayerOsdOverlay extends StatelessWidget {
                         // Wrap at the available width first. Only fit the
                         // text down if the short player would clip its end.
                         child: ConstrainedBox(
-                          constraints: BoxConstraints(maxWidth: bounds.maxWidth),
+                          constraints: BoxConstraints(
+                            maxWidth: bounds.maxWidth,
+                          ),
                           child: Text(
                             osdLabel,
                             textDirection: Bidi.startsWithRtl(osdLabel)
