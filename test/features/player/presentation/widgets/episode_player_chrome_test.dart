@@ -6,8 +6,10 @@ import 'package:animewitcher/core/providers/device_info_provider.dart';
 import 'package:animewitcher/core/theme/app_theme.dart';
 import 'package:animewitcher/core/utils/window_controls_inset.dart';
 import 'package:animewitcher/features/player/presentation/player_controller.dart';
+import 'package:animewitcher/features/player/presentation/player_gesture_handler.dart';
 import 'package:animewitcher/features/player/presentation/player_platform_service.dart';
 import 'package:animewitcher/features/player/presentation/widgets/animewitcher_player_controls.dart';
+import 'package:animewitcher/features/player/presentation/widgets/hotstar_edge_rail.dart';
 import 'package:animewitcher/features/player/presentation/widgets/player_ltr.dart';
 import 'package:animewitcher/features/player/presentation/widgets/player_settings_panel.dart';
 import 'package:animewitcher/features/player/presentation/widgets/player_stream_widgets.dart';
@@ -43,6 +45,18 @@ class _InertPlayer extends mk.PlatformPlayer {
 class _LocalSettings extends PlayerSettingsNotifier {
   @override
   Future<PlayerSettings> build() async => const PlayerSettings();
+}
+
+class _LevelDisplay extends PlayerGestureHandler {
+  void showLevel(bool brightness) {
+    state = PlayerGestureState(
+      showOSD: true,
+      osdValue: .48,
+      osdLabel: brightness ? 'Brightness' : 'Volume',
+      osdIcon: brightness ? Icons.brightness_6 : Icons.volume_up,
+      osdAlignment: brightness ? Alignment.centerRight : Alignment.centerLeft,
+    );
+  }
 }
 
 class _Phases extends PlayerController {
@@ -160,12 +174,15 @@ Future<void> _mount(
   VoidCallback? onToggle,
   String? error,
   bool waiting = false,
+  _LevelDisplay? levels,
 }) async {
   final theme = AppTheme.createDarkTheme(null);
   await tester.pumpWidget(
     ProviderScope(
       overrides: [
         playerControllerProvider.overrideWith(() => phases),
+        if (levels != null)
+          playerGestureHandlerProvider.overrideWith(() => levels),
         generalSettingsProvider.overrideWithValue(
           const GeneralSettings(autoSelectStreamSource: true),
         ),
@@ -211,6 +228,58 @@ Future<void> _mount(
 }
 
 void main() {
+  testWidgets('inline episode side rails stay clear of both chrome rows', (
+    tester,
+  ) async {
+    await _prepare(tester);
+    final levels = _LevelDisplay();
+    final player = mk.Player(platformPlayer: _InertPlayer());
+    final phases = _Phases();
+    try {
+      await _mount(tester, player, phases, levels: levels);
+      final controls = tester.state<AnimeWitcherPlayerControlsState>(
+        find.byType(AnimeWitcherPlayerControls),
+      );
+      controls.showControls();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      final distances = <double>[];
+      final covered = <bool>[];
+      for (final brightness in [false, true]) {
+        levels.showLevel(brightness);
+        await tester.pump();
+        final rail = tester.getRect(find.byType(HotstarEdgeRail));
+        final frame = tester.getRect(find.byKey(_frame));
+        distances.add(
+          brightness ? frame.right - rail.right : rail.left - frame.left,
+        );
+        for (final control in [
+          find.byKey(_fullscreen),
+          find.byKey(_gear),
+          find.byType(AppBackButton),
+        ]) {
+          covered.add(rail.overlaps(tester.getRect(control)));
+        }
+        expect(find.text('48%'), findsOneWidget);
+        await captureArabicSurface(
+          tester,
+          _frame,
+          brightness ? 'episode-brightness' : 'episode-volume',
+        );
+      }
+      debugPrint('Episode rail edge insets=$distances covered=$covered');
+      expect(distances, [
+        AppBackButton.artworkInset,
+        AppBackButton.artworkInset,
+      ]);
+      expect(covered, everyElement(false));
+      expect(tester.takeException(), isNull);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await player.dispose();
+    }
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
   for (final scenario in [
     'automatic loading',
     'first frame',

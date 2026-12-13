@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart' show Bidi;
 
 import '../../../../core/utils/localized_text.dart';
+import '../../../../shared/widgets/app_back_button.dart';
 import '../player_gesture_handler.dart';
 import 'hotstar_edge_rail.dart';
 
@@ -16,8 +17,10 @@ class PlayerOSDVolumeOverlay extends ConsumerWidget {
     super.key,
     required this.getDuration,
     required this.formatDuration,
+    this.inlinePortrait = false,
   });
 
+  final bool inlinePortrait;
   final Duration Function() getDuration;
   final String Function(Duration) formatDuration;
 
@@ -99,6 +102,7 @@ class PlayerOSDVolumeOverlay extends ConsumerWidget {
     return Stack(
       children: [
         PlayerOsdOverlay(
+          inlinePortrait: inlinePortrait,
           showOSD: state.showOSD,
           osdValue: state.osdValue,
           osdLabel: state.osdLabel,
@@ -112,6 +116,7 @@ class PlayerOSDVolumeOverlay extends ConsumerWidget {
 }
 
 class PlayerOsdOverlay extends StatelessWidget {
+  final bool inlinePortrait;
   final bool showOSD;
   final double? osdValue;
   final String osdLabel;
@@ -121,6 +126,7 @@ class PlayerOsdOverlay extends StatelessWidget {
 
   const PlayerOsdOverlay({
     super.key,
+    this.inlinePortrait = false,
     required this.showOSD,
     required this.osdValue,
     required this.osdLabel,
@@ -147,13 +153,16 @@ class PlayerOsdOverlay extends StatelessWidget {
       final label = isEnglish
           ? (isBrightness ? 'Brightness level' : 'Volume level')
           : (isBrightness ? 'مستوى السطوع' : 'مستوى الصوت');
+      // Inline rails share the header's physical edges. Keep them between
+      // the header and the bottom clock/gear row, never over the buttons.
+      final edge = inlinePortrait ? AppBackButton.artworkInset : 42.0;
       return IgnorePointer(
         child: Padding(
           padding: EdgeInsets.fromLTRB(
-            math.max(42, safe.left),
-            safe.top,
-            math.max(42, safe.right),
-            safe.bottom,
+            math.max(edge, safe.left),
+            inlinePortrait ? math.max(kToolbarHeight, safe.top) : safe.top,
+            math.max(edge, safe.right),
+            inlinePortrait ? math.max(68.0, safe.bottom) : safe.bottom,
           ),
           child: Align(
             alignment: isBrightness
@@ -165,6 +174,7 @@ class PlayerOsdOverlay extends StatelessWidget {
               textDirection: isEnglish ? TextDirection.ltr : TextDirection.rtl,
               child: ExcludeSemantics(
                 child: HotstarEdgeRail(
+                  inlinePortrait: inlinePortrait,
                   icon: osdIcon,
                   value: level,
                   label: osdLabel,

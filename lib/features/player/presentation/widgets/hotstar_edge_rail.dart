@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
 
+import '../../../../shared/widgets/app_back_button.dart';
 import 'hotstar_player_style.dart';
 
 class HotstarEdgeRail extends StatelessWidget {
+  final bool inlinePortrait;
   final IconData icon;
   final double value;
   final String label;
@@ -11,6 +13,7 @@ class HotstarEdgeRail extends StatelessWidget {
 
   const HotstarEdgeRail({
     super.key,
+    this.inlinePortrait = false,
     required this.icon,
     required this.value,
     required this.label,
@@ -27,10 +30,18 @@ class HotstarEdgeRail extends StatelessWidget {
     final railValue = level.clamp(0.0, 1.0);
     final size = MediaQuery.sizeOf(context);
     final isCompact = size.shortestSide < 600;
-    final railWidth = isCompact ? 54.0 : 68.0;
+    final railWidth = inlinePortrait
+        ? (size.width < 360 ? 32.0 : AppBackButton.defaultSize)
+        : isCompact
+        ? 54.0
+        : 68.0;
     final railHeight = isCompact ? 196.0 : 264.0;
     final iconSize = isCompact ? 22.0 : 28.0;
-    final gap = isCompact ? 8.0 : 12.0;
+    final gap = inlinePortrait
+        ? 4.0
+        : isCompact
+        ? 8.0
+        : 12.0;
     final fillWidth = isCompact ? 3.5 : 4.5;
     final fillRadius = isCompact ? 4.0 : 6.0;
 
@@ -43,7 +54,9 @@ class HotstarEdgeRail extends StatelessWidget {
           borderRadius: BorderRadius.circular(railWidth / 2),
         ),
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 12),
+          padding: inlinePortrait
+              ? const EdgeInsets.symmetric(horizontal: 4, vertical: 8)
+              : const EdgeInsets.symmetric(horizontal: 6, vertical: 12),
           child: LayoutBuilder(
             builder: (context, constraints) {
               final percent = FittedBox(
@@ -60,7 +73,9 @@ class HotstarEdgeRail extends StatelessWidget {
                   ),
                 ),
               );
-              if (constraints.maxHeight < 92) return Center(child: percent);
+              if (constraints.maxHeight < (inlinePortrait ? 64 : 92)) {
+                return Center(child: percent);
+              }
               return Column(
                 children: [
                   Icon(icon, color: Colors.white, size: iconSize),

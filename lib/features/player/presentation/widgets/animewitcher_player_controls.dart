@@ -364,10 +364,15 @@ class AnimeWitcherPlayerControlsState
   late final PlayerGestureHandler _deviceGestureHandler;
   // This child subscribes to gesture changes itself. A clock, title, focus or
   // chrome update does not require the OSD to rebuild with the same callbacks.
-  late final _osdOverlay = PlayerOSDVolumeOverlay(
-    getDuration: () => _duration,
-    formatDuration: _formatDuration,
-  );
+  late final _osdOverlay = _makeOsd();
+  late final _episodeOsd = _makeOsd(inlinePortrait: true);
+
+  PlayerOSDVolumeOverlay _makeOsd({bool inlinePortrait = false}) =>
+      PlayerOSDVolumeOverlay(
+        getDuration: () => _duration,
+        formatDuration: _formatDuration,
+        inlinePortrait: inlinePortrait,
+      );
   Offset? _tapPosition;
 
   /// Double taps are told apart by hand. A double-tap recognizer holds every
@@ -2439,7 +2444,7 @@ class AnimeWitcherPlayerControlsState
                     : const SizedBox.shrink(),
 
                 // OSD and volume overlay â only this subtree rebuilds on handler changes
-                _osdOverlay,
+                inlinePortrait ? _episodeOsd : _osdOverlay,
 
                 // Next Episode Card (Persistent when triggered)
                 if (nextEpisode != null && nextEpTitle != null)
