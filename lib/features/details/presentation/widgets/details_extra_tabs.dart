@@ -61,6 +61,11 @@ class _DetailsExtraTabsState extends State<DetailsExtraTabs>
     with SingleTickerProviderStateMixin {
   late final TabController _tabController;
   final Set<int> _visited = <int>{};
+  // The provider initially reports loading even while its first fetch
+  // is deliberately deferred. Keep the spinner mounted, but let a page
+  // resting above this section go idle.
+  final _similarTicker = ValueNotifier(true);
+  bool _similarCheckQueued = false;
   ScrollPosition? _scrollPosition;
   ({List<Actor> cast, bool main, bool supporting})? _characterRoles;
   ({bool main, bool supporting, double width, double height})? _characterHeight;
@@ -74,9 +79,18 @@ class _DetailsExtraTabsState extends State<DetailsExtraTabs>
       vsync: this,
       initialIndex: detailsExtraSimilarTabIndex,
     )..addListener(_handleTabTick);
+  }
+
+  // A resize or a change to the hero above can expose the rail without
+  // a scroll. Reuse the initial visibility check until the first visit.
+  void _queueSimilarCheck() {
+    if (_similarCheckQueued || _visited.contains(detailsExtraSimilarTabIndex)) {
+      return;
+    }
+    _similarCheckQueued = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      _notifySimilarIfOnScreen();
+      _similarCheckQueued = false;
+      if (mounted) _notifySimilarIfOnScreen();
     });
   }
 
@@ -86,6 +100,13 @@ class _DetailsExtraTabsState extends State<DetailsExtraTabs>
     // The title measurement registers its inherited dependencies on this
     // State's context, so theme, locale, direction and scaling invalidate it.
     _characterHeight = null;
+    if (widget.similar.isLoading &&
+        !_visited.contains(detailsExtraSimilarTabIndex)) {
+      // A height-only viewport change need not update a sliver child's
+      // constraints or scroll position.
+      MediaQuery.sizeOf(context);
+    }
+    _queueSimilarCheck();
     final position = Scrollable.maybeOf(context)?.position;
     if (identical(position, _scrollPosition)) return;
     _scrollPosition?.removeListener(_handleScroll);
@@ -96,6 +117,9 @@ class _DetailsExtraTabsState extends State<DetailsExtraTabs>
   @override
   void didUpdateWidget(covariant DetailsExtraTabs oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (!_similarTicker.value && widget.similar.isLoading) {
+      _queueSimilarCheck();
+    }
     if (!identical(oldWidget.cast.asData?.value, widget.cast.asData?.value)) {
       _characterRoles = null;
     }
@@ -107,6 +131,7 @@ class _DetailsExtraTabsState extends State<DetailsExtraTabs>
       PaintingBinding.instance.systemFonts.removeListener(_handleFontChange);
     }
     _scrollPosition?.removeListener(_handleScroll);
+    _similarTicker.dispose();
     _tabController
       ..removeListener(_handleTabTick)
       ..dispose();
@@ -136,12 +161,16 @@ class _DetailsExtraTabsState extends State<DetailsExtraTabs>
   void _notifySimilarIfOnScreen() {
     if (_visited.contains(detailsExtraSimilarTabIndex)) return;
     if (_tabController.index != detailsExtraSimilarTabIndex) return;
-    if (!detailsSectionIsOnScreen(context)) return;
+    if (!detailsSectionIsOnScreen(context)) {
+      _similarTicker.value = false;
+      return;
+    }
     _notifyTab(detailsExtraSimilarTabIndex);
   }
 
   void _notifyTab(int index) {
     if (!_visited.add(index)) return;
+    if (index == detailsExtraSimilarTabIndex) _similarTicker.value = true;
     widget.onTabBecameVisible(index);
   }
 
@@ -261,6 +290,7 @@ class _DetailsExtraTabsState extends State<DetailsExtraTabs>
                       children: [
                         _SimilarTab(
                           state: widget.similar,
+                          ticker: _similarTicker,
                           hasMore: widget.similarHasMore,
                           onItemTap: widget.onAnimeTap,
                           onShowMore: widget.onShowMoreSimilar,
@@ -313,6 +343,7 @@ class _NestedExtraTabPager extends StatelessWidget {
 class _SimilarTab extends StatelessWidget {
   const _SimilarTab({
     required this.state,
+    required this.ticker,
     required this.hasMore,
     required this.onItemTap,
     this.onShowMore,
@@ -320,6 +351,7 @@ class _SimilarTab extends StatelessWidget {
   });
 
   final AsyncValue<List<MultimediaItem>> state;
+  final ValueNotifier<bool> ticker;
   final bool hasMore;
   final void Function(MultimediaItem item) onItemTap;
   final VoidCallback? onShowMore;
@@ -327,7 +359,14 @@ class _SimilarTab extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (state.isLoading) return const _ExtraTabLoading();
+    if (state.isLoading) {
+      return ValueListenableBuilder<bool>(
+        valueListenable: ticker,
+        builder: (_, enabled, child) =>
+            TickerMode(enabled: enabled, child: child!),
+        child: const _ExtraTabLoading(),
+      );
+    }
     if (state.hasError) {
       final error = state.error;
       final message = error is AnimeWitcherSearchDisabledException
@@ -443,7 +482,13 @@ class _ExtraTabLoading extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return const SizedBox.expand(child: Center(child: AppLoadingIndicator()));
+    // A spinner tick dirties its nearest LayoutBuilder. Give it a local
+    // build scope inside the pager's tightly constrained, isolated page
+    // instead of relaying every tick up to the whole details viewport.
+    return LayoutBuilder(
+      builder: (_, _) =>
+          const SizedBox.expand(child: Center(child: AppLoadingIndicator())),
+    );
   }
 }
 

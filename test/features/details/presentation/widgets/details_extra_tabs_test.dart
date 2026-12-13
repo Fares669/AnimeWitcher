@@ -1725,6 +1725,75 @@ void main() {
     expect(parent.position.pixels, greaterThan(80));
   });
 
+  Widget loadingRail(List<int> visited, {double above = 0}) => _app(
+    CustomScrollView(
+      slivers: [
+        SliverToBoxAdapter(
+          child: Column(
+            children: [
+              if (above > 0)
+                SizedBox(height: above, child: const Text('above-fold')),
+              DetailsExtraTabs(
+                similar: const AsyncLoading(),
+                related: const AsyncLoading(),
+                relatedHasMore: false,
+                cast: const AsyncLoading(),
+                onTabBecameVisible: visited.add,
+                onAnimeTap: (_) {},
+                onCharacterTap: (_) {},
+              ),
+            ],
+          ),
+        ),
+      ],
+    ),
+  );
+
+  testWidgets('a taller viewport wakes a deferred Similar rail once', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 600);
+    addTearDown(tester.view.reset);
+    final visited = <int>[];
+    await tester.pumpWidget(loadingRail(visited, above: 640));
+    await tester.pump();
+    expect(visited, isEmpty);
+    tester.view.physicalSize = const Size(390, 1280);
+    await tester.pump();
+    await tester.pump();
+    expect(visited, <int>[detailsExtraSimilarTabIndex]);
+    expect(tester.binding.hasScheduledFrame, isTrue);
+  });
+
+  testWidgets('a visible loading ring leaves the details viewport alone', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(390, 920));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final visited = <int>[];
+    await tester.pumpWidget(loadingRail(visited));
+    await tester.pump();
+    expect(visited, <int>[detailsExtraSimilarTabIndex]);
+    final section = tester.renderObject(find.byType(SliverToBoxAdapter).first);
+    final ring = tester.renderObject(
+      find.descendant(
+        of: find.byType(CircularProgressIndicator),
+        matching: find.byType(CustomPaint),
+      ),
+    );
+    final painted = <RenderObject>[];
+    final previous = debugOnProfilePaint;
+    try {
+      debugOnProfilePaint = painted.add;
+      await tester.pump(const Duration(milliseconds: 16));
+    } finally {
+      debugOnProfilePaint = previous;
+    }
+    expect(painted, contains(ring));
+    expect(painted, isNot(contains(section)));
+  });
+
   testWidgets(
     'similar extra tab waits until the section is on screen and caches',
     (tester) async {
@@ -1732,42 +1801,21 @@ void main() {
       addTearDown(() => tester.binding.setSurfaceSize(null));
 
       final visited = <int>[];
-      await tester.pumpWidget(
-        _app(
-          CustomScrollView(
-            slivers: [
-              SliverToBoxAdapter(
-                child: Column(
-                  children: [
-                    const SizedBox(height: 2000, child: Text('above-fold')),
-                    DetailsExtraTabs(
-                      similar: const AsyncLoading(),
-                      related: const AsyncLoading(),
-                      relatedHasMore: false,
-                      cast: const AsyncLoading(),
-                      onTabBecameVisible: visited.add,
-                      onAnimeTap: (_) {},
-                      onCharacterTap: (_) {},
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        ),
-      );
+      await tester.pumpWidget(loadingRail(visited, above: 2000));
       await tester.pump();
       await tester.pump();
 
       expect(find.text('above-fold'), findsOneWidget);
       expect(find.text(animeWitcherSimilarTabLabel), findsOneWidget);
       expect(visited, isEmpty);
+      expect(tester.binding.hasScheduledFrame, isFalse);
 
       await tester.ensureVisible(find.byType(DetailsExtraTabs));
       await tester.pump();
       await tester.pump();
 
       expect(visited, <int>[detailsExtraSimilarTabIndex]);
+      expect(tester.binding.hasScheduledFrame, isTrue);
 
       final verticalScrollable = find.byWidgetPredicate((widget) {
         return widget is Scrollable &&
