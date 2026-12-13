@@ -381,10 +381,21 @@ void main() {
       storage.failNext = true;
       await _openPicker(tester);
       await _choose(tester, 'en');
-      await _save(tester, 'حفظ');
+      await tester.tap(find.widgetWithText(FilledButton, 'حفظ').hitTestable());
+      await tester.pumpAndSettle();
+      expect(find.byKey(appLanguagePickerKey), findsOneWidget);
       expect(find.text('تعذّر حفظ اللغة. حاول مرة أخرى.'), findsOneWidget);
       expect(storage.getLanguage(), 'ar');
       expect(Directionality.of(_tileContext(tester)), TextDirection.rtl);
+      expect(storage.writes, ['en']);
+      expect(
+        tester.widget<RadioListTile<AppLanguage>>(_option('en')).selected,
+        isTrue,
+      );
+      await tester.tap(find.widgetWithText(TextButton, 'إلغاء').hitTestable());
+      await tester.pumpAndSettle();
+      expect(find.byKey(appLanguagePickerKey), findsNothing);
+      expect(storage.getLanguage(), 'ar');
       expect(storage.writes, ['en']);
     },
   );
