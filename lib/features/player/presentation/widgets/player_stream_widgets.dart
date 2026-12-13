@@ -1576,6 +1576,17 @@ class _SeekBarState extends State<_SeekBar> with DpadSliderLifecycle<_SeekBar> {
     return spans;
   }
 
+  // A segment narrower than its two seams can disappear on resize.
+  // Retain the slots only when every visible segment is still the same.
+  static bool _sameIntervals(List<_TrackSpan> a, List<_TrackSpan> b) {
+    if (identical(a, b)) return true;
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (!identical(a[i].source, b[i].source)) return false;
+    }
+    return true;
+  }
+
   _SeekTrackLayers? _lastTrackLayers;
 
   _SeekTrackLayers _trackLayers(
@@ -1585,48 +1596,37 @@ class _SeekBarState extends State<_SeekBar> with DpadSliderLifecycle<_SeekBar> {
     Color accent,
   ) {
     final previous = _lastTrackLayers;
-    final sameStyle =
-        previous != null &&
+    if (previous != null &&
         previous.extent.motion == motion &&
         previous.hoveredIndex == hoveredIndex &&
         previous.accent == accent &&
-        previous.edgeAligned == widget.edgeAligned;
-    if (sameStyle && identical(previous.intervals, intervals)) return previous;
+        previous.edgeAligned == widget.edgeAligned &&
+        _sameIntervals(previous.intervals, intervals)) {
+      return previous;
+    }
     final extent = previous != null && previous.extent.motion == motion
         ? previous.extent
         : _TrackExtentCache(motion);
-    final children = <Positioned>[];
+    final children = <LayoutId>[];
     // Keep this paint order: backgrounds first, then buffered and played.
     for (final layer in _TrackLayer.values) {
       for (var i = 0; i < intervals.length; i++) {
-        final span = intervals[i];
-        final Widget child;
-        // A width change only needs new parent data. Keep animated heights
-        // and live clip listeners for intervals that survived the seams.
-        if (sameStyle &&
-            previous.intervals.length == intervals.length &&
-            identical(previous.intervals[i].source, span.source)) {
-          child = previous.children[children.length].child;
-        } else {
-          final height = widget.edgeAligned
-              ? _edgeRailHeight
-              : (i == hoveredIndex ? 7.0 : 5.0);
-          child = layer == _TrackLayer.background
-              ? _buildIntervalBackground(span.source, height)
-              : _buildIntervalFill(
-                  span.source,
-                  extent,
-                  height,
-                  accent,
-                  buffered: layer == _TrackLayer.buffered,
-                );
-        }
+        final source = intervals[i].source;
+        final height = widget.edgeAligned
+            ? _edgeRailHeight
+            : (i == hoveredIndex ? 7.0 : 5.0);
         children.add(
-          Positioned(
-            left: span.start,
-            bottom: widget.edgeAligned ? 0 : null,
-            width: span.end - span.start,
-            child: child,
+          LayoutId(
+            id: children.length,
+            child: layer == _TrackLayer.background
+                ? _buildIntervalBackground(source, height)
+                : _buildIntervalFill(
+                    source,
+                    extent,
+                    height,
+                    accent,
+                    buffered: layer == _TrackLayer.buffered,
+                  ),
           ),
         );
       }
@@ -1892,9 +1892,12 @@ class _SeekBarState extends State<_SeekBar> with DpadSliderLifecycle<_SeekBar> {
                     padding: widget.edgeAligned
                         ? null
                         : const EdgeInsets.symmetric(vertical: 12),
-                    child: Stack(
-                      alignment: Alignment.centerLeft,
-                      clipBehavior: Clip.none,
+                    child: CustomMultiChildLayout(
+                      delegate: _SeekLayout(
+                        visualIntervals,
+                        hoverX: _hoverX,
+                        edgeHeight: widget.edgeAligned ? _edgeRailHeight : null,
+                      ),
                       children: [
                         ...layers.children,
 
@@ -1905,9 +1908,8 @@ class _SeekBarState extends State<_SeekBar> with DpadSliderLifecycle<_SeekBar> {
                                 ? 8.0
                                 : 7.0;
 
-                            return Positioned(
-                              left: _hoverX,
-                              bottom: widget.edgeAligned ? 0 : null,
+                            return LayoutId(
+                              id: _SeekOverlay.marker,
                               child: FractionalTranslation(
                                 translation: const Offset(-0.5, 0.0),
                                 child: Align(
@@ -1944,10 +1946,8 @@ class _SeekBarState extends State<_SeekBar> with DpadSliderLifecycle<_SeekBar> {
                             // long clock and inverted on a tiny viewport.
                             // Place the complete pill above the track and
                             // let its own width determine both endpoints.
-                            return Positioned(
-                              left: 0,
-                              right: 0,
-                              bottom: 20,
+                            return LayoutId(
+                              id: _SeekOverlay.time,
                               child: Align(
                                 heightFactor: 1,
                                 alignment: Alignment(fraction * 2 - 1, 0),
@@ -1991,11 +1991,8 @@ class _SeekBarState extends State<_SeekBar> with DpadSliderLifecycle<_SeekBar> {
                         // The thumb also follows the clock in paint. Its
                         // independently animated hover/focus size is unchanged.
                         if (widget.canSeek)
-                          Positioned(
-                            left: 0,
-                            bottom: widget.edgeAligned
-                                ? _edgeRailHeight / 2
-                                : null,
+                          LayoutId(
+                            id: _SeekOverlay.thumb,
                             child: IgnorePointer(
                               child: _PlayheadOffset(
                                 extent: extent,
@@ -2072,13 +2069,60 @@ class _SeekBarState extends State<_SeekBar> with DpadSliderLifecycle<_SeekBar> {
 
 enum _TrackLayer { background, buffered, played }
 
+enum _SeekOverlay { marker, time, thumb }
+
+/// Keep layer slots mounted while fullscreen motion changes the track width.
+/// Animated rail heights still determine their own vertical placement.
+class _SeekLayout extends MultiChildLayoutDelegate {
+  _SeekLayout(this.spans, {required this.hoverX, required this.edgeHeight});
+
+  final List<_TrackSpan> spans;
+  final double hoverX;
+  final double? edgeHeight;
+
+  @override
+  void performLayout(Size size) {
+    void place(Object id, double left, {double? width, double? bottom}) {
+      final child = layoutChild(id, BoxConstraints.tightFor(width: width));
+      final top = bottom == null
+          ? (size.height - child.height) / 2
+          : size.height - bottom - child.height;
+      positionChild(id, Offset(left, top));
+    }
+
+    final edge = edgeHeight;
+    final bottom = edge == null ? null : 0.0;
+    var id = 0;
+    for (var i = 0; i < _TrackLayer.values.length; i++) {
+      for (final span in spans) {
+        place(id++, span.start, width: span.end - span.start, bottom: bottom);
+      }
+    }
+    if (hasChild(_SeekOverlay.marker)) {
+      place(_SeekOverlay.marker, hoverX, bottom: bottom);
+    }
+    if (hasChild(_SeekOverlay.time)) {
+      place(_SeekOverlay.time, 0, width: size.width, bottom: 20);
+    }
+    if (hasChild(_SeekOverlay.thumb)) {
+      place(_SeekOverlay.thumb, 0, bottom: edge == null ? null : edge / 2);
+    }
+  }
+
+  @override
+  bool shouldRelayout(_SeekLayout oldDelegate) =>
+      oldDelegate.spans != spans ||
+      oldDelegate.hoverX != hoverX ||
+      oldDelegate.edgeHeight != edgeHeight;
+}
+
 typedef _SeekTrackLayers = ({
   _TrackExtentCache extent,
   List<_TrackSpan> intervals,
   int hoveredIndex,
   Color accent,
   bool edgeAligned,
-  List<Positioned> children,
+  List<LayoutId> children,
 });
 
 /// Clock inputs do not change when the player grows or shrinks.

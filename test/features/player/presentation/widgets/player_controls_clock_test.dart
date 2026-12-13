@@ -584,6 +584,16 @@ Future<void> _mount(
 Finder get _seekBar =>
     find.byWidgetPredicate((w) => w.runtimeType.toString() == '_SeekBar');
 
+Finder get _seekLayerSlots => find.descendant(
+  of: _seekBar,
+  matching: find.byWidgetPredicate(
+    (w) =>
+        w is ParentDataWidget &&
+        w.child is Align &&
+        (w.child as Align).child is AnimatedContainer,
+  ),
+);
+
 Finder get _seekTrack => find.descendant(
   of: find.byType(PlayerProgressBar),
   matching: find.byWidgetPredicate(
@@ -1811,6 +1821,8 @@ void main() {
         await tester.pumpAndSettle();
         final original = tester.widgetList<ClipRRect>(timeline).toList();
         expect(original, hasLength(8));
+        final slots = tester.widgetList<Widget>(_seekLayerSlots).toList();
+        expect(slots, hasLength(12));
         final widths = <double>{};
         for (final (width, position, buffer) in [
           (720.0, 17000, 34000),
@@ -1824,6 +1836,7 @@ void main() {
           final track = tester.getRect(_seekTrack);
           widths.add(track.width);
           expect(timeline, findsNWidgets(8));
+          expect(tester.widgetList<Widget>(_seekLayerSlots), orderedEquals(slots));
           for (var i = 0; i < original.length; i++) {
             final clip = timeline.at(i);
             final widget = tester.widget<ClipRRect>(clip);
@@ -1918,13 +1931,8 @@ void main() {
       final key = GlobalKey();
       final accent = ValueNotifier(Colors.indigo);
       final hashes = <String>[];
-      List<Widget> trackLayers() => tester
-          .widget<Stack>(
-            find.descendant(of: _seekBar, matching: find.byType(Stack)),
-          )
-          .children
-          .where((layer) => layer is Positioned && layer.width != null)
-          .toList();
+      List<Widget> trackLayers() =>
+          tester.widgetList<Widget>(_seekLayerSlots).toList();
       int replacements(List<Widget> previous, List<Widget> next) {
         expect(next.length, previous.length);
         return [
