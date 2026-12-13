@@ -40,7 +40,7 @@ class NextAiringChip extends StatefulWidget {
 class _NextAiringChipState extends State<NextAiringChip>
     with WidgetsBindingObserver {
   Timer? _timer;
-  String? _visibleWait;
+  Duration? _visibleWait;
   bool? _routeVisible;
   late bool _appVisible;
 
@@ -103,8 +103,33 @@ class _NextAiringChipState extends State<NextAiringChip>
     return difference.isNegative ? Duration.zero : difference;
   }
 
-  static String? _waitFor(Duration remaining) =>
-      remaining == Duration.zero ? null : formatNextAiringWait(remaining);
+  // Keep the displayed bucket independent of the locale. Polls can compare
+  // it without formatting text, and a language change can render it anew.
+  static Duration? _waitFor(Duration remaining) => switch (remaining) {
+    Duration.zero => null,
+    Duration(inDays: final days) when days > 0 => Duration(days: days),
+    Duration(inHours: final hours) when hours > 0 => Duration(hours: hours),
+    Duration(inMinutes: final minutes) when minutes > 0 => Duration(
+      minutes: minutes,
+    ),
+    // A positive value in the last-minute bucket is distinct from expiry.
+    _ => const Duration(seconds: 1),
+  };
+
+  static String _englishWait(Duration wait) {
+    String unit(int count, String singular) =>
+        '$count $singular${count == 1 ? '' : 's'}';
+
+    return switch (wait) {
+      Duration(inDays: final days) when days > 0 => unit(days, 'day'),
+      Duration(inHours: final hours) when hours > 0 => unit(hours, 'hour'),
+      Duration(inMinutes: final minutes) when minutes > 0 => unit(
+        minutes,
+        'minute',
+      ),
+      _ => 'under a minute',
+    };
+  }
 
   void _restart({required bool notify}) {
     _timer?.cancel();
@@ -155,22 +180,16 @@ class _NextAiringChipState extends State<NextAiringChip>
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
 
-    final wait = _visibleWait;
-
     // The episode number is left out: the catalog does not always carry one
     // for the episode still to come, and "الحلقة 0" is worse than saying
     // plainly that the next one is on its way.
-    final label = wait == null
-        ? appText(
-            context,
-            english: 'Next episode is out',
-            arabic: 'الحلقة القادمة متاحة',
-          )
-        : appText(
-            context,
-            english: 'Next episode in $wait',
-            arabic: 'الحلقة القادمة بعد $wait',
-          );
+    final label = switch ((appUsesEnglish(context), _visibleWait)) {
+      (true, null) => 'Next episode is out',
+      (false, null) => 'الحلقة القادمة متاحة',
+      (true, final Duration wait) => 'Next episode in ${_englishWait(wait)}',
+      (false, final Duration wait) =>
+        'الحلقة القادمة بعد ${formatNextAiringWait(wait)}',
+    };
 
     final strings = MaterialLocalizations.of(context);
     final localTime = strings.formatTimeOfDay(
