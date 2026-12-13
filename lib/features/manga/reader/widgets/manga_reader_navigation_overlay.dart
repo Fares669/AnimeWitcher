@@ -118,8 +118,8 @@ class MangaReaderNavigationOverlay extends StatelessWidget {
   };
 
   @override
-  Widget build(BuildContext context) => BlockSemantics(
-    child: FocusableActionDetector(
+  Widget build(BuildContext context) {
+    final dismiss = FocusableActionDetector(
       focusNode: focusNode,
       includeFocusSemantics: false,
       shortcuts: const <ShortcutActivator, Intent>{
@@ -157,8 +157,18 @@ class MangaReaderNavigationOverlay extends StatelessWidget {
           ),
         ),
       ),
-    ),
-  );
+    );
+    return BlockSemantics(
+      // A painted and semantic barrier alone leaves Tab free to focus the
+      // reader's background controls. Keep traversal on dismissal until the
+      // guide closes, then the reader can restore its normal focus.
+      child: FocusScope(
+        debugLabel: 'Manga reader tap zone guide',
+        includeSemantics: false,
+        child: dismiss,
+      ),
+    );
+  }
 
   // Order cells by physical tap coordinates; labels keep the interface locale.
   Widget _default() {
