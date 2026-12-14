@@ -578,6 +578,157 @@ void main() {
     variant: TargetPlatformVariant.only(TargetPlatform.iOS),
   );
 
+  for (final (size, cutout, locale) in const [
+    (Size(300, 640), FakeViewPadding(top: 36, bottom: 20), Locale('ar')),
+    (Size(320, 640), FakeViewPadding(top: 36, bottom: 20), Locale('en')),
+    (Size(428, 926), FakeViewPadding(top: 48, bottom: 28), Locale('ar')),
+  ]) {
+    testWidgets('portrait chrome stays reachable through fullscreen at $size', (
+      tester,
+    ) async {
+      await _prepare(tester);
+      tester.view
+        ..physicalSize = size
+        ..viewPadding = cutout
+        ..padding = cutout;
+      final phases = _SeekSpy();
+      final player = mk.Player(platformPlayer: _InertPlayer()..tick(18));
+      final expanded = ValueNotifier(false);
+      addTearDown(expanded.dispose);
+      final controls = find.byType(AnimeWitcherPlayerControls);
+      final toggle = find.byKey(_fullscreen);
+      final gear = find.byKey(_gear);
+      final back = find.byType(AppBackButton);
+      final frame = find.byKey(_frame);
+      final rotate = find.byType(RotateScreenIcon);
+      final picker = find.byIcon(LucideIcons200.listVideo);
+      final seek = find.byType(PlayerSeekButton);
+      try {
+        await _mount(
+          tester,
+          player,
+          phases,
+          expanded: expanded,
+          locale: locale,
+        );
+        await tester.pump();
+        final state = tester.state<AnimeWitcherPlayerControlsState>(controls)
+          ..showControls();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 380));
+        final inline = tester.getRect(frame);
+        final picture = tester.renderObject(frame);
+        final backOrigin = tester.getRect(back);
+
+        Future<Rect> check(int ms) async {
+          await tester.pump(Duration(milliseconds: ms));
+          expect(tester.takeException(), isNull);
+          expect(tester.renderObject(frame), same(picture));
+          expect(tester.state(controls), same(state));
+          expect(tester.getRect(back).top, closeTo(backOrigin.top, .01));
+          expect(
+            tester.getRect(gear).right,
+            closeTo(tester.getRect(toggle).left, .01),
+          );
+          final rect = tester.getRect(frame);
+          for (final target in [
+            back,
+            gear,
+            toggle,
+            seek.first,
+            seek.last,
+            find.byType(PlayerPlayPauseButton),
+            if (expanded.value) ...[rotate, picker],
+          ]) {
+            expect(target.hitTestable(), findsOneWidget);
+            final box = tester.getRect(target);
+            expect(box.intersect(rect), box);
+            expect(box.top, greaterThanOrEqualTo(cutout.top));
+            expect(box.bottom, lessThanOrEqualTo(size.height - cutout.bottom));
+          }
+          for (final target in [
+            seek.first,
+            seek.last,
+            find.byType(PlayerPlayPauseButton),
+          ]) {
+            expect(
+              tester.getSize(target).shortestSide,
+              greaterThanOrEqualTo(kMinInteractiveDimension),
+            );
+          }
+          if (expanded.value) {
+            expect(
+              tester.getCenter(rotate).dx,
+              lessThan(tester.getCenter(picker).dx),
+            );
+            final action = tester
+                .getSemantics(
+                  find
+                      .ancestor(
+                        of: rotate,
+                        matching: find.byType(MergeSemantics),
+                      )
+                      .first,
+                )
+                .getSemanticsData();
+            expect(action.hasAction(ui.SemanticsAction.tap), isTrue);
+          }
+          return rect;
+        }
+
+        // Exercise the real inline button, including the first short frame
+        // and a reversal before the full set of actions even fits.
+        await tester.tap(toggle);
+        expect(await check(0), inline);
+        await tester.tap(seek.last);
+        final growing = await check(48);
+        expect(phases.jumps, [10]);
+        await tester.tap(toggle);
+        expect(await check(0), growing);
+        final shrinking = await check(17);
+        expect(
+          shrinking.height,
+          inExclusiveRange(inline.height, growing.height),
+        );
+        await tester.tap(toggle);
+        expect(await check(0), shrinking);
+        final timeline = tester.state(find.byType(PlayerProgressBar));
+        await check(63);
+        final header = tester.renderObject(find.byType(PlayerTopBar));
+        final footer = tester.renderObject(find.byType(PlayerBottomBar));
+        final painted = <RenderObject>[];
+        final old = debugOnProfilePaint;
+        try {
+          debugOnProfilePaint = painted.add;
+          await check(16);
+          await check(17);
+        } finally {
+          debugOnProfilePaint = old;
+        }
+        expect(painted, isNotEmpty);
+        expect(painted, isNot(contains(header)));
+        expect(painted, isNot(contains(footer)));
+        expect(await check(320), Offset.zero & size);
+        expect(tester.state(find.byType(PlayerProgressBar)), same(timeline));
+        await tester.tap(seek.first);
+        await check(16);
+        expect(phases.jumps, [10, -10]);
+        expect(
+          find.byIcon(LucideIcons200.lockOpen).hitTestable(),
+          findsOneWidget,
+        );
+        await tester.tap(toggle);
+        expect(await check(0), Offset.zero & size);
+        await check(16);
+        await check(128);
+        expect(await check(160), inline);
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await player.dispose();
+      }
+    }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+  }
+
   testWidgets(
     'landscape fullscreen keeps the episode action strip and focus during resize',
     (tester) async {

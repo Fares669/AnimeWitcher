@@ -7,6 +7,7 @@ import 'package:animewitcher/shared/widgets/app_back_button.dart';
 import 'package:flutter/services.dart';
 
 import '../../../../shared/widgets/custom_widgets.dart';
+import 'episode_chrome_motion.dart';
 import 'hotstar_player_style.dart';
 import 'player_key_activation.dart';
 
@@ -328,12 +329,57 @@ class PlayerBottomBar extends StatelessWidget {
               top: false,
               child: Padding(
                 padding: EdgeInsets.fromLTRB(leftPadding, 18, rightPadding, 6),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [progressBar, _buildRow()],
-                ),
+                child: _transport(context),
               ),
             ),
+    );
+  }
+
+  Widget _transport(BuildContext context) {
+    final flight =
+        isTouch &&
+            keepActionsVisible &&
+            actions.isNotEmpty &&
+            MediaQuery.orientationOf(context) == Orientation.portrait
+        ? EpisodeChromeMotion.maybeOf(context)
+        : null;
+    if (flight == null) {
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [progressBar, _buildRow()],
+      );
+    }
+    // Keep the live timeline mounted. Share the last line with the
+    // essential actions until the picture can hold the full controls.
+    final moving = flight.progress != null;
+    final row = _episodeRow(condensed: moving);
+    return LayoutBuilder(
+      builder: (context, bounds) {
+        final width = bounds.maxWidth;
+        final slot = math.max(
+          kMinInteractiveDimension,
+          width / (leading.length + actions.length),
+        );
+        // A short time pair fits in 88 dp. Let it wrap before taking
+        // width from the buttons, but keep a tappable seek track.
+        final clock = (width - actions.length * kMinInteractiveDimension).clamp(
+          kMinInteractiveDimension,
+          88.0,
+        );
+        final buttons = moving
+            ? math.min(math.max(0.0, width - clock), slot * actions.length)
+            : width;
+        return Wrap(
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            SizedBox(
+              width: moving ? width - buttons : width,
+              child: progressBar,
+            ),
+            SizedBox(width: buttons, child: row),
+          ],
+        );
+      },
     );
   }
 
@@ -345,7 +391,7 @@ class PlayerBottomBar extends StatelessWidget {
     return _controlsRow(leading, actions);
   }
 
-  Widget _episodeRow() {
+  Widget _episodeRow({bool condensed = false}) {
     // Keep focus and horizontal scroll state out of the width-dependent
     // rebuild. Only these two button groups need new slot constraints.
     Widget group(
@@ -368,7 +414,9 @@ class PlayerBottomBar extends StatelessWidget {
       },
     );
     final strip = _actionStrip(group(actions, size: MainAxisSize.min));
-    late final single = _rowFocus(group(leading, trailing: strip));
+    late final single = _rowFocus(
+      group(condensed ? const [] : leading, trailing: strip),
+    );
     late final wrapped = Column(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -384,10 +432,13 @@ class PlayerBottomBar extends StatelessWidget {
         // keeping Rotate next to Episodes without a sideways swipe.
         final width = bounds.maxWidth;
         final split =
+            !condensed &&
             leading.isNotEmpty &&
             width < count * kMinInteractiveDimension &&
             MediaQuery.orientationOf(context) == Orientation.portrait;
-        final columns = split
+        final columns = condensed
+            ? actions.length
+            : split
             ? math.max(leading.length, actions.length)
             : count;
         return _EpisodeSlot(

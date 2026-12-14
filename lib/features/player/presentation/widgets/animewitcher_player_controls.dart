@@ -27,6 +27,7 @@ import '../../../../core/providers/device_info_provider.dart';
 import '../../../../core/utils/responsive_breakpoints.dart';
 import '../../../../core/utils/episode_label.dart';
 import '../../../../core/utils/localized_text.dart';
+import 'episode_chrome_motion.dart';
 import 'player_stream_widgets.dart';
 import 'player_control_components.dart';
 import 'next_episode_overlay.dart';
@@ -2178,6 +2179,11 @@ class AnimeWitcherPlayerControlsState
     final isSmallWindow = size.width < 300 || size.height < 200;
     final safeInsets = MediaQuery.viewPaddingOf(context);
     final inlinePortrait = _portraitWatchHeader;
+    // On the narrowest phones the full 314 dp row would clip Forward.
+    // Reuse the inline play size; keep both seek targets and gaps intact.
+    final compactTransport =
+        widget.inline ||
+        (widget.hasEpisodePage && showSeekButtons && size.width < 320);
     final centeredTransport = !_isTv && (widget.inline || _touchChrome);
 
     // The closed/hidden panel should not retain an old stream and headers.
@@ -2366,7 +2372,8 @@ class AnimeWitcherPlayerControlsState
                       child: AnimatedOpacity(
                         opacity: _isVisible ? 1.0 : 0.0,
                         duration: _animDuration,
-                        child: Center(
+                        child: EpisodeTransportCenter(
+                          expanded: widget.episodeFullscreen,
                           child: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
@@ -2390,7 +2397,7 @@ class AnimeWitcherPlayerControlsState
                                 videoViewController: widget.videoViewController,
                                 isLoading: widget.isLoading,
                                 isTv: _isTv,
-                                size: widget.inline ? 62 : 82,
+                                size: compactTransport ? 62 : 82,
                                 bareSpinner: widget.hasEpisodePage,
                                 onPressed: _togglePlay,
                               ),
@@ -2943,9 +2950,8 @@ class AnimeWitcherPlayerControlsState
         },
     ];
 
-    // One overlay layer: a Column with top bar / center / bottom bar. No
-    // Positioned, no magic offsets â each zone sizes to content and paints its
-    // own scrim. ExcludeFocus + IgnorePointer gate interaction while hidden;
+    // Each bar sizes to content and paints its own scrim.
+    // ExcludeFocus + IgnorePointer gate interaction while hidden;
     // ReadingOrderTraversalPolicy gives geometric D-pad navigation so focus
     // can always reach a neighbouring control. The chrome is also fully gated
     // off while the sources side panel owns the screen.
@@ -2963,66 +2969,61 @@ class AnimeWitcherPlayerControlsState
           child: PlayerChromeFade(
             visible: chromeVisible,
             duration: _animDuration,
-            child: Column(
-              children: [
-                _absorbGestures(
-                  _topBarFor(
-                    widget.inline ? '' : title,
-                    widget.inline ? null : episodeLabel,
-                  ),
+            child: EpisodeChromeBars(
+              touchEpisode: widget.hasEpisodePage && isTouch,
+              expanded: widget.episodeFullscreen,
+              top: _absorbGestures(
+                _topBarFor(
+                  widget.inline ? '' : title,
+                  widget.inline ? null : episodeLabel,
                 ),
-                // Center zone stays empty: the touch play/pause is rendered as
-                // a screen-centered overlay in the root Stack (build()) so it
-                // lines up with the OSD / seek animations, instead of being
-                // centered within this shorter middle band.
-                const Expanded(child: SizedBox.expand()),
-                _absorbGestures(
-                  PlayerBottomBar(
+              ),
+              bottom: _absorbGestures(
+                PlayerBottomBar(
+                  isTv: _isTv,
+                  isTouch: isTouch,
+                  keepActionsVisible:
+                      widget.episodeFullscreen && widget.hasEpisodePage,
+                  compactPortrait: compactPortrait,
+                  progressBar: PlayerProgressBar(
+                    player: widget.player,
+                    videoViewController: widget.videoViewController,
+                    onSeekStart: _cancelHideTimer,
+                    onSeekEnd: _startHideTimer,
+                    edgeActions: compactPortrait ? bottomActions : null,
                     isTv: _isTv,
-                    isTouch: isTouch,
-                    keepActionsVisible:
-                        widget.episodeFullscreen && widget.hasEpisodePage,
-                    compactPortrait: compactPortrait,
-                    progressBar: PlayerProgressBar(
-                      player: widget.player,
-                      videoViewController: widget.videoViewController,
-                      onSeekStart: _cancelHideTimer,
-                      onSeekEnd: _startHideTimer,
-                      edgeActions: compactPortrait ? bottomActions : null,
-                      isTv: _isTv,
-                      focusNode: _scrubFocusNode,
-                      onArrowUp: () {
-                        final showNextEpOverlay = ref.read(
-                          playerControllerProvider.select(
-                            (s) => s.showNextEpisodeOverlay,
-                          ),
-                        );
-                        final nextEpTitle = ref.read(
-                          playerControllerProvider.select(
-                            (s) => s.nextEpisodeTitle,
-                          ),
-                        );
+                    focusNode: _scrubFocusNode,
+                    onArrowUp: () {
+                      final showNextEpOverlay = ref.read(
+                        playerControllerProvider.select(
+                          (s) => s.showNextEpisodeOverlay,
+                        ),
+                      );
+                      final nextEpTitle = ref.read(
+                        playerControllerProvider.select(
+                          (s) => s.nextEpisodeTitle,
+                        ),
+                      );
 
-                        if (showNextEpOverlay && nextEpTitle != null) {
-                          _nextEpFocusNode.requestFocus();
-                        } else if (_isSkipActive) {
-                          _skipFocusNode.requestFocus();
-                        } else {
-                          _backFocusNode.requestFocus();
-                        }
-                      },
-                    ),
-                    leading: leading,
-                    center: center,
-                    // A desktop keeps episodes, ⚙ and fullscreen on the bar;
-                    // speed, Anime4K and size live in the ⚙ panel.
-                    // Desktop, phone and tablet share one bar: episodes, the
-                    // ⚙ panel and the window or screen controls. TV keeps its
-                    // own row, built for a remote.
-                    actions: bottomActions,
+                      if (showNextEpOverlay && nextEpTitle != null) {
+                        _nextEpFocusNode.requestFocus();
+                      } else if (_isSkipActive) {
+                        _skipFocusNode.requestFocus();
+                      } else {
+                        _backFocusNode.requestFocus();
+                      }
+                    },
                   ),
+                  leading: leading,
+                  center: center,
+                  // A desktop keeps episodes, ⚙ and fullscreen on the bar;
+                  // speed, Anime4K and size live in the ⚙ panel.
+                  // Desktop, phone and tablet share one bar: episodes, the
+                  // ⚙ panel and the window or screen controls. TV keeps its
+                  // own row, built for a remote.
+                  actions: bottomActions,
                 ),
-              ],
+              ),
             ),
           ),
         ),

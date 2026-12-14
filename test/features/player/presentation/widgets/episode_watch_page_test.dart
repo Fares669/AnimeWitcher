@@ -461,8 +461,11 @@ void main() {
               home: ListenableBuilder(
                 listenable: Listenable.merge([wideMode, pip, reduced]),
                 builder: (context, _) => MediaQuery(
-                  data: MediaQuery.of(context)
-                      .copyWith(disableAnimations: reduced.value),
+                  data: MediaQuery.of(context).copyWith(
+                    // iOS reports Reduce Motion separately.
+                    disableAnimations: !rotate && reduced.value,
+                    reduceMotion: rotate && reduced.value,
+                  ),
                   child: EpisodeWatchPage(
                     item: item,
                     episodes: list,

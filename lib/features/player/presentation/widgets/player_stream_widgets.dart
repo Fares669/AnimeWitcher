@@ -17,6 +17,7 @@ import '../player_controller.dart';
 import '../player_gesture_handler.dart';
 import '../../../../shared/widgets/custom_widgets.dart';
 import '../../../settings/presentation/player_settings_provider.dart';
+import 'episode_chrome_motion.dart';
 import 'hotstar_player_style.dart';
 import 'player_control_components.dart';
 import '../../../skip/data/skip_service.dart';
@@ -242,9 +243,10 @@ class _PlayerProgressBarState extends ConsumerState<PlayerProgressBar> {
   Widget _buildTimeHeader({
     required bool isLive,
     required bool showRemaining,
+    required bool compact,
     Widget? label,
   }) {
-    final inset = widget.edgeActions == null ? _sliderTrackInset : 0.0;
+    final inset = compact ? 0.0 : _sliderTrackInset;
     if (isLive) {
       return Padding(
         padding: EdgeInsets.symmetric(horizontal: inset),
@@ -312,6 +314,8 @@ class _PlayerProgressBarState extends ConsumerState<PlayerProgressBar> {
         : null;
     final isLive = ref.watch(playerControllerProvider.select((s) => s.isLive));
     final edgeActions = widget.edgeActions;
+    final compact =
+        edgeActions != null || EpisodeChromeMotion.movingOf(context);
 
     final showRemaining =
         !isLive &&
@@ -341,6 +345,7 @@ class _PlayerProgressBarState extends ConsumerState<PlayerProgressBar> {
             ? null
             : Duration(milliseconds: _dragValue!.toInt());
         final timeHeader = _buildTimeHeader(
+          compact: compact,
           isLive: isLive,
           showRemaining: showRemaining,
           label: isLive

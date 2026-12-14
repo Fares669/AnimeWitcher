@@ -24,6 +24,7 @@ import '../../../details/presentation/widgets/episode_selection_dock.dart';
 import '../../../library/presentation/history_provider.dart';
 import '../episode_navigation.dart';
 import '../player_episode_rows.dart';
+import 'episode_chrome_motion.dart';
 import 'episode_startup_artwork.dart';
 
 /// Use the app's physical-left Cupertino route transition, not a second
@@ -312,11 +313,14 @@ class _WatchStageState extends State<_WatchStage>
     value: widget.expanded ? 1 : 0,
     duration: const Duration(milliseconds: 300),
     reverseDuration: const Duration(milliseconds: 250),
-  )..addStatusListener(_finishExpansion);
+  )..addStatusListener(_finishMotion);
 
-  void _finishExpansion(AnimationStatus status) {
-    // Drop the covered list once, without rebuilding the stage on each tick.
-    if (status == AnimationStatus.completed) setState(() {});
+  void _finishMotion(AnimationStatus status) {
+    // Drop the covered list or release the temporary chrome layers.
+    if (status == AnimationStatus.completed ||
+        (status == AnimationStatus.dismissed && widget.portraitPhone)) {
+      setState(() {});
+    }
   }
 
   bool _reduced = false;
@@ -324,7 +328,9 @@ class _WatchStageState extends State<_WatchStage>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _reduced = MediaQuery.disableAnimationsOf(context);
+    _reduced =
+        MediaQuery.disableAnimationsOf(context) ||
+        MediaQuery.reduceMotionOf(context);
     if (_reduced) _motion.value = widget.expanded ? 1 : 0;
   }
 
@@ -417,7 +423,13 @@ class _WatchStageState extends State<_WatchStage>
                   removeLeft: !widget.expanded,
                   removeRight: !widget.expanded,
                   removeBottom: !widget.expanded,
-                  child: widget.player,
+                  child: EpisodeChromeMotion(
+                    progress: widget.portraitPhone && _motion.isAnimating
+                        ? _motion.view
+                        : null,
+                    insets: padding,
+                    child: widget.player,
+                  ),
                 ),
               ),
             ),
