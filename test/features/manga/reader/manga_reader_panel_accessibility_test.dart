@@ -215,6 +215,52 @@ void main() {
     },
   );
 
+  testWidgets('the active underline repaints without rebuilding the tabs', (
+    tester,
+  ) async {
+    await _pump(tester, _panel());
+    final general = keyed('panel-tab-general');
+    await tester.tap(general);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 20));
+
+    final tabs = [keyed('panel-tab-mode'), general];
+    final contents = <Element>{};
+    final indicators = <RenderBox>[];
+    for (final tab in tabs) {
+      final column = find.descendant(of: tab, matching: find.byType(Column));
+      final indicator = tester.renderObject<RenderFlex>(column).lastChild!;
+      expect(indicator.size, const Size(64, 3));
+      indicators.add(indicator);
+      tester.element(column).visitChildren(contents.add);
+    }
+    final rebuilt = <Widget>[];
+    final painted = <RenderObject>[];
+    final previousBuild = debugOnRebuildDirtyWidget;
+    final previousPaint = debugOnProfilePaint;
+    try {
+      debugOnRebuildDirtyWidget = (element, _) {
+        if (contents.contains(element)) rebuilt.add(element.widget);
+      };
+      debugOnProfilePaint = painted.add;
+      await tester.pump(const Duration(milliseconds: 54));
+    } finally {
+      debugOnRebuildDirtyWidget = previousBuild;
+      debugOnProfilePaint = previousPaint;
+    }
+    expect(painted, containsAll(indicators));
+    expect(rebuilt, isEmpty);
+    await tester.pumpAndSettle();
+    expect(
+      tester
+          .getSemantics(general)
+          .getSemanticsData()
+          .flagsCollection
+          .isSelected,
+      Tristate.isTrue,
+    );
+  });
+
   testWidgets('tab selection follows the visible settings page in semantics', (
     tester,
   ) async {

@@ -298,18 +298,11 @@ class _MangaReaderSettingsPanelState extends State<MangaReaderSettingsPanel> {
                   ),
                 ),
               ),
-              AnimatedContainer(
+              _TabUnderline(
+                color: _tab == tab ? _colors.primary : Colors.transparent,
                 duration: MediaQuery.disableAnimationsOf(context)
                     ? Duration.zero
                     : const Duration(milliseconds: 150),
-                height: 3,
-                width: 64,
-                decoration: BoxDecoration(
-                  color: _tab == tab ? _colors.primary : Colors.transparent,
-                  borderRadius: const BorderRadius.vertical(
-                    top: Radius.circular(3),
-                  ),
-                ),
               ),
             ],
           ),
@@ -1063,4 +1056,61 @@ class _MangaReaderSettingsPanelState extends State<MangaReaderSettingsPanel> {
       ],
     );
   }
+}
+
+// Only the color changes. Rebuilding a Container on each tick also lays
+// out the enclosing tab strip and the sheet underneath it.
+class _TabUnderline extends ImplicitlyAnimatedWidget {
+  const _TabUnderline({required this.color, required super.duration});
+
+  final Color color;
+
+  @override
+  _TabUnderlineState createState() => _TabUnderlineState();
+}
+
+class _TabUnderlineState extends ImplicitlyAnimatedWidgetState<_TabUnderline> {
+  ColorTween? _color;
+
+  @override
+  void forEachTween(TweenVisitor<dynamic> visitor) {
+    _color = visitor(
+      _color,
+      widget.color,
+      (dynamic value) => ColorTween(begin: value as Color),
+    ) as ColorTween?;
+  }
+
+  late final _underline = CustomPaint(
+    size: const Size(64, 3),
+    painter: _UnderlinePainter(_color!.animate(animation)),
+  );
+
+  @override
+  Widget build(BuildContext context) => _underline;
+}
+
+class _UnderlinePainter extends CustomPainter {
+  _UnderlinePainter(this.color) : super(repaint: color);
+
+  final Animation<Color?> color;
+  final Paint _ink = Paint();
+  RRect _shape = RRect.zero;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (_shape.width != size.width || _shape.height != size.height) {
+      _shape = const BorderRadius.vertical(top: Radius.circular(3))
+          .toRRect(Offset.zero & size);
+    }
+    final value = color.value!;
+    if (value.a != 0) canvas.drawRRect(_shape, _ink..color = value);
+  }
+
+  @override
+  bool hitTest(Offset position) => _shape.contains(position);
+
+  @override
+  bool shouldRepaint(_UnderlinePainter oldDelegate) =>
+      color != oldDelegate.color;
 }
