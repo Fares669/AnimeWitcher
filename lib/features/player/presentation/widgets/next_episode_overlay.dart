@@ -77,6 +77,15 @@ class NextEpisodeOverlay extends StatefulWidget {
   State<NextEpisodeOverlay> createState() => _NextEpisodeOverlayState();
 }
 
+// The thumbnail sits in an unbounded scroll view. Pass it the available
+// size without rebuilding the whole decision when the player frame changes.
+class _NextPosterSize extends InheritedWidget {
+  const _NextPosterSize(this.size, {required super.child});
+  final Size size;
+  @override
+  bool updateShouldNotify(_NextPosterSize oldWidget) => size != oldWidget.size;
+}
+
 class _NextEpisodeOverlayState extends State<NextEpisodeOverlay>
     with SingleTickerProviderStateMixin, WidgetsBindingObserver {
   // Use monotonic elapsed time in production, and honor the fake clock
@@ -297,6 +306,11 @@ class _NextEpisodeOverlayState extends State<NextEpisodeOverlay>
     final isCompact = size.shortestSide < 600;
     final cardWidth = isCompact ? 280.0 : (widget.isTv ? 440.0 : 360.0);
 
+    // Reuse the two layouts only within this build. Metadata, locale,
+    // focus actions and pending state still update with the prompt.
+    late final illustrated = _buildCard(isCompact, l10n, showPoster: true);
+    late final summary = _buildCard(isCompact, l10n, showPoster: false);
+
     return PlayerPromptPlacement(
       isTv: widget.isTv,
       alignment: widget.isTv
@@ -309,7 +323,6 @@ class _NextEpisodeOverlayState extends State<NextEpisodeOverlay>
           child: LayoutBuilder(
             builder: (context, constraints) {
               final width = math.min(cardWidth, constraints.maxWidth);
-              const closeHeight = 48.0;
               final textScaler = MediaQuery.textScalerOf(context);
               final showPoster =
                   !isCompact ||
@@ -318,56 +331,6 @@ class _NextEpisodeOverlayState extends State<NextEpisodeOverlay>
               final posterHeight = isCompact
                   ? math.min(width * 9 / 16, constraints.maxHeight * 0.4)
                   : width * 9 / 16;
-              final cardContent = ClipRRect(
-                borderRadius: BorderRadius.circular(12),
-                child: Stack(
-                  children: [
-                    Positioned.fill(
-                      child: BackdropFilter(
-                        filter: ui.ImageFilter.blur(sigmaX: 6, sigmaY: 6),
-                        child: const ColoredBox(color: Color(0xbf000000)),
-                      ),
-                    ),
-                    Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        if (showPoster) _thumbnailForWidth(width, posterHeight),
-                        _buildInfo(isCompact, showRuntime: !showPoster),
-                      ],
-                    ),
-                  ],
-                ),
-              );
-
-              final card = isCompact
-                  ? Semantics(
-                      container: true,
-                      explicitChildNodes: true,
-                      label: l10n.playNow,
-                      button: true,
-                      enabled: !_interactionBlocked,
-                      onTap: _interactionBlocked ? null : _handlePressed,
-                      child: Material(
-                        color: Colors.transparent,
-                        borderRadius: BorderRadius.circular(12),
-                        clipBehavior: Clip.antiAlias,
-                        child: InkWell(
-                          excludeFromSemantics: true,
-                          onTap: _interactionBlocked ? null : _handlePressed,
-                          child: cardContent,
-                        ),
-                      ),
-                    )
-                  : cardContent;
-              final scroll = !showPoster
-                  ? _compactCardScroll ??= ScrollController()
-                  : null;
-              final scrollView = SingleChildScrollView(
-                primary: false,
-                controller: scroll,
-                child: card,
-              );
               return Listener(
                 onPointerDown: (_) {
                   if (++_heldPointers == 1) _syncCountdown();
@@ -376,31 +339,9 @@ class _NextEpisodeOverlayState extends State<NextEpisodeOverlay>
                 onPointerCancel: _endTouch,
                 child: SizedBox(
                   width: width,
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      if (isCompact) _buildCompactClose(closeHeight),
-                      Flexible(
-                        child: scroll == null
-                            ? scrollView
-                            : MediaQuery.removePadding(
-                                context: context,
-                                // Placement already applied the display insets.
-                                // A local scrollbar must size to the card itself.
-                                removeLeft: true,
-                                removeTop: true,
-                                removeRight: true,
-                                removeBottom: true,
-                                child: Scrollbar(
-                                  controller: scroll,
-                                  thumbVisibility: true,
-                                  child: scrollView,
-                                ),
-                              ),
-                      ),
-                      if (!isCompact) _buildButtons(isCompact, l10n),
-                    ],
+                  child: _NextPosterSize(
+                    Size(width, posterHeight),
+                    child: showPoster ? illustrated : summary,
                   ),
                 ),
               );
@@ -408,6 +349,97 @@ class _NextEpisodeOverlayState extends State<NextEpisodeOverlay>
           ),
         ),
       ),
+    );
+  }
+
+  Widget _buildCard(
+    bool isCompact,
+    AppLocalizations l10n, {
+    required bool showPoster,
+  }) {
+    final cardContent = ClipRRect(
+      borderRadius: BorderRadius.circular(12),
+      child: Stack(
+        children: [
+          Positioned.fill(
+            child: BackdropFilter(
+              filter: ui.ImageFilter.blur(sigmaX: 6, sigmaY: 6),
+              child: const ColoredBox(color: Color(0xbf000000)),
+            ),
+          ),
+          Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (showPoster)
+                Builder(
+                  builder: (context) {
+                    final size = context
+                        .dependOnInheritedWidgetOfExactType<_NextPosterSize>()!
+                        .size;
+                    return _thumbnailForWidth(size.width, size.height);
+                  },
+                ),
+              _buildInfo(isCompact, showRuntime: !showPoster),
+            ],
+          ),
+        ],
+      ),
+    );
+
+    final card = isCompact
+        ? Semantics(
+            container: true,
+            explicitChildNodes: true,
+            label: l10n.playNow,
+            button: true,
+            enabled: !_interactionBlocked,
+            onTap: _interactionBlocked ? null : _handlePressed,
+            child: Material(
+              color: Colors.transparent,
+              borderRadius: BorderRadius.circular(12),
+              clipBehavior: Clip.antiAlias,
+              child: InkWell(
+                excludeFromSemantics: true,
+                onTap: _interactionBlocked ? null : _handlePressed,
+                child: cardContent,
+              ),
+            ),
+          )
+        : cardContent;
+    final scroll = !showPoster
+        ? _compactCardScroll ??= ScrollController()
+        : null;
+    final scrollView = SingleChildScrollView(
+      primary: false,
+      controller: scroll,
+      child: card,
+    );
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (isCompact) _buildCompactClose(48),
+        Flexible(
+          child: scroll == null
+              ? scrollView
+              : MediaQuery.removePadding(
+                  context: context,
+                  // Placement already applied the display insets.
+                  // A local scrollbar must size to the card itself.
+                  removeLeft: true,
+                  removeTop: true,
+                  removeRight: true,
+                  removeBottom: true,
+                  child: Scrollbar(
+                    controller: scroll,
+                    thumbVisibility: true,
+                    child: scrollView,
+                  ),
+                ),
+        ),
+        if (!isCompact) _buildButtons(isCompact, l10n),
+      ],
     );
   }
 

@@ -19,6 +19,42 @@ const _story = 'الحلقة ١٥٩ - نهاية معركة مملكة سبيد'
 void main() {
   group('up next surface', _registerNextReadability);
 
+  testWidgets('up next retains its actions while the episode frame grows', (
+    tester,
+  ) async {
+    final height = ValueNotifier(230.0);
+    addTearDown(height.dispose);
+    var dismissed = 0;
+    await _mount(
+      tester,
+      child: ValueListenableBuilder<double>(
+        valueListenable: height,
+        child: Stack(
+          children: [_next(metadata: true, onDismiss: () => dismissed++)],
+        ),
+        builder: (_, value, child) =>
+            SizedBox(width: 370, height: value, child: child),
+      ),
+    );
+
+    final close = find.byType(IconButton);
+    final button = tester.widget<IconButton>(close);
+    final title = tester.widget<Text>(find.text(_caption));
+    final card = find.byType(BackdropFilter);
+    final initial = tester.getRect(card);
+    for (final value in [256.0, 328.0, 477.0, 610.0]) {
+      height.value = value;
+      await tester.pump();
+      expect(tester.widget(close), same(button));
+      expect(tester.widget(find.text(_caption)), same(title));
+      expect(close.hitTestable(), findsOneWidget);
+    }
+    expect(tester.getRect(card).height, greaterThan(initial.height));
+    await tester.tap(close);
+    await tester.pumpAndSettle();
+    expect(dismissed, 1);
+  });
+
   testWidgets('869 compact next prompt respects the left safe inset', (
     tester,
   ) async {
