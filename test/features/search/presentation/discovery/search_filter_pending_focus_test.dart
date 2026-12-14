@@ -3,6 +3,8 @@ import 'dart:ui' as ui;
 import 'package:animewitcher/features/search/presentation/widgets/search_action_buttons.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart'
+    show RenderCustomPaint, RenderParagraph, debugOnProfilePaint;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -87,6 +89,40 @@ Future<void> _key(WidgetTester tester, LogicalKeyboardKey key) async {
 }
 
 void main() {
+  testWidgets('Search filter progress paints without repainting its neighbor', (
+    tester,
+  ) async {
+    final fixture = await _show(tester);
+    await _key(tester, LogicalKeyboardKey.tab);
+    await _key(tester, LogicalKeyboardKey.enter);
+    expect(fixture.requested, 1);
+    // Let the keyboard focus highlight settle; progress keeps ticking.
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.pump(const Duration(milliseconds: 16));
+    final neighbor = tester.renderObject<RenderParagraph>(find.text('متابعة'));
+    final ring = tester.renderObject<RenderCustomPaint>(
+      find.descendant(of: _spinner, matching: find.byType(CustomPaint)),
+    );
+    final previous = debugOnProfilePaint;
+    var ringPainted = false;
+    var neighborPainted = false;
+    try {
+      debugOnProfilePaint = (object) {
+        ringPainted |= identical(object, ring);
+        neighborPainted |= identical(object, neighbor);
+        previous?.call(object);
+      };
+      await tester.pump(const Duration(milliseconds: 16));
+    } finally {
+      debugOnProfilePaint = previous;
+    }
+    expect(ringPainted, isTrue);
+    expect(neighborPainted, isFalse);
+    expect(_filterFocused(tester), isTrue);
+    fixture.busy.value = false;
+    await tester.pumpAndSettle();
+  });
+
   testWidgets(
     'Search pending filter: Loading does not strand a keyboard user away from retry',
     (tester) async {
