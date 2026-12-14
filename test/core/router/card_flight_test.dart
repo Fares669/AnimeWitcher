@@ -819,6 +819,49 @@ void main() {
     variant: TargetPlatformVariant.only(TargetPlatform.iOS),
   );
 
+  testWidgets(
+    'nearby predictive cancel positions give nearby interrupted flights',
+    (tester) async {
+      final deck = _Deck();
+      await deck.mount(tester);
+      Future<Rect> interrupt(double held, Duration frame) async {
+        await deck.enter(tester);
+        await tester.pumpAndSettle();
+        final route = ModalRoute.of(tester.element(find.byKey(_page)))!;
+        route.handleStartBackGesture(progress: 1);
+        route.handleUpdateBackGestureProgress(progress: held);
+        await tester.pump(frame);
+        route.handleCancelBackGesture();
+        await tester.pump();
+        await tester.pump(frame);
+        final before = _geometry(tester)!.outerRect;
+        route.navigator!.pop();
+        await tester.pump();
+        expect(
+          _geometry(tester)!.outerRect,
+          rectMoreOrLessEquals(before, epsilon: .001),
+        );
+        await tester.pump(frame);
+        final after = _geometry(tester)!.outerRect;
+        await tester.pumpAndSettle();
+        expect(_clip, findsNothing);
+        expect(tester.binding.transientCallbackCount, 0);
+        return after;
+      }
+
+      for (final us in [8333, 16667]) {
+        final frame = Duration(microseconds: us);
+        for (final held in [.14, .23]) {
+          // Only .039 logical pixels of input difference on this screen.
+          final a = await interrupt(held, frame);
+          final b = await interrupt(held + .0001, frame);
+          expect(b, rectMoreOrLessEquals(a, epsilon: 1));
+        }
+      }
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.android),
+  );
+
   for (final commit in [false, true]) {
     testWidgets(
       'predictive Back ${commit ? "commits" : "cancels"} from the presented pose',

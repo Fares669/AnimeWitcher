@@ -1129,6 +1129,29 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
   static double _dragShift(double value) =>
       (1 - value) * Curves.easeInOut.transform(math.min(1.0, value * 2));
 
+  // Only on Back interrupting a canceled swipe. Differencing the two
+  // quantized easeInOut samples can amplify a sub-pixel drag difference
+  // into a large, spurious horizontal impulse. Keep the presented shift
+  // exactly as-is and take the tangent of that same cubic analytically.
+  static double _dragShiftSlope(double progress) {
+    if (progress >= .5) return -1;
+    const curve = Curves.easeInOut;
+    final a = 3 * curve.a;
+    final b = 3 * curve.c - 2 * a;
+    final c = 1 - a - b;
+    final x = 2 * progress;
+    // Solve Bx(t) = x. Its slope is at least .87 on this curve; three
+    // Newton steps from x suffice even at the steepest part of By(Bx).
+    var t = x;
+    for (var i = 0; i < 3; i++) {
+      final error = t * (a + t * (b + c * t)) - x;
+      t -= error / (a + t * (2 * b + 3 * c * t));
+    }
+    final y = t * t * (3 - 2 * t);
+    final slope = 6 * t * (1 - t) / (a + t * (2 * b + 3 * c * t));
+    return 2 * (1 - progress) * slope - y;
+  }
+
   @override
   Simulation? createSimulation({required bool forward}) {
     // Native swipes set controller.value directly while held. On commit
@@ -1142,17 +1165,11 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
     if (!forward && _reversingCancel) {
       // Keep the drag's horizontal displacement when Cupertino hands
       // control back. Its derivative must be carried as well as zoom's.
-      // Sample the curved branch only on this rare interruption, once.
       final value = current.value;
-      final dx = value >= .5
-          ? -1.0
-          : (_dragShift(value + .001) -
-                    _dragShift(math.max(0.0, value - .001))) /
-                (.001 + math.min(value, .001));
       _returnShift = _PageSpring(
         _dragShift(value),
         0,
-        current.velocity * dx,
+        current.velocity * _dragShiftSlope(value),
         reverseTransitionDuration,
       );
     }
