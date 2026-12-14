@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 
 import 'card_flight.dart';
@@ -8,6 +9,11 @@ class CardsWrapper extends StatefulWidget {
   final VoidCallback onTap;
   final VoidCallback? onLongPress;
   final double scaleFactor;
+
+  /// Keep an existing image and Hero mounted while scaling the card.
+  /// Opt in by card type: some cards initialize separate hover effects
+  /// when their first ScaleTransition is installed.
+  final bool retainChildOnScale;
   final bool autoFocus;
   final BorderRadius? borderRadius;
   final FocusNode? focusNode;
@@ -18,6 +24,7 @@ class CardsWrapper extends StatefulWidget {
     required this.onTap,
     this.onLongPress,
     this.scaleFactor = 1.03,
+    this.retainChildOnScale = false,
     this.autoFocus = false,
     this.borderRadius,
     this.focusNode,
@@ -184,6 +191,27 @@ class _CardsWrapperState extends State<CardsWrapper>
     _updateAnimation();
   }
 
+  BoxDecoration _decoration(BuildContext context) => BoxDecoration(
+    borderRadius:
+        widget.borderRadius ?? const BorderRadius.all(Radius.circular(12)),
+    border:
+        _isFocused &&
+            FocusManager.instance.highlightMode ==
+                FocusHighlightMode.traditional
+        ? Border.all(color: Theme.of(context).colorScheme.primary, width: 2)
+        : null,
+  );
+
+  Widget _buildCard(BuildContext context) {
+    final card = Container(
+      decoration: _decoration(context),
+      child: widget.child,
+    );
+    final animation = _scaleAnimation;
+    if (animation == null) return card;
+    return ScaleTransition(scale: animation, child: card);
+  }
+
   @override
   Widget build(BuildContext context) {
     final controls = Focus(
@@ -231,32 +259,134 @@ class _CardsWrapperState extends State<CardsWrapper>
         child: GestureDetector(
           onTap: _activate,
           onLongPress: widget.onLongPress,
-          child: Builder(
-            builder: (context) {
-              final card = Container(
-                decoration: BoxDecoration(
-                  borderRadius:
-                      widget.borderRadius ?? BorderRadius.circular(12),
-                  border:
-                      (_isFocused &&
-                          FocusManager.instance.highlightMode ==
-                              FocusHighlightMode.traditional)
-                      ? Border.all(
-                          color: Theme.of(context).colorScheme.primary,
-                          width: 2,
-                        )
-                      : null,
-                ),
-                child: widget.child,
-              );
-              final animation = _scaleAnimation;
-              if (animation == null) return card;
-              return ScaleTransition(scale: animation, child: card);
-            },
-          ),
+          child: widget.retainChildOnScale
+              ? _CardFace(
+                  animation: _scaleAnimation,
+                  decoration: _decoration(context),
+                  child: widget.child,
+                )
+              : Builder(builder: _buildCard),
         ),
       ),
     );
     return CardFlightSource(child: controls);
+  }
+}
+
+// Inserting a ScaleTransition on first hover would replace the whole
+// card, including its Hero and image state. Scale the existing decoration
+// instead, with no transform widget or animation on untouched cards.
+class _CardFace extends DecoratedBox {
+  _CardFace({
+    required this.animation,
+    required BoxDecoration decoration,
+    required Widget child,
+  }) : super(
+         decoration: decoration,
+         child: Padding(padding: decoration.padding, child: child),
+       );
+
+  final Animation<double>? animation;
+
+  @override
+  _RenderCardFace createRenderObject(BuildContext context) => _RenderCardFace(
+    decoration: decoration,
+    configuration: createLocalImageConfiguration(context),
+    animation: animation,
+  );
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    covariant _RenderCardFace renderObject,
+  ) {
+    super.updateRenderObject(context, renderObject);
+    renderObject.animation = animation;
+  }
+}
+
+class _RenderCardFace extends RenderDecoratedBox {
+  _RenderCardFace({
+    required super.decoration,
+    required super.configuration,
+    required this._animation,
+  });
+
+  Animation<double>? _animation;
+  double _scale = 1;
+
+  set animation(Animation<double>? value) {
+    if (identical(_animation, value)) return;
+    if (attached) _animation?.removeListener(_tick);
+    _animation = value;
+    if (attached) _listen();
+  }
+
+  void _listen() {
+    _animation?.addListener(_tick);
+    _tick();
+  }
+
+  @override
+  void attach(PipelineOwner owner) {
+    super.attach(owner);
+    if (_animation != null) _listen();
+  }
+
+  @override
+  void detach() {
+    _animation?.removeListener(_tick);
+    super.detach();
+  }
+
+  void _tick() {
+    final next = _animation?.value ?? 1.0;
+    if (next == _scale) return;
+    _scale = next;
+    markNeedsPaint();
+    markNeedsSemanticsUpdate();
+  }
+
+  Matrix4? get _transform {
+    if (_scale == 1) return null;
+    final center = size.center(Offset.zero);
+    return Matrix4.translationValues(center.dx, center.dy, 0)
+      ..scaleByDouble(_scale, _scale, 1, 1)
+      ..translateByDouble(-center.dx, -center.dy, 0, 1);
+  }
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    final matrix = _transform;
+    if (matrix == null) {
+      layer = null;
+      super.paint(context, offset);
+    } else if (_scale == 0 || !_scale.isFinite) {
+      layer = null;
+    } else {
+      layer = context.pushTransform(
+        needsCompositing,
+        offset,
+        matrix,
+        super.paint,
+        oldLayer: layer as TransformLayer?,
+      );
+    }
+  }
+
+  @override
+  void applyPaintTransform(RenderBox child, Matrix4 transform) {
+    final matrix = _transform;
+    if (matrix != null) transform.multiply(matrix);
+  }
+
+  @override
+  bool hitTest(BoxHitTestResult result, {required Offset position}) {
+    if (_scale == 1) return super.hitTest(result, position: position);
+    return result.addWithPaintTransform(
+      transform: _transform,
+      position: position,
+      hitTest: (result, local) => super.hitTest(result, position: local),
+    );
   }
 }

@@ -481,6 +481,7 @@ class MultimediaCard extends StatelessWidget {
             onLongPress: onLongPress,
             focusNode: focusNode,
             scaleFactor: 1.05,
+            retainChildOnScale: true,
             child: SizedBox(
               width: cardWidth,
               child: _buildCard(
