@@ -171,10 +171,12 @@ class DetailsScreen extends ConsumerStatefulWidget {
   ConsumerState<DetailsScreen> createState() => _DetailsScreenState();
 }
 
-// The domain item equality is intended for list membership and omits some
-// artwork fields. A new Details item or AsyncValue must still reach the hero.
+// Domain equality is for list membership and omits artwork. Watch exact
+// identities, except for the controller's confirmed empty-section copies.
 class _DetailsPageItem {
-  const _DetailsPageItem(this.details, this.item);
+  _DetailsPageItem(DetailsState state)
+    : details = state.beforeEmptySections?.details ?? state.details,
+      item = state.beforeEmptySections?.item ?? state.item;
 
   final AsyncValue<MultimediaItem?> details;
   final MultimediaItem? item;
@@ -218,6 +220,26 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
 
   bool get _libraryLookupUnavailable =>
       libraryReadState == DetailsLibraryReadState.unavailable;
+
+  // Empty and absent sections render alike but serialize differently. If the
+  // hero stayed mounted, save the resolved lists rather than its old nulls.
+  MultimediaItem _libraryItemForWrite(MultimediaItem visible) {
+    if (!mounted) return visible;
+    final state = ref.read(
+      detailsControllerProvider(detailsControllerKey(widget.item)),
+    );
+    final latest = state.item;
+    if (state.beforeEmptySections == null ||
+        latest == null ||
+        latest.url != visible.url ||
+        latest.provider != visible.provider) {
+      return visible;
+    }
+    return visible.copyWith(
+      trailers: latest.trailers,
+      recommendations: latest.recommendations,
+    );
+  }
 
   Future<void> _toggleFavorite(MultimediaItem item) async {
     if (!await _ensureSignedInForLibrary(context)) return;
@@ -283,7 +305,10 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
           menuItems: () => _libraryCategoryMenuItems(context, item, category),
           onPick: loading
               ? null
-              : (value) => _handleLibraryMenuSelection(item, value),
+              : (value) => _handleLibraryMenuSelection(
+                  _libraryItemForWrite(item),
+                  value,
+                ),
           foregroundColor: foregroundColor,
           fallbackColor: fallbackColor,
         ),
@@ -291,7 +316,9 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
           favorite: membership.favorite,
           foregroundColor: foregroundColor,
           fallbackColor: fallbackColor,
-          onPressed: loading ? null : () => _toggleFavorite(item),
+          onPressed: loading
+              ? null
+              : () => _toggleFavorite(_libraryItemForWrite(item)),
         ),
         if (animeWitcherAnimeCommentTarget(item) case final target?)
           DetailsHeroIconButton(
@@ -389,16 +416,14 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
 
   /// The trailer this anime leads with, if it has one.
   String? _firstTrailerUrl(MultimediaItem item) {
-    final trailers =
-        ref
-            .watch(
-              detailsControllerProvider(detailsControllerKey(widget.item))
-                  .select((state) => state.trailers),
-            )
-            .asData
-            ?.value ??
-        item.trailers ??
-        const <Trailer>[];
+    final trailers = ref.watch(
+      detailsControllerProvider(detailsControllerKey(widget.item))
+          .select((state) {
+            final list = state.trailers.asData?.value ?? item.trailers;
+            return list == null || list.isEmpty ? null : list;
+          }),
+    );
+    if (trailers == null) return null;
     for (final trailer in trailers) {
       final url = trailer.url.trim();
       if (url.isNotEmpty) return url;
@@ -876,29 +901,23 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
     listenToLibraryAccount();
     final isLarge = context.isTabletOrLarger;
 
-    final pageItem = ref.watch(
-      detailsControllerProvider(detailsControllerKey(widget.item))
-          .select((s) => _DetailsPageItem(s.details, s.item)),
+    final provider = detailsControllerProvider(
+      detailsControllerKey(widget.item),
     );
+    ref.watch(provider.select(_DetailsPageItem.new));
+    // Only the notification is filtered. A rebuild from the theme, account,
+    // or any new metadata must still read the canonical item.
+    final pageItem = ref.read(provider);
     final detailsAsync = pageItem.details;
     final details = detailsAsync.value;
-    final episodesAsync = ref.watch(
-      detailsControllerProvider(detailsControllerKey(widget.item))
-          .select((s) => s.episodes),
-    );
+    final episodesAsync = ref.watch(provider.select((s) => s.episodes));
     final currentItem = pageItem.item;
-    final initialPageReady = ref.watch(
-      detailsControllerProvider(detailsControllerKey(widget.item))
-          .select((s) => s.isShellReady),
-    );
+    final initialPageReady = ref.watch(provider.select((s) => s.isShellReady));
     // Movies and one-episode anime share the exact same mobile layout, so
     // iPhone/iPad-small pages must not rebuild just because isMovie resolves.
     // Desktop still uses the flag for hero-specific playback presentation.
     final isMovie = isLarge
-        ? ref.watch(
-            detailsControllerProvider(detailsControllerKey(widget.item))
-                .select((s) => s.isMovie),
-          )
+        ? ref.watch(provider.select((s) => s.isMovie))
         : false;
     final item = _routeItemMerge.resolve(
       fallback: widget.item,
