@@ -1149,6 +1149,82 @@ void main() {
   });
 
   testWidgets(
+    'a fast RTL drawer drag can be interrupted without retaining a layer',
+    (tester) async {
+      await _pump(tester);
+      final close = find.byKey(
+        const ValueKey<String>('app-side-menu-close'),
+        skipOffstage: false,
+      );
+      final leaves = [
+        tester.renderObject(_page),
+        tester.renderObject(_menu),
+        tester.renderObject(close),
+      ];
+      Set<RenderObject> ancestors() => {
+        for (final leaf in leaves)
+          for (RenderObject? node = leaf; node != null; node = node.parent)
+            node,
+      };
+
+      for (final reverse in [false, true]) {
+        final cold = {
+          for (final box in ancestors())
+            box: (box.isRepaintBoundary, box.debugLayer),
+        };
+        final drag = await tester.startGesture(const Offset(150, 500));
+        await drag.moveBy(
+          const Offset(45, 0),
+          timeStamp: const Duration(milliseconds: 14),
+        );
+        await drag.moveBy(
+          const Offset(90, 0),
+          timeStamp: const Duration(milliseconds: 28),
+        );
+        await tester.pump(const Duration(milliseconds: 16));
+        expect(_menuShowing(tester), isTrue);
+        final active = ancestors().where(
+          (box) => box.isRepaintBoundary && cold[box]?.$1 == false,
+        );
+        expect(active.length, greaterThanOrEqualTo(3));
+        final layers = active.map((box) => box.debugLayer!).toList();
+        expect(
+          layers.every((layer) => layer.attached && !layer.debugDisposed),
+          isTrue,
+        );
+        if (!reverse) {
+          expect(active.every((box) => cold[box]?.$2 == null), isTrue);
+          await drag.cancel(timeStamp: const Duration(milliseconds: 32));
+          // A recognizer can finish an already accepted pointer cancel with
+          // its last positive velocity. Interrupt that fast opening with Back.
+          await tester.binding.handlePopRoute();
+        } else {
+          await drag.moveBy(
+            const Offset(-160, 0),
+            timeStamp: const Duration(milliseconds: 42),
+          );
+          await drag.moveBy(
+            const Offset(-25, 0),
+            timeStamp: const Duration(milliseconds: 46),
+          );
+          await drag.up(timeStamp: const Duration(milliseconds: 48));
+        }
+        await tester.pumpAndSettle();
+        expect(
+          _menuShowing(tester),
+          isFalse,
+          reason: reverse ? 'reverse' : 'Back',
+        );
+        expect(_page.hitTestable(), findsOneWidget);
+        expect(
+          layers.every((layer) => !layer.attached && layer.debugDisposed),
+          isTrue,
+        );
+      }
+    },
+  );
+
+  testWidgets(
     'the open and close ink stay in button-size layers only while moving',
     (tester) async {
       await _pump(tester);
