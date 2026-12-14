@@ -166,10 +166,11 @@ class _SeekSpy extends _Series {
   final jumps = <int>[];
   final skips = <Duration>[];
 
-  void showRecap() {
+  void showCues() {
     state = state.copyWith(
       skipSegments: [
         SkipSegment(startTime: 30, endTime: 60, type: SkipType.recap),
+        SkipSegment(startTime: 60, endTime: 80, type: SkipType.intro),
       ],
     );
   }
@@ -338,6 +339,64 @@ Future<void> _mount(
 }
 
 void main() {
+  testWidgets(
+    'a held skip cue cannot turn into picture taps when the clock moves on',
+    (tester) async {
+      await _prepare(tester);
+      final backend = _InertPlayer()..tick(18);
+      final player = mk.Player(platformPlayer: backend);
+      final spy = _SeekSpy();
+      final expanded = ValueNotifier(false);
+      addTearDown(expanded.dispose);
+      try {
+        await _mount(tester, player, spy, expanded: expanded);
+        spy.showCues();
+        await tester.pump();
+        tester
+            .state<AnimeWitcherPlayerControlsState>(
+              find.byType(AnimeWitcherPlayerControls),
+            )
+            .showControls();
+        await tester.pumpAndSettle();
+        final pill = find.byType(SkipPill);
+        final forward = find.byTooltip('تقديم 10 ثوانٍ').hitTestable();
+        Future<void> tick(int seconds) async {
+          backend.tick(seconds);
+          await tester.pump();
+          await tester.pump();
+        }
+
+        await tick(35);
+        await tester.pump(const Duration(milliseconds: 310));
+        late Offset slot;
+        for (final seconds in [65, 90]) {
+          expect(tester.widget<SkipPill>(pill).controlsVisible, isTrue);
+          slot = tester.getCenter(pill);
+          final held = await tester.startGesture(slot);
+          await tick(seconds);
+          await tester.pump(const Duration(milliseconds: 38));
+          await held.up();
+          await tester.pump();
+          expect(spy.jumps, isEmpty);
+          expect(spy.skips, isEmpty);
+          expect(forward, findsOneWidget);
+        }
+        await tester.pump(const Duration(milliseconds: 310));
+        expect(pill, findsNothing);
+        // A new tap where the cue was belongs to the picture again.
+        await tester.tapAt(slot);
+        await tester.pump();
+        expect(forward, findsNothing);
+        expect(spy.jumps, isEmpty);
+        expect(spy.skips, isEmpty);
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await player.dispose();
+      }
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+  );
+
   for (final width in [320.0, 428.0]) {
     testWidgets(
       'a live recap keeps the inline transport usable at ${width}dp',
@@ -355,7 +414,7 @@ void main() {
         addTearDown(expanded.dispose);
         try {
           await _mount(tester, player, spy, expanded: expanded);
-          spy.showRecap();
+          spy.showCues();
           await tester.pump();
           final controls = find.byType(AnimeWitcherPlayerControls);
           tester

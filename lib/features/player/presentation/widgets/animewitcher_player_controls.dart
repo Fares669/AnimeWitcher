@@ -2488,8 +2488,8 @@ class AnimeWitcherPlayerControlsState
 
                 // Skip Segment Overlay (Skip Intro / Skip Recap / Skip Outro)
                 // Suppressed while the next-episode prompt is active.
-                // Hidden, not removed, while the ⚙ panel is open: both sit at
-                // the bottom right. Taking it out of the tree lost track of the
+                // Hidden, not removed, while the ⚙ panel is open. Taking
+                // it out of the tree lost track of the
                 // segment it was in, and closing the panel left the button gone
                 // for the rest of the opening. The overlay places itself with
                 // a Positioned, so it keeps a Stack of its own to sit in:
@@ -2501,30 +2501,38 @@ class AnimeWitcherPlayerControlsState
                       visible: !_settingsOpen,
                       maintainState: true,
                       maintainAnimation: true,
-                      child: Stack(
-                        children: [
-                          SkipSegmentOverlay(
-                            inEpisodeHeader: inlinePortrait,
-                            focusNode: _skipFocusNode,
-                            onActiveSegmentChanged: (active) {
-                              // Only the scrubber's key handler reads this;
-                              // the skip overlay owns its own presentation.
-                              if (mounted) _isSkipActive = active;
-                            },
-                            player: widget.player,
-                            videoViewController: widget.videoViewController,
-                            skipSegments: skipSegments,
-                            isTv: _isTv,
-                            controlsVisible: _isVisible,
-                            onFocusReturned: () {
-                              if (_isVisible) {
-                                _playFocusNode.requestFocus();
-                              } else {
-                                _returnFocusToRoot();
-                              }
-                            },
-                          ),
-                        ],
+                      // A held cue may be replaced or expire before release.
+                      // Keep the tap out of the picture recognizer even if the
+                      // original InkWell is gone. Only a live pill hits this
+                      // stack; fading and empty space defer to the picture.
+                      child: GestureDetector(
+                        excludeFromSemantics: true,
+                        onTap: () {},
+                        child: Stack(
+                          children: [
+                            SkipSegmentOverlay(
+                              inEpisodeHeader: inlinePortrait,
+                              focusNode: _skipFocusNode,
+                              onActiveSegmentChanged: (active) {
+                                // Only the scrubber's key handler reads this;
+                                // the skip overlay owns its own presentation.
+                                if (mounted) _isSkipActive = active;
+                              },
+                              player: widget.player,
+                              videoViewController: widget.videoViewController,
+                              skipSegments: skipSegments,
+                              isTv: _isTv,
+                              controlsVisible: _isVisible,
+                              onFocusReturned: () {
+                                if (_isVisible) {
+                                  _playFocusNode.requestFocus();
+                                } else {
+                                  _returnFocusToRoot();
+                                }
+                              },
+                            ),
+                          ],
+                        ),
                       ),
                     ),
                   ),
