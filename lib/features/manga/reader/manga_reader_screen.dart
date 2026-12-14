@@ -4,6 +4,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderProxyBox;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
@@ -1873,6 +1874,9 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
       left: 8 + math.max(padding.left, windowControlsLeadingInset),
       right: 8 + math.max(padding.right, windowControlsTrailingInset),
       top: _controlsVisible ? top : -120,
+      onEnd: () => context
+          .findAncestorRenderObjectOfType<_RenderReaderBarLayer>()
+          ?.finish(),
       child: AnimatedOpacity(
         duration: _chromeDuration(context, 200),
         opacity: _controlsVisible ? 1 : 0,
@@ -2485,11 +2489,26 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
                         ),
                       ),
                     ),
-                    _topBar(context),
-                    ValueListenableBuilder(
-                      valueListenable: _scrubPreview,
-                      builder: (context, _, _) =>
-                          _bottomBars(context, settings).single,
+                    Positioned.fill(
+                      // AnimatedPositioned invalidates its nearest layout builder.
+                      // Keep that work local to the bars, not the page stack.
+                      child: _ReaderBarLayer(
+                        visible: _controlsVisible,
+                        animate: !MediaQuery.disableAnimationsOf(context),
+                        child: LayoutBuilder(
+                          builder: (context, _) => Stack(
+                            fit: StackFit.expand,
+                            children: [
+                              _topBar(context),
+                              ValueListenableBuilder(
+                                valueListenable: _scrubPreview,
+                                builder: (context, _, _) =>
+                                    _bottomBars(context, settings).single,
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
                     ),
                     ..._settingsPanel(context, settings),
                     MangaReaderPageIndicator(
@@ -2582,5 +2601,52 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
       trailingButtons: const <AppleLiquidGlassToolbarButton>[],
       child: route,
     );
+  }
+}
+
+// The two bars move together. Isolate their paint only from the visibility
+// change until the header settles, without keeping a screen-sized layer
+// while reading or replacing a focused button on reversal.
+class _ReaderBarLayer extends SingleChildRenderObjectWidget {
+  const _ReaderBarLayer({
+    required this.visible,
+    required this.animate,
+    required super.child,
+  });
+
+  final bool visible;
+  final bool animate;
+
+  @override
+  _RenderReaderBarLayer createRenderObject(BuildContext context) =>
+      _RenderReaderBarLayer(visible);
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    _RenderReaderBarLayer renderObject,
+  ) => renderObject.update(visible, animate: animate);
+}
+
+class _RenderReaderBarLayer extends RenderProxyBox {
+  _RenderReaderBarLayer(this._visible);
+  bool _visible;
+  bool _moving = false;
+
+  @override
+  bool get isRepaintBoundary => _moving;
+
+  void update(bool visible, {required bool animate}) {
+    if (!animate || visible != _visible) _setMoving(animate);
+    _visible = visible;
+  }
+
+  void finish() => _setMoving(false);
+
+  void _setMoving(bool value) {
+    if (_moving == value) return;
+    _moving = value;
+    markNeedsCompositingBitsUpdate();
+    markNeedsPaint();
   }
 }

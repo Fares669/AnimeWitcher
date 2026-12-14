@@ -2094,6 +2094,18 @@ void main() {
         final slider = tester.renderObject(
           find.descendant(of: dock, matching: find.byType(Slider)),
         );
+        final surface = tester.renderObject(
+          find.byKey(const ValueKey('manga-reader-image-actions-gesture')),
+        );
+        Set<RenderObject> paintBoundaries() {
+          final result = <RenderObject>{};
+          for (RenderObject? node = slider; node != null; node = node.parent) {
+            if (node.isRepaintBoundary) result.add(node);
+          }
+          return result;
+        }
+
+        final idle = paintBoundaries();
         await tester.tapAt(tester.getCenter(find.byType(MangaReaderScreen)));
         await tester.pump(const Duration(milliseconds: 350));
         await tester.pump(const Duration(milliseconds: 30));
@@ -2110,8 +2122,15 @@ void main() {
         expect(tester.getCenter(dock), isNot(start));
         expect(painted, isNotEmpty);
         expect(painted, isNot(contains(slider)));
+        expect(painted, isNot(contains(surface)));
+        final temporary = paintBoundaries().difference(idle).single;
+        final layer = temporary.debugLayer!;
+        expect(layer.attached, isTrue);
         await tester.pump(const Duration(milliseconds: 300));
         _expectBars(tester, visible: false, vertical: side);
+        expect(temporary.isRepaintBoundary, isFalse);
+        expect(temporary.debugLayer, isNull);
+        expect(layer.attached, isFalse);
         expect(tester.renderObject(image), same(page));
         expect(lookups, 0);
         await tester.pumpWidget(const SizedBox.shrink());
