@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import '../../../../core/network/poster_cache.dart';
 import '../../../../core/router/app_router.dart';
 
+import '../../../../shared/widgets/card_flight.dart';
 import '../../../../shared/widgets/multimedia_card.dart';
 import '../view_all_screen.dart';
 import '../../../../core/domain/entity/multimedia_item.dart';
@@ -24,6 +25,10 @@ class MediaHorizontalList extends StatefulWidget {
   final void Function(MultimediaItem)? onTap;
   final bool showViewAll;
   final String? heroTagPrefix;
+
+  /// Stable section provenance, not a localized title or a hero/index tag.
+  /// If omitted, a detached card cannot be reacquired by this shelf.
+  final Object? flightShelfIdentity;
   final Future<ProviderMediaPage> Function(int offset)? loadViewAllPage;
   final int? initialViewAllOffset;
   final bool initialViewAllHasMore;
@@ -45,6 +50,7 @@ class MediaHorizontalList extends StatefulWidget {
     this.onTap,
     this.showViewAll = true,
     this.heroTagPrefix,
+    this.flightShelfIdentity,
     this.loadViewAllPage,
     this.initialViewAllOffset,
     this.initialViewAllHasMore = true,
@@ -65,6 +71,29 @@ class _MediaHorizontalListState extends State<MediaHorizontalList> {
   String? _aspectProbeUrl;
   int _aspectProbeGeneration = 0;
   bool _posterWarmScheduled = false;
+  CardFlightSourceRegistry? _flightSources;
+
+  bool _hasUniqueFlightSource(Object identity) {
+    if (identity is! (String?, String, MultimediaContentType)) return false;
+    final (provider, url, type) = identity;
+    var found = false;
+    for (final item in widget.mediaList) {
+      if (item.provider != provider ||
+          item.url != url ||
+          item.contentType != type) {
+        continue;
+      }
+      if (found) return false;
+      found = true;
+    }
+    return found;
+  }
+
+  @override
+  void dispose() {
+    _flightSources?.dispose();
+    super.dispose();
+  }
 
   // Cache the aspect ratio for a given URL to prevent layout shifts
   // when the widget is destroyed and recreated during scrolling. Bounded
@@ -104,6 +133,13 @@ class _MediaHorizontalListState extends State<MediaHorizontalList> {
   @override
   void didUpdateWidget(MediaHorizontalList oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.flightShelfIdentity != widget.flightShelfIdentity ||
+        oldWidget.category != widget.category) {
+      // An element can survive while this slot starts displaying a different
+      // section. Even a still-attached poster no longer owns the old launch.
+      _flightSources?.dispose();
+      _flightSources = null;
+    }
     _updateAspectProbe();
     // A membership refresh only reorders cards; keep the existing warm
     // request for this same set of artwork. Other rails are unchanged.
@@ -166,6 +202,9 @@ class _MediaHorizontalListState extends State<MediaHorizontalList> {
     if (widget.mediaList.isEmpty && !widget.showWhenEmpty) {
       return const SizedBox.shrink();
     }
+    final flightSources = widget.flightShelfIdentity == null
+        ? null
+        : _flightSources ??= CardFlightSourceRegistry(_hasUniqueFlightSource);
     final isPortrait = widget.forcePortrait || _isPortrait;
     final timing =
         widget.category == ViewAllCategory.providerContent &&
@@ -211,13 +250,15 @@ class _MediaHorizontalListState extends State<MediaHorizontalList> {
               height: listHeight,
               child: HomeShelfRail<MultimediaItem>(
                 items: widget.mediaList,
-                identity: (item) => (item.provider, item.url, item.contentType),
+                identity: multimediaCardFlightIdentity,
                 stride: cardWidth + spacing,
                 gap: spacing,
                 clipBehavior: Clip.none,
                 inset: horizontalPadding,
                 itemBuilder: (context, index) {
                   final item = widget.mediaList[index];
+                  final missingFlightUrl =
+                      flightSources != null && item.url.trim().isEmpty;
                   final itemTitle = item.title;
                   final prefix = widget.heroTagPrefix ?? 'list';
                   final uniqueTag =
@@ -236,12 +277,19 @@ class _MediaHorizontalListState extends State<MediaHorizontalList> {
                     child: MultimediaCard.fromItem(
                       // A refresh can replace a pressed slot before pointer-up.
                       // A metadata-only edit still belongs to the same route.
-                      key: ValueKey((
-                        item.provider,
-                        item.url,
-                        item.contentType,
-                      )),
+                      // A missing URL identifies no work. Keep the exact
+                      // mounted item only, within this shelf's current scope.
+                      key: missingFlightUrl
+                          ? ValueKey((flightSources, ObjectKey(item)))
+                          : ValueKey((
+                              item.provider,
+                              item.url,
+                              item.contentType,
+                            )),
                       item: item,
+                      flightSourceRegistry: missingFlightUrl
+                          ? null
+                          : flightSources,
                       timing: timing,
                       heroTag: uniqueTag,
                       highlightWatching: widget.highlightedWatching.contains(

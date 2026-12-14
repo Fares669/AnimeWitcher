@@ -38,6 +38,9 @@ String heroTagWithId(
   bool dashed = false,
 }) => dashed ? '$scope-${item.id}-$index' : '${scope}_${item.id}_$index';
 
+Object multimediaCardFlightIdentity(MultimediaItem item) =>
+    (item.provider, item.url, item.contentType);
+
 class MultimediaCardLayout {
   static const double captionHeight = 46;
   static const double posterRadius = 12;
@@ -280,6 +283,7 @@ class MultimediaCard extends StatelessWidget {
   final int? year;
 
   final Object? _flightIdentity;
+  final CardFlightSourceRegistry? flightSourceRegistry;
   final CatalogCardAiring? _airingTiming;
   final DateTime Function() _airingClock;
 
@@ -322,6 +326,7 @@ class MultimediaCard extends StatelessWidget {
     this.manga = false,
     this.highlightWatching = false,
   }) : _flightIdentity = null,
+       flightSourceRegistry = null,
        _airingTiming = null,
        _airingClock = DateTime.now;
 
@@ -339,7 +344,10 @@ class MultimediaCard extends StatelessWidget {
     MultimediaCardTiming timing = MultimediaCardTiming.catalog,
     DateTime Function() airingClock = DateTime.now,
     this.highlightWatching = false,
-  }) : _flightIdentity = (item.provider, item.url),
+    this.flightSourceRegistry,
+  }) : _flightIdentity = flightSourceRegistry == null
+           ? (item.provider, item.url)
+           : multimediaCardFlightIdentity(item),
        imageUrl = AppImageFallbacks.poster(item.posterUrl),
        malId = item.artworkLookupMalId,
        lookupTitle = item.artworkLookupTitle,
@@ -482,6 +490,10 @@ class MultimediaCard extends StatelessWidget {
             focusNode: focusNode,
             scaleFactor: 1.05,
             retainChildOnScale: true,
+            flightSourceRegistry: flightSourceRegistry,
+            flightSourceIdentity: flightSourceRegistry == null
+                ? null
+                : _flightIdentity,
             child: SizedBox(
               width: cardWidth,
               child: _buildCard(

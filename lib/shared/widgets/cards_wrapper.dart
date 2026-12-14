@@ -17,6 +17,8 @@ class CardsWrapper extends StatefulWidget {
   final bool autoFocus;
   final BorderRadius? borderRadius;
   final FocusNode? focusNode;
+  final CardFlightSourceRegistry? flightSourceRegistry;
+  final Object? flightSourceIdentity;
 
   const CardsWrapper({
     super.key,
@@ -28,6 +30,8 @@ class CardsWrapper extends StatefulWidget {
     this.autoFocus = false,
     this.borderRadius,
     this.focusNode,
+    this.flightSourceRegistry,
+    this.flightSourceIdentity,
   });
 
   @override
@@ -269,7 +273,11 @@ class _CardsWrapperState extends State<CardsWrapper>
         ),
       ),
     );
-    return CardFlightSource(child: controls);
+    return CardFlightSource(
+      registry: widget.flightSourceRegistry,
+      identity: widget.flightSourceIdentity,
+      child: controls,
+    );
   }
 }
 

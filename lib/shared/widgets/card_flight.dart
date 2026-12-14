@@ -6,17 +6,129 @@ import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart';
 import 'package:flutter/rendering.dart';
 
+/// Opt-in source recovery for one surviving shelf. The shelf owns this
+/// registry; only running flights register, never an inventory of idle cards.
+class CardFlightSourceRegistry {
+  /// Check the whole current shelf, including entries that are not mounted.
+  CardFlightSourceRegistry(this._hasUniqueSource);
+
+  final bool Function(Object) _hasUniqueSource;
+  Set<_SourceWatch>? _watches;
+  bool _disposed = false;
+
+  _SourceWatch _watch(Object identity, CardFlight flight) {
+    final watch = _SourceWatch(
+      WeakReference(this),
+      identity,
+      flight,
+      canRecover: !_disposed && _hasUniqueSource(identity),
+    );
+    if (!_disposed) (_watches ??= <_SourceWatch>{}).add(watch);
+    return watch;
+  }
+
+  void _mounted(_OriginOpacity source, Object identity) {
+    final watches = _watches;
+    if (watches == null) return;
+    for (final watch in watches) {
+      if (watch.canRecover && watch.identity == identity) {
+        watch._candidate = WeakReference(source);
+      }
+    }
+  }
+
+  void _unbind(_OriginOpacity source) {
+    final watches = _watches;
+    if (watches == null) return;
+    for (final watch in watches) {
+      if (identical(watch.flight._source, source)) watch.flight._box = null;
+      if (identical(watch._candidate?.target, source)) watch._candidate = null;
+    }
+  }
+
+  void _remove(_SourceWatch watch) {
+    final watches = _watches;
+    if (watches == null) return;
+    watches.remove(watch);
+    if (watches.isEmpty) _watches = null;
+  }
+
+  void dispose() {
+    _disposed = true;
+    final watches = _watches;
+    _watches = null;
+    if (watches == null) return;
+    for (final watch in watches) {
+      final source = watch.flight._source;
+      watch.flight._box = null;
+      if (source is _OriginOpacity && identical(source._registry, this)) {
+        source._releaseBorrow();
+      }
+    }
+  }
+}
+
+class _SourceWatch {
+  _SourceWatch(
+    this._registry,
+    this.identity,
+    this.flight, {
+    required this.canRecover,
+  });
+
+  final WeakReference<CardFlightSourceRegistry> _registry;
+  final Object identity;
+  final CardFlight flight;
+  final bool canRecover;
+  WeakReference<_OriginOpacity>? _candidate;
+
+  void resolve() {
+    if (!canRecover || flight._source?.attached == true) return;
+    final registry = _registry.target;
+    final candidateRef = _candidate;
+    final candidate = candidateRef?.target;
+    if (registry != null &&
+        !registry._disposed &&
+        candidate != null &&
+        candidate.attached &&
+        identical(candidate._registry, registry) &&
+        candidate._identity == identity &&
+        registry._hasUniqueSource(identity)) {
+      flight._box = candidateRef;
+    }
+  }
+
+  void close() => _registry.target?._remove(this);
+}
+
 /// A passive paint boundary for one tappable card. There is no controller,
 /// listener, or opacity layer on any idle card. Its route borrows it only
 /// during a flight and holds no strong reference to this subtree.
 class CardFlightSource extends SingleChildRenderObjectWidget {
-  const CardFlightSource({super.key, required super.child});
+  const CardFlightSource({
+    super.key,
+    this.registry,
+    this.identity,
+    required super.child,
+  });
 
   CardFlightSource.builder({super.key, required WidgetBuilder builder})
-    : super(child: Builder(builder: builder));
+    : registry = null,
+      identity = null,
+      super(child: Builder(builder: builder));
+
+  final CardFlightSourceRegistry? registry;
+  final Object? identity;
 
   @override
-  RenderOpacity createRenderObject(BuildContext context) => _OriginOpacity();
+  RenderOpacity createRenderObject(BuildContext context) =>
+      _OriginOpacity()..bind(registry, identity);
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    covariant RenderOpacity renderObject,
+  ) => (renderObject as _OriginOpacity).bind(registry, identity);
 }
 
 // RenderOpacity already skips paint and semantics at zero, and updates just
@@ -47,6 +159,39 @@ class _FlightOwner {
 
 class _OriginOpacity extends _FlightOpacity {
   _FlightOwner? activeFlight;
+  CardFlightSourceRegistry? _registry;
+  Object? _identity;
+  int _binding = 0;
+
+  void bind(CardFlightSourceRegistry? registry, Object? identity) {
+    if (identical(registry, _registry) && identity == _identity) return;
+    _registry?._unbind(this);
+    _releaseBorrow();
+    _binding++;
+    _registry = registry;
+    _identity = identity;
+    if (attached && identity != null) registry?._mounted(this, identity);
+  }
+
+  void _releaseBorrow() {
+    final previousFlight = activeFlight;
+    if (previousFlight == null) return;
+    activeFlight = null;
+    opacity = 1;
+    previousFlight.refresh();
+  }
+
+  @override
+  void attach(PipelineOwner owner) {
+    super.attach(owner);
+    final identity = _identity;
+    if (identity != null) _registry?._mounted(this, identity);
+  }
+
+  _SourceWatch? watch(CardFlight flight) {
+    final identity = _identity;
+    return identity == null ? null : _registry?._watch(identity, flight);
+  }
 
   @override
   void markNeedsPaint() {
@@ -71,7 +216,7 @@ class _LiftedCard extends LeafRenderObjectWidget {
   const _LiftedCard(this.source, this.token)
     : super(key: const ValueKey('card-flight-lift'));
 
-  final WeakReference<RenderBox> source;
+  final CardFlight source;
   final _FlightOwner token;
 
   @override
@@ -82,7 +227,7 @@ class _LiftedCard extends LeafRenderObjectWidget {
 class _RenderLiftedCard extends RenderBox {
   _RenderLiftedCard(this.source, this.token);
 
-  final WeakReference<RenderBox> source;
+  final CardFlight source;
   final _FlightOwner token;
 
   @override
@@ -107,7 +252,7 @@ class _RenderLiftedCard extends RenderBox {
 
   @override
   void paint(PaintingContext context, Offset offset) {
-    final box = source.target;
+    final box = source._source;
     if (box is! _OriginOpacity || !box.attached || box.activeFlight != token) {
       return;
     }
@@ -342,9 +487,12 @@ bool _unchanged(_CardBounds previous, RenderBox source, RenderBox overlay) {
 /// can coexist. Holding a route must never keep its source list or images alive.
 class CardFlight {
   CardFlight._(RenderBox box, this.identity, this._reduced)
-    : _box = WeakReference(box);
+    : _box = WeakReference(box),
+      _binding = box is _OriginOpacity ? box._binding : 0;
 
-  final WeakReference<RenderBox> _box;
+  WeakReference<RenderBox>? _box;
+  RenderBox? get _source => _box?.target;
+  final int _binding;
   final Object? identity;
   final bool _reduced;
 
@@ -386,7 +534,14 @@ class CardFlight {
     final launch = Zone.current[CardFlight] as _Launch?;
     final flight = launch?.flight;
     if (launch != null) launch.flight = null;
-    return flight?._box.target?.attached == true ? flight : null;
+    final source = flight?._source;
+    if (source?.attached != true ||
+        (source is _OriginOpacity &&
+            (source._binding != flight!._binding ||
+                source._registry?._disposed == true))) {
+      return null;
+    }
+    return flight;
   }
 
   static MaterialPageRoute<T> route<T>({required WidgetBuilder builder}) {
@@ -800,11 +955,13 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
   _CardBounds? _origin;
   bool _checked = false;
   final _owner = _FlightOwner();
-  late final _liftedCard = _LiftedCard(flight._box, _owner);
+  late final _liftedCard = _LiftedCard(flight, _owner);
+  _SourceWatch? _sourceWatch;
   Rect? _lastClip;
   Rect? _lastFace;
   double _lastProgress = 1;
-  ({Rect clip, Rect face, double at, int? changedAt})? _redirect;
+  ({Rect clip, Rect face, double at, int? changedAt, _PageSpring? slot})?
+  _redirect;
 
   final _signal = _FlightSignal();
   late final _clipper = _PageClipper(_signal);
@@ -860,7 +1017,7 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
   (PageTransitionsTheme, Animation<double>, bool, AnimationStatus)? _shellKey;
 
   void _restoreCard() {
-    final box = flight._box.target;
+    final box = flight._source;
     if (box is _OriginOpacity && box.activeFlight == _owner) {
       box.activeFlight = null;
       box.opacity = 1;
@@ -905,17 +1062,41 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
     }
     if (_origin == null) _restoreCard();
     final previous = _lastClip;
+    // A Back interrupt can coincide with a reordered source. Zoom still
+    // has outward velocity. Do not freeze the clip at the last pose while
+    // waiting for the spring to turn around. Rebase the slot independently.
+    final turning =
+        !released &&
+        _origin != null &&
+        _releasedAt == null &&
+        _returnShift == null &&
+        _lastReturnUs == 0 &&
+        overlay.size.width == anchor.viewportWidth &&
+        overlay.size.height == anchor.viewportHeight &&
+        controller!.velocity > 0;
     _redirect = previous != null && _lastProgress > 0 && _lastProgress < 1
         ? (
-            clip: previous,
-            face: _lastFace ?? previous,
+            clip: turning ? anchor.visible : previous,
+            face: turning ? anchor.card : _lastFace ?? previous,
             at: _lastProgress,
+            slot: turning
+                ? _PageSpring(1, 0, 0, reverseTransitionDuration)
+                : null,
             // Layout publishes a new slot *after* the preceding build.
             // Include the elapsed time since that presented frame when
             // retargeting, even on a sparse or coalesced tail.
             changedAt: released || _origin == null ? null : _lastReturnUs,
           )
         : null;
+  }
+
+  @override
+  void install() {
+    super.install();
+    final source = flight._source;
+    if (!flight._reduced && source is _OriginOpacity) {
+      _sourceWatch = source.watch(flight);
+    }
   }
 
   // Navigator can remove the overlay on dismissal without building the
@@ -1024,6 +1205,9 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
       if (_pointer == null) _samples = null;
     }
     if (status == AnimationStatus.reverse && !_owner.returning) {
+      // A presented push already checked its origin. Resolve only at this
+      // Back boundary so a same-shelf remount can rebase the return.
+      if (_checked) _sourceWatch?.resolve();
       // Back interrupted the push. The same lift may still be mounted with
       // changes that arrived while its entry frame was held.
       _owner
@@ -1034,6 +1218,7 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
 
   @override
   void dispose() {
+    _sourceWatch?.close();
     controller?.removeStatusListener(_onFlightStatus);
     _signal.dispose();
     _restoreCard();
@@ -1095,10 +1280,11 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
     // Even an unchanged list index can move while the finger is down.
     // Resolve it once here, not on every update or settling frame.
     if (_checked) {
-      _checkReturnTarget(overlay, flight._box.target, released: true);
+      _checkReturnTarget(overlay, flight._source, released: true);
     } else {
       // Every pointer update and the release may precede the next frame.
-      _origin = CardFlight._bounds(overlay, flight._box.target);
+      _sourceWatch?.resolve();
+      _origin = CardFlight._bounds(overlay, flight._source);
       _checked = true;
     }
     final target = _origin?.visible;
@@ -1193,7 +1379,7 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
         !MediaQuery.disableAnimationsOf(context) &&
         overlay is RenderBox &&
         overlay.hasSize;
-    final source = moving ? flight._box.target : null;
+    var source = moving ? flight._source : null;
     if (!moving) {
       if (_checked) _restoreCard();
       _checked = false;
@@ -1204,6 +1390,12 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
       _redirect = null;
     } else if (!_checked) {
       _checked = true;
+      if (_owner.returning && _sourceWatch != null) {
+        // Bind at the start of Back, never in the middle of an active drag
+        // or return. A disappearing target still uses the existing fallback.
+        _sourceWatch!.resolve();
+        source = flight._source;
+      }
       _origin = CardFlight._bounds(overlay, source, tracking: _owner.returning);
     } else if (animation.status == AnimationStatus.reverse &&
         (_releasedAt != null || !popGestureInProgress)) {
@@ -1254,9 +1446,22 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
       }
       final screen = Offset.zero & size;
       var fraction = progress;
+      double? oldSlot;
       if (redirect != null) {
         final at = redirect.changedAt;
-        if (at == null || at == 0) {
+        final slot = redirect.slot;
+        if (slot != null) {
+          // For a zero-velocity spring q, the old slot, new slot and
+          // screen have weights q-p, 1-q and p. Since q'(0) == 0, the
+          // new target contributes no velocity at the interruption.
+          final time = controller!.lastElapsedDuration ?? Duration.zero;
+          final q = slot.x(
+            time.inMicroseconds / Duration.microsecondsPerSecond,
+          );
+          oldSlot = progress == 1
+              ? 0
+              : ((q - progress) / (1 - progress)).clamp(0.0, 1.0);
+        } else if (at == null || at == 0) {
           fraction = (progress / redirect.at).clamp(0.0, 1.0);
         } else {
           // An exponential tail may have only a fraction of a pixel left
@@ -1271,6 +1476,10 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
         }
       }
       Rect expand(Rect start, Rect? previous) {
+        if (oldSlot case final weight?) {
+          start = Rect.lerp(start, previous, weight)!;
+          previous = null;
+        }
         final expanded = Rect.lerp(start, previous ?? screen, fraction)!;
         return shift == Offset.zero ? expanded : expanded.shift(shift);
       }

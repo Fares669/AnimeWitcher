@@ -541,6 +541,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
       Key? railKey,
     }) => MediaHorizontalList(
       key: railKey,
+      flightShelfIdentity: key.value,
       title: title ?? sectionTitle,
       mediaList: items,
       highlightedWatching: watching,
@@ -582,6 +583,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
       rails.add(
         MediaHorizontalList(
           key: ValueKey<String>('home-mal-${ranking.name}'),
+          flightShelfIdentity: ranking,
           title: appText(context, english: english, arabic: arabic),
           mediaList: items,
           // Keep ranking data ready, but leave encoded poster warming to the
