@@ -1005,6 +1005,66 @@ void main() {
     );
   }
 
+  testWidgets('active level changes repaint the rail, not all controls', (
+    tester,
+  ) async {
+    await _prepare(tester);
+    final levels = _LevelDisplay();
+    final expanded = ValueNotifier(false);
+    addTearDown(expanded.dispose);
+    final player = mk.Player(platformPlayer: _InertPlayer()..tick(39));
+    try {
+      await _mount(
+        tester,
+        player,
+        _Phases(),
+        expanded: expanded,
+        levels: levels,
+      );
+      final controls = find.byType(AnimeWitcherPlayerControls);
+      tester.state<AnimeWitcherPlayerControlsState>(controls).showControls();
+      await tester.pumpAndSettle();
+      final chrome = tester.renderObject(controls);
+      final rail = find.byType(HotstarEdgeRail);
+      for (final brightness in [false, true]) {
+        levels.showLevel(brightness);
+        await tester.pump();
+        final surface = tester.renderObject(rail);
+        final painted = <RenderObject>[];
+        final previous = debugOnProfilePaint;
+        try {
+          debugOnProfilePaint = painted.add;
+          if (brightness) {
+            levels.syncDeviceBrightness(.72);
+          } else {
+            levels.syncDeviceVolume(.72);
+          }
+          await tester.pump(const Duration(milliseconds: 16));
+        } finally {
+          debugOnProfilePaint = previous;
+        }
+        expect(find.text('72%'), findsOneWidget);
+        expect(painted, contains(surface));
+        expect(painted, isNot(contains(chrome)));
+        final local = tester.renderObject<RenderRepaintBoundary>(
+          find.ancestor(of: rail, matching: find.byType(RepaintBoundary)).first,
+        );
+        expect(local.size, tester.getSize(rail));
+        final layer = local.debugLayer!;
+        expect(layer.attached, isTrue);
+
+        levels.dismissOSD();
+        await tester.pump();
+        expect(rail, findsNothing);
+        expect(layer.attached, isFalse);
+        expect(tester.renderObject(controls), same(chrome));
+      }
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await player.dispose();
+    }
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
   testWidgets('inline episode side rails stay clear of both chrome rows', (
     tester,
   ) async {

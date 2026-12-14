@@ -173,13 +173,17 @@ class PlayerOsdOverlay extends StatelessWidget {
               value: '${(level * 100).round()}%',
               textDirection: isEnglish ? TextDirection.ltr : TextDirection.rtl,
               child: ExcludeSemantics(
-                child: HotstarEdgeRail(
-                  inlinePortrait: inlinePortrait,
-                  icon: osdIcon,
-                  value: level,
-                  label: osdLabel,
-                  isBoosted: !isBrightness && level > 1,
-                  supportsVolumeBoost: supportsVolumeBoost,
+                // Keep live level paints off the stationary controls. The
+                // layer is only as large as the rail and leaves with it.
+                child: RepaintBoundary(
+                  child: HotstarEdgeRail(
+                    inlinePortrait: inlinePortrait,
+                    icon: osdIcon,
+                    value: level,
+                    label: osdLabel,
+                    isBoosted: !isBrightness && level > 1,
+                    supportsVolumeBoost: supportsVolumeBoost,
+                  ),
                 ),
               ),
             ),
