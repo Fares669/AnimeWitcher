@@ -115,9 +115,6 @@ class _ProviderSearchFilterDialogState
     super.initState();
     _initialDraft = _copyDraft(widget.initialValue);
     _category = widget.category;
-    if (_category != null) {
-      _optionsByCategory[_category!] = Future.value(widget.options);
-    }
   }
 
   Future<ProviderSearchFilterOptions> _optionsOf(String category) =>
@@ -425,6 +422,73 @@ class _ProviderSearchFilterDialogState
     );
   }
 
+  List<Widget> _summaryCards(
+    ProviderSearchFilterOptions options,
+    ProviderSearchFilters draft, {
+    required bool paintSurface,
+  }) => <Widget>[
+    if (options.statuses.isNotEmpty)
+      _FilterCard(
+        paintSurface: paintSurface,
+        key: const ValueKey<String>('filterCard-status'),
+        title: _t('Status', 'الحالة'),
+        child: _ChipWrap(
+          values: options.statuses,
+          selected: draft.statuses,
+          onToggle: (value) =>
+              _toggle(draft.statuses, value, single: options.singleSelection),
+        ),
+      ),
+    if (options.types.isNotEmpty)
+      _FilterCard(
+        paintSurface: paintSurface,
+        key: const ValueKey<String>('filterCard-type'),
+        title: _t('Type', 'النوع'),
+        child: _ChipWrap(
+          values: options.types,
+          selected: draft.types,
+          onToggle: (value) =>
+              _toggle(draft.types, value, single: options.singleSelection),
+        ),
+      ),
+    if (options.seasons.isNotEmpty)
+      _FilterCard(
+        paintSurface: paintSurface,
+        key: const ValueKey<String>('filterCard-season'),
+        title: _t('Season', 'الموسم'),
+        note: _seasonRequiresYear(options)
+            ? _t('Choose a year with the season', 'اختر سنة مع الموسم')
+            : null,
+        child: _ChipWrap(
+          values: options.seasons,
+          selected: draft.seasons,
+          onToggle: (value) => _toggle(draft.seasons, value, single: true),
+        ),
+      ),
+    if (options.countries.isNotEmpty)
+      _FilterCard(
+        paintSurface: paintSurface,
+        key: const ValueKey<String>('filterCard-country'),
+        title: _t('Country of origin', 'بلد المنشأ'),
+        child: _ChipWrap(
+          values: options.countries,
+          selected: draft.countries,
+          onToggle: (value) => _toggle(draft.countries, value, single: true),
+        ),
+      ),
+    if (options.ageRatings.isNotEmpty)
+      _FilterCard(
+        paintSurface: paintSurface,
+        key: const ValueKey<String>('filterCard-age'),
+        title: _t('Age rating', 'التصنيف العمري'),
+        child: _ChipWrap(
+          values: options.ageRatings,
+          selected: draft.ageRatings,
+          onToggle: (value) => _toggle(draft.ageRatings, value),
+        ),
+      ),
+  ];
+
   /// The small groups two to a row where there is room, then year and
   /// genres the full width: their lists are long.
   Widget _cards(
@@ -435,63 +499,6 @@ class _ProviderSearchFilterDialogState
     final draft = _draft;
     final allYears = _expanded('year');
     final allTags = _expanded('tags');
-    final small = <Widget>[
-      if (options.statuses.isNotEmpty)
-        _FilterCard(
-          key: const ValueKey<String>('filterCard-status'),
-          title: _t('Status', 'الحالة'),
-          child: _ChipWrap(
-            values: options.statuses,
-            selected: draft.statuses,
-            onToggle: (value) =>
-                _toggle(draft.statuses, value, single: options.singleSelection),
-          ),
-        ),
-      if (options.types.isNotEmpty)
-        _FilterCard(
-          key: const ValueKey<String>('filterCard-type'),
-          title: _t('Type', 'النوع'),
-          child: _ChipWrap(
-            values: options.types,
-            selected: draft.types,
-            onToggle: (value) =>
-                _toggle(draft.types, value, single: options.singleSelection),
-          ),
-        ),
-      if (options.seasons.isNotEmpty)
-        _FilterCard(
-          key: const ValueKey<String>('filterCard-season'),
-          title: _t('Season', 'الموسم'),
-          note: _seasonRequiresYear(options)
-              ? _t('Choose a year with the season', 'اختر سنة مع الموسم')
-              : null,
-          child: _ChipWrap(
-            values: options.seasons,
-            selected: draft.seasons,
-            onToggle: (value) => _toggle(draft.seasons, value, single: true),
-          ),
-        ),
-      if (options.countries.isNotEmpty)
-        _FilterCard(
-          key: const ValueKey<String>('filterCard-country'),
-          title: _t('Country of origin', 'بلد المنشأ'),
-          child: _ChipWrap(
-            values: options.countries,
-            selected: draft.countries,
-            onToggle: (value) => _toggle(draft.countries, value, single: true),
-          ),
-        ),
-      if (options.ageRatings.isNotEmpty)
-        _FilterCard(
-          key: const ValueKey<String>('filterCard-age'),
-          title: _t('Age rating', 'التصنيف العمري'),
-          child: _ChipWrap(
-            values: options.ageRatings,
-            selected: draft.ageRatings,
-            onToggle: (value) => _toggle(draft.ageRatings, value),
-          ),
-        ),
-    ];
     final viewport = MediaQuery.sizeOf(context);
     final nominalYearColumns =
         appLayoutsAvailable(context) || viewport.width > viewport.height
@@ -506,6 +513,7 @@ class _ProviderSearchFilterDialogState
         final textScaler = MediaQuery.textScalerOf(context);
         final largeType = textScaler.scale(12.5) > 16.25;
         final twoColumns = width >= (largeType ? 520 : 330);
+        final small = _summaryCards(options, draft, paintSurface: !twoColumns);
         // Preserve the five/ten-column layout at normal sizes. Reserve enough
         // width for four digits, both chip insets and the 6dp inter-cell gap.
         final minimumYearWidth = textScaler.scale(12.5) * 2.8 + 28;
@@ -536,19 +544,9 @@ class _ProviderSearchFilterDialogState
                   padding: EdgeInsets.only(
                     bottom: i + 2 < small.length ? 8 : 0,
                   ),
-                  child: IntrinsicHeight(
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        Expanded(child: small[i]),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: i + 1 < small.length
-                              ? small[i + 1]
-                              : const SizedBox.shrink(),
-                        ),
-                      ],
-                    ),
+                  child: _FilterCardPair(
+                    first: small[i],
+                    second: i + 1 < small.length ? small[i + 1] : null,
                   ),
                 )
             else
@@ -774,19 +772,20 @@ class _ProviderSearchFilterDialogState
     final viewport = MediaQuery.sizeOf(context);
     // A phone gets the whole screen; anything larger a tall window.
     final phone = viewport.shortestSide < 600;
+    final category = _category;
+    // The opening category already arrived before the route was shown. A
+    // completed Future here would rebuild the same cards again on completion.
+    final hasInitialOptions = category == null || category == widget.category;
 
     final body = Material(
       color: colors.surface,
       child: FutureBuilder<ProviderSearchFilterOptions>(
         // Picking a category loads its filters once; the cards wait for
         // them rather than showing the last category's.
-        key: ValueKey<String?>(_category),
-        future: _category == null ? null : _optionsOf(_category!),
-        initialData: _category == widget.category ? widget.options : null,
+        key: ValueKey<String?>(category),
+        future: hasInitialOptions ? null : _optionsOf(category),
         builder: (context, snapshot) {
-          // A dialog without categories already has its options. Do not
-          // resubscribe to an immediately completed Future after each chip.
-          final options = _category == null ? widget.options : snapshot.data;
+          final options = hasInitialOptions ? widget.options : snapshot.data;
           _shownOptions = options;
           // A projection already contains every valid selected tag, even
           // when those tags are beyond the collapsed preview. Count from
@@ -910,6 +909,13 @@ Future<ProviderSearchFilters?> showProviderSearchFilterSheet({
 }) {
   final media = MediaQuery.of(context);
   final height = media.size.height - media.padding.top;
+  // Drag start/end rebuilds BottomSheet, and each movement shifts its paint.
+  // Keep the content stable through both; Builder still tracks route theme
+  // and locale changes in its own context.
+  final surface = SizedBox(
+    height: height,
+    child: RepaintBoundary(child: Builder(builder: builder)),
+  );
   return showModalBottomSheet<ProviderSearchFilters>(
     context: context,
     isScrollControlled: true,
@@ -917,8 +923,52 @@ Future<ProviderSearchFilters?> showProviderSearchFilterSheet({
     backgroundColor: Colors.transparent,
     barrierColor: Colors.black.withValues(alpha: 0.5),
     constraints: const BoxConstraints(),
-    builder: (context) => SizedBox(height: height, child: builder(context)),
+    builder: (_) => surface,
   );
+}
+
+BoxDecoration _filterCardSurface(ColorScheme colors) => BoxDecoration(
+  color: colors.surfaceContainerHigh,
+  borderRadius: BorderRadius.circular(16),
+);
+
+/// Keep paired surfaces the same height without measuring the chips twice.
+class _FilterCardPair extends StatelessWidget {
+  const _FilterCardPair({required this.first, required this.second});
+
+  final Widget first;
+  final Widget? second;
+
+  @override
+  Widget build(BuildContext context) {
+    final surface = _filterCardSurface(Theme.of(context).colorScheme);
+    return Stack(
+      children: [
+        Positioned.fill(
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Expanded(child: DecoratedBox(decoration: surface)),
+              const SizedBox(width: 8),
+              Expanded(
+                child: second == null
+                    ? const SizedBox.shrink()
+                    : DecoratedBox(decoration: surface),
+              ),
+            ],
+          ),
+        ),
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(child: first),
+            const SizedBox(width: 8),
+            Expanded(child: second ?? const SizedBox.shrink()),
+          ],
+        ),
+      ],
+    );
+  }
 }
 
 /// One group of choices on its own card, a title above, "multiple" beside
@@ -930,12 +980,14 @@ class _FilterCard extends StatelessWidget {
     required this.child,
     this.multiple = false,
     this.note,
+    this.paintSurface = true,
   });
 
   final String title;
   final Widget child;
   final bool multiple;
   final String? note;
+  final bool paintSurface;
 
   @override
   Widget build(BuildContext context) {
@@ -944,10 +996,7 @@ class _FilterCard extends StatelessWidget {
 
     return Container(
       padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
-      decoration: BoxDecoration(
-        color: colors.surfaceContainerHigh,
-        borderRadius: BorderRadius.circular(16),
-      ),
+      decoration: paintSurface ? _filterCardSurface(colors) : null,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
