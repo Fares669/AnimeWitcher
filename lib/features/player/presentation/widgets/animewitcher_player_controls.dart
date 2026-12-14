@@ -2504,6 +2504,7 @@ class AnimeWitcherPlayerControlsState
                       child: Stack(
                         children: [
                           SkipSegmentOverlay(
+                            inEpisodeHeader: inlinePortrait,
                             focusNode: _skipFocusNode,
                             onActiveSegmentChanged: (active) {
                               // Only the scrubber's key handler reads this;

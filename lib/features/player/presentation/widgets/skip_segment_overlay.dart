@@ -10,6 +10,7 @@ import '../../../../l10n/generated/app_localizations.dart';
 import '../../../skip/data/skip_service.dart';
 import '../player_controller.dart';
 import '../../../settings/presentation/player_settings_provider.dart';
+import 'episode_startup_artwork.dart';
 import 'player_prompt_placement.dart';
 import 'player_key_activation.dart';
 
@@ -23,6 +24,7 @@ class SkipSegmentOverlay extends ConsumerStatefulWidget {
   final List<SkipSegment> skipSegments;
   final bool isTv;
   final bool controlsVisible;
+  final bool inEpisodeHeader;
   final VoidCallback? onFocusReturned;
   final FocusNode? focusNode;
   final ValueChanged<bool>? onActiveSegmentChanged;
@@ -34,6 +36,7 @@ class SkipSegmentOverlay extends ConsumerStatefulWidget {
     this.videoViewController,
     this.isTv = false,
     this.controlsVisible = false,
+    this.inEpisodeHeader = false,
     this.onFocusReturned,
     this.focusNode,
     this.onActiveSegmentChanged,
@@ -300,8 +303,17 @@ class _SkipSegmentOverlayState extends ConsumerState<SkipSegmentOverlay> {
     final size = MediaQuery.sizeOf(context);
     final isCompact = size.shortestSide < 600;
 
+    // Use the same safe, settled width as the native target. Listening to
+    // animated constraints here would rebuild the prompt on every resize.
+    final headerWidth = widget.inEpisodeHeader
+        ? context
+                  .dependOnInheritedWidgetOfExactType<EpisodeArtworkViewport>()
+                  ?.width ??
+              size.width
+        : null;
     return PlayerPromptPlacement(
       isTv: widget.isTv,
+      episodeHeaderWidth: headerWidth,
       child: AnimatedSwitcher(
         duration: MediaQuery.disableAnimationsOf(context)
             ? Duration.zero
@@ -327,7 +339,7 @@ class _SkipSegmentOverlayState extends ConsumerState<SkipSegmentOverlay> {
             opacity: animation,
             child: SlideTransition(
               position: Tween<Offset>(
-                begin: const Offset(0.15, 0),
+                begin: Offset(widget.inEpisodeHeader ? .05 : .15, 0),
                 end: Offset.zero,
               ).animate(animation),
               child: child,
@@ -349,6 +361,7 @@ class _SkipSegmentOverlayState extends ConsumerState<SkipSegmentOverlay> {
                   isTv: widget.isTv,
                   isCompact: isCompact,
                   controlsVisible: widget.controlsVisible,
+                  episodeHeaderWidth: headerWidth,
                   onPressed: () => _handleSkip(activeSegment),
                 ),
               )
@@ -366,6 +379,7 @@ class SkipPill extends StatelessWidget {
   final bool isTv;
   final bool isCompact;
   final bool controlsVisible;
+  final double? episodeHeaderWidth;
   final VoidCallback onPressed;
 
   const SkipPill({
@@ -375,6 +389,7 @@ class SkipPill extends StatelessWidget {
     required this.isTv,
     required this.isCompact,
     required this.controlsVisible,
+    this.episodeHeaderWidth,
     required this.onPressed,
   });
 
@@ -386,6 +401,26 @@ class SkipPill extends StatelessWidget {
         ? Duration.zero
         : const Duration(milliseconds: 150);
 
+    final inEpisodeHeader = episodeHeaderWidth != null;
+    final corner =
+        inEpisodeHeader &&
+        episodeHeaderWidth! < PlayerPromptPlacement.cornerBreakpoint;
+    final text = Text(
+      corner ? label.replaceFirst(' ', '\n') : label,
+      semanticsLabel: corner ? label : null,
+      textAlign: corner ? TextAlign.center : null,
+      textDirection: Bidi.startsWithRtl(label)
+          ? TextDirection.rtl
+          : TextDirection.ltr,
+      style: TextStyle(
+        color: Colors.white,
+        fontSize: isCompact ? 13 : 15,
+        fontWeight: FontWeight.w800,
+      ),
+    );
+    final message = inEpisodeHeader
+        ? FittedBox(fit: BoxFit.scaleDown, child: text)
+        : text;
     return FocusTraversalGroup(
       child: Focus(
         focusNode: focusNode,
@@ -395,15 +430,27 @@ class SkipPill extends StatelessWidget {
         child: Builder(
           builder: (context) {
             final isFocused = Focus.of(context).hasFocus;
+            final border = Border.all(
+              color: isFocused
+                  ? Theme.of(context).colorScheme.primary
+                  : Colors.white.withValues(alpha: 0.22),
+              width: isFocused ? 2 : 1,
+            );
             return AnimatedScale(
               scale: isFocused ? 1.04 : 1.0,
               duration: focusMotion,
               curve: Curves.easeOut,
               child: AnimatedContainer(
                 duration: focusMotion,
+                // The header has exactly 48dp. Paint its focus ring over the
+                // fill rather than consuming the button’s touch area.
+                foregroundDecoration: inEpisodeHeader
+                    ? BoxDecoration(borderRadius: borderRadius, border: border)
+                    : null,
                 decoration: BoxDecoration(
                   borderRadius: borderRadius,
-                  boxShadow: isFocused
+                  // Keep focus paint inside the status-safe header.
+                  boxShadow: isFocused && !inEpisodeHeader
                       ? [
                           BoxShadow(
                             color: Theme.of(context).colorScheme.primary
@@ -421,12 +468,7 @@ class SkipPill extends StatelessWidget {
                       // Keep the small white label legible on a bright frame.
                       color: Colors.black.withValues(alpha: 0.60),
                       borderRadius: borderRadius,
-                      border: Border.all(
-                        color: isFocused
-                            ? Theme.of(context).colorScheme.primary
-                            : Colors.white.withValues(alpha: 0.22),
-                        width: isFocused ? 2 : 1,
-                      ),
+                      border: inEpisodeHeader ? null : border,
                     ),
                     child: InkWell(
                       borderRadius: borderRadius,
@@ -437,36 +479,34 @@ class SkipPill extends StatelessWidget {
                       focusColor: Theme.of(context).colorScheme.primary
                           .withValues(alpha: 0.24),
                       child: ConstrainedBox(
-                        constraints: BoxConstraints(minHeight: buttonHeight),
+                        constraints: BoxConstraints(
+                          minHeight: buttonHeight,
+                          minWidth: inEpisodeHeader ? 48 : 0,
+                        ),
                         child: Padding(
-                          padding: EdgeInsets.symmetric(
-                            horizontal: isCompact ? 14 : 18,
-                            vertical: 8,
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              const Icon(
-                                Icons.skip_next_rounded,
-                                color: Colors.white,
-                                size: 20,
-                              ),
-                              SizedBox(width: isCompact ? 6 : 8),
-                              Flexible(
-                                child: Text(
-                                  label,
-                                  textDirection: Bidi.startsWithRtl(label)
-                                      ? TextDirection.rtl
-                                      : TextDirection.ltr,
-                                  style: TextStyle(
-                                    color: Colors.white,
-                                    fontSize: isCompact ? 13 : 15,
-                                    fontWeight: FontWeight.w800,
-                                  ),
+                          padding: inEpisodeHeader
+                              ? EdgeInsets.symmetric(
+                                  horizontal: corner ? 4 : 10,
+                                  vertical: 4,
+                                )
+                              : EdgeInsets.symmetric(
+                                  horizontal: isCompact ? 14 : 18,
+                                  vertical: 8,
                                 ),
-                              ),
-                            ],
-                          ),
+                          child: corner
+                              ? message
+                              : Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    const Icon(
+                                      Icons.skip_next_rounded,
+                                      color: Colors.white,
+                                      size: 20,
+                                    ),
+                                    SizedBox(width: isCompact ? 6 : 8),
+                                    Flexible(child: message),
+                                  ],
+                                ),
                         ),
                       ),
                     ),

@@ -16,8 +16,10 @@ import 'package:animewitcher/features/player/presentation/widgets/player_control
 import 'package:animewitcher/features/player/presentation/widgets/player_ltr.dart';
 import 'package:animewitcher/features/player/presentation/widgets/player_settings_panel.dart';
 import 'package:animewitcher/features/player/presentation/widgets/player_stream_widgets.dart';
+import 'package:animewitcher/features/player/presentation/widgets/skip_segment_overlay.dart';
 import 'package:animewitcher/features/settings/presentation/general_settings_provider.dart';
 import 'package:animewitcher/features/settings/presentation/player_settings_provider.dart';
+import 'package:animewitcher/features/skip/data/skip_service.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/shared/widgets/app_back_button.dart';
 import 'package:animewitcher/shared/widgets/app_page_header.dart';
@@ -45,6 +47,15 @@ const _still = Color(0xff6d5973);
 
 class _InertPlayer extends mk.PlatformPlayer {
   _InertPlayer() : super(configuration: const mk.PlayerConfiguration());
+
+  void tick(int seconds) {
+    final position = Duration(seconds: seconds);
+    state = state.copyWith(
+      duration: const Duration(minutes: 2),
+      position: position,
+    );
+    positionController.add(position);
+  }
 }
 
 class _LocalSettings extends PlayerSettingsNotifier {
@@ -153,6 +164,20 @@ class _Series extends _Phases {
 
 class _SeekSpy extends _Series {
   final jumps = <int>[];
+  final skips = <Duration>[];
+
+  void showRecap() {
+    state = state.copyWith(
+      skipSegments: [
+        SkipSegment(startTime: 30, endTime: 60, type: SkipType.recap),
+      ],
+    );
+  }
+
+  @override
+  Future<void> seekTo(Duration position, {bool fast = false}) async {
+    skips.add(position);
+  }
 
   @override
   PlayerState build() =>
@@ -313,6 +338,80 @@ Future<void> _mount(
 }
 
 void main() {
+  for (final width in [320.0, 428.0]) {
+    testWidgets(
+      'a live recap keeps the inline transport usable at ${width}dp',
+      (tester) async {
+        await _prepare(tester);
+        tester.view.physicalSize = Size(width, width * 2);
+        if (width == 320) {
+          tester.platformDispatcher.textScaleFactorTestValue = 2;
+          addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+        }
+        final backend = _InertPlayer()..tick(18);
+        final player = mk.Player(platformPlayer: backend);
+        final spy = _SeekSpy();
+        final expanded = ValueNotifier(false);
+        addTearDown(expanded.dispose);
+        try {
+          await _mount(tester, player, spy, expanded: expanded);
+          spy.showRecap();
+          await tester.pump();
+          final controls = find.byType(AnimeWitcherPlayerControls);
+          tester
+              .state<AnimeWitcherPlayerControlsState>(controls)
+              .showControls();
+          await tester.pumpAndSettle();
+          backend.tick(35);
+          await tester.pump();
+          await tester.pump();
+          final skip = find.descendant(
+            of: find.byType(SkipPill),
+            matching: find.byType(InkWell),
+          );
+          final forward = find.byTooltip('تقديم 10 ثوانٍ');
+          for (final ms in [65, 236]) {
+            await tester.pump(Duration(milliseconds: ms));
+            final box = tester.getRect(skip);
+            final frame = tester.getRect(find.byKey(_frame));
+            expect(frame.intersect(box), box);
+            expect(box.height, greaterThanOrEqualTo(48));
+            for (final other in [
+              find.descendant(
+                of: controls,
+                matching: find.byType(AppBackButton),
+              ),
+              find.byType(PlayerPlayPauseButton),
+              forward,
+              find.byTooltip('إرجاع 10 ثوانٍ'),
+              find.byType(PlayerProgressBar),
+            ]) {
+              expect(
+                box.overlaps(tester.getRect(other)),
+                isFalse,
+                reason: other.toString(),
+              );
+            }
+            await tester.tap(forward.hitTestable());
+            await tester.pump();
+          }
+          expect(spy.jumps, [10, 10]);
+          expect(spy.skips, isEmpty);
+          await tester.tap(skip.hitTestable());
+          await tester.pump();
+          await tester.tap(skip.hitTestable());
+          await tester.pump();
+          expect(spy.skips, [const Duration(minutes: 1)]);
+          expect(spy.jumps, [10, 10]);
+        } finally {
+          await tester.pumpWidget(const SizedBox.shrink());
+          await player.dispose();
+        }
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+    );
+  }
+
   testWidgets(
     'the inline seek animation passes repeated taps to both buttons',
     (tester) async {

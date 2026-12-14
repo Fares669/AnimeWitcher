@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
+import '../../../../shared/widgets/app_back_button.dart';
 import 'hotstar_player_style.dart';
 
 /// Where the prompt should sit vertically.
@@ -16,11 +17,16 @@ class PlayerPromptPlacement extends StatelessWidget {
     required this.child,
     this.isTv = false,
     this.alignment = PromptVerticalAlignment.bottom,
+    this.episodeHeaderWidth,
   });
 
   final Widget child;
   final bool isTv;
   final PromptVerticalAlignment alignment;
+
+  /// The final inline video width, already inset by the episode stage.
+  final double? episodeHeaderWidth;
+  static const cornerBreakpoint = 360.0;
 
   @override
   Widget build(BuildContext context) {
@@ -29,6 +35,23 @@ class PlayerPromptPlacement extends StatelessWidget {
     final edge = isTv
         ? HotstarPlayerStyle.tvEdgeInset
         : HotstarPlayerStyle.edgeInset;
+    if (episodeHeaderWidth case final width?) {
+      // The inline 16:9 player leaves its header empty to the right of
+      // Back. Below 360dp even the top of Play reaches into this row.
+      final narrow = width < cornerBreakpoint;
+      const afterBack =
+          AppBackButton.artworkInset + AppBackButton.defaultSize + 12;
+      // Play has an 86dp hit box; reserve a few more dp for focus scale.
+      final left = narrow ? width / 2 + 46 : afterBack;
+      return Positioned(
+        top: padding.top + (narrow ? 1 : 4),
+        height: 48,
+        left: padding.left + left,
+        // Leave headroom for the entrance slide and keyboard focus scale.
+        right: padding.right + (narrow ? 10 : width * .07),
+        child: Align(alignment: Alignment.centerRight, child: child),
+      );
+    }
     final center = alignment == PromptVerticalAlignment.center;
     final bottom = center
         ? padding.bottom
