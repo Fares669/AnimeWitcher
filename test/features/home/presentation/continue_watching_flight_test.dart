@@ -28,7 +28,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart' show defaultTargetPlatform, listEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart'
-    show OffsetLayer, RenderOpacity, RenderRepaintBoundary;
+    show OffsetLayer, RenderOpacity, RenderRepaintBoundary, RenderTransform;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
@@ -613,10 +613,10 @@ void main() {
         expect(t.renderObject<RenderOpacity>(_face(_title)).opacity, 1);
         expect(find.byKey(const ValueKey('card-flight-lift')), findsNothing);
       }
-      final page = t.widget<Transform>(
+      final page = t.renderObject<RenderTransform>(
         find.byKey(const ValueKey('card-flight-page')),
       );
-      expect((page.child! as Opacity).opacity, 0);
+      expect((page.child! as RenderOpacity).opacity, 0);
       await _expectLanding(
         t,
         t.getRect(_face(_title)),

@@ -25,10 +25,8 @@ final _clip = find.byKey(const ValueKey('card-flight-clip'));
 RRect? _geometry(WidgetTester tester) =>
     tester.widget<ClipRRect>(_clip).clipper?.getClip(tester.getSize(_clip));
 
-RenderOpacity _pageOpacity(WidgetTester tester) {
-  final transform = tester.widget<Transform>(_incoming);
-  return tester.renderObject<RenderOpacity>(find.byWidget(transform.child!));
-}
+RenderOpacity _pageOpacity(WidgetTester tester) =>
+    tester.renderObject<RenderTransform>(_incoming).child! as RenderOpacity;
 
 class _PaintProbe extends CustomPainter {
   _PaintProbe(this.onPaint);
@@ -383,6 +381,57 @@ void main() {
     variant: TargetPlatformVariant.only(TargetPlatform.iOS),
   );
 
+  testWidgets('a moving projection refreshes layer and hit coordinates', (
+    tester,
+  ) async {
+    const marker = ValueKey('page-hit-target');
+    final deck = _Deck();
+    await deck.mount(
+      tester,
+      pageBody: const Center(
+        child: AnnotatedRegion<int>(
+          value: 17,
+          child: Listener(
+            key: marker,
+            behavior: HitTestBehavior.opaque,
+            child: SizedBox.square(dimension: 32),
+          ),
+        ),
+      ),
+    );
+    await deck.enter(tester);
+    await tester.pump(const Duration(milliseconds: 110));
+    final projection = tester.renderObject<RenderTransform>(_incoming);
+    final target = tester.renderObject<RenderBox>(find.byKey(marker));
+    final layer = projection.debugLayer! as TransformLayer;
+    final first = layer.transform!;
+    final saved = Matrix4.copy(first);
+    Offset center() => target.localToGlobal(
+      target.size.center(Offset.zero),
+      ancestor: projection,
+    );
+    bool hit(Offset point) {
+      final result = BoxHitTestResult();
+      projection.hitTest(result, position: point);
+      return result.path.any((entry) => entry.target == target);
+    }
+
+    final a = center();
+    expect(layer.find<int>(a), 17); // Prime the layer's cached inverse.
+    expect(hit(a), isTrue);
+    await tester.pump(const Duration(milliseconds: 100));
+    final b = center();
+    expect((b - a).distance, greaterThan(32));
+    expect(projection.debugLayer, same(layer));
+    expect(first, saved);
+    expect(layer.transform, isNot(same(first)));
+    expect(layer.find<int>(a), isNull);
+    expect(layer.find<int>(b), 17);
+    expect(hit(a), isFalse);
+    expect(hit(b), isTrue);
+    await tester.pumpAndSettle();
+  });
+
   testWidgets('card flight restores the origin if a route vanishes mid-push', (
     tester,
   ) async {
@@ -421,12 +470,30 @@ void main() {
       expect(_geometry(tester)!.tlRadiusX, greaterThan(0));
       // The first presented frame must leave the tapped card intact. A
       // destination without decoded artwork must not flash over it.
-      double pageTop() {
-        final transform = tester.widget<Transform>(_incoming);
-        return transform.transform.getTranslation().y;
+      final projection = tester.renderObject<RenderTransform>(_incoming);
+      final page = _pageOpacity(tester);
+      void expectProjection(Rect rect) {
+        expect(
+          tester.renderObject<RenderTransform>(_incoming),
+          same(projection),
+        );
+        expect(projection.child, same(page));
+        expect(projection.transformHitTests, isTrue);
+        final actual = Matrix4.identity();
+        projection.applyPaintTransform(page, actual);
+        final sx = rect.width / _viewport.width;
+        final sy = rect.height / _viewport.height;
+        final scale = sx > sy ? sx : sy;
+        final expected = Matrix4.diagonal3Values(scale, scale, 1)
+          ..setTranslationRaw(
+            rect.center.dx - _viewport.width * scale / 2,
+            rect.top,
+            0,
+          );
+        expect(actual.storage, orderedEquals(expected.storage));
       }
 
-      expect(pageTop(), closeTo(start.top, 0.01));
+      expectProjection(start);
       expect(_pageOpacity(tester).opacity, 0);
       final originBuilds = deck.origins;
       final pageBuilds = deck.builds;
@@ -437,7 +504,7 @@ void main() {
         final rect = _geometry(tester)!.outerRect;
         expect(rect.width, inExclusiveRange(start.width, _viewport.width));
         expect(rect.height, inExclusiveRange(start.height, _viewport.height));
-        expect(pageTop(), closeTo(rect.top, 0.01));
+        expectProjection(rect);
       }
       final halfway = _geometry(tester)!;
       expect(halfway.width, closeTo((start.width + _viewport.width) / 2, 0.3));
@@ -447,10 +514,12 @@ void main() {
       await tester.pumpAndSettle();
       expect(tester.element(find.byKey(_page)), same(pageElement));
       expect(_geometry(tester), isNull);
+      expectProjection(Offset.zero & _viewport);
       await tester.binding.handlePopRoute();
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 125));
       expect(_geometry(tester)!.outerRect, halfway.outerRect);
+      expectProjection(halfway.outerRect);
       await tester.pump(const Duration(milliseconds: 123));
       expect(_lift, findsOneWidget);
       final face = await _pixel(tester, start.center);

@@ -117,6 +117,59 @@ class _RenderLiftedCard extends RenderBox {
   }
 }
 
+// Only the page translation and uniform scale vary during a flight. Feed
+// those scalars to the mounted RenderTransform so a moving frame neither
+// allocates a Matrix4 here nor copies one via RenderTransform.transform.
+// Leave clipping, pointer gates and the Navigator's current child intact.
+class _PageProjection extends SingleChildRenderObjectWidget {
+  const _PageProjection({
+    required this.x,
+    required this.y,
+    required this.scale,
+    required super.child,
+  }) : super(key: const ValueKey('card-flight-page'));
+
+  final double x;
+  final double y;
+  final double scale;
+
+  @override
+  _RenderPageProjection createRenderObject(BuildContext context) =>
+      _RenderPageProjection(Directionality.maybeOf(context))
+        ..project(x, y, scale);
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    _RenderPageProjection renderObject,
+  ) {
+    renderObject
+      ..textDirection = Directionality.maybeOf(context)
+      ..project(x, y, scale);
+  }
+}
+
+class _RenderPageProjection extends RenderTransform {
+  _RenderPageProjection(TextDirection? direction)
+    : super(transform: Matrix4.identity(), textDirection: direction);
+
+  double _x = 0;
+  double _y = 0;
+  double _scale = 1;
+
+  void project(double x, double y, double factor) {
+    if (x == _x && y == _y && factor == _scale) return;
+    _x = x;
+    _y = y;
+    _scale = factor;
+    // Reset each time: composing deltas would drift across an interrupted
+    // gesture. These methods update paint, hit testing and semantics together.
+    setIdentity();
+    if (x != 0 || y != 0) translate(x, y);
+    if (factor != 1) scale(factor, factor, 1);
+  }
+}
+
 class _PageFade extends Opacity {
   const _PageFade({required super.opacity, required super.child});
 
@@ -618,7 +671,9 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
 
     // Always retain exactly the same child tree, even at rest. In particular
     // a player must not detach its video surface when the transition settles.
-    final matrix = Matrix4.identity();
+    var pageX = 0.0;
+    var pageY = 0.0;
+    var pageScale = 1.0;
     RRect? clip;
     Widget? lift;
     var incoming = 1.0;
@@ -723,14 +778,9 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
       } else {
         _restoreCard();
       }
-      matrix
-        ..translateByDouble(
-          rect.center.dx - size.width * scale / 2,
-          rect.top,
-          0,
-          1,
-        )
-        ..scaleByDouble(scale, scale, 1, 1);
+      pageX = rect.center.dx - size.width * scale / 2;
+      pageY = rect.top;
+      pageScale = scale;
       clip = RRect.fromRectAndRadius(rect, Radius.circular(12 * (1 - shown)));
     }
     final content = ClipRRect(
@@ -742,9 +792,10 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
         clipBehavior: Clip.none,
         children: [
           ?lift,
-          Transform(
-            key: const ValueKey('card-flight-page'),
-            transform: matrix,
+          _PageProjection(
+            x: pageX,
+            y: pageY,
+            scale: pageScale,
             child: _PageFade(opacity: incoming, child: child),
           ),
         ],
