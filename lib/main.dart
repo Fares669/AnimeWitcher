@@ -36,6 +36,7 @@ import 'package:animewitcher/l10n/generated/app_localizations.dart';
 
 import 'core/providers/locale_provider.dart';
 import 'core/providers/device_info_provider.dart';
+import 'shared/widgets/app_fps_meter.dart';
 import 'shared/widgets/loading_indicator.dart';
 import 'features/settings/presentation/general_settings_provider.dart';
 import 'core/account/account_providers.dart';
@@ -669,7 +670,7 @@ class _MyAppState extends ConsumerState<MyApp>
         if (!kIsWeb && Platform.isIOS) {
           result = _IosKeyboardEdgeSwipeDismiss(child: result);
         }
-        return M3ToastOverlay(child: result);
+        return AppFpsLayer(child: M3ToastOverlay(child: result));
       },
     );
 

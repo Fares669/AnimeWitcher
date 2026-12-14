@@ -19,6 +19,7 @@ import '../../../core/extensions/providers/animewitcher_native_provider.dart';
 import '../../../core/utils/layout_constants.dart';
 import '../../../core/utils/window_controls_inset.dart';
 import '../../../core/providers/anime_data_source_settings_provider.dart';
+import '../../../core/providers/display_fps_provider.dart';
 import '../../../core/theme/theme_provider.dart';
 
 import 'widgets/settings_widgets.dart';
@@ -311,6 +312,26 @@ class _SettingsSectionView extends ConsumerWidget {
             ),
           ),
           AppLanguageSettingsTile(routeContext: routeContext),
+          Consumer(
+            builder: (context, rowRef, _) => SettingsToggleTile(
+              key: const ValueKey('settings-display-fps'),
+              icon: Icons.speed_rounded,
+              title: appText(
+                context,
+                english: 'FPS meter',
+                arabic: 'عداد الإطارات (FPS)',
+              ),
+              subtitle: appText(
+                context,
+                english: 'Show the app’s rendering rate, not the video’s frame rate.',
+                arabic:
+                    'يعرض معدل رسم واجهة التطبيق، وليس معدل إطارات الفيديو.',
+              ),
+              value: rowRef.watch(displayFpsProvider),
+              onChanged: (enabled) =>
+                  rowRef.read(displayFpsProvider.notifier).setEnabled(enabled),
+            ),
+          ),
           SettingsTile(
             key: const ValueKey('settings-witcher-account'),
             icon: Icons.account_circle_outlined,
