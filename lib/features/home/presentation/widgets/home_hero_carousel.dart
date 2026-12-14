@@ -4,6 +4,7 @@ import 'home_hero_layout.dart';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 
 import '../../../../core/router/app_router.dart';
@@ -589,47 +590,41 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
       children: [
         // Previous slide (exiting) — only during transition
         if (_isTransitioning && _previousSlide != null)
-          AnimatedBuilder(
-            animation: _transitionAnimation,
-            // The outgoing layer is decorative. It must not open the old
-            // title or leave an invisible duplicate in keyboard/VoiceOver.
-            child: ExcludeFocus(
-              child: IgnorePointer(
-                child: ExcludeSemantics(
-                  child: _buildSlideForIndex(
-                    height,
-                    _previousSlide!,
-                    isDesktop: isDesktop,
+          FadeTransition(
+            opacity: ReverseAnimation(_transitionAnimation),
+            child: _SlideZoom(
+              progress: _transitionAnimation,
+              start: 1,
+              // The outgoing layer is decorative. It must not open the old
+              // title or leave an invisible duplicate in keyboard/VoiceOver.
+              child: ExcludeFocus(
+                child: IgnorePointer(
+                  child: ExcludeSemantics(
+                    child: _buildSlideForIndex(
+                      height,
+                      _previousSlide!,
+                      isDesktop: isDesktop,
+                    ),
                   ),
                 ),
               ),
             ),
-            builder: (context, slide) {
-              final t = _transitionAnimation.value;
-              return Opacity(
-                opacity: 1.0 - t,
-                child: Transform.scale(scale: 1.0 + 0.2 * t, child: slide),
-              );
-            },
           ),
 
         // Current slide (entering or static)
         _isTransitioning
-            ? AnimatedBuilder(
-                animation: _transitionAnimation,
-                child: _buildSlideForIndex(
-                  height,
-                  _currentSlide,
-                  isDesktop: isDesktop,
-                  slideKey: _settlingSlideKey,
+            ? FadeTransition(
+                opacity: _transitionAnimation,
+                child: _SlideZoom(
+                  progress: _transitionAnimation,
+                  start: 0.8,
+                  child: _buildSlideForIndex(
+                    height,
+                    _currentSlide,
+                    isDesktop: isDesktop,
+                    slideKey: _settlingSlideKey,
+                  ),
                 ),
-                builder: (context, slide) {
-                  final t = _transitionAnimation.value;
-                  return Opacity(
-                    opacity: t,
-                    child: Transform.scale(scale: 0.8 + 0.2 * t, child: slide),
-                  );
-                },
               )
             : _buildSlideForIndex(
                 height,
@@ -1350,6 +1345,108 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
       ),
     );
   }
+}
+
+/// The two posters scale as they crossfade, but their contents rarely change.
+/// Retain the slide in the transform layer itself, only during the transition.
+class _SlideZoom extends SingleChildRenderObjectWidget {
+  const _SlideZoom({
+    required this.progress,
+    required this.start,
+    required super.child,
+  });
+
+  final Animation<double> progress;
+  final double start;
+
+  @override
+  _RenderSlideZoom createRenderObject(BuildContext context) =>
+      _RenderSlideZoom(progress, start);
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    _RenderSlideZoom renderObject,
+  ) => renderObject.update(progress, start);
+}
+
+class _RenderSlideZoom extends RenderProxyBox {
+  _RenderSlideZoom(this._progress, this._start);
+
+  Animation<double> _progress;
+  double _start;
+  double _scale = 1;
+  Matrix4? _matrix;
+
+  void update(Animation<double> progress, double start) {
+    if (_progress == progress && _start == start) return;
+    if (attached) _progress.removeListener(_tick);
+    _progress = progress;
+    _start = start;
+    if (attached) _progress.addListener(_tick);
+    _tick();
+  }
+
+  @override
+  void attach(PipelineOwner owner) {
+    super.attach(owner);
+    _progress.addListener(_tick);
+    _tick();
+  }
+
+  @override
+  void detach() {
+    _progress.removeListener(_tick);
+    super.detach();
+  }
+
+  // At the exact endpoints a full-size slide needs no transform layer.
+  @override
+  bool get isRepaintBoundary => _scale != 1;
+
+  void _tick() {
+    final scale = _start + 0.2 * _progress.value;
+    if (scale == _scale) return;
+    final wasScaled = isRepaintBoundary;
+    _scale = scale;
+    _matrix = null;
+    if (wasScaled != isRepaintBoundary) markNeedsCompositingBitsUpdate();
+    markNeedsCompositedLayerUpdate();
+    markNeedsSemanticsUpdate();
+  }
+
+  @override
+  void performLayout() {
+    super.performLayout();
+    _matrix = null;
+  }
+
+  // Use one centered matrix for compositing, hit tests and semantics.
+  Matrix4 get _transform => _matrix ??= _centeredScale();
+
+  Matrix4 _centeredScale() {
+    final center = size.center(Offset.zero);
+    return Matrix4.translationValues(center.dx, center.dy, 0)
+      ..scaleByDouble(_scale, _scale, 1, 1)
+      ..translateByDouble(-center.dx, -center.dy, 0, 1);
+  }
+
+  @override
+  TransformLayer updateCompositedLayer({required TransformLayer? oldLayer}) =>
+      (oldLayer ?? TransformLayer())..transform = _transform;
+
+  @override
+  void applyPaintTransform(RenderBox child, Matrix4 transform) =>
+      transform.multiply(_transform);
+
+  @override
+  bool hitTestChildren(BoxHitTestResult result, {required Offset position}) =>
+      result.addWithPaintTransform(
+        transform: _transform,
+        position: position,
+        hitTest: (result, point) =>
+            super.hitTestChildren(result, position: point),
+      );
 }
 
 /// A single progress dot whose width animates with spring physics.
