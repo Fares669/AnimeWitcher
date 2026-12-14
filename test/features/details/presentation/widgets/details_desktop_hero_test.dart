@@ -460,4 +460,81 @@ void main() {
       expect(tester.getRect(favorite), before);
     },
   );
+
+  testWidgets(
+    'phone keyboard resizes the live viewport without rebuilding the scroll view',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(390, 844);
+      addTearDown(tester.view.reset);
+      final area = ValueNotifier(const Size(390, 844));
+      addTearDown(area.dispose);
+      final item = MultimediaItem(
+        title: 'A tall story',
+        url: '/test',
+        posterUrl: '',
+      );
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            home: Scaffold(
+              body: Align(
+                alignment: Alignment.topLeft,
+                child: ValueListenableBuilder(
+                  valueListenable: area,
+                  builder: (_, size, child) =>
+                      SizedBox.fromSize(size: size, child: child),
+                  child: DetailsDesktopHero(
+                    compact: true,
+                    showPoster: true,
+                    displayItem: item,
+                    details: item,
+                    detailsState: AsyncValue<MultimediaItem?>.data(item),
+                    isMovie: false,
+                    itemUrl: item.url,
+                    onRefresh: () async {},
+                    slivers: const [
+                      SliverToBoxAdapter(child: SizedBox(height: 1200)),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final view = find.byKey(
+        const PageStorageKey<String>('desktop-details-info-tab'),
+      );
+      final original = tester.widget<CustomScrollView>(view);
+      final scroll = find
+          .descendant(of: view, matching: find.byType(Scrollable))
+          .first;
+      final position = tester.state<ScrollableState>(scroll).position;
+      position.jumpTo(48);
+      await tester.pumpAndSettle();
+      final poster = find.byKey(const ValueKey('details-hero-poster'));
+      final initial = tester.getRect(poster);
+      final end = position.maxScrollExtent;
+      for (final height in [720.0, 562.0, 698.0, 844.0]) {
+        area.value = Size(390, height);
+        await tester.pump();
+        expect(tester.widget(view), same(original));
+        expect(position.pixels, 48);
+        expect(position.viewportDimension, height);
+        expect(position.maxScrollExtent, closeTo(end + 844 - height, .01));
+        expect(tester.getRect(poster), initial);
+      }
+      area.value = const Size(340, 698);
+      await tester.pump();
+      expect(tester.widget(view), isNot(same(original)));
+      expect(
+        tester.getRect(poster).top,
+        closeTo(initial.top - 50 * 9 / 16, .01),
+      );
+      expect(tester.state<ScrollableState>(scroll).position, same(position));
+      expect(position.pixels, 48);
+    },
+  );
 }

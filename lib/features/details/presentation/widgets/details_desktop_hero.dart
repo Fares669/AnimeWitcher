@@ -160,6 +160,11 @@ class DetailsDesktopHero extends ConsumerWidget {
       maxWidth: storyblokBannerWidth,
     );
 
+    // A phone sizes this header from width, not the scroll viewport's
+    // available height. Let the live viewport resize with the keyboard, but
+    // don't rebuild the refresh and scroll widgets for each inset tick.
+    // This only lives for one hero build: new data, theme and actions win.
+    ({double width, Size viewport, double top, Widget view})? phone;
     return LayoutBuilder(
       builder: (context, constraints) {
         // How far down the actions sit. Enough of the picture is left above
@@ -170,6 +175,13 @@ class DetailsDesktopHero extends ConsumerWidget {
         final viewport = MediaQuery.sizeOf(context);
         final isPortraitPhone = compact && viewport.height > viewport.width;
         final mediaTopInset = MediaQuery.viewPaddingOf(context).top;
+        final last = phone;
+        if (last != null &&
+            last.width == constraints.maxWidth &&
+            last.viewport == viewport &&
+            last.top == mediaTopInset) {
+          return last.view;
+        }
         final portraitBannerHeight = isPortraitPhone
             ? constraints.maxWidth * 9 / 16
             : 0.0;
@@ -457,7 +469,7 @@ class DetailsDesktopHero extends ConsumerWidget {
           ],
         );
 
-        return MouseDragRefreshIndicator(
+        final view = MouseDragRefreshIndicator(
           onRefresh: onRefresh,
           child: lazy == null
               ? SingleChildScrollView(
@@ -477,6 +489,15 @@ class DetailsDesktopHero extends ConsumerWidget {
                   ],
                 ),
         );
+        if (compact) {
+          phone = (
+            width: constraints.maxWidth,
+            viewport: viewport,
+            top: mediaTopInset,
+            view: view,
+          );
+        }
+        return view;
       },
     );
   }
