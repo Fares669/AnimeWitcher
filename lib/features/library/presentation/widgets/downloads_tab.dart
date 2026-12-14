@@ -498,6 +498,13 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
     );
   }
 
+  // Read width and height only at the dock and its matching spacer. Window
+  // resizing should lay out the queue, not rebuild every visible transfer.
+  static bool _compactSelectionDock(BuildContext context) {
+    final size = MediaQuery.sizeOf(context);
+    return size.width >= 520 && size.height < 450;
+  }
+
   Widget _buildSelectionBar({
     required List<DownloadItem> selected,
     required List<DownloadItem> currentDownloads,
@@ -793,8 +800,6 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
     // RTL only for the tab strip + pager swipe (like المواسم). Each
     // pane is LTR so cards stay poster-left — do not mirror the page.
     final activePage = TickerMode.valuesOf(context).enabled;
-    final size = MediaQuery.sizeOf(context);
-    final compactDock = size.width >= 520 && size.height < 450;
 
     Widget activePane({required bool scrollHeader}) {
       final header = _buildQueueHeader(
@@ -854,7 +859,7 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
                   canPause: canPause,
                   canResume: canResume,
                   l10n: l10n,
-                  compact: compactDock,
+                  compact: _compactSelectionDock(context),
                 ),
               ),
             ),
@@ -926,7 +931,11 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
             ),
           ),
           // Reserve room so the last download can scroll clear of the controls.
-          if (selected.isNotEmpty) SizedBox(height: compactDock ? 100 : 148),
+          if (selected.isNotEmpty)
+            Builder(
+              builder: (context) =>
+                  SizedBox(height: _compactSelectionDock(context) ? 100 : 148),
+            ),
         ],
       ),
     );

@@ -142,6 +142,40 @@ void main() {
   setUpAll(loadArabicSurfaceFonts);
 
   testWidgets(
+    'Queue resizes the selection dock and spacer without replacing the list',
+    (t) async {
+      await _open(t);
+      await t.longPress(find.text(_firstTitle).hitTestable());
+      await t.pumpAndSettle();
+      final queue = find.byKey(const PageStorageKey('downloads-active-scroll'));
+      final list = t.widget<ListView>(queue);
+
+      for (final (size, compact) in [
+        (const Size(520, 450), false),
+        (const Size(520, 449), true),
+        (const Size(519, 449), false),
+        (const Size(568, 420), true),
+      ]) {
+        t.view.physicalSize = size;
+        await t.pump(const Duration(milliseconds: 16));
+        expect(
+          t.getSize(_dock).height,
+          compact ? lessThan(100) : greaterThan(100),
+        );
+        expect(size.height - t.getBottomRight(queue).dy, compact ? 100 : 148);
+        expect(_clear.hitTestable(), findsOneWidget);
+        expect(t.widget<ListView>(queue), same(list));
+      }
+
+      await t.tap(_clear);
+      await t.pumpAndSettle();
+      expect(_dock, findsNothing);
+      expect(t.getBottomRight(queue).dy, 420);
+    },
+    variant: _ios,
+  );
+
+  testWidgets(
     'Queue keyboard selection retains the row after its focused button disappears',
     (t) async {
       await _open(t);
