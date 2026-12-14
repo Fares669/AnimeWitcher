@@ -16,7 +16,8 @@ import 'package:animewitcher/shared/widgets/anime_catalog_shimmer.dart';
 import 'package:animewitcher/shared/widgets/app_page_header.dart';
 import 'package:animewitcher/shared/widgets/apple_liquid_glass.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart' show BackdropFilterLayer;
+import 'package:flutter/rendering.dart'
+    show BackdropFilterLayer, debugOnProfilePaint;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -35,6 +36,68 @@ class _HeaderResults extends PagedSearchNotifier {
 /// smaller than what it is given — which is how the group came to stand at the
 /// toolbar's own 56 next to a shorter field.
 void main() {
+  for (final width in [390.0, 768.0]) {
+    testWidgets('sort feedback leaves the editor paint idle at $width', (
+      tester,
+    ) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = Size(width, 844);
+      addTearDown(tester.view.reset);
+      final results = _HeaderResults();
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            storageServiceProvider.overrideWithValue(MemoryStorageService()),
+            searchPagedResultsProvider.overrideWith(() => results),
+            activeProviderProvider.overrideWithValue(null),
+            deviceProfileProvider.overrideWith(
+              (_) async => const DeviceProfile(),
+            ),
+          ],
+          child: const MaterialApp(
+            locale: Locale('ar'),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: SearchScreen(),
+          ),
+        ),
+      );
+      results.show(const SearchAggregateState());
+      await tester.pumpAndSettle();
+      final glyph = find.byKey(const ValueKey('animated-sort-glyph'));
+      double opacity() => tester
+          .widget<FadeTransition>(
+            find.descendant(of: glyph, matching: find.byType(FadeTransition)),
+          )
+          .opacity
+          .value;
+      final editor = tester.renderObject(find.byType(TextField));
+      await tester.tap(glyph);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 38));
+      final before = opacity();
+      final previous = debugOnProfilePaint;
+      var editorPainted = false;
+      try {
+        debugOnProfilePaint = (node) {
+          if (node == editor) editorPainted = true;
+          previous?.call(node);
+        };
+        await tester.pump(const Duration(milliseconds: 16));
+      } finally {
+        debugOnProfilePaint = previous;
+      }
+      expect(opacity(), inExclusiveRange(0, before));
+      expect(editorPainted, isFalse);
+      await tester.pumpAndSettle();
+      expect(find.byType(BlurredMenuPanel), findsOneWidget);
+      await tester.tapAt(const Offset(4, 400));
+      await tester.pumpAndSettle();
+      expect(find.byType(BlurredMenuPanel), findsNothing);
+      expect(opacity(), 1);
+    });
+  }
+
   test('mobile search glass uses the same 34pt trailing coordinate as details', () {
     final source = File(
       'lib/features/search/presentation/search_screen.dart',

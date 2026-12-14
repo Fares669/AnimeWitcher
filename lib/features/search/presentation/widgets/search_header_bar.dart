@@ -115,7 +115,7 @@ class _SearchHeaderBarState extends ConsumerState<SearchHeaderBar> {
         );
       }
 
-      return AppSearchField(
+      final field = AppSearchField(
         controller: widget.textController,
         fieldExtent: fieldExtent,
         focusNode: widget.searchFocusNode,
@@ -125,6 +125,9 @@ class _SearchHeaderBarState extends ConsumerState<SearchHeaderBar> {
         onSubmitted: widget.onSubmitted,
         suffixIcon: suffix,
       );
+      // Wide toolbar ink paints behind the blur. Keep that ordering and
+      // reuse the stationary editor while the sort button animates.
+      return RepaintBoundary(child: field);
     }
 
     final displayText = widget.displayText;

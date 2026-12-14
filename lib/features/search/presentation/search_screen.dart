@@ -692,6 +692,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     );
 
     return SearchActionButtons(
+      isolateSortInk: true,
       showSort: capabilities.showSort,
       // The sheet also picks the category, so it is always there.
       showFilter: true,

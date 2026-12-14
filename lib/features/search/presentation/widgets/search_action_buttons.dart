@@ -28,6 +28,7 @@ class SearchActionButtons extends StatefulWidget {
     required this.sortIcon,
     required this.sortSystemImage,
     this.showSort = true,
+    this.isolateSortInk = false,
     this.showFilter = true,
     this.filterCount = 0,
     this.isFilterLoading = false,
@@ -45,6 +46,10 @@ class SearchActionButtons extends StatefulWidget {
   final IconData sortIcon;
   final String sortSystemImage;
   final bool showSort;
+
+  /// Only for a foreground toolbar. In the wide layout the ink belongs
+  /// behind the header blur, so moving it forward would change the ripple.
+  final bool isolateSortInk;
   final bool showFilter;
   final int filterCount;
   final bool isFilterLoading;
@@ -76,6 +81,27 @@ class _SearchActionButtonsState extends State<SearchActionButtons> {
       visibleControls: visibleControls,
     );
 
+    Widget sortButton() {
+      final button = AnimatedSortMenuButton(
+        tooltip: widget.sortTooltip,
+        selectedValue: widget.sortValue,
+        items: widget.sortItems,
+        onSelected: widget.onSortSelected,
+        icon: widget.sortIcon,
+        systemImage: widget.sortSystemImage,
+        tintColor: tint,
+        size: height,
+      );
+      if (!widget.isolateSortInk) return button;
+      return RepaintBoundary(
+        child: Material(
+          type: MaterialType.transparency,
+          textStyle: DefaultTextStyle.of(context).style,
+          child: button,
+        ),
+      );
+    }
+
     final loading = widget.filterLoading;
     // Scope the request spinner to its button; the sort control, query
     // field and committed grid have no dependency on option loading.
@@ -104,19 +130,7 @@ class _SearchActionButtonsState extends State<SearchActionButtons> {
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: <Widget>[
-              if (widget.showSort)
-                Expanded(
-                  child: AnimatedSortMenuButton(
-                    tooltip: widget.sortTooltip,
-                    selectedValue: widget.sortValue,
-                    items: widget.sortItems,
-                    onSelected: widget.onSortSelected,
-                    icon: widget.sortIcon,
-                    systemImage: widget.sortSystemImage,
-                    tintColor: tint,
-                    size: height,
-                  ),
-                ),
+              if (widget.showSort) Expanded(child: sortButton()),
               if (widget.showFilter)
                 Expanded(
                   child: loading == null
