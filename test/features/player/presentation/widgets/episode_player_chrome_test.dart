@@ -339,6 +339,70 @@ Future<void> _mount(
 }
 
 void main() {
+  for (final size in [const Size(844, 390), const Size(390, 844)]) {
+    testWidgets('the expanded skip cue never takes the seek line at $size', (
+      tester,
+    ) async {
+      await _prepare(tester);
+      final insets = size.width > size.height
+          ? const FakeViewPadding(left: 44, right: 44, bottom: 12)
+          : const FakeViewPadding(top: 24, bottom: 16);
+      tester.view
+        ..physicalSize = size
+        ..padding = insets
+        ..viewPadding = insets;
+
+      final backend = _InertPlayer()..tick(18);
+      final player = mk.Player(platformPlayer: backend);
+      final spy = _SeekSpy();
+      final expanded = ValueNotifier(true);
+      addTearDown(expanded.dispose);
+      try {
+        await _mount(tester, player, spy, expanded: expanded);
+        spy.showCues();
+        await tester.pump();
+        tester
+            .state<AnimeWitcherPlayerControlsState>(
+              find.byType(AnimeWitcherPlayerControls),
+            )
+            .showControls();
+        await tester.pumpAndSettle();
+        final track = find.descendant(
+          of: find.byType(PlayerProgressBar),
+          matching: find.byWidgetPredicate(
+            (widget) =>
+                widget is GestureDetector &&
+                widget.onHorizontalDragUpdate != null,
+          ),
+        );
+        final lane = tester.getRect(track);
+        final skip = find.byType(SkipPill);
+        backend.tick(35);
+        await tester.pump();
+        await tester.pump();
+        for (final delay in [16, 112, 180]) {
+          await tester.pump(Duration(milliseconds: delay));
+          final cue = tester.getRect(skip);
+          expect(cue.overlaps(lane), isFalse);
+          expect(cue.right, lessThanOrEqualTo(size.width - insets.right));
+          expect(cue.height, greaterThanOrEqualTo(48));
+          expect(skip.hitTestable(), findsOneWidget);
+        }
+        await tester.tapAt(Offset(lane.left + lane.width * .9, lane.center.dy));
+        await tester.pump();
+        expect(spy.skips.single.inMilliseconds, closeTo(108000, 1));
+        await tester.tap(skip.hitTestable());
+        await tester.pump();
+        expect(spy.skips.last, const Duration(minutes: 1));
+        expect(spy.skips, hasLength(2));
+        expect(spy.jumps, isEmpty);
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await player.dispose();
+      }
+    }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+  }
+
   testWidgets(
     'a held skip cue cannot turn into picture taps when the clock moves on',
     (tester) async {

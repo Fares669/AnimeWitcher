@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart' show Bidi;
@@ -25,6 +26,7 @@ class SkipSegmentOverlay extends ConsumerStatefulWidget {
   final bool isTv;
   final bool controlsVisible;
   final bool inEpisodeHeader;
+  final bool touchEpisode;
   final VoidCallback? onFocusReturned;
   final FocusNode? focusNode;
   final ValueChanged<bool>? onActiveSegmentChanged;
@@ -37,6 +39,7 @@ class SkipSegmentOverlay extends ConsumerStatefulWidget {
     this.isTv = false,
     this.controlsVisible = false,
     this.inEpisodeHeader = false,
+    this.touchEpisode = false,
     this.onFocusReturned,
     this.focusNode,
     this.onActiveSegmentChanged,
@@ -311,9 +314,12 @@ class _SkipSegmentOverlayState extends ConsumerState<SkipSegmentOverlay> {
                   ?.width ??
               size.width
         : null;
+    final slot = widget.inEpisodeHeader || (widget.touchEpisode && isCompact)
+        ? EpisodeCueSlot(size, MediaQuery.viewPaddingOf(context), headerWidth)
+        : null;
     return PlayerPromptPlacement(
       isTv: widget.isTv,
-      episodeHeaderWidth: headerWidth,
+      episodeSlot: slot,
       child: AnimatedSwitcher(
         duration: MediaQuery.disableAnimationsOf(context)
             ? Duration.zero
@@ -339,7 +345,7 @@ class _SkipSegmentOverlayState extends ConsumerState<SkipSegmentOverlay> {
             opacity: animation,
             child: SlideTransition(
               position: Tween<Offset>(
-                begin: Offset(widget.inEpisodeHeader ? .05 : .15, 0),
+                begin: Offset(slot != null ? .05 : .15, 0),
                 end: Offset.zero,
               ).animate(animation),
               child: child,
@@ -363,7 +369,7 @@ class _SkipSegmentOverlayState extends ConsumerState<SkipSegmentOverlay> {
                   isTv: widget.isTv,
                   isCompact: isCompact,
                   controlsVisible: widget.controlsVisible,
-                  episodeHeaderWidth: headerWidth,
+                  episodeSlot: slot,
                   onPressed: () => _handleSkip(activeSegment),
                 ),
               )
@@ -381,7 +387,7 @@ class SkipPill extends StatelessWidget {
   final bool isTv;
   final bool isCompact;
   final bool controlsVisible;
-  final double? episodeHeaderWidth;
+  final EpisodeCueSlot? episodeSlot;
   final VoidCallback onPressed;
 
   const SkipPill({
@@ -391,7 +397,7 @@ class SkipPill extends StatelessWidget {
     required this.isTv,
     required this.isCompact,
     required this.controlsVisible,
-    this.episodeHeaderWidth,
+    this.episodeSlot,
     required this.onPressed,
   });
 
@@ -403,14 +409,14 @@ class SkipPill extends StatelessWidget {
         ? Duration.zero
         : const Duration(milliseconds: 150);
 
-    final inEpisodeHeader = episodeHeaderWidth != null;
-    final corner =
-        inEpisodeHeader &&
-        episodeHeaderWidth! < PlayerPromptPlacement.cornerBreakpoint;
+    final inEpisodeHeader = episodeSlot?.useHeaderStyle ?? false;
+    final corner = episodeSlot?.useCorner ?? false;
+    final expandedWidth = episodeSlot?.expandedWidth;
+    final narrow = expandedWidth != null && expandedWidth < 140;
     final text = Text(
       corner ? label.replaceFirst(' ', '\n') : label,
       semanticsLabel: corner ? label : null,
-      textAlign: corner ? TextAlign.center : null,
+      textAlign: corner || narrow ? TextAlign.center : null,
       textDirection: Bidi.startsWithRtl(label)
           ? TextDirection.rtl
           : TextDirection.ltr,
@@ -420,9 +426,24 @@ class SkipPill extends StatelessWidget {
         fontWeight: FontWeight.w800,
       ),
     );
-    final message = inEpisodeHeader
-        ? FittedBox(fit: BoxFit.scaleDown, child: text)
-        : text;
+    final Widget message;
+    if (expandedWidth case final width?) {
+      // Wrap before shrinking. Even a large localized label must not reach
+      // the scrub target or push the action behind the centered transport.
+      // Deduct the ring, padding and (unless narrow) the decorative icon.
+      final available = width - (narrow ? 10 : 56);
+      message = FittedBox(
+        fit: BoxFit.scaleDown,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxWidth: math.max(104, available)),
+          child: text,
+        ),
+      );
+    } else {
+      message = inEpisodeHeader
+          ? FittedBox(fit: BoxFit.scaleDown, child: text)
+          : text;
+    }
     return FocusTraversalGroup(
       child: Focus(
         focusNode: focusNode,
@@ -486,16 +507,16 @@ class SkipPill extends StatelessWidget {
                           minWidth: inEpisodeHeader ? 48 : 0,
                         ),
                         child: Padding(
-                          padding: inEpisodeHeader
+                          padding: inEpisodeHeader || narrow
                               ? EdgeInsets.symmetric(
-                                  horizontal: corner ? 4 : 10,
+                                  horizontal: corner || narrow ? 4 : 10,
                                   vertical: 4,
                                 )
                               : EdgeInsets.symmetric(
                                   horizontal: isCompact ? 14 : 18,
                                   vertical: 8,
                                 ),
-                          child: corner
+                          child: corner || narrow
                               ? message
                               : Row(
                                   mainAxisSize: MainAxisSize.min,

@@ -2512,6 +2512,8 @@ class AnimeWitcherPlayerControlsState
                           children: [
                             SkipSegmentOverlay(
                               inEpisodeHeader: inlinePortrait,
+                              touchEpisode:
+                                  widget.hasEpisodePage && _touchChrome,
                               focusNode: _skipFocusNode,
                               onActiveSegmentChanged: (active) {
                                 // Only the scrubber's key handler reads this;
