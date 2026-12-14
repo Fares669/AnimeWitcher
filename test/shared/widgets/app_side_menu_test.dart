@@ -123,6 +123,7 @@ Future<_Harness> _pump(
   int fillerEntries = 0,
   double devicePixelRatio = 1,
   String? fixtureCover,
+  AppSideMenuEntriesBuilder? entriesBuilder,
 }) async {
   final harness = _Harness();
   tester.view.physicalSize = size * devicePixelRatio;
@@ -154,6 +155,7 @@ Future<_Harness> _pump(
         canOpen: () => harness.canOpen,
         canPopWhenClosed: false,
         onBackWhenClosed: () => harness.backWhenClosed++,
+        entriesBuilder: entriesBuilder,
         entries: [
           AppSideMenuEntry(
             id: 'settings',
@@ -1032,10 +1034,12 @@ void main() {
         lessThanOrEqualTo(CustomBottomNavBar.height),
       );
       final layer = contents.debugLayer! as OffsetLayer;
-      final offset = layer.offset;
+      // The scene can be retained too, so use the dock's position in the
+      // window instead of assuming its layer offset is in global coordinates.
+      final offset = contents.localToGlobal(Offset.zero);
       await tester.pump(const Duration(milliseconds: 32));
       expect(contents.debugLayer, same(layer));
-      expect(layer.offset, isNot(offset));
+      expect(contents.localToGlobal(Offset.zero), isNot(offset));
 
       await tester.pumpAndSettle();
       expect(tester.renderObject<RenderBackdropFilter>(blur), same(backdrop));
@@ -1044,6 +1048,249 @@ void main() {
       expect(contents.debugLayer, isNull);
       expect(layer.attached, isFalse);
     }
+  });
+
+  testWidgets(
+    'the first visible tick retains rows and uses the latest actions',
+    (tester) async {
+      final activeFrom = <bool>[];
+      await _pump(
+        tester,
+        entriesBuilder: (_, _, visible) => [
+          AppSideMenuEntry(
+            id: 'updates-while-open',
+            icon: Icons.settings_rounded,
+            label: 'إعدادات إضافية',
+            onTap: () => activeFrom.add(visible),
+          ),
+          AppSideMenuEntry(
+            id: 'selection-changes',
+            icon: Icons.search_rounded,
+            label: 'خيار البحث',
+            selected: visible,
+            onTap: () {},
+          ),
+        ],
+      );
+      final stableRow = find.byKey(
+        const ValueKey<String>('app-side-menu-page-updates-while-open'),
+        skipOffstage: false,
+      );
+      final panel = find.byType(AppSideMenuPanel, skipOffstage: false);
+      bool isSelected() =>
+          tester.widget<AppSideMenuPanel>(panel).entries.last.selected;
+      expect(isSelected(), isFalse);
+      final closedRow = tester.widget(stableRow);
+
+      await tester.tap(
+        find.byKey(const ValueKey<String>('app-side-menu-button')),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 16));
+      expect(tester.widget(stableRow), same(closedRow));
+      expect(isSelected(), isTrue);
+      await tester.pumpAndSettle();
+      await tester.tap(stableRow);
+      await tester.pumpAndSettle();
+
+      expect(activeFrom, [true]);
+      expect(isSelected(), isFalse);
+      expect(tester.widget(stableRow), same(closedRow));
+      expect(_menuShowing(tester), isFalse);
+    },
+  );
+
+  testWidgets('drawer paint layers are retained only during travel', (
+    tester,
+  ) async {
+    await _pump(tester, withDock: true);
+    final page = tester.renderObject(_page);
+    final panel = tester.renderObject(_menu);
+    Set<RenderObject> boundaries(RenderObject leaf) => {
+      for (RenderObject? node = leaf; node != null; node = node.parent)
+        if (node.isRepaintBoundary) node,
+    };
+
+    for (final button in [
+      'app-side-menu-button',
+      'app-side-menu-close',
+      'app-side-menu-button',
+      'app-side-menu-close',
+    ]) {
+      final restingPage = boundaries(page);
+      final restingPanel = boundaries(panel);
+      await tester.tap(find.byKey(ValueKey(button)));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 68));
+
+      final pagePaint = boundaries(page).difference(restingPage).single;
+      final panelPaint = boundaries(panel).difference(restingPanel).single;
+      final pageLayer = pagePaint.debugLayer;
+      final panelLayer = panelPaint.debugLayer;
+      expect(pageLayer, isA<OffsetLayer>());
+      expect(panelLayer, isA<OffsetLayer>());
+      final startPage = tester.getTopLeft(_page);
+      final startPanel = tester.getTopLeft(_menu);
+
+      await tester.pump(const Duration(milliseconds: 32));
+      expect(pagePaint.debugLayer, same(pageLayer));
+      expect(panelPaint.debugLayer, same(panelLayer));
+      expect(tester.getTopLeft(_page), isNot(startPage));
+      expect(tester.getTopLeft(_menu), isNot(startPanel));
+
+      await tester.pumpAndSettle();
+      expect(boundaries(page), restingPage);
+      expect(boundaries(panel), restingPanel);
+      expect(pageLayer?.attached, isFalse);
+      expect(panelLayer?.attached, isFalse);
+      expect(pageLayer?.debugDisposed, isTrue);
+      expect(panelLayer?.debugDisposed, isTrue);
+    }
+  });
+
+  testWidgets(
+    'the open and close ink stay in button-size layers only while moving',
+    (tester) async {
+      await _pump(tester);
+      final open = find.byKey(const ValueKey<String>('app-side-menu-button'));
+      final close = find.byKey(
+        const ValueKey<String>('app-side-menu-close'),
+        skipOffstage: false,
+      );
+      final openInk = tester.renderObject(open);
+      final closeIcon = tester.renderObject(close);
+      Set<RenderBox> boundaries(RenderObject leaf) => {
+        for (RenderObject? node = leaf; node != null; node = node.parent)
+          if (node is RenderBox && node.isRepaintBoundary) node,
+      };
+      final stationaryOpen = boundaries(openInk);
+      final stationaryClose = boundaries(closeIcon);
+      for (final tap in [open, close]) {
+        await tester.tap(tap);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 68));
+        final layers = [
+          boundaries(openInk).difference(stationaryOpen).first,
+          boundaries(closeIcon).difference(stationaryClose).first,
+        ];
+        for (final layer in layers) {
+          expect(layer.size.width, lessThanOrEqualTo(48));
+          expect(layer.size.height, lessThanOrEqualTo(48));
+          expect(layer.debugLayer, isA<OffsetLayer>());
+        }
+        final handles = layers.map((box) => box.debugLayer!).toList();
+        await tester.pump(const Duration(milliseconds: 32));
+        expect(layers.map((box) => box.debugLayer), orderedEquals(handles));
+        await tester.pumpAndSettle();
+        expect(boundaries(openInk), stationaryOpen);
+        expect(boundaries(closeIcon), stationaryClose);
+        expect(handles.every((layer) => !layer.attached), isTrue);
+        expect(handles.every((layer) => layer.debugDisposed), isTrue);
+      }
+    },
+  );
+
+  testWidgets('unchanged entries retain the list delegate and update actions', (
+    tester,
+  ) async {
+    final activeFrom = <bool>[];
+    await _pump(
+      tester,
+      entriesBuilder: (_, _, visible) => [
+        AppSideMenuEntry(
+          id: 'updates-while-open',
+          icon: Icons.settings_rounded,
+          label: 'إعدادات إضافية',
+          onTap: () => activeFrom.add(visible),
+        ),
+      ],
+    );
+    final list = find.descendant(
+      of: _menu,
+      matching: find.byType(ListView, skipOffstage: false),
+      skipOffstage: false,
+    );
+    final restingDelegate = tester.widget<ListView>(list).childrenDelegate;
+
+    await tester.tap(
+      find.byKey(const ValueKey<String>('app-side-menu-button')),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 16));
+    expect(
+      tester.widget<ListView>(list).childrenDelegate,
+      same(restingDelegate),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.byKey(
+        const ValueKey<String>('app-side-menu-page-updates-while-open'),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(activeFrom, [true]);
+    expect(
+      tester.widget<ListView>(list).childrenDelegate,
+      same(restingDelegate),
+    );
+    expect(_menuShowing(tester), isFalse);
+  });
+
+  testWidgets('reordered destination rows dispatch to the latest owner', (
+    tester,
+  ) async {
+    final reconfigured = ValueNotifier(false);
+    addTearDown(reconfigured.dispose);
+    final original = <TaskbarDestination>[];
+    final replacement = <TaskbarDestination>[];
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          animeWitcherAccountControllerProvider.overrideWith(
+            _SignedOutAccount.new,
+          ),
+        ],
+        child: MaterialApp(
+          locale: const Locale('ar'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Scaffold(
+            body: ValueListenableBuilder<bool>(
+              valueListenable: reconfigured,
+              builder: (_, changed, _) => AppSideMenuPanel(
+                destinations: changed
+                    ? const [TaskbarDestination.search, TaskbarDestination.home]
+                    : const [
+                        TaskbarDestination.home,
+                        TaskbarDestination.search,
+                      ],
+                currentBranchIndex: TaskbarDestination.home.branchIndex,
+                onDestination: changed ? replacement.add : original.add,
+                onAccount: () {},
+                onClose: () {},
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final search = find.byKey(const ValueKey<String>('app-side-menu-search'));
+    final home = find.byKey(const ValueKey<String>('app-side-menu-home'));
+    final row = tester.widget(search);
+    expect(
+      tester.getTopLeft(search).dy,
+      greaterThan(tester.getTopLeft(home).dy),
+    );
+    reconfigured.value = true;
+    await tester.pumpAndSettle();
+    expect(tester.widget(search), same(row));
+    expect(tester.getTopLeft(search).dy, lessThan(tester.getTopLeft(home).dy));
+    await tester.tap(search);
+    await tester.pumpAndSettle();
+    expect(original, isEmpty);
+    expect(replacement, [TaskbarDestination.search]);
   });
 
   testWidgets('the menu retains its panel while the page slides', (

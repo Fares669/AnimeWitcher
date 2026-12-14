@@ -2,8 +2,11 @@ import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
-import 'package:flutter/foundation.dart' show SynchronousFuture, kIsWeb;
+import 'package:flutter/foundation.dart'
+    show SynchronousFuture, kIsWeb, listEquals;
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart'
+    show OffsetLayer, PipelineOwner, RenderProxyBox;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -218,27 +221,31 @@ class AppSideMenuButton extends StatelessWidget {
     }
     final colors = Theme.of(context).colorScheme;
     final foreground = overArtwork ? Colors.white : colors.onSurface;
+    final button = Material(
+      color: overArtwork
+          ? Colors.black.withValues(alpha: 0.35)
+          : colors.surfaceContainerHighest.withValues(alpha: 0.7),
+      shape: CircleBorder(
+        side: BorderSide(color: foreground.withValues(alpha: 0.12)),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        key: const ValueKey<String>('app-side-menu-button'),
+        onTap: scope.open,
+        child: SizedBox.square(
+          dimension: size,
+          child: Icon(Icons.menu_rounded, size: 22, color: foreground),
+        ),
+      ),
+    );
+    final slide = scope.slide;
     return Padding(
       padding: padding,
       child: Tooltip(
         message: 'القائمة',
-        child: Material(
-          color: overArtwork
-              ? Colors.black.withValues(alpha: 0.35)
-              : colors.surfaceContainerHighest.withValues(alpha: 0.7),
-          shape: CircleBorder(
-            side: BorderSide(color: foreground.withValues(alpha: 0.12)),
-          ),
-          clipBehavior: Clip.antiAlias,
-          child: InkWell(
-            key: const ValueKey<String>('app-side-menu-button'),
-            onTap: scope.open,
-            child: SizedBox.square(
-              dimension: size,
-              child: Icon(Icons.menu_rounded, size: 22, color: foreground),
-            ),
-          ),
-        ),
+        child: slide == null
+            ? button
+            : _SlidingMenuPaint(slide: slide, child: button),
       ),
     );
   }
@@ -321,13 +328,12 @@ class _AppSideMenuShellState extends State<AppSideMenuShell>
   /// Shut all the way. Read from where the menu is rather than from the
   /// animation's status, which an animation run down to nothing reports as
   /// completed.
-  bool _closed = true;
+  final _closed = ValueNotifier(true);
 
   void _onTick() {
     final closed = _menu.value == 0;
-    // Open or shut decides what the back button does; nothing else here
-    // needs a rebuild as the menu moves.
-    if (closed != _closed) setState(() => _closed = closed);
+    // Only the visibility, action and focus gates need this endpoint.
+    _closed.value = closed;
     if (_menu.value == 1 && !_menuFocus.hasFocus) {
       // The drawer can take Escape/Tab immediately without reviving the
       // keyboard focus of a search field behind it.
@@ -342,6 +348,7 @@ class _AppSideMenuShellState extends State<AppSideMenuShell>
   @override
   void dispose() {
     _menu.dispose();
+    _closed.dispose();
     _menuFocus.dispose();
     super.dispose();
   }
@@ -365,11 +372,11 @@ class _AppSideMenuShellState extends State<AppSideMenuShell>
   }
 
   void _onDragStart(DragStartDetails details) {
-    _dragging = !_closed || widget.canOpen();
+    _dragging = !_closed.value || widget.canOpen();
     if (!_dragging) return;
-    _dragStartedClosed = _closed;
+    _dragStartedClosed = _closed.value;
     _menu.stop();
-    if (_closed) FocusManager.instance.primaryFocus?.unfocus();
+    if (_closed.value) FocusManager.instance.primaryFocus?.unfocus();
   }
 
   void _onDragUpdate(DragUpdateDetails details, double width) {
@@ -398,7 +405,7 @@ class _AppSideMenuShellState extends State<AppSideMenuShell>
   }
 
   KeyEventResult _onMenuKey(FocusNode _, KeyEvent event) {
-    if (_closed ||
+    if (_closed.value ||
         event is! KeyDownEvent ||
         event.logicalKey != LogicalKeyboardKey.escape) {
       return KeyEventResult.ignored;
@@ -426,163 +433,244 @@ class _AppSideMenuShellState extends State<AppSideMenuShell>
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    return PopScope(
-      canPop: _closed && widget.canPopWhenClosed,
-      onPopInvokedWithResult: (didPop, result) {
-        if (didPop) return;
-        if (!_closed) {
-          _close();
-          return;
-        }
-        widget.onBackWhenClosed();
-      },
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          final width = AppSideMenuShell.menuWidthFor(constraints.maxWidth);
-          GestureDetector draggable({
-            Key? key,
-            Widget? child,
-            HitTestBehavior behavior = HitTestBehavior.translucent,
-            VoidCallback? onTap,
-          }) => GestureDetector(
-            key: key,
-            behavior: behavior,
-            onTap: onTap,
-            onHorizontalDragStart: _onDragStart,
-            onHorizontalDragUpdate: (details) => _onDragUpdate(details, width),
-            onHorizontalDragEnd: _onDragEnd,
-            onHorizontalDragCancel: _onDragCancel,
-            child: child,
-          );
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final width = AppSideMenuShell.menuWidthFor(constraints.maxWidth);
+        GestureDetector draggable({
+          Key? key,
+          Widget? child,
+          HitTestBehavior behavior = HitTestBehavior.translucent,
+          VoidCallback? onTap,
+        }) => GestureDetector(
+          key: key,
+          behavior: behavior,
+          onTap: onTap,
+          onHorizontalDragStart: _onDragStart,
+          onHorizontalDragUpdate: (details) => _onDragUpdate(details, width),
+          onHorizontalDragEnd: _onDragEnd,
+          onHorizontalDragCancel: _onDragCancel,
+          child: child,
+        );
 
-          // The menu's content changes with the shell or its own providers,
-          // not with the animation. Keep it mounted while translating it.
-          Widget panel(List<AppSideMenuEntry> entries) => AppSideMenuPanel(
-            destinations: widget.destinations,
-            currentBranchIndex: widget.currentBranchIndex,
-            entries: entries,
-            onDestination: _pick,
-            onEntry: _entry,
-            onAccount: _account,
-            onClose: _close,
-          );
+        // The menu's content changes with the shell or its own providers,
+        // not with the animation. Keep it mounted while translating it.
+        Widget panel(List<AppSideMenuEntry> entries) => AppSideMenuPanel(
+          destinations: widget.destinations,
+          currentBranchIndex: widget.currentBranchIndex,
+          entries: entries,
+          onDestination: _pick,
+          onEntry: _entry,
+          onAccount: _account,
+          onClose: _close,
+          slide: _menu.view,
+        );
 
-          final buildEntries = widget.entriesBuilder;
-          final menuPanel = draggable(
-            child: buildEntries == null
-                ? panel(widget.entries)
-                : Consumer(
+        final buildEntries = widget.entriesBuilder;
+        final menuPanel = draggable(
+          child: buildEntries == null
+              ? panel(widget.entries)
+              : ValueListenableBuilder<bool>(
+                  valueListenable: _closed,
+                  builder: (_, closed, _) => Consumer(
                     builder: (context, ref, _) =>
-                        panel(buildEntries(context, ref, !_closed)),
+                        panel(buildEntries(context, ref, !closed)),
                   ),
-          );
+                ),
+        );
+        final pageContents = draggable(
+          child: AppSideMenuScope(
+            open: _open,
+            slide: _menu.view,
+            showPageButtons: widget.showPageMenuButtons,
+            child: widget.child,
+          ),
+        );
+        late final scrim = draggable(
+          key: const ValueKey<String>('app-side-menu-scrim'),
+          behavior: HitTestBehavior.opaque,
+          onTap: _close,
+        );
 
-          // _onTick rebuilds the shell when crossing the closed endpoint.
-          // Keep the focus gates and input regions stable between crossings.
-          final menu = ExcludeFocus(
-            excluding: _closed,
-            child: FocusScope(
-              node: _menuFocus,
-              onKeyEvent: _onMenuKey,
-              child: menuPanel,
-            ),
-          );
-          late final scrim = draggable(
-            key: const ValueKey<String>('app-side-menu-scrim'),
-            behavior: HitTestBehavior.opaque,
-            onTap: _close,
-          );
-
-          return ColoredBox(
-            color: colors.surfaceContainerLow,
-            child: AnimatedBuilder(
-              animation: _menu,
-              child: ExcludeFocus(
-                excluding: !_closed,
-                child: ExcludeSemantics(
-                  excluding: !_closed,
-                  child: draggable(
-                    child: AppSideMenuScope(
-                      open: _open,
-                      slide: _menu.view,
-                      showPageButtons: widget.showPageMenuButtons,
-                      child: widget.child,
+        return ColoredBox(
+          color: colors.surfaceContainerLow,
+          child: ValueListenableBuilder<bool>(
+            valueListenable: _closed,
+            builder: (context, closed, _) {
+              // Both warm subtrees stay mounted when the focus/semantics
+              // gates cross the closed endpoint.
+              final menu = Offstage(
+                offstage: closed,
+                child: _SlidingMenuPaint(
+                  slide: _menu.view,
+                  child: ExcludeFocus(
+                    excluding: closed,
+                    child: FocusScope(
+                      node: _menuFocus,
+                      onKeyEvent: _onMenuKey,
+                      child: menuPanel,
                     ),
                   ),
                 ),
-              ),
-              builder: (context, page) {
-                final t = _menu.value;
-                final radius = 28 * t;
-                return Stack(
-                  children: [
-                    // Under the page, sliding in a little behind it.
-                    Positioned(
-                      left: 0,
-                      top: 0,
-                      bottom: 0,
-                      width: width,
-                      child: Offstage(
-                        offstage: t == 0,
-                        child: Transform.translate(
-                          offset: Offset(-(1 - t) * width * 0.3, 0),
-                          child: menu,
-                        ),
+              );
+              return PopScope(
+                canPop: closed && widget.canPopWhenClosed,
+                onPopInvokedWithResult: (didPop, _) {
+                  if (didPop) return;
+                  if (!_closed.value) {
+                    _close();
+                    return;
+                  }
+                  widget.onBackWhenClosed();
+                },
+                child: AnimatedBuilder(
+                  animation: _menu,
+                  child: _SlidingMenuPaint(
+                    slide: _menu.view,
+                    child: ExcludeFocus(
+                      excluding: !closed,
+                      child: ExcludeSemantics(
+                        excluding: !closed,
+                        child: pageContents,
                       ),
                     ),
-                    Positioned.fill(
-                      child: Transform.translate(
-                        offset: Offset(t * width, 0),
-                        child: DecoratedBox(
-                          decoration: BoxDecoration(
-                            borderRadius: BorderRadius.circular(radius),
-                            boxShadow: t == 0
-                                ? null
-                                : [
-                                    BoxShadow(
-                                      color: Colors.black.withValues(
-                                        alpha: 0.35 * t,
-                                      ),
-                                      blurRadius: 24,
-                                    ),
-                                  ],
+                  ),
+                  builder: (context, page) {
+                    final t = _menu.value;
+                    final radius = 28 * t;
+                    return Stack(
+                      children: [
+                        // Under the page, sliding in a little behind it.
+                        Positioned(
+                          left: 0,
+                          top: 0,
+                          bottom: 0,
+                          width: width,
+                          child: Transform.translate(
+                            offset: Offset(-(1 - t) * width * 0.3, 0),
+                            child: menu,
                           ),
-                          child: ClipRRect(
-                            borderRadius: BorderRadius.circular(radius),
-                            clipBehavior: t == 0 ? Clip.none : Clip.antiAlias,
-                            child: Stack(
-                              fit: StackFit.expand,
-                              children: [
-                                page!,
-                                // Only the shade changes. The close/drag
-                                // target still fills the entire clipped page.
-                                if (t > 0)
-                                  ColoredBox(
-                                    color: Colors.black.withValues(
-                                      alpha: 0.3 * t,
-                                    ),
-                                    child: scrim,
-                                  ),
-                              ],
+                        ),
+                        Positioned.fill(
+                          child: Transform.translate(
+                            offset: Offset(t * width, 0),
+                            child: DecoratedBox(
+                              decoration: BoxDecoration(
+                                borderRadius: BorderRadius.circular(radius),
+                                boxShadow: t == 0
+                                    ? null
+                                    : [
+                                        BoxShadow(
+                                          color: Colors.black.withValues(
+                                            alpha: 0.35 * t,
+                                          ),
+                                          blurRadius: 24,
+                                        ),
+                                      ],
+                              ),
+                              child: ClipRRect(
+                                borderRadius: BorderRadius.circular(radius),
+                                clipBehavior: t == 0
+                                    ? Clip.none
+                                    : Clip.antiAlias,
+                                child: Stack(
+                                  fit: StackFit.expand,
+                                  children: [
+                                    page!,
+                                    // Only the shade changes. The close/drag
+                                    // target still fills the entire clipped page.
+                                    if (t > 0)
+                                      ColoredBox(
+                                        color: Colors.black.withValues(
+                                          alpha: 0.3 * t,
+                                        ),
+                                        child: scrim,
+                                      ),
+                                  ],
+                                ),
+                              ),
                             ),
                           ),
                         ),
-                      ),
-                    ),
-                  ],
-                );
-              },
-            ),
-          );
-        },
-      ),
+                      ],
+                    );
+                  },
+                ),
+              );
+            },
+          ),
+        );
+      },
     );
+  }
+}
+
+/// A live display-list boundary used only between the slide's endpoints.
+/// Nested button feedback can repaint without invalidating the moving scene.
+class _SlidingMenuPaint extends SingleChildRenderObjectWidget {
+  const _SlidingMenuPaint({required this.slide, required super.child});
+
+  final Animation<double> slide;
+
+  @override
+  _RenderSlidingMenuPaint createRenderObject(BuildContext context) =>
+      _RenderSlidingMenuPaint(slide);
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    _RenderSlidingMenuPaint renderObject,
+  ) => renderObject.slide = slide;
+}
+
+class _RenderSlidingMenuPaint extends RenderProxyBox {
+  _RenderSlidingMenuPaint(this._slide);
+
+  Animation<double> _slide;
+  bool _moving = false;
+
+  set slide(Animation<double> value) {
+    if (value == _slide) return;
+    if (attached) _slide.removeListener(_sync);
+    _slide = value;
+    if (attached) _slide.addListener(_sync);
+    _sync();
+  }
+
+  @override
+  void attach(PipelineOwner owner) {
+    super.attach(owner);
+    _slide.addListener(_sync);
+    _sync();
+  }
+
+  @override
+  void detach() {
+    _slide.removeListener(_sync);
+    super.detach();
+  }
+
+  @override
+  bool get isRepaintBoundary => _moving;
+
+  void _sync() {
+    final t = _slide.value;
+    final moving = t > 0 && t < 1;
+    if (moving == _moving) return;
+    _moving = moving;
+    if (!moving && layer != null) {
+      // Flutter clears a former boundary on its next paint. An offstage
+      // drawer can skip that paint, so release the recorded scene now.
+      // Keep an empty OffsetLayer for the framework's boundary hand-off.
+      layer = OffsetLayer();
+    }
+    markNeedsCompositingBitsUpdate();
+    markNeedsPaint();
   }
 }
 
 /// The menu: the account across the top with ✕ in its left corner, then the
 /// pages, the one showing marked.
-class AppSideMenuPanel extends StatelessWidget {
+class AppSideMenuPanel extends StatefulWidget {
   const AppSideMenuPanel({
     super.key,
     required this.destinations,
@@ -592,6 +680,7 @@ class AppSideMenuPanel extends StatelessWidget {
     required this.onClose,
     this.entries = const <AppSideMenuEntry>[],
     this.onEntry,
+    this.slide,
   });
 
   final List<TaskbarDestination> destinations;
@@ -601,6 +690,54 @@ class AppSideMenuPanel extends StatelessWidget {
   final ValueChanged<TaskbarDestination> onDestination;
   final VoidCallback onAccount;
   final VoidCallback onClose;
+
+  /// The enclosing drawer's travel, when one hosts this panel.
+  final Animation<double>? slide;
+
+  @override
+  State<AppSideMenuPanel> createState() => _AppSideMenuPanelState();
+}
+
+typedef _DrawerEntryLook = ({
+  String id,
+  IconData icon,
+  String label,
+  bool selected,
+  bool dividerBefore,
+});
+
+class _AppSideMenuPanelState extends State<AppSideMenuPanel> {
+  late final _account = Consumer(builder: _buildAccount);
+  late final _close = Consumer(builder: _buildClose);
+  var _rows = <String, _SideMenuRow>{};
+  ListView? _retainedList;
+  (AppLocalizations, Color, int)? _listEnvironment;
+  List<TaskbarDestination>? _listDestinations;
+  List<_DrawerEntryLook>? _listEntries;
+
+  void _openAccount() => widget.onAccount();
+  void _closeMenu() => widget.onClose();
+
+  // An entry builder can publish a fresh callback without changing the row's
+  // visual configuration. Read the current action, not the closure from the
+  // last time the row needed to be drawn.
+  void _activate(String id) {
+    for (final entry in widget.entries) {
+      if (entry.id == id) {
+        widget.onEntry?.call(entry);
+        return;
+      }
+    }
+  }
+
+  void _activateDestination(String id) {
+    for (final destination in widget.destinations) {
+      if (destination.id == id) {
+        widget.onDestination(destination);
+        return;
+      }
+    }
+  }
 
   Widget _buildAccount(BuildContext context, WidgetRef ref, Widget? child) {
     final theme = Theme.of(context);
@@ -627,7 +764,7 @@ class AppSideMenuPanel extends StatelessWidget {
       child: InkWell(
         key: const ValueKey<String>('app-side-menu-account'),
         borderRadius: BorderRadius.circular(16),
-        onTap: onAccount,
+        onTap: _openAccount,
         child: ClipRRect(
           key: const ValueKey<String>('app-side-menu-account-banner'),
           borderRadius: BorderRadius.circular(16),
@@ -645,7 +782,7 @@ class AppSideMenuPanel extends StatelessWidget {
                     top: 4,
                     right: 12,
                     child: AccountNotificationsButton(
-                      beforeOpen: onClose,
+                      beforeOpen: _closeMenu,
                       foregroundColor: cover.isNotEmpty ? Colors.white : null,
                     ),
                   ),
@@ -653,7 +790,7 @@ class AppSideMenuPanel extends StatelessWidget {
                   padding: EdgeInsets.fromLTRB(56, signedIn ? 56 : 10, 12, 10),
                   child: Row(
                     children: [
-                      AccountAvatarButton(onTap: onAccount, size: 80),
+                      AccountAvatarButton(onTap: _openAccount, size: 80),
                       const SizedBox(width: 14),
                       Expanded(
                         child: Column(
@@ -707,7 +844,7 @@ class AppSideMenuPanel extends StatelessWidget {
     return IconButton(
       key: const ValueKey<String>('app-side-menu-close'),
       tooltip: 'إغلاق',
-      onPressed: onClose,
+      onPressed: _closeMenu,
       icon: Icon(
         Icons.close_rounded,
         color: hasCover
@@ -723,6 +860,13 @@ class AppSideMenuPanel extends StatelessWidget {
     final colors = theme.colorScheme;
     final l10n = AppLocalizations.of(context)!;
 
+    // Material 3 IconButton has its own Material; keep its still-live ink
+    // animation in a button-size layer while the surrounding panel moves.
+    final slide = widget.slide;
+    final close = slide != null && theme.useMaterial3
+        ? _SlidingMenuPaint(slide: slide, child: _close)
+        : _close;
+
     return Material(
       key: const ValueKey<String>('app-side-menu'),
       color: colors.surfaceContainerLow,
@@ -731,81 +875,128 @@ class AppSideMenuPanel extends StatelessWidget {
         child: Stack(
           children: [
             Positioned.fill(
-              child: ListView(
-                padding: EdgeInsets.zero,
-                children: [
-                  // Keep account changes from replacing the retained drawer's
-                  // scroll view and navigation rows, including while closed.
-                  Consumer(builder: _buildAccount),
-                  Divider(
-                    height: 1,
-                    indent: 16,
-                    endIndent: 16,
-                    color: colors.outlineVariant.withValues(alpha: 0.5),
-                  ),
-                  const SizedBox(height: 12),
-                  // Keep rows as direct lazy children. A short viewport
-                  // need not build every control in one eagerly laid-out Column.
-                  for (final destination in destinations)
-                    _SideMenuRow(
-                      key: ValueKey<String>('app-side-menu-${destination.id}'),
-                      icon: destination.branchIndex == currentBranchIndex
-                          ? destination.selectedIcon
-                          : destination.icon,
-                      label: destination.label(l10n),
-                      selected: destination.branchIndex == currentBranchIndex,
-                      onTap: () => onDestination(destination),
-                    ),
-                  if (destinations.isNotEmpty && entries.isNotEmpty)
-                    Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 8,
-                      ),
-                      child: Divider(
-                        height: 1,
-                        indent: 4,
-                        endIndent: 4,
-                        color: colors.outlineVariant.withValues(alpha: 0.5),
-                      ),
-                    ),
-                  for (final entry in entries) ...[
-                    if (entry.dividerBefore)
-                      Padding(
-                        key: ValueKey<String>(
-                          'app-side-menu-divider-before-${entry.id}',
-                        ),
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 8,
-                        ),
-                        child: Divider(
-                          height: 1,
-                          indent: 4,
-                          endIndent: 4,
-                          color: colors.outlineVariant.withValues(alpha: 0.5),
-                        ),
-                      ),
-                    _SideMenuRow(
-                      key: ValueKey<String>('app-side-menu-page-${entry.id}'),
-                      icon: entry.icon,
-                      label: entry.label,
-                      selected: entry.selected,
-                      onTap: () => onEntry?.call(entry),
-                    ),
-                  ],
-                  const SizedBox(height: 24),
-                ],
+              child: _listFor(
+                l10n,
+                colors.outlineVariant.withValues(alpha: 0.5),
               ),
             ),
-            Positioned(
-              left: 12,
-              top: 12,
-              child: Consumer(builder: _buildClose),
-            ),
+            Positioned(left: 12, top: 12, child: close),
           ],
         ),
       ),
+    );
+  }
+
+  ListView _listFor(AppLocalizations l10n, Color dividerColor) {
+    final environment = (l10n, dividerColor, widget.currentBranchIndex);
+    final entryLook = <_DrawerEntryLook>[
+      for (final entry in widget.entries)
+        (
+          id: entry.id,
+          icon: entry.icon,
+          label: entry.label,
+          selected: entry.selected,
+          dividerBefore: entry.dividerBefore,
+        ),
+    ];
+    // When only a callback or the visibility gate changes, keep the same
+    // delegate as well as the rows. ListView's lazy keep-alive and semantics
+    // wrappers then don't rebuild for a purely visual no-op.
+    final previous = _retainedList;
+    if (previous != null &&
+        environment == _listEnvironment &&
+        listEquals(widget.destinations, _listDestinations) &&
+        listEquals(entryLook, _listEntries)) {
+      return previous;
+    }
+    _listEnvironment = environment;
+    _listDestinations = List.of(widget.destinations);
+    _listEntries = entryLook;
+
+    // An opening Search drawer can change one selected row; none of the
+    // unaffected rows needs fresh InkWell or text widgets on that first frame.
+    final previousRows = _rows;
+    _rows = {};
+    Widget row({
+      required String id,
+      required IconData icon,
+      required String label,
+      required bool selected,
+      required VoidCallback onTap,
+    }) {
+      final previous = previousRows[id];
+      return _rows[id] =
+          previous != null &&
+              previous.icon == icon &&
+              previous.label == label &&
+              previous.selected == selected
+          ? previous
+          : _SideMenuRow(
+              key: ValueKey<String>(id),
+              icon: icon,
+              label: label,
+              selected: selected,
+              onTap: onTap,
+            );
+    }
+
+    VoidCallback entryAction(String id) =>
+        () => _activate(id);
+    VoidCallback destinationAction(String id) =>
+        () => _activateDestination(id);
+
+    return _retainedList = ListView(
+      padding: EdgeInsets.zero,
+      children: [
+        // Keep account changes from replacing the retained drawer's
+        // scroll view and navigation rows, including while closed.
+        _account,
+        Divider(height: 1, indent: 16, endIndent: 16, color: dividerColor),
+        const SizedBox(height: 12),
+        // Keep rows as direct lazy children. A short viewport
+        // need not build every control in one eagerly laid-out Column.
+        for (final destination in widget.destinations)
+          row(
+            id: 'app-side-menu-${destination.id}',
+            icon: destination.branchIndex == widget.currentBranchIndex
+                ? destination.selectedIcon
+                : destination.icon,
+            label: destination.label(l10n),
+            selected: destination.branchIndex == widget.currentBranchIndex,
+            onTap: destinationAction(destination.id),
+          ),
+        if (widget.destinations.isNotEmpty && widget.entries.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            child: Divider(
+              height: 1,
+              indent: 4,
+              endIndent: 4,
+              color: dividerColor,
+            ),
+          ),
+        for (final entry in widget.entries) ...[
+          if (entry.dividerBefore)
+            Padding(
+              key: ValueKey<String>('app-side-menu-divider-before-${entry.id}'),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              child: Divider(
+                height: 1,
+                indent: 4,
+                endIndent: 4,
+                color: dividerColor,
+              ),
+            ),
+          row(
+            id: 'app-side-menu-page-${entry.id}',
+            icon: entry.icon,
+            label: entry.label,
+            selected: entry.selected,
+            onTap: entryAction(entry.id),
+          ),
+        ],
+        const SizedBox(height: 24),
+      ],
     );
   }
 }
