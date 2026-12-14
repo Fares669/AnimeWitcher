@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:collection';
 import 'dart:math' as math;
-import 'dart:ui' show FontFeature, FramePhase, FrameTiming;
+import 'dart:ui' show FontFeature;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
@@ -53,18 +53,15 @@ class _FpsBadge extends StatefulWidget {
 }
 
 class _FpsBadgeState extends State<_FpsBadge> with WidgetsBindingObserver {
-  static const _updateInterval = Duration(seconds: 1);
-  // Release-mode engine timing reports can be batched a second at a time.
-  static const _idleAfter = Duration(seconds: 2);
+  static const _idleAfter = Duration(milliseconds: 350);
 
   final _binding = WidgetsBinding.instance;
   final _window = _FrameWindow();
-  final _meterFrames = <int>{};
-  bool _listening = false;
-  int _lastFrameNumber = -1;
+  late final FrameCallback _sampleFrame = _onFrame;
+  int? _callbackId;
   int? _reading;
-  bool _excludeNextBuild = false;
-  Timer? _updateGate;
+  int _activity = 0;
+  bool _expiryFrame = false;
   Timer? _idleTimer;
 
   @override
@@ -73,39 +70,39 @@ class _FpsBadgeState extends State<_FpsBadge> with WidgetsBindingObserver {
     _binding.addObserver(this);
     final lifecycle = _binding.lifecycleState;
     if (lifecycle == null || lifecycle == AppLifecycleState.resumed) {
-      _start();
+      _listen();
     }
   }
 
-  void _start() {
-    if (_listening) return;
-    // The engine may still have pre-enable/background frames in its buffer.
-    _lastFrameNumber = _binding.platformDispatcher.frameData.frameNumber;
-    _listening = true;
-    _binding.addTimingsCallback(_onTimings);
+  void _listen({bool rescheduling = false}) {
+    // Listen before the build of an already-requested frame. Unlike a ticker
+    // this does not ask the engine for another frame.
+    _callbackId ??= _binding.scheduleFrameCallback(
+      _sampleFrame,
+      rescheduling: rescheduling,
+      scheduleNewFrame: false,
+    );
   }
 
   void _stop() {
-    if (_listening) {
-      _listening = false;
-      _binding.removeTimingsCallback(_onTimings);
+    final id = _callbackId;
+    if (id != null) {
+      _binding.cancelFrameCallbackWithId(id);
+      _callbackId = null;
     }
-    _excludeNextBuild = false;
-    _updateGate?.cancel();
-    _updateGate = null;
+    _expiryFrame = false;
     _idleTimer?.cancel();
     _idleTimer = null;
     _window.clear();
-    _meterFrames.clear();
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
-      _start();
+      _listen();
     } else {
       _stop();
-      if (_reading != null) setState(() => _reading = null);
+      _show(null);
     }
   }
 
@@ -116,66 +113,52 @@ class _FpsBadgeState extends State<_FpsBadge> with WidgetsBindingObserver {
     super.dispose();
   }
 
-  void _onTimings(List<FrameTiming> timings) {
-    if (!_listening || timings.isEmpty) return;
-    var accepted = false;
-    for (final timing in timings) {
-      final number = timing.frameNumber;
-      if (number <= _lastFrameNumber) continue;
-      _lastFrameNumber = number;
-      // The engine gives reused layer trees (e.g. texture-only updates) no
-      // build duration. This meter measures only new Flutter UI renders.
-      if (_meterFrames.remove(number) ||
-          timing.buildDuration == Duration.zero) {
-        continue;
-      }
-      if (_window.add(
-        timing.timestampInMicroseconds(FramePhase.rasterFinish),
-      )) {
-        accepted = true;
-      }
+  void _onFrame(Duration _) {
+    _callbackId = null;
+    _listen(rescheduling: true);
+    if (_expiryFrame) {
+      _expiryFrame = false;
+      return;
     }
-    _meterFrames.removeWhere((number) => number <= _lastFrameNumber);
-    if (!accepted) return;
+    if (!_binding.sendFramesToEngine ||
+        !_window.add(_binding.currentSystemFrameTimeStamp.inMicroseconds)) {
+      return;
+    }
     final rate = _window.framesPerSecond;
-    if (rate == null) return;
-    _idleTimer?.cancel();
-    _idleTimer = Timer(_idleAfter, _expireReading);
-    if (_updateGate != null || _reading == rate) return;
-    _updateGate = Timer(_updateInterval, () => _updateGate = null);
+    if (rate == null) {
+      _idleTimer?.cancel();
+      _idleTimer = null;
+    } else {
+      ++_activity;
+      _idleTimer ??= _armIdleCheck();
+    }
+    // A transient callback runs before build. Flutter can paint the new value
+    // in the frame it was already going to draw, without requesting a frame.
     _show(rate);
   }
 
-  void _expireReading() {
-    _idleTimer = null;
-    _lastFrameNumber = math.max(
-      _binding.platformDispatcher.frameData.frameNumber,
-      _lastFrameNumber,
-    );
-    _window.clear();
-    _show(null);
+  Timer _armIdleCheck() {
+    final activity = _activity;
+    return Timer(_idleAfter, () {
+      if (_activity != activity) {
+        _idleTimer = _armIdleCheck();
+        return;
+      }
+      _idleTimer = null;
+      _window.clear();
+      // This is the only change allowed to request a frame itself. Display a
+      // dash once at idle and exclude that redraw from the next measurement.
+      _expiryFrame = !_binding.hasScheduledFrame;
+      _show(null);
+    });
   }
 
   void _show(int? rate) {
-    if (rate == _reading) return;
-    // Reuse a scheduled application frame if present. If this badge asks
-    // for a frame, its own build will mark the ID without a frame callback.
-    final phase = _binding.schedulerPhase;
-    _excludeNextBuild |=
-        !_binding.hasScheduledFrame &&
-        (phase == SchedulerPhase.idle ||
-            phase == SchedulerPhase.postFrameCallbacks);
-    setState(() => _reading = rate);
+    if (rate != _reading) setState(() => _reading = rate);
   }
 
   @override
   Widget build(BuildContext context) {
-    if (_excludeNextBuild) {
-      _excludeNextBuild = false;
-      // During build the engine has published this frame's identity. The
-      // raw begin-frame timestamp is a target, not a FrameTiming buildStart.
-      _meterFrames.add(_binding.platformDispatcher.frameData.frameNumber);
-    }
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final rate = _reading;
@@ -183,8 +166,8 @@ class _FpsBadgeState extends State<_FpsBadge> with WidgetsBindingObserver {
       container: true,
       label: appText(
         context,
-        english: 'App rendering rate',
-        arabic: 'معدل رسم واجهة التطبيق',
+        english: 'Flutter UI frame rate',
+        arabic: 'معدل إطارات واجهة التطبيق',
       ),
       value: rate == null
           ? appText(
@@ -222,33 +205,32 @@ class _FpsBadgeState extends State<_FpsBadge> with WidgetsBindingObserver {
   }
 }
 
-/// The latest second of acknowledged Flutter frames. Count actual arrivals,
-/// not the gaps in frame numbers, the vsync signal, or a render's duration.
+/// Cadence of Flutter UI frame starts, not display refresh, video FPS, or
+/// finished GPU renders. A small sample follows motion without holding a
+/// reading for a second or conflating one old frame with a new animation.
 class _FrameWindow {
   static const _second = Duration.microsecondsPerSecond;
-  final _completions = Queue<int>();
+  static const _maxSamples = 7; // Six frame intervals.
+  static const _maxGap = 250000; // Microseconds.
 
-  void clear() => _completions.clear();
+  final _starts = Queue<int>();
 
-  bool add(int end) {
-    if (_completions.isNotEmpty) {
-      final gap = end - _completions.last;
+  void clear() => _starts.clear();
+
+  bool add(int start) {
+    if (_starts.isNotEmpty) {
+      final gap = start - _starts.last;
       if (gap <= 0) return false;
-      if (gap > _second ~/ 2) clear();
+      if (gap > _maxGap) clear();
     }
-    _completions.addLast(end);
-    final cutoff = end - _second;
-    while (_completions.first < cutoff) {
-      _completions.removeFirst();
-    }
+    _starts.addLast(start);
+    if (_starts.length > _maxSamples) _starts.removeFirst();
     return true;
   }
 
   int? get framesPerSecond {
-    if (_completions.length < 3) return null;
-    final elapsed = _completions.last - _completions.first;
-    // Don't extrapolate a single tap or a pair of very close frames.
-    if (elapsed < 50000) return null;
-    return ((_completions.length - 1) * _second / elapsed).round();
+    if (_starts.length < 3) return null;
+    return ((_starts.length - 1) * _second / (_starts.last - _starts.first))
+        .round();
   }
 }

@@ -323,9 +323,8 @@ class _SettingsSectionView extends ConsumerWidget {
               ),
               subtitle: appText(
                 context,
-                english: 'Show the app’s rendering rate, not the video’s frame rate.',
-                arabic:
-                    'يعرض معدل رسم واجهة التطبيق، وليس معدل إطارات الفيديو.',
+                english: 'Show the app interface’s live frame rate, not the video’s.',
+                arabic: 'يعرض معدل إطارات واجهة التطبيق لحظيًا، وليس إطارات الفيديو.',
               ),
               value: rowRef.watch(displayFpsProvider),
               onChanged: (enabled) =>

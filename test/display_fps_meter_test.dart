@@ -38,53 +38,6 @@ const _row = ValueKey('settings-display-fps');
 const _capture = ValueKey('display-fps-fixture');
 const _player = ValueKey('routed-player-surface');
 
-class _TimingFrameData implements ui.FrameData {
-  const _TimingFrameData(this.frameNumber);
-
-  @override
-  final int frameNumber;
-}
-
-class _TimingDispatcher extends TestPlatformDispatcher {
-  _TimingDispatcher()
-    : super(platformDispatcher: ui.PlatformDispatcher.instance);
-
-  int currentFrame = -1;
-  int _lastAssigned = 0;
-
-  // Sparse IDs are intentional: missed IDs aren't reported Flutter renders.
-  int reserveFrame() => _lastAssigned += 5;
-
-  @override
-  ui.FrameData get frameData => _TimingFrameData(currentFrame);
-}
-
-class _TimingBinding extends AutomatedTestWidgetsFlutterBinding {
-  @override
-  late final _TimingDispatcher platformDispatcher = _TimingDispatcher();
-
-  final timingCallbacks = <ui.TimingsCallback>[];
-
-  @override
-  void handleDrawFrame() {
-    // The engine updates FrameData after onBeginFrame, before onDrawFrame.
-    platformDispatcher.currentFrame = platformDispatcher.reserveFrame();
-    super.handleDrawFrame();
-  }
-
-  @override
-  void addTimingsCallback(ui.TimingsCallback callback) {
-    super.addTimingsCallback(callback);
-    timingCallbacks.add(callback);
-  }
-
-  @override
-  void removeTimingsCallback(ui.TimingsCallback callback) {
-    super.removeTimingsCallback(callback);
-    timingCallbacks.remove(callback);
-  }
-}
-
 class _Storage extends MemoryStorageService {
   var fail = false;
 
@@ -129,53 +82,18 @@ Widget _shell(ProviderContainer prefs, {Locale locale = const Locale('en')}) =>
       ),
     );
 
-ui.FrameTiming _timing(int start, int end, int number, {bool uiBuilt = true}) =>
-    ui.FrameTiming(
-      vsyncStart: start - 100,
-      buildStart: start,
-      buildFinish: uiBuilt ? start + 1400 : start,
-      rasterStart: start + 1600,
-      rasterFinish: end,
-      rasterFinishWallTime: end,
-      frameNumber: number,
-    );
-
-int _rawNow(WidgetTester t) =>
-    t.binding.currentSystemFrameTimeStamp.inMicroseconds;
-
-_TimingDispatcher _dispatcher(WidgetTester t) =>
-    t.platformDispatcher as _TimingDispatcher;
-
-List<int> _report(
-  WidgetTester t,
-  List<int> starts, {
-  List<int>? ends,
-  List<int>? frameNumbers,
-  bool uiBuilt = true,
-}) {
-  final dispatcher = _dispatcher(t);
-  final numbers =
-      frameNumbers ??
-      List.generate(starts.length, (_) => dispatcher.reserveFrame());
-  if (uiBuilt) {
-    for (final number in numbers) {
-      if (number > dispatcher.currentFrame) dispatcher.currentFrame = number;
-    }
+Future<void> _uiFrames(WidgetTester t, int count, int gapUs) async {
+  for (var i = 0; i < count; ++i) {
+    // The test simulates application-driven frames. The enabled FPS meter
+    // must not request the next one itself.
+    t.binding.scheduleFrame();
+    await t.pump(Duration(microseconds: gapUs));
+    expect(t.binding.hasScheduledFrame, isFalse);
   }
-  dispatcher.onReportTimings!([
-    for (var i = 0; i < starts.length; ++i)
-      _timing(
-        starts[i],
-        ends?[i] ?? starts[i] + 3100,
-        numbers[i],
-        uiBuilt: uiBuilt,
-      ),
-  ]);
-  return numbers;
 }
 
 void main() {
-  final binding = _TimingBinding();
+  final binding = TestWidgetsFlutterBinding.ensureInitialized();
   setUpAll(loadArabicSurfaceFonts);
 
   test(
@@ -214,100 +132,81 @@ void main() {
   );
 
   testWidgets(
-    'counts engine frames, caps updates, excludes its own redraw and rests idle',
+    'reports live UI cadence in the same frame and clears once at idle',
     (t) async {
       final prefs = _prefs(_Storage());
       addTearDown(prefs.dispose);
-      final baseline = binding.timingCallbacks.length;
       await t.pumpWidget(_shell(prefs));
       await t.pumpAndSettle();
-      expect(binding.timingCallbacks.length, baseline);
       expect(find.byKey(_badge), findsNothing);
+      expect(binding.transientCallbackCount, 0);
       final setting = prefs.read(displayFpsProvider.notifier);
       await setting.setEnabled(true);
       await t.pumpAndSettle();
-      expect(binding.timingCallbacks.length, baseline + 1);
       expect(find.text('– FPS'), findsOneWidget);
       expect(binding.hasScheduledFrame, isFalse);
+      expect(binding.transientCallbackCount, 1);
 
-      final begin = _rawNow(t) + 20000;
-      // UI submissions are 15 ms apart but the raster thread completes
-      // frames every 20 ms. Count completions and ignore a duplicate report.
-      final submitted = List.generate(4, (_) => _dispatcher(t).reserveFrame());
-      _report(
-        t,
-        [begin, begin + 15000, begin + 15000, begin + 30000, begin + 45000],
-        frameNumbers: [
-          submitted[0],
-          submitted[1],
-          submitted[1],
-          submitted[2],
-          submitted[3],
-        ],
-        ends: [
-          begin + 3100,
-          begin + 23100,
-          begin + 23100,
-          begin + 43100,
-          begin + 63100,
-        ],
-      );
-      await t.pump(const Duration(milliseconds: 700));
-      expect(find.text('50 FPS'), findsOneWidget);
-      final badgeOnly = _rawNow(t);
-      final badgeNumber = _dispatcher(t).currentFrame;
-      expect(binding.transientCallbackCount, 0);
-      await t.pump(const Duration(milliseconds: 301));
-
-      // The raw begin-frame value is the engine's target timestamp, not its
-      // separately measured buildStart. Associate the badge frame by ID.
-      // With only two real UI frames there cannot be a new 30 FPS reading.
-      _report(
-        t,
-        [badgeOnly - 2400, badgeOnly + 30933, badgeOnly + 64266],
-        frameNumbers: [
-          badgeNumber,
-          _dispatcher(t).reserveFrame(),
-          _dispatcher(t).reserveFrame(),
-        ],
-      );
-      expect(binding.hasScheduledFrame, isFalse);
-      expect(find.text('50 FPS'), findsOneWidget);
-      _report(t, [badgeOnly + 97599]);
-      await t.pump();
+      await _uiFrames(t, 3, 16667);
+      expect(find.text('60 FPS'), findsOneWidget);
+      await _uiFrames(t, 1, 33333);
+      expect(find.text('60 FPS'), findsNothing);
+      await _uiFrames(t, 5, 33333);
       expect(find.text('30 FPS'), findsOneWidget);
+      await _uiFrames(t, 1, 16667);
+      expect(find.text('33 FPS'), findsOneWidget);
+      await _uiFrames(t, 5, 16667);
+      expect(find.text('60 FPS'), findsOneWidget);
 
-      // Different real timings in the same display interval do not repaint.
-      _report(t, [
-        badgeOnly + 700000,
-        badgeOnly + 720000,
-        badgeOnly + 740000,
-        badgeOnly + 760000,
+      // Texture-only or compositor timing reports do not supply UI ticks.
+      var oldTimingObserverCalls = 0;
+      void otherObserver(List<ui.FrameTiming> _) => ++oldTimingObserverCalls;
+      binding.addTimingsCallback(otherObserver);
+      t.platformDispatcher.onReportTimings!([
+        ui.FrameTiming(
+          vsyncStart: 0,
+          buildStart: 1,
+          buildFinish: 1,
+          rasterStart: 2,
+          rasterFinish: 3,
+          rasterFinishWallTime: 3,
+          frameNumber: 9999,
+        ),
       ]);
+      binding.removeTimingsCallback(otherObserver);
+      expect(oldTimingObserverCalls, 1);
+      expect(find.text('60 FPS'), findsOneWidget);
       expect(binding.hasScheduledFrame, isFalse);
-      expect(find.text('30 FPS'), findsOneWidget);
-      await t.pump(const Duration(seconds: 2));
+
+      // A late first application frame does not turn a previous burst's idle
+      // gap into a fake 30 FPS reading. One frame isn't a new sample yet.
+      await _uiFrames(t, 1, 270000);
       expect(find.text('– FPS'), findsOneWidget);
-      final idleFrame = _rawNow(t);
-      _report(
-        t,
-        [idleFrame - 2400],
-        frameNumbers: [_dispatcher(t).currentFrame],
-      );
-      // Reusing the last layer tree to update an external texture alone
-      // does not measure new Flutter UI frames.
-      _report(t, [
-        idleFrame + 20000,
-        idleFrame + 40000,
-        idleFrame + 60000,
-        idleFrame + 80000,
-      ], uiBuilt: false);
+      await _uiFrames(t, 2, 16667);
+      expect(find.text('60 FPS'), findsOneWidget);
+
+      await t.pump(const Duration(milliseconds: 349));
+      expect(find.text('60 FPS'), findsOneWidget);
+      expect(binding.hasScheduledFrame, isFalse);
+      await t.pump(const Duration(milliseconds: 1));
+      expect(find.text('– FPS'), findsOneWidget);
+      expect(binding.hasScheduledFrame, isFalse);
+      // Check immediately so a later gap could not conceal a self-count
+      // by resetting the sample window.
+      await _uiFrames(t, 2, 16667);
+      expect(find.text('– FPS'), findsOneWidget);
+      await _uiFrames(t, 1, 16667);
+      expect(find.text('60 FPS'), findsOneWidget);
+      await _uiFrames(t, 6, 8333);
+      expect(find.text('120 FPS'), findsOneWidget);
       await t.pump(const Duration(seconds: 4));
       expect(find.text('– FPS'), findsOneWidget);
       expect(binding.hasScheduledFrame, isFalse);
-      expect(binding.transientCallbackCount, 0);
+      await t.pump(const Duration(seconds: 4));
+      expect(binding.hasScheduledFrame, isFalse);
+
       await t.pumpWidget(const SizedBox.shrink());
-      expect(binding.timingCallbacks.length, baseline);
+      expect(binding.transientCallbackCount, 0);
     },
   );
 
@@ -316,43 +215,34 @@ void main() {
     (t) async {
       final prefs = _prefs(_Storage()..settings[DisplayFps.storageKey] = 'on');
       addTearDown(prefs.dispose);
-      final baseline = binding.timingCallbacks.length;
       binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       await t.pumpWidget(_shell(prefs));
       await t.pumpAndSettle();
-      var start = _rawNow(t) + 10000;
-      final old = [start, start + 20000, start + 40000, start + 60000];
-      final oldIds = _report(t, old);
-      expect(binding.hasScheduledFrame, isTrue);
+      await _uiFrames(t, 3, 25000);
+      expect(find.text('40 FPS'), findsOneWidget);
       binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
-      expect(binding.timingCallbacks.length, baseline);
       expect(binding.transientCallbackCount, 0);
       await t.pump(const Duration(seconds: 3));
       binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       await t.pumpAndSettle();
-      expect(binding.timingCallbacks.length, baseline + 1);
-      _report(t, old, frameNumbers: oldIds);
-      await t.pump();
+      expect(binding.transientCallbackCount, 1);
       expect(find.text('– FPS'), findsOneWidget);
-      expect(binding.hasScheduledFrame, isFalse);
-
-      start = _rawNow(t) + 10000;
-      _report(t, [start, start + 25000, start + 50000, start + 75000]);
-      await t.pump(const Duration(milliseconds: 100));
+      await _uiFrames(t, 3, 25000);
       expect(find.text('40 FPS'), findsOneWidget);
+
       final setting = prefs.read(displayFpsProvider.notifier);
       await setting.setEnabled(false);
       await t.pumpAndSettle();
       expect(find.byKey(_badge), findsNothing);
-      expect(binding.timingCallbacks.length, baseline);
+      expect(binding.transientCallbackCount, 0);
       await t.pump(const Duration(seconds: 3));
       expect(binding.hasScheduledFrame, isFalse);
       await setting.setEnabled(true);
       await t.pumpAndSettle();
       expect(find.text('– FPS'), findsOneWidget);
-      expect(binding.timingCallbacks.length, baseline + 1);
+      expect(binding.transientCallbackCount, 1);
       await t.pumpWidget(const SizedBox.shrink());
-      expect(binding.timingCallbacks.length, baseline);
+      expect(binding.transientCallbackCount, 0);
     },
   );
 
@@ -367,7 +257,6 @@ void main() {
         ..viewPadding = insets
         ..padding = insets;
       addTearDown(t.view.reset);
-      final baseline = binding.timingCallbacks.length;
       final storage = _Storage()
         ..settings[AppThemeStyleNotifier.storageKey] = 'ocean';
       final expanded = ValueNotifier(false);
@@ -486,7 +375,7 @@ void main() {
       await t.pumpAndSettle();
       expect(find.text('تعذّر الحفظ. حاول مرة أخرى.'), findsOneWidget);
       expect(find.byKey(_badge), findsNothing);
-      expect(binding.timingCallbacks.length, baseline);
+      expect(binding.transientCallbackCount, 0);
       storage.fail = false;
       await t.tap(flip);
       await t.pumpAndSettle();
@@ -497,7 +386,7 @@ void main() {
       final chip = t.getRect(badge);
       expect(chip.top, 53);
       expect(chip.right, size.width - 20);
-      expect(binding.timingCallbacks.length, baseline + 1);
+      expect(binding.transientCallbackCount, 1);
       await captureArabicSurface(t, _capture, 'settings-fps-ar');
 
       router.pop();
@@ -524,9 +413,7 @@ void main() {
         ..padding = cutout;
       await t.pumpAndSettle();
       expect(t.getRect(badge).topRight, const Offset(880, 6));
-      final start = _rawNow(t) + 20000;
-      _report(t, [start, start + 16667, start + 33334, start + 50001]);
-      await t.pump(const Duration(milliseconds: 100));
+      await _uiFrames(t, 7, 16667);
       expect(find.text('60 FPS'), findsOneWidget);
       await captureArabicSurface(t, _capture, 'fullscreen-fps-ar');
 
@@ -536,7 +423,7 @@ void main() {
       expect(t.element(badge), same(identity));
       await t.pumpWidget(const SizedBox.shrink());
       await t.pump(const Duration(seconds: 5));
-      expect(binding.timingCallbacks.length, baseline);
+      expect(binding.transientCallbackCount, 0);
     },
   );
 
@@ -558,7 +445,7 @@ void main() {
     final rect = t.getRect(find.byKey(_badge));
     expect(rect.top, 62);
     expect(rect.right, 892);
-    expect(t.getSemantics(find.byKey(_badge)).label, 'App rendering rate');
+    expect(t.getSemantics(find.byKey(_badge)).label, 'Flutter UI frame rate');
     expect(t.takeException(), isNull);
     await t.pumpWidget(const SizedBox.shrink());
   });
