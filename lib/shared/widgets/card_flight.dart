@@ -728,7 +728,12 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
     // Rebase from the last presented frame, not the old slot. This keeps
     // a late reorder or an interrupted push from jumping sideways.
     _origin = CardFlight._bounds(overlay, source);
-    if (_origin?.visible == anchor.visible && _origin?.card == anchor.card) {
+    // A fixed top-left card can keep both rectangles across a rotation.
+    // Its other endpoint (the screen) still moved, so redirect that leg too.
+    if (_origin?.visible == anchor.visible &&
+        _origin?.card == anchor.card &&
+        overlay.size.width == anchor.viewportWidth &&
+        overlay.size.height == anchor.viewportHeight) {
       return;
     }
     if (_origin == null) _restoreCard();

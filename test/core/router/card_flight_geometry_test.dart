@@ -108,10 +108,32 @@ void main() {
       // stationary return tick must not repeat the ancestor walk.
       expect(probe.visits, 5);
       final frame = find.byKey(const ValueKey('card-flight-clip'));
-      final end = t.widget<ClipRRect>(frame).clipper!.getClip(t.getSize(frame));
+      Rect clip() => t
+          .widget<ClipRRect>(frame)
+          .clipper!
+          .getClip(t.getSize(frame))
+          .outerRect;
+      final end = clip();
       final target = t.getRect(source);
       expect(end.left, closeTo(target.left, 1));
       expect(end.top, closeTo(target.top, 1));
+      await t.pumpAndSettle();
+      expect(t.renderObject<RenderOpacity>(source).opacity, 1);
+
+      // Rotate with the card fixed at the same top-left coordinates.
+      // The new screen must not replace the previous frame mid-curve.
+      addTearDown(t.view.reset);
+      await t.tap(source);
+      await t.pumpAndSettle();
+      await t.binding.handlePopRoute();
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 64));
+      final before = clip();
+      t.view.physicalSize = const Size(600, 800) * t.view.devicePixelRatio;
+      await t.pump(const Duration(milliseconds: 8));
+      await t.pump(const Duration(milliseconds: 8));
+      expect(t.getRect(source), target);
+      expect((before.center - clip().center).distance, lessThan(48));
       await t.pumpAndSettle();
       expect(t.renderObject<RenderOpacity>(source).opacity, 1);
     },
