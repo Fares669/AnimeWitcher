@@ -346,6 +346,8 @@ class _SkipSegmentOverlayState extends ConsumerState<SkipSegmentOverlay> {
             ),
           );
         },
+        // Only the real cue needs a transition. An empty widget here would
+        // tick a second fade and slide on exit, then retain the idle layer.
         child: activeSegment != null
             ? KeyedSubtree(
                 // Switch transitions only between action-present and empty.
@@ -365,7 +367,7 @@ class _SkipSegmentOverlayState extends ConsumerState<SkipSegmentOverlay> {
                   onPressed: () => _handleSkip(activeSegment),
                 ),
               )
-            : const SizedBox.shrink(key: ValueKey('skip_empty')),
+            : null,
       ),
     );
   }

@@ -19,6 +19,35 @@ final _recap = SkipSegment(startTime: 12, endTime: 16, type: SkipType.recap);
 void main() {
   _registerSkipAuthorityCases();
 
+  testWidgets('an expired cue animates out alone and releases its fade layer', (
+    tester,
+  ) async {
+    final fixture = _Fixture(tester);
+    await fixture.mount();
+    final overlay = find.byType(SkipSegmentOverlay);
+    final fade = find.descendant(
+      of: overlay,
+      matching: find.byType(FadeTransition),
+    );
+    expect(fade, findsNothing);
+    await fixture.tick(5000);
+    final active = tester.widget<FadeTransition>(fade).opacity;
+    expect(active.value, 1);
+    final ink = find.descendant(of: overlay, matching: find.byType(InkWell));
+    await fixture.tick(11000, settle: false);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 120));
+    expect(fade, findsOneWidget);
+    expect(tester.widget<FadeTransition>(fade).opacity, same(active));
+    expect(active.value, inExclusiveRange(0, 1));
+    expect(ink.hitTestable(), findsNothing);
+    await tester.pump(const Duration(milliseconds: 181));
+    await tester.pump();
+    expect(fade, findsNothing);
+    expect(fixture.controller.seeks, isEmpty);
+    await fixture.unmount();
+  });
+
   testWidgets('893 paused playback inside intro shows Skip without a tick', (
     tester,
   ) async {
