@@ -1,6 +1,10 @@
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/features/details/presentation/widgets/details_desktop_hero.dart';
 import 'package:animewitcher/features/details/presentation/widgets/premium_details_widgets.dart';
+import 'package:animewitcher/features/details/presentation/widgets/details_hero_actions.dart';
+import 'package:animewitcher/features/details/presentation/widgets/details_hero_library_actions.dart';
+import 'package:animewitcher/l10n/generated/app_localizations.dart';
+import 'package:animewitcher/shared/widgets/expandable_text.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
@@ -381,6 +385,79 @@ void main() {
         (posterRect.center.dy - infoRect.center.dy).abs(),
         lessThanOrEqualTo(2),
       );
+    },
+  );
+
+  testWidgets(
+    'story animation retains the action row without freezing updates',
+    (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final saved = ValueNotifier(false);
+      addTearDown(saved.dispose);
+      final item = MultimediaItem(
+        title: 'Story',
+        url: 'https://example.test/story',
+        posterUrl: '',
+      );
+      const story = 'Chapter one\nChapter two\nChapter three\nChapter four';
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            locale: const Locale('en'),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: DetailsDesktopHero(
+                compact: true,
+                displayItem: item,
+                details: item,
+                detailsState: AsyncData<MultimediaItem?>(item),
+                isMovie: false,
+                itemUrl: item.url,
+                onRefresh: () async {},
+                heroActions: ValueListenableBuilder<bool>(
+                  valueListenable: saved,
+                  builder: (_, value, _) => DetailsHeroActionRow(
+                    children: [
+                      const Text('Library'),
+                      DetailsHeroFavoriteButton(
+                        favorite: value,
+                        onPressed: () => saved.value = !value,
+                      ),
+                    ],
+                  ),
+                ),
+                story: const ExpandableText(text: story, maxLines: 2),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final row = tester.renderObject(find.byType(DetailsHeroActionRow));
+      final favorite = find.byType(DetailsHeroFavoriteButton);
+      final before = tester.getRect(favorite);
+      final paragraph = tester.renderObject(find.text(story));
+      await tester.tap(find.text('Show more'));
+      await tester.pump();
+      final previous = debugOnProfilePaint;
+      final paints = <RenderObject>{};
+      try {
+        debugOnProfilePaint = paints.add;
+        await tester.pump(const Duration(milliseconds: 58));
+      } finally {
+        debugOnProfilePaint = previous;
+      }
+      expect(paints, contains(paragraph));
+      expect(paints, isNot(contains(row)));
+      expect(tester.getRect(favorite), before);
+      await tester.tap(favorite);
+      await tester.pumpAndSettle();
+      expect(find.byIcon(Icons.favorite_rounded), findsOneWidget);
+      expect(find.text('Show less'), findsOneWidget);
+      expect(tester.getRect(favorite), before);
     },
   );
 }

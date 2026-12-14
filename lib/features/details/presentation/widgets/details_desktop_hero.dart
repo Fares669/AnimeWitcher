@@ -399,7 +399,9 @@ class DetailsDesktopHero extends ConsumerWidget {
                         ),
                         if (heroActions != null) ...[
                           SizedBox(height: compact ? 18 : 24),
-                          heroActions!,
+                          // Keep the stationary glass controls out of repaints
+                          // as the synopsis below expands or collapses.
+                          RepaintBoundary(child: heroActions!),
                         ],
                         if (nextAiring != null) ...[
                           const SizedBox(height: 16),
