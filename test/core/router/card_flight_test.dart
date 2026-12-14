@@ -14,6 +14,8 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import '../../support/card_flight_samples.dart';
+
 const _slot = ValueKey('slot-raster');
 final _lift = find.byKey(const ValueKey('card-flight-lift'));
 final _incoming = find.byKey(const ValueKey('card-flight-page'));
@@ -306,7 +308,8 @@ void main() {
       expect(source.opacity, 1);
       expect(await _pixel(tester, spot), [255, 0, 0, 255]);
 
-      await tester.pump(const Duration(milliseconds: 40));
+      // Sample the same near-card phase now reached by the spring by 8ms.
+      await tester.pump(const Duration(milliseconds: 8));
       final lifted = tester.renderObject<RenderBox>(_lift);
       expect(source.opacity, 0);
       expect(hit(source), isFalse);
@@ -323,7 +326,7 @@ void main() {
       final initialClip = mask.clipRRect;
       final paints = (deck.cardPaints, deck.otherPaints);
       for (var i = 0; i < 4; i++) {
-        await tester.pump(const Duration(milliseconds: 5));
+        await tester.pump(const Duration(milliseconds: 2));
         // The configuration stays put; the render listeners must still update
         // the composed clip, hit mask and fade every frame.
         expect(tester.widget(_incoming), same(pageConfig));
@@ -379,13 +382,16 @@ void main() {
       expect(await _pixel(tester, spot), [0, 0, 255, 255]);
       await tester.binding.handlePopRoute();
       await tester.pump();
-      await tester.pump(const Duration(milliseconds: 125));
+      await tester.pump(const Duration(milliseconds: 40));
       expect(source.opacity, 0);
       expect(_lift, findsNothing);
       expect(page.opacity, 1);
       expect(page.isRepaintBoundary, isFalse);
       expect(await _pixel(tester, besideSlot), [0, 0, 255, 255]);
-      await tester.pump(const Duration(milliseconds: 75));
+      // 78.124ms returning and 16ms opening have 12.63% expansion.
+      await tester.pump(
+        FlightSamples.backBlend - const Duration(milliseconds: 40),
+      );
       expect(_lift, findsOneWidget);
       expect(page.opacity, blend);
       expect(await _pixel(tester, besideSlot), outside);
@@ -423,12 +429,12 @@ void main() {
         return parent;
       }
 
-      await tester.pump(const Duration(milliseconds: 30));
+      await tester.pump(const Duration(milliseconds: 8));
       final projection = checkCover();
       final layer = projection.debugLayer! as TransformLayer;
       final initial = layer.transform!;
       final saved = Matrix4.copy(initial);
-      await tester.pump(const Duration(milliseconds: 30));
+      await tester.pump(const Duration(milliseconds: 8));
       expect(checkCover(), same(projection));
       expect(projection.debugLayer, same(layer));
       expect(initial, saved);
@@ -466,7 +472,7 @@ void main() {
       ),
     );
     await deck.enter(tester);
-    await tester.pump(const Duration(milliseconds: 110));
+    await tester.pump(const Duration(milliseconds: 32));
     final projection = tester.renderObject<RenderTransform>(_incoming);
     final target = tester.renderObject<RenderBox>(find.byKey(marker));
     final layer = projection.debugLayer! as TransformLayer;
@@ -505,7 +511,7 @@ void main() {
     await deck.mount(tester);
     final source = tester.renderObject<RenderOpacity>(find.byKey(_source));
     await deck.enter(tester);
-    await tester.pump(const Duration(milliseconds: 60));
+    await tester.pump(FlightSamples.openBlend);
     expect(source.opacity, 0);
     expect(_lift, findsOneWidget);
     expect(_pageOpacity(tester).opacity, inExclusiveRange(0, 1));
@@ -565,8 +571,13 @@ void main() {
       final pageBuilds = deck.builds;
       final pageLayouts = deck.layouts;
       final pageElement = tester.element(find.byKey(_page));
+      // Halfway is now a geometric milestone, not half the wall clock.
+      // A critical spring reaches it at omega * t = 1.67834699.
+      var elapsed = Duration.zero;
       for (var i = 1; i <= 5; i++) {
-        await tester.pump(const Duration(milliseconds: 30));
+        final at = FlightSamples.openHalf * (i / 5);
+        await tester.pump(at - elapsed);
+        elapsed = at;
         final rect = _geometry(tester)!.outerRect;
         expect(rect.width, inExclusiveRange(start.width, _viewport.width));
         expect(rect.height, inExclusiveRange(start.height, _viewport.height));
@@ -583,10 +594,19 @@ void main() {
       expectProjection(Offset.zero & _viewport);
       await tester.binding.handlePopRoute();
       await tester.pump();
-      await tester.pump(const Duration(milliseconds: 125));
-      expect(_geometry(tester)!.outerRect, halfway.outerRect);
-      expectProjection(halfway.outerRect);
-      await tester.pump(const Duration(milliseconds: 123));
+      const halfClose = FlightSamples.backHalf;
+      await tester.pump(halfClose);
+      final returning = _geometry(tester)!.outerRect;
+      expect(
+        (returning.topLeft - halfway.outerRect.topLeft).distance,
+        lessThan(.02),
+      );
+      expect(
+        (returning.bottomRight - halfway.outerRect.bottomRight).distance,
+        lessThan(.02),
+      );
+      expectProjection(returning);
+      await tester.pump(const Duration(milliseconds: 248) - halfClose);
       expect(_lift, findsOneWidget);
       final face = await _pixel(tester, start.center);
       expect(face, [255, 0, 0, 255]);
@@ -661,6 +681,189 @@ void main() {
         expect(deck.opens, 1);
       },
       variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+    );
+  }
+
+  for (final canceling in [false, true]) {
+    testWidgets('Back keeps the presented pose and signed edge velocity '
+        'when interrupting ${canceling ? "a canceled swipe" : "opening"}', (
+      tester,
+    ) async {
+      final deck = _Deck();
+      await deck.mount(tester);
+      final slot = tester.getRect(find.byKey(_source));
+      await deck.enter(tester);
+      final route = ModalRoute.of(tester.element(find.byKey(_page)))!;
+      if (canceling) {
+        await tester.pumpAndSettle();
+        final touch = await tester.startGesture(const Offset(1, 404));
+        for (var i = 1; i <= 2; i++) {
+          await touch.moveBy(
+            const Offset(42, 0),
+            timeStamp: Duration(milliseconds: i * 140),
+          );
+          await tester.pump(const Duration(milliseconds: 140));
+        }
+        await tester.pump(const Duration(milliseconds: 75));
+        await touch.cancel(timeStamp: const Duration(milliseconds: 355));
+        await tester.pump();
+        expect(route.popGestureInProgress, isTrue);
+        expect(route.isCurrent, isTrue);
+        expect(route.animation!.status, AnimationStatus.forward);
+      }
+      final controller = route.animation!;
+      const step = Duration(microseconds: 100);
+      await tester.pump(const Duration(milliseconds: 24) - step * 2);
+      final earlier = _geometry(tester)!.outerRect;
+      await tester.pump(step);
+      final before = _geometry(tester)!.outerRect;
+      await tester.pump(step);
+      final hold = _geometry(tester)!.outerRect;
+      Navigator.of(tester.element(find.byKey(_page))).pop();
+      await tester.pump();
+      expect(route.animation, same(controller));
+      expect(
+        _geometry(tester)!.outerRect,
+        rectMoreOrLessEquals(hold, epsilon: .001),
+      );
+      await tester.pump(step);
+      final after = _geometry(tester)!.outerRect;
+      await tester.pump(step);
+      final later = _geometry(tester)!.outerRect;
+      // Compare one-sided derivatives at the actual interruption. Plain
+      // adjacent deltas also include half a step of the new acceleration.
+      void check(Offset Function(Rect rect) edge) {
+        final leading =
+            (edge(hold) - edge(before)) * 3 - (edge(before) - edge(earlier));
+        final trailing =
+            (edge(after) - edge(hold)) * 3 - (edge(later) - edge(after));
+        final speed = leading.distance * 5000;
+        expect(speed, greaterThan(20));
+        expect(
+          (leading - trailing).distance * 5000,
+          lessThan(speed * .005 + 1),
+        );
+      }
+
+      check((r) => r.topLeft);
+      check((r) => r.bottomRight);
+      await tester.pumpAndSettle();
+      expect(_clip, findsNothing);
+      expect(find.byKey(_page), findsNothing);
+      expect(tester.getRect(find.byKey(_source)), slot);
+      expect(await _pixel(tester, slot.center), [255, 0, 0, 255]);
+      expect(tester.binding.transientCallbackCount, 0);
+    }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+  }
+
+  testWidgets(
+    'a coalesced cancel restores from the last clip, not an unseen pointer move',
+    (tester) async {
+      final deck = _Deck();
+      await deck.mount(tester);
+      await deck.enter(tester);
+      await tester.pumpAndSettle();
+      final route = ModalRoute.of(tester.element(find.byKey(_page)))!;
+      final touch = await tester.startGesture(const Offset(1, 400));
+      var ms = 0;
+      for (final dx in [29, 32, 31, -18, -17, -16]) {
+        final dt = dx > 0 ? 12 : 10;
+        ms += dt;
+        await touch.moveBy(
+          Offset(dx.toDouble(), 0),
+          timeStamp: Duration(milliseconds: ms),
+        );
+        if (dx != -16) await tester.pump(Duration(milliseconds: dt));
+      }
+      final held = _geometry(tester)!.outerRect;
+      await touch.up(timeStamp: Duration(milliseconds: ms + 1));
+      await tester.pump();
+      expect(
+        _geometry(tester)!.outerRect,
+        rectMoreOrLessEquals(held, epsilon: .001),
+      );
+      var last = held;
+      for (var step = 0; step < 44 && !route.animation!.isCompleted; step++) {
+        await tester.pump(const Duration(milliseconds: 8));
+        final next = _geometry(tester)?.outerRect ?? (Offset.zero & _viewport);
+        expect(next.width, inInclusiveRange(last.width, _viewport.width));
+        expect(next.height, inInclusiveRange(last.height, _viewport.height));
+        last = next;
+      }
+      expect(route.animation!.isCompleted, isTrue);
+      await tester.pumpAndSettle();
+      expect(route.isCurrent, isTrue);
+      expect(route.popGestureInProgress, isFalse);
+      expect(_geometry(tester), isNull);
+      expect(deck.opens, 1);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+  );
+
+  for (final commit in [false, true]) {
+    testWidgets(
+      'predictive Back ${commit ? "commits" : "cancels"} from the presented pose',
+      (tester) async {
+        final deck = _Deck();
+        await deck.mount(tester);
+        final slot = tester.getRect(find.byKey(_source));
+        await deck.enter(tester);
+        await tester.pumpAndSettle();
+        final route = ModalRoute.of(tester.element(find.byKey(_page)))!;
+        final navigator = route.navigator!;
+        final animation = route.animation!;
+        route.handleStartBackGesture(progress: 1);
+        for (final p in [.9, .75, .62]) {
+          route.handleUpdateBackGestureProgress(progress: p);
+          await tester.pump(const Duration(milliseconds: 16));
+          expect(animation.value, p);
+          expect(route.popGestureInProgress, isTrue);
+        }
+        final last = _geometry(tester)!.outerRect;
+        if (commit) {
+          route.handleCommitBackGesture();
+        } else {
+          route.handleCancelBackGesture();
+        }
+        await tester.pump();
+        expect(
+          _geometry(tester)!.outerRect,
+          rectMoreOrLessEquals(last, epsilon: .001),
+        );
+        await tester.pump(const Duration(milliseconds: 8));
+        final next = _geometry(tester)!.outerRect;
+        expect(
+          next.width,
+          commit ? lessThan(last.width) : greaterThan(last.width),
+        );
+        if (commit) {
+          // Reacquire after Android inserts the previous route's transform.
+          // The last visible frame must actually reach the original slot.
+          await tester.pump(const Duration(milliseconds: 8));
+          await tester.pump(const Duration(milliseconds: 232));
+          expect(
+            _geometry(tester)!.outerRect,
+            rectMoreOrLessEquals(slot, epsilon: .5),
+          );
+        }
+        await tester.pumpAndSettle();
+        expect(navigator.userGestureInProgress, isFalse);
+        expect(deck.opens, 1);
+        if (!commit) {
+          expect(_geometry(tester), isNull);
+          expect(route.isCurrent, isTrue);
+          expect(route.animation, same(animation));
+          expect(animation.isCompleted, isTrue);
+          navigator.pop();
+          await tester.pumpAndSettle();
+        }
+        expect(_clip, findsNothing);
+        expect(find.byKey(_page), findsNothing);
+        expect(tester.getRect(find.byKey(_source)), slot);
+        expect(await _pixel(tester, slot.center), [255, 0, 0, 255]);
+        expect(tester.binding.transientCallbackCount, 0);
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.android),
     );
   }
 
@@ -1079,6 +1282,11 @@ void main() {
         final rect = _geometry(tester)!.outerRect;
         final progress =
             (rect.height - origin.height) / (_viewport.height - origin.height);
+        // Use the rendered geometry, not the controller, to catch a
+        // second easing pass or accidental bounce in either direction.
+        final u = 11.5 * i / (opening ? 30 : 25);
+        final residual = (1 + u) * math.exp(-u);
+        expect(progress, closeTo(opening ? 1 - residual : residual, .000001));
         final alpha = page.opacity;
         expect(opening ? alpha >= previous : alpha <= previous, isTrue);
         previous = alpha;
@@ -1092,8 +1300,9 @@ void main() {
           expect(page.debugLayer, isA<OpacityLayer>());
         }
       }
-      // A short continuous dissolve, not a cut or a long double exposure.
-      expect(blended, inInclusiveRange(4, 7));
+      // The fast opening has a short dissolve; the spring settles more
+      // slowly on approach. Both blend only inside that same 2–20% span.
+      expect(blended, opening ? 2 : 6);
       await tester.pumpAndSettle();
     }
     expect(tester.getRect(find.byKey(_source)), origin);
@@ -1113,10 +1322,11 @@ void main() {
     final moved = original.translate(0, -80);
     await tester.binding.handlePopRoute();
     await tester.pump();
-    await tester.pump(const Duration(milliseconds: 125));
+    const halfClose = FlightSamples.backHalf;
+    await tester.pump(halfClose);
     final half = _geometry(tester)!.outerRect;
     expect(half.top, closeTo(moved.top / 2, .3));
-    await tester.pump(const Duration(milliseconds: 115));
+    await tester.pump(const Duration(milliseconds: 240) - halfClose);
     final landing = _geometry(tester)!.outerRect;
     expect(landing.top, closeTo(moved.top, 2));
     expect(_lift, findsOneWidget);
@@ -1126,7 +1336,9 @@ void main() {
     expect(deck.scroll.offset, 200);
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
-  for (final elapsed in [125, 200]) {
+  // Lose the target while opaque, during the handoff and after the
+  // destination is fully transparent. Neither it nor a replacement may flash.
+  for (final elapsed in [35, 80, 125, 200]) {
     testWidgets(
       'card flight fades in place when its source disappears at ${elapsed}ms of Back',
       (tester) async {
@@ -1149,7 +1361,10 @@ void main() {
         expect(old.attached, isFalse);
         expect(_geometry(tester), before);
         expect(_lift, findsNothing);
-        expect(page.opacity, inExclusiveRange(0, alpha));
+        expect(
+          page.opacity,
+          alpha > 0 ? inExclusiveRange(0, alpha) : equals(0),
+        );
         final fading = page.opacity;
         deck.present.value = true;
         await tester.pump(const Duration(milliseconds: 24));
@@ -1159,7 +1374,7 @@ void main() {
         expect(replacement, isNot(same(old)));
         expect(replacement.opacity, 1);
         expect(_geometry(tester), before);
-        expect(page.opacity, lessThan(fading));
+        expect(page.opacity, fading > 0 ? lessThan(fading) : equals(0));
         expect(_lift, findsNothing);
         await tester.pumpAndSettle();
         expect(find.byKey(_page), findsNothing);

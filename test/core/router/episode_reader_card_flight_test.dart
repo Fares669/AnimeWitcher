@@ -11,6 +11,8 @@ import 'package:flutter/rendering.dart' show RenderOpacity;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../support/card_flight_samples.dart';
+
 // Keep the production typed push and page builder, never start a renderer.
 class _Video extends PlayerRoute {
   const _Video({required super.$extra});
@@ -140,7 +142,7 @@ void main() {
         final frame = find.byKey(const ValueKey('card-flight-clip'));
         final clip = tester.widget<ClipRRect>(frame);
         expect(clip.clipper!.getClip(tester.getSize(frame)).outerRect, origin);
-        await tester.pump(const Duration(milliseconds: 60));
+        await tester.pump(FlightSamples.openBlend);
         final lift = find.byKey(const ValueKey('card-flight-lift'));
         expect(lift, findsOneWidget);
         final blend = tester
@@ -148,7 +150,7 @@ void main() {
             .clipper!
             .getClip(tester.getSize(frame));
         expect(sourceOpacity(), 0);
-        await tester.pump(const Duration(milliseconds: 90));
+        await tester.pump(FlightSamples.openHalf - FlightSamples.openBlend);
         expect(lift, findsNothing);
         expect(sourceOpacity(), 0);
         await tester.pumpAndSettle();
@@ -159,18 +161,20 @@ void main() {
         expect((route.settings as CardFlightPage<void>).detailPage, isFalse);
         router.pop();
         await tester.pump();
-        await tester.pump(const Duration(milliseconds: 125));
+        await tester.pump(FlightSamples.backHalf);
         expect(sourceOpacity(), 0);
         expect(lift, findsNothing);
-        await tester.pump(const Duration(milliseconds: 75));
+        await tester.pump(FlightSamples.backBlend - FlightSamples.backHalf);
         expect(lift, findsOneWidget);
+        final back = tester
+            .widget<ClipRRect>(frame)
+            .clipper!
+            .getClip(tester.getSize(frame));
         expect(
-          tester
-              .widget<ClipRRect>(frame)
-              .clipper!
-              .getClip(tester.getSize(frame)),
-          blend,
+          back.outerRect,
+          rectMoreOrLessEquals(blend.outerRect, epsilon: .01),
         );
+        expect(back.tlRadiusX, closeTo(blend.tlRadiusX, .001));
         await tester.pumpAndSettle();
         expect(tester.getRect(source), origin);
         expect(lift, findsNothing);

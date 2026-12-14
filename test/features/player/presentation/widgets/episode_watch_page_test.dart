@@ -23,6 +23,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../../../../support/arabic_surface_capture.dart';
+import '../../../../support/card_flight_samples.dart';
 import '../../../../support/memory_storage_service.dart';
 
 class _Storage extends MemoryStorageService {
@@ -663,12 +664,12 @@ void main() {
     expect(flightRect(), origin);
     const videoKey = ValueKey('motion-video');
     final video = tester.element(find.byKey(videoKey));
-    await tester.pump(const Duration(milliseconds: 60));
+    await tester.pump(FlightSamples.openBlend);
     final blend = flightRect();
     final lift = find.byKey(const ValueKey('card-flight-lift'));
     expect(lift, findsOneWidget);
     expect(tester.element(find.byKey(videoKey)), same(video));
-    await tester.pump(const Duration(milliseconds: 90));
+    await tester.pump(FlightSamples.openHalf - FlightSamples.openBlend);
     final opening = flightRect();
     expect(lift, findsNothing);
     expect(sourceOpacity(list[1]), 0);
@@ -688,15 +689,15 @@ void main() {
     expect(launcher.opens, 1);
     Navigator.of(video).pop();
     await tester.pump();
-    await tester.pump(const Duration(milliseconds: 125));
+    await tester.pump(FlightSamples.backHalf);
     expect(flightRect().left, closeTo(opening.left, .02));
     expect(flightRect().bottom, closeTo(opening.bottom, .02));
     expect(sourceOpacity(list[1]), 0);
     expect(lift, findsNothing);
     expect(sourceOpacity(list.first), 1);
     await captureArabicSurface(tester, capture, '04-episode-return');
-    await tester.pump(const Duration(milliseconds: 75));
-    expect(flightRect(), blend);
+    await tester.pump(FlightSamples.backBlend - FlightSamples.backHalf);
+    expect(flightRect(), rectMoreOrLessEquals(blend, epsilon: .01));
     expect(lift, findsOneWidget);
     expect(tester.element(find.byKey(videoKey)), same(video));
     await tester.pumpAndSettle();

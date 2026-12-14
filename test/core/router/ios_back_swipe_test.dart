@@ -44,6 +44,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../support/card_flight_samples.dart';
 import '../../support/memory_storage_service.dart';
 
 final _anime = MultimediaItem(
@@ -341,7 +342,7 @@ void main() {
           await tester.tap(card);
         }
         await tester.pump();
-        await tester.pump(const Duration(milliseconds: 60));
+        await tester.pump(FlightSamples.openBlend);
         final screen = find.byType(manga ? MangaDetailsScreen : DetailsScreen);
         final route = ModalRoute.of(tester.element(screen))!;
         expect(marker.opacity, 0);

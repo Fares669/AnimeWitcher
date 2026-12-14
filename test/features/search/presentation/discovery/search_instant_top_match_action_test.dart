@@ -12,6 +12,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import '../../../../support/card_flight_samples.dart';
+
 final _first = MultimediaItem(
   title: 'قصة الغروب',
   url: '/local/top-match',
@@ -207,7 +209,7 @@ void main() {
     final before = tester.renderObject<RenderOpacity>(source);
     await tester.tap(_open);
     await tester.pump();
-    await tester.pump(const Duration(milliseconds: 32));
+    await tester.pump(FlightSamples.openBlend);
     expect(lift, findsOneWidget);
     expect(before.opacity, 0);
     await tester.pumpAndSettle();
@@ -227,7 +229,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await tester.pump();
-    await tester.pump(const Duration(milliseconds: 32));
+    await tester.pump(FlightSamples.openBlend);
     expect(lift, findsOneWidget);
     expect(fixture.opened.map((item) => item.provider), ['old', 'new']);
   });

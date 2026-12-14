@@ -3,6 +3,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/physics.dart';
 import 'package:flutter/rendering.dart';
 
 /// A passive paint boundary for one tappable card. There is no controller,
@@ -402,6 +403,7 @@ class CardFlight {
     RenderBox overlay,
     RenderBox? source, {
     bool tracking = true,
+    _CardBounds? presented,
   }) {
     _Placement? placement;
     if (source == null ||
@@ -418,6 +420,23 @@ class CardFlight {
     for (RenderObject? node = source; node != overlay; node = node.parent) {
       if (node == null || (node is RenderOffstage && node.offstage)) {
         return null;
+      }
+      // Predictive Back can insert a new, not-yet-laid-out transform
+      // around the previous route. applyPaintTransform may read its size.
+      // Hold the previously presented slot only for this still-attached
+      // source, and retry after the ancestor completes its first layout.
+      if (node is RenderBox && !node.hasSize) {
+        if (presented == null) return null;
+        return (
+          visible: presented.visible,
+          card: presented.card,
+          placement: null,
+          width: presented.width,
+          height: presented.height,
+          viewportWidth: presented.viewportWidth,
+          viewportHeight: presented.viewportHeight,
+          tracking: false,
+        );
       }
       if (tracking) {
         final data = node.parentData;
@@ -664,15 +683,81 @@ class _LandingSpring extends Curve {
 
 typedef _Landing = ({double speed, double remaining, double extent});
 
+// Flutter's closed-form, critically damped solution keeps the exact signed
+// tangent through a reversal. Bound the imperceptible tail by the route's
+// existing budget; snapToEnd must return a literal endpoint on the last tick.
+class _PageSpring extends SpringSimulation {
+  _PageSpring(double from, double to, double velocity, Duration budget)
+    : _seconds = from == to
+          ? 0
+          : budget.inMicroseconds / Duration.microsecondsPerSecond,
+      super(_description(budget), from, to, velocity, snapToEnd: true);
+
+  final double _seconds;
+
+  static double rate(Duration budget) =>
+      11.5 * Duration.microsecondsPerSecond / budget.inMicroseconds;
+
+  static SpringDescription _description(Duration budget) {
+    final omega = rate(budget);
+    return SpringDescription(
+      mass: 1,
+      stiffness: omega * omega,
+      damping: 2 * omega,
+    );
+  }
+
+  @override
+  bool isDone(double time) => time >= _seconds;
+}
+
 class _FlightController extends AnimationController {
   _FlightController({
     required super.vsync,
     required super.duration,
     required super.reverseDuration,
     required super.debugLabel,
+    required this.gestureSpring,
   });
 
+  final _PageSpring? Function({required bool cancel}) gestureSpring;
   _Landing? landing;
+  Duration? landingDuration;
+
+  // Gesture ownership, the choice of endpoint and the final status callback
+  // still belong to Cupertino (animateTo) or predictive Back (forward).
+  @override
+  TickerFuture animateTo(
+    double target, {
+    Duration? duration,
+    Curve curve = Curves.linear,
+  }) {
+    final spring = target == upperBound && duration != Duration.zero
+        ? gestureSpring(cancel: true)
+        : null;
+    return spring == null
+        ? super.animateTo(target, duration: duration, curve: curve)
+        : super.animateWith(spring);
+  }
+
+  @override
+  TickerFuture forward({double? from}) {
+    final spring = from == null ? gestureSpring(cancel: true) : null;
+    return spring == null
+        ? super.forward(from: from)
+        : super.animateWith(spring);
+  }
+
+  @override
+  TickerFuture reverse({double? from}) {
+    // Flutter predictive Back normally restarts the reverse leg from 1.
+    // Our page already followed the finger, so keep its presented pose
+    // and start settling immediately rather than waiting at that pose.
+    final spring = from == upperBound ? gestureSpring(cancel: false) : null;
+    return spring == null
+        ? super.reverse(from: from)
+        : super.animateBackWith(spring);
+  }
 
   // Cupertino calls animateBack immediately AFTER Navigator.pop has
   // started reverse(). Tune that same ticker, not a competing animation.
@@ -689,7 +774,7 @@ class _FlightController extends AnimationController {
         duration != null &&
         duration > Duration.zero) {
       final spring = _LandingSpring.fit(duration, release);
-      duration = spring.duration;
+      duration = landingDuration = spring.duration;
       curve = spring;
     }
     return super.animateBack(target, duration: duration, curve: curve);
@@ -707,6 +792,8 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
   final CardFlight flight;
   final bool detailPage;
   double _lastDrag = 1;
+  _PageSpring? _returnShift;
+  int _lastReturnUs = 0;
   double? _releasedAt;
   int? _pointer;
   VelocityTracker? _samples;
@@ -717,7 +804,7 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
   Rect? _lastClip;
   Rect? _lastFace;
   double _lastProgress = 1;
-  ({Rect clip, Rect face, double at})? _redirect;
+  ({Rect clip, Rect face, double at, int? changedAt})? _redirect;
 
   final _signal = _FlightSignal();
   late final _clipper = _PageClipper(_signal);
@@ -797,7 +884,17 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
 
     // Rebase from the last presented frame, not the old slot. This keeps
     // a late reorder or an interrupted push from jumping sideways.
-    _origin = CardFlight._bounds(overlay, source);
+    _origin = CardFlight._bounds(
+      overlay,
+      source,
+      // Reparenting the same keyed source clears activeFlight on detach.
+      // The weak reference still points to it after the new parent attaches.
+      presented:
+          source is _OriginOpacity &&
+              (source.activeFlight == null || source.activeFlight == _owner)
+          ? anchor
+          : null,
+    );
     // A fixed top-left card can keep both rectangles across a rotation.
     // Its other endpoint (the screen) still moved, so redirect that leg too.
     if (_origin?.visible == anchor.visible &&
@@ -809,7 +906,15 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
     if (_origin == null) _restoreCard();
     final previous = _lastClip;
     _redirect = previous != null && _lastProgress > 0 && _lastProgress < 1
-        ? (clip: previous, face: _lastFace ?? previous, at: _lastProgress)
+        ? (
+            clip: previous,
+            face: _lastFace ?? previous,
+            at: _lastProgress,
+            // Layout publishes a new slot *after* the preceding build.
+            // Include the elapsed time since that presented frame when
+            // retargeting, even on a sparse or coalesced tail.
+            changedAt: released || _origin == null ? null : _lastReturnUs,
+          )
         : null;
   }
 
@@ -822,7 +927,95 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
     duration: transitionDuration,
     reverseDuration: reverseTransitionDuration,
     debugLabel: debugLabel,
+    gestureSpring: _gestureSpring,
   )..addStatusListener(_onFlightStatus);
+
+  bool get _useSpring =>
+      !flight._reduced &&
+      !SemanticsBinding.instance.disableAnimations &&
+      !(navigator?.context
+              .getInheritedWidgetOfExactType<MediaQuery>()
+              ?.data
+              .disableAnimations ??
+          false);
+
+  // Cupertino still marks the gesture active while cancel is settling.
+  // A programmatic Back then interrupts an actual moving page, not a drag.
+  bool get _reversingCancel =>
+      popGestureInProgress &&
+      controller!.isAnimating &&
+      controller!.status == AnimationStatus.forward;
+
+  static double _dragShift(double value) =>
+      (1 - value) * Curves.easeInOut.transform(math.min(1.0, value * 2));
+
+  @override
+  Simulation? createSimulation({required bool forward}) {
+    // Native swipes set controller.value directly while held. On commit
+    // Cupertino starts reverse and immediately replaces it with animateBack.
+    if (!_useSpring || (popGestureInProgress && !_reversingCancel)) {
+      return null;
+    }
+    final current = controller!;
+    final target = forward ? current.upperBound : current.lowerBound;
+    if (current.value == target) return null;
+    if (!forward && _reversingCancel) {
+      // Keep the drag's horizontal displacement when Cupertino hands
+      // control back. Its derivative must be carried as well as zoom's.
+      // Sample the curved branch only on this rare interruption, once.
+      final value = current.value;
+      final dx = value >= .5
+          ? -1.0
+          : (_dragShift(value + .001) -
+                    _dragShift(math.max(0.0, value - .001))) /
+                (.001 + math.min(value, .001));
+      _returnShift = _PageSpring(
+        _dragShift(value),
+        0,
+        current.velocity * dx,
+        reverseTransitionDuration,
+      );
+    }
+    // Read both before Navigator replaces the current simulation.
+    return _PageSpring(
+      current.value,
+      target,
+      current.velocity,
+      forward ? transitionDuration : reverseTransitionDuration,
+    );
+  }
+
+  _PageSpring? _gestureSpring({required bool cancel}) {
+    if (!popGestureInProgress || !_useSpring) return null;
+    if (!cancel) {
+      // Android supplies progress, not Cupertino pointer velocity.
+      // Navigator still owns the pop, direction and stop callback.
+      return _releasedAt == null
+          ? null
+          : _PageSpring(controller!.value, 0, 0, reverseTransitionDuration);
+    }
+    if (!isCurrent) return null;
+    // The final move and release can arrive between frames. Start at the
+    // last presented pose, not the unseen last controller update.
+    final from = _lastDrag;
+    final duration = reverseTransitionDuration;
+    final samples = _samples;
+    _samples = null;
+    var speed = 0.0;
+    if (samples != null && _pointer == null) {
+      final overlay = navigator?.overlay?.context.findRenderObject();
+      if (overlay is RenderBox && overlay.hasSize && !overlay.size.isEmpty) {
+        speed = -samples.getVelocity().pixelsPerSecond.dx / overlay.size.width;
+      }
+    }
+    final limit = _PageSpring.rate(duration) * (1 - from);
+    return _PageSpring(
+      from,
+      1,
+      speed.isFinite ? speed.clamp(0.0, limit) : 0,
+      duration,
+    );
+  }
 
   void _onFlightStatus(AnimationStatus status) {
     if (status == AnimationStatus.dismissed) _restoreCard();
@@ -879,7 +1072,9 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
     // animation. A committed pop is no longer a finger moving outwards.
     // Use the controller for time, but start at the last presented frame
     // even when the last pointer update and the release share one frame.
-    final release = popGestureInProgress ? controller?.value : null;
+    final release = popGestureInProgress && !_reversingCancel
+        ? controller?.value
+        : null;
     final popped = super.didPop(result);
     if (popped && release != null && release > 0) {
       _releasedAt = release;
@@ -1004,6 +1199,7 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
       _checked = false;
       _origin = null;
       _lastDrag = 1;
+      _returnShift = null;
       _lastClip = _lastFace = null;
       _redirect = null;
     } else if (!_checked) {
@@ -1013,6 +1209,10 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
         (_releasedAt != null || !popGestureInProgress)) {
       _checkReturnTarget(overlay, source);
     }
+
+    _lastReturnUs = moving && animation.status == AnimationStatus.reverse
+        ? controller?.lastElapsedDuration?.inMicroseconds ?? 0
+        : 0;
 
     // Always retain exactly the same child tree, even at rest. In particular
     // a player must not detach its video surface when the transition settles.
@@ -1027,7 +1227,9 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
     if (moving && (origin != null || redirect != null)) {
       final size = overlay.size;
       final release = _releasedAt;
-      final interactive = release != null || popGestureInProgress;
+      final interrupted = _returnShift;
+      final interactive =
+          release != null || (popGestureInProgress && interrupted == null);
       if (interactive && release == null) _lastDrag = animation.value;
       // While held, the page follows the finger. Once released, scale BOTH
       // the expansion and its offset down together. Every edge then travels
@@ -1035,22 +1237,39 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
       final remaining = release == null
           ? 1.0
           : (animation.value / release).clamp(0.0, 1.0);
-      final progress = interactive
-          ? _lastDrag * remaining
-          : Curves.easeInOut.transform(animation.value);
-      final shift = interactive && redirect == null && origin != null
-          ? Offset(
-              (size.width - origin.visible.left) *
-                  (1 - _lastDrag) *
-                  Curves.easeInOut.transform(math.min(1.0, _lastDrag * 2)) *
-                  remaining,
-              0,
-            )
-          : Offset.zero;
+      // Non-interactive route values already carry the spring response.
+      final progress = interactive ? _lastDrag * remaining : animation.value;
+      var shift = Offset.zero;
+      if ((interactive || interrupted != null) &&
+          redirect == null &&
+          origin != null) {
+        final displacement = interrupted == null
+            ? _dragShift(_lastDrag) * remaining
+            : interrupted.x(
+                (controller!.lastElapsedDuration ?? reverseTransitionDuration)
+                        .inMicroseconds /
+                    Duration.microsecondsPerSecond,
+              );
+        shift = Offset((size.width - origin.visible.left) * displacement, 0);
+      }
       final screen = Offset.zero & size;
-      final fraction = redirect == null
-          ? progress
-          : (progress / redirect.at).clamp(0.0, 1.0);
+      var fraction = progress;
+      if (redirect != null) {
+        final at = redirect.changedAt;
+        if (at == null || at == 0) {
+          fraction = (progress / redirect.at).clamp(0.0, 1.0);
+        } else {
+          // An exponential tail may have only a fraction of a pixel left
+          // when the target jumps across a whole shelf. Spend the remaining
+          // clock on that redirect instead of dividing two tiny expansions.
+          final clock = controller! as _FlightController;
+          final end = (clock.landingDuration ?? reverseTransitionDuration)
+              .inMicroseconds;
+          final now = clock.lastElapsedDuration?.inMicroseconds ?? end;
+          final left = ((end - now) / math.max(1, end - at)).clamp(0.0, 1.0);
+          fraction = left * left * (3 - 2 * left);
+        }
+      }
       Rect expand(Rect start, Rect? previous) {
         final expanded = Rect.lerp(start, previous ?? screen, fraction)!;
         return shift == Offset.zero ? expanded : expanded.shift(shift);

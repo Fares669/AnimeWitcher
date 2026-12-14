@@ -328,7 +328,13 @@ enum _Reorder {
   enriched,
 }
 
-enum _SlotChange { lateScroll, afterRelease, offscreen, rotate }
+enum _SlotChange {
+  lateScroll,
+  afterRelease,
+  offscreen,
+  offscreenAfterHandoff,
+  rotate,
+}
 
 void main() {
   for (final move in _SlotChange.values) {
@@ -377,7 +383,15 @@ void main() {
           case _SlotChange.afterRelease:
             if (frame == 3) j.scroll.jumpTo(76);
           case _SlotChange.offscreen:
-            if (frame == 12) j.scroll.jumpTo(720);
+            if (frame == 5) j.scroll.jumpTo(720);
+          case _SlotChange.offscreenAfterHandoff:
+            if (frame == 12) {
+              expect(lift, findsOneWidget);
+              j.scroll.jumpTo(720);
+              // Let the sliver publish its new bounds without spending
+              // any of the remaining animation time.
+              await t.pump();
+            }
           case _SlotChange.rotate:
             if (frame == 8) t.view.physicalSize = const Size(844, 428);
         }
@@ -389,14 +403,18 @@ void main() {
         }
         last = clip;
         expect(peer.opacity, 1);
-        if (move == _SlotChange.offscreen) expect(lift, findsNothing);
+        if ((move == _SlotChange.offscreen && frame >= 5) ||
+            (move == _SlotChange.offscreenAfterHandoff && frame >= 12)) {
+          expect(lift, findsNothing);
+        }
       }
 
       final target = t
           .getRect(source)
           .intersect(Offset.zero & t.view.physicalSize);
       expect(target, isNot(start));
-      if (move == _SlotChange.offscreen) {
+      if (move == _SlotChange.offscreen ||
+          move == _SlotChange.offscreenAfterHandoff) {
         expect(target.isEmpty, isTrue);
       } else {
         expect(last!.center.dx, closeTo(target.center.dx, 3));
@@ -475,22 +493,23 @@ void main() {
         final player = t.element(page);
         await t.pump(const Duration(milliseconds: 12));
         final layer = t.renderObject<RenderBox>(lift).debugLayer!;
-        await t.pump(const Duration(milliseconds: 31));
+        await t.pump(const Duration(milliseconds: 4));
         expect(t.renderObject<RenderBox>(lift).debugLayer, same(layer));
         expect(node.opacity, 0);
         if (finishOpening) {
           await t.pump(const Duration(milliseconds: 76));
           expect(layer.attached, isFalse);
-          await t.pump(const Duration(milliseconds: 190));
+          await t.pump(const Duration(milliseconds: 220));
           expect(t.element(page), same(player));
           expect(_clip(t), isNull);
         }
 
         await t.binding.handlePopRoute();
         await t.pump();
-        // 43 ms into a 300 ms push leaves ~36 ms of reverse. Cross the
-        // actual dismissal on the next irregular frame in either case.
-        await t.pump(Duration(milliseconds: finishOpening ? 244 : 31));
+        // Back now preserves the incoming spring’s velocity and gives the
+        // retarget its ordinary bounded return phase. Cross the dismissal
+        // on the next irregular frame in either case.
+        await t.pump(const Duration(milliseconds: 244));
         expect(t.element(page), same(player));
         final returning = t.renderObject<RenderBox>(lift).debugLayer!;
         if (!finishOpening) expect(returning, same(layer));
@@ -672,42 +691,54 @@ void main() {
     });
   }
 
-  testWidgets(
-    'Home resume: losing the episode mid-return never borrows its successor',
-    (t) async {
-      final j = _Journey();
-      await j.mount(t);
-      await j.open(t);
-      await t.pumpAndSettle();
-      j.feed.publish([_updated, _neighbor]);
-      await t.binding.handlePopRoute();
-      await t.pump();
-      for (var i = 0; i < 8; i++) {
-        await t.pump(const Duration(milliseconds: 16));
-      }
-      final before = _clip(t)!;
-      j.feed.publish([_entry(_title, episode: 10), _neighbor]);
-      for (var i = 0; i < 7; i++) {
-        await t.pump(const Duration(milliseconds: 16));
-        final clip = _clip(t)!;
-        expect(clip.width, lessThanOrEqualTo(before.width));
-        expect(clip.height, lessThanOrEqualTo(before.height));
-        expect(t.renderObject<RenderOpacity>(_face(_title)).opacity, 1);
-        expect(find.byKey(const ValueKey('card-flight-lift')), findsNothing);
-      }
-      final page = t.renderObject<RenderTransform>(
-        find.byKey(const ValueKey('card-flight-page')),
-      );
-      expect((page.child! as RenderOpacity).opacity, 0);
-      await _expectLanding(
-        t,
-        t.getRect(_face(_title)),
-        step: 16,
-      ); // 240 → 256 → 272 ms
-      await t.pumpAndSettle();
-      expect(find.text('الحلقة 10'), findsOneWidget);
-    },
-  );
+  for (final swapAt in [3, 8]) {
+    testWidgets(
+      'Home resume: losing the episode mid-return never borrows its successor (frame $swapAt)',
+      (t) async {
+        final j = _Journey();
+        await j.mount(t);
+        await j.open(t);
+        await t.pumpAndSettle();
+        j.feed.publish([_updated, _neighbor]);
+        await t.binding.handlePopRoute();
+        await t.pump();
+        for (var i = 0; i < swapAt; i++) {
+          await t.pump(const Duration(milliseconds: 16));
+        }
+        final before = _clip(t)!;
+        final oldNode = t.renderObject<RenderOpacity>(_face(_title));
+        final lift = find.byKey(const ValueKey('card-flight-lift'));
+        expect(lift, swapAt == 8 ? findsOneWidget : findsNothing);
+        j.feed.publish([_entry(_title, episode: 10), _neighbor]);
+        if (swapAt == 8) {
+          await t.pump();
+          final newNode = t.renderObject<RenderOpacity>(_face(_title));
+          expect(newNode, isNot(same(oldNode)));
+          expect(newNode.opacity, 1);
+          expect(oldNode.attached, isFalse);
+        }
+        for (var i = 0; i < 15 - swapAt; i++) {
+          await t.pump(const Duration(milliseconds: 16));
+          final clip = _clip(t)!;
+          expect(clip.width, lessThanOrEqualTo(before.width));
+          expect(clip.height, lessThanOrEqualTo(before.height));
+          expect(t.renderObject<RenderOpacity>(_face(_title)).opacity, 1);
+          expect(find.byKey(const ValueKey('card-flight-lift')), findsNothing);
+        }
+        final page = t.renderObject<RenderTransform>(
+          find.byKey(const ValueKey('card-flight-page')),
+        );
+        expect((page.child! as RenderOpacity).opacity, 0);
+        await _expectLanding(
+          t,
+          t.getRect(_face(_title)),
+          step: 16,
+        ); // 240 → 256 → 272 ms
+        await t.pumpAndSettle();
+        expect(find.text('الحلقة 10'), findsOneWidget);
+      },
+    );
+  }
 
   testWidgets(
     'Home resume: a distant promotion keeps the existing scrolled viewport',
