@@ -328,7 +328,89 @@ enum _Reorder {
   enriched,
 }
 
+enum _SlotChange { lateScroll, afterRelease, offscreen, rotate }
+
 void main() {
+  for (final move in _SlotChange.values) {
+    testWidgets('Home resume: track the same RTL slot during Back ($move)', (
+      t,
+    ) async {
+      final j = _Journey([
+        _neighbor,
+        _target,
+        for (var i = 0; i < 6; i++) _entry('عمل $i'),
+      ]);
+      await j.mount(t);
+      final source = _face(_title);
+      final node = t.renderObject<RenderOpacity>(source);
+      final peer = t.renderObject<RenderOpacity>(_face(_neighbor.item.title));
+      final start = t.getRect(source).intersect(Offset.zero & _phone);
+      await j.open(t);
+      await t.pumpAndSettle();
+
+      if (move == _SlotChange.afterRelease) {
+        final finger = await t.startGesture(const Offset(1, 370));
+        for (var i = 1; i <= 6; i++) {
+          await finger.moveBy(
+            const Offset(45, 0),
+            timeStamp: Duration(milliseconds: 20 * i),
+          );
+          await t.pump(const Duration(milliseconds: 20));
+        }
+        await finger.up(timeStamp: const Duration(milliseconds: 121));
+      } else {
+        await t.binding.handlePopRoute();
+      }
+      await t.pump();
+
+      // No feed mutation, reorder or new element. Even a partially clipped
+      // episode can move while its face is borrowed, after the finger is up.
+      final lift = find.byKey(const ValueKey('card-flight-lift'));
+      Rect? last;
+      for (var frame = 1; frame <= 31; frame++) {
+        switch (move) {
+          case _SlotChange.lateScroll:
+            if (frame == 24) {
+              expect(lift, findsOneWidget);
+              j.scroll.jumpTo(76);
+            }
+          case _SlotChange.afterRelease:
+            if (frame == 3) j.scroll.jumpTo(76);
+          case _SlotChange.offscreen:
+            if (frame == 12) j.scroll.jumpTo(720);
+          case _SlotChange.rotate:
+            if (frame == 8) t.view.physicalSize = const Size(844, 428);
+        }
+        await t.pump(const Duration(milliseconds: 8));
+        final clip = _clip(t);
+        if (clip == null) break;
+        if (last != null) {
+          expect((clip.center.dx - last.center.dx).abs(), lessThan(38));
+        }
+        last = clip;
+        expect(peer.opacity, 1);
+        if (move == _SlotChange.offscreen) expect(lift, findsNothing);
+      }
+
+      final target = t
+          .getRect(source)
+          .intersect(Offset.zero & t.view.physicalSize);
+      expect(target, isNot(start));
+      if (move == _SlotChange.offscreen) {
+        expect(target.isEmpty, isTrue);
+      } else {
+        expect(last!.center.dx, closeTo(target.center.dx, 3));
+        expect(last.width, closeTo(target.width, 4));
+        if (move != _SlotChange.afterRelease) await _expectLanding(t, target);
+      }
+      await t.pumpAndSettle();
+      expect(t.renderObject(source), same(node));
+      expect(node.opacity, 1);
+      expect(peer.opacity, 1);
+      expect(find.byType(EpisodeWatchPage), findsNothing);
+    });
+  }
+
   testWidgets('Home resume: late progress appears on the returning card', (
     t,
   ) async {

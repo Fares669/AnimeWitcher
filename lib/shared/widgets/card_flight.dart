@@ -234,14 +234,108 @@ class _PageAlpha extends _FlightOpacity with _ObserveFlight {
   void readFrame() => opacity = signal.opacity;
 }
 
-// Keyed sliver items can change index as a covered rail wakes up. Parent
-// data can link to neighbouring children, so retain only a weak address.
+// A sliver item can stay at the same index while its viewport scrolls or
+// a neighbouring widget changes its placement. Keep only the relevant weak
+// layout signals during Back. No callbacks or state on idle cards.
+abstract class _Placement {
+  const _Placement(this.next);
+  final _Placement? next;
+  bool get changed;
+}
+
+// Use layout's result rather than the controller's current pixels: those
+// can change before the list actually lays out its items. Keep the index
+// check as well for a keyed reorder that reuses the same geometry.
+class _SliverPlacement extends _Placement {
+  _SliverPlacement(RenderSliver sliver, RenderObject child, super.next)
+    : _child = WeakReference(child),
+      _geometry = sliver.geometry,
+      _index = _indexOf(child);
+
+  final WeakReference<RenderObject> _child;
+  final SliverGeometry? _geometry;
+  final int? _index;
+
+  static int? _indexOf(RenderObject child) {
+    final data = child.parentData;
+    return data is SliverMultiBoxAdaptorParentData ? data.index : null;
+  }
+
+  @override
+  bool get changed {
+    final child = _child.target;
+    final sliver = child?.parent;
+    return child == null ||
+        sliver is! RenderSliver ||
+        !identical(sliver.geometry, _geometry) ||
+        _index != _indexOf(child);
+  }
+}
+
+class _BoxPlacement extends _Placement {
+  _BoxPlacement(BoxParentData data, super.next)
+    : _data = WeakReference(data),
+      _offset = data.offset;
+
+  final WeakReference<BoxParentData> _data;
+  final Offset _offset;
+
+  @override
+  bool get changed => _data.target?.offset != _offset;
+}
+
+// SingleChildScrollView applies scroll at paint time, not through sliver
+// layout. Sample just that one edge, never the ancestry, reusing its matrix.
+class _ViewportPlacement extends _Placement {
+  _ViewportPlacement(RenderBox child, this._scratch, super.next)
+    : _child = WeakReference(child) {
+    child.parent!.applyPaintTransform(child, _scratch..setIdentity());
+    _x = _scratch.storage[12];
+    _y = _scratch.storage[13];
+  }
+
+  final WeakReference<RenderBox> _child;
+  final Matrix4 _scratch;
+  late final double _x;
+  late final double _y;
+
+  @override
+  bool get changed {
+    final child = _child.target;
+    final parent = child?.parent;
+    if (child == null || !child.attached || parent is! RenderAbstractViewport) {
+      return true;
+    }
+    parent.applyPaintTransform(child, _scratch..setIdentity());
+    return _scratch.storage[12] != _x || _scratch.storage[13] != _y;
+  }
+}
+
 typedef _CardBounds = ({
   Rect visible,
   Rect card,
-  WeakReference<SliverMultiBoxAdaptorParentData>? slot,
-  int? index,
+  _Placement? placement,
+  double width,
+  double height,
+  double viewportWidth,
+  double viewportHeight,
+  bool tracking,
 });
+
+bool _unchanged(_CardBounds previous, RenderBox source, RenderBox overlay) {
+  if (!previous.tracking ||
+      !source.hasSize ||
+      previous.width != source.size.width ||
+      previous.height != source.size.height ||
+      previous.viewportWidth != overlay.size.width ||
+      previous.viewportHeight != overlay.size.height) {
+    return false;
+  }
+  for (var link = previous.placement; link != null; link = link.next) {
+    if (link.changed) return false;
+  }
+  return true;
+}
 
 /// One launch, not one tag per title. Two copies of a show on different rails
 /// can coexist. Holding a route must never keep its source list or images alive.
@@ -301,36 +395,64 @@ class CardFlight {
         : _CardRoute<T>(flight: flight, builder: builder, detailPage: true);
   }
 
-  // Resolve on entry, return or a real index change, not on every tick.
+  // Resolve on entry, return or a layout change, not on every tick.
   // Clip against scroll viewports too: an offscreen keep-alive rail can still
   // have a perfectly valid global rectangle in a neighbouring row.
-  _CardBounds? _bounds(RenderBox overlay) {
-    SliverMultiBoxAdaptorParentData? slot;
-    final source = _box.target;
+  static _CardBounds? _bounds(
+    RenderBox overlay,
+    RenderBox? source, {
+    bool tracking = true,
+  }) {
+    _Placement? placement;
     if (source == null ||
         !source.attached ||
         !source.hasSize ||
         source.size.isEmpty) {
       return null;
     }
-    Rect? card;
-    Rect bounds = Offset.zero & overlay.size;
+    // Every enclosing viewport clips this card. A separate getTransformTo
+    // per clip walks the same ancestors and allocates another matrix and
+    // path. Accumulate their common transform once, outermost first.
+    final path = <RenderObject>[];
+    final transform = Matrix4.zero();
     for (RenderObject? node = source; node != overlay; node = node.parent) {
       if (node == null || (node is RenderOffstage && node.offstage)) {
         return null;
       }
-      if (node.parentData case final SliverMultiBoxAdaptorParentData data) {
-        slot ??= data;
+      if (tracking) {
+        final data = node.parentData;
+        if (node is RenderSliver &&
+            (node is RenderSliverMultiBoxAdaptor ||
+                node.parent is RenderAbstractViewport)) {
+          placement = _SliverPlacement(node, path.last, placement);
+        } else if (node is RenderBox && node.parent is RenderAbstractViewport) {
+          placement = _ViewportPlacement(node, transform, placement);
+        } else if (data is BoxParentData &&
+            (data is FlexParentData ||
+                data is StackParentData && data.isPositioned)) {
+          placement = _BoxPlacement(data, placement);
+        }
       }
+      path.add(node);
+    }
+
+    Rect? card;
+    Rect bounds = Offset.zero & overlay.size;
+    transform.setIdentity();
+    RenderObject parent = overlay;
+    for (var i = path.length - 1; i >= 0; i--) {
+      final node = path[i];
+      parent.applyPaintTransform(node, transform);
+      parent = node;
       if (node is RenderBox &&
           (node == source || node is RenderAbstractViewport)) {
         if (!node.hasSize) return null;
         final local = MatrixUtils.transformRect(
-          node.getTransformTo(overlay),
+          transform,
           Offset.zero & node.size,
         );
         if (!local.isFinite || local.isEmpty) return null;
-        card ??= local;
+        if (node == source) card = local;
         bounds = bounds.intersect(local);
         if (bounds.isEmpty) return null;
       }
@@ -338,8 +460,12 @@ class CardFlight {
     return (
       visible: bounds,
       card: card ?? bounds,
-      slot: slot == null ? null : WeakReference(slot),
-      index: slot?.index,
+      placement: placement,
+      width: source.size.width,
+      height: source.size.height,
+      viewportWidth: overlay.size.width,
+      viewportHeight: overlay.size.height,
+      tracking: tracking,
     );
   }
 }
@@ -591,17 +717,18 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
   }) {
     final anchor = _origin;
     if (anchor == null) return;
-    final attached = source?.attached ?? false;
-    if (!released && attached && anchor.slot?.target?.index == anchor.index) {
+    if (!released &&
+        source != null &&
+        source.attached &&
+        (source is! _OriginOpacity || source.activeFlight == _owner) &&
+        _unchanged(anchor, source, overlay)) {
       return;
     }
 
     // Rebase from the last presented frame, not the old slot. This keeps
     // a late reorder or an interrupted push from jumping sideways.
-    _origin = attached ? flight._bounds(overlay) : null;
-    if (released &&
-        _origin?.visible == anchor.visible &&
-        _origin?.card == anchor.card) {
+    _origin = CardFlight._bounds(overlay, source);
+    if (_origin?.visible == anchor.visible && _origin?.card == anchor.card) {
       return;
     }
     if (_origin == null) _restoreCard();
@@ -701,7 +828,7 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
       _checkReturnTarget(overlay, flight._box.target, released: true);
     } else {
       // Every pointer update and the release may precede the next frame.
-      _origin = flight._bounds(overlay);
+      _origin = CardFlight._bounds(overlay, flight._box.target);
       _checked = true;
     }
     if (_origin == null) return;
@@ -793,7 +920,7 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
       _redirect = null;
     } else if (!_checked) {
       _checked = true;
-      _origin = flight._bounds(overlay);
+      _origin = CardFlight._bounds(overlay, source, tracking: _owner.returning);
     } else if (animation.status == AnimationStatus.reverse &&
         (_releasedAt != null || !popGestureInProgress)) {
       _checkReturnTarget(overlay, source);
@@ -889,7 +1016,7 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
           final face = expand(origin.card, redirect?.face);
           // On a clipped card the artwork extends past the visible slot.
           // A release rebase needs both rectangles, even outside a sliver.
-          if (origin.slot != null || interactive) _lastFace = face;
+          _lastFace = face;
           final card = source.size;
           final factor = math.max(
             face.width / card.width,
