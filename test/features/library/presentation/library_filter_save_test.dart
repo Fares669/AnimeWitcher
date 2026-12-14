@@ -1043,6 +1043,7 @@ void main() {
 
   group('Library paging routes', () {
     final more = find.widgetWithText(TextButton, 'تحميل المزيد');
+    final pendingMore = find.widgetWithText(TextButton, 'جارٍ تحميل المزيد');
     testWidgets(
       'Only the open phone tab may request a page during a shelf switch',
       (t) async {
@@ -1059,7 +1060,10 @@ void main() {
         ]);
         fake.waits[LibraryCategory.watching]!.complete();
         await t.pumpAndSettle();
-        expect(t.widget<TextButton>(more.hitTestable()).onPressed, isNull);
+        expect(
+          t.widget<TextButton>(pendingMore.hitTestable()).onPressed,
+          isNull,
+        );
         fake.waits[LibraryCategory.favorite]!.complete();
         await t.pumpAndSettle();
         expect(t.widget<TextButton>(more.hitTestable()).onPressed, isNotNull);
@@ -1087,7 +1091,7 @@ void main() {
         ]);
         fake.waits[LibraryCategory.watching]!.complete();
         await t.pumpAndSettle();
-        expect(t.widget<TextButton>(more).onPressed, isNull);
+        expect(t.widget<TextButton>(pendingMore).onPressed, isNull);
         fake.waits[LibraryCategory.planToWatch]!.complete();
         await t.pumpAndSettle();
         expect(t.widget<TextButton>(more).onPressed, isNotNull);
