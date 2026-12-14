@@ -79,7 +79,7 @@ class _TopBarBranchInset extends InheritedWidget {
   bool updateShouldNotify(_TopBarBranchInset oldWidget) => oldWidget.top != top;
 }
 
-class _AppBranchViewports extends StatelessWidget {
+class _AppBranchViewports extends StatefulWidget {
   const _AppBranchViewports({
     required this.currentIndex,
     required this.children,
@@ -89,8 +89,32 @@ class _AppBranchViewports extends StatelessWidget {
   final List<Widget> children;
 
   @override
+  State<_AppBranchViewports> createState() => _AppBranchViewportsState();
+}
+
+class _AppBranchViewportsState extends State<_AppBranchViewports> {
+  IndexedStack? _viewports;
+  double _top = 0;
+
+  @override
   Widget build(BuildContext context) {
     final top = _TopBarBranchInset.of(context);
+    final currentIndex = widget.currentIndex;
+    final count = widget.children.length;
+    var viewports = _viewports;
+    // A push or pop on this tab needs new pages, not a new stack of focus,
+    // visibility and ticker gates around every retained navigator.
+    if (viewports == null ||
+        viewports.index != currentIndex ||
+        viewports.children.length != count ||
+        _top != top) {
+      _top = top;
+      viewports = _viewports = _buildViewports(currentIndex, count, top);
+    }
+    return _BranchPages(pages: widget.children, child: viewports);
+  }
+
+  IndexedStack _buildViewports(int currentIndex, int count, double top) {
     final home = TaskbarDestination.home.branchIndex;
     // Preserve go_router's default layout and ticker/visibility semantics.
     // Give each retained navigator a stable height: Offstage still lays out
@@ -98,7 +122,7 @@ class _AppBranchViewports extends StatelessWidget {
     return IndexedStack(
       index: currentIndex,
       children: [
-        for (var index = 0; index < children.length; index++)
+        for (var index = 0; index < count; index++)
           Offstage(
             offstage: index != currentIndex,
             child: TickerMode(
@@ -107,7 +131,7 @@ class _AppBranchViewports extends StatelessWidget {
                 padding: EdgeInsets.only(top: index == home ? 0 : top),
                 child: _BranchMedia(
                   active: index == currentIndex,
-                  child: children[index],
+                  index: index,
                 ),
               ),
             ),
@@ -117,14 +141,24 @@ class _AppBranchViewports extends StatelessWidget {
   }
 }
 
+// GoRouter publishes fresh navigator proxies even when the tab keys and
+// selected index are unchanged. Pass every update through to the live slots.
+class _BranchPages extends InheritedWidget {
+  const _BranchPages({required this.pages, required super.child});
+  final List<Widget> pages;
+
+  @override
+  bool updateShouldNotify(_BranchPages oldWidget) => true;
+}
+
 // An on-screen keyboard belongs to the active tab. Leave the other
 // navigators at their normal bottom safe area until they are selected,
 // without suppressing changes to size, theme, or accessibility settings.
 class _BranchMedia extends StatelessWidget {
-  const _BranchMedia({required this.active, required this.child});
+  const _BranchMedia({required this.active, required this.index});
 
   final bool active;
-  final Widget child;
+  final int index;
 
   @override
   Widget build(BuildContext context) {
@@ -136,7 +170,9 @@ class _BranchMedia extends StatelessWidget {
               viewInsets: media.viewInsets.copyWith(bottom: 0),
               padding: media.padding.copyWith(bottom: media.viewPadding.bottom),
             ),
-      child: child,
+      child: context
+          .dependOnInheritedWidgetOfExactType<_BranchPages>()!
+          .pages[index],
     );
   }
 }

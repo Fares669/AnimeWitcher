@@ -125,15 +125,25 @@ void main() {
       find.byType(AppSideMenuPanel, skipOffstage: false),
     );
     final menu = panel();
+    IndexedStack viewports() =>
+        tester.widget<IndexedStack>(find.byType(IndexedStack));
+    final branches = viewports();
+    final home = tester.element(find.text('home'));
+    final navigator = Navigator.of(home);
     final pushed = router.push<void>('/item');
     await tester.pumpAndSettle();
-    expect(find.text('details'), findsOneWidget);
+    // The same-tab stack is stable, but the live navigator must still
+    // receive GoRouter's newly published pages, including system Back.
+    expect(find.text('details').hitTestable(), findsOneWidget);
+    expect(Navigator.of(tester.element(find.text('details'))), same(navigator));
+    expect(viewports(), same(branches));
     expect(dock(), same(initial));
     expect(panel(), same(menu));
-    router.pop();
+    await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
     await pushed;
-    expect(find.text('home'), findsOneWidget);
+    expect(tester.element(find.text('home').hitTestable()), same(home));
+    expect(viewports(), same(branches));
     expect(dock(), same(initial));
     expect(panel(), same(menu));
 
@@ -147,7 +157,9 @@ void main() {
 
     dock().onTap(TaskbarDestination.search);
     await tester.pumpAndSettle();
-    expect(find.text('search'), findsOneWidget);
+    expect(find.text('search').hitTestable(), findsOneWidget);
+    expect(viewports().index, TaskbarDestination.search.branchIndex);
+    expect(find.text('home').hitTestable(), findsNothing);
     expect(dock().currentBranchIndex, TaskbarDestination.search.branchIndex);
     expect(panel().currentBranchIndex, TaskbarDestination.search.branchIndex);
     expect(dock().destinations, isNot(contains(TaskbarDestination.downloads)));
