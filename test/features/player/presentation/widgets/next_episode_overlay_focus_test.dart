@@ -167,6 +167,60 @@ void _mockVolume(WidgetTester tester) {
 void main() {
   group('up next journey', _registerNextContinuity);
 
+  testWidgets('up next resizes the same thumbnail until its width changes', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 844);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    final frame = ValueNotifier(const Size(390, 240));
+    addTearDown(frame.dispose);
+    await tester.pumpWidget(
+      _app(
+        ValueListenableBuilder<Size>(
+          valueListenable: frame,
+          child: Stack(
+            children: [
+              NextEpisodeOverlay(
+                nextEpisodeTitle: _nextTitle,
+                nextEpisodeRuntime: 1450,
+                isPlaying: false,
+                onPlayNext: () {},
+                onDismiss: () {},
+              ),
+            ],
+          ),
+          builder: (_, size, child) => Align(
+            alignment: Alignment.topCenter,
+            child: SizedBox.fromSize(size: size, child: child),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final image = find
+        .ancestor(
+          of: find.byType(ThumbnailErrorPlaceholder),
+          matching: find.byType(ClipRRect),
+        )
+        .first;
+    final clip = tester.widget<ClipRRect>(image);
+    final initial = tester.getSize(image);
+    for (final height in [262.0, 341.0, 469.0, 612.0]) {
+      frame.value = Size(390, height);
+      await tester.pump();
+      expect(tester.widget(image), same(clip));
+      expect(tester.getSize(image).height, greaterThan(initial.height));
+      expect(find.text('24m'), findsOneWidget);
+    }
+    frame.value = const Size(286, 612);
+    await tester.pump();
+    expect(tester.getSize(image).width, lessThan(initial.width));
+    expect(tester.widget(image), isNot(same(clip)));
+  });
+
   testWidgets('next card reuses art as the autoplay countdown pauses', (
     tester,
   ) async {

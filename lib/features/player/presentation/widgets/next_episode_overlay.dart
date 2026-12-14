@@ -108,8 +108,7 @@ class _NextEpisodeOverlayState extends State<NextEpisodeOverlay>
   int _heldPointers = 0;
   bool _isCurrent = false;
   bool _isForeground = true;
-  ({String? poster, int? runtime, double width, double height, Widget child})?
-  _thumbnail;
+  ({String? poster, int? runtime, double width, Widget child})? _thumbnail;
   static const _countdownDuration = Duration(seconds: 15);
 
   @override
@@ -377,7 +376,10 @@ class _NextEpisodeOverlayState extends State<NextEpisodeOverlay>
                     final size = context
                         .dependOnInheritedWidgetOfExactType<_NextPosterSize>()!
                         .size;
-                    return _thumbnailForWidth(size.width, size.height);
+                    return SizedBox(
+                      height: size.height,
+                      child: _thumbnailForWidth(size.width),
+                    );
                   },
                 ),
               _buildInfo(isCompact, showRuntime: !showPoster),
@@ -479,119 +481,99 @@ class _NextEpisodeOverlayState extends State<NextEpisodeOverlay>
     );
   }
 
-  Widget _thumbnailForWidth(double width, double height) {
+  Widget _thumbnailForWidth(double width) {
     final poster = widget.nextEpisodePosterUrl;
     final runtime = widget.nextEpisodeRuntime;
     final previous = _thumbnail;
-    // The countdown may pause/resume and the card's text can change without
-    // replacing its image, decorations, and runtime badge.
+    // Height changes during fullscreen motion. The parent sizes the
+    // image; only width controls its decode request.
     if (previous != null &&
         previous.poster == poster &&
         previous.runtime == runtime &&
-        previous.width == width &&
-        previous.height == height) {
+        previous.width == width) {
       return previous.child;
     }
-    final child = _buildThumbnail(width, height, poster, runtime);
-    _thumbnail = (
-      poster: poster,
-      runtime: runtime,
-      width: width,
-      height: height,
-      child: child,
-    );
+    final child = _buildThumbnail(width, poster, runtime);
+    _thumbnail = (poster: poster, runtime: runtime, width: width, child: child);
     return child;
   }
 
-  Widget _buildThumbnail(
-    double cardWidth,
-    double height,
-    String? poster,
-    int? runtime,
-  ) {
+  Widget _buildThumbnail(double cardWidth, String? poster, int? runtime) {
     final imageUrl = poster?.isNotEmpty == true ? poster : null;
 
-    return SizedBox(
-      height: height,
-      child: ClipRRect(
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(12)),
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            if (imageUrl != null)
-              ArtworkDecode(
-                paintedWidth: cardWidth,
-                sizeHighQualityToDisplay: true,
-                builder: (BuildContext context, int? decodeWidth) =>
-                    CachedNetworkImage(
-                      imageUrl: imageUrl,
-                      fit: BoxFit.cover,
-                      memCacheWidth: decodeWidth,
-                      filterQuality: FilterQuality.medium,
-                      errorWidget: (context, url, error) =>
-                          const ThumbnailErrorPlaceholder(),
-                      placeholder: (context, url) => Container(
-                        color: Colors.white.withValues(alpha: 0.05),
-                        child: const Center(
-                          child: SizedBox(
-                            width: 24,
-                            height: 24,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          ),
+    return ClipRRect(
+      borderRadius: const BorderRadius.vertical(top: Radius.circular(12)),
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          if (imageUrl != null)
+            ArtworkDecode(
+              paintedWidth: cardWidth,
+              sizeHighQualityToDisplay: true,
+              builder: (BuildContext context, int? decodeWidth) =>
+                  CachedNetworkImage(
+                    imageUrl: imageUrl,
+                    fit: BoxFit.cover,
+                    memCacheWidth: decodeWidth,
+                    filterQuality: FilterQuality.medium,
+                    errorWidget: (context, url, error) =>
+                        const ThumbnailErrorPlaceholder(),
+                    placeholder: (context, url) => Container(
+                      color: Colors.white.withValues(alpha: 0.05),
+                      child: const Center(
+                        child: SizedBox(
+                          width: 24,
+                          height: 24,
+                          child: CircularProgressIndicator(strokeWidth: 2),
                         ),
                       ),
                     ),
-              )
-            else
-              const ThumbnailErrorPlaceholder(),
+                  ),
+            )
+          else
+            const ThumbnailErrorPlaceholder(),
 
-            // Gradient fade overlay on the top of the thumbnail container
-            Positioned(
-              top: 0,
-              left: 0,
-              right: 0,
-              height: height * 0.35,
-              child: IgnorePointer(
-                child: Container(
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      begin: Alignment.topCenter,
-                      end: Alignment.bottomCenter,
-                      colors: [
-                        Colors.black.withValues(alpha: 0.45),
-                        Colors.black.withValues(alpha: 0.0),
-                      ],
-                    ),
+          // Gradient fade overlay on the top of the thumbnail container
+          FractionallySizedBox(
+            alignment: Alignment.topCenter,
+            heightFactor: 0.35,
+            child: IgnorePointer(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [
+                      Colors.black.withValues(alpha: 0.45),
+                      Colors.black.withValues(alpha: 0.0),
+                    ],
                   ),
                 ),
               ),
             ),
+          ),
 
-            if (runtime != null && runtime >= 60)
-              Positioned(
-                top: 6,
-                right: 6,
-                child: Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 6,
-                    vertical: 3,
-                  ),
-                  decoration: BoxDecoration(
-                    color: Colors.black.withValues(alpha: 0.65),
-                    borderRadius: BorderRadius.circular(4),
-                  ),
-                  child: _durationLabel(
-                    runtime,
-                    const TextStyle(
-                      color: Colors.white,
-                      fontSize: 11,
-                      fontWeight: FontWeight.w600,
-                    ),
+          if (runtime != null && runtime >= 60)
+            Positioned(
+              top: 6,
+              right: 6,
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                decoration: BoxDecoration(
+                  color: Colors.black.withValues(alpha: 0.65),
+                  borderRadius: BorderRadius.circular(4),
+                ),
+                child: _durationLabel(
+                  runtime,
+                  const TextStyle(
+                    color: Colors.white,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
                   ),
                 ),
               ),
-          ],
-        ),
+            ),
+        ],
       ),
     );
   }
