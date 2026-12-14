@@ -205,9 +205,13 @@ class _ActionIcon extends StatelessWidget {
                 child: isLoading
                     ? SizedBox.square(
                         dimension: 18,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
-                          color: color,
+                        // The live ring is the only changing paint while
+                        // options load or the modal is above Search.
+                        child: RepaintBoundary(
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: color,
+                          ),
                         ),
                       )
                     : Stack(
