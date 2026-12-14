@@ -1918,11 +1918,12 @@ void main() {
     await _pumpUntil(tester, () => source.detailsFinished);
     final toggle = find.byKey(const ValueKey('manga-chapters-toggle'));
     await Scrollable.ensureVisible(tester.element(toggle), alignment: .2);
-    await tester.pump();
+    await tester.pumpAndSettle();
     await tester.tap(toggle.hitTestable());
     final revealingRow = find.byType(MangaChapterRow).first;
     await _pumpUntil(tester, () => revealingRow.evaluate().isNotEmpty);
     await tester.pump(const Duration(milliseconds: 50));
+    await expectLocalTogglePaint(tester, toggle, 'Solo Leveling');
     await expectRetainedRowSlide(tester, revealingRow);
     await tester.pumpAndSettle();
 

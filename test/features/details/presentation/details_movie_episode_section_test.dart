@@ -2637,6 +2637,7 @@ void main() {
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 100));
         expect(turns(episodesToggle), allOf(greaterThan(0), lessThan(0.5)));
+        await expectLocalTogglePaint(tester, episodesToggle, item.title);
         if (!wide) {
           await expectRetainedRowSlide(tester, find.byType(EpisodeCard).first);
         }

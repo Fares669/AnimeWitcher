@@ -1059,29 +1059,33 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
 
   Widget _episodesSectionHeader(BuildContext context) {
     final theme = Theme.of(context);
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        key: const ValueKey<String>('details-episodes-toggle'),
-        onTap: _toggleEpisodes,
-        borderRadius: BorderRadius.circular(14),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 8),
-          child: Row(
-            children: <Widget>[
-              Text(
-                AppLocalizations.of(context)!.episodes,
-                style: theme.textTheme.headlineSmall?.copyWith(
-                  fontWeight: FontWeight.bold,
+    // The arrow and its Material ink animate independently of the hero.
+    // Keep the boundary as small as the toggle on both phone and desktop.
+    return RepaintBoundary(
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          key: const ValueKey<String>('details-episodes-toggle'),
+          onTap: _toggleEpisodes,
+          borderRadius: BorderRadius.circular(14),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 8),
+            child: Row(
+              children: <Widget>[
+                Text(
+                  AppLocalizations.of(context)!.episodes,
+                  style: theme.textTheme.headlineSmall?.copyWith(
+                    fontWeight: FontWeight.bold,
+                  ),
                 ),
-              ),
-              const SizedBox(width: 6),
-              DetailsRotatingArrow(
-                icon: Icons.keyboard_arrow_down_rounded,
-                flipped: _episodesExpanded,
-              ),
-              const Spacer(),
-            ],
+                const SizedBox(width: 6),
+                DetailsRotatingArrow(
+                  icon: Icons.keyboard_arrow_down_rounded,
+                  flipped: _episodesExpanded,
+                ),
+                const Spacer(),
+              ],
+            ),
           ),
         ),
       ),
