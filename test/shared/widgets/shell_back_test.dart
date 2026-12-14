@@ -4,6 +4,7 @@ import 'package:animewitcher/features/onboarding/first_run_setup_screen.dart';
 import 'package:animewitcher/features/settings/presentation/general_settings_provider.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/shared/widgets/app_scaffold.dart';
+import 'package:animewitcher/shared/widgets/app_side_menu.dart';
 import 'package:animewitcher/shared/widgets/custom_bottom_nav.dart';
 // Match the Flutter Material widget types used by AppScaffold.
 // ignore: deprecated_member_use
@@ -72,7 +73,24 @@ void main() {
           branches: [
             StatefulShellBranch(
               routes: [
-                GoRoute(path: '/', builder: (_, _) => const Text('home')),
+                GoRoute(
+                  path: '/',
+                  builder: (_, _) => const Text('home'),
+                  routes: [
+                    GoRoute(
+                      path: 'item',
+                      builder: (_, _) => const Text('details'),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+            StatefulShellBranch(
+              routes: [
+                GoRoute(
+                  path: '/search',
+                  builder: (_, _) => const Text('search'),
+                ),
               ],
             ),
           ],
@@ -103,12 +121,35 @@ void main() {
     final initial = dock();
     expect(initial.destinations, contains(TaskbarDestination.downloads));
 
+    AppSideMenuPanel panel() => tester.widget<AppSideMenuPanel>(
+      find.byType(AppSideMenuPanel, skipOffstage: false),
+    );
+    final menu = panel();
+    final pushed = router.push<void>('/item');
+    await tester.pumpAndSettle();
+    expect(find.text('details'), findsOneWidget);
+    expect(dock(), same(initial));
+    expect(panel(), same(menu));
+    router.pop();
+    await tester.pumpAndSettle();
+    await pushed;
+    expect(find.text('home'), findsOneWidget);
+    expect(dock(), same(initial));
+    expect(panel(), same(menu));
+
     settings.toggleDownloadLog();
     await tester.pumpAndSettle();
     expect(dock(), same(initial));
 
     settings.hideDownloads();
     await tester.pumpAndSettle();
+    expect(dock().destinations, isNot(contains(TaskbarDestination.downloads)));
+
+    dock().onTap(TaskbarDestination.search);
+    await tester.pumpAndSettle();
+    expect(find.text('search'), findsOneWidget);
+    expect(dock().currentBranchIndex, TaskbarDestination.search.branchIndex);
+    expect(panel().currentBranchIndex, TaskbarDestination.search.branchIndex);
     expect(dock().destinations, isNot(contains(TaskbarDestination.downloads)));
     await tester.pumpWidget(const SizedBox.shrink());
   });

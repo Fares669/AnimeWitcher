@@ -215,9 +215,26 @@ class _DockScaffold extends StatelessWidget {
   }
 }
 
+// go_router supplies a new shell configuration even when a push/pop leaves
+// the selected tab unchanged. Send it to the navigator slot without rebuilding
+// the surrounding dock, rail and offstage menu tree on those same-tab updates.
+class _BranchOutlet extends InheritedWidget {
+  const _BranchOutlet({required this.shell, required super.child});
+
+  final StatefulNavigationShell shell;
+
+  static Widget buildBranch(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<_BranchOutlet>()!.shell;
+
+  @override
+  bool updateShouldNotify(_BranchOutlet oldWidget) =>
+      !identical(oldWidget.shell, shell);
+}
+
 class _AppScaffoldState extends ConsumerState<AppScaffold> {
   bool _askedForLayout = false;
   int? _previousBranchIndex;
+  late Widget _navigation;
 
   @override
   void initState() {
@@ -267,25 +284,10 @@ class _AppScaffoldState extends ConsumerState<AppScaffold> {
       });
     }
 
-    final (:defaultIndex, destinations: taskbarDestinations) = ref.watch(
-      _shellNavigationProvider,
-    );
-    final isAtDefaultHome = widget.navigationShell.currentIndex == defaultIndex;
-
-    final isDesktopPlatform = ResponsiveBreakpoints.isDesktopPlatform();
-    // Desktops and tablets offer the rail and the top bar; phones have the
-    // dock and the side menu together.
-    final layoutsAvailable = appLayoutsAvailable(context);
-    final layout = effectiveAppLayout(
-      stored: ref.watch(appLayoutStyleProvider),
-      isDesktopPlatform: layoutsAvailable,
-    );
-
-    void onDestination(TaskbarDestination destination) =>
-        _onItemTapped(destination.branchIndex);
     final currentIndex = widget.navigationShell.currentIndex;
     if (_previousBranchIndex != currentIndex) {
       _previousBranchIndex = currentIndex;
+      _navigation = Consumer(builder: _buildNavigation);
       if (currentIndex == TaskbarDestination.library.branchIndex) {
         // StatefulShellRoute retains pages across tab switches. initState()
         // on LibraryScreen runs only once, so refresh on every actual entry.
@@ -300,6 +302,29 @@ class _AppScaffoldState extends ConsumerState<AppScaffold> {
         });
       }
     }
+
+    return _BranchOutlet(shell: widget.navigationShell, child: _navigation);
+  }
+
+  Widget _buildNavigation(BuildContext context, WidgetRef ref, Widget? _) {
+    final currentIndex = widget.navigationShell.currentIndex;
+    const branch = Builder(builder: _BranchOutlet.buildBranch);
+    final (:defaultIndex, destinations: taskbarDestinations) = ref.watch(
+      _shellNavigationProvider,
+    );
+    final isAtDefaultHome = currentIndex == defaultIndex;
+
+    final isDesktopPlatform = ResponsiveBreakpoints.isDesktopPlatform();
+    // Desktops and tablets offer the rail and the top bar; phones have the
+    // dock and the side menu together.
+    final layoutsAvailable = appLayoutsAvailable(context);
+    final layout = effectiveAppLayout(
+      stored: ref.watch(appLayoutStyleProvider),
+      isDesktopPlatform: layoutsAvailable,
+    );
+
+    void onDestination(TaskbarDestination destination) =>
+        _onItemTapped(destination.branchIndex);
 
     // Every layout shares the same fixed browse menu, independent of the
     // customizable taskbar order and visibility.
@@ -337,7 +362,7 @@ class _AppScaffoldState extends ConsumerState<AppScaffold> {
             onNews: () => openNewsScreen(context, ref),
             onAccount: () => openAccountScreen(context),
           ),
-          child: widget.navigationShell,
+          child: branch,
         ),
       );
     }
@@ -355,7 +380,7 @@ class _AppScaffoldState extends ConsumerState<AppScaffold> {
               Positioned.fill(
                 child: _TopBarBranchInset(
                   top: AppTopBar.totalHeight(context),
-                  child: widget.navigationShell,
+                  child: branch,
                 ),
               ),
               Positioned(
@@ -386,7 +411,7 @@ class _AppScaffoldState extends ConsumerState<AppScaffold> {
           onTap: onDestination,
           onNews: layoutsAvailable ? () => openNewsScreen(context, ref) : null,
         ),
-        child: widget.navigationShell,
+        child: branch,
       ),
     );
   }
