@@ -19,6 +19,7 @@ import 'package:flutter/foundation.dart';
 // Match SearchScreen's existing Material import.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show debugOnProfilePaint;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -212,6 +213,44 @@ class _Page {
 VoidCallback _action(WidgetTester t) =>
     t.widget<ButtonStyleButton>(_retry).onPressed!;
 void main() {
+  testWidgets(
+    'Typed anime: the live preview line repaints without the search field',
+    (t) async {
+      final p = _Page();
+      await p.start(t, keyboard: 310);
+      // Finish the field's own focus and touch feedback before measuring.
+      await t.tap(_field);
+      await _tick(t);
+      await t.pump(const Duration(milliseconds: 400));
+      await p.type(t);
+      await t.pump(const Duration(milliseconds: 32));
+      final progress = find.descendant(
+        of: _panel,
+        matching: find.byType(LinearProgressIndicator),
+      );
+      final editor = t.renderObject(_field);
+      final line = t.renderObject(progress);
+      final previous = debugOnProfilePaint;
+      var linePainted = false;
+      var fieldPainted = false;
+      try {
+        debugOnProfilePaint = (node) {
+          if (node == line) linePainted = true;
+          if (node == editor) fieldPainted = true;
+          previous?.call(node);
+        };
+        await t.pump(const Duration(milliseconds: 16));
+      } finally {
+        debugOnProfilePaint = previous;
+      }
+      expect(linePainted, isTrue);
+      expect(fieldPainted, isFalse);
+      p.drafts.single.success();
+      await _tick(t);
+      expect(progress, findsNothing);
+      expect(find.text(_empty), findsOneWidget);
+    },
+  );
   for (final (language, scale) in [('en', 1.0), ('ar', 2.0)]) {
     testWidgets(
       'Wide preview isolation: $language draft excludes the dimmed catalogue',

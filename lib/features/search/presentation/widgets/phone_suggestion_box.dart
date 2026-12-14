@@ -222,10 +222,19 @@ class _PhoneSuggestionBoxState extends State<PhoneSuggestionBox> {
               ),
             ),
           );
+          // Give the indeterminate line a local layout scope inside this
+          // fixed slot. Otherwise each tick relays through the panel's
+          // LayoutBuilder and repaints the Search field and backdrop.
           final progress = SizedBox(
             height: progressHeight,
             child: widget.loading
-                ? const LinearProgressIndicator(minHeight: progressHeight)
+                ? RepaintBoundary(
+                    child: LayoutBuilder(
+                      builder: (_, _) => const LinearProgressIndicator(
+                        minHeight: progressHeight,
+                      ),
+                    ),
+                  )
                 : null,
           );
           final divider = Divider(
