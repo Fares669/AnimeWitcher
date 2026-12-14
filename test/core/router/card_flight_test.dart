@@ -684,14 +684,17 @@ void main() {
     );
   }
 
-  for (final canceling in [false, true]) {
+  for (final (canceling, moved) in [
+    (false, false),
+    (true, false),
+    (true, true),
+  ]) {
     testWidgets('Back keeps the presented pose and signed edge velocity '
-        'when interrupting ${canceling ? "a canceled swipe" : "opening"}', (
-      tester,
-    ) async {
+        'when interrupting ${canceling ? "a canceled swipe" : "opening"}'
+        '${moved ? " with a moved source" : ""}', (tester) async {
       final deck = _Deck();
       await deck.mount(tester);
-      final slot = tester.getRect(find.byKey(_source));
+      var slot = tester.getRect(find.byKey(_source));
       await deck.enter(tester);
       final route = ModalRoute.of(tester.element(find.byKey(_page)))!;
       if (canceling) {
@@ -705,6 +708,15 @@ void main() {
           await tester.pump(const Duration(milliseconds: 140));
         }
         await tester.pump(const Duration(milliseconds: 75));
+        if (moved) {
+          // An attached card can shift under the held page. Back then
+          // interrupts cancel while the old slot still owns the visible pose.
+          deck.scroll.jumpTo(deck.scroll.offset + 56);
+          await tester.pump();
+          final destination = tester.getRect(find.byKey(_source));
+          expect(destination.top, slot.top - 56);
+          slot = destination;
+        }
         await touch.cancel(timeStamp: const Duration(milliseconds: 355));
         await tester.pump();
         expect(route.popGestureInProgress, isTrue);
@@ -747,6 +759,13 @@ void main() {
 
       check((r) => r.topLeft);
       check((r) => r.bottomRight);
+      if (moved) {
+        await tester.pump(const Duration(milliseconds: 248) - step * 2);
+        expect(
+          _geometry(tester)!.outerRect,
+          rectMoreOrLessEquals(slot, epsilon: .15),
+        );
+      }
       await tester.pumpAndSettle();
       expect(_clip, findsNothing);
       expect(find.byKey(_page), findsNothing);

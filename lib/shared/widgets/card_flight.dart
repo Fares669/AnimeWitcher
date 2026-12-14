@@ -1069,7 +1069,6 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
         !released &&
         _origin != null &&
         _releasedAt == null &&
-        _returnShift == null &&
         _lastReturnUs == 0 &&
         overlay.size.width == anchor.viewportWidth &&
         overlay.size.height == anchor.viewportHeight &&
@@ -1433,7 +1432,7 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
       final progress = interactive ? _lastDrag * remaining : animation.value;
       var shift = Offset.zero;
       if ((interactive || interrupted != null) &&
-          redirect == null &&
+          (redirect == null || redirect.slot != null) &&
           origin != null) {
         final displacement = interrupted == null
             ? _dragShift(_lastDrag) * remaining
@@ -1442,7 +1441,11 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
                         .inMicroseconds /
                     Duration.microsecondsPerSecond,
               );
-        shift = Offset((size.width - origin.visible.left) * displacement, 0);
+        // A Back during a canceled swipe can also interrupt a reorder.
+        // The residual shift was measured from the *old* slot. Decay it
+        // on that same scale while the clip independently redirects.
+        final left = redirect?.clip.left ?? origin.visible.left;
+        shift = Offset((size.width - left) * displacement, 0);
       }
       final screen = Offset.zero & size;
       var fraction = progress;
