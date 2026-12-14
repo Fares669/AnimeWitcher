@@ -85,8 +85,9 @@ class FallbackPosterImage extends ConsumerStatefulWidget {
   /// heroes or the player.
   final bool queueStaticPosterDecode;
 
-  /// Uses the native disk-file loader for a static placeholder. Windows and
-  /// web retain their existing path; this does not queue the first frame.
+  /// Uses the native disk-file loader for a resized static placeholder.
+  /// Windows, web and full-source keys retain their existing providers.
+  /// This does not queue the first frame.
   final bool quietNativeDisk;
   final FilterQuality filterQuality;
   final Duration fadeInDuration;
@@ -535,7 +536,15 @@ class _FallbackPosterImageState extends ConsumerState<FallbackPosterImage> {
       // adapter at the public provider boundary.
       image = OctoImage(
         key: key,
-        image: _displayProviderFor(url, coverDecodeSize, quietDisk: quietDisk),
+        image: _displayProviderFor(
+          url,
+          coverDecodeSize,
+          // A full-source key can also have listeners that need progress.
+          // Change the provider, not the mounted image, across this threshold.
+          quietDisk:
+              quietDisk &&
+              (coverDecodeSize != null || widget.memCacheWidth != null),
+        ),
         fit: widget.fit,
         alignment: widget.alignment,
         width: widget.width,

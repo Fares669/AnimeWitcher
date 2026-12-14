@@ -215,6 +215,9 @@ class DetailsDesktopHero extends ConsumerWidget {
           builder: (BuildContext context, int? decodeWidth) =>
               FallbackPosterImage(
                 imageUrl: backdrop,
+                // Both hero images use static placeholders. Read cached files
+                // natively, without queuing the first visible frame.
+                quietNativeDisk: true,
                 preferBanner: true,
                 manga: artworkIsManga,
                 malId: artworkMalId,
@@ -529,6 +532,7 @@ class DetailsDesktopHero extends ConsumerWidget {
               builder: (BuildContext context, int? decodeWidth) =>
                   FallbackPosterImage(
                     imageUrl: artworkUrl,
+                    quietNativeDisk: true,
                     malId: artworkMalId,
                     title: artworkTitle,
                     manga: artworkIsManga,
