@@ -199,11 +199,10 @@ class PlayerMetadataScrimState extends State<PlayerMetadataScrim>
   }
 
   void _moveForChrome(double target) {
-    // While playing, a settled hidden panel cannot paint this slide or
-    // enter partway through it. Keep the final geometry without a ticker.
-    // A visible fade or an eligible pause still follows the original path.
-    if (_reduceMotion ||
-        (!widget.isPaused && !_isVisible && !_fadeController.isAnimating)) {
+    // A chrome change restarts the eight-second wait even while paused.
+    // This hidden slide would finish before the panel can appear. Keep a
+    // visible or fading panel moving with the controls as before.
+    if (_reduceMotion || (!_isVisible && !_fadeController.isAnimating)) {
       _slideController.value = target;
       return;
     }

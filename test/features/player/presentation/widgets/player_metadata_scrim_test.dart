@@ -5,7 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
-  testWidgets('hidden playing metadata does not tick on chrome toggles', (
+  testWidgets('hidden metadata does not tick on chrome toggles', (
     tester,
   ) async {
     const title = 'Paused metadata fixture';
@@ -55,10 +55,15 @@ void main() {
     const stock = bool.fromEnvironment('PLAYBACK_RESUME06_BASELINE');
     expect(groupsWithTicks, stock ? 24 : 0);
 
-    playback.value = (paused: true, controlsVisible: false);
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 7999));
-    expect(titleFinder, findsNothing);
+    // Pausing still needs the deadline, but there's nothing to slide
+    // while the panel waits to appear. Each toggle restarts the full wait.
+    for (final visible in [false, true, false]) {
+      playback.value = (paused: true, controlsVisible: visible);
+      await tester.pump();
+      expect(tester.binding.transientCallbackCount, 0);
+      await tester.pump(const Duration(milliseconds: 7999));
+      expect(titleFinder, findsNothing);
+    }
     await tester.pump(const Duration(milliseconds: 1));
     await tester.pumpAndSettle();
     expect(titleFinder, findsOneWidget);
