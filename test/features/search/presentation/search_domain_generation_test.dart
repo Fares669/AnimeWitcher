@@ -1,6 +1,8 @@
 import 'dart:async';
 
 import 'package:animewitcher/core/account/account_providers.dart';
+import 'package:animewitcher/core/account/animewitcher_account_models.dart';
+import 'package:animewitcher/core/account/animewitcher_account_service.dart';
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/extensions/base_provider.dart';
 import 'package:animewitcher/core/extensions/extension_manager.dart';
@@ -141,6 +143,33 @@ final class _AggregateCancellationProvider extends _DeferredSearchProvider {
   );
 }
 
+final class _SyncAccount extends Fake implements AnimeWitcherAccountService {
+  var profile = const AnimeWitcherProfile(
+    uid: 'offline',
+    documentId: 'offline',
+    signInMethod: AnimeWitcherSignInMethod.email,
+  );
+  int syncs = 0;
+
+  @override
+  AnimeWitcherAccountSnapshot get snapshot => AnimeWitcherAccountSnapshot(
+    profile: profile,
+    lastSyncAt: DateTime.utc(2026, 1, 1, 0, syncs),
+  );
+
+  @override
+  Future<AnimeWitcherAccountSnapshot> restoreCachedSession() async => snapshot;
+
+  @override
+  bool get hasRestorableSession => false;
+
+  @override
+  Future<void> syncAll({bool includeLibrary = true}) async {
+    expect(includeLibrary, isFalse);
+    syncs++;
+  }
+}
+
 final class _AccountSwitchSearchProvider extends AnimeWitcherNativeProvider {
   _AccountSwitchSearchProvider()
     : super(Dio(), SettingsRepository(_TestStorageService()));
@@ -239,6 +268,67 @@ Future<void> _flush() async {
 }
 
 void main() {
+  testWidgets(
+    'foreground progress sync preserves the page and suggestions, not a privacy change',
+    (tester) async {
+      final account = _SyncAccount();
+      final provider = _AccountSwitchSearchProvider();
+      final container = ProviderContainer(
+        overrides: [
+          animeWitcherAccountServiceProvider.overrideWithValue(account),
+          extensionManagerProvider.overrideWith(
+            () => _FakeExtensionManager(provider),
+          ),
+          activeProviderProvider.overrideWithValue(provider),
+        ],
+      );
+      addTearDown(container.dispose);
+      final controller = container.read(
+        animeWitcherAccountControllerProvider.notifier,
+      );
+      final subscription = container.listen(
+        searchSuggestionControllerProvider,
+        (_, _) {},
+      );
+      addTearDown(subscription.close);
+      container.read(searchQueryProvider.notifier).set('anime');
+      container.read(searchPagedResultsProvider);
+      container
+          .read(searchSuggestionControllerProvider.notifier)
+          .onQueryChanged('hero');
+      await tester.pump(const Duration(milliseconds: 400));
+      final page = container.read(searchPagedResultsProvider);
+      final preview = container.read(searchSuggestionControllerProvider);
+      expect(page.results, isNotEmpty);
+      expect(preview.items, isNotEmpty);
+
+      await controller.syncNow();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(container.read(accountDataRevisionProvider), 1);
+      expect(container.read(searchPagedResultsProvider), same(page));
+      expect(container.read(searchSuggestionControllerProvider), same(preview));
+      expect((provider.pageCalls, provider.suggestionCalls), (1, 1));
+
+      // Even if the UID is unchanged, a replacement profile can change
+      // which titles are allowed to remain visible.
+      account.profile = account.profile.copyWith(
+        privacySettings: const AnimeWitcherPrivacySettings(
+          hideEcchiAnime: true,
+        ),
+      );
+      await controller.syncNow();
+      expect(container.read(searchPagedResultsProvider).results, isEmpty);
+      expect(container.read(searchSuggestionControllerProvider).items, isEmpty);
+      await tester.pump(const Duration(milliseconds: 400));
+      expect((provider.pageCalls, provider.suggestionCalls), (2, 2));
+      provider.refreshedPage.complete(
+        const ProviderMediaPage(items: [], nextOffset: 0, hasMore: false),
+      );
+      provider.refreshedSuggestions.complete([]);
+      await tester.pump();
+    },
+  );
+
   test(
     'account revision removes old paged results even when refresh fails',
     () async {

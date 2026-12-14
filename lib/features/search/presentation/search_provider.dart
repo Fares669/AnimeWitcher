@@ -225,6 +225,16 @@ typedef _AllAnimeHandoff = ({
   int generation,
 });
 
+// Select directly on the revision source. An intermediate provider would
+// defer cancellation of in-flight requests after an account or policy change.
+void _listenForAccountCatalogChange(Ref ref, void Function() onChanged) {
+  final revisions = ref.read(accountDataRevisionProvider.notifier);
+  ref.listen(
+    accountDataRevisionProvider.select((_) => revisions.catalogRevision),
+    (_, _) => onChanged(),
+  );
+}
+
 class PagedSearchNotifier extends Notifier<SearchAggregateState> {
   final _mediaIndex = SearchPageIndex<MultimediaItem>();
   final _characterIndex = SearchPageIndex<Actor>();
@@ -241,7 +251,7 @@ class PagedSearchNotifier extends Notifier<SearchAggregateState> {
   static const _handoffAge = Duration(seconds: 30);
 
   _AccountSearchScope _accountSearchScope() => (
-    revision: ref.read(accountDataRevisionProvider),
+    revision: ref.read(accountDataRevisionProvider.notifier).catalogRevision,
     owner: ref.read(animeWitcherAccountServiceProvider).accountUid,
   );
 
@@ -300,7 +310,7 @@ class PagedSearchNotifier extends Notifier<SearchAggregateState> {
     });
     // An account switch must immediately hide the previous account's items.
     // A failed replacement request must never reveal its cached results.
-    ref.listen(accountDataRevisionProvider, (_, _) {
+    _listenForAccountCatalogChange(ref, () {
       _nextAnimeHandoff = null;
       _scheduleReload(clearExisting: true);
     });
@@ -857,7 +867,7 @@ class SearchSuggestionController extends _$SearchSuggestionController {
 
   @override
   SearchSuggestionState build() {
-    ref.listen(accountDataRevisionProvider, (_, _) {
+    _listenForAccountCatalogChange(ref, () {
       // Invalidate the in-flight generation and purge the previous account's
       // instant suggestions before requesting the current account's catalog.
       _restartForCatalogChange();

@@ -23,17 +23,24 @@ final accountDataRevisionProvider = NotifierProvider<AccountDataRevision, int>(
 
 class AccountDataRevision extends Notifier<int> {
   int? _profileRevision;
+  int _catalogRevision = 0;
+
+  /// Last revision that may change the account or visible catalog. Progress
+  /// updates still reach library and history without discarding search results.
+  int get catalogRevision => _catalogRevision;
 
   @override
   int build() {
     _profileRevision = null;
+    _catalogRevision = 0;
     return 0;
   }
 
   bool isProfileUpdate(int revision) => revision == _profileRevision;
 
-  void bump({bool fromProfileUpdate = false}) {
+  void bump({bool fromProfileUpdate = false, bool progressOnly = false}) {
     final next = state + 1;
+    if (!progressOnly) _catalogRevision = next;
     _profileRevision = fromProfileUpdate ? next : null;
     state = next;
   }
@@ -189,7 +196,7 @@ class AnimeWitcherAccountController
       // the complete remote library; visible shelves page 30 at a time.
       await _service.syncAll(includeLibrary: false);
       return _service.snapshot;
-    });
+    }, progressSync: true);
   }
 
   Future<void> signOut() async {
@@ -203,6 +210,7 @@ class AnimeWitcherAccountController
     Future<AnimeWitcherAccountSnapshot> Function() operation, {
     bool bumpData = true,
     bool fromProfileUpdate = false,
+    bool progressSync = false,
   }) async {
     _operationGeneration++;
     final previous = state.asData?.value ?? _service.snapshot;
@@ -218,7 +226,15 @@ class AnimeWitcherAccountController
       if (bumpData) {
         ref
             .read(accountDataRevisionProvider.notifier)
-            .bump(fromProfileUpdate: fromProfileUpdate);
+            .bump(
+              fromProfileUpdate: fromProfileUpdate,
+              // Sync updates lastSyncAt, but keeps the immutable profile.
+              // Never carry results across a sign-in or privacy change.
+              progressOnly:
+                  progressSync &&
+                  previous.isSignedIn &&
+                  identical(previous.profile, value.profile),
+            );
       }
     } catch (error, stackTrace) {
       state = previous.isSignedIn
