@@ -228,6 +228,16 @@ class _SearchInstantResultsState extends State<SearchInstantResults> {
   _ResultKind _kind = _ResultKind.all;
   _SearchInstantProjection? _projection;
   _SearchInstantProjection? _animeOnlyAll;
+  // Preserve the one visible card and its artwork owner across tab changes.
+  // The keyed flight marker stays outside: pending and returning routes must
+  // lose their old origin even if two results share their artwork.
+  var _topMatch = GlobalKey();
+  int _topPresses = 0;
+
+  static (String?, String, MultimediaContentType)? _target(
+    MultimediaItem? item,
+  ) => item == null ? null : (item.provider, item.url, item.contentType);
+
   final _mediaTabFocus = <_ResultKind, FocusNode>{};
 
   @override
@@ -306,6 +316,11 @@ class _SearchInstantResultsState extends State<SearchInstantResults> {
             widget.manga.isEmpty) {
           _animeOnlyAll = projection;
         }
+      }
+      // Never deliver a held press (on either action) to a replacement.
+      if (_topPresses != 0 &&
+          _target(_projection?.top) != _target(projection.top)) {
+        _topMatch = GlobalKey();
       }
       _projection = projection;
     }
@@ -483,11 +498,19 @@ class _SearchInstantResultsState extends State<SearchInstantResults> {
               ),
               const SizedBox(height: 14),
               if (top != null)
-                _TopMatch(
-                  key: ValueKey(top.url),
-                  item: top,
-                  onOpen: widget.onOpen,
-                  focusNode: widget.firstFocusNode,
+                Listener(
+                  onPointerDown: (_) => _topPresses++,
+                  onPointerUp: (_) => _topPresses--,
+                  onPointerCancel: (_) => _topPresses--,
+                  child: CardFlightSource(
+                    key: ValueKey(_target(top)),
+                    child: _TopMatch(
+                      key: _topMatch,
+                      item: top,
+                      onOpen: widget.onOpen,
+                      focusNode: widget.firstFocusNode,
+                    ),
+                  ),
                 )
               else if (!showCharacters)
                 Padding(
@@ -836,9 +859,7 @@ class _TopMatch extends StatelessWidget {
         ),
       ),
     );
-    return MergeSemantics(
-      child: Semantics(button: true, child: CardFlightSource(child: card)),
-    );
+    return MergeSemantics(child: Semantics(button: true, child: card));
   }
 }
 

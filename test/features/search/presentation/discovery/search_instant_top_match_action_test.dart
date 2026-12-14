@@ -4,7 +4,9 @@ import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/utils/artwork_host_fallback.dart';
 import 'package:animewitcher/features/search/presentation/widgets/search_instant_results.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
+import 'package:animewitcher/shared/widgets/card_flight.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderOpacity;
 import 'package:flutter/semantics.dart' show SemanticsNode;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -33,7 +35,11 @@ class _OfflineWideResults {
   int closed = 0;
 }
 
-Future<_OfflineWideResults> _show(WidgetTester tester) async {
+Future<_OfflineWideResults> _show(
+  WidgetTester tester, {
+  ValueNotifier<List<MultimediaItem>>? updates,
+  GlobalKey<NavigatorState>? navigator,
+}) async {
   final beforeArtwork = artworkFallbackEnabled.value;
   artworkFallbackEnabled.value = false;
   tester.view.physicalSize = const Size(1024, 650);
@@ -44,21 +50,33 @@ Future<_OfflineWideResults> _show(WidgetTester tester) async {
   });
   final fixture = _OfflineWideResults();
   addTearDown(fixture.firstResult.dispose);
+  Widget results(List<MultimediaItem> items) => SearchInstantResults(
+    items: items,
+    loading: false,
+    firstFocusNode: fixture.firstResult,
+    onOpen: (item) {
+      fixture.opened.add(item);
+      navigator?.currentState!.push(
+        CardFlight.route<void>(builder: (_) => const Scaffold()),
+      );
+    },
+    onSeeAll: () => fixture.seeAll++,
+    onClose: () => fixture.closed++,
+  );
   await tester.pumpWidget(
     ProviderScope(
       child: MaterialApp(
+        navigatorKey: navigator,
         locale: const Locale('ar'),
         localizationsDelegates: AppLocalizations.localizationsDelegates,
         supportedLocales: AppLocalizations.supportedLocales,
         home: Scaffold(
-          body: SearchInstantResults(
-            items: [_first, _next],
-            loading: false,
-            firstFocusNode: fixture.firstResult,
-            onOpen: fixture.opened.add,
-            onSeeAll: () => fixture.seeAll++,
-            onClose: () => fixture.closed++,
-          ),
+          body: updates == null
+              ? results([_first, _next])
+              : ValueListenableBuilder(
+                  valueListenable: updates,
+                  builder: (_, items, _) => results(items),
+                ),
         ),
       ),
     ),
@@ -155,5 +173,62 @@ void main() {
     expect(fixture.seeAll, 1);
     expect(fixture.opened, isEmpty);
     expect(fixture.closed, 0);
+  });
+
+  testWidgets('A held press cannot open a replacement best match', (
+    tester,
+  ) async {
+    final updates = ValueNotifier([_first]);
+    addTearDown(updates.dispose);
+    final fixture = await _show(tester, updates: updates);
+    for (final (target, replacement) in [(_open, _next), (_top, _first)]) {
+      final press = await tester.startGesture(tester.getCenter(target));
+      updates.value = [replacement];
+      await tester.pump();
+      await press.up();
+      await tester.pumpAndSettle();
+      expect(fixture.opened, isEmpty);
+    }
+    await tester.tap(_open);
+    expect(fixture.opened, [_first]);
+  });
+
+  testWidgets('A new provider at the same URL cannot borrow an old return', (
+    tester,
+  ) async {
+    final original = _first.copyWith(provider: 'old');
+    final replacement = _next.copyWith(url: original.url, provider: 'new');
+    final updates = ValueNotifier([original]);
+    addTearDown(updates.dispose);
+    final navigator = GlobalKey<NavigatorState>();
+    final fixture = await _show(tester, updates: updates, navigator: navigator);
+    final lift = find.byKey(const ValueKey('card-flight-lift'));
+    final source = find.byType(CardFlightSource);
+    final before = tester.renderObject<RenderOpacity>(source);
+    await tester.tap(_open);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 32));
+    expect(lift, findsOneWidget);
+    expect(before.opacity, 0);
+    await tester.pumpAndSettle();
+
+    updates.value = [replacement];
+    await tester.pump();
+    navigator.currentState!.pop();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 217));
+    expect(before.attached, isFalse);
+    expect(lift, findsNothing);
+    expect(tester.renderObject<RenderOpacity>(source).opacity, 1);
+    await tester.pumpAndSettle();
+    expect(find.text(replacement.title).hitTestable(), findsOneWidget);
+
+    fixture.firstResult.requestFocus();
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 32));
+    expect(lift, findsOneWidget);
+    expect(fixture.opened.map((item) => item.provider), ['old', 'new']);
   });
 }
