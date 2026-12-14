@@ -12,6 +12,7 @@ import '../../../../core/storage/manga_reading_repository.dart';
 import '../../../../core/utils/download_progress_data.dart';
 import '../../../../l10n/generated/app_localizations.dart';
 import '../../../../shared/widgets/custom_widgets.dart';
+import '../../../../shared/widgets/list_row_reveal.dart';
 import '../../../details/presentation/widgets/details_hero_actions.dart';
 import '../../../details/presentation/widgets/details_layout_widgets.dart'
     show buildDetailsSortToggle;
@@ -446,6 +447,8 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
     return _completedIndex;
   }
 
+  static const _revealStart = Offset(0, -0.045);
+
   Widget _withTransition(Widget child, {Key? key}) {
     final animation = widget.transition;
     if (animation == null) return child;
@@ -454,7 +457,7 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
       opacity: animation,
       child: SlideTransition(
         position: Tween<Offset>(
-          begin: const Offset(0, -0.045),
+          begin: _revealStart,
           end: Offset.zero,
         ).animate(animation),
         child: child,
@@ -1330,8 +1333,11 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
           SliverList.separated(
             itemCount: chapters.length,
             separatorBuilder: (_, __) => const Divider(height: 1),
-            itemBuilder: (context, index) =>
-                _withTransition(row(chapterAt(index))),
+            itemBuilder: (context, index) => ListRowReveal.wrap(
+              animation: widget.transition,
+              begin: _revealStart,
+              child: row(chapterAt(index)),
+            ),
           ),
         ],
       );

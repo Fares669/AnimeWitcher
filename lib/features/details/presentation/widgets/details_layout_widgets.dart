@@ -10,6 +10,7 @@ import 'package:animewitcher/core/utils/episode_label.dart';
 import 'package:animewitcher/core/utils/episode_order.dart';
 import 'package:animewitcher/core/utils/layout_constants.dart';
 import 'package:animewitcher/shared/widgets/custom_widgets.dart';
+import 'package:animewitcher/shared/widgets/list_row_reveal.dart';
 import 'package:animewitcher/shared/widgets/paged_rail.dart';
 
 import '../../../library/presentation/history_provider.dart';
@@ -804,8 +805,10 @@ class SliverDetailsEpisodeList extends HookConsumerWidget {
           itemCount: displayedEpisodes.length,
           itemBuilder: (_, index) {
             final ep = displayedEpisodes[index];
-            return _withTransition(
-              EpisodeCard(
+            return ListRowReveal.wrap(
+              animation: transition,
+              begin: transitionOffset,
+              child: EpisodeCard(
                 key: ValueKey(ep.url),
                 episode: ep,
                 parentItem: parentItem,

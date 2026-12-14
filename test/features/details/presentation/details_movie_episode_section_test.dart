@@ -37,6 +37,7 @@ import 'package:animewitcher/features/library/presentation/library_media_kind.da
 import 'package:animewitcher/features/library/presentation/library_provider.dart';
 import 'package:animewitcher/features/library/presentation/library_state.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
+import 'package:animewitcher/shared/widgets/list_row_reveal.dart';
 import 'package:animewitcher/shared/widgets/paged_rail.dart';
 import 'package:animewitcher/shared/widgets/shimmer_placeholder.dart';
 import 'package:cached_network_image/cached_network_image.dart';
@@ -59,6 +60,7 @@ import 'package:animewitcher/shared/widgets/app_back_button.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import '../../../support/retained_row_slide.dart';
 import '../../../support/arabic_surface_capture.dart';
 import '../../../support/memory_storage_service.dart';
 
@@ -359,7 +361,7 @@ List<int> _shownProjection(WidgetTester tester) {
     // real visible card below to assert selection wiring.
     EpisodeCard card(Widget child) => switch (child) {
       FadeTransition(child: final inner) => card(inner!),
-      SlideTransition(child: final inner) => card(inner!),
+      ListRowReveal(child: final inner) => card(inner!),
       final EpisodeCard episodeCard => episodeCard,
       _ => throw StateError('Unexpected Details row widget'),
     };
@@ -2635,6 +2637,9 @@ void main() {
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 100));
         expect(turns(episodesToggle), allOf(greaterThan(0), lessThan(0.5)));
+        if (!wide) {
+          await expectRetainedRowSlide(tester, find.byType(EpisodeCard).first);
+        }
         await tester.pumpAndSettle();
         expect(turns(episodesToggle), 0.5);
         await _tapProjection(tester, _projectionKey('episode-range-menu'));

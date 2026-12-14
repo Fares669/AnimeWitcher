@@ -44,6 +44,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../../support/retained_row_slide.dart';
 import '../../../support/details_hero_controls.dart';
 
 /// Answers every artwork lookup at once with nothing, so a page that asks
@@ -1919,6 +1920,10 @@ void main() {
     await Scrollable.ensureVisible(tester.element(toggle), alignment: .2);
     await tester.pump();
     await tester.tap(toggle.hitTestable());
+    final revealingRow = find.byType(MangaChapterRow).first;
+    await _pumpUntil(tester, () => revealingRow.evaluate().isNotEmpty);
+    await tester.pump(const Duration(milliseconds: 50));
+    await expectRetainedRowSlide(tester, revealingRow);
     await tester.pumpAndSettle();
 
     final sort = find.byKey(const ValueKey('manga-chapter-sort-toggle'));
