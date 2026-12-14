@@ -258,8 +258,18 @@ void main() {
           )
           .first,
     );
-    await tester.tap(card);
-    await tester.pumpAndSettle();
+    // The branch and card may repaint as their route is covered or uncovered.
+    // The unchanged dock glyphs should not even repaint at those boundaries.
+    final painted = <RenderObject>{};
+    final previous = debugOnProfilePaint;
+    debugOnProfilePaint = painted.add;
+    try {
+      await tester.tap(card);
+      await tester.pumpAndSettle();
+    } finally {
+      debugOnProfilePaint = previous;
+    }
+    expect(painted, isNot(contains(dockIcon)));
     final details = find.byType(DetailsScreen);
     expect(details, findsOneWidget);
     final title = tester.renderObject(
@@ -268,12 +278,13 @@ void main() {
 
     // The route itself changes focus as it pops. The next tick should move
     // the flight layer, not lay out and paint its unchanged controls again.
-    router.pop();
-    await tester.pump();
-    final painted = <RenderObject>{};
-    final previous = debugOnProfilePaint;
+    painted.clear();
     debugOnProfilePaint = painted.add;
     try {
+      router.pop();
+      await tester.pump();
+      expect(painted, isNot(contains(dockIcon)));
+      painted.clear();
       await tester.pump(const Duration(milliseconds: 16));
     } finally {
       debugOnProfilePaint = previous;

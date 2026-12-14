@@ -172,7 +172,10 @@ class CustomBottomNavBar extends StatelessWidget {
                         fit: StackFit.expand,
                         children: [
                           highlight,
-                          Row(children: tabs),
+                          // Covering or revealing a route repaints the shell.
+                          // Retain just the icons, not the live backdrop,
+                          // selection highlight or the page underneath.
+                          RepaintBoundary(child: Row(children: tabs)),
                         ],
                       ),
                     ),
