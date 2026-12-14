@@ -6,9 +6,11 @@ import 'package:animewitcher/core/domain/entity/manga.dart';
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/extensions/base_provider.dart';
 import 'package:animewitcher/core/extensions/extension_manager.dart';
+import 'package:animewitcher/core/extensions/providers/animewitcher_native_provider.dart';
 import 'package:animewitcher/core/router/app_router.dart';
 import 'package:animewitcher/core/services/artwork_fallback_service.dart';
 import 'package:animewitcher/core/storage/library_category.dart';
+import 'package:animewitcher/core/storage/settings_repository.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/core/theme/app_theme.dart';
 import 'package:animewitcher/features/details/presentation/details_controller.dart';
@@ -32,11 +34,12 @@ import 'package:animewitcher/features/news/presentation/news_list_screen.dart';
 import 'package:animewitcher/features/search/data/mal_rankings.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/shared/widgets/card_flight.dart';
+import 'package:animewitcher/shared/widgets/custom_bottom_nav.dart';
 import 'package:animewitcher/shared/widgets/multimedia_card.dart';
 import 'package:animewitcher/shared/widgets/taskbar_visibility.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart' show RenderOpacity;
+import 'package:flutter/rendering.dart' show RenderOpacity, debugOnProfilePaint;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
@@ -158,10 +161,15 @@ class _NoArtwork extends ArtworkFallbackService {
   }) async => (cover: null, banner: null);
 }
 
-Future<GoRouter> _pumpApp(WidgetTester tester, {bool mangaTab = false}) async {
+Future<GoRouter> _pumpApp(
+  WidgetTester tester, {
+  bool mangaTab = false,
+  bool withPoster = false,
+}) async {
   tester.view.physicalSize = const Size(390, 844);
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
+  final storage = _Storage();
   final router = GoRouter(
     initialLocation: mangaTab ? '/manga' : '/home',
     navigatorKey: rootNavigatorKey,
@@ -171,9 +179,21 @@ Future<GoRouter> _pumpApp(WidgetTester tester, {bool mangaTab = false}) async {
   await tester.pumpWidget(
     ProviderScope(
       overrides: [
-        storageServiceProvider.overrideWithValue(_Storage()),
+        storageServiceProvider.overrideWithValue(storage),
+        if (withPoster)
+          activeProviderProvider.overrideWithValue(
+            AnimeWitcherNativeProvider(Dio(), SettingsRepository(storage)),
+          ),
         extensionManagerProvider.overrideWith(_EmptyExtensions.new),
-        homeDataProvider.overrideWith(_EmptyHome.new),
+        if (withPoster)
+          homeDataProvider.overrideWithBuild(
+            (_, _) => HomeSuccess({
+              'Trending': const [],
+              'حلقات جديدة': [_anime],
+            }),
+          )
+        else
+          homeDataProvider.overrideWith(_EmptyHome.new),
         continueWatchingProvider.overrideWith(_EmptyHistory.new),
         animeWitcherAccountControllerProvider.overrideWith(_SignedOut.new),
         libraryProvider.overrideWith(_EmptyLibrary.new),
@@ -224,6 +244,49 @@ void _testIos(String description, WidgetTesterCallback body) => testWidgets(
 );
 
 void main() {
+  _testIos('route focus handoff does not repaint the hero or dock on Back', (
+    tester,
+  ) async {
+    final router = await _pumpApp(tester, withPoster: true);
+    final card = find.byType(MultimediaCard).first;
+    final source = tester.element(card);
+    final dockIcon = tester.renderObject(
+      find
+          .descendant(
+            of: find.byType(CustomBottomNavBar),
+            matching: find.byType(Icon),
+          )
+          .first,
+    );
+    await tester.tap(card);
+    await tester.pumpAndSettle();
+    final details = find.byType(DetailsScreen);
+    expect(details, findsOneWidget);
+    final title = tester.renderObject(
+      find.descendant(of: details, matching: find.text(_anime.title)).first,
+    );
+
+    // The route itself changes focus as it pops. The next tick should move
+    // the flight layer, not lay out and paint its unchanged controls again.
+    router.pop();
+    await tester.pump();
+    final painted = <RenderObject>{};
+    final previous = debugOnProfilePaint;
+    debugOnProfilePaint = painted.add;
+    try {
+      await tester.pump(const Duration(milliseconds: 16));
+    } finally {
+      debugOnProfilePaint = previous;
+    }
+    expect(find.byKey(const ValueKey('card-flight-clip')), findsOneWidget);
+    expect(painted, isNot(contains(title)));
+    expect(painted, isNot(contains(dockIcon)));
+    await tester.pumpAndSettle();
+    expect(tester.element(card), same(source));
+    expect(find.byType(DetailsScreen), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   for (final (manga, accessible) in [
     (false, false),
     (true, false),

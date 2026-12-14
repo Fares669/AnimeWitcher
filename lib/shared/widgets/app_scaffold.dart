@@ -287,7 +287,14 @@ class _AppScaffoldState extends ConsumerState<AppScaffold> {
     final currentIndex = widget.navigationShell.currentIndex;
     if (_previousBranchIndex != currentIndex) {
       _previousBranchIndex = currentIndex;
-      _navigation = Consumer(builder: _buildNavigation);
+      // The two drawer focus gates live inside a full-window LayoutBuilder.
+      // Only focus changes in this branch should require a drawer layout.
+      _navigation = Focus(
+        canRequestFocus: false,
+        skipTraversal: true,
+        includeSemantics: false,
+        child: Consumer(builder: _buildNavigation),
+      );
       if (currentIndex == TaskbarDestination.library.branchIndex) {
         // StatefulShellRoute retains pages across tab switches. initState()
         // on LibraryScreen runs only once, so refresh on every actual entry.

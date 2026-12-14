@@ -1173,7 +1173,7 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
     final details = detailsControllerProvider(
       detailsControllerKey(widget.item),
     );
-    return Consumer(
+    final scaffold = Consumer(
       child: body,
       builder: (context, ref, body) {
         final count = ref.watch(
@@ -1190,6 +1190,14 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
           body: body,
         );
       },
+    );
+    // Keep route focus changes outside the hero's LayoutBuilder scopes.
+    // This node is never a target; descendants still use the route's scope.
+    return Focus(
+      canRequestFocus: false,
+      skipTraversal: true,
+      includeSemantics: false,
+      child: scaffold,
     );
   }
 
