@@ -15,7 +15,7 @@ class MangaZoomNavigationController extends ChangeNotifier {
     final state = _state;
     return state != null &&
         state._controller.value.isIdentity() &&
-        !state._animationController.isAnimating &&
+        state._animationController?.isAnimating != true &&
         state._lastWheelTurn == null &&
         state._doubleTapDetails == null;
   }
@@ -82,12 +82,8 @@ class _MangaZoomablePageState extends State<MangaZoomablePage>
     with SingleTickerProviderStateMixin {
   late final TransformationController _controller;
   late final bool _ownsController;
-  late final AnimationController _animationController;
-  // Share the same easing without adding a status listener for every
-  // double tap, including taps that interrupt a previous zoom.
-  late final Animation<double> _zoomProgress = _animationController.drive(
-    CurveTween(curve: Curves.easeOutCubic),
-  );
+  AnimationController? _animationController;
+  late final Animation<double> _zoomProgress;
   Animation<Matrix4>? _animation;
   TapDownDetails? _doubleTapDetails;
   bool _panEnabled = false;
@@ -100,12 +96,6 @@ class _MangaZoomablePageState extends State<MangaZoomablePage>
     super.initState();
     _ownsController = widget.transformationController == null;
     _controller = widget.transformationController ?? TransformationController();
-    _animationController =
-        AnimationController(vsync: this, duration: _animationDuration)
-          ..addListener(() {
-            final animation = _animation;
-            if (animation != null) _controller.value = animation.value;
-          });
     _controller.addListener(_onTransformChanged);
     widget.navigationController?._attach(this);
     _onTransformChanged();
@@ -185,7 +175,7 @@ class _MangaZoomablePageState extends State<MangaZoomablePage>
   void dispose() {
     widget.navigationController?._detach(this);
     _controller.removeListener(_onTransformChanged);
-    _animationController.dispose();
+    _animationController?.dispose();
     if (_ownsController) _controller.dispose();
     super.dispose();
   }
@@ -196,8 +186,21 @@ class _MangaZoomablePageState extends State<MangaZoomablePage>
     setState(() => _panEnabled = enabled);
   }
 
+  // PageView also mounts neighbors that may never be zoomed. Keep the
+  // transformation available for pinch, pan and instantaneous zoom without
+  // registering a ticker until the first timed transition.
+  AnimationController _createZoomController() {
+    final controller = AnimationController(vsync: this)
+      ..addListener(() {
+        final animation = _animation;
+        if (animation != null) _controller.value = animation.value;
+      });
+    _zoomProgress = controller.drive(CurveTween(curve: Curves.easeOutCubic));
+    return controller;
+  }
+
   void _animate(Matrix4 target) {
-    _animationController.stop();
+    _animationController?.stop();
     // Honor Apple Reduce Motion without removing the explicit zoom action.
     final transition = MediaQuery.maybeReduceMotionOf(context) == true
         ? Duration.zero
@@ -206,12 +209,13 @@ class _MangaZoomablePageState extends State<MangaZoomablePage>
       _controller.value = target;
       return;
     }
-    _animationController.duration = transition;
+    final controller = _animationController ??= _createZoomController();
+    controller.duration = transition;
     _animation = _PageZoomTween(
       begin: Matrix4.copy(_controller.value),
       end: target,
     ).animate(_zoomProgress);
-    _animationController.forward(from: 0);
+    controller.forward(from: 0);
   }
 
   void _handleDoubleTap() {

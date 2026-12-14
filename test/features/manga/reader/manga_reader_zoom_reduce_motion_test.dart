@@ -68,6 +68,62 @@ Future<void> _doubleTap(WidgetTester tester) async {
 
 void main() {
   testWidgets(
+    'only the first animated zoom needs a controller, even after Reduce Motion',
+    (tester) async {
+      await _pumpZoomFixture(tester, continuous: false, reduceMotion: true);
+      final page = tester.state(find.byType(MangaZoomablePage));
+      final made = <AnimationController>[];
+      final released = <AnimationController>[];
+      void meter(ObjectEvent event) {
+        final object = event.object;
+        if (object is! AnimationController) return;
+        if (event is ObjectCreated) made.add(object);
+        if (event is ObjectDisposed && made.contains(object)) {
+          released.add(object);
+        }
+      }
+
+      final allocations = FlutterMemoryAllocations.instance;
+      allocations.addListener(meter);
+      addTearDown(() => allocations.removeListener(meter));
+      await _doubleTap(tester);
+      expect(_paintedScale(tester), closeTo(2.5, .001));
+      expect(made, isEmpty);
+
+      final platform = tester.view.platformDispatcher;
+      platform.accessibilityFeaturesTestValue =
+          const FakeAccessibilityFeatures();
+      await tester.pump();
+      expect(tester.state(find.byType(MangaZoomablePage)), same(page));
+      await _doubleTap(tester);
+      await tester.pump(const Duration(milliseconds: 121));
+      expect(made, hasLength(1));
+      expect(made.single.isAnimating, isTrue);
+      expect(_paintedScale(tester), inExclusiveRange(1, 2.5));
+
+      platform.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(
+        reduceMotion: true,
+      );
+      await tester.pump();
+      await _doubleTap(tester);
+      expect(made.single.isAnimating, isFalse);
+      expect(_paintedScale(tester), closeTo(1, .001));
+      await tester.pump(const Duration(milliseconds: 900));
+      expect(_paintedScale(tester), closeTo(1, .001));
+
+      platform.accessibilityFeaturesTestValue =
+          const FakeAccessibilityFeatures();
+      await tester.pump();
+      await _doubleTap(tester);
+      expect(made, hasLength(1));
+      expect(made.single.isAnimating, isTrue);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(seconds: 1));
+      expect(released, [same(made.single)]);
+    },
+  );
+
+  testWidgets(
     'retapping a page does not accumulate zoom curves or own its transform',
     (tester) async {
       final transform = TransformationController();
