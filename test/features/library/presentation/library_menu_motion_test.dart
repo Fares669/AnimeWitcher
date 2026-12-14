@@ -4,6 +4,7 @@ import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/extensions/extension_manager.dart';
 import 'package:animewitcher/core/providers/device_info_provider.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
+import 'package:animewitcher/features/library/presentation/library_provider.dart';
 import 'package:animewitcher/features/library/presentation/library_screen.dart';
 import 'package:animewitcher/features/library/presentation/widgets/bookmarks_tab.dart';
 import 'package:animewitcher/features/library/presentation/widgets/library_phone_shelves.dart';
@@ -107,18 +108,58 @@ void main() {
   ) async {
     final box = await _open(t);
     box.reads.clear();
-    await t.tap(_tab('favorite').hitTestable());
-    await t.pump();
-    await t.pump(const Duration(milliseconds: 16));
-    // The destination is being laid out before TabBarView swaps its old
-    // builders. That old closure must not read the selected shelf again.
-    expect(box.reads.where((category) => category == 'favorite'), ['favorite']);
-    await t.pumpAndSettle();
+    var favoriteBuilds = 0;
+    final previous = debugOnRebuildDirtyWidget;
+    debugOnRebuildDirtyWidget = (element, _) {
+      final widget = element.widget;
+      if (widget is LibraryItemsGrid &&
+          widget.key == const ValueKey<String>('library-grid-anime-favorite')) {
+        favoriteBuilds++;
+      }
+    };
+    try {
+      await t.tap(_tab('favorite').hitTestable());
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 16));
+      // TabBarView still has its old builder when it mounts the destination.
+      expect(box.reads.where((category) => category == 'favorite'), [
+        'favorite',
+      ]);
+      await t.pumpAndSettle();
+    } finally {
+      debugOnRebuildDirtyWidget = previous;
+    }
+    // Finishing the warp must not rebuild the identical published grid.
+    expect(favoriteBuilds, 1);
     expect(
       find.byKey(const ValueKey<String>('fixture:favorite')).hitTestable(),
       findsOneWidget,
     );
     expect(box.selected, 'favorite');
+  });
+
+  testWidgets('A shelf refreshed during tab motion displays the new rows', (
+    t,
+  ) async {
+    final box = await _open(t);
+    await t.tap(_tab('favorite').hitTestable());
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 16));
+    box.rows['favorite'] = [
+      MultimediaItem(title: 'أضيف للتو', url: 'fixture:new', posterUrl: ''),
+    ];
+    ProviderScope.containerOf(t.element(find.byType(LibraryScreen)))
+        .read(libraryProvider.notifier)
+        .refresh();
+    await t.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey<String>('fixture:new')).hitTestable(),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey<String>('fixture:favorite')),
+      findsNothing,
+    );
   });
 
   testWidgets('Library filter focus does not rebuild the settled shelf', (

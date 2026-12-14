@@ -542,30 +542,52 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
       usePublishedRows: true,
       active: isActive,
     );
-    final page = ref
-        .read(libraryProvider.notifier)
-        .pageInfo(kind, category, loadedLocalCount: items.length);
+    final notifier = ref.read(libraryProvider.notifier);
+    final page = notifier.pageInfo(
+      kind,
+      category,
+      loadedLocalCount: items.length,
+    );
     if (isActive && items.isEmpty && page.loadFailed) {
       return LibraryShelfNetworkError(mediaKind: kind, category: category);
     }
-    return items.isEmpty && !page.hasMore && !page.loading
-        ? LibraryEmptyState(mediaKind: kind, isActive: isActive)
-        : LibraryItemsGrid(
-            key: ValueKey<String>(
-              'library-grid-${kind.storageKey}-${category.storageKey}',
-            ),
-            items: items,
-            heroPrefix: 'lib_${kind.storageKey}_${category.storageKey}',
-            totalCount: page.total,
-            hasMore: page.hasMore,
-            loadingMore: page.loading,
-            loadFailed: page.loadFailed,
-            onLoadMore: isActive
-                ? () => ref
-                      .read(libraryProvider.notifier)
-                      .loadNextPage(mediaKind: kind, category: category)
-                : null,
-          );
+    if (items.isEmpty && !page.hasMore && !page.loading) {
+      return LibraryEmptyState(mediaKind: kind, isActive: isActive);
+    }
+    final published = notifier.runtimeType == Library
+        ? ref.read(libraryProvider)
+        : null;
+    final snapshot = published is LibrarySuccess &&
+            published.mediaKind == kind &&
+            published.category == category &&
+            !page.hasMore &&
+            !page.loading &&
+            !page.loadFailed
+        ? published
+        : null;
+    return _PhoneShelfGridProjection(
+      key: ValueKey((kind, category)),
+      snapshot: snapshot,
+      grid: LibraryItemsGrid(
+        key: ValueKey<String>(
+          'library-grid-${kind.storageKey}-${category.storageKey}',
+        ),
+        items: items,
+        heroPrefix: 'lib_${kind.storageKey}_${category.storageKey}',
+        totalCount: page.total,
+        hasMore: page.hasMore,
+        loadingMore: page.loading,
+        loadFailed: page.loadFailed,
+        // A proven complete page has no paging action. For every other
+        // state keep the existing callback, including load/retry edges.
+        onLoadMore: isActive && snapshot == null
+            ? () => ref.read(libraryProvider.notifier).loadNextPage(
+                mediaKind: kind,
+                category: category,
+              )
+            : null,
+      ),
+    );
   }
 
   void _selectSection(LibraryPhoneSection section) {
@@ -985,6 +1007,43 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
       _filterRoute = null;
     }
   }
+}
+
+/// TabBarView refreshes both page wrappers when a scroll animation ends.
+/// Keep the already-mounted card grid for a settled page only while its
+/// authoritative publication and sorted row projection are both identical.
+class _PhoneShelfGridProjection extends StatefulWidget {
+  const _PhoneShelfGridProjection({
+    required super.key,
+    required this.snapshot,
+    required this.grid,
+  });
+
+  final LibrarySuccess? snapshot;
+  final LibraryItemsGrid grid;
+
+  @override
+  State<_PhoneShelfGridProjection> createState() =>
+      _PhoneShelfGridProjectionState();
+}
+
+class _PhoneShelfGridProjectionState extends State<_PhoneShelfGridProjection> {
+  late LibraryItemsGrid _grid = widget.grid;
+
+  @override
+  void didUpdateWidget(covariant _PhoneShelfGridProjection oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final next = widget.grid;
+    if (widget.snapshot == null ||
+        !identical(widget.snapshot, oldWidget.snapshot) ||
+        !identical(next.items, _grid.items) ||
+        next.totalCount != _grid.totalCount) {
+      _grid = next;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => _grid;
 }
 
 class _LibrarySearchEmpty extends StatelessWidget {
