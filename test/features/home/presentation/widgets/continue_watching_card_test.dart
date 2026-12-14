@@ -19,6 +19,7 @@ import 'package:animewitcher/features/home/presentation/widgets/continue_watchin
 import 'package:animewitcher/features/library/presentation/history_provider.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/shared/widgets/card_flight.dart';
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -236,6 +237,88 @@ void main() {
     );
     await t.pumpAndSettle();
   }
+
+  testWidgets(
+    'resume hover keeps its original fade without rebuilding the tail',
+    (t) async {
+      await t.pumpWidget(
+        ProviderScope(
+          child: _shell(
+            child: Theme(
+              data: ThemeData(
+                colorScheme: const ColorScheme.light(
+                  surfaceContainer: Colors.white,
+                ),
+              ),
+              child: ContinueWatchingCard(historyItem: _historyItem()),
+            ),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      final card = find.byType(ContinueWatchingCard);
+      final center = t.getCenter(card);
+      // Sample above the caption, over a white surface with no artwork.
+      final sample = t.getTopLeft(card) + const Offset(140, 12);
+      Future<int> white() async {
+        final boundary = t.renderObject<RenderRepaintBoundary>(
+          find.byKey(const ValueKey('cw-card-shot')),
+        );
+        return (await t.runAsync(() async {
+          final layer = boundary.debugLayer! as OffsetLayer;
+          final image = await layer.toImage(sample & const Size(1, 1));
+          try {
+            return (await image.toByteData())!.getUint8(0);
+          } finally {
+            image.dispose();
+          }
+        }))!;
+      }
+
+      final pointer = await t.createGesture(kind: PointerDeviceKind.mouse);
+      await pointer.addPointer(location: Offset.zero);
+      expect(await white(), closeTo(204, 1)); // 20% black
+      await pointer.moveTo(center);
+      await t.pump();
+      expect(await white(), closeTo(153, 1)); // first scale mounts at 40%
+      await t.pumpAndSettle();
+
+      await pointer.moveTo(Offset.zero);
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 150));
+      expect(await white(), closeTo(179, 2));
+      await pointer.moveTo(center);
+      await t.pump();
+      expect(await white(), closeTo(179, 2)); // reverse from the current tint
+      await t.pump(const Duration(milliseconds: 150));
+      expect(await white(), closeTo(166, 2));
+      await t.pumpAndSettle();
+
+      // The scale is over at 200 ms. Only the tint should change until 300 ms.
+      await pointer.moveTo(Offset.zero);
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 213));
+      final before = await white();
+      var rebuilds = 0;
+      final previous = debugOnRebuildDirtyWidget;
+      debugOnRebuildDirtyWidget = (element, _) {
+        if (element.findAncestorWidgetOfExactType<ContinueWatchingCard>() !=
+            null) {
+          rebuilds++;
+        }
+      };
+      try {
+        await t.pump(const Duration(milliseconds: 60));
+      } finally {
+        debugOnRebuildDirtyWidget = previous;
+      }
+      expect(await white(), greaterThan(before));
+      expect(rebuilds, 0);
+      await t.pumpAndSettle();
+      expect(await white(), closeTo(204, 1));
+      await pointer.removePointer();
+    },
+  );
 
   testWidgets('UI583 missing episode metadata shows the show title once', (
     t,

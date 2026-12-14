@@ -386,9 +386,7 @@ class _ContinueWatchingCardState extends ConsumerState<ContinueWatchingCard> {
                 // Dark overlay (full card): 20% at rest, 40% on hover.
                 Positioned.fill(
                   child: IgnorePointer(
-                    child: AnimatedContainer(
-                      duration: const Duration(milliseconds: 300),
-                      curve: Curves.easeInOut,
+                    child: _HoverTint(
                       color: Colors.black.withValues(
                         alpha: _isHovered ? 0.40 : 0.20,
                       ),
@@ -549,6 +547,71 @@ class _ContinueWatchingCardState extends ConsumerState<ContinueWatchingCard> {
     );
     return Semantics(button: true, child: card);
   }
+}
+
+// Touch-only cards never need a tint ticker. Initialize to the requested
+// color on mount (including the first hover scale), then paint changes
+// without rebuilding or laying out the card on each animation tick.
+class _HoverTint extends StatefulWidget {
+  const _HoverTint({required this.color});
+
+  final Color color;
+
+  @override
+  State<_HoverTint> createState() => _HoverTintState();
+}
+
+class _HoverTintState extends State<_HoverTint>
+    with SingleTickerProviderStateMixin {
+  AnimationController? _controller;
+  ValueNotifier<Color>? _current;
+  late Color _begin;
+
+  @override
+  void didUpdateWidget(_HoverTint oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.color == widget.color) return;
+    // Restart from the displayed color, including on a mid-fade reversal.
+    _current ??= ValueNotifier(oldWidget.color);
+    _begin = _current!.value;
+    _controller ??= AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 300),
+    )..addListener(_tick);
+    _controller!.forward(from: 0);
+  }
+
+  void _tick() {
+    // Duplicate endpoint ticks need not repaint the artwork underneath.
+    final t = Curves.easeInOut.transform(_controller!.value);
+    _current!.value = Color.lerp(_begin, widget.color, t)!;
+  }
+
+  @override
+  void dispose() {
+    _controller?.dispose();
+    _current?.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) =>
+      CustomPaint(painter: _TintPainter(widget.color, _current));
+}
+
+class _TintPainter extends CustomPainter {
+  _TintPainter(this.target, this.current) : super(repaint: current);
+
+  final Color target;
+  final ValueNotifier<Color>? current;
+  Color get color => current?.value ?? target;
+
+  @override
+  void paint(Canvas canvas, Size size) =>
+      canvas.drawRect(Offset.zero & size, Paint()..color = color);
+
+  @override
+  bool shouldRepaint(_TintPainter oldDelegate) => oldDelegate.color != color;
 }
 
 class _ContinueWatchingScrimPainter extends CustomPainter {
