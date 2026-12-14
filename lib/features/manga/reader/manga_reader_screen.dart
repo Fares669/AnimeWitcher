@@ -4,7 +4,8 @@ import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart' show RenderProxyBox;
+import 'package:flutter/rendering.dart'
+    show RenderProxyBox, RenderStack, StackParentData;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
@@ -1877,9 +1878,8 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
   Widget _topBar(BuildContext context) {
     final padding = MediaQuery.paddingOf(context);
     final top = padding.top + 8;
-    return AnimatedPositioned(
+    return _BarPosition(
       duration: _chromeDuration(context, 300),
-      curve: Curves.ease,
       left: 8 + math.max(padding.left, windowControlsLeadingInset),
       right: 8 + math.max(padding.right, windowControlsTrailingInset),
       top: _controlsVisible ? top : -120,
@@ -2293,9 +2293,8 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
           ? 10.0 + (left ? media.padding.left : media.padding.right)
           : -sideWidth - 8;
       return <Widget>[
-        AnimatedPositioned(
+        _BarPosition(
           duration: _chromeDuration(context, 300),
-          curve: Curves.ease,
           top: top + (room - height) / 2,
           height: height,
           width: sideWidth,
@@ -2377,9 +2376,8 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
             ],
           );
     return <Widget>[
-      AnimatedPositioned(
+      _BarPosition(
         duration: _chromeDuration(context, 300),
-        curve: Curves.ease,
         left: media.padding.left + 12,
         right: media.padding.right + 12,
         bottom: _controlsVisible ? media.padding.bottom + 12 : -220,
@@ -2502,14 +2500,13 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
                       ),
                     ),
                     Positioned.fill(
-                      // AnimatedPositioned invalidates its nearest layout builder.
-                      // Keep that work local to the bars, not the page stack.
+                      // Keep focus and scrub updates inside the bar layout.
+                      // The moving controls must not repaint the page below.
                       child: _ReaderBarLayer(
                         visible: _controlsVisible,
                         animate: !MediaQuery.disableAnimationsOf(context),
                         child: LayoutBuilder(
-                          builder: (context, _) => Stack(
-                            fit: StackFit.expand,
+                          builder: (context, _) => _BarStack(
                             children: [
                               _topBar(context),
                               ValueListenableBuilder(
@@ -2613,6 +2610,132 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
       trailingButtons: const <AppleLiquidGlassToolbarButton>[],
       child: route,
     );
+  }
+}
+
+// Preserve the independent implicit timelines (including interrupted resizes)
+// but write their offsets directly to the stack. A tick should not rebuild two
+// Positioned widgets or lay out an enclosing LayoutBuilder.
+class _BarPosition extends ImplicitlyAnimatedWidget {
+  const _BarPosition({
+    required super.duration,
+    required this.child,
+    this.top,
+    this.bottom,
+    this.left,
+    this.right,
+    this.width,
+    this.height,
+    super.onEnd,
+  }) : super(curve: Curves.ease);
+
+  final double? top, bottom, left, right, width, height;
+  final Widget child;
+
+  @override
+  _BarPositionState createState() => _BarPositionState();
+}
+
+class _BarPositionState extends ImplicitlyAnimatedWidgetState<_BarPosition> {
+  Tween<double>? _top, _bottom, _left, _right, _width, _height;
+
+  @override
+  void forEachTween(TweenVisitor<dynamic> visitor) {
+    Tween<double>? update(Tween<double>? tween, double? target) => visitor(
+      tween,
+      target,
+      (dynamic value) => Tween<double>(begin: value as double),
+    ) as Tween<double>?;
+
+    _top = update(_top, widget.top);
+    _bottom = update(_bottom, widget.bottom);
+    _left = update(_left, widget.left);
+    _right = update(_right, widget.right);
+    _width = update(_width, widget.width);
+    _height = update(_height, widget.height);
+  }
+
+  @override
+  Widget build(BuildContext context) => _BarSlot(this, child: widget.child);
+}
+
+class _BarSlot extends ParentDataWidget<_BarParentData> {
+  const _BarSlot(this.motion, {required super.child});
+  final _BarPositionState motion;
+
+  @override
+  Type get debugTypicalAncestorWidgetClass => _BarStack;
+
+  @override
+  void applyParentData(RenderObject renderObject) {
+    (renderObject.parentData! as _BarParentData).bind(motion);
+  }
+}
+
+class _BarParentData extends StackParentData {
+  _BarParentData(this.stack);
+  final RenderStack stack;
+  _BarPositionState? _motion;
+
+  void bind(_BarPositionState motion) {
+    if (!identical(_motion, motion)) {
+      _motion?.animation.removeListener(_update);
+      _motion = motion;
+      motion.animation.addListener(_update);
+    }
+    // Changing anchors (side to bottom, or left to right) can swap a
+    // null inset without starting a new animation.
+    _update();
+  }
+
+  void _update() {
+    final motion = _motion!;
+    final t = motion.animation.value;
+    final x = motion._left?.transform(t);
+    final y = motion._top?.transform(t);
+    final r = motion._right?.transform(t);
+    final b = motion._bottom?.transform(t);
+    final w = motion._width?.transform(t);
+    final h = motion._height?.transform(t);
+    if (x == left &&
+        y == top &&
+        r == right &&
+        b == bottom &&
+        w == width &&
+        h == height) {
+      return;
+    }
+    left = x;
+    top = y;
+    right = r;
+    bottom = b;
+    width = w;
+    height = h;
+    stack.markNeedsLayout();
+  }
+
+  @override
+  void detach() {
+    _motion?.animation.removeListener(_update);
+    _motion = null;
+    super.detach();
+  }
+}
+
+class _BarStack extends Stack {
+  const _BarStack({required super.children}) : super(fit: StackFit.expand);
+
+  @override
+  RenderStack createRenderObject(BuildContext context) =>
+      _RenderBarStack(textDirection: Directionality.of(context));
+}
+
+class _RenderBarStack extends RenderStack {
+  _RenderBarStack({required super.textDirection}) : super(fit: StackFit.expand);
+
+  @override
+  void setupParentData(RenderBox child) {
+    child.parentData = _BarParentData(this);
   }
 }
 

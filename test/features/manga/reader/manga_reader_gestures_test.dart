@@ -2301,15 +2301,29 @@ void main() {
         await tester.pump(const Duration(milliseconds: 30));
         final start = tester.getCenter(dock);
 
+        final barAncestors = <Element>{};
+        for (final bar in [dock, find.byKey(_topBar)]) {
+          tester.element(bar).visitAncestorElements((element) {
+            barAncestors.add(element);
+            return element.widget is! Stack;
+          });
+        }
+        final rebuilt = <Widget>[];
         final painted = <RenderObject>[];
-        final previous = debugOnProfilePaint;
+        final previousBuild = debugOnRebuildDirtyWidget;
+        final previousPaint = debugOnProfilePaint;
         try {
+          debugOnRebuildDirtyWidget = (element, _) {
+            if (barAncestors.contains(element)) rebuilt.add(element.widget);
+          };
           debugOnProfilePaint = painted.add;
           await tester.pump(const Duration(milliseconds: 50));
         } finally {
-          debugOnProfilePaint = previous;
+          debugOnRebuildDirtyWidget = previousBuild;
+          debugOnProfilePaint = previousPaint;
         }
         expect(tester.getCenter(dock), isNot(start));
+        expect(rebuilt, isEmpty);
         expect(painted, isNotEmpty);
         expect(painted, isNot(contains(slider)));
         expect(painted, isNot(contains(surface)));
