@@ -2,6 +2,8 @@ import 'dart:math' as math;
 import 'dart:ui';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart'
+    show PipelineOwner, RenderConstrainedBox;
 import 'package:flutter/services.dart';
 import 'package:animewitcher/core/navigation/taskbar_destination.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
@@ -157,20 +159,22 @@ class CustomBottomNavBar extends StatelessWidget {
                 borderRadius: BorderRadius.circular(height / 2),
                 child: BackdropFilter(
                   filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
-                  child: Container(
-                    height: height,
-                    // Matches the home search bar's fill. It sits over
-                    // artwork, so it leans on the blur behind it rather
-                    // than on being opaque.
-                    color: colorScheme.surfaceContainerHighest.withValues(
-                      alpha: 0.5,
-                    ),
-                    child: Stack(
-                      fit: StackFit.expand,
-                      children: [
-                        highlight,
-                        Row(children: tabs),
-                      ],
+                  child: _DrawerDock(
+                    slide: AppSideMenuScope.maybeOf(context)?.slide,
+                    child: ColoredBox(
+                      // Matches the home search bar's fill. It sits over
+                      // artwork, so it leans on the blur behind it rather
+                      // than on being opaque.
+                      color: colorScheme.surfaceContainerHighest.withValues(
+                        alpha: 0.5,
+                      ),
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          highlight,
+                          Row(children: tabs),
+                        ],
+                      ),
                     ),
                   ),
                 ),
@@ -180,6 +184,68 @@ class CustomBottomNavBar extends StatelessWidget {
         );
       },
     );
+  }
+}
+
+/// Keep the tint and controls in a small retained layer only during a slide.
+/// The rounded clip and live backdrop blur stay outside that layer.
+class _DrawerDock extends SingleChildRenderObjectWidget {
+  const _DrawerDock({required this.slide, required super.child});
+  final Animation<double>? slide;
+
+  @override
+  _RenderDrawerDock createRenderObject(BuildContext context) =>
+      _RenderDrawerDock(slide);
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    _RenderDrawerDock renderObject,
+  ) => renderObject.slide = slide;
+}
+
+class _RenderDrawerDock extends RenderConstrainedBox {
+  _RenderDrawerDock(this._slide)
+    : super(
+        additionalConstraints: const BoxConstraints.tightFor(
+          height: CustomBottomNavBar.height,
+        ),
+      );
+
+  Animation<double>? _slide;
+  bool _moving = false;
+
+  set slide(Animation<double>? value) {
+    if (value == _slide) return;
+    if (attached) _slide?.removeListener(_sync);
+    _slide = value;
+    if (attached) _slide?.addListener(_sync);
+    _sync();
+  }
+
+  @override
+  void attach(PipelineOwner owner) {
+    super.attach(owner);
+    _slide?.addListener(_sync);
+    _sync();
+  }
+
+  @override
+  void detach() {
+    _slide?.removeListener(_sync);
+    super.detach();
+  }
+
+  @override
+  bool get isRepaintBoundary => _moving;
+
+  void _sync() {
+    final t = _slide?.value ?? 0;
+    final moving = t > 0 && t < 1;
+    if (moving == _moving) return;
+    _moving = moving;
+    markNeedsCompositingBitsUpdate();
+    markNeedsPaint();
   }
 }
 

@@ -164,9 +164,13 @@ class AppSideMenuScope extends InheritedWidget {
   const AppSideMenuScope({
     super.key,
     required this.open,
+    this.slide,
     this.showPageButtons = true,
     required super.child,
   });
+
+  /// Drawer travel, when the scope is hosted by [AppSideMenuShell].
+  final Animation<double>? slide;
 
   /// Slides the page aside and shows the menu.
   final VoidCallback open;
@@ -179,7 +183,9 @@ class AppSideMenuScope extends InheritedWidget {
 
   @override
   bool updateShouldNotify(AppSideMenuScope oldWidget) =>
-      open != oldWidget.open || showPageButtons != oldWidget.showPageButtons;
+      open != oldWidget.open ||
+      slide != oldWidget.slide ||
+      showPageButtons != oldWidget.showPageButtons;
 }
 
 /// The round menu button a page puts in its top-left corner, the way the
@@ -498,6 +504,7 @@ class _AppSideMenuShellState extends State<AppSideMenuShell>
                   child: draggable(
                     child: AppSideMenuScope(
                       open: _open,
+                      slide: _menu.view,
                       showPageButtons: widget.showPageMenuButtons,
                       child: widget.child,
                     ),

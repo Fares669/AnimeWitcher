@@ -13,6 +13,7 @@ import 'package:animewitcher/core/storage/secure_token_storage.dart';
 import 'package:animewitcher/core/navigation/taskbar_destination.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/shared/widgets/app_side_menu.dart';
+import 'package:animewitcher/shared/widgets/custom_bottom_nav.dart';
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart' show CancelToken;
 import 'package:flutter/material.dart';
@@ -117,6 +118,7 @@ final class _Harness {
 Future<_Harness> _pump(
   WidgetTester tester, {
   bool signedIn = false,
+  bool withDock = false,
   Size size = const Size(400, 860),
   int fillerEntries = 0,
   double devicePixelRatio = 1,
@@ -167,8 +169,15 @@ Future<_Harness> _pump(
               onTap: () {},
             ),
         ],
-        child: const Scaffold(
-          body: Stack(
+        child: Scaffold(
+          bottomNavigationBar: withDock
+              ? CustomBottomNavBar(
+                  destinations: _destinations,
+                  currentBranchIndex: TaskbarDestination.home.branchIndex,
+                  onTap: harness.picked.add,
+                )
+              : null,
+          body: const Stack(
             children: [
               Positioned.fill(
                 child: ColoredBox(
@@ -998,6 +1007,43 @@ void main() {
     await tester.pumpAndSettle();
     expect(harness.settingsOpened, 1);
     expect(_menuShowing(tester), isFalse);
+  });
+
+  testWidgets('the dock retains only its contents while the drawer moves', (
+    tester,
+  ) async {
+    await _pump(tester, withDock: true);
+    final blur = find.descendant(
+      of: find.byType(CustomBottomNavBar),
+      matching: find.byType(BackdropFilter),
+    );
+    final backdrop = tester.renderObject<RenderBackdropFilter>(blur);
+    final contents = backdrop.child!;
+    expect(contents.isRepaintBoundary, isFalse);
+
+    for (final button in ['app-side-menu-button', 'app-side-menu-close']) {
+      await tester.tap(find.byKey(ValueKey(button)));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 68));
+      expect(backdrop.isRepaintBoundary, isFalse);
+      expect(contents.isRepaintBoundary, isTrue);
+      expect(
+        contents.size.height,
+        lessThanOrEqualTo(CustomBottomNavBar.height),
+      );
+      final layer = contents.debugLayer! as OffsetLayer;
+      final offset = layer.offset;
+      await tester.pump(const Duration(milliseconds: 32));
+      expect(contents.debugLayer, same(layer));
+      expect(layer.offset, isNot(offset));
+
+      await tester.pumpAndSettle();
+      expect(tester.renderObject<RenderBackdropFilter>(blur), same(backdrop));
+      expect(backdrop.child, same(contents));
+      expect(contents.isRepaintBoundary, isFalse);
+      expect(contents.debugLayer, isNull);
+      expect(layer.attached, isFalse);
+    }
   });
 
   testWidgets('the menu retains its panel while the page slides', (
