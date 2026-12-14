@@ -1056,6 +1056,44 @@ void main() {
     },
   );
 
+  testWidgets('phone suggestion ink leaves the search field paint idle', (
+    t,
+  ) async {
+    final route = _Route();
+    await route.start(t);
+    final field = find.byType(TextField);
+    await t.enterText(field, 'تجربة رائجة');
+    await t.pump(const Duration(milliseconds: 420));
+    // Keep focus changes and keyboard motion out of the paint sample.
+    route.edit(t).focusNode.unfocus();
+    await t.pumpAndSettle();
+    final row = find.byKey(ValueKey('phone-suggestion-${_row.url}'));
+    final editor = t.renderObject(field);
+    final panel = t.renderObject(
+      find.byKey(const ValueKey('phone-suggestion-box')),
+    );
+    final touch = await t.startGesture(t.getCenter(row));
+    await t.pump(const Duration(milliseconds: 120));
+    final previous = debugOnProfilePaint;
+    var inkPainted = false;
+    var editorPainted = false;
+    try {
+      debugOnProfilePaint = (node) {
+        if (node == panel) inkPainted = true;
+        if (node == editor) editorPainted = true;
+        previous?.call(node);
+      };
+      await t.pump(const Duration(milliseconds: 16));
+    } finally {
+      debugOnProfilePaint = previous;
+      await touch.cancel();
+    }
+    await t.pumpAndSettle();
+    expect(inkPainted, isTrue);
+    expect(editorPainted, isFalse);
+    expect(row.hitTestable(), findsOneWidget);
+  });
+
   testWidgets(
     '253 Arrow Down moves from phone search to its actual first suggestion',
     (t) async {

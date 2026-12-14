@@ -991,21 +991,25 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
             // the rest of the catalogue visible and interactive.
             child: Align(
               alignment: Alignment.topCenter,
-              child: PhoneSuggestionBox(
-                query: suggestionQuery,
-                items: suggestions.items,
-                animation: suggestions.animation,
-                manga: suggestions.manga,
-                firstItemFocusNode: _firstSuggestionFocusNode,
-                loading: suggestions.isLoading,
-                failure: _mediaFailure(suggestions),
-                onOpen: (item) =>
-                    item.contentType == MultimediaContentType.manga
-                    ? MangaDetailsRoute(
-                        $extra: MangaDetailsRouteExtra(item: item),
-                      ).push<void>(context)
-                    : item.openDetails(context),
-                onSeeAll: () => _submitPreview(suggestions),
+              // Row ink paints on the panel's Material. Keep those frames
+              // from repainting the search field and its header backdrop.
+              child: RepaintBoundary(
+                child: PhoneSuggestionBox(
+                  query: suggestionQuery,
+                  items: suggestions.items,
+                  animation: suggestions.animation,
+                  manga: suggestions.manga,
+                  firstItemFocusNode: _firstSuggestionFocusNode,
+                  loading: suggestions.isLoading,
+                  failure: _mediaFailure(suggestions),
+                  onOpen: (item) =>
+                      item.contentType == MultimediaContentType.manga
+                      ? MangaDetailsRoute(
+                          $extra: MangaDetailsRouteExtra(item: item),
+                        ).push<void>(context)
+                      : item.openDetails(context),
+                  onSeeAll: () => _submitPreview(suggestions),
+                ),
               ),
             ),
           ),
