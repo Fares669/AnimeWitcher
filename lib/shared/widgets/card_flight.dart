@@ -117,42 +117,87 @@ class _RenderLiftedCard extends RenderBox {
   }
 }
 
-// Only translation and uniform scale vary on the page and its lifted card. Feed
-// those scalars to the mounted RenderTransform so a moving frame neither
-// allocates a Matrix4 here nor copies one via RenderTransform.transform.
-// Leave clipping, pointer gates and the Navigator's current child intact.
+// Navigator still owns the ticker. Publish its resolved pose only after the
+// route has sampled the live source, release and redirect for this same tick.
+// Listening to animation.value first would use stale or incomplete geometry.
+class _FlightSignal extends ChangeNotifier {
+  // A disappearing target can still fade while its clip is frozen.
+  final clip = ValueNotifier<RRect?>(null);
+  double x = 0, y = 0, scale = 1, opacity = 1;
+  double liftX = 0, liftY = 0, liftScale = 1;
+
+  void present(RRect? next) {
+    if (clip.value == null && next == null) return;
+    clip.value = next;
+    notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    clip.dispose();
+    super.dispose();
+  }
+}
+
+mixin _ObserveFlight on RenderObject {
+  _FlightSignal get signal;
+  void readFrame();
+
+  @override
+  void attach(PipelineOwner owner) {
+    super.attach(owner);
+    signal.addListener(readFrame);
+    readFrame();
+  }
+
+  @override
+  void detach() {
+    signal.removeListener(readFrame);
+    super.detach();
+  }
+}
+
 class _FlightProjection extends SingleChildRenderObjectWidget {
   const _FlightProjection({
-    required this.x,
-    required this.y,
-    required this.scale,
+    required this.signal,
+    this.lift = false,
     required super.child,
     super.key,
   });
 
-  final double x;
-  final double y;
-  final double scale;
+  final _FlightSignal signal;
+  final bool lift;
 
   @override
   _RenderPageProjection createRenderObject(BuildContext context) =>
-      _RenderPageProjection(Directionality.maybeOf(context))
-        ..project(x, y, scale);
+      _RenderPageProjection(Directionality.maybeOf(context), signal, lift);
 
   @override
   void updateRenderObject(
     BuildContext context,
     _RenderPageProjection renderObject,
   ) {
-    renderObject
-      ..textDirection = Directionality.maybeOf(context)
-      ..project(x, y, scale);
+    assert(identical(signal, renderObject.signal) && lift == renderObject.lift);
+    renderObject.textDirection = Directionality.maybeOf(context);
   }
 }
 
-class _RenderPageProjection extends RenderTransform {
-  _RenderPageProjection(TextDirection? direction)
+class _RenderPageProjection extends RenderTransform with _ObserveFlight {
+  _RenderPageProjection(TextDirection? direction, this.signal, this.lift)
     : super(transform: Matrix4.identity(), textDirection: direction);
+
+  @override
+  final _FlightSignal signal;
+  final bool lift;
+
+  @override
+  void readFrame() {
+    if (lift) {
+      project(signal.liftX, signal.liftY, signal.liftScale);
+    } else {
+      project(signal.x, signal.y, signal.scale);
+    }
+  }
 
   double _x = 0;
   double _y = 0;
@@ -171,12 +216,22 @@ class _RenderPageProjection extends RenderTransform {
   }
 }
 
-class _PageFade extends Opacity {
-  const _PageFade({required super.opacity, required super.child});
+class _PageFade extends SingleChildRenderObjectWidget {
+  const _PageFade(this.signal, {required super.child});
+  final _FlightSignal signal;
 
   @override
-  RenderOpacity createRenderObject(BuildContext context) =>
-      _FlightOpacity(opacity: opacity);
+  RenderOpacity createRenderObject(BuildContext context) => _PageAlpha(signal);
+}
+
+class _PageAlpha extends _FlightOpacity with _ObserveFlight {
+  _PageAlpha(this.signal) : super(opacity: signal.opacity);
+
+  @override
+  final _FlightSignal signal;
+
+  @override
+  void readFrame() => opacity = signal.opacity;
 }
 
 // Keyed sliver items can change index as a covered rail wakes up. Parent
@@ -320,26 +375,49 @@ class CardFlightPage<T> extends MaterialPage<T> {
   );
 }
 
-// Only the card and page change on a flight tick. Pass the current content
-// (including Navigator's pointer and focus gates) through the stable platform
-// transitions rather than rebuilding the gesture detector and slide widgets.
-class _FlightFrame extends InheritedWidget {
-  const _FlightFrame({required this.content, required super.child});
+// The custom route never caches Navigator's changing focus and input gate.
+// Retain the visual hierarchy, rebuilding it only on a real topology change.
+enum _FlightPart { scene, gate }
 
-  final Widget content;
+class _FlightFrame extends InheritedModel<_FlightPart> {
+  const _FlightFrame({
+    required this.scene,
+    required this.gate,
+    required super.child,
+  });
 
-  static Widget read(BuildContext context) =>
-      context.dependOnInheritedWidgetOfExactType<_FlightFrame>()!.content;
+  final Widget scene;
+  final Widget gate;
+
+  static Widget read(BuildContext context) => context
+      .dependOnInheritedWidgetOfExactType<_FlightFrame>(
+        aspect: _FlightPart.scene,
+      )!
+      .scene;
+
+  static Widget readGate(BuildContext context) => context
+      .dependOnInheritedWidgetOfExactType<_FlightFrame>(
+        aspect: _FlightPart.gate,
+      )!
+      .gate;
 
   @override
   bool updateShouldNotify(_FlightFrame oldWidget) =>
-      content != oldWidget.content;
+      scene != oldWidget.scene || gate != oldWidget.gate;
+
+  @override
+  bool updateShouldNotifyDependent(
+    _FlightFrame oldWidget,
+    Set<_FlightPart> dependencies,
+  ) =>
+      (scene != oldWidget.scene && dependencies.contains(_FlightPart.scene)) ||
+      (gate != oldWidget.gate && dependencies.contains(_FlightPart.gate));
 }
 
 // Keep clip and transform repaints inside the flight. Its OffsetLayer exists
 // only in motion, not on idle cards or on the settled player or reader.
 class _FlightPaint extends SingleChildRenderObjectWidget {
-  const _FlightPaint({required this.moving, required super.child});
+  const _FlightPaint({required this.moving, required super.child, super.key});
 
   final bool moving;
 
@@ -445,6 +523,56 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
   double _lastProgress = 1;
   ({Rect clip, Rect face, double at})? _redirect;
 
+  final _signal = _FlightSignal();
+  late final _clipper = _PageClipper(_signal);
+  late final _page = _FlightProjection(
+    key: const ValueKey('card-flight-page'),
+    signal: _signal,
+    child: _PageFade(
+      _signal,
+      child: const Builder(builder: _FlightFrame.readGate),
+    ),
+  );
+  _FlightPaint? _scene;
+  Size? _liftSize;
+
+  Widget _surface(Size? lift) {
+    final moving = _signal.clip.value != null;
+    final cached = _scene;
+    if (cached != null && cached.moving == moving && _liftSize == lift) {
+      return cached;
+    }
+    _liftSize = lift;
+    return _scene = _FlightPaint(
+      key: ObjectKey(_signal),
+      moving: moving,
+      child: ClipRRect(
+        key: const ValueKey('card-flight-clip'),
+        clipper: moving ? _clipper : null,
+        clipBehavior: moving ? Clip.antiAlias : Clip.none,
+        child: Stack(
+          fit: StackFit.expand,
+          clipBehavior: Clip.none,
+          children: [
+            if (lift != null)
+              Positioned(
+                left: 0,
+                top: 0,
+                width: lift.width,
+                height: lift.height,
+                child: _FlightProjection(
+                  signal: _signal,
+                  lift: true,
+                  child: _liftedCard,
+                ),
+              ),
+            _page,
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget? _shell;
   (PageTransitionsTheme, Animation<double>, bool, AnimationStatus)? _shellKey;
 
@@ -512,6 +640,7 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
   @override
   void dispose() {
     controller?.removeStatusListener(_onFlightStatus);
+    _signal.dispose();
     _restoreCard();
     super.dispose();
   }
@@ -676,7 +805,7 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
     var pageY = 0.0;
     var pageScale = 1.0;
     RRect? clip;
-    Widget? lift;
+    Size? lift;
     var incoming = 1.0;
     final origin = _origin;
     final redirect = _redirect;
@@ -766,18 +895,11 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
             face.width / card.width,
             face.height / card.height,
           );
-          lift = Positioned(
-            left: 0,
-            top: 0,
-            width: card.width,
-            height: card.height,
-            child: _FlightProjection(
-              x: face.left + face.width / 2 - card.width / 2 * factor,
-              y: face.top + face.height / 2 - card.height / 2 * factor,
-              scale: factor,
-              child: _liftedCard,
-            ),
-          );
+          lift = card;
+          _signal
+            ..liftX = face.left + face.width / 2 - card.width / 2 * factor
+            ..liftY = face.top + face.height / 2 - card.height / 2 * factor
+            ..liftScale = factor;
         }
       } else {
         _restoreCard();
@@ -787,25 +909,12 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
       pageScale = scale;
       clip = RRect.fromRectAndRadius(rect, Radius.circular(12 * (1 - shown)));
     }
-    final content = ClipRRect(
-      key: const ValueKey('card-flight-clip'),
-      clipper: clip == null ? null : _PageClipper(clip),
-      clipBehavior: clip == null ? Clip.none : Clip.antiAlias,
-      child: Stack(
-        fit: StackFit.expand,
-        clipBehavior: Clip.none,
-        children: [
-          ?lift,
-          _FlightProjection(
-            key: const ValueKey('card-flight-page'),
-            x: pageX,
-            y: pageY,
-            scale: pageScale,
-            child: _PageFade(opacity: incoming, child: child),
-          ),
-        ],
-      ),
-    );
+    _signal
+      ..x = pageX
+      ..y = pageY
+      ..scale = pageScale
+      ..opacity = incoming
+      ..present(clip);
     // The primary platform transition stays at completed. Reuse it only
     // while this card moves. A new theme, gesture, direction or transition
     // above this page must still reach the platform builder.
@@ -836,10 +945,7 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
         );
       }
     }
-    return _FlightFrame(
-      content: _FlightPaint(moving: clip != null, child: content),
-      child: _shell!,
-    );
+    return _FlightFrame(scene: _surface(lift), gate: child, child: _shell!);
   }
 }
 
@@ -872,13 +978,14 @@ class _RightEdgeFling extends HorizontalDragGestureRecognizer {
 }
 
 class _PageClipper extends CustomClipper<RRect> {
-  const _PageClipper(this.rect);
+  _PageClipper(this.signal) : super(reclip: signal.clip);
 
-  final RRect rect;
-
-  @override
-  RRect getClip(Size size) => rect;
+  final _FlightSignal signal;
 
   @override
-  bool shouldReclip(_PageClipper oldClipper) => rect != oldClipper.rect;
+  RRect getClip(Size size) =>
+      signal.clip.value ?? RRect.fromRectXY(Offset.zero & size, 0, 0);
+
+  @override
+  bool shouldReclip(_PageClipper oldClipper) => signal != oldClipper.signal;
 }

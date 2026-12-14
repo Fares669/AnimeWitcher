@@ -316,9 +316,23 @@ void main() {
       expect(sourceLayer, isNot(isA<OpacityLayer>()));
       expect(pageLayer, isA<OpacityLayer>());
       final atEntry = page.opacity;
+      final pageConfig = tester.widget(_incoming);
+      final clipConfig = tester.widget<ClipRRect>(_clip);
+      final viewport = tester.renderObject<RenderClipRRect>(_clip);
+      final mask = viewport.debugLayer! as ClipRRectLayer;
+      final initialClip = mask.clipRRect;
       final paints = (deck.cardPaints, deck.otherPaints);
       for (var i = 0; i < 4; i++) {
         await tester.pump(const Duration(milliseconds: 5));
+        // The configuration stays put; the render listeners must still update
+        // the composed clip, hit mask and fade every frame.
+        expect(tester.widget(_incoming), same(pageConfig));
+        expect(tester.widget(_clip), same(clipConfig));
+        expect(viewport.debugLayer, same(mask));
+        expect(mask.clipRRect, isNot(initialClip));
+        expect(mask.clipRRect, _geometry(tester));
+        final corner = mask.clipRRect!.outerRect.topLeft + const Offset(.1, .1);
+        expect(viewport.hitTest(BoxHitTestResult(), position: corner), isFalse);
         expect(lifted.debugLayer, same(sourceLayer));
         expect(page.debugLayer, same(pageLayer));
         expect(other.opacity, 1);
@@ -359,6 +373,9 @@ void main() {
       expect(page.isRepaintBoundary, isFalse);
       expect(await _pixel(tester, besideSlot), [0, 0, 255, 255]);
       await tester.pumpAndSettle();
+      expect(tester.widget(_incoming), same(pageConfig));
+      expect(viewport.debugLayer, isNull);
+      expect(_geometry(tester), isNull);
       expect(await _pixel(tester, spot), [0, 0, 255, 255]);
       await tester.binding.handlePopRoute();
       await tester.pump();
@@ -861,13 +878,16 @@ void main() {
         find.byKey(_source, skipOffstage: false),
       );
       expect(Directionality.of(context), TextDirection.rtl);
+      final scope = FocusScope.of(context);
       for (final cancel in [true, false]) {
+        expect(scope.canRequestFocus, isTrue);
         final gesture = await tester.startGesture(const Offset(1, 400));
         await gesture.moveBy(const Offset(28, 0));
         await gesture.moveBy(const Offset(105, 0));
         await tester.pump();
         expect(route.popGestureInProgress, isTrue);
         expect(transition().linearTransition, isTrue);
+        expect(scope.canRequestFocus, isFalse);
         expect(boundary.isRepaintBoundary, isTrue);
         expect(source.opacity, 0);
         expect(_lift, findsNothing);
@@ -918,6 +938,7 @@ void main() {
         expect(source.isRepaintBoundary, isFalse);
         if (cancel) {
           expect(_pageOpacity(tester).opacity, 1);
+          expect(scope.canRequestFocus, isTrue);
           expect(boundary.isRepaintBoundary, isFalse);
         }
       }
