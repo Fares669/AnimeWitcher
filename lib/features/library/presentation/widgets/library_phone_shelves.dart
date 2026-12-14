@@ -69,6 +69,35 @@ typedef _LibrarySearchResults = ({
   bool truncated,
 });
 
+/// Route status is queried by taps and scroll-end handlers, not used to
+/// render the shelf. Keep the ModalRoute dependency on this small ancestor
+/// so these guards do not invalidate the Library when a route covers it.
+class _PhoneRouteLookup extends StatelessWidget {
+  const _PhoneRouteLookup({required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) =>
+      _PhoneRoute(route: ModalRoute.of(context), child: child);
+
+  static bool controlsActive(BuildContext context) {
+    if (!context.mounted) return false;
+    final route = context.getInheritedWidgetOfExactType<_PhoneRoute>()?.route;
+    return (route?.isCurrent ?? true) &&
+        TickerMode.getValuesNotifier(context).value.enabled;
+  }
+}
+
+class _PhoneRoute extends InheritedWidget {
+  const _PhoneRoute({required this.route, required super.child});
+
+  final ModalRoute<Object?>? route;
+
+  @override
+  bool updateShouldNotify(_PhoneRoute oldWidget) => route != oldWidget.route;
+}
+
 /// The phone library is always a poster grid. The bar below search selects a
 /// concrete list; the filter chooses Anime, Manga, or favorite Characters and
 /// which list tabs are visible.
@@ -201,18 +230,20 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
   List<MultimediaItem> _list(
     LibraryMediaKind kind,
     LibraryCategory category, {
-    LibraryState? published,
+    bool usePublishedRows = false,
     bool active = false,
   }) => _lists.putIfAbsent((kind, category), () {
     final library = ref.read(libraryProvider.notifier);
-    // The stock notifier hydrates its selected shelf for this revision.
-    // Leave custom shelf implementations and stale/lazy tab builders on the
-    // normal accessor, since their source may differ from the captured state.
+    // TabBarView retains its old child builders while paging. They can
+    // mount the incoming page after Library.select has already hydrated it.
+    // Read the current published shelf instead of hydrating it again from
+    // an old builder. Other shelves and custom notifiers still read their
+    // own source, including while a selection has not yet been published.
+    final published = usePublishedRows && library.runtimeType == Library
+        ? ref.read(libraryProvider)
+        : null;
     final selected =
-        library.runtimeType == Library &&
-            published?.mediaKind == kind &&
-            published?.category == category &&
-            identical(published, ref.read(libraryProvider))
+        published?.mediaKind == kind && published?.category == category
         ? switch (published) {
             LibrarySuccess(:final items) => items,
             LibraryEmpty() => const <MultimediaItem>[],
@@ -490,7 +521,6 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
     LibraryMediaKind kind,
     _LibraryListTab tab, {
     required bool isActive,
-    required LibraryState published,
   }) {
     if (tab.key == LibraryShelfPrefs.recentKey) {
       return RecentWatchedBody(
@@ -506,7 +536,12 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
       );
     }
     final category = tab.category!;
-    final items = _list(kind, category, published: published, active: isActive);
+    final items = _list(
+      kind,
+      category,
+      usePublishedRows: true,
+      active: isActive,
+    );
     final page = ref
         .read(libraryProvider.notifier)
         .pageInfo(kind, category, loadedLocalCount: items.length);
@@ -670,7 +705,7 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
       '${tabs.map((tab) => tab.key).join('-')}',
     );
 
-    return PageStorage(
+    final content = PageStorage(
       bucket: _scrollBucket,
       child: DefaultTabController(
         key: controllerKey,
@@ -706,12 +741,9 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
                   ? _buildFilteredEmpty(tabContext)
                   : shown.isEmpty
                   ? _LibrarySearchEmpty(
-                      onClear: () {
-                        // This action returns to browsing. Clearing from the
-                        // search field itself still lets the user keep typing.
-                        FocusScope.of(context).unfocus();
-                        _clearSearch();
-                      },
+                      // Return to browsing; clearing from the field itself
+                      // instead lets the user keep typing.
+                      onClear: _leaveSearchForShelf,
                       partial: partial,
                     )
                   : LibraryItemsGrid(
@@ -762,7 +794,7 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
                     // as tapping its tab. A short drag that snaps back must
                     // not clear a draft still waiting for its search timer.
                     if (next.key != _effectiveTab(tabs)?.key &&
-                        libraryControlsActive(tabContext)) {
+                        _PhoneRouteLookup.controlsActive(tabContext)) {
                       _leaveSearchForShelf();
                     }
                     _selectList(kind!, next);
@@ -781,7 +813,6 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
                           kind!,
                           tab,
                           isActive: tab.key == selected?.key,
-                          published: library,
                         ),
                       ),
                   ],
@@ -842,7 +873,7 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
                     Icons.tune_rounded,
                     color: libraryForegroundAccent(colors),
                   ),
-                  onPressed: () => _openFilterSheet(context),
+                  onPressed: () => _openFilterSheet(tabContext),
                 ),
                 actions: [
                   if (showCustomLists)
@@ -855,7 +886,7 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
                       ),
                       icon: const Icon(Icons.collections_bookmark_outlined),
                       onPressed: () {
-                        if (libraryControlsActive(tabContext)) {
+                        if (_PhoneRouteLookup.controlsActive(tabContext)) {
                           unawaited(openCustomLibraryLists(tabContext));
                         }
                       },
@@ -882,7 +913,9 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
                         onTap: kind == null
                             ? null
                             : (index) {
-                                if (!libraryControlsActive(tabContext)) {
+                                if (!_PhoneRouteLookup.controlsActive(
+                                  tabContext,
+                                )) {
                                   return;
                                 }
                                 _leaveSearchForShelf();
@@ -896,6 +929,7 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
         ),
       ),
     );
+    return _PhoneRouteLookup(child: content);
   }
 
   void _clearSearch() {
@@ -906,12 +940,14 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
   }
 
   void _leaveSearchForShelf() {
-    FocusScope.of(context).unfocus();
+    // Drop focus without subscribing the whole shelf to future focus moves,
+    // such as when a filter sheet receives or returns focus.
+    FocusScope.of(context, createDependency: false).unfocus();
     _clearSearch();
   }
 
   Future<void> _openFilterSheet(BuildContext context) async {
-    if (_filterOpen || !libraryControlsActive(context)) return;
+    if (_filterOpen || !_PhoneRouteLookup.controlsActive(context)) return;
     _filterOpen = true;
     // Hide the search keyboard on touch without clearing the route's saved
     // focus when Tab/Enter opened the sheet from an actual control.
@@ -925,16 +961,20 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
         builder: (_) => StatefulBuilder(
           builder: (context, setSheetState) {
             _filterRoute = ModalRoute.of<void>(context);
-            return SafeArea(
-              child: LibraryFilterPanel(
-                prefs: _prefs,
-                kind: _sectionKind(section),
-                phoneSection: section,
-                onPhoneSectionChanged: (value) {
-                  if (!mounted) return;
-                  setSheetState(() => section = value);
-                  _selectSection(value);
-                },
+            // The sheet translates as a unit. Retain the controls' paint
+            // while letting chips, focus and scroll feedback repaint normally.
+            return RepaintBoundary(
+              child: SafeArea(
+                child: LibraryFilterPanel(
+                  prefs: _prefs,
+                  kind: _sectionKind(section),
+                  phoneSection: section,
+                  onPhoneSectionChanged: (value) {
+                    if (!mounted) return;
+                    setSheetState(() => section = value);
+                    _selectSection(value);
+                  },
+                ),
               ),
             );
           },
