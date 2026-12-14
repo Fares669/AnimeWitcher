@@ -77,6 +77,26 @@ import 'widgets/details_rating_actions.dart';
 
 import 'package:url_launcher/url_launcher.dart';
 
+// Initial item, membership and rating updates can all precede the first
+// details response. Keep the shell stable, not the route's subscriptions.
+// Theme and safe-area changes still reach the loading UI through context.
+class _DetailsLoadingScaffold extends StatelessWidget {
+  const _DetailsLoadingScaffold();
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      extendBodyBehindAppBar: true,
+      appBar: buildDesktopArtworkBackBar(context),
+      body: Center(
+        child: AppLoadingIndicator(
+          color: Theme.of(context).colorScheme.primary,
+        ),
+      ),
+    );
+  }
+}
+
 class _DetailsLoadFailure extends StatefulWidget {
   const _DetailsLoadFailure({
     required this.onRetry,
@@ -933,15 +953,7 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
         foregroundColor: Theme.of(context).colorScheme.onSurface,
         fallbackColor: Theme.of(context).colorScheme.surfaceContainerHigh,
       );
-      return Scaffold(
-        extendBodyBehindAppBar: true,
-        appBar: buildDesktopArtworkBackBar(context),
-        body: Center(
-          child: AppLoadingIndicator(
-            color: Theme.of(context).colorScheme.primary,
-          ),
-        ),
-      );
+      return const _DetailsLoadingScaffold();
     }
 
     // ── Desktop / TV: Immersive hero layout ──

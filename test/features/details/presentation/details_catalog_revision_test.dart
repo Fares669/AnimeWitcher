@@ -131,9 +131,16 @@ final class _Native extends AnimeWitcherNativeProvider {
 final class _DeferredSections extends _Native {
   _DeferredSections(super.dio, super.storage, super.catalog);
 
+  final basic = Completer<void>();
   var trailers = Completer<List<Trailer>>();
   var similar = Completer<SimilarAnimePage>();
   int similarReads = 0;
+
+  @override
+  Future<MultimediaItem> getDetails(String url) async {
+    await basic.future;
+    return super.getDetails(url);
+  }
 
   @override
   Future<List<Trailer>> getTrailers(String url) => trailers.future;
@@ -639,9 +646,21 @@ void main() {
         ),
       );
       const frame = Duration(milliseconds: 16);
+      // The first post-frame item publication must not rebuild the same
+      // loading shell. Keep the spinner running until basic metadata arrives.
+      final shell = tester.widget<Scaffold>(find.byType(Scaffold));
+      final spinner = tester.element(find.byType(CircularProgressIndicator));
+      await tester.pump(frame);
+      expect(tester.widget<Scaffold>(find.byType(Scaffold)), same(shell));
+      expect(
+        tester.element(find.byType(CircularProgressIndicator)),
+        same(spinner),
+      );
+      provider.basic.complete();
       for (var i = 0; i < 8; i++) {
         await tester.pump(frame);
       }
+      expect(spinner.mounted, isFalse);
       DetailsDesktopHero hero() =>
           tester.widget(find.byType(DetailsDesktopHero));
       DetailsExtraTabs tabs() => tester.widget(find.byType(DetailsExtraTabs));
