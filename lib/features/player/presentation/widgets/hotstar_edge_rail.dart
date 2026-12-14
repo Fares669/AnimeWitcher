@@ -86,24 +86,9 @@ class HotstarEdgeRail extends StatelessWidget {
                         borderRadius: BorderRadius.circular(fillRadius),
                         child: SizedBox(
                           width: fillWidth,
-                          child: Stack(
-                            alignment: Alignment.bottomCenter,
-                            children: [
-                              Container(
-                                color: HotstarPlayerStyle.track.withValues(
-                                  alpha: 0.36,
-                                ),
-                              ),
-                              FractionallySizedBox(
-                                heightFactor: railValue,
-                                child: Container(color: Colors.white),
-                              ),
-                              if (isBoosted && level > 1)
-                                FractionallySizedBox(
-                                  heightFactor: level - 1.0,
-                                  child: Container(color: Colors.orange),
-                                ),
-                            ],
+                          height: double.infinity,
+                          child: CustomPaint(
+                            painter: _RailFill(isBoosted ? level : railValue),
                           ),
                         ),
                       ),
@@ -119,4 +104,34 @@ class HotstarEdgeRail extends StatelessWidget {
       ),
     );
   }
+}
+
+// The shape is fixed; only the two bottom-aligned levels change. Keep
+// fractions here even when the visible and spoken percentage hasn't changed.
+class _RailFill extends CustomPainter {
+  const _RailFill(this.level);
+
+  final double level;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (size.isEmpty) return;
+    final paint = Paint()
+      ..color = HotstarPlayerStyle.track.withValues(alpha: .36);
+    canvas.drawRect(Offset.zero & size, paint);
+
+    void fill(double fraction, Color color) {
+      final height = fraction * size.height;
+      canvas.drawRect(
+        Rect.fromLTWH(0, size.height - height, size.width, height),
+        paint..color = color,
+      );
+    }
+
+    if (level > 0) fill(level.clamp(0.0, 1.0), Colors.white);
+    if (level > 1) fill(level - 1, Colors.orange);
+  }
+
+  @override
+  bool shouldRepaint(_RailFill oldDelegate) => oldDelegate.level != level;
 }

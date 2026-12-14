@@ -1,3 +1,5 @@
+import 'dart:ui' as ui;
+
 import 'package:animewitcher/features/player/presentation/widgets/hotstar_edge_rail.dart';
 import 'package:animewitcher/features/player/presentation/widgets/player_ltr.dart';
 import 'package:animewitcher/features/player/presentation/widgets/player_osd_overlay.dart';
@@ -6,6 +8,91 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  testWidgets('level and boost move inside one fixed, clipped track', (
+    tester,
+  ) async {
+    const boundary = ValueKey('painted-level');
+    final level = ValueNotifier(.25);
+    addTearDown(level.dispose);
+    await _mount(
+      tester,
+      const Size(844, 390),
+      overlay: RepaintBoundary(
+        key: boundary,
+        child: ValueListenableBuilder<double>(
+          valueListenable: level,
+          builder: (_, value, _) => PlayerOsdOverlay(
+            showOSD: true,
+            osdValue: value,
+            osdLabel: 'Volume',
+            osdIcon: Icons.volume_up,
+            osdAlignment: Alignment.centerLeft,
+            supportsVolumeBoost: true,
+          ),
+        ),
+      ),
+    );
+    final rail = find.byType(HotstarEdgeRail);
+    final track = find.descendant(of: rail, matching: find.byType(ClipRRect));
+    final node = tester.renderObject(track);
+    final bounds = tester.getRect(track);
+    final repaint = tester.renderObject<RenderRepaintBoundary>(
+      find.byKey(boundary),
+    );
+    Future<Color> middle() async {
+      final point = repaint.globalToLocal(bounds.center);
+      return (await tester.runAsync(() async {
+        final image = await repaint.toImage();
+        try {
+          final data = await image.toByteData(
+            format: ui.ImageByteFormat.rawRgba,
+          );
+          final offset =
+              (image.width * point.dy.floor() + point.dx.floor()) * 4;
+          return Color.fromARGB(
+            data!.getUint8(offset + 3),
+            data.getUint8(offset),
+            data.getUint8(offset + 1),
+            data.getUint8(offset + 2),
+          );
+        } finally {
+          image.dispose();
+        }
+      }))!;
+    }
+
+    expect(await middle(), isNot(Colors.white));
+    for (final (value, expected) in [
+      (.75, Colors.white),
+      (1.25, Colors.white),
+      (1.75, Colors.orange),
+      (1.0, Colors.white),
+    ]) {
+      final printing = debugPrintLayouts;
+      final log = debugPrint;
+      var layouts = 0;
+      try {
+        debugPrintLayouts = true;
+        debugPrint = (message, {wrapWidth}) {
+          if (message != null &&
+              message.startsWith('Laying out (') &&
+              message.contains(node.toStringShort().split(" ").first)) {
+            layouts++;
+          }
+        };
+        level.value = value;
+        await tester.pump(const Duration(milliseconds: 8));
+      } finally {
+        debugPrintLayouts = printing;
+        debugPrint = log;
+      }
+      expect(tester.renderObject(track), same(node));
+      expect(tester.getRect(track), bounds);
+      expect((await middle()).toARGB32(), expected.toARGB32());
+      expect(layouts, 0);
+    }
+  });
+
   testWidgets('912 volume and brightness rails clear either landscape notch', (
     tester,
   ) async {
