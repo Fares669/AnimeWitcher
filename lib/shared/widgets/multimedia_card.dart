@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 
 import 'poster_plate.dart';
@@ -167,6 +168,87 @@ class MultimediaCardLayout {
     if (!isPortrait) return landscapeGridAspectRatio;
     return isDesktop ? desktopPortraitGridAspectRatio : portraitGridAspectRatio;
   }
+}
+
+// Keep Hero, Image and their TickerMode listeners outside the caption's
+// layout builder. A covered route or retained tab must still mute its images,
+// but that notification shouldn't relayout and repaint every whole card.
+class _PosterAndCaption extends MultiChildRenderObjectWidget {
+  _PosterAndCaption({
+    required this.aspectRatio,
+    required Widget poster,
+    required Widget caption,
+  }) : super(children: [poster, caption]);
+
+  final double aspectRatio;
+
+  @override
+  _RenderPosterAndCaption createRenderObject(BuildContext context) =>
+      _RenderPosterAndCaption(aspectRatio);
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    _RenderPosterAndCaption renderObject,
+  ) {
+    renderObject.aspectRatio = aspectRatio;
+  }
+}
+
+class _PosterParentData extends ContainerBoxParentData<RenderBox> {}
+
+class _RenderPosterAndCaption extends RenderBox
+    with
+        ContainerRenderObjectMixin<RenderBox, _PosterParentData>,
+        RenderBoxContainerDefaultsMixin<RenderBox, _PosterParentData> {
+  _RenderPosterAndCaption(this._aspectRatio);
+
+  double _aspectRatio;
+  set aspectRatio(double value) {
+    if (_aspectRatio == value) return;
+    _aspectRatio = value;
+    markNeedsLayout();
+  }
+
+  @override
+  void setupParentData(RenderBox child) {
+    if (child.parentData is! _PosterParentData) {
+      child.parentData = _PosterParentData();
+    }
+  }
+
+  @override
+  void performLayout() {
+    final width = constraints.maxWidth;
+    final caption = lastChild!;
+    // A scaled rating may use a second line only if the slot has room.
+    caption.layout(
+      BoxConstraints(
+        minWidth: width,
+        maxWidth: width,
+        maxHeight: constraints.maxHeight,
+      ),
+      parentUsesSize: true,
+    );
+    // Grids and rails fill the available slot. A shrink-wrapped card
+    // instead keeps its poster's natural portrait or landscape ratio.
+    final height = constraints.hasBoundedHeight
+        ? constraints.maxHeight - caption.size.height
+        : width / _aspectRatio;
+    firstChild!.layout(BoxConstraints.tightFor(width: width, height: height));
+    (caption.parentData! as BoxParentData).offset = Offset(0, height);
+    size = constraints.hasBoundedHeight
+        ? constraints.biggest
+        : constraints.constrain(Size(width, height + caption.size.height));
+  }
+
+  @override
+  void paint(PaintingContext context, Offset offset) =>
+      defaultPaint(context, offset);
+
+  @override
+  bool hitTestChildren(BoxHitTestResult result, {required Offset position}) =>
+      defaultHitTestChildren(result, position: position);
 }
 
 class MultimediaCard extends StatelessWidget {
@@ -744,6 +826,7 @@ class MultimediaCard extends StatelessWidget {
       child: Directionality(
         textDirection: TextDirection.ltr,
         child: Column(
+          mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
@@ -798,9 +881,13 @@ class MultimediaCard extends StatelessWidget {
       airingDirection: airingDirection,
       yearText: yearText,
     );
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final captionBlock = _buildCaption(
+    return _PosterAndCaption(
+      aspectRatio: MultimediaCardLayout.posterAspectRatio(
+        isPortrait: isPortrait,
+      ),
+      poster: poster,
+      caption: LayoutBuilder(
+        builder: (context, constraints) => _buildCaption(
           titleTextStyle: titleTextStyle,
           subtitleTextStyle: subtitleTextStyle,
           caption: caption,
@@ -809,33 +896,8 @@ class MultimediaCard extends StatelessWidget {
               : TextDirection.ltr,
           constraints: constraints,
           scaler: MediaQuery.textScalerOf(context),
-        );
-        final boundedHeight =
-            constraints.maxHeight.isFinite &&
-            constraints.maxHeight < double.infinity;
-        if (boundedHeight) {
-          return Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Expanded(child: poster),
-              captionBlock,
-            ],
-          );
-        }
-        return Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            AspectRatio(
-              aspectRatio: MultimediaCardLayout.posterAspectRatio(
-                isPortrait: isPortrait,
-              ),
-              child: poster,
-            ),
-            captionBlock,
-          ],
-        );
-      },
+        ),
+      ),
     );
   }
 }
