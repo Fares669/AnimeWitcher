@@ -24,15 +24,24 @@ import '../../../skip/data/skip_service.dart';
 
 import 'package:animewitcher/core/utils/localized_text.dart';
 
-/// Fades the controls and stops their progress paints after they disappear.
+/// Fades the controls and stops their clock updates after they disappear.
 class PlayerChromeFade extends StatefulWidget {
   const PlayerChromeFade({
     super.key,
     required this.visible,
     required this.duration,
     required this.child,
-  });
+  }) : _transport = false;
 
+  /// Touch transport has its own buffering status and gesture semantics.
+  const PlayerChromeFade.transport({
+    super.key,
+    required this.visible,
+    required this.duration,
+    required this.child,
+  }) : _transport = true;
+
+  final bool _transport;
   final bool visible;
   final Duration duration;
   final Widget child;
@@ -42,47 +51,53 @@ class PlayerChromeFade extends StatefulWidget {
 }
 
 class _PlayerChromeFadeState extends State<PlayerChromeFade> {
-  late bool _updateTimeline = widget.visible;
+  late bool _updatesEnabled = widget.visible;
 
   @override
   void didUpdateWidget(PlayerChromeFade oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.visible) _updateTimeline = true;
+    if (widget.visible) _updatesEnabled = true;
   }
 
   @override
   Widget build(BuildContext context) {
+    final content = _PlayerChromeActivity(
+      updatesEnabled: _updatesEnabled,
+      child: widget.child,
+    );
     return AnimatedOpacity(
       opacity: widget.visible ? 1.0 : 0.0,
       duration: widget.duration,
       onEnd: () {
-        if (!widget.visible && _updateTimeline) {
-          setState(() => _updateTimeline = false);
+        if (!widget.visible && _updatesEnabled) {
+          setState(() => _updatesEnabled = false);
         }
       },
       // A fade is paint only once the chrome stops accepting input. Don't
       // expose its stale labels as destinations during that interval.
-      child: ExcludeSemantics(
-        excluding: !widget.visible,
-        child: _PlayerTimelineVisibility(
-          updatesEnabled: _updateTimeline,
-          child: widget.child,
-        ),
-      ),
+      child: widget._transport
+          ? content
+          : ExcludeSemantics(excluding: !widget.visible, child: content),
     );
   }
 }
 
-class _PlayerTimelineVisibility extends InheritedWidget {
-  const _PlayerTimelineVisibility({
+class _PlayerChromeActivity extends InheritedWidget {
+  const _PlayerChromeActivity({
     required this.updatesEnabled,
     required super.child,
   });
 
   final bool updatesEnabled;
 
+  static bool enabledOf(BuildContext context) =>
+      context
+          .dependOnInheritedWidgetOfExactType<_PlayerChromeActivity>()
+          ?.updatesEnabled ??
+      true;
+
   @override
-  bool updateShouldNotify(_PlayerTimelineVisibility oldWidget) =>
+  bool updateShouldNotify(_PlayerChromeActivity oldWidget) =>
       updatesEnabled != oldWidget.updatesEnabled;
 }
 
@@ -642,11 +657,7 @@ class _ProgressClockState extends State<_ProgressClock> {
   }
 
   void _syncListening() {
-    final enabled =
-        context
-            .dependOnInheritedWidgetOfExactType<_PlayerTimelineVisibility>()
-            ?.updatesEnabled ??
-        true;
+    final enabled = _PlayerChromeActivity.enabledOf(context);
     if (enabled == _listening) return;
     if (enabled) {
       _attach();
@@ -1251,9 +1262,15 @@ class _PlayerSpinner extends StatelessWidget {
                     color: Colors.white,
                     shadows: HotstarPlayerStyle.glyphShadows,
                   )
-                : const CircularProgressIndicator(
-                    color: Colors.white,
-                    strokeWidth: 3.5,
+                // Keep the touch ring mounted through a hide/show cycle.
+                // After fade-out the standalone indicator owns the stall;
+                // resume this ring's original phase on the first visible tick.
+                : TickerMode(
+                    enabled: _PlayerChromeActivity.enabledOf(context),
+                    child: const CircularProgressIndicator(
+                      color: Colors.white,
+                      strokeWidth: 3.5,
+                    ),
                   ),
           ),
         ),

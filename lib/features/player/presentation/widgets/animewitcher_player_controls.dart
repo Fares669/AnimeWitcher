@@ -2369,8 +2369,8 @@ class AnimeWitcherPlayerControlsState
                     bottom: _portraitWatchHeader ? 12 : 0,
                     child: IgnorePointer(
                       ignoring: !_isVisible,
-                      child: AnimatedOpacity(
-                        opacity: _isVisible ? 1.0 : 0.0,
+                      child: PlayerChromeFade.transport(
+                        visible: _isVisible,
                         duration: _animDuration,
                         child: EpisodeTransportCenter(
                           expanded: widget.episodeFullscreen,

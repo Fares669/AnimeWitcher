@@ -1546,6 +1546,60 @@ void main() {
   );
 
   testWidgets(
+    'the hidden touch transport does not animate a second buffering ring',
+    (tester) async {
+      await _prepare(tester);
+      final player = mk.Player(platformPlayer: _InertPlayer());
+      final phases = _Phases();
+      try {
+        await _mount(tester, player, phases);
+        phases.autoSucceeded();
+        final controls = tester.state<AnimeWitcherPlayerControlsState>(
+          find.byType(AnimeWitcherPlayerControls),
+        );
+        controls.showControls();
+        await tester.pumpAndSettle();
+        phases.show(PlaybackUiPhaseKind.bufferingRuntime);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+        final play = find.byType(PlayerPlayPauseButton);
+        final status = find.semantics.byLabel('جارٍ التخزين المؤقت');
+        expect(play.hitTestable(), findsOneWidget);
+        expect(status, findsOne);
+        final visibleTicks = tester.binding.transientCallbackCount;
+        expect(visibleTicks, greaterThan(0));
+
+        controls.hideControls();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+        expect(play.hitTestable(), findsNothing);
+        expect(status, findsOne);
+        expect(tester.binding.transientCallbackCount, visibleTicks);
+
+        phases.autoSucceeded();
+        await tester.pumpAndSettle();
+        expect(status, findsNothing);
+        phases.show(PlaybackUiPhaseKind.bufferingRuntime);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+        expect(status, findsOne);
+        expect(tester.binding.transientCallbackCount, visibleTicks);
+
+        controls.showControls();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+        expect(play.hitTestable(), findsOneWidget);
+        expect(status, findsOne);
+        expect(tester.binding.transientCallbackCount, visibleTicks);
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await player.dispose();
+      }
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+  );
+
+  testWidgets(
     'inline episode indicators leave the still visible and Back aligns with Details',
     (tester) async {
       await _prepare(tester);
