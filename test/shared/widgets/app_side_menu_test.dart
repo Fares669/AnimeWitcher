@@ -1010,11 +1010,21 @@ void main() {
     await tester.pump(const Duration(milliseconds: 64));
     await tester.pump(const Duration(milliseconds: 16));
     final before = tester.widget<AppSideMenuPanel>(panel);
+    final scrim = find.byKey(const ValueKey<String>('app-side-menu-scrim'));
+    final dragTarget = tester.widget<GestureDetector>(scrim);
+    final focusGates = find.descendant(
+      of: find.byType(AppSideMenuShell),
+      matching: find.byType(ExcludeFocus),
+    );
+    final gates = tester.widgetList<ExcludeFocus>(focusGates).toList();
+    expect(gates.map((gate) => gate.excluding), containsAll([false, true]));
     final offset = tester.getTopLeft(_page).dx;
 
     await tester.pump(const Duration(milliseconds: 16));
     expect(tester.getTopLeft(_page).dx, greaterThan(offset));
     expect(tester.widget<AppSideMenuPanel>(panel), same(before));
+    expect(tester.widget<GestureDetector>(scrim), same(dragTarget));
+    expect(tester.widgetList<ExcludeFocus>(focusGates), orderedEquals(gates));
 
     await tester.pumpAndSettle();
     expect(_menuShowing(tester), isTrue);

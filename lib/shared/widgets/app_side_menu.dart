@@ -435,7 +435,7 @@ class _AppSideMenuShellState extends State<AppSideMenuShell>
           final width = AppSideMenuShell.menuWidthFor(constraints.maxWidth);
           GestureDetector draggable({
             Key? key,
-            required Widget child,
+            Widget? child,
             HitTestBehavior behavior = HitTestBehavior.translucent,
             VoidCallback? onTap,
           }) => GestureDetector(
@@ -471,17 +471,37 @@ class _AppSideMenuShellState extends State<AppSideMenuShell>
                   ),
           );
 
+          // _onTick rebuilds the shell when crossing the closed endpoint.
+          // Keep the focus gates and input regions stable between crossings.
+          final menu = ExcludeFocus(
+            excluding: _closed,
+            child: FocusScope(
+              node: _menuFocus,
+              onKeyEvent: _onMenuKey,
+              child: menuPanel,
+            ),
+          );
+          late final scrim = draggable(
+            key: const ValueKey<String>('app-side-menu-scrim'),
+            behavior: HitTestBehavior.opaque,
+            onTap: _close,
+          );
+
           return ColoredBox(
             color: colors.surfaceContainerLow,
             child: AnimatedBuilder(
               animation: _menu,
-              // Keep the page and its drag recognizers stable while moving it.
-              // A width change still updates the drag distance in LayoutBuilder.
-              child: draggable(
-                child: AppSideMenuScope(
-                  open: _open,
-                  showPageButtons: widget.showPageMenuButtons,
-                  child: widget.child,
+              child: ExcludeFocus(
+                excluding: !_closed,
+                child: ExcludeSemantics(
+                  excluding: !_closed,
+                  child: draggable(
+                    child: AppSideMenuScope(
+                      open: _open,
+                      showPageButtons: widget.showPageMenuButtons,
+                      child: widget.child,
+                    ),
+                  ),
                 ),
               ),
               builder: (context, page) {
@@ -497,16 +517,9 @@ class _AppSideMenuShellState extends State<AppSideMenuShell>
                       width: width,
                       child: Offstage(
                         offstage: t == 0,
-                        child: ExcludeFocus(
-                          excluding: t == 0,
-                          child: Transform.translate(
-                            offset: Offset(-(1 - t) * width * 0.3, 0),
-                            child: FocusScope(
-                              node: _menuFocus,
-                              onKeyEvent: _onMenuKey,
-                              child: menuPanel,
-                            ),
-                          ),
+                        child: Transform.translate(
+                          offset: Offset(-(1 - t) * width * 0.3, 0),
+                          child: menu,
                         ),
                       ),
                     ),
@@ -533,27 +546,15 @@ class _AppSideMenuShellState extends State<AppSideMenuShell>
                             child: Stack(
                               fit: StackFit.expand,
                               children: [
-                                ExcludeFocus(
-                                  excluding: t > 0,
-                                  child: ExcludeSemantics(
-                                    excluding: t > 0,
-                                    child: page!,
-                                  ),
-                                ),
-                                // The page peeking out is for closing the
-                                // menu, not for using.
+                                page!,
+                                // Only the shade changes. The close/drag
+                                // target still fills the entire clipped page.
                                 if (t > 0)
-                                  draggable(
-                                    key: const ValueKey<String>(
-                                      'app-side-menu-scrim',
+                                  ColoredBox(
+                                    color: Colors.black.withValues(
+                                      alpha: 0.3 * t,
                                     ),
-                                    behavior: HitTestBehavior.opaque,
-                                    onTap: _close,
-                                    child: ColoredBox(
-                                      color: Colors.black.withValues(
-                                        alpha: 0.3 * t,
-                                      ),
-                                    ),
+                                    child: scrim,
                                   ),
                               ],
                             ),
