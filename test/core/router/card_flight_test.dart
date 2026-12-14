@@ -530,6 +530,121 @@ void main() {
   }
 
   testWidgets(
+    'a committed swipe carries only forward speed into the same landing',
+    (tester) async {
+      final deck = _Deck();
+      await deck.mount(tester);
+      final target = tester.getRect(find.byKey(_source));
+      RRect? release;
+
+      Future<({double top, int elapsed})> swipe(double speed) async {
+        await deck.enter(tester);
+        await tester.pumpAndSettle();
+        final touch = await tester.startGesture(const Offset(1, 400));
+        // Cross halfway, then finish every swipe at x=246 with a distinct
+        // last 80 ms of travel. Negative speed is below the cancel threshold.
+        final start = 246.0 - speed * .08;
+        await touch.moveTo(
+          Offset(start, 400),
+          timeStamp: const Duration(milliseconds: 12),
+        );
+        await tester.pump();
+        for (var step = 0; step <= 5; step++) {
+          await touch.moveTo(
+            Offset(start + step * speed * .016, 400),
+            timeStamp: Duration(milliseconds: 125 + step * 16),
+          );
+          await tester.pump(const Duration(milliseconds: 16));
+        }
+        final held = _geometry(tester)!;
+        release ??= held;
+        expect(held.top, closeTo(release!.top, .001));
+        await touch.up(timeStamp: const Duration(milliseconds: 206));
+        await tester.pump();
+        expect(_geometry(tester), held);
+        var previous = held.outerRect;
+        var elapsed = 0;
+        double? topAt64;
+        while (elapsed < 368) {
+          elapsed += 8;
+          await tester.pump(const Duration(milliseconds: 8));
+          if (_clip.evaluate().isEmpty) break;
+          final next = _geometry(tester)!.outerRect;
+          if (elapsed == 64) topAt64 = next.top;
+          expect(next.top, inInclusiveRange(previous.top, target.top));
+          expect(next.bottom, inInclusiveRange(target.bottom, previous.bottom));
+          previous = next;
+        }
+        expect(_clip, findsNothing);
+        expect(tester.getRect(find.byKey(_source)), target);
+        expect(await _pixel(tester, target.center), [255, 0, 0, 255]);
+        return (top: topAt64!, elapsed: elapsed);
+      }
+
+      final rest = await swipe(0);
+      final opposing = await swipe(-195);
+      final slow = await swipe(195);
+      final fast = await swipe(1560);
+      expect(opposing.top, closeTo(rest.top, .001));
+      expect(slow.top, greaterThan(opposing.top));
+      expect(fast.top, greaterThan(slow.top));
+      expect(fast.elapsed, inInclusiveRange(96, slow.elapsed - 1));
+      expect(slow.elapsed, lessThan(rest.elapsed));
+      expect(rest.elapsed, lessThan(350));
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+  );
+
+  for (final clipped in [false, true]) {
+    testWidgets(
+      'swipe release rechecks a moved card without jumping (clipped: $clipped)',
+      (tester) async {
+        final deck = _Deck();
+        await deck.mount(tester);
+        final offset = clipped ? 460.0 : 120.0;
+        if (clipped) {
+          deck.scroll.jumpTo(offset);
+          await tester.pumpAndSettle();
+        }
+        await deck.enter(tester);
+        await tester.pumpAndSettle();
+        final touch = await tester.startGesture(const Offset(1, 400));
+        for (var i = 1; i <= 6; i++) {
+          await touch.moveBy(
+            Offset(clipped ? 59 : 40, 0),
+            timeStamp: Duration(milliseconds: i * 20),
+          );
+          await tester.pump(const Duration(milliseconds: 20));
+        }
+        // The very same render object is still present, with no index change.
+        deck.scroll.jumpTo(offset + 56);
+        await tester.pump();
+        final slot = tester
+            .getRect(find.byKey(_source))
+            .intersect(Offset.zero & _viewport);
+        final held = _geometry(tester)!;
+        final face = clipped ? tester.getRect(_lift) : null;
+        await touch.up(timeStamp: const Duration(milliseconds: 121));
+        await tester.pump();
+        expect(_geometry(tester), held);
+        if (face != null) expect(tester.getRect(_lift), face);
+        var last = held.outerRect;
+        for (var i = 0; i < 46; i++) {
+          await tester.pump(const Duration(milliseconds: 8));
+          if (_clip.evaluate().isEmpty) break;
+          last = _geometry(tester)!.outerRect;
+        }
+        expect(_clip, findsNothing);
+        expect(last.top, closeTo(slot.top, 2));
+        expect(last.bottom, closeTo(slot.bottom, 3));
+        expect(await _pixel(tester, slot.center), [255, 0, 0, 255]);
+        expect(deck.scroll.offset, offset + 56);
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+    );
+  }
+
+  testWidgets(
     'card flight ignores body, slow, short, vertical and canceled edge drags',
     (tester) async {
       final deck = _Deck();

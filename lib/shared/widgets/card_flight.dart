@@ -313,6 +313,61 @@ class _FlightBoundary extends RenderProxyBox {
   bool get isRepaintBoundary => _moving;
 }
 
+// The platform has already chosen to pop. Match the release speed along
+// the existing path and arrive at rest. A cubic with endpoint slopes
+// [0..3] and 0 cannot reverse or pass its target.
+class _LandingCurve extends Curve {
+  const _LandingCurve(this.slope);
+  final double slope;
+
+  @override
+  double transformInternal(double t) =>
+      t * (slope + t * (3 - 2 * slope + t * (slope - 2)));
+}
+
+class _FlightController extends AnimationController {
+  _FlightController({
+    required super.vsync,
+    required super.duration,
+    required super.reverseDuration,
+    required super.debugLabel,
+  });
+
+  ({double speed, double remaining})? landing;
+
+  // Cupertino calls animateBack immediately AFTER Navigator.pop has
+  // started reverse(). Tune that same ticker, not a competing animation.
+  @override
+  TickerFuture animateBack(
+    double target, {
+    Duration? duration,
+    Curve curve = Curves.linear,
+  }) {
+    final release = landing;
+    landing = null;
+    if (release != null &&
+        target == lowerBound &&
+        duration != null &&
+        duration > Duration.zero) {
+      final distance = release.remaining;
+      final budget = duration.inMicroseconds;
+      // Shorter trips take less time. Blend the resting travel time with
+      // the time for a cubic ease-out at the measured speed. A very fast
+      // flick must still leave time to see the hand-off.
+      final rest = budget * math.sqrt(distance);
+      final rate = release.speed / (distance * Duration.microsecondsPerSecond);
+      const floor = Duration(milliseconds: 96);
+      final micros = math.min(
+        budget,
+        math.max(floor.inMicroseconds, (rest / (1 + rest * rate / 3)).round()),
+      );
+      duration = Duration(microseconds: micros);
+      curve = _LandingCurve((rate * micros).clamp(0.0, 3.0));
+    }
+    return super.animateBack(target, duration: duration, curve: curve);
+  }
+}
+
 class _CardRoute<T> extends MaterialPageRoute<T> {
   _CardRoute({
     required this.flight,
@@ -325,6 +380,8 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
   final bool detailPage;
   double _lastDrag = 1;
   double? _releasedAt;
+  int? _pointer;
+  VelocityTracker? _samples;
   _CardBounds? _origin;
   bool _checked = false;
   final _owner = _FlightOwner();
@@ -345,15 +402,26 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
     }
   }
 
-  void _checkReturnTarget(RenderBox overlay, RenderBox? source) {
+  void _checkReturnTarget(
+    RenderBox overlay,
+    RenderBox? source, {
+    bool released = false,
+  }) {
     final anchor = _origin;
     if (anchor == null) return;
     final attached = source?.attached ?? false;
-    if (attached && anchor.slot?.target?.index == anchor.index) return;
+    if (!released && attached && anchor.slot?.target?.index == anchor.index) {
+      return;
+    }
 
     // Rebase from the last presented frame, not the old slot. This keeps
     // a late reorder or an interrupted push from jumping sideways.
     _origin = attached ? flight._bounds(overlay) : null;
+    if (released &&
+        _origin?.visible == anchor.visible &&
+        _origin?.card == anchor.card) {
+      return;
+    }
     if (_origin == null) _restoreCard();
     final previous = _lastClip;
     _redirect = previous != null && _lastProgress > 0 && _lastProgress < 1
@@ -365,12 +433,19 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
   // final zero-progress frame. Hand the face back before that frame paints;
   // waiting for dispose leaves the source slot empty for one frame.
   @override
-  AnimationController createAnimationController() =>
-      super.createAnimationController()..addStatusListener(_onFlightStatus);
+  AnimationController createAnimationController() => _FlightController(
+    vsync: navigator!,
+    duration: transitionDuration,
+    reverseDuration: reverseTransitionDuration,
+    debugLabel: debugLabel,
+  )..addStatusListener(_onFlightStatus);
 
   void _onFlightStatus(AnimationStatus status) {
     if (status == AnimationStatus.dismissed) _restoreCard();
-    if (status == AnimationStatus.completed) _owner.returning = true;
+    if (status == AnimationStatus.completed) {
+      _owner.returning = true;
+      if (_pointer == null) _samples = null;
+    }
     if (status == AnimationStatus.reverse && !_owner.returning) {
       // Back interrupted the push. The same lift may still be mounted with
       // changes that arrived while its entry frame was held.
@@ -387,6 +462,32 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
     super.dispose();
   }
 
+  // The native recognizer alone decides whether to pop. Passively sample
+  // its physical-left strip; calculate velocity only after an accepted pop.
+  void _sample(PointerEvent event) {
+    if (event is PointerDownEvent) {
+      if (_pointer != null || !isCurrent || popGestureInProgress) return;
+      final media = navigator?.context
+          .getInheritedWidgetOfExactType<MediaQuery>()
+          ?.data;
+      if (event.localPosition.dx > math.max(20.0, media?.padding.left ?? 0) ||
+          (media?.disableAnimations ?? false)) {
+        return;
+      }
+      _pointer = event.pointer;
+      _samples = VelocityTracker.withKind(event.kind);
+    }
+    if (event.pointer != _pointer) return;
+    if (event is PointerUpEvent || event is PointerCancelEvent) {
+      _pointer = null;
+      if (event is PointerCancelEvent || !isCurrent || !popGestureInProgress) {
+        _samples = null;
+      }
+    } else if (!event.synthesized) {
+      _samples?.addPosition(event.timeStamp, event.localPosition);
+    }
+  }
+
   @override
   bool didPop(T? result) {
     // Cupertino keeps popGestureInProgress set throughout its settling
@@ -395,8 +496,40 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
     // even when the last pointer update and the release share one frame.
     final release = popGestureInProgress ? controller?.value : null;
     final popped = super.didPop(result);
-    if (popped && release != null && release > 0) _releasedAt = release;
+    if (popped && release != null && release > 0) {
+      _releasedAt = release;
+      final samples = _samples;
+      _samples = null;
+      if (_pointer == null && samples != null && _lastDrag > 0) {
+        _land(samples);
+      }
+    }
     return popped;
+  }
+
+  void _land(VelocityTracker samples) {
+    final overlay = navigator?.overlay?.context.findRenderObject();
+    if (overlay is! RenderBox || !overlay.hasSize || overlay.size.isEmpty) {
+      return;
+    }
+    // Even an unchanged list index can move while the finger is down.
+    // Resolve it once here, not on every update or settling frame.
+    if (_checked) {
+      _checkReturnTarget(overlay, flight._box.target, released: true);
+    } else {
+      // Every pointer update and the release may precede the next frame.
+      _origin = flight._bounds(overlay);
+      _checked = true;
+    }
+    if (_origin == null) return;
+    // The drag changes one unit of expansion per overlay width. Negative
+    // momentum may still commit by distance; start that return at rest.
+    final speed = samples.getVelocity().pixelsPerSecond.dx / overlay.size.width;
+    if (!speed.isFinite) return;
+    (controller as _FlightController).landing = (
+      speed: math.max(0.0, speed),
+      remaining: _lastDrag,
+    );
   }
 
   @override
@@ -569,7 +702,9 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
           // Keep the face in its natural aspect, even for wide episodes or
           // a card partially clipped by a rail. Only the clip morphs shape.
           final face = expand(origin.card, redirect?.face);
-          if (origin.slot != null) _lastFace = face;
+          // On a clipped card the artwork extends past the visible slot.
+          // A release rebase needs both rectangles, even outside a sliver.
+          if (origin.slot != null || interactive) _lastFace = face;
           final factor = math.max(
             face.width / source.size.width,
             face.height / source.size.height,
@@ -634,6 +769,16 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
         secondaryAnimation,
         const Builder(builder: _FlightFrame.read),
       );
+      if (!flight._reduced &&
+          Theme.of(context).platform == TargetPlatform.iOS) {
+        _shell = Listener(
+          onPointerDown: _sample,
+          onPointerMove: _sample,
+          onPointerUp: _sample,
+          onPointerCancel: _sample,
+          child: _shell,
+        );
+      }
     }
     return _FlightFrame(
       content: _FlightPaint(moving: clip != null, child: content),
