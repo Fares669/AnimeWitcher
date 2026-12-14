@@ -1978,6 +1978,65 @@ void main() {
       },
     );
 
+    for (final chapter in [true, false]) {
+      testWidgets(
+        'the ${chapter ? "chapter" : "mode"} menu splash leaves neighboring controls still',
+        (tester) async {
+          await _pumpReader(
+            tester,
+            MangaReaderMode.pagedRtl,
+            theme: AppTheme.createDarkTheme(null),
+          );
+          await tester.pumpAndSettle();
+          final control = chapter
+              ? find.byTooltip('الفصول')
+              : find.byKey(const ValueKey('manga-reader-bar-mode'));
+          final neighbor = chapter
+              ? find.byKey(const ValueKey('manga-reader-top-chrome'))
+              : _slider;
+          final button = tester.renderObject(control);
+          final still = tester.renderObject(neighbor);
+          Set<RenderObject> boundaries() {
+            final result = <RenderObject>{};
+            for (RenderObject? o = button; o != null; o = o.parent) {
+              if (o.isRepaintBoundary) result.add(o);
+            }
+            return result;
+          }
+
+          final idle = boundaries();
+          await tester.tap(control);
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 28));
+          final painted = <RenderObject>[];
+          final previous = debugOnProfilePaint;
+          try {
+            debugOnProfilePaint = painted.add;
+            await tester.pump(const Duration(milliseconds: 53));
+          } finally {
+            debugOnProfilePaint = previous;
+          }
+          expect(painted, contains(button));
+          expect(painted, isNot(contains(still)));
+          final splash = boundaries().difference(idle).single;
+          final layer = splash.debugLayer!;
+          expect(layer.attached, isTrue);
+
+          // The sheet may stay up for minutes; the layer must not.
+          await tester.pumpAndSettle();
+          expect(control.hitTestable(), findsNothing);
+          expect(boundaries(), idle);
+          expect(layer.attached, isFalse);
+          expect(splash.debugLayer, isNull);
+          await tester.tapAt(const Offset(5, 5));
+          await tester.pumpAndSettle();
+          expect(control.hitTestable(), findsOneWidget);
+          expect(tester.renderObject(control), same(button));
+          await tester.pumpWidget(const SizedBox.shrink());
+        },
+      );
+    }
+
     testWidgets('choosing the open chapter keeps the reader zoom', (
       tester,
     ) async {

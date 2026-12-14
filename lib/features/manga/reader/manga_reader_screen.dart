@@ -1973,10 +1973,13 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: <Widget>[
-                IconButton(
-                  tooltip: 'الفصول',
-                  onPressed: _showChapterList,
-                  icon: const Icon(Icons.format_list_numbered_rounded),
+                _ReaderMenuTrigger(
+                  (style) => IconButton(
+                    style: style,
+                    tooltip: 'الفصول',
+                    onPressed: _showChapterList,
+                    icon: const Icon(Icons.format_list_numbered_rounded),
+                  ),
                 ),
                 IconButton(
                   tooltip: key.loading ? 'جارٍ تحميل الصفحات' : 'تحديث الصفحات',
@@ -2090,25 +2093,28 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
     // Mihon's row under the slider: the mode, the screen's turning, borders
     // cropped or not, and the rest of the settings.
     final actions = <Widget>[
-      PopupMenuButton<MangaReaderMode>(
-        key: const ValueKey<String>('manga-reader-bar-mode'),
-        tooltip: 'وضع القراءة',
-        icon: const Icon(Icons.auto_stories_outlined),
-        initialValue: key.mode,
-        onSelected: (mode) {
-          if (mode != _controller.mode) {
-            _setMode(mode);
-          }
-        },
-        itemBuilder: (context) => <PopupMenuEntry<MangaReaderMode>>[
-          for (final mode in MangaReaderMode.values)
-            CheckedPopupMenuItem<MangaReaderMode>(
-              key: ValueKey<String>('manga-reader-bar-mode-${mode.name}'),
-              value: mode,
-              checked: mode == _controller.mode,
-              child: Text(_readerModeLabel(context, mode)),
-            ),
-        ],
+      _ReaderMenuTrigger(
+        (style) => PopupMenuButton<MangaReaderMode>(
+          style: style,
+          key: const ValueKey<String>('manga-reader-bar-mode'),
+          tooltip: 'وضع القراءة',
+          icon: const Icon(Icons.auto_stories_outlined),
+          initialValue: key.mode,
+          onSelected: (mode) {
+            if (mode != _controller.mode) {
+              _setMode(mode);
+            }
+          },
+          itemBuilder: (context) => <PopupMenuEntry<MangaReaderMode>>[
+            for (final mode in MangaReaderMode.values)
+              CheckedPopupMenuItem<MangaReaderMode>(
+                key: ValueKey<String>('manga-reader-bar-mode-${mode.name}'),
+                value: mode,
+                checked: mode == _controller.mode,
+                child: Text(_readerModeLabel(context, mode)),
+              ),
+          ],
+        ),
       ),
       if (orientation != null)
         IconButton(
@@ -2783,5 +2789,96 @@ class _RenderReaderBarLayer extends RenderProxyBox {
     _moving = value;
     markNeedsCompositingBitsUpdate();
     markNeedsPaint();
+  }
+}
+
+// Keep the launcher's ink from repainting the title or page scrubber under
+// the menu. There is no timer or route observer: the last actual splash
+// removes the boundary even if the menu is still open.
+class _ReaderMenuTrigger extends SingleChildRenderObjectWidget {
+  _ReaderMenuTrigger(Widget Function(ButtonStyle? style) button)
+    : super(
+        child: Builder(
+          builder: (context) {
+            final splash =
+                IconButtonTheme.of(context).style?.splashFactory ??
+                Theme.of(context).splashFactory;
+            // Only isolate timed SDK splashes with a known removal lifecycle.
+            if (MediaQuery.disableAnimationsOf(context) ||
+                (splash != InkRipple.splashFactory &&
+                    splash != InkSplash.splashFactory &&
+                    splash != InkSparkle.splashFactory)) {
+              return button(null);
+            }
+            return button(
+              ButtonStyle(splashFactory: _ReaderMenuSplash(context, splash)),
+            );
+          },
+        ),
+      );
+
+  @override
+  _RenderMenuTrigger createRenderObject(BuildContext context) =>
+      _RenderMenuTrigger();
+}
+
+class _RenderMenuTrigger extends RenderProxyBox {
+  int _splashes = 0;
+
+  @override
+  bool get isRepaintBoundary => _splashes > 0;
+
+  void changeSplashes(int delta) {
+    final before = isRepaintBoundary;
+    _splashes += delta;
+    assert(_splashes >= 0);
+    if (isRepaintBoundary == before) return;
+    markNeedsCompositingBitsUpdate();
+    markNeedsPaint();
+  }
+}
+
+// Look up just the enclosing trigger at activation, not on each tick. Let
+// Material keep its clip, timing and cancellation even for overlapping taps.
+class _ReaderMenuSplash extends InteractiveInkFeatureFactory {
+  const _ReaderMenuSplash(this.context, this.delegate);
+
+  final BuildContext context;
+  final InteractiveInkFeatureFactory delegate;
+
+  @override
+  InteractiveInkFeature create({
+    required MaterialInkController controller,
+    required RenderBox referenceBox,
+    required Offset position,
+    required Color color,
+    required TextDirection textDirection,
+    bool containedInkWell = false,
+    RectCallback? rectCallback,
+    BorderRadius? borderRadius,
+    ShapeBorder? customBorder,
+    double? radius,
+    VoidCallback? onRemoved,
+  }) {
+    final trigger = context
+        .findAncestorRenderObjectOfType<_RenderMenuTrigger>()!;
+    final splash = delegate.create(
+      controller: controller,
+      referenceBox: referenceBox,
+      position: position,
+      color: color,
+      textDirection: textDirection,
+      containedInkWell: containedInkWell,
+      rectCallback: rectCallback,
+      borderRadius: borderRadius,
+      customBorder: customBorder,
+      radius: radius,
+      onRemoved: () {
+        trigger.changeSplashes(-1);
+        onRemoved?.call();
+      },
+    );
+    trigger.changeSplashes(1);
+    return splash;
   }
 }
