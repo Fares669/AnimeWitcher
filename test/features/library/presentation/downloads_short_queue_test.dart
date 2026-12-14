@@ -151,6 +151,36 @@ void main() {
   setUpAll(loadArabicSurfaceFonts);
 
   testWidgets(
+    'A moving inset retains the queue until its large-text header moves',
+    (t) async {
+      await _open(t, scale: 2.2);
+      t.view.physicalSize = const Size(672, 430);
+      await t.pumpAndSettle();
+
+      Future<ListView> step(double bottom, {required bool pinned}) async {
+        t.view.viewInsets = FakeViewPadding(bottom: bottom);
+        await t.pump(const Duration(milliseconds: 16));
+        expect(t.getBottomRight(_queue).dy, closeTo(430 - bottom, .01));
+        expect(_pauseAll.hitTestable(), findsOneWidget);
+        expect(
+          find.descendant(of: _queue, matching: _pauseAll),
+          pinned ? findsNothing : findsOneWidget,
+        );
+        return t.widget<ListView>(_queue);
+      }
+
+      final fixed = await step(0, pinned: true);
+      expect(await step(48, pinned: true), same(fixed));
+      final scrolling = await step(120, pinned: false);
+      expect(await step(148, pinned: false), same(scrolling));
+      await step(0, pinned: true);
+      await _scrollToPause(t);
+      expect(t.takeException(), isNull);
+    },
+    variant: _ios,
+  );
+
+  testWidgets(
     'Short landscape queue leaves room to reach a full action with large Arabic text',
     (t) async {
       await _open(t, scale: 3.2);

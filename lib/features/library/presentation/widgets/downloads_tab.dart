@@ -795,6 +795,47 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
     final activePage = TickerMode.valuesOf(context).enabled;
     final size = MediaQuery.sizeOf(context);
     final compactDock = size.width >= 520 && size.height < 450;
+
+    Widget activePane({required bool scrollHeader}) {
+      final header = _buildQueueHeader(
+        active: active,
+        controllable: controllableActive,
+        showBulk:
+            activeRowsVisible &&
+            active.isNotEmpty &&
+            currentSelectedIds.isEmpty,
+        allPaused: allPaused,
+        scrolls: scrollHeader,
+      );
+      return Column(
+        children: [
+          if (scrollHeader) const SizedBox.shrink() else header,
+          Expanded(
+            child: downloadsAsync.when(
+              skipLoadingOnRefresh: false,
+              skipLoadingOnReload: false,
+              data: (_) => _ActiveDownloadsList(
+                items: active,
+                emptyMessage: l10n.noDownloadsYet,
+                selectedIds: currentSelectedIds,
+                onToggleSelection: _toggleSelected,
+                header: scrollHeader ? header : null,
+              ),
+              loading: () => const Center(child: AppLoadingIndicator()),
+              error: (_, _) =>
+                  _loadFailure(downloadsAsync, l10n, archive: false),
+            ),
+          ),
+        ],
+      );
+    }
+
+    // Keyboard motion changes the available height every frame. Reuse the
+    // pane while the header stays in the same place. A queue, selection or
+    // locale update creates fresh configurations; no row or scroll state is
+    // cached here.
+    late final fixedHeaderQueue = activePane(scrollHeader: false);
+    late final scrollingHeaderQueue = activePane(scrollHeader: true);
     final portal = OverlayPortal(
       overlayLocation: OverlayChildLocation.rootOverlay,
       controller: _selectionOverlay,
@@ -854,44 +895,9 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
                             constraints.maxHeight <
                                 6 * kMinInteractiveDimension &&
                             MediaQuery.textScalerOf(context).scale(14) >= 28;
-                        final header = _buildQueueHeader(
-                          active: active,
-                          controllable: controllableActive,
-                          showBulk:
-                              activeRowsVisible &&
-                              active.isNotEmpty &&
-                              currentSelectedIds.isEmpty,
-                          allPaused: allPaused,
-                          scrolls: scrollHeader,
-                        );
-                        return Column(
-                          children: [
-                            if (scrollHeader)
-                              const SizedBox.shrink()
-                            else
-                              header,
-                            Expanded(
-                              child: downloadsAsync.when(
-                                skipLoadingOnRefresh: false,
-                                skipLoadingOnReload: false,
-                                data: (_) => _ActiveDownloadsList(
-                                  items: active,
-                                  emptyMessage: l10n.noDownloadsYet,
-                                  selectedIds: currentSelectedIds,
-                                  onToggleSelection: _toggleSelected,
-                                  header: scrollHeader ? header : null,
-                                ),
-                                loading: () =>
-                                    const Center(child: AppLoadingIndicator()),
-                                error: (_, _) => _loadFailure(
-                                  downloadsAsync,
-                                  l10n,
-                                  archive: false,
-                                ),
-                              ),
-                            ),
-                          ],
-                        );
+                        return scrollHeader
+                            ? scrollingHeaderQueue
+                            : fixedHeaderQueue;
                       },
                     ),
                   ),
