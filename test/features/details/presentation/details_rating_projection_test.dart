@@ -105,7 +105,7 @@ class _OfflineAccount extends AnimeWitcherAccountService {
   final writes = <int>[];
 
   @override
-  bool get isSignedIn => true;
+  bool isSignedIn = true;
 
   @override
   String get accountUid => 'offline-rating-account';
@@ -202,7 +202,7 @@ void main() {
       Finder action,
     })
   >
-  mountPendingHeroRating(WidgetTester tester) async {
+  mountPendingHeroRating(WidgetTester tester, {bool signedIn = true}) async {
     tester.view.physicalSize = const Size(390, 844);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -211,7 +211,8 @@ void main() {
     addTearDown(() => artworkFallbackEnabled.value = fallback);
     final rating = Completer<int?>();
     final storage = MemoryStorageService();
-    final account = _OfflineAccount(storage, pendingRating: rating.future);
+    final account = _OfflineAccount(storage, pendingRating: rating.future)
+      ..isSignedIn = signedIn;
     final nav = GlobalKey<NavigatorState>();
     final item = MultimediaItem(
       url: _url,
@@ -253,9 +254,48 @@ void main() {
       (widget) => widget is DetailsHeroIconButton && widget.tooltip == 'قيّم',
     );
     expect(action.hitTestable(), findsOneWidget);
-    expect(account.requests, ['rated-anime']);
+    expect(account.requests, signedIn ? ['rated-anime'] : <String>[]);
     return (rating: rating, account: account, nav: nav, action: action);
   }
+
+  testWidgets('rating bookkeeping leaves the initial details frame intact', (
+    tester,
+  ) async {
+    final previous = debugOnRebuildDirtyWidget;
+    var builds = 0;
+    debugOnRebuildDirtyWidget = (element, _) {
+      if (element.widget is DetailsScreen) builds++;
+    };
+    addTearDown(() => debugOnRebuildDirtyWidget = previous);
+    final fixture = await mountPendingHeroRating(tester, signedIn: false);
+    final page = find.byType(DetailsScreen);
+    final container = ProviderScope.containerOf(
+      tester.element(page),
+      listen: false,
+    );
+    final controller =
+        container.read(detailsControllerProvider(_url).notifier) as _Details;
+    final item = controller.item;
+    expect(find.text('6/10'), findsNothing);
+    expect(builds, 1, reason: 'No saved score needs no second frame');
+    builds = 0;
+
+    // A new account can still fetch the rating, and signing out must remove
+    // a visible value rather than leave the previous user's star on screen.
+    fixture.account.isSignedIn = true;
+    controller.publishDetails(item.copyWith(description: 'نص آخر'));
+    await tester.pumpAndSettle();
+    expect(fixture.account.requests, ['rated-anime']);
+    expect(builds, 1, reason: 'The pending request is not visual state');
+    fixture.rating.complete(6);
+    await tester.pumpAndSettle();
+    expect(find.text('6/10'), findsOneWidget);
+    fixture.account.isSignedIn = false;
+    controller.publishDetails(item);
+    await tester.pumpAndSettle();
+    expect(find.text('6/10'), findsNothing);
+    expect(fixture.account.requests, ['rated-anime']);
+  });
 
   testWidgets(
     'C471 hero rating waits for the real saved value instead of opening at zero',

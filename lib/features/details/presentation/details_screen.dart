@@ -652,24 +652,28 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
     });
   }
 
+  // The hero draws the score, not the request or its bookkeeping. A signed-out
+  // visit should not rebuild the whole page just to record an empty result.
+  void _clearUserRating(String animeId, {required bool signedIn}) {
+    if (!mounted) return;
+    _loadedUserRatingAnimeId = animeId;
+    _loadedUserRatingSignedIn = signedIn;
+    _loadingUserRating = false;
+    if (_userRating != null) setState(() => _userRating = null);
+  }
+
   Future<void> _readUserRatingFor(MultimediaItem item) async {
     if (item.provider == Anime3rbProvider.id) {
       final a3Account = ref.read(anime3rbAccountServiceProvider);
       if (!a3Account.isSignedIn) {
-        if (!mounted) return;
-        setState(() {
-          _userRating = null;
-          _loadingUserRating = false;
-          _loadedUserRatingAnimeId = item.url;
-          _loadedUserRatingSignedIn = false;
-        });
+        _clearUserRating(item.url, signedIn: false);
         return;
       }
       if (_loadingUserRating ||
           (_loadedUserRatingAnimeId == item.url && _loadedUserRatingSignedIn)) {
         return;
       }
-      setState(() => _loadingUserRating = true);
+      _loadingUserRating = true;
       try {
         final rating = await ref
             .read(anime3rbLibraryServiceProvider)
@@ -693,25 +697,9 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
     }
 
     final service = _accountServiceOrNull();
-    if (service == null) {
-      if (!mounted) return;
-      setState(() {
-        _userRating = null;
-        _loadingUserRating = false;
-        _loadedUserRatingAnimeId = animeWitcherAnimeIdFromItem(item);
-        _loadedUserRatingSignedIn = false;
-      });
-      return;
-    }
     final animeId = animeWitcherAnimeIdFromItem(item);
-    if (animeId.isEmpty || !service.isSignedIn) {
-      if (!mounted) return;
-      setState(() {
-        _userRating = null;
-        _loadingUserRating = false;
-        _loadedUserRatingAnimeId = animeId;
-        _loadedUserRatingSignedIn = service.isSignedIn;
-      });
+    if (service == null || animeId.isEmpty || !service.isSignedIn) {
+      _clearUserRating(animeId, signedIn: service?.isSignedIn ?? false);
       return;
     }
     if (_loadingUserRating ||
@@ -720,7 +708,7 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
       return;
     }
 
-    setState(() => _loadingUserRating = true);
+    _loadingUserRating = true;
     try {
       final rating = await service.loadAnimeUserRating(animeId);
       if (!mounted) return;
