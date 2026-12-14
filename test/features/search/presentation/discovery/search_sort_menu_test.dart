@@ -206,7 +206,66 @@ Future<void> _open(WidgetTester t, {String tooltip = _sort}) async {
   expect(_popup, findsOneWidget);
 }
 
+final _sortGlyph = find.byKey(const ValueKey<String>('animated-sort-glyph'));
+
+double _sortOpacity(WidgetTester t) => t
+    .widget<FadeTransition>(
+      find.descendant(of: _sortGlyph, matching: find.byType(FadeTransition)),
+    )
+    .opacity
+    .value;
+
 void main() {
+  testWidgets(
+    'Sort glyph: one active clock for hide, overshoot and interruption',
+    (t) async {
+      final v = await _mount(t, current: 'name_asc');
+      // Trigger only the callbacks. Opening an actual popup also animates its
+      // route and ink, obscuring the number of frames requested by the glyph.
+      PopupMenuButton<String> button() => t.widget<PopupMenuButton<String>>(
+        find.ancestor(
+          of: _sortGlyph,
+          matching: find.byType(PopupMenuButton<String>),
+        ),
+      );
+      int clocks() => t.binding.transientCallbackCount;
+      double zoom() => t
+          .widget<Transform>(
+            find.descendant(of: _sortGlyph, matching: find.byType(Transform)),
+          )
+          .transform
+          .entry(0, 0);
+      expect(clocks(), 0);
+      button().onOpened!();
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 80));
+      expect(clocks(), 1);
+      expect(
+        _sortOpacity(t),
+        closeTo(1 - Curves.easeInCubic.transform(.5), 1e-8),
+      );
+      expect(zoom(), lessThan(1));
+      await t.pump(const Duration(milliseconds: 81));
+      expect(_sortOpacity(t), 0);
+      expect(zoom(), .88);
+      expect(clocks(), 0);
+      button().onCanceled!();
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 125));
+      expect(clocks(), 1);
+      expect(zoom(), greaterThan(1));
+      expect(_sortOpacity(t), inExclusiveRange(0, 1));
+      button().onOpened!();
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 22));
+      expect(clocks(), 1);
+      v.refresh(() => v.visible = false);
+      await t.pump();
+      expect(clocks(), 0);
+      expect(t.takeException(), isNull);
+    },
+  );
+
   testWidgets(
     'Sort panel: Filter outline remains visible against the cream field row',
     (t) async {
@@ -430,14 +489,7 @@ void main() {
       await t.pumpAndSettle();
       expect(_popup, findsNothing);
       expect(v.picks, isEmpty);
-      expect(
-        t
-            .widget<AnimatedOpacity>(
-              find.byKey(const ValueKey<String>('animated-sort-glyph')),
-            )
-            .opacity,
-        1,
-      );
+      expect(_sortOpacity(t), 1);
     },
   );
   testWidgets(

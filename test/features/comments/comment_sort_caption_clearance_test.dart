@@ -140,12 +140,19 @@ void main() {
       );
 
       await tester.tap(find.byTooltip('ترتيب التعليقات'));
+      await tester.pump();
       await tester.pump(const Duration(milliseconds: 80));
-
-      final opacity = tester.widget<AnimatedOpacity>(
-        find.byKey(const ValueKey<String>('animated-sort-glyph')),
-      );
-      expect(opacity.opacity, 0);
+      final opacity = tester
+          .widget<FadeTransition>(
+            find.descendant(
+              of: find.byKey(const ValueKey<String>('animated-sort-glyph')),
+              matching: find.byType(FadeTransition),
+            ),
+          )
+          .opacity;
+      expect(opacity.value, inExclusiveRange(0, 1));
+      await tester.pumpAndSettle();
+      expect(opacity.value, 0);
     },
   );
 

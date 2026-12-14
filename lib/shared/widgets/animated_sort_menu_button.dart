@@ -36,9 +36,6 @@ class AnimatedSortMenuButton extends StatefulWidget {
 }
 
 class _AnimatedSortMenuButtonState extends State<AnimatedSortMenuButton> {
-  static const _hideDuration = Duration(milliseconds: 160);
-  static const _showDuration = Duration(milliseconds: 200);
-
   bool _menuOpen = false;
 
   void _setMenuOpen(bool open) {
@@ -88,27 +85,10 @@ class _AnimatedSortMenuButtonState extends State<AnimatedSortMenuButton> {
   @override
   Widget build(BuildContext context) {
     final tint = widget.tintColor ?? Theme.of(context).colorScheme.primary;
-    final visible = !_menuOpen;
-    final animatedGlyph = AnimatedOpacity(
+    final animatedGlyph = _SortGlyph(
       key: const ValueKey<String>('animated-sort-glyph'),
-      opacity: visible ? 1 : 0,
-      duration: visible ? _showDuration : _hideDuration,
-      curve: visible ? Curves.easeOutCubic : Curves.easeInCubic,
-      child: AnimatedScale(
-        scale: visible ? 1 : 0.88,
-        duration: visible ? _showDuration : _hideDuration,
-        curve: visible ? Curves.easeOutBack : Curves.easeInCubic,
-        child: AnimatedSlide(
-          offset: visible ? Offset.zero : const Offset(0, -0.18),
-          duration: visible ? _showDuration : _hideDuration,
-          curve: visible ? Curves.easeOutCubic : Curves.easeInCubic,
-          child: _glyph(
-            tint,
-            icon: widget.icon,
-            systemImage: widget.systemImage,
-          ),
-        ),
-      ),
+      visible: !_menuOpen,
+      child: _glyph(tint, icon: widget.icon, systemImage: widget.systemImage),
     );
 
     return PopupMenuButton<String>(
@@ -217,4 +197,82 @@ class _SortMenuEntry extends PopupMenuEntry<String> {
 class _SortMenuEntryState extends State<_SortMenuEntry> {
   @override
   Widget build(BuildContext context) => widget.child;
+}
+
+/// Keep the sort trigger's three tracks on a single clock. No ticker is
+/// allocated until the first opening, and the glyph stays out of the tick build.
+class _SortGlyph extends StatefulWidget {
+  const _SortGlyph({super.key, required this.visible, required this.child});
+
+  final bool visible;
+  final Widget child;
+
+  double get opacity => visible ? 1 : 0;
+  double get scale => visible ? 1 : .88;
+  Offset get offset => visible ? Offset.zero : const Offset(0, -.18);
+
+  @override
+  State<_SortGlyph> createState() => _SortGlyphState();
+}
+
+class _SortGlyphState extends State<_SortGlyph>
+    with SingleTickerProviderStateMixin {
+  AnimationController? _clock;
+  Animation<double> _progress = const AlwaysStoppedAnimation(1);
+  Animation<double> _zoom = const AlwaysStoppedAnimation(1);
+  late final _alpha = Tween<double>(begin: widget.opacity, end: widget.opacity);
+  late final _scale = Tween<double>(begin: widget.scale, end: widget.scale);
+  late final _slide = Tween<Offset>(begin: widget.offset, end: widget.offset);
+
+  @override
+  void didUpdateWidget(_SortGlyph oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.visible == oldWidget.visible) return;
+    final visible = widget.visible;
+    final clock = _clock ??= AnimationController(vsync: this);
+    _progress = clock.drive(
+      CurveTween(curve: visible ? Curves.easeOutCubic : Curves.easeInCubic),
+    );
+    _zoom = visible
+        ? clock.drive(CurveTween(curve: Curves.easeOutBack))
+        : _progress;
+    // Like Flutter's implicit transitions, retarget with the incoming curve
+    // when dismissal interrupts the hide or the menu reopens mid-return.
+    _alpha
+      ..begin = _alpha.evaluate(_progress)
+      ..end = widget.opacity;
+    _scale
+      ..begin = _scale.evaluate(_zoom)
+      ..end = widget.scale;
+    _slide
+      ..begin = _slide.evaluate(_progress)
+      ..end = widget.offset;
+    clock
+      ..duration = Duration(milliseconds: visible ? 200 : 160)
+      ..forward(from: 0);
+  }
+
+  @override
+  void dispose() {
+    _clock?.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return FadeTransition(
+      opacity: _progress.drive(_alpha),
+      child: AnimatedBuilder(
+        animation: _progress,
+        child: widget.child,
+        builder: (context, child) => Transform.scale(
+          scale: _scale.evaluate(_zoom),
+          child: FractionalTranslation(
+            translation: _slide.evaluate(_progress),
+            child: child,
+          ),
+        ),
+      ),
+    );
+  }
 }
