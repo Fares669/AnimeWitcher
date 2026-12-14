@@ -105,6 +105,7 @@ class FilterStyleTabBar extends StatelessWidget implements PreferredSizeWidget {
     required this.controller,
     required this.tabs,
     this.isScrollable = true,
+    this.isolateFixedStrip = false,
     this.padding,
     this.labelPadding,
     this.indicatorSize,
@@ -115,6 +116,10 @@ class FilterStyleTabBar extends StatelessWidget implements PreferredSizeWidget {
   final TabController controller;
   final List<Widget> tabs;
   final bool isScrollable;
+
+  /// Opt in for a stretched strip of fixed-height text tabs. Custom,
+  /// scrollable and content-sized tabs keep their intrinsic layout.
+  final bool isolateFixedStrip;
   final EdgeInsetsGeometry? padding;
   final EdgeInsetsGeometry? labelPadding;
   final TabBarIndicatorSize? indicatorSize;
@@ -129,7 +134,7 @@ class FilterStyleTabBar extends StatelessWidget implements PreferredSizeWidget {
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    return TabBar(
+    final bar = TabBar(
       controller: controller,
       isScrollable: isScrollable,
       tabAlignment: !isScrollable
@@ -145,6 +150,31 @@ class FilterStyleTabBar extends StatelessWidget implements PreferredSizeWidget {
       unselectedLabelColor: colors.onSurfaceVariant,
       onTap: onTap,
       tabs: tabs,
+    );
+    if (!isolateFixedStrip ||
+        isScrollable ||
+        tabs.isEmpty ||
+        tabs.any(
+          (tab) =>
+              tab is! FilterStyleTab ||
+              tab.fitLabelHeight ||
+              tab.leading != null ||
+              tab.icon != null,
+        )) {
+      return bar;
+    }
+
+    // Use the Material bar's own height (including its indicator) and
+    // padding. Give animated labels a local build scope and paint boundary
+    // so a swipe does not invalidate the surrounding responsive column.
+    final insets =
+        labelPadding ??
+        TabBarTheme.of(context).labelPadding ??
+        kTabLabelPadding;
+    return SizedBox(
+      height:
+          bar.preferredSize.height + insets.vertical + (padding?.vertical ?? 0),
+      child: RepaintBoundary(child: LayoutBuilder(builder: (_, _) => bar)),
     );
   }
 }

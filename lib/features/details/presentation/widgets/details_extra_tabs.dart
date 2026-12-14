@@ -270,6 +270,7 @@ class _DetailsExtraTabsState extends State<DetailsExtraTabs>
               FilterStyleTabBar(
                 controller: _tabController,
                 isScrollable: false,
+                isolateFixedStrip: true,
                 padding: EdgeInsets.zero,
                 onTap: _notifyTab,
                 tabs: const [

@@ -159,7 +159,80 @@ final class _CountedActor extends Actor {
   }
 }
 
+class _SectionProbe extends SingleChildRenderObjectWidget {
+  const _SectionProbe({required super.child});
+
+  @override
+  _RenderSectionProbe createRenderObject(BuildContext context) =>
+      _RenderSectionProbe();
+}
+
+class _RenderSectionProbe extends RenderProxyBox {
+  int layouts = 0;
+  int paints = 0;
+
+  @override
+  void performLayout() {
+    layouts++;
+    super.performLayout();
+  }
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    paints++;
+    super.paint(context, offset);
+  }
+}
+
 void main() {
+  testWidgets(
+    'sliding extra tabs leaves the surrounding details section idle',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(390, 920));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(
+        _app(
+          SingleChildScrollView(
+            child: _SectionProbe(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const Text('Details'),
+                  DetailsExtraTabs(
+                    similar: const AsyncData([]),
+                    related: const AsyncData([]),
+                    cast: const AsyncData([]),
+                    relatedHasMore: false,
+                    onTabBecameVisible: (_) {},
+                    onAnimeTap: (_) {},
+                    onCharacterTap: (_) {},
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final controller = tester.widget<TabBar>(find.byType(TabBar)).controller!;
+      final section = tester.renderObject<_RenderSectionProbe>(
+        find.byType(_SectionProbe),
+      );
+      await tester.tap(find.byType(Tab).at(1));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 64));
+      final start = controller.animation!.value;
+      final work = (section.layouts, section.paints);
+      for (var i = 0; i < 3; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      expect(controller.animation!.value, inExclusiveRange(start, 1));
+      expect((section.layouts, section.paints), work);
+      await tester.pumpAndSettle();
+      expect(controller.index, detailsExtraRelatedTabIndex);
+    },
+  );
+
   testWidgets('character tab remeasures height for changed text layout', (
     tester,
   ) async {

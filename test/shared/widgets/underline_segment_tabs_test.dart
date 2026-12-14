@@ -4,6 +4,61 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  testWidgets(
+    'fixed strip respects Material insets and leaves tall tabs free',
+    (tester) async {
+      final controller = TabController(length: 2, vsync: tester);
+      addTearDown(controller.dispose);
+
+      Future<double> height(Widget tab, {bool isolate = true}) async {
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: ThemeData(
+              tabBarTheme: const TabBarThemeData(
+                labelPadding: EdgeInsets.symmetric(vertical: 5),
+              ),
+            ),
+            home: Scaffold(
+              body: MediaQuery(
+                data: const MediaQueryData(textScaler: TextScaler.linear(3)),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    FilterStyleTabBar(
+                      controller: controller,
+                      tabs: [
+                        tab,
+                        const FilterStyleTab(label: 'Other'),
+                      ],
+                      isScrollable: false,
+                      isolateFixedStrip: isolate,
+                      padding: const EdgeInsets.symmetric(vertical: 3),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+        return tester.getSize(find.byType(TabBar)).height;
+      }
+
+      const fixed = FilterStyleTab(label: 'الشخصيات');
+      final original = await height(fixed, isolate: false);
+      final bar = tester.widget<TabBar>(find.byType(TabBar));
+      expect(original, bar.preferredSize.height + 10 + 6);
+      expect(await height(fixed), original);
+      for (final tall in const [
+        FilterStyleTab(label: 'الشخصيات', fitLabelHeight: true),
+        SizedBox(height: 126, child: Text('Line one\nLine two')),
+      ]) {
+        final natural = await height(tall, isolate: false);
+        expect(natural, greaterThan(original));
+        expect(await height(tall), natural);
+      }
+    },
+  );
+
   for (final platform in [
     TargetPlatform.windows,
     TargetPlatform.macOS,
