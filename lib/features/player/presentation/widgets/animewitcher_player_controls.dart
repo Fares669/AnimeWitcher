@@ -329,7 +329,11 @@ class AnimeWitcherPlayerControlsState
         ? const SizedBox.shrink()
         : Align(
             alignment: Alignment(feedback.left ? -0.84 : 0.84, 0),
-            child: _buildKickAnimation(feedback.seconds, feedback.left),
+            // On a phone the label can overlap the seek button. Leave
+            // repeat taps (and picture gestures) to the controls beneath.
+            child: IgnorePointer(
+              child: _buildKickAnimation(feedback.seconds, feedback.left),
+            ),
           ),
   );
 

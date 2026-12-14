@@ -151,6 +151,19 @@ class _Series extends _Phases {
   String get currentEpisodeUrl => currentEpisode.url;
 }
 
+class _SeekSpy extends _Series {
+  final jumps = <int>[];
+
+  @override
+  PlayerState build() =>
+      const PlayerState(isSeekable: true, uiPhase: PlaybackUiPhase.idle());
+
+  @override
+  Future<void> seekRelative(Duration amount, {bool fast = false}) async {
+    jumps.add(amount.inSeconds);
+  }
+}
+
 Future<Color> _sample(WidgetTester tester, Offset point) async {
   final frame = tester.renderObject<RenderRepaintBoundary>(find.byKey(_frame));
   final local = frame.globalToLocal(point);
@@ -300,6 +313,49 @@ Future<void> _mount(
 }
 
 void main() {
+  testWidgets(
+    'the inline seek animation passes repeated taps to both buttons',
+    (tester) async {
+      await _prepare(tester);
+      final player = mk.Player(platformPlayer: _InertPlayer());
+      final spy = _SeekSpy();
+      final expanded = ValueNotifier(false);
+      addTearDown(expanded.dispose);
+      try {
+        await _mount(tester, player, spy, expanded: expanded);
+        tester
+            .state<AnimeWitcherPlayerControlsState>(
+              find.byType(AnimeWitcherPlayerControls),
+            )
+            .showControls();
+        await tester.pumpAndSettle();
+        const forward = 'تقديم 10 ثوانٍ';
+        const rewind = 'إرجاع 10 ثوانٍ';
+        expect(find.byTooltip(forward).hitTestable(), findsOneWidget);
+        expect(find.byTooltip(rewind).hitTestable(), findsOneWidget);
+        final offsets = <int>[];
+        for (final step in [10, 10, -10, -10, -10, -10]) {
+          final button = find.byTooltip(step > 0 ? forward : rewind);
+          await tester.tap(button.hitTestable());
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 182));
+          offsets.add(step);
+          expect(spy.jumps, offsets);
+          expect(find.byTooltip(forward).hitTestable(), findsOneWidget);
+          expect(find.byTooltip(rewind).hitTestable(), findsOneWidget);
+        }
+        expect(find.text('-20'), findsOneWidget);
+        await tester.pump(const Duration(milliseconds: 818));
+        expect(find.text('-20'), findsNothing);
+        expect(spy.jumps, offsets);
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await player.dispose();
+      }
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+  );
+
   testWidgets(
     'landscape fullscreen keeps the episode action strip and focus during resize',
     (tester) async {
