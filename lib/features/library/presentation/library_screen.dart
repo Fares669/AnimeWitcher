@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:animewitcher/core/navigation/taskbar_destination.dart';
@@ -45,7 +46,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
   bool _characters = false;
   bool _filterOpen = false;
   ModalRoute<void>? _wideFilterRoute;
-  bool _requestedEntry = false;
+  ValueListenable<TickerModeData>? _entryMode;
   bool _entryScheduled = false;
 
   /// The filter's settings, shared with the phone's shelves.
@@ -55,23 +56,33 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
   void initState() {
     super.initState();
     _prefs = LibraryShelfPrefs(ref.read(storageServiceProvider));
+    _watchForEntry();
   }
 
   @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    if (!TickerMode.valuesOf(context).enabled ||
-        _requestedEntry ||
-        _entryScheduled) {
-      return;
-    }
-    // Shell branches can mount before the user opens this destination.
-    // One coordinator avoids repeating the same entry read after a resize.
+  void activate() {
+    super.activate();
+    if (_entryMode != null) _watchForEntry();
+  }
+
+  // A prebuilt branch needs its first visible frame, not a dependency
+  // that rebuilds the entire shelf every time the user switches tabs.
+  void _watchForEntry() {
+    _entryMode?.removeListener(_scheduleEntry);
+    _entryMode = TickerMode.getValuesNotifier(context)
+      ..addListener(_scheduleEntry);
+    _scheduleEntry();
+  }
+
+  void _scheduleEntry() {
+    if (_entryScheduled || _entryMode?.value.enabled != true) return;
     _entryScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _entryScheduled = false;
-      if (!mounted || !TickerMode.valuesOf(context).enabled) return;
-      _requestedEntry = true;
+      final mode = _entryMode;
+      if (mode == null || !mode.value.enabled) return;
+      mode.removeListener(_scheduleEntry);
+      _entryMode = null;
       final state = ref.read(libraryProvider);
       unawaited(
         ref
@@ -86,6 +97,8 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
 
   @override
   void dispose() {
+    _entryMode?.removeListener(_scheduleEntry);
+    _entryMode = null;
     // Switching shell branches can remove this page without removing
     // showDialog's root overlay. Never pop a newer page to close it.
     _dismissWideFilter();

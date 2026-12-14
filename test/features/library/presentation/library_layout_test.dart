@@ -192,7 +192,16 @@ class _ProjectionLibrary extends Library {
 
 class _EntryCountingLibrary extends Library {
   int entryReads = 0;
+  int countReads = 0;
   final List<(LibraryMediaKind?, LibraryCategory?)> entryScope = [];
+
+  @override
+  Map<LibraryMediaKind, Map<LibraryCategory, int?>> categoryCounts({
+    required bool witanimeAnime,
+  }) {
+    countReads++;
+    return super.categoryCounts(witanimeAnime: witanimeAnime);
+  }
 
   @override
   Future<void> refreshVisibleFromServer({
@@ -739,6 +748,33 @@ void main() {
     visible.value = true;
     await t.pumpAndSettle();
     expect(library.entryReads, 1);
+  });
+
+  testWidgets('a warm wide Library does not recount on visibility alone', (
+    t,
+  ) async {
+    final visible = ValueNotifier(false);
+    addTearDown(visible.dispose);
+    final library = _EntryCountingLibrary();
+    await _pump(
+      t,
+      size: const Size(1280, 860),
+      kind: 'anime',
+      libraryOverride: () => library,
+      routeVisibility: visible,
+    );
+    expect(library.entryReads, 0);
+    visible.value = true;
+    await t.pumpAndSettle();
+    expect(library.entryReads, 1);
+    final reads = library.countReads;
+    expect(reads, greaterThan(0));
+    visible.value = false;
+    await t.pumpAndSettle();
+    visible.value = true;
+    await t.pumpAndSettle();
+    expect(library.entryReads, 1);
+    expect(library.countReads, reads);
   });
 
   testWidgets(
