@@ -164,8 +164,22 @@ class _MangaReaderSettingsPanelState extends State<MangaReaderSettingsPanel> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: <Widget>[
-              _tabs(context),
-              Divider(height: 1, color: _colors.outlineVariant),
+              // Keep tab ink from repainting the sheet and the reader. Include
+              // the divider so the ink surface doesn't clip the ripple at a
+              // fractional tab edge.
+              RepaintBoundary(
+                child: Material(
+                  type: MaterialType.transparency,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      _tabs(context),
+                      Divider(height: 1, color: _colors.outlineVariant),
+                    ],
+                  ),
+                ),
+              ),
               Flexible(
                 child: PageStorage(
                   bucket: _tabStorage,

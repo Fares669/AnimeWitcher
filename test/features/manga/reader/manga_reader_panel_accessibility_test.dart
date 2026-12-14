@@ -261,6 +261,35 @@ void main() {
     );
   });
 
+  testWidgets('the tab splash no longer repaints the settings page', (
+    tester,
+  ) async {
+    await _pump(tester, _panel());
+    final general = keyed('panel-tab-general');
+    await tester.tap(general);
+    await tester.pump();
+    // The underline has settled, but the Material ripple is still active.
+    await tester.pump(const Duration(milliseconds: 180));
+
+    final panel = find.byType(MangaReaderSettingsPanel);
+    final body = find.descendant(
+      of: panel,
+      matching: find.byType(SingleChildScrollView),
+    );
+    final painted = <RenderObject>[];
+    final previousPaint = debugOnProfilePaint;
+    try {
+      debugOnProfilePaint = painted.add;
+      await tester.pump(const Duration(milliseconds: 16));
+    } finally {
+      debugOnProfilePaint = previousPaint;
+    }
+    expect(painted, contains(tester.renderObject(general)));
+    expect(painted, isNot(contains(tester.renderObject(panel))));
+    expect(painted, isNot(contains(tester.renderObject(body))));
+    await tester.pumpAndSettle();
+  });
+
   testWidgets('tab selection follows the visible settings page in semantics', (
     tester,
   ) async {
