@@ -105,11 +105,38 @@ class _AppBranchViewports extends StatelessWidget {
               enabled: index == currentIndex,
               child: Padding(
                 padding: EdgeInsets.only(top: index == home ? 0 : top),
-                child: children[index],
+                child: _BranchMedia(
+                  active: index == currentIndex,
+                  child: children[index],
+                ),
               ),
             ),
           ),
       ],
+    );
+  }
+}
+
+// An on-screen keyboard belongs to the active tab. Leave the other
+// navigators at their normal bottom safe area until they are selected,
+// without suppressing changes to size, theme, or accessibility settings.
+class _BranchMedia extends StatelessWidget {
+  const _BranchMedia({required this.active, required this.child});
+
+  final bool active;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final media = MediaQuery.of(context);
+    return MediaQuery(
+      data: active || media.viewInsets.bottom == 0
+          ? media
+          : media.copyWith(
+              viewInsets: media.viewInsets.copyWith(bottom: 0),
+              padding: media.padding.copyWith(bottom: media.viewPadding.bottom),
+            ),
+      child: child,
     );
   }
 }

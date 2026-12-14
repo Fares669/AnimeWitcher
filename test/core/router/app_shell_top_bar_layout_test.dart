@@ -445,6 +445,19 @@ void main() {
         await _pumpNavigation(tester);
       }
 
+      void expectKeyboardLocalToSearch() {
+        for (final path in pages.keys) {
+          if (path == '/search') continue;
+          final hidden = find.byKey(ValueKey(path), skipOffstage: false);
+          final media = tester
+              .element(hidden)
+              .getInheritedWidgetOfExactType<MediaQuery>()!
+              .data;
+          expect(media.viewInsets.bottom, 0, reason: path);
+          expect(media.padding.bottom, media.viewPadding.bottom, reason: path);
+        }
+      }
+
       if (layout == AppLayoutStyle.sideRail && tablet) {
         const keyboardInsets = <double>[40, 120, 226, 260, 194, 88, 24, 0];
         final rail = find.byType(AppSideRail);
@@ -469,6 +482,7 @@ void main() {
               .getInheritedWidgetOfExactType<MediaQuery>()!
               .data;
           expect(media.viewInsets.bottom, bottom);
+          expectKeyboardLocalToSearch();
           expect(media.size.width, 1280 - AppSideRail.width);
           expect(tester.getSize(pane).height, 860 - bottom);
           expect(tester.state(find.byType(SearchScreen)), same(search));
@@ -508,6 +522,7 @@ void main() {
               .getInheritedWidgetOfExactType<MediaQuery>()!
               .data;
           expect(media.viewInsets.bottom, bottom);
+          expectKeyboardLocalToSearch();
           expect(tester.getRect(dock), dockRect);
           expect(tester.getSize(pane), paneSize);
           expect(tester.state(find.byType(SearchScreen)), same(search));
