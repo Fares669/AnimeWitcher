@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:animewitcher/core/account/animewitcher_character_models.dart';
@@ -379,6 +380,54 @@ void main() {
       expect(await _pixel(tester, spot), [255, 0, 0, 255]);
     },
     variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+  );
+
+  testWidgets(
+    'the borrowed face covers its clip without compounding transforms',
+    (tester) async {
+      final deck = _Deck();
+      await deck.mount(tester, rightAligned: true);
+      await deck.enter(tester);
+
+      RenderTransform checkCover() {
+        final face = tester.renderObject<RenderBox>(_lift);
+        final parent = face.parent! as RenderTransform;
+        final clip = _geometry(tester)!.outerRect;
+        final scale = math.max(
+          clip.width / face.size.width,
+          clip.height / face.size.height,
+        );
+        final center = clip.center - face.size.center(Offset.zero) * scale;
+        final expected = Matrix4.diagonal3Values(scale, scale, 1)
+          ..setTranslationRaw(center.dx, center.dy, 0);
+        final actual = Matrix4.identity();
+        parent.applyPaintTransform(face, actual);
+        expect(actual.storage, orderedEquals(expected.storage));
+        return parent;
+      }
+
+      await tester.pump(const Duration(milliseconds: 30));
+      final projection = checkCover();
+      final layer = projection.debugLayer! as TransformLayer;
+      final initial = layer.transform!;
+      final saved = Matrix4.copy(initial);
+      await tester.pump(const Duration(milliseconds: 30));
+      expect(checkCover(), same(projection));
+      expect(projection.debugLayer, same(layer));
+      expect(initial, saved);
+      expect(layer.transform, isNot(same(initial)));
+      await tester.pumpAndSettle();
+      expect(projection.attached, isFalse);
+      expect(_lift, findsNothing);
+
+      Navigator.of(tester.element(find.byKey(_page))).pop();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(checkCover(), isNot(same(projection)));
+      await tester.pumpAndSettle();
+      expect(_lift, findsNothing);
+      expect(deck.builds, 1);
+    },
   );
 
   testWidgets('a moving projection refreshes layer and hit coordinates', (

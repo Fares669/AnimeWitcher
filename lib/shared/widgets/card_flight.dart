@@ -117,17 +117,18 @@ class _RenderLiftedCard extends RenderBox {
   }
 }
 
-// Only the page translation and uniform scale vary during a flight. Feed
+// Only translation and uniform scale vary on the page and its lifted card. Feed
 // those scalars to the mounted RenderTransform so a moving frame neither
 // allocates a Matrix4 here nor copies one via RenderTransform.transform.
 // Leave clipping, pointer gates and the Navigator's current child intact.
-class _PageProjection extends SingleChildRenderObjectWidget {
-  const _PageProjection({
+class _FlightProjection extends SingleChildRenderObjectWidget {
+  const _FlightProjection({
     required this.x,
     required this.y,
     required this.scale,
     required super.child,
-  }) : super(key: const ValueKey('card-flight-page'));
+    super.key,
+  });
 
   final double x;
   final double y;
@@ -760,17 +761,20 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
           // On a clipped card the artwork extends past the visible slot.
           // A release rebase needs both rectangles, even outside a sliver.
           if (origin.slot != null || interactive) _lastFace = face;
+          final card = source.size;
           final factor = math.max(
-            face.width / source.size.width,
-            face.height / source.size.height,
+            face.width / card.width,
+            face.height / card.height,
           );
-          final at = face.center - source.size.center(Offset.zero) * factor;
-          lift = Positioned.fromRect(
-            rect: Offset.zero & source.size,
-            child: Transform(
-              transform: Matrix4.identity()
-                ..translateByDouble(at.dx, at.dy, 0, 1)
-                ..scaleByDouble(factor, factor, 1, 1),
+          lift = Positioned(
+            left: 0,
+            top: 0,
+            width: card.width,
+            height: card.height,
+            child: _FlightProjection(
+              x: face.left + face.width / 2 - card.width / 2 * factor,
+              y: face.top + face.height / 2 - card.height / 2 * factor,
+              scale: factor,
               child: _liftedCard,
             ),
           );
@@ -792,7 +796,8 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
         clipBehavior: Clip.none,
         children: [
           ?lift,
-          _PageProjection(
+          _FlightProjection(
+            key: const ValueKey('card-flight-page'),
             x: pageX,
             y: pageY,
             scale: pageScale,
