@@ -320,9 +320,18 @@ class AnimeWitcherPlayerControlsState
     _clearSeekFeedback,
     const Duration(seconds: 1),
   );
-  bool _seekOverlayVisible = false;
-  int _seekAccumulatedSeconds = 0;
-  bool _isSeekingLeft = false;
+  // A repeated seek (or the trailing timeout) changes only the kick. The
+  // backend still drives progress independently of this animation.
+  final _seekFeedback = ValueNotifier<({int seconds, bool left})?>(null);
+  late final _seekOverlay = ValueListenableBuilder(
+    valueListenable: _seekFeedback,
+    builder: (_, feedback, _) => feedback == null
+        ? const SizedBox.shrink()
+        : Align(
+            alignment: Alignment(feedback.left ? -0.84 : 0.84, 0),
+            child: _buildKickAnimation(feedback.seconds, feedback.left),
+          ),
+  );
 
   /// Which of fit / zoom / stretch the picture is currently drawn with.
   ///
@@ -700,6 +709,7 @@ class AnimeWitcherPlayerControlsState
     _skipFocusNode.dispose();
     _hideDeadline.cancel();
     _seekOverlayDeadline.cancel();
+    _seekFeedback.dispose();
     _seekAnimController.dispose();
     unawaited(
       FlutterVolumeController.updateShowSystemUI(true)
@@ -1325,31 +1335,19 @@ class AnimeWitcherPlayerControlsState
     required int seconds,
     required Offset tapPosition,
   }) {
-    final signedSeconds = isLeft ? -seconds : seconds;
-    final shouldReset = !_seekOverlayVisible;
-
-    setState(() {
-      if (shouldReset) {
-        _seekAccumulatedSeconds = 0;
-      }
-      _seekAccumulatedSeconds += signedSeconds;
-      _isSeekingLeft = _seekAccumulatedSeconds == 0
-          ? isLeft
-          : _seekAccumulatedSeconds < 0;
-      _tapPosition = tapPosition;
-      _seekOverlayVisible = true;
-    });
-
+    final total =
+        (_seekFeedback.value?.seconds ?? 0) + (isLeft ? -seconds : seconds);
+    _tapPosition = tapPosition;
+    _seekFeedback.value = (
+      seconds: total,
+      left: total == 0 ? isLeft : total < 0,
+    );
     _seekAnimController.forward(from: 0.0);
     _seekOverlayDeadline.restart();
   }
 
   void _clearSeekFeedback() {
-    if (!mounted) return;
-    setState(() {
-      _seekOverlayVisible = false;
-      _seekAccumulatedSeconds = 0;
-    });
+    if (mounted) _seekFeedback.value = null;
   }
 
   void triggerSeek(bool isLeft) {
@@ -2025,13 +2023,8 @@ class AnimeWitcherPlayerControlsState
 
   String _formatDuration(Duration duration) => formatPlayerDuration(duration);
 
-  Widget _buildKickAnimation() {
-    final absoluteSeconds = _seekAccumulatedSeconds.abs();
-    final label = _seekAccumulatedSeconds > 0
-        ? '+$absoluteSeconds'
-        : _seekAccumulatedSeconds < 0
-        ? '-$absoluteSeconds'
-        : '0';
+  Widget _buildKickAnimation(int seconds, bool left) {
+    final label = seconds > 0 ? '+$seconds' : '$seconds';
 
     return FadeTransition(
       opacity: _seekFade,
@@ -2040,7 +2033,7 @@ class AnimeWitcherPlayerControlsState
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            if (_isSeekingLeft)
+            if (left)
               const Icon(
                 LucideIcons200.chevronsLeft,
                 color: Colors.white,
@@ -2057,7 +2050,7 @@ class AnimeWitcherPlayerControlsState
                 shadows: HotstarPlayerStyle.glyphShadows,
               ),
             ),
-            if (!_isSeekingLeft)
+            if (!left)
               const Icon(
                 LucideIcons200.chevronsRight,
                 color: Colors.white,
@@ -2428,20 +2421,7 @@ class AnimeWitcherPlayerControlsState
                   bareSpinner: widget.hasEpisodePage,
                 ),
 
-                // Seek kick animation â a single Align (no nested Stack):
-                // ~8% in from the seeking edge, ~45% down from the top.
-                // The transitions update themselves on each tick. Keep
-                // their label and layout from rebuilding until the seek
-                // feedback changes or its timer clears it.
-                _seekOverlayVisible
-                    ? Align(
-                        alignment: Alignment(
-                          _isSeekingLeft ? -0.84 : 0.84,
-                          0.0,
-                        ),
-                        child: _buildKickAnimation(),
-                      )
-                    : const SizedBox.shrink(),
+                _seekOverlay,
 
                 // OSD and volume overlay â only this subtree rebuilds on handler changes
                 inlinePortrait ? _episodeOsd : _osdOverlay,
