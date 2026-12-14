@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
@@ -32,6 +33,7 @@ import 'package:lucide_icons_flutter/lucide_icons_200.dart';
 import 'package:media_kit/media_kit.dart' as mk;
 
 import '../../../../support/arabic_surface_capture.dart';
+import '../../../../support/debug_shots.dart';
 import '../../../../support/memory_storage_service.dart';
 import '../../../../support/player_ui_fonts.dart';
 
@@ -252,37 +254,55 @@ Future<void> _mount(
   bool fullscreen = false,
   Locale locale = const Locale('ar'),
   _LevelDisplay? levels,
+  ui.Image? artwork,
 }) async {
   final theme = AppTheme.createDarkTheme(null);
   final service = PlayerPlatformService(nativePip: false);
   if (expanded != null) {
     service.setEpisodePageOrientation(fullscreen: expanded.value);
   }
-  Widget frame(bool full) => RepaintBoundary(
-    key: _frame,
-    child: ColoredBox(
-      color: _still,
-      child: PlayerLtr(
-        child: AnimeWitcherPlayerControls(
-          player: player,
-          title: expanded != null ? 'مدينة النجوم' : null,
-          platformService: service,
-          episodePlaybackError: error,
-          waitingForEpisodeFrame: waiting,
-          episodeFullscreen: full,
-          onBackPointer: onBack ?? () {},
-          onResize: onResize,
-          onToggleEpisodeFullscreen: () {
-            onToggle?.call();
-            if (expanded != null) {
-              expanded.value = !full;
-              service.setEpisodePageOrientation(fullscreen: !full);
-            }
-          },
-        ),
+  Widget frame(bool full) {
+    final chrome = PlayerLtr(
+      child: AnimeWitcherPlayerControls(
+        player: player,
+        title: expanded != null ? 'مدينة النجوم' : null,
+        platformService: service,
+        episodePlaybackError: error,
+        waitingForEpisodeFrame: waiting,
+        episodeFullscreen: full,
+        onBackPointer: onBack ?? () {},
+        onResize: onResize,
+        onToggleEpisodeFullscreen: () {
+          onToggle?.call();
+          if (expanded != null) {
+            expanded.value = !full;
+            service.setEpisodePageOrientation(fullscreen: !full);
+          }
+        },
       ),
-    ),
-  );
+    );
+    return RepaintBoundary(
+      key: _frame,
+      child: ColoredBox(
+        color: artwork == null ? _still : Colors.black,
+        child: artwork == null
+            ? chrome
+            : Stack(
+                fit: StackFit.expand,
+                children: [
+                  Center(
+                    child: AspectRatio(
+                      aspectRatio: 16 / 9,
+                      child: RawImage(image: artwork, fit: BoxFit.cover),
+                    ),
+                  ),
+                  chrome,
+                ],
+              ),
+      ),
+    );
+  }
+
   await tester.pumpWidget(
     ProviderScope(
       overrides: [
@@ -339,6 +359,145 @@ Future<void> _mount(
 }
 
 void main() {
+  for (final locale in [const Locale('ar'), const Locale('en')]) {
+    testWidgets('the portrait skip follows the lower right strip ($locale)', (
+      tester,
+    ) async {
+      await _prepare(tester);
+      const size = Size(428, 926);
+      const insets = FakeViewPadding(top: 47, bottom: 34);
+      tester.view
+        ..physicalSize = size
+        ..padding = insets
+        ..viewPadding = insets;
+
+      final backend = _InertPlayer()..tick(18);
+      final player = mk.Player(platformPlayer: backend);
+      final spy = _SeekSpy();
+      final expanded = ValueNotifier(false);
+      final levels = _LevelDisplay();
+      addTearDown(expanded.dispose);
+      final artwork = debugShotDirectory() == null
+          ? null
+          : await tester.runAsync(() async {
+              final bytes = await File(
+                'assets/images/subtitles_preview_background.jpg',
+              ).readAsBytes();
+              final codec = await ui.instantiateImageCodec(
+                bytes,
+                targetWidth: 860,
+              );
+              try {
+                return (await codec.getNextFrame()).image;
+              } finally {
+                codec.dispose();
+              }
+            });
+      try {
+        await _mount(
+          tester,
+          player,
+          spy,
+          expanded: expanded,
+          levels: levels,
+          locale: locale,
+          artwork: artwork,
+        );
+        spy.autoSucceeded();
+        spy.showCues();
+        await tester.pump();
+        final controls = tester.state<AnimeWitcherPlayerControlsState>(
+          find.byType(AnimeWitcherPlayerControls),
+        );
+        controls.showControls();
+        await tester.pumpAndSettle();
+        backend.tick(65);
+        await tester.pump();
+        await tester.pump();
+        await tester.pumpAndSettle();
+
+        final skip = find.byType(SkipPill);
+        Rect assertTargets() {
+          final cue = tester.getRect(skip);
+          final frame = tester.getRect(find.byKey(_frame));
+          final footer = tester.getRect(find.byType(PlayerProgressBar));
+          expect(skip.hitTestable(), findsOneWidget);
+          expect(cue.intersect(frame), cue);
+          expect(
+            cue.top,
+            greaterThan(
+              tester.getCenter(find.byType(PlayerPlayPauseButton)).dy,
+            ),
+          );
+          expect(cue.right, inInclusiveRange(size.width - 30, size.width - 8));
+          expect(cue.height, greaterThanOrEqualTo(48));
+          expect(cue.bottom, lessThanOrEqualTo(footer.top + 1));
+          for (final other in [
+            find.byType(PlayerSeekButton).first,
+            find.byType(PlayerSeekButton).last,
+            find.byKey(_fullscreen),
+            find.byKey(_gear),
+          ]) {
+            expect(
+              cue.overlaps(tester.getRect(other)),
+              isFalse,
+              reason: '$other',
+            );
+          }
+          return cue;
+        }
+
+        final inline = assertTargets();
+        await captureArabicSurface(
+          tester,
+          _frame,
+          'skip-inline-${locale.languageCode}',
+        );
+        controls.hideControls();
+        await tester.pumpAndSettle();
+        expect(skip.hitTestable(), findsOneWidget);
+        expect(tester.getRect(skip), inline);
+        controls.showControls();
+        await tester.pumpAndSettle();
+
+        levels.showLevel(true);
+        await tester.pump();
+        expect(find.byType(HotstarEdgeRail), findsOneWidget);
+        expect(skip.hitTestable(), findsNothing);
+        levels.dismissOSD();
+        await tester.pumpAndSettle();
+        expect(assertTargets(), inline);
+
+        await tester.tap(find.byKey(_fullscreen).hitTestable());
+        await tester.pump();
+        for (final ms in [0, 16, 16, 32, 32, 64, 250]) {
+          await tester.pump(Duration(milliseconds: ms));
+          assertTargets();
+        }
+        final full = assertTargets();
+        debugPrint('SKIP_TARGETS $locale inline=$inline full=$full');
+        expect(full.top, greaterThan((size.height + size.width * 9 / 16) / 2));
+        await captureArabicSurface(
+          tester,
+          _frame,
+          'skip-full-${locale.languageCode}',
+        );
+        await tester.tap(skip);
+        await tester.pump();
+        expect(spy.skips, [const Duration(seconds: 80)]);
+
+        await tester.tap(find.byKey(_fullscreen).hitTestable());
+        await tester.pumpAndSettle();
+        expect(assertTargets(), inline);
+        expect(tester.takeException(), isNull);
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await player.dispose();
+        artwork?.dispose();
+      }
+    }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+  }
+
   for (final size in [const Size(844, 390), const Size(390, 844)]) {
     testWidgets('the expanded skip cue never takes the seek line at $size', (
       tester,

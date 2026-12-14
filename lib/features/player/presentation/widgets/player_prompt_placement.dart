@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import '../../../../shared/widgets/app_back_button.dart';
+import 'episode_chrome_motion.dart';
 import 'hotstar_player_style.dart';
 
 /// Where the prompt should sit vertically.
@@ -63,7 +64,9 @@ class PlayerPromptPlacement extends StatelessWidget {
 /// be growing when the chrome changes; a fixed top/bottom inset can squeeze
 /// a live button to zero. Use layout, not a rebuild on each animation tick.
 class EpisodeCueSlot extends SingleChildLayoutDelegate {
-  const EpisodeCueSlot(this.viewport, this.safe, this.headerWidth);
+  const EpisodeCueSlot(this.viewport, this.safe, this.headerWidth, this.motion);
+  final EpisodeChromeMotion? motion;
+  static const _cueHeight = 48.0;
   final Size viewport;
   final EdgeInsets safe;
   final double? headerWidth;
@@ -71,6 +74,7 @@ class EpisodeCueSlot extends SingleChildLayoutDelegate {
   static const _afterBack =
       AppBackButton.artworkInset + AppBackButton.defaultSize + 12;
   bool get _landscape => viewport.width > viewport.height;
+  bool get useResponsiveLabel => !_landscape;
 
   // The smallest portrait keeps its two-line inline button throughout
   // expansion. Even a 48dp cue reaches the top of Play in the first frame.
@@ -80,7 +84,48 @@ class EpisodeCueSlot extends SingleChildLayoutDelegate {
   bool get useHeaderStyle => headerWidth != null || useCorner;
   double? get expandedWidth => useHeaderStyle ? null : _bounds(viewport).width;
 
+  /// The boundary of the lower-right portrait strip, above the controls.
+  /// During expansion the bottom bar shares a line with the utility buttons
+  /// until the full chrome settles. Use the same safe-area interpolation as
+  /// the bar while the actual picture constraint changes.
+  Rect? _portraitBottomBounds(Size size) {
+    if (_landscape) return null;
+    final inline = headerWidth != null;
+    final progress = motion?.progress;
+    final t = progress == null
+        ? (inline ? 0.0 : 1.0)
+        : Curves.easeInOut.transform(progress.value);
+    final bottomSafe = progress != null
+        ? motion!.insets.bottom * t
+        : inline
+        ? 0.0
+        : safe.bottom;
+    // The inline strip contains a 60dp utility target + 4dp terminal padding.
+    // The expanded slot also leaves space for the separate timeline and
+    // both utility rows at narrow widths.
+    const inlineFooter = 66.0;
+    const expandedFooter = 180.0;
+    final footer = inlineFooter + (expandedFooter - inlineFooter) * t;
+    final bottom = size.height - bottomSafe - footer;
+    final center = (size.height - (inline || progress != null ? 12 : 0)) / 2;
+    final belowTransport = bottom - _cueHeight >= center + 34;
+    // The touch transport reaches 147dp right of the center when inline,
+    // or 157dp with full-sized Play. Let the cue sit alongside Forward
+    // where it can't fit below; preserve a full 48dp target beside it.
+    final right =
+        size.width -
+        (belowTransport
+            ? math.max(12.0 + 8 * t, safe.right + 8)
+            : math.max(8.0, safe.right + 8));
+    final left = belowTransport
+        ? math.max(safe.left + 12, size.width * .42)
+        : size.width / 2 + (inline ? 148 : 158);
+    if (bottom < _cueHeight || right - left < 48) return null;
+    return Rect.fromLTRB(left, bottom - _cueHeight, right, bottom);
+  }
+
   Rect _bounds(Size size) {
+    if (_portraitBottomBounds(size) case final bounds?) return bounds;
     if (headerWidth case final width?) {
       // Preserve the inline header. On small 16:9 screens Play reaches
       // into the row; keep its 86dp target and a focus margin clear.
@@ -130,7 +175,9 @@ class EpisodeCueSlot extends SingleChildLayoutDelegate {
   @override
   Offset getPositionForChild(Size size, Size childSize) {
     final slot = _bounds(size);
-    final y = headerWidth != null
+    final y = _portraitBottomBounds(size) != null
+        ? slot.bottom - childSize.height
+        : headerWidth != null
         ? slot.center.dy - childSize.height / 2
         : _landscape
         ? slot.bottom - childSize.height
@@ -142,5 +189,7 @@ class EpisodeCueSlot extends SingleChildLayoutDelegate {
   bool shouldRelayout(EpisodeCueSlot oldDelegate) =>
       oldDelegate.viewport != viewport ||
       oldDelegate.safe != safe ||
-      oldDelegate.headerWidth != headerWidth;
+      oldDelegate.headerWidth != headerWidth ||
+      oldDelegate.motion?.insets != motion?.insets ||
+      oldDelegate.motion?.progress != motion?.progress;
 }

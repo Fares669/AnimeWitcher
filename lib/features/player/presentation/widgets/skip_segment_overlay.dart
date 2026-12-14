@@ -10,7 +10,9 @@ import 'package:video_view/video_view.dart' as vv;
 import '../../../../l10n/generated/app_localizations.dart';
 import '../../../skip/data/skip_service.dart';
 import '../player_controller.dart';
+import '../player_gesture_handler.dart';
 import '../../../settings/presentation/player_settings_provider.dart';
+import 'episode_chrome_motion.dart';
 import 'episode_startup_artwork.dart';
 import 'player_prompt_placement.dart';
 import 'player_key_activation.dart';
@@ -315,65 +317,88 @@ class _SkipSegmentOverlayState extends ConsumerState<SkipSegmentOverlay> {
               size.width
         : null;
     final slot = widget.inEpisodeHeader || (widget.touchEpisode && isCompact)
-        ? EpisodeCueSlot(size, MediaQuery.viewPaddingOf(context), headerWidth)
+        ? EpisodeCueSlot(
+            size,
+            MediaQuery.viewPaddingOf(context),
+            headerWidth,
+            EpisodeChromeMotion.maybeOf(context),
+          )
         : null;
+    final cue = AnimatedSwitcher(
+      duration: MediaQuery.disableAnimationsOf(context)
+          ? Duration.zero
+          : const Duration(milliseconds: 300),
+      layoutBuilder: (current, previous) => Stack(
+        alignment: Alignment.centerRight,
+        children: [
+          // When a new action appears, release the previous widget before
+          // attaching the same borrowed focus node. Only a disappearing
+          // pill needs a visual tail, and it must not react to input.
+          if (activeSegment == null)
+            for (final fading in previous)
+              IgnorePointer(
+                child: ExcludeSemantics(child: ExcludeFocus(child: fading)),
+              ),
+          if (current != null) current,
+        ],
+      ),
+      switchInCurve: Curves.easeOut,
+      switchOutCurve: Curves.easeIn,
+      transitionBuilder: (child, animation) {
+        return FadeTransition(
+          opacity: animation,
+          child: SlideTransition(
+            position: Tween<Offset>(
+              begin: Offset(slot != null ? .05 : .15, 0),
+              end: Offset.zero,
+            ).animate(animation),
+            child: child,
+          ),
+        );
+      },
+      // Only the real cue needs a transition. An empty widget here would
+      // tick a second fade and slide on exit, then retain the idle layer.
+      child: activeSegment != null
+          ? KeyedSubtree(
+              // Switch transitions only between action-present and empty.
+              // Replacing an active section first unmounts its button.
+              key: const ValueKey('skip_present'),
+              child: SkipPill(
+                key: ValueKey('skip_${activeSegment.type.name}'),
+                label: _labelForType(
+                  activeSegment.type,
+                  AppLocalizations.of(context)!,
+                ),
+                focusNode: _focusNode,
+                isTv: widget.isTv,
+                isCompact: isCompact,
+                controlsVisible: widget.controlsVisible,
+                episodeSlot: slot,
+                onPressed: () => _handleSkip(activeSegment),
+              ),
+            )
+          : null,
+    );
+    // The level rail and swipe readout are transient overlays, not a second
+    // set of buttons over the lower cue. Keep the same active cue mounted.
+    final gestureOwnsPicture =
+        slot != null &&
+        size.width < size.height &&
+        ref.watch(
+          playerGestureHandlerProvider.select(
+            (state) =>
+                state.swipeSeekValue != null ||
+                (state.showOSD && state.osdValue != null),
+          ),
+        );
     return PlayerPromptPlacement(
       isTv: widget.isTv,
       episodeSlot: slot,
-      child: AnimatedSwitcher(
-        duration: MediaQuery.disableAnimationsOf(context)
-            ? Duration.zero
-            : const Duration(milliseconds: 300),
-        layoutBuilder: (current, previous) => Stack(
-          alignment: Alignment.centerRight,
-          children: [
-            // When a new action appears, release the previous widget before
-            // attaching the same borrowed focus node. Only a disappearing
-            // pill needs a visual tail, and it must not react to input.
-            if (activeSegment == null)
-              for (final fading in previous)
-                IgnorePointer(
-                  child: ExcludeSemantics(child: ExcludeFocus(child: fading)),
-                ),
-            if (current != null) current,
-          ],
-        ),
-        switchInCurve: Curves.easeOut,
-        switchOutCurve: Curves.easeIn,
-        transitionBuilder: (child, animation) {
-          return FadeTransition(
-            opacity: animation,
-            child: SlideTransition(
-              position: Tween<Offset>(
-                begin: Offset(slot != null ? .05 : .15, 0),
-                end: Offset.zero,
-              ).animate(animation),
-              child: child,
-            ),
-          );
-        },
-        // Only the real cue needs a transition. An empty widget here would
-        // tick a second fade and slide on exit, then retain the idle layer.
-        child: activeSegment != null
-            ? KeyedSubtree(
-                // Switch transitions only between action-present and empty.
-                // Replacing an active section first unmounts its button.
-                key: const ValueKey('skip_present'),
-                child: SkipPill(
-                  key: ValueKey('skip_${activeSegment.type.name}'),
-                  label: _labelForType(
-                    activeSegment.type,
-                    AppLocalizations.of(context)!,
-                  ),
-                  focusNode: _focusNode,
-                  isTv: widget.isTv,
-                  isCompact: isCompact,
-                  controlsVisible: widget.controlsVisible,
-                  episodeSlot: slot,
-                  onPressed: () => _handleSkip(activeSegment),
-                ),
-              )
-            : null,
+      child: Visibility(
+        visible: !gestureOwnsPicture,
+        maintainState: true,
+        maintainAnimation: true,
+        child: cue,
       ),
     );
   }
@@ -410,40 +435,66 @@ class SkipPill extends StatelessWidget {
         : const Duration(milliseconds: 150);
 
     final inEpisodeHeader = episodeSlot?.useHeaderStyle ?? false;
-    final corner = episodeSlot?.useCorner ?? false;
     final expandedWidth = episodeSlot?.expandedWidth;
-    final narrow = expandedWidth != null && expandedWidth < 140;
-    final text = Text(
-      corner ? label.replaceFirst(' ', '\n') : label,
-      semanticsLabel: corner ? label : null,
-      textAlign: corner || narrow ? TextAlign.center : null,
-      textDirection: Bidi.startsWithRtl(label)
-          ? TextDirection.rtl
-          : TextDirection.ltr,
-      style: TextStyle(
-        color: Colors.white,
-        fontSize: isCompact ? 13 : 15,
-        fontWeight: FontWeight.w800,
-      ),
-    );
-    final Widget message;
-    if (expandedWidth case final width?) {
-      // Wrap before shrinking. Even a large localized label must not reach
-      // the scrub target or push the action behind the centered transport.
-      // Deduct the ring, padding and (unless narrow) the decorative icon.
-      final available = width - (narrow ? 10 : 56);
-      message = FittedBox(
-        fit: BoxFit.scaleDown,
-        child: ConstrainedBox(
-          constraints: BoxConstraints(maxWidth: math.max(104, available)),
-          child: text,
+    Widget content({required bool corner}) {
+      final narrow = expandedWidth != null && expandedWidth < 140;
+      final text = Text(
+        corner ? label.replaceFirst(' ', '\n') : label,
+        semanticsLabel: corner ? label : null,
+        textAlign: corner || narrow ? TextAlign.center : null,
+        textDirection: Bidi.startsWithRtl(label)
+            ? TextDirection.rtl
+            : TextDirection.ltr,
+        style: TextStyle(
+          color: Colors.white,
+          fontSize: isCompact ? 13 : 15,
+          fontWeight: FontWeight.w800,
         ),
       );
-    } else {
-      message = inEpisodeHeader
-          ? FittedBox(fit: BoxFit.scaleDown, child: text)
-          : text;
+      final Widget message;
+      if (corner || inEpisodeHeader) {
+        message = FittedBox(fit: BoxFit.scaleDown, child: text);
+      } else if (expandedWidth case final width?) {
+        // Wrap before shrinking. Deduct the ring, padding and (unless
+        // narrow) the decorative icon from the available width.
+        final available = width - (narrow ? 10 : 56);
+        message = FittedBox(
+          fit: BoxFit.scaleDown,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxWidth: math.max(104, available)),
+            child: text,
+          ),
+        );
+      } else {
+        message = text;
+      }
+      return Padding(
+        padding: inEpisodeHeader || narrow || corner
+            ? EdgeInsets.symmetric(
+                horizontal: corner || narrow ? 4 : 10,
+                vertical: 4,
+              )
+            : EdgeInsets.symmetric(
+                horizontal: isCompact ? 14 : 18,
+                vertical: 8,
+              ),
+        child: corner || narrow
+            ? message
+            : Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(
+                    Icons.skip_next_rounded,
+                    color: Colors.white,
+                    size: 20,
+                  ),
+                  SizedBox(width: isCompact ? 6 : 8),
+                  Flexible(child: message),
+                ],
+              ),
+      );
     }
+
     return FocusTraversalGroup(
       child: Focus(
         focusNode: focusNode,
@@ -504,33 +555,17 @@ class SkipPill extends StatelessWidget {
                       child: ConstrainedBox(
                         constraints: BoxConstraints(
                           minHeight: buttonHeight,
-                          minWidth: inEpisodeHeader ? 48 : 0,
+                          minWidth: episodeSlot != null ? 48 : 0,
                         ),
-                        child: Padding(
-                          padding: inEpisodeHeader || narrow
-                              ? EdgeInsets.symmetric(
-                                  horizontal: corner || narrow ? 4 : 10,
-                                  vertical: 4,
-                                )
-                              : EdgeInsets.symmetric(
-                                  horizontal: isCompact ? 14 : 18,
-                                  vertical: 8,
+                        child: episodeSlot?.useResponsiveLabel ?? false
+                            ? LayoutBuilder(
+                                builder: (context, bounds) => content(
+                                  corner:
+                                      bounds.maxWidth < 100 ||
+                                      (episodeSlot?.useCorner ?? false),
                                 ),
-                          child: corner || narrow
-                              ? message
-                              : Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    const Icon(
-                                      Icons.skip_next_rounded,
-                                      color: Colors.white,
-                                      size: 20,
-                                    ),
-                                    SizedBox(width: isCompact ? 6 : 8),
-                                    Flexible(child: message),
-                                  ],
-                                ),
-                        ),
+                              )
+                            : content(corner: episodeSlot?.useCorner ?? false),
                       ),
                     ),
                   ),
