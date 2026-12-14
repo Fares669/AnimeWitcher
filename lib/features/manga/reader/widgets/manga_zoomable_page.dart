@@ -9,6 +9,17 @@ import '../manga_reader_settings.dart';
 class MangaZoomNavigationController extends ChangeNotifier {
   _MangaZoomablePageState? _state;
 
+  /// A retained picture must not carry a pending zoom or wheel gesture
+  /// back into view when the user immediately turns the other way.
+  bool get canLeaveAtRest {
+    final state = _state;
+    return state != null &&
+        state._controller.value.isIdentity() &&
+        !state._animationController.isAnimating &&
+        state._lastWheelTurn == null &&
+        state._doubleTapDetails == null;
+  }
+
   bool tryPan({required bool forward, required bool rtl}) {
     final state = _state;
     if (state == null) return false;

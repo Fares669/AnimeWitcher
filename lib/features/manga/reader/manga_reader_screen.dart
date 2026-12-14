@@ -139,6 +139,7 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
   bool _readerScrolling = false;
   int _scrollStateGeneration = 0;
   bool _tapBeganWhileScrolling = false;
+  int _pagePointers = 0;
   bool _autoScrollRunning = false;
   bool _showNavigationOverlay = false;
   bool _flashVisible = false;
@@ -923,23 +924,31 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
     });
   }
 
-  void _jumpToPage(int index) {
+  void _jumpToPage(int index, {bool turn = false}) {
     if (_controller.pages.isEmpty) return;
     final page = index.clamp(0, _controller.pages.length - 1).toInt();
     // The scrubber and a tap at a book boundary can target the current
     // page. Recreating it would discard zoom, pan and already decoded tiles.
-    if (page == _controller.pageIndex) return;
+    final from = _controller.pageIndex;
+    if (page == from) return;
     _controller.setPageIndex(
       page,
       autoReadDuplicateChapters: ref
           .read(mangaReaderSettingsProvider)
           .autoReadDuplicateChapters,
     );
+    // A key press during a pinch must dispose the old gesture recognizer:
+    // its remaining pointer updates could otherwise zoom a hidden page.
+    if (turn &&
+        _pagePointers == 0 &&
+        _splitNavigator.jumpIfReady(_controller.pages, from, page)) {
+      return;
+    }
     setState(() => _readerEpoch++);
   }
 
-  void _previousPage() => _jumpToPage(_controller.pageIndex - 1);
-  void _nextPage() => _jumpToPage(_controller.pageIndex + 1);
+  void _previousPage() => _jumpToPage(_controller.pageIndex - 1, turn: true);
+  void _nextPage() => _jumpToPage(_controller.pageIndex + 1, turn: true);
 
   void _navigateReaderPage({
     required bool forward,
@@ -2445,8 +2454,11 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
                         onPointerDown: (_) {
                           // Judged at pointer-down: touching a moving page
                           // stops it, so by tap-up it is no longer moving.
+                          _pagePointers++;
                           _tapBeganWhileScrolling = _readerScrolling;
                         },
+                        onPointerUp: (_) => _pagePointers--,
+                        onPointerCancel: (_) => _pagePointers--,
                         child: GestureDetector(
                           key: const ValueKey<String>(
                             'manga-reader-image-actions-gesture',

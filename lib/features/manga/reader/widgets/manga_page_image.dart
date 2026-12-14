@@ -61,6 +61,14 @@ ImageProvider<Object> _providerForMangaPage(MangaPage page, File? file) {
         );
 }
 
+/// Queries the current base tiles of mounted, local paged images only.
+/// Does not retain images, acquire decoders, or listen for tile updates.
+class MangaReadyPages {
+  final _views = Map<MangaPage, SubsamplingScaleImageViewController>.identity();
+
+  bool contains(MangaPage page) => _views[page]?.hasBaseLayer ?? false;
+}
+
 class MangaPageImage extends StatefulWidget {
   const MangaPageImage({
     super.key,
@@ -70,6 +78,7 @@ class MangaPageImage extends StatefulWidget {
     this.settings = const MangaReaderSettings(),
     this.onImageSize,
     this.onLoadSettled,
+    this.readyPages,
     this.sourceRect,
     this.retainDecodedTiles = true,
     this.suspendDistantLocalGif = false,
@@ -81,6 +90,7 @@ class MangaPageImage extends StatefulWidget {
   final MangaReaderSettings settings;
   final ValueChanged<Size>? onImageSize;
   final VoidCallback? onLoadSettled;
+  final MangaReadyPages? readyPages;
   final Rect? sourceRect;
   final bool retainDecodedTiles;
 
@@ -107,6 +117,16 @@ class _MangaPageImageState extends State<MangaPageImage> {
   File? _localFile;
   late bool _useSubsampling;
   bool _keepLocalGifExtent = false;
+  SubsamplingScaleImageViewController? _view;
+
+  void _releaseView(MangaPageImage owner) {
+    final view = _view;
+    if (view == null) return;
+    final views = owner.readyPages!._views;
+    if (views[owner.page] == view) views.remove(owner.page);
+    view.dispose();
+    _view = null;
+  }
 
   @override
   void initState() {
@@ -150,6 +170,10 @@ class _MangaPageImageState extends State<MangaPageImage> {
   @override
   void didUpdateWidget(covariant MangaPageImage oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.page, widget.page) ||
+        oldWidget.readyPages != widget.readyPages) {
+      _releaseView(oldWidget);
+    }
     if (oldWidget.page.imageUrl != widget.page.imageUrl ||
         !mapEquals(oldWidget.page.headers, widget.page.headers)) {
       _updateSource();
@@ -240,6 +264,7 @@ class _MangaPageImageState extends State<MangaPageImage> {
 
   @override
   void dispose() {
+    _releaseView(widget);
     _stopListeningForImageSize();
     super.dispose();
   }
@@ -333,7 +358,14 @@ class _MangaPageImageState extends State<MangaPageImage> {
       }
 
       if (widget.expand) {
+        final pages = widget.readyPages;
+        if (pages != null && localFile != null && _view == null) {
+          final view = SubsamplingScaleImageViewController();
+          pages._views[widget.page] = view;
+          _view = view;
+        }
         image = SubsamplingScaleImageView(
+          controller: _view,
           key: ValueKey<String>(
             'reader-subsampling-${widget.page.imageUrl}-$_retryEpoch',
           ),

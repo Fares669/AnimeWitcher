@@ -591,6 +591,196 @@ void main() {
     });
   });
 
+  group('instant offline page turns', () {
+    Finder image(int index) => find.byWidgetPredicate(
+      (w) => w is MangaPageImage && w.page.index == index,
+      skipOffstage: false,
+    );
+
+    Object? baseTile(WidgetTester tester, int index) {
+      final view = find.descendant(
+        of: image(index),
+        matching: find.byType(
+          SubsamplingImageRenderWidget,
+          skipOffstage: false,
+        ),
+        skipOffstage: false,
+      );
+      if (view.evaluate().isEmpty) return null;
+      final engine = tester
+          .widget<SubsamplingImageRenderWidget>(view)
+          .tilingEngine;
+      return engine.isBaseLayerReady() ? engine.baseTiles.first.image : null;
+    }
+
+    Future<Object> waitForPage(WidgetTester tester, int index) async {
+      for (var i = 0; i < 100; i++) {
+        final tile = baseTile(tester, index);
+        if (tile != null) return tile;
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 8)),
+        );
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      throw TestFailure('Page $index did not finish decoding');
+    }
+
+    testWidgets(
+      'an edge tap and reverse key display the actual warm tiles immediately',
+      (tester) async {
+        await _pumpReader(
+          tester,
+          MangaReaderMode.pagedRtl,
+          flashOnPageChange: true,
+        );
+        final first = await waitForPage(tester, 0);
+        final second = await waitForPage(tester, 1);
+        final viewport = tester.state(find.byType(PageView));
+        final canvas = tester.getRect(find.byType(MangaReaderScreen));
+        final flash = find.byWidgetPredicate(
+          (w) =>
+              w is AnimatedOpacity &&
+              w.child is ColoredBox &&
+              (w.child as ColoredBox).color == Colors.black,
+        );
+        await tester.tapAt(Offset(canvas.left + 24, canvas.center.dy));
+        await tester.pump(const Duration(milliseconds: 350));
+        expect(_page(tester), 1);
+        expect(tester.state(find.byType(PageView)), same(viewport));
+        expect(tester.getRect(image(1)), canvas);
+        expect(baseTile(tester, 1), same(second));
+        expect(tester.widget<AnimatedOpacity>(flash).opacity, 0);
+        _expectBars(tester, visible: true);
+
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+        await tester.pump();
+        expect(_page(tester), 0);
+        expect(tester.getRect(image(0)), canvas);
+        expect(baseTile(tester, 0), same(first));
+        expect(tester.widget<AnimatedOpacity>(flash).opacity, 0);
+        _expectBars(tester, visible: true);
+        await _settleTap(tester);
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+
+    testWidgets(
+      'a key turn cannot leave two held pointers zooming a hidden page',
+      (tester) async {
+        await _pumpReader(
+          tester,
+          MangaReaderMode.pagedLtr,
+          navigateToPan: false,
+        );
+        await waitForPage(tester, 1);
+        final center = tester.getCenter(find.byType(MangaReaderScreen));
+        const gap = Offset(60, 0);
+        final a = await tester.startGesture(center - gap, pointer: 1);
+        final b = await tester.startGesture(center + gap, pointer: 2);
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+        await tester.pump();
+        expect(_page(tester), 1);
+        for (var i = 0; i < 6; i++) {
+          await a.moveBy(const Offset(-10, 0));
+          await b.moveBy(const Offset(10, 0));
+          await tester.pump(const Duration(milliseconds: 15));
+        }
+        await a.up();
+        await b.up();
+        await _settleTap(tester);
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+        await _settleTap(tester);
+        expect(_page(tester), 0);
+        expect(_zoom(tester, MangaReaderMode.pagedLtr), 1);
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+
+    testWidgets(
+      'disabling landscape zoom clears a previously enlarged neighbor on entry',
+      (tester) async {
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        final container = await _pumpReader(
+          tester,
+          MangaReaderMode.pagedLtr,
+          wideFirst: true,
+        );
+        await waitForPage(tester, 0);
+        await waitForPage(tester, 1);
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+        await tester.pump();
+        final notifier = container.read(mangaReaderSettingsProvider.notifier);
+        final settings = container.read(mangaReaderSettingsProvider);
+        await notifier.setSettings(settings.copyWith(landscapeZoom: true));
+        await tester.pump();
+        await tester.pump();
+        await _settleTap(tester);
+        final viewer = find.ancestor(
+          of: image(0),
+          matching: find.byType(InteractiveViewer, skipOffstage: false),
+        );
+        double scale() => tester
+            .widget<InteractiveViewer>(viewer)
+            .transformationController!
+            .value
+            .getMaxScaleOnAxis();
+        expect(scale(), greaterThan(1));
+        await notifier.setSettings(settings);
+        await tester.pump();
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+        await _settleTap(tester);
+        expect(_page(tester), 0);
+        expect(scale(), 1);
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+
+    testWidgets('an accepted key and a pending edge tap each turn once', (
+      tester,
+    ) async {
+      await _pumpReader(tester, MangaReaderMode.pagedLtr);
+      await waitForPage(tester, 0);
+      await waitForPage(tester, 1);
+      final canvas = tester.getRect(find.byType(MangaReaderScreen));
+      await tester.tapAt(Offset(canvas.right - 24, canvas.center.dy));
+      await tester.pump(const Duration(milliseconds: 48));
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pump();
+      expect(_page(tester), 1);
+      await _settleTap(tester);
+      expect(_page(tester), 2);
+      expect(tester.getRect(image(2)), canvas);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
+    testWidgets(
+      'a repaired neighbor is retried on entry, not stuck on its old error',
+      (tester) async {
+        await _pumpReader(tester, MangaReaderMode.pagedLtr);
+        await waitForPage(tester, 1);
+        final third = File('${_fixtureDirectories.last.path}/0003.bmp');
+        final bytes = third.readAsBytesSync();
+        third.deleteSync();
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+        await tester.pump();
+        final error = find.byIcon(
+          Icons.broken_image_outlined,
+          skipOffstage: false,
+        );
+        expect(error, findsOneWidget);
+        third.writeAsBytesSync(bytes);
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+        await tester.pump();
+        expect(_page(tester), 2);
+        await waitForPage(tester, 2);
+        expect(error, findsNothing);
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+  });
+
   group('reader scrubber presentation', () {
     testWidgets(
       'scrubbing previews positions but remounts artwork only on release',

@@ -111,6 +111,11 @@ class SubsamplingScaleImageViewController extends ChangeNotifier {
   bool get isReady =>
       _state?._loadState == LoadState.completed &&
       (_state?._isInitialized ?? false);
+
+  /// Loading can complete on the first tile. A warm page turn needs the
+  /// whole base image in the current grid, including after a resize.
+  bool get hasBaseLayer => isReady && _state!._tilingEngine.isBaseLayerReady();
+
   double get scale => _state?._scale ?? 1.0;
   double get minScale => _state?._getMinScale() ?? 1.0;
   ui.Offset get translation => _state?._vTranslate ?? ui.Offset.zero;
