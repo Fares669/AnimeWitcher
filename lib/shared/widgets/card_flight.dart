@@ -571,17 +571,98 @@ class _FlightBoundary extends RenderProxyBox {
   bool get isRepaintBoundary => _moving;
 }
 
-// The platform has already chosen to pop. Match the release speed along
-// the existing path and arrive at rest. A cubic with endpoint slopes
-// [0..3] and 0 cannot reverse or pass its target.
-class _LandingCurve extends Curve {
-  const _LandingCurve(this.slope);
-  final double slope;
+// The native recognizer has already committed Back. Keep its controller and
+// the last displayed pose; only the release-to-card timing changes.
+class _LandingSpring extends Curve {
+  const _LandingSpring._(this.duration, this._decay, this._lag);
 
+  final Duration duration;
+  final double _decay;
+  final double _lag;
+
+  // Unit travel left for a critically damped spring:
+  // (1 + (omega - initialRate) * time) * exp(-omega * time).
+  // A nonnegative lag and 0 <= initialRate <= omega make it monotone.
   @override
   double transformInternal(double t) =>
-      t * (slope + t * (3 - 2 * slope + t * (slope - 2)));
+      1 - (1 + _lag * t) * math.exp(-_decay * t);
+
+  // Match the old cubic's first millisecond at 90% travel. Keep its
+  // velocity response and 96ms floor for the visible part of the swipe.
+  static int _travelMs(Duration budget, double distance, double ratePerUs) {
+    const floor = Duration(milliseconds: 96);
+    final rest = budget.inMicroseconds * math.sqrt(distance);
+    final micros = math.min(
+      budget.inMicroseconds,
+      math.max(
+        floor.inMicroseconds,
+        (rest / (1 + rest * ratePerUs / 3)).round(),
+      ),
+    );
+    final slope = (ratePerUs * micros).clamp(0.0, 3.0);
+    var lo = 0;
+    var hi = (micros / 1000).ceil();
+    while (hi - lo > 1) {
+      final mid = (lo + hi) ~/ 2;
+      final t = mid * 1000 / micros;
+      final travel = t * (slope + t * (3 - 2 * slope + t * (slope - 2)));
+      if (travel < .9) {
+        lo = mid;
+      } else {
+        hi = mid;
+      }
+    }
+    return hi;
+  }
+
+  // All fitting happens once on release, not during the drag or on ticks.
+  static _LandingSpring fit(Duration budget, _Landing release) {
+    final ratePerUs =
+        release.speed / (release.remaining * Duration.microsecondsPerSecond);
+    final t90 = _travelMs(budget, release.remaining, ratePerUs);
+    final rate = ratePerUs * Duration.microsecondsPerMillisecond;
+
+    // Solve in dimensionless time u = omega * t90. The limiting cases
+    // are a pure exponential and a stationary release, respectively.
+    final q = rate * t90;
+    var low = math.ln10;
+    var high = 3.889720169867429; // (1 + u) * exp(-u) = .1.
+    if (q >= low) {
+      high = low;
+    } else if (q > 0) {
+      for (var i = 0; i < 30; i++) {
+        final u = (low + high) / 2;
+        if ((1 + u - q) * math.exp(-u) > .1) {
+          low = u;
+        } else {
+          high = u;
+        }
+      }
+    }
+    final omega = high / t90;
+    final initial = math.min(rate, omega);
+    final lag = omega - initial;
+
+    // Do not tick out an invisible asymptote. After t90 both distance
+    // and speed decrease; settle once every edge is within half a logical
+    // pixel and moving slower than 8 logical pixels/s on this release leg.
+    var lo = t90 - 1;
+    var hi = (16 / omega).ceil();
+    while (hi - lo > 1) {
+      final mid = (lo + hi) ~/ 2;
+      final envelope = release.extent * math.exp(-omega * mid);
+      if (envelope * (1 + lag * mid) > .5 ||
+          envelope * (initial + omega * lag * mid) > .008) {
+        lo = mid;
+      } else {
+        hi = mid;
+      }
+    }
+    return _LandingSpring._(Duration(milliseconds: hi), omega * hi, lag * hi);
+  }
 }
+
+typedef _Landing = ({double speed, double remaining, double extent});
 
 class _FlightController extends AnimationController {
   _FlightController({
@@ -591,7 +672,7 @@ class _FlightController extends AnimationController {
     required super.debugLabel,
   });
 
-  ({double speed, double remaining})? landing;
+  _Landing? landing;
 
   // Cupertino calls animateBack immediately AFTER Navigator.pop has
   // started reverse(). Tune that same ticker, not a competing animation.
@@ -607,20 +688,9 @@ class _FlightController extends AnimationController {
         target == lowerBound &&
         duration != null &&
         duration > Duration.zero) {
-      final distance = release.remaining;
-      final budget = duration.inMicroseconds;
-      // Shorter trips take less time. Blend the resting travel time with
-      // the time for a cubic ease-out at the measured speed. A very fast
-      // flick must still leave time to see the hand-off.
-      final rest = budget * math.sqrt(distance);
-      final rate = release.speed / (distance * Duration.microsecondsPerSecond);
-      const floor = Duration(milliseconds: 96);
-      final micros = math.min(
-        budget,
-        math.max(floor.inMicroseconds, (rest / (1 + rest * rate / 3)).round()),
-      );
-      duration = Duration(microseconds: micros);
-      curve = _LandingCurve((rate * micros).clamp(0.0, 3.0));
+      final spring = _LandingSpring.fit(duration, release);
+      duration = spring.duration;
+      curve = spring;
     }
     return super.animateBack(target, duration: duration, curve: curve);
   }
@@ -836,7 +906,19 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
       _origin = CardFlight._bounds(overlay, flight._box.target);
       _checked = true;
     }
-    if (_origin == null) return;
+    final target = _origin?.visible;
+    if (target == null) return;
+    final from = _lastClip ?? (Offset.zero & overlay.size);
+    final extent = math.max(
+      math.max(
+        (from.left - target.left).abs(),
+        (from.right - target.right).abs(),
+      ),
+      math.max(
+        (from.top - target.top).abs(),
+        (from.bottom - target.bottom).abs(),
+      ),
+    );
     // The drag changes one unit of expansion per overlay width. Negative
     // momentum may still commit by distance; start that return at rest.
     final speed = samples.getVelocity().pixelsPerSecond.dx / overlay.size.width;
@@ -844,6 +926,7 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
     (controller as _FlightController).landing = (
       speed: math.max(0.0, speed),
       remaining: _lastDrag,
+      extent: extent,
     );
   }
 

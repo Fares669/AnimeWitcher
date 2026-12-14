@@ -664,6 +664,63 @@ void main() {
     );
   }
 
+  // Independent critically damped reference samples from the fast, held
+  // and high-velocity near-target gestures, normalized to the held clip.
+  for (final (label, steps, interval, t90, halfway, tail) in [
+    ('fast', [22, 22, 23, 23, 24], 8, 104, .37707882, .00502611),
+    ('held', [34, 52, 54, 54, 52], 75, 172, .42113629, .00367197),
+    ('near', [30, 56, 56, 56, 56, 56, 30], 10, 52, .31622777, .01),
+  ]) {
+    testWidgets('committed $label swipe follows the guarded critical spring', (
+      tester,
+    ) async {
+      final deck = _Deck();
+      await deck.mount(tester, rightAligned: label == 'near');
+      final slot = tester.getRect(find.byKey(_source));
+      await deck.enter(tester);
+      await tester.pumpAndSettle();
+      final touch = await tester.startGesture(const Offset(1, 400));
+      var stamp = 0;
+      for (final step in steps) {
+        stamp += interval;
+        await touch.moveBy(
+          Offset(step.toDouble(), 0),
+          timeStamp: Duration(milliseconds: stamp),
+        );
+        await tester.pump(Duration(milliseconds: interval));
+      }
+      if (label == 'held') {
+        stamp += 65;
+        await tester.pump(const Duration(milliseconds: 65));
+      }
+      final held = _geometry(tester)!.outerRect;
+      await touch.up(timeStamp: Duration(milliseconds: stamp + 1));
+      await tester.pump();
+      expect(_geometry(tester)!.outerRect, held);
+
+      var elapsed = 0;
+      for (final (ms, residual) in [
+        (t90 ~/ 2, halfway),
+        (t90, .1),
+        (2 * t90, tail),
+      ]) {
+        await tester.pump(Duration(milliseconds: ms - elapsed));
+        elapsed = ms;
+        final expected = Rect.lerp(slot, held, residual)!;
+        final pose = _geometry(tester)!.outerRect;
+        expect(pose.left, closeTo(expected.left, .01));
+        expect(pose.right, closeTo(expected.right, .01));
+        expect(pose.top, closeTo(expected.top, .01));
+        expect(pose.bottom, closeTo(expected.bottom, .01));
+      }
+      await tester.pumpAndSettle();
+      expect(_clip, findsNothing);
+      expect(tester.getRect(find.byKey(_source)), slot);
+      expect(await _pixel(tester, slot.center), [255, 0, 0, 255]);
+      expect(tester.binding.transientCallbackCount, 0);
+    }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+  }
+
   testWidgets(
     'a committed swipe carries only forward speed into the same landing',
     (tester) async {
@@ -700,7 +757,7 @@ void main() {
         var previous = held.outerRect;
         var elapsed = 0;
         double? topAt64;
-        while (elapsed < 368) {
+        while (elapsed < 408) {
           elapsed += 8;
           await tester.pump(const Duration(milliseconds: 8));
           if (_clip.evaluate().isEmpty) break;
@@ -725,7 +782,13 @@ void main() {
       expect(fast.top, greaterThan(slow.top));
       expect(fast.elapsed, inInclusiveRange(96, slow.elapsed - 1));
       expect(slow.elapsed, lessThan(rest.elapsed));
-      expect(rest.elapsed, lessThan(350));
+      // At identical held geometry the guarded spring keeps the visible
+      // t90 and recovers the final fraction without a snap. These are the
+      // first 8ms samples past the 0.5pt and 8pt/s handoff cutoffs.
+      expect(
+        (rest.elapsed, opposing.elapsed, slow.elapsed, fast.elapsed),
+        (400, 400, 368, 240),
+      );
     },
     variant: TargetPlatformVariant.only(TargetPlatform.iOS),
   );
