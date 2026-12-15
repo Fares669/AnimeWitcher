@@ -1050,13 +1050,7 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
         ? ref.watch(provider.select((s) => s.episodes))
         : pageItem.episodes;
     final currentItem = pageItem.item;
-    final hasCardShell =
-        widget.item.posterUrl.trim().isNotEmpty ||
-        (widget.item.bannerUrl?.trim().isNotEmpty ?? false) ||
-        (widget.item.description?.trim().isNotEmpty ?? false);
-    final initialPageReady = hasCardShell
-        ? pageItem.isShellReady
-        : ref.watch(provider.select((s) => s.isShellReady));
+    final initialPageReady = ref.watch(provider.select((s) => s.isShellReady));
     // Movies and one-episode anime share the exact same mobile layout, so
     // iPhone/iPad-small pages must not rebuild just because isMovie resolves.
     // Desktop still uses the flag for hero-specific playback presentation.
@@ -1071,7 +1065,7 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
     _ensureUserRatingLoaded(item);
     final l10n = AppLocalizations.of(context)!;
 
-    if (!initialPageReady && !hasCardShell) {
+    if (!initialPageReady) {
       _syncPersistentGlassHeader(
         context: context,
         foregroundColor: Theme.of(context).colorScheme.onSurface,
@@ -1130,12 +1124,7 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
         ),
         story: detailsAsync.hasError
             ? null
-            : _buildHeroStory(
-                context,
-                item,
-                l10n,
-                isLoadingDetails: !initialPageReady && detailsAsync.isLoading,
-              ),
+            : _buildHeroStory(context, item, l10n),
         nextAiring: NextAiringChip.forSchedule(item.nextAiring),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -1651,12 +1640,7 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
         ),
         story: detailsState.hasError
             ? null
-            : _buildHeroStory(
-                context,
-                item,
-                l10n,
-                isLoadingDetails: detailsState.isLoading,
-              ),
+            : _buildHeroStory(context, item, l10n),
         nextAiring: NextAiringChip.forSchedule(item.nextAiring),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -1798,32 +1782,25 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
   Widget _buildHeroStory(
     BuildContext context,
     MultimediaItem item,
-    AppLocalizations l10n, {
-    bool isLoadingDetails = false,
-  }) {
+    AppLocalizations l10n,
+  ) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final genres = _normalizedGenres(item);
-    final description = item.description?.trim() ?? '';
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        if (description.isEmpty && isLoadingDetails)
-          // Reserve stable synopsis height while card metadata is enriched so
-          // the hero neither shifts nor flashes "no description" mid-flight.
-          const SizedBox(height: 96)
-        else
-          ExpandableText(
-            text: item.description ?? l10n.noDescription,
-            maxLines: 4,
-            // Over artwork, among white words: the accent shouted.
-            toggleColor: colors.onSurface,
-            style: theme.textTheme.bodyLarge?.copyWith(
-              color: colors.onSurface.withValues(alpha: 0.86),
-              height: 1.6,
-            ),
+        ExpandableText(
+          text: item.description ?? l10n.noDescription,
+          maxLines: 4,
+          // Over artwork, among white words: the accent shouted.
+          toggleColor: colors.onSurface,
+          style: theme.textTheme.bodyLarge?.copyWith(
+            color: colors.onSurface.withValues(alpha: 0.86),
+            height: 1.6,
           ),
+        ),
         if (genres.isNotEmpty) ...[
           const SizedBox(height: 16),
           Wrap(

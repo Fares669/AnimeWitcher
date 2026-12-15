@@ -25,6 +25,7 @@ import 'package:animewitcher/features/library/presentation/library_state.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/shared/widgets/card_flight.dart';
 import 'package:animewitcher/shared/widgets/fallback_poster_image.dart';
+import 'package:animewitcher/shared/widgets/loading_indicator.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
@@ -447,7 +448,7 @@ void main() {
   );
 
   testWidgets(
-    'DetailsScreen CardFlight renders immediate hero shell and stages below-the-fold sections cleanly',
+    'DetailsScreen CardFlight keeps the original loading screen until details are ready',
     (tester) async {
       tester.view.physicalSize = _viewport;
       tester.view.devicePixelRatio = 1;
@@ -508,11 +509,14 @@ void main() {
 
       await tester.tap(find.byKey(_sourceKey));
       await tester.pump();
-      // Frame 0 (offstage): lightweight hero shell is immediately mounted — no
-      // loading scaffold swap — while below-the-fold sections stay deferred.
+      // Even with a synopsis on the card, do not show a partial details page.
       expect(
         find.byType(DetailsDesktopHero, skipOffstage: false),
-        findsOneWidget,
+        findsNothing,
+      );
+      expect(
+        find.byType(AppLoadingIndicator, skipOffstage: false),
+        findsWidgets,
       );
       expect(
         find.byType(AnimeInformationSection, skipOffstage: false),
@@ -529,8 +533,21 @@ void main() {
         await tester.pump(const Duration(milliseconds: 16));
       }
       expect(CardFlight.isAnimating.value, isFalse);
+      expect(find.byType(DetailsDesktopHero), findsNothing);
+      expect(find.byType(AppLoadingIndicator), findsWidgets);
+
+      // Settling the route must not reveal incomplete metadata. The
+      // full layout is mounted only after the initial details resolve.
+      completer.complete(
+        cardItem.copyWith(
+          description: 'وصف كامل للأنمي بعد التحميل',
+          episodes: const [],
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
       expect(find.byType(DetailsDesktopHero), findsOneWidget);
-      // Scroll into the lower sections to confirm below-the-fold staged cleanly.
+      // Scroll into the lower sections to confirm they remain available.
       final scrollable = tester.state<ScrollableState>(
         find
             .descendant(
@@ -544,16 +561,6 @@ void main() {
       expect(find.byType(AnimeInformationSection), findsOneWidget);
       expect(find.byType(DetailsExtraTabs), findsOneWidget);
 
-      // Complete async load after settle without unmounting the hero shell.
-      completer.complete(
-        cardItem.copyWith(
-          description: 'وصف كامل للأنمي بعد التحميل',
-          episodes: const [],
-        ),
-      );
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 100));
-      expect(find.byType(DetailsDesktopHero), findsOneWidget);
     },
   );
 
