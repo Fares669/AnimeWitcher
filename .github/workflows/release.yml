@@ -204,7 +204,10 @@ jobs:
         run: |
           set -euo pipefail
           APK=build/app/outputs/flutter-apk/app-release.apk
-          python3 scripts/android_release_signing.py verify "$APK"
+          # Build Tools 37 prefixes signer certificate fields by scheme.
+          # Pin the verifier's output contract independently of Gradle's SDK.
+          python3 scripts/android_release_signing.py verify "$APK" \
+            --android-build-tools "$ANDROID_HOME/build-tools/36.0.0"
           mkdir -p signed-android
           mv "$APK" "signed-android/animewitcher-android-universal-${RELEASE_VERSION}.apk"
 
