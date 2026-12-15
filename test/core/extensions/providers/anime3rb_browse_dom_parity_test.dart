@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:ui' as ui;
 
+import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/extensions/base_provider.dart';
 import 'package:animewitcher/core/extensions/providers/anime3rb_provider.dart';
 import 'package:animewitcher/features/home/presentation/view_all_screen.dart';
@@ -213,7 +214,7 @@ void main() {
       addTearDown(tester.view.reset);
       await tester.runAsync(TestFonts.loadWalkthroughFonts);
       final requestPaths = <Uri>[];
-      final open = <String>[];
+      final opened = <MultimediaItem>[];
       final loaded = <int>[];
       const title = 'آخر الأنميات المضافة';
       const pageKey = ValueKey<String>('anime3rb-view-all-fixture');
@@ -242,7 +243,7 @@ void main() {
               initialMediaList: const [],
               category: ViewAllCategory.providerContent,
               forcePortrait: true,
-              onTap: (item) => open.add(item.url),
+              onTap: opened.add,
               loadPage: (offset) {
                 loaded.add(offset);
                 return provider.getHomeSectionPage(title, offset: offset);
@@ -262,15 +263,26 @@ void main() {
       final cards = tester
           .widgetList<MultimediaCard>(find.byType(MultimediaCard))
           .toList();
-      expect(cards.map((item) => item.key), [
-        const ValueKey<String>('https://anime3rb.com/titles/route-one'),
-        const ValueKey<String>('https://anime3rb.com/titles/route-two'),
-        const ValueKey<String>('https://anime3rb.com/titles/route-three'),
+      expect(cards.map((item) => item.title), [
+        'العمل الأول',
+        'العمل الثاني',
+        'العمل الثالث',
       ]);
+      // View All's keys namespace source identity for deduplication; navigation
+      // still needs to receive the original provider item and URL.
+      final keys = cards.map((item) => item.key);
+      expect(keys, everyElement(isNotNull));
+      expect(keys.toSet(), hasLength(cards.length));
       expect(
         Directionality.of(tester.element(find.byKey(pageKey))),
         TextDirection.rtl,
       );
+      for (var index = 1; index < cards.length; index++) {
+        final previous = tester.getCenter(find.byWidget(cards[index - 1]));
+        final current = tester.getCenter(find.byWidget(cards[index]));
+        expect(current.dy, previous.dy);
+        expect(current.dx, lessThan(previous.dx));
+      }
       final boundary = tester.renderObject<RenderRepaintBoundary>(
         find.byKey(pageKey),
       );
@@ -288,12 +300,21 @@ void main() {
         }
       });
       expect(digest, isNotNull);
-      await tester.tap(
-        find.byKey(
-          const ValueKey<String>('https://anime3rb.com/titles/route-two'),
-        ),
+      for (final card in cards) {
+        final target = find.byWidget(card).hitTestable();
+        expect(target, findsOneWidget);
+        await tester.tap(target);
+      }
+      expect(opened.map((item) => item.url), [
+        'https://anime3rb.com/titles/route-one',
+        'https://anime3rb.com/titles/route-two',
+        'https://anime3rb.com/titles/route-three',
+      ]);
+      expect(opened.map((item) => item.provider), everyElement('anime3rb'));
+      expect(
+        opened.map((item) => item.contentType),
+        everyElement(MultimediaContentType.anime),
       );
-      expect(open, ['https://anime3rb.com/titles/route-two']);
       print('ANIME3RB_BROWSE_PARITY rtl=${width.toInt()} raster=$digest');
     });
   }
