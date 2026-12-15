@@ -83,6 +83,10 @@ void main() {
       android,
       contains('python3 scripts/android_release_signing.py verify'),
     );
+    expect(
+      android,
+      contains(r'--android-build-tools "$ANDROID_HOME/build-tools/36.0.0"'),
+    );
     expect(android, contains('if-no-files-found: error'));
     expect(
       _workflowJob(preview, 'android'),
