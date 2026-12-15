@@ -739,16 +739,17 @@ void main() {
       );
       expect(count, findsOneWidget);
       expect(tester.takeException(), isNull);
-      expect(
-        tester.getRect(count).right,
-        lessThanOrEqualTo(
-          tester
-              .getRect(
-                find.widgetWithIcon(IconButton, Icons.delete_outline_rounded),
-              )
-              .left,
-        ),
+      final countRect = tester.getRect(count);
+      final groupRect = tester.getRect(find.byType(ExpansionTile));
+      final deleteRect = tester.getRect(
+        find.widgetWithIcon(IconButton, Icons.delete_outline_rounded),
       );
+      // Large text reflows into a full-width metadata row above the actions.
+      expect(countRect.left, greaterThanOrEqualTo(groupRect.left));
+      expect(countRect.right, lessThanOrEqualTo(groupRect.right));
+      expect(countRect.top, greaterThanOrEqualTo(groupRect.top));
+      expect(countRect.bottom, lessThanOrEqualTo(deleteRect.top));
+      expect(countRect.overlaps(deleteRect), isFalse);
     },
   );
   testWidgets('UI048 batch position remains fully visible beside total speed', (

@@ -44,7 +44,7 @@ void main() {
   });
 
   test(
-    'the recent tab counts only watchable items and never changes history',
+    'recent watch and read shelves count only their own media without changing history',
     () {
       final types = [
         MultimediaContentType.movie,
@@ -61,8 +61,12 @@ void main() {
           ),
       ];
 
-      expect(libraryRecentEntries(history, LibraryMediaKind.anime).length, 2);
-      expect(libraryRecentEntries(history, LibraryMediaKind.manga), isEmpty);
+      expect(libraryRecentEntries(history, LibraryMediaKind.anime), [
+        history[0],
+        history[2],
+      ]);
+      expect(libraryRecentEntries(history, LibraryMediaKind.manga), [history[1]]);
+      expect(libraryRecentCounts(history), (anime: 2, manga: 1));
       expect(history.map((entry) => entry.item.contentType), types);
     },
   );
