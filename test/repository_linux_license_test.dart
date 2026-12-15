@@ -2,6 +2,15 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 
+String _workflowJob(String workflow, String job) {
+  final entry = RegExp(
+    '^  ${RegExp.escape(job)}:\n((?: {4,}[^\n]*\n|\n)*)',
+    multiLine: true,
+  ).firstMatch(workflow);
+  expect(entry, isNotNull, reason: 'Missing workflow job: $job');
+  return entry!.group(1)!;
+}
+
 void main() {
   test('repository is licensed as GPL-3.0-only', () {
     final license = File('LICENSE');
@@ -43,10 +52,66 @@ void main() {
       expect(workflow, contains('.tar.gz'));
     }
 
+    final publish = _workflowJob(release, 'publish_release');
+    final needs = RegExp(
+      r'^    needs: \[([^\]]+)\]$',
+      multiLine: true,
+    ).firstMatch(publish)?.group(1)?.split(',').map((job) => job.trim());
     expect(
+      needs,
+      unorderedEquals(<String>[
+        'version',
+        'create_release',
+        'android',
+        'upload_android',
+        'ios',
+        'macos',
+        'windows',
+        'linux',
+      ]),
+    );
+  });
+
+  test('signed Android artifact cannot bypass the release upload gate', () {
+    final release = File('.github/workflows/release.yml').readAsStringSync();
+    final preview = File('.github/workflows/preview.yml').readAsStringSync();
+
+    final android = _workflowJob(release, 'android');
+    expect(android, contains('environment: android-release-signing'));
+    expect(android, contains('contents: read'));
+    expect(
+      android,
+      contains('python3 scripts/android_release_signing.py verify'),
+    );
+    expect(android, contains('if-no-files-found: error'));
+    expect(
+      _workflowJob(preview, 'android'),
+      isNot(contains('ANDROID_KEYSTORE')),
+    );
+
+    final artifactOnlyExclusion = r'if: ${{ !inputs.android_artifact_only }}';
+    expect(
+      _workflowJob(release, 'create_release'),
+      contains(artifactOnlyExclusion),
+    );
+    final upload = _workflowJob(release, 'upload_android');
+    expect(upload, contains(artifactOnlyExclusion));
+    expect(upload, contains('needs: [version, create_release, android]'));
+    expect(upload, contains('artifactErrorsFailBuild: true'));
+
+    final publish = _workflowJob(
       release,
+      'publish_release',
+    ).replaceAll(RegExp(r'\s+'), ' ');
+    expect(
+      publish,
+      contains('inputs.publish_after_build && !inputs.android_artifact_only'),
+    );
+    expect(
+      publish,
       contains(
-        'needs: [version, create_release, android, ios, macos, windows, linux]',
+        "&& needs.android.result == 'success' && "
+        "needs.upload_android.result == 'success' &&",
       ),
     );
   });
