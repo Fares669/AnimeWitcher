@@ -1370,6 +1370,79 @@ void main() {
     expect(tester.getRect(find.byKey(_source)), origin);
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
+  testWidgets(
+    'a scroll correction during Back moves the target without restarting zoom',
+    (tester) async {
+      final deck = _Deck();
+      await deck.mount(tester, rightAligned: true);
+      final slot = tester.getRect(find.byKey(_source));
+      await deck.enter(tester);
+      await tester.pumpAndSettle();
+      final route = ModalRoute.of(tester.element(find.byKey(_page)))!;
+      await tester.binding.handlePopRoute();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 34));
+      for (var i = 1; i <= 4; i++) {
+        deck.scroll.jumpTo(deck.scroll.offset + 1);
+        await tester.pump(const Duration(milliseconds: 16));
+        final zoom = Rect.lerp(
+          slot,
+          Offset.zero & _viewport,
+          route.animation!.value,
+        )!;
+        final clip = _geometry(tester)!.outerRect;
+        expect(clip.left, closeTo(zoom.left, .001));
+        expect(clip.height, closeTo(zoom.height, .001));
+        expect(clip.top, inInclusiveRange(zoom.top - i, zoom.top));
+      }
+      await tester.pumpAndSettle();
+      final target = tester.getRect(find.byKey(_source));
+      expect(target, slot.translate(0, -4));
+      expect(await _pixel(tester, target.center), [255, 0, 0, 255]);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+  );
+
+  testWidgets(
+    'retargets stay smooth when Cupertino commits a canceled pointer',
+    (tester) async {
+      final deck = _Deck();
+      await deck.mount(tester);
+      final source = find.byKey(_source, skipOffstage: false);
+      final slot = tester.getRect(source);
+      await deck.enter(tester);
+      await tester.pumpAndSettle();
+
+      // The iOS recognizer has crossed its threshold. A system cancel
+      // still commits but there is no release speed for a fitted spring.
+      final route = ModalRoute.of(tester.element(find.byKey(_page)))!;
+      final drag = await tester.startGesture(const Offset(1, 400));
+      for (final x in [28, 70, 111, 155, 198, 242, 272]) {
+        await drag.moveTo(
+          Offset(x.toDouble(), 400),
+          timeStamp: Duration(milliseconds: x * 3),
+        );
+        await tester.pump(const Duration(milliseconds: 120));
+      }
+      await tester.pump(const Duration(milliseconds: 80));
+      await drag.cancel(timeStamp: const Duration(milliseconds: 896));
+      await tester.pump();
+      expect(route.isCurrent, isFalse);
+      expect(route.animation!.status, AnimationStatus.reverse);
+      // Cupertino's settle can outlast the ordinary 250 ms return.
+      await tester.pump(const Duration(milliseconds: 256));
+      deck.scroll.jumpTo(deck.scroll.offset + 80);
+      await tester.pump(const Duration(milliseconds: 8));
+      await tester.pump(const Duration(milliseconds: 8));
+      final clip = _geometry(tester)!.outerRect;
+      expect(slot.top - clip.top, inExclusiveRange(0, 30));
+      await tester.pumpAndSettle();
+      expect(tester.getRect(source), slot.translate(0, -80));
+      expect(tester.renderObject<RenderOpacity>(source).opacity, 1);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+  );
+
   testWidgets('card flight remeasures a moved card on return after settling', (
     tester,
   ) async {

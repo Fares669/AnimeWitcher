@@ -431,10 +431,12 @@ class _BoxPlacement extends _Placement {
 }
 
 // SingleChildScrollView applies scroll at paint time, not through sliver
-// layout. Sample just that one edge, never the ancestry, reusing its matrix.
+// layout. The same position can also be clipped by a resized viewport.
+// Sample just that edge and its extent, reusing the transform matrix.
 class _ViewportPlacement extends _Placement {
   _ViewportPlacement(RenderBox child, this._scratch, super.next)
-    : _child = WeakReference(child) {
+    : _child = WeakReference(child),
+      _size = _viewportSize(child.parent) {
     child.parent!.applyPaintTransform(child, _scratch..setIdentity());
     _x = _scratch.storage[12];
     _y = _scratch.storage[13];
@@ -442,6 +444,10 @@ class _ViewportPlacement extends _Placement {
 
   final WeakReference<RenderBox> _child;
   final Matrix4 _scratch;
+  final Size? _size;
+
+  static Size? _viewportSize(RenderObject? parent) =>
+      parent is RenderBox && parent.hasSize ? parent.size : null;
   late final double _x;
   late final double _y;
 
@@ -449,7 +455,10 @@ class _ViewportPlacement extends _Placement {
   bool get changed {
     final child = _child.target;
     final parent = child?.parent;
-    if (child == null || !child.attached || parent is! RenderAbstractViewport) {
+    if (child == null ||
+        !child.attached ||
+        parent is! RenderAbstractViewport ||
+        _viewportSize(parent) != _size) {
       return true;
     }
     parent.applyPaintTransform(child, _scratch..setIdentity());
@@ -929,10 +938,35 @@ class _FlightController extends AnimationController {
         duration != null &&
         duration > Duration.zero) {
       final spring = _LandingSpring.fit(duration, release);
-      duration = landingDuration = spring.duration;
+      duration = spring.duration;
       curve = spring;
     }
+    // Cupertino can still commit after pointer cancellation, without
+    // a velocity sample. Redirects must follow that actual settle clock.
+    landingDuration = target == lowerBound ? duration : null;
     return super.animateBack(target, duration: duration, curve: curve);
+  }
+}
+
+// A cubic ending at rest has two identical final controls (the target).
+// Keep the other two when a moving shelf redirects again. Splitting the
+// previous curve here preserves both position and velocity on each edge.
+class _SlidingRect {
+  _SlidingRect(Rect target, _SlidingRect? prior, double remaining)
+    : start = prior?.at(target, remaining) ?? target,
+      control = prior == null
+          ? target
+          : Rect.lerp(target, prior.control, remaining * remaining)!;
+
+  final Rect start;
+  final Rect control;
+
+  Rect at(Rect target, double remaining) {
+    final factor = 3 - 2 * remaining;
+    final edge = identical(start, control)
+        ? start
+        : Rect.lerp(control, start, remaining / factor)!;
+    return Rect.lerp(target, edge, remaining * remaining * factor)!;
   }
 }
 
@@ -962,6 +996,7 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
   double _lastProgress = 1;
   ({Rect clip, Rect face, double at, int? changedAt, _PageSpring? slot})?
   _redirect;
+  ({_SlidingRect clip, _SlidingRect face, int at, double dragLeft})? _slide;
 
   final _signal = _FlightSignal();
   late final _clipper = _PageClipper(_signal);
@@ -1024,6 +1059,15 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
     }
   }
 
+  // In the exponential tail the zoom may have a fraction of a pixel
+  // left while the target can still move across the whole shelf.
+  double _timeLeft(int at, int? now) {
+    final clock = controller! as _FlightController;
+    final end =
+        (clock.landingDuration ?? reverseTransitionDuration).inMicroseconds;
+    return ((end - (now ?? end)) / math.max(1, end - at)).clamp(0.0, 1.0);
+  }
+
   void _checkReturnTarget(
     RenderBox overlay,
     RenderBox? source, {
@@ -1060,8 +1104,29 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
         overlay.size.height == anchor.viewportHeight) {
       return;
     }
-    if (_origin == null) _restoreCard();
+    final next = _origin;
+    if (next == null) _restoreCard();
     final previous = _lastClip;
+    // Scroll corrections and reorders change the landing slot, not the
+    // zoom or the swipe. Keep both running, even after a prior reversal.
+    // At repeated moves, start at the effective slot of the previous frame.
+    if (!released &&
+        next != null &&
+        _lastReturnUs > 0 &&
+        next.card.size == anchor.card.size &&
+        overlay.size.width == anchor.viewportWidth &&
+        overlay.size.height == anchor.viewportHeight) {
+      final prior = _slide;
+      final left = prior == null ? 0.0 : _timeLeft(prior.at, _lastReturnUs);
+      _slide = (
+        clip: _SlidingRect(anchor.visible, prior?.clip, left),
+        face: _SlidingRect(anchor.card, prior?.face, left),
+        at: _lastReturnUs,
+        dragLeft: prior?.dragLeft ?? anchor.visible.left,
+      );
+      return;
+    }
+    _slide = null;
     // A Back interrupt can coincide with a reordered source. Zoom still
     // has outward velocity. Do not freeze the clip at the last pose while
     // waiting for the spring to turn around. Rebase the slot independently.
@@ -1404,6 +1469,7 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
       _returnShift = null;
       _lastClip = _lastFace = null;
       _redirect = null;
+      _slide = null;
     } else if (!_checked) {
       _checked = true;
       if (_owner.returning && _sourceWatch != null) {
@@ -1432,6 +1498,7 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
     var incoming = 1.0;
     final origin = _origin;
     final redirect = _redirect;
+    final slide = _slide;
     if (moving && (origin != null || redirect != null)) {
       final size = overlay.size;
       final release = _releasedAt;
@@ -1461,7 +1528,8 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
         // A Back during a canceled swipe can also interrupt a reorder.
         // The residual shift was measured from the *old* slot. Decay it
         // on that same scale while the clip independently redirects.
-        final left = redirect?.clip.left ?? origin.visible.left;
+        final left =
+            redirect?.clip.left ?? slide?.dragLeft ?? origin.visible.left;
         shift = Offset((size.width - left) * displacement, 0);
       }
       final screen = Offset.zero & size;
@@ -1484,18 +1552,16 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
         } else if (at == null || at == 0) {
           fraction = (progress / redirect.at).clamp(0.0, 1.0);
         } else {
-          // An exponential tail may have only a fraction of a pixel left
-          // when the target jumps across a whole shelf. Spend the remaining
-          // clock on that redirect instead of dividing two tiny expansions.
-          final clock = controller! as _FlightController;
-          final end = (clock.landingDuration ?? reverseTransitionDuration)
-              .inMicroseconds;
-          final now = clock.lastElapsedDuration?.inMicroseconds ?? end;
-          final left = ((end - now) / math.max(1, end - at)).clamp(0.0, 1.0);
+          final left = _timeLeft(
+            at,
+            controller!.lastElapsedDuration?.inMicroseconds,
+          );
           fraction = left * left * (3 - 2 * left);
         }
       }
-      Rect expand(Rect start, Rect? previous) {
+      final left = slide == null ? 0.0 : _timeLeft(slide.at, _lastReturnUs);
+      Rect expand(Rect start, Rect? previous, _SlidingRect? from) {
+        if (from != null) start = from.at(start, left);
         if (oldSlot case final weight?) {
           start = Rect.lerp(start, previous, weight)!;
           previous = null;
@@ -1506,7 +1572,7 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
 
       final rect = origin == null
           ? redirect!.clip
-          : expand(origin.visible, redirect?.clip);
+          : expand(origin.visible, redirect?.clip, slide?.clip);
       final shown = origin == null ? redirect!.at : progress;
       _lastClip = rect;
       _lastFace = null;
@@ -1549,7 +1615,7 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
         if (incoming < 1) {
           // Keep the face in its natural aspect, even for wide episodes or
           // a card partially clipped by a rail. Only the clip morphs shape.
-          final face = expand(origin.card, redirect?.face);
+          final face = expand(origin.card, redirect?.face, slide?.face);
           // On a clipped card the artwork extends past the visible slot.
           // A release rebase needs both rectangles, even outside a sliver.
           _lastFace = face;
