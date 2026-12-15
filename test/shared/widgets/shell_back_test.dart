@@ -19,8 +19,8 @@ class _Settings extends GeneralSettingsNotifier {
   @override
   GeneralSettings build() => const GeneralSettings();
 
-  void toggleDownloadLog() {
-    state = state.copyWith(downloadDiagnosticLog: !state.downloadDiagnosticLog);
+  void toggleAlwaysOnTop() {
+    state = state.copyWith(alwaysOnTop: !state.alwaysOnTop);
   }
 
   void hideDownloads() {
@@ -147,7 +147,7 @@ void main() {
     expect(dock(), same(initial));
     expect(panel(), same(menu));
 
-    settings.toggleDownloadLog();
+    settings.toggleAlwaysOnTop();
     await tester.pumpAndSettle();
     expect(dock(), same(initial));
 

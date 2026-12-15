@@ -96,12 +96,9 @@ void main() {
     expect(loggerStart, greaterThanOrEqualTo(0));
     expect(loggerEnd, greaterThan(loggerStart));
     final loggerSection = swift.substring(loggerStart, loggerEnd);
-    expect(
-      loggerSection,
-      contains(
-        'if event != "progress" && event != "progress.plugin" { try handle.synchronize() }',
-      ),
-    );
+    expect(loggerSection, isNot(contains('FileHandle')));
+    expect(loggerSection, isNot(contains('synchronize()')));
+    expect(loggerSection, isNot(contains('queue.sync')));
   });
 
   test('multipart background refill probes run on ownership changes, not every byte callback', () {
@@ -143,7 +140,7 @@ void main() {
     expect(completion, contains('promoteMultipartIfPossible('));
   });
 
-  test('native diagnostic progress sampling collapses multipart children', () {
+  test('native diagnostic progress no longer retains child samples', () {
     final swift = File('ios/Runner/DownloadNativeWaitingQueue.swift')
         .readAsStringSync();
     final loggerStart = swift.indexOf('enum DownloadNativeDiagnosticLog');
@@ -151,9 +148,9 @@ void main() {
     expect(loggerStart, greaterThanOrEqualTo(0));
     expect(loggerEnd, greaterThan(loggerStart));
     final logger = swift.substring(loggerStart, loggerEnd);
-    expect(logger, contains('lastProgress: [String: TimeInterval]'));
-    expect(logger, contains('progressOwnerKey('));
-    expect(logger, contains("range(of: \".part.\""));
+    expect(logger, isNot(contains('lastProgress')));
+    expect(logger, isNot(contains('progressOwnerKey(')));
+    expect(logger, isNot(contains('FileHandle')));
   });
 
   test('native multipart state persistence is coalesced per parent sample', () {

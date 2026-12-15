@@ -25,7 +25,6 @@ import '../extensions/providers/witanime_provider.dart';
 import '../navigation/taskbar_destination.dart';
 import '../account/animewitcher_comment_models.dart'
     show animeWitcherNativeProviderId;
-import '../services/app_diagnostics.dart';
 
 part 'app_router.g.dart';
 
@@ -604,7 +603,6 @@ GoRouter appRouter(Ref ref) {
   return GoRouter(
     initialLocation: initial,
     navigatorKey: rootNavigatorKey,
-    observers: [AppNavigationDiagnosticsObserver()],
     debugLogDiagnostics: kDebugMode,
     routes: $appRoutes,
   );

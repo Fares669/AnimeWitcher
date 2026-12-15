@@ -21,19 +21,10 @@ class ContinuedProcessingDiagnosticsTests(unittest.TestCase):
                       "progress: normalized", "inForeground: isAppInForeground()"):
             self.assertIn(field, callback[:callback.index("if postV2ParallelChunkMetric(")])
 
-    def test_progress_throttle_is_per_child_attempt_bounded_and_does_not_fsync(self):
-        self.assertIn("static func recordPluginProgress(", QUEUE)
-        start = QUEUE.index("static func recordPluginProgress(")
-        end = QUEUE.index("static func recordSessionConfiguration(", start)
-        progress = QUEUE[start:end]
-        self.assertIn("taskId", progress)
-        self.assertIn("attemptGeneration", progress)
-        self.assertNotIn("progressOwnerKey", progress)
-        self.assertTrue("now - previous < 5.0" in progress, "Progress diagnostics need a five-second cadence")
-        self.assertTrue("progress < 1" in progress, "Final plugin progress must bypass throttling")
-        self.assertIn("lastProgress.count > 256", progress)
-        self.assertIn('recordLocked("progress.plugin"', progress)
-        self.assertIn('event != "progress" && event != "progress.plugin"', QUEUE)
+    def test_progress_logger_is_inert_and_does_not_retain_children(self):
+        logger = QUEUE[QUEUE.index("enum DownloadNativeDiagnosticLog"):QUEUE.index("import ObjectiveC")]
+        for work in ("lastProgress", "queue.sync", "FileHandle", "UserDefaults", "recordLocked"):
+            self.assertNotIn(work, logger)
         status = QUEUE[QUEUE.index("private static func handleSupportedPluginStatus("):QUEUE.index("private static func handleSupportedPluginProgress(")]
         self.assertIn("DownloadNativeDiagnosticLog.clearPluginProgress(", status)
         self.assertIn("attemptGeneration: attemptGeneration(fromPluginTask: task)", status)
@@ -44,7 +35,7 @@ class ContinuedProcessingDiagnosticsTests(unittest.TestCase):
         remember = QUEUE[QUEUE.index("private static func rememberDownloadSession("):QUEUE.index("static func acceptsDartOverlayUpdates(")]
         self.assertIn("DownloadNativeDiagnosticLog.recordSessionConfiguration(session)", remember)
         logger = QUEUE[:QUEUE.index("import ObjectiveC")]
-        self.assertIn('recordLocked("urlsession.configuration"', logger)
+        self.assertIn('static func recordSessionConfiguration(_ session: URLSession) {}', logger)
         for private_field in ('"url"', '"headers"', '"displayName"', '"responseBody"',
                               '"sessionIdentifier"', '"Authorization"', '"Cookie"'):
             self.assertNotIn(private_field, logger)

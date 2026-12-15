@@ -4,7 +4,6 @@ import 'package:riverpod_annotation/riverpod_annotation.dart';
 import '../../../core/domain/stream_source_preferences.dart';
 import '../../../core/navigation/taskbar_destination.dart';
 import '../../../core/services/download_concurrency.dart';
-import '../../../core/services/download_continued_processing_service.dart';
 import '../../../core/services/download_parallel.dart';
 import '../../../core/services/download_v2/background_downloader_gateway.dart';
 import '../../../core/services/download_v2/download_persistent_storage_v2.dart';
@@ -13,7 +12,6 @@ import '../../../core/storage/settings_repository.dart';
 part 'general_settings_provider.g.dart';
 
 class GeneralSettings {
-  final bool downloadDiagnosticLog;
   final String defaultHomeScreen;
   final bool alwaysOnTop;
   final List<String> taskbarOrder;
@@ -26,7 +24,6 @@ class GeneralSettings {
   final List<String> streamQualityPriority;
 
   const GeneralSettings({
-    this.downloadDiagnosticLog = false,
     this.defaultHomeScreen = '/home',
     this.alwaysOnTop = false,
     this.taskbarOrder = defaultTaskbarOrderIds,
@@ -40,7 +37,6 @@ class GeneralSettings {
   });
 
   GeneralSettings copyWith({
-    bool? downloadDiagnosticLog,
     String? defaultHomeScreen,
     bool? alwaysOnTop,
     List<String>? taskbarOrder,
@@ -53,8 +49,6 @@ class GeneralSettings {
     List<String>? streamQualityPriority,
   }) {
     return GeneralSettings(
-      downloadDiagnosticLog:
-          downloadDiagnosticLog ?? this.downloadDiagnosticLog,
       defaultHomeScreen: defaultHomeScreen ?? this.defaultHomeScreen,
       alwaysOnTop: alwaysOnTop ?? this.alwaysOnTop,
       taskbarOrder: taskbarOrder ?? this.taskbarOrder,
@@ -93,7 +87,6 @@ class GeneralSettingsNotifier extends _$GeneralSettingsNotifier {
     );
 
     return GeneralSettings(
-      downloadDiagnosticLog: repository.getDownloadDiagnosticLog(),
       defaultHomeScreen: resolveInitialTaskbarRoute(
         repository.getDefaultHomeScreen(),
         order,
@@ -120,14 +113,6 @@ class GeneralSettingsNotifier extends _$GeneralSettingsNotifier {
         defaultStreamQualityPriority,
       ),
     );
-  }
-
-  Future<void> setDownloadDiagnosticLog(bool enabled) async {
-    await ref
-        .read(settingsRepositoryProvider)
-        .setDownloadDiagnosticLog(enabled);
-    await configureNativeDownloadDiagnosticLog(enabled);
-    state = state.copyWith(downloadDiagnosticLog: enabled);
   }
 
   Future<void> setDefaultHomeScreen(String path) {

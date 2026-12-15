@@ -4,7 +4,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:animewitcher/core/navigation/taskbar_destination.dart';
 
-import 'widgets/download_log_dialog.dart';
 import '../../../shared/widgets/account_avatar_button.dart';
 
 import 'package:animewitcher/shared/widgets/app_back_button.dart';
@@ -19,7 +18,6 @@ import '../../../core/extensions/providers/animewitcher_native_provider.dart';
 import '../../../core/utils/layout_constants.dart';
 import '../../../core/utils/window_controls_inset.dart';
 import '../../../core/providers/anime_data_source_settings_provider.dart';
-import '../../../core/providers/display_fps_provider.dart';
 import '../../../core/providers/interface_effects_provider.dart';
 import '../../../core/theme/theme_provider.dart';
 
@@ -313,25 +311,6 @@ class _SettingsSectionView extends ConsumerWidget {
             ),
           ),
           AppLanguageSettingsTile(routeContext: routeContext),
-          Consumer(
-            builder: (context, rowRef, _) => SettingsToggleTile(
-              key: const ValueKey('settings-display-fps'),
-              icon: Icons.speed_rounded,
-              title: appText(
-                context,
-                english: 'FPS meter',
-                arabic: 'عداد الإطارات (FPS)',
-              ),
-              subtitle: appText(
-                context,
-                english: 'Show the app interface’s live frame rate, not the video’s.',
-                arabic: 'يعرض معدل إطارات واجهة التطبيق لحظيًا، وليس إطارات الفيديو.',
-              ),
-              value: rowRef.watch(displayFpsProvider),
-              onChanged: (enabled) =>
-                  rowRef.read(displayFpsProvider.notifier).setEnabled(enabled),
-            ),
-          ),
           Consumer(
             builder: (context, rowRef, _) => SettingsToggleTile(
               key: const ValueKey('settings-interface-blur'),
@@ -960,24 +939,7 @@ class _SettingsSectionView extends ConsumerWidget {
             title: downloadNotificationsTitle(),
             subtitle: downloadNotificationsSubtitle(settings.notifications),
             onTap: () => showDownloadNotificationsDialog(routeContext, ref),
-          ),
-          SettingsTile(
-            icon: Icons.bug_report_outlined,
-            title: appText(
-              context,
-              english: 'Download log',
-              arabic: 'سجل التنزيلات (Log)',
-            ),
-            subtitle: appText(
-              context,
-              english: 'Track downloads in the log folder. Tap to manage and export.',
-              arabic: 'تتبّع التنزيلات في مجلد log. اضغط للتفعيل وعرض الملفات وتصديرها.',
-            ),
             isLast: true,
-            onTap: () => showDialog<void>(
-              context: routeContext,
-              builder: (_) => const DownloadLogDialog(),
-            ),
           ),
         ],
       );

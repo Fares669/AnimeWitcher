@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:ui' as ui;
 
 import 'package:flutter_displaymode/flutter_displaymode.dart';
 import 'package:flutter/gestures.dart' show kDoubleTapSlop, kDoubleTapTimeout;
@@ -36,7 +35,6 @@ import 'package:animewitcher/l10n/generated/app_localizations.dart';
 
 import 'core/providers/locale_provider.dart';
 import 'core/providers/device_info_provider.dart';
-import 'shared/widgets/app_fps_meter.dart';
 import 'shared/widgets/interface_effects_scope.dart';
 import 'shared/widgets/loading_indicator.dart';
 import 'features/settings/presentation/general_settings_provider.dart';
@@ -49,7 +47,11 @@ Future<void> runNativeForegroundSync(
   Future<void> Function() sync, {
   AppDiagnostics? diagnostics,
 }) async {
-  final log = diagnostics ?? appDiagnostics;
+  if (diagnostics == null) {
+    await sync();
+    return;
+  }
+  final log = diagnostics;
   final elapsed = Stopwatch()..start();
   var succeeded = false;
   log.record('native.sync.start', {'status': 'foreground'});
@@ -70,19 +72,6 @@ Future<void> runNativeForegroundSync(
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  // No exception strings, stacks or user identifiers are written to disk.
-  final previousFlutterError = FlutterError.onError;
-  FlutterError.onError = (details) {
-    appDiagnostics.recordException('flutter', details.exception);
-    previousFlutterError?.call(details);
-  };
-  final previousPlatformError = ui.PlatformDispatcher.instance.onError;
-  ui.PlatformDispatcher.instance.onError = (error, stack) {
-    appDiagnostics.recordException('platform', error);
-    return previousPlatformError?.call(error, stack) ?? false;
-  };
-  WidgetsBinding.instance.addTimingsCallback(appDiagnostics.recordFrameTimings);
-  appDiagnostics.record('app.start');
   await AppProgressiveHeaderBackdrop.preload();
   MediaKit.ensureInitialized();
 
@@ -236,8 +225,6 @@ class _AppRootState extends State<AppRoot> {
 
   Future<void> _init() async {
     _storageService = widget._storage ?? StorageService();
-    final started = Stopwatch()..start();
-    appDiagnostics.record('app.storage.init.start');
     try {
       final storageReady = _storageService.init();
       final setupDisplay =
@@ -293,9 +280,7 @@ class _AppRootState extends State<AppRoot> {
         unawaited(
           Future<void>.sync(
             () => setupAlwaysOnTop(_storageService.isAlwaysOnTop()),
-          ).catchError((Object error) {
-            appDiagnostics.recordException('desktopStartupWindowMode', error);
-          }),
+          ).catchError((Object _) {}),
         );
       }
 
@@ -304,11 +289,7 @@ class _AppRootState extends State<AppRoot> {
           _initialized = true;
         });
       }
-      appDiagnostics.record('app.storage.init.complete', {
-        'durationMs': started.elapsedMilliseconds,
-      });
     } catch (e, stack) {
-      appDiagnostics.recordException('startup', e);
       if (mounted) {
         setState(() {
           _error = e;
@@ -349,9 +330,8 @@ class _AppRootState extends State<AppRoot> {
             .setMalArtworkUnreachable(unreachable)
             .catchError((Object _) {}),
       );
-    } catch (error) {
+    } catch (_) {
       // This optional probe must not fail app startup.
-      appDiagnostics.recordException('artworkProbe', error);
     }
   }
 
@@ -413,7 +393,6 @@ class _MyAppState extends ConsumerState<MyApp>
         ref.read(downloadManagerV2Provider).initialize().catchError((
           Object error,
         ) {
-          appDiagnostics.recordException('downloadStartup', error);
           if (kDebugMode) {
             debugPrint(
               '[DownloadManagerV2] Startup initialization deferred: $error',
@@ -439,17 +418,12 @@ class _MyAppState extends ConsumerState<MyApp>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    appDiagnostics.record('app.lifecycle', {
-      'status': state.name,
-      'memoryBytes': ProcessInfo.currentRss,
-    });
     if (state != AppLifecycleState.resumed) return;
     final account = ref
         .read(animeWitcherAccountControllerProvider)
         .asData
         ?.value;
     if (account?.isSignedIn != true) {
-      appDiagnostics.record('native.sync.skipped', {'reason': 'signedOut'});
       return;
     }
 
@@ -457,7 +431,6 @@ class _MyAppState extends ConsumerState<MyApp>
     final previous = _lastForegroundAccountSyncAt;
     if (previous != null &&
         now.difference(previous) < const Duration(minutes: 1)) {
-      appDiagnostics.record('native.sync.skipped', {'reason': 'throttled'});
       return;
     }
     _lastForegroundAccountSyncAt = now;
@@ -672,7 +645,7 @@ class _MyAppState extends ConsumerState<MyApp>
           result = _IosKeyboardEdgeSwipeDismiss(child: result);
         }
         return InterfaceEffectsScope(
-          child: AppFpsLayer(child: M3ToastOverlay(child: result)),
+          child: M3ToastOverlay(child: result),
         );
       },
     );
