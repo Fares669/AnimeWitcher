@@ -875,59 +875,91 @@ void main() {
     );
   }
 
-  for (final declaredId in [null, 'another-logical-variant']) {
-    test(
-      'unproven task-key metadata remains visible without artwork ownership declared=$declaredId',
-      () async {
-        final store = InMemoryLogicalDownloadStoreV2();
-        const logical = DownloadLogicalId('legacy-visible-row');
-        final record = LogicalDownloadRecordV2(
-          schemaVersion: kLogicalDownloadSchemaVersionV2,
-          logicalId: logical,
-          mediaId: 'show',
-          unitKey: 'episode://legacy',
-          variantKey: '480p',
-          generation: 1,
-          taskId: 'legacy-visible-task',
-          intent: DownloadUserIntent.paused,
-          destinationPath: '/tmp/ui-legacy-visible.mp4',
-          sourceDescriptor: const {},
-          updatedAtMillis: 1,
-        );
-        await store.put(record);
-        final manager = DownloadManagerV2(
-          store: store,
-          gateway: _ReaddGateway(),
-          sourceResolver: StaticSourceResolverV2(),
-        );
-        final storage = _DownloadMetadataStorage();
-        storage.metadata[record.taskId] = {
-          if (declaredId != null) 'logicalId': declaredId,
-          'item': MultimediaItem(
-            title: 'Saved legacy row',
-            url: 'show',
-            posterUrl: '',
-          ).toJson(),
-        };
-        final container = ProviderContainer(
-          overrides: [
-            downloadManagerV2Provider.overrideWithValue(manager),
-            logicalDownloadStoreV2Provider.overrideWithValue(store),
-            storageServiceProvider.overrideWithValue(storage),
-          ],
-        );
-        try {
-          container.listen(downloadsProvider, (_, __) {});
-          final row = (await container.read(downloadsProvider.future)).single;
+  final legacyOwner = logicalDownloadIdFor(
+    animeId: 'show',
+    episodeKey: 'episode://legacy',
+    variantKey: '480p',
+  );
+  final conflictingOwner = logicalDownloadIdFor(
+    animeId: 'show',
+    episodeKey: 'episode://legacy',
+    variantKey: '720p',
+  );
+  for (final (label, declaredId) in [
+    ('unowned legacy metadata is visible but artwork is unverified', null),
+    (
+      'metadata with the exact owner binds to the durable task',
+      legacyOwner.value,
+    ),
+    (
+      'metadata owned by a different variant cannot bind to the task',
+      conflictingOwner.value,
+    ),
+  ]) {
+    test('task-key metadata: $label', () async {
+      final store = InMemoryLogicalDownloadStoreV2();
+      final logical = legacyOwner;
+      final record = LogicalDownloadRecordV2(
+        schemaVersion: kLogicalDownloadSchemaVersionV2,
+        logicalId: logical,
+        mediaId: 'show',
+        unitKey: 'episode://legacy',
+        variantKey: '480p',
+        generation: 1,
+        taskId: 'legacy-visible-task',
+        intent: DownloadUserIntent.paused,
+        destinationPath: '/tmp/ui-legacy-visible.mp4',
+        sourceDescriptor: const {},
+        updatedAtMillis: 1,
+      );
+      await store.put(record);
+      final gateway = _ReaddGateway();
+      final manager = DownloadManagerV2(
+        store: store,
+        gateway: gateway,
+        sourceResolver: StaticSourceResolverV2(),
+      );
+      final storage = _DownloadMetadataStorage();
+      final savedMetadata = <String, dynamic>{
+        if (declaredId != null) 'logicalId': declaredId,
+        'item': MultimediaItem(
+          title: 'Saved legacy row',
+          url: 'show',
+          posterUrl: '',
+        ).toJson(),
+      };
+      storage.metadata[record.taskId] = savedMetadata;
+      final container = ProviderContainer(
+        overrides: [
+          downloadManagerV2Provider.overrideWithValue(manager),
+          logicalDownloadStoreV2Provider.overrideWithValue(store),
+          storageServiceProvider.overrideWithValue(storage),
+        ],
+      );
+      try {
+        container.listen(downloadsProvider, (_, __) {});
+        final rows = await container.read(downloadsProvider.future);
+        if (declaredId == conflictingOwner.value) {
+          // A cached task key does not override an explicit claim by a
+          // different variant, even when the show and episode match.
+          expect(rows, isEmpty);
+        } else {
+          final row = rows.single;
           expect(row.item.title, 'Saved legacy row');
           expect(row.logicalId, logical.value);
-          expect(row.artworkMetadataVerified, isFalse);
-        } finally {
-          container.dispose();
-          await manager.dispose();
+          expect(row.id, record.taskId);
+          expect(row.destinationPath, record.destinationPath);
+          expect(row.artworkMetadataVerified, declaredId == logical.value);
         }
-      },
-    );
+        // Projection is read-only and never starts or reassigns a writer.
+        expect((await store.get(logical))?.toJson(), record.toJson());
+        expect(storage.metadata[record.taskId], same(savedMetadata));
+        expect(gateway.starts, 0);
+      } finally {
+        container.dispose();
+        await manager.dispose();
+      }
+    });
   }
 }
 
