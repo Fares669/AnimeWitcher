@@ -174,6 +174,10 @@ class MultimediaItem {
   /// the language and format.
   final String? episodeBadge;
 
+  /// The episode represented by a catalogue card, not the next episode.
+  /// Fractional specials retain their real number rather than becoming 1.
+  final num? catalogEpisodeNumber;
+
   /// Catalog type as the server sent it (`مسلسل`, `فيلم`, `خاصة`, `اونا`).
   final String? catalogType;
 
@@ -216,6 +220,7 @@ class MultimediaItem {
     this.imdbId,
     this.source,
     this.episodeBadge,
+    this.catalogEpisodeNumber,
     this.catalogType,
     this.publishedAt,
     this.isDubbed = false,
@@ -399,6 +404,10 @@ class MultimediaItem {
       episodeBadge: _parseOptionalString(episodeBadge) == null
           ? null
           : episodeBadge.toString(),
+      catalogEpisodeNumber: switch (json['catalogEpisodeNumber']) {
+        final num number when number.isFinite => number,
+        _ => null,
+      },
       catalogType: _catalogTypeFromJson(json, typeStr),
       publishedAt: _parseDateTime(
         json['publishedAt'] ?? json['published_at'] ?? json['date'],
@@ -602,6 +611,7 @@ class MultimediaItem {
     String? imdbId,
     String? source,
     String? episodeBadge,
+    num? catalogEpisodeNumber,
     String? catalogType,
     DateTime? publishedAt,
     bool? isDubbed,
@@ -639,6 +649,7 @@ class MultimediaItem {
       imdbId: imdbId ?? this.imdbId,
       source: source ?? this.source,
       episodeBadge: episodeBadge ?? this.episodeBadge,
+      catalogEpisodeNumber: catalogEpisodeNumber ?? this.catalogEpisodeNumber,
       catalogType: catalogType ?? this.catalogType,
       publishedAt: publishedAt ?? this.publishedAt,
       isDubbed: isDubbed ?? this.isDubbed,
@@ -679,6 +690,8 @@ class MultimediaItem {
       'streams': streams?.map((s) => s.toJson()).toList(),
       'source': source,
       'episodeBadge': episodeBadge,
+      if (catalogEpisodeNumber != null)
+        'catalogEpisodeNumber': catalogEpisodeNumber,
       'catalogType': catalogType,
       'publishedAt': publishedAt?.millisecondsSinceEpoch,
       'isDubbed': isDubbed,
@@ -717,6 +730,10 @@ class Episode {
   final String url;
   final int season;
   final int episode;
+
+  /// A temporary Continue Watching row, not a confirmed provider episode.
+  /// Only in memory: zero can mean missing history data or a real special.
+  final bool isResumeHint;
   final String? description;
   final String? posterUrl;
   final Map<String, String>? headers;
@@ -748,6 +765,7 @@ class Episode {
     required this.url,
     this.season = 0,
     this.episode = 0,
+    this.isResumeHint = false,
     this.description,
     this.posterUrl,
     this.headers,
@@ -787,6 +805,7 @@ class Episode {
       url: url ?? this.url,
       season: season ?? this.season,
       episode: episode ?? this.episode,
+      isResumeHint: isResumeHint,
       description: description ?? this.description,
       posterUrl: posterUrl ?? this.posterUrl,
       headers: headers ?? this.headers,

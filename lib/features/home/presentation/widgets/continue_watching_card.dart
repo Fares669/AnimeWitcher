@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:collection/collection.dart';
@@ -7,6 +9,7 @@ import 'package:animewitcher/features/details/presentation/playback_launcher.dar
 import 'package:animewitcher/features/library/presentation/history_provider.dart';
 
 import '../../../../core/domain/entity/multimedia_item.dart';
+import '../../../../core/utils/catalog_text_direction.dart';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:animewitcher/core/router/app_router.dart';
@@ -14,6 +17,8 @@ import 'package:animewitcher/core/utils/image_fallbacks.dart';
 import 'package:animewitcher/core/utils/layout_constants.dart';
 
 import '../../../../core/extensions/extension_manager.dart';
+import '../../../../shared/widgets/card_flight.dart'
+    show CardFlightSourceRegistry;
 import '../../../../shared/widgets/cards_wrapper.dart';
 import '../../../../shared/widgets/loading_dialog.dart';
 
@@ -25,14 +30,20 @@ import 'package:animewitcher/core/utils/localized_text.dart';
 import 'package:animewitcher/core/utils/artwork_quality.dart';
 import 'package:animewitcher/core/utils/episode_label.dart';
 
+import 'resume_history_owner.dart';
+
 class ContinueWatchingCard extends ConsumerStatefulWidget {
   final HistoryItem historyItem;
   final double width;
   final bool isLarge;
+  final CardFlightSourceRegistry? flightSourceRegistry;
+  final Object? flightSourceIdentity;
 
   const ContinueWatchingCard({
     super.key,
     required this.historyItem,
+    this.flightSourceRegistry,
+    this.flightSourceIdentity,
     this.width = 280,
     this.isLarge = false,
   });
@@ -42,9 +53,12 @@ class ContinueWatchingCard extends ConsumerStatefulWidget {
       _ContinueWatchingCardState();
 }
 
+enum _ContinueWatchingAction { details, remove }
+
 class _ContinueWatchingCardState extends ConsumerState<ContinueWatchingCard> {
   bool _isHovered = false;
   bool _isOpening = false;
+  bool _showingActions = false;
   ({double width, String? episode, String? backdrop, String poster})?
   _artworkInputs;
   Widget? _artwork;
@@ -173,26 +187,137 @@ class _ContinueWatchingCardState extends ConsumerState<ContinueWatchingCard> {
     return null;
   }
 
+  String _displayTitle(MultimediaItem item) {
+    final name = item.title.trim();
+    if (name.isNotEmpty) return name;
+    final alternate = item.artworkLookupTitle.trim();
+    return alternate.isEmpty
+        ? AppLocalizations.of(context)!.unknown
+        : alternate;
+  }
+
+  Future<void> _openActions(MultimediaItem item) async {
+    if (_showingActions || _isOpening) return;
+    _showingActions = true;
+    final title = _displayTitle(item);
+    final route = ModalRoute.of(context);
+    final owner = ResumeHistoryOwner(ref);
+    try {
+      final action = await showModalOverTaskbar<_ContinueWatchingAction>(
+        context: context,
+        isScrollControlled: true,
+        builder: (sheetContext) => SafeArea(
+          child: SingleChildScrollView(
+            primary: false,
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Semantics(
+                  header: true,
+                  child: Text(
+                    title,
+                    textDirection: catalogTextDirection(
+                      title,
+                      fallback: Directionality.of(sheetContext),
+                    ),
+                    textAlign: TextAlign.start,
+                    style: Theme.of(sheetContext).textTheme.titleLarge,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                ListTile(
+                  leading: const Icon(Icons.info_outline),
+                  title: Text(AppLocalizations.of(sheetContext)!.viewDetails),
+                  onTap: () => Navigator.pop(
+                    sheetContext,
+                    _ContinueWatchingAction.details,
+                  ),
+                ),
+                ListTile(
+                  leading: Icon(
+                    Icons.delete_outline,
+                    color: Theme.of(sheetContext).colorScheme.error,
+                  ),
+                  title: Text(
+                    'إزالة من مواصلة المشاهدة',
+                    semanticsLabel: 'إزالة $title من مواصلة المشاهدة',
+                    style: TextStyle(
+                      color: Theme.of(sheetContext).colorScheme.error,
+                    ),
+                  ),
+                  onTap: () => Navigator.pop(
+                    sheetContext,
+                    _ContinueWatchingAction.remove,
+                  ),
+                ),
+                ListTile(
+                  leading: const Icon(Icons.close),
+                  title: Text(AppLocalizations.of(sheetContext)!.cancel),
+                  onTap: () => Navigator.pop(sheetContext),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      if (!mounted || !owner.current || action == null) return;
+      if (action == _ContinueWatchingAction.details) {
+        await item.openDetails(context);
+        return;
+      }
+      final notifier = ref.read(continueWatchingProvider.notifier);
+      final notifications = ref.read(notificationServiceProvider);
+      try {
+        await notifier.removeForItem(item);
+        if (mounted && owner.current && (route?.isCurrent ?? true)) {
+          notifications.showSuccess('تمت إزالة $title من مواصلة المشاهدة');
+        }
+      } catch (_) {
+        if (mounted && owner.current && (route?.isCurrent ?? true)) {
+          notifications.showError(
+            'تعذّرت الإزالة من مواصلة المشاهدة. حاول مجددًا.',
+          );
+        }
+      }
+    } finally {
+      owner.close();
+      _showingActions = false;
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
-    final item = widget.historyItem.item;
-    final double progress = widget.historyItem.progress;
+    final history = widget.historyItem;
+    final item = history.item;
 
     final isLivestream = item.contentType == MultimediaContentType.livestream;
     final isSeries = item.contentType == MultimediaContentType.series;
     final isAnime = item.contentType == MultimediaContentType.anime;
     final hasEpisodes = isSeries || isAnime;
+    final hasProgress =
+        !isLivestream &&
+        (history.progressPercentage != null || history.duration > 0);
 
-    final artwork = _artworkFor(widget.historyItem, hasEpisodes: hasEpisodes);
+    final artwork = _artworkFor(history, hasEpisodes: hasEpisodes);
 
-    final labels = _labelsFor(widget.historyItem);
-    final primaryLabel = labels.primary;
-    final secondaryTitle = labels.secondary;
-    final hasPrimaryLabel = primaryLabel.isNotEmpty;
-    final hasSecondaryTitle = secondaryTitle.isNotEmpty;
-    return CardsWrapper(
+    final title = _displayTitle(item);
+    final direction = Directionality.of(context);
+    // Stale episode fields on a migrated movie entry are not a film name.
+    final labels = hasEpisodes ? _labelsFor(history) : null;
+    final primaryLabel = labels?.primary ?? '';
+    final secondaryTitle = labels?.secondary ?? '';
+    final hasPrimaryLabel = primaryLabel.trim().isNotEmpty;
+    final hasSecondaryTitle =
+        secondaryTitle.trim().isNotEmpty && secondaryTitle.trim() != title;
+    final hasEpisodeLabel = hasPrimaryLabel || hasSecondaryTitle;
+    final card = CardsWrapper(
+      flightSourceRegistry: widget.flightSourceRegistry,
+      flightSourceIdentity: widget.flightSourceIdentity,
       onTap: () async {
-        if (_isOpening) return;
+        if (_isOpening || _showingActions) return;
+        final route = ModalRoute.of(context);
         _isOpening = true;
         try {
           if (isLivestream) {
@@ -231,73 +356,23 @@ class _ContinueWatchingCardState extends ConsumerState<ContinueWatchingCard> {
           await ref
               .read(playbackLauncherProvider)
               .playFromContinueWatching(context, widget.historyItem);
+        } catch (_) {
+          if (context.mounted && (route?.isCurrent ?? true)) {
+            ref
+                .read(notificationServiceProvider)
+                .showError(
+                  appText(
+                    context,
+                    english: 'Unable to resume playback. Try again.',
+                    arabic: 'تعذّر استئناف المشاهدة. حاول مرة أخرى.',
+                  ),
+                );
+          }
         } finally {
           _isOpening = false;
         }
       },
-      onLongPress: () {
-        final origin = context;
-        showModalOverTaskbar<void>(
-          context: origin,
-          builder: (sheetContext) => SafeArea(
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    item.title,
-                    textDirection: TextDirection.ltr,
-                    textAlign: TextAlign.start,
-                    style: Theme.of(sheetContext).textTheme.titleLarge,
-                  ),
-                  const SizedBox(height: 8),
-                  ListTile(
-                    leading: const Icon(Icons.info_outline),
-                    title: Text(AppLocalizations.of(sheetContext)!.viewDetails),
-                    onTap: () {
-                      Navigator.pop(sheetContext);
-                      if (!origin.mounted) return;
-                      unawaited(item.openDetails(origin));
-                    },
-                  ),
-                  ListTile(
-                    leading: Icon(
-                      Icons.delete_outline,
-                      color: Theme.of(sheetContext).colorScheme.error,
-                    ),
-                    title: Text(
-                      AppLocalizations.of(sheetContext)!.removeFromHistory,
-                      style: TextStyle(
-                        color: Theme.of(sheetContext).colorScheme.error,
-                      ),
-                    ),
-                    onTap: () {
-                      ref
-                          .read(continueWatchingProvider.notifier)
-                          .removeForItem(item);
-                      Navigator.pop(sheetContext);
-                      if (!origin.mounted) return;
-                      ref
-                          .read(notificationServiceProvider)
-                          .showSuccess(
-                            AppLocalizations.of(origin)!
-                                .removedFromHistory(item.title),
-                          );
-                    },
-                  ),
-                  ListTile(
-                    leading: const Icon(Icons.close),
-                    title: Text(AppLocalizations.of(sheetContext)!.cancel),
-                    onTap: () => Navigator.pop(sheetContext),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        );
-      },
+      onLongPress: () => unawaited(_openActions(item)),
       borderRadius: BorderRadius.circular(LayoutConstants.radiusLg),
       child: MouseRegion(
         onEnter: (_) => setState(() => _isHovered = true),
@@ -316,12 +391,10 @@ class _ContinueWatchingCardState extends ConsumerState<ContinueWatchingCard> {
                   ),
                 ),
 
-                // Dark overlay (full card) — 40% at rest, 60% on hover
+                // Dark overlay (full card): 20% at rest, 40% on hover.
                 Positioned.fill(
                   child: IgnorePointer(
-                    child: AnimatedContainer(
-                      duration: const Duration(milliseconds: 300),
-                      curve: Curves.easeInOut,
+                    child: _HoverTint(
                       color: Colors.black.withValues(
                         alpha: _isHovered ? 0.40 : 0.20,
                       ),
@@ -329,106 +402,116 @@ class _ContinueWatchingCardState extends ConsumerState<ContinueWatchingCard> {
                   ),
                 ),
 
-                // Bottom scrim gradient (from-black/80 to transparent)
+                // Size the scrim with the text so it stays readable at every
+                // text scale, with a generous C1-smooth fade above the labels
+                // to avoid a visible dividing line.
+                // Keep the bottom 4dp clear for determinate progress.
                 Positioned(
                   bottom: 0,
                   left: 0,
                   right: 0,
-                  height: 64,
-                  child: IgnorePointer(
-                    child: Container(
-                      decoration: const BoxDecoration(
-                        gradient: LinearGradient(
-                          begin: Alignment.bottomCenter,
-                          end: Alignment.topCenter,
-                          colors: [Colors.black87, Colors.transparent],
-                        ),
+                  child: CustomPaint(
+                    painter: _ContinueWatchingScrimPainter(
+                      fadeHeight: widget.isLarge ? 84.0 : 68.0,
+                    ),
+                    child: Padding(
+                      padding: EdgeInsets.fromLTRB(
+                        12,
+                        widget.isLarge ? 84 : 68,
+                        12,
+                        hasSecondaryTitle ? 10 : 12,
                       ),
-                    ),
-                  ),
-                ),
-
-                // Duration badge (bottom-right)
-                if (!isLivestream)
-                  // Progress bar (bottom edge)
-                  Positioned(
-                    bottom: 0,
-                    left: 0,
-                    right: 0,
-                    child: SizedBox(
-                      height: 4,
-                      child: LinearProgressIndicator(
-                        value: progress,
-                        backgroundColor: Colors.transparent,
-                        valueColor: const AlwaysStoppedAnimation<Color>(
-                          Colors.white,
-                        ),
-                      ),
-                    ),
-                  ),
-
-                // Bottom info column
-                Positioned(
-                  bottom: 0,
-                  left: 0,
-                  right: 0,
-                  child: Padding(
-                    padding: EdgeInsets.fromLTRB(
-                      12,
-                      24,
-                      12,
-                      hasSecondaryTitle ? 10 : 12,
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        if (hasEpisodes || isLivestream) ...[
-                          Text(
-                            item.title,
-                            textDirection: TextDirection.ltr,
-                            textAlign: TextAlign.start,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              color: Colors.white60,
-                              fontSize: 12,
-                              fontWeight: FontWeight.w500,
-                            ),
-                          ),
-                          SizedBox(height: hasSecondaryTitle ? 2 : 4),
-                        ],
-                        if (isLivestream)
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 6,
-                              vertical: 2,
-                            ),
-                            decoration: BoxDecoration(
-                              color: Colors.red.withValues(alpha: 0.20),
-                              borderRadius: BorderRadius.circular(
-                                LayoutConstants.radiusSm,
-                              ),
-                            ),
-                            child: Text(
-                              appText(
-                                context,
-                                english: 'LIVE',
-                                arabic: 'مباشر',
-                              ),
-                              style: const TextStyle(
-                                color: Colors.red,
-                                fontSize: 10,
-                                fontWeight: FontWeight.bold,
-                                letterSpacing: 0.5,
-                              ),
-                            ),
-                          )
-                        else if (hasPrimaryLabel || hasSecondaryTitle) ...[
-                          if (hasPrimaryLabel)
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (isLivestream ||
+                              (hasEpisodes && hasEpisodeLabel)) ...[
                             Text(
-                              primaryLabel,
+                              title,
+                              textDirection: catalogTextDirection(
+                                title,
+                                fallback: direction,
+                              ),
+                              textAlign: TextAlign.start,
                               maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: Color(0xD6FFFFFF),
+                                fontSize: 12,
+                                fontWeight: FontWeight.w500,
+                              ),
+                            ),
+                            SizedBox(height: hasSecondaryTitle ? 2 : 4),
+                          ],
+                          if (isLivestream)
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 2,
+                              ),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFB91C1C),
+                                borderRadius: BorderRadius.circular(
+                                  LayoutConstants.radiusSm,
+                                ),
+                              ),
+                              child: Text(
+                                appText(
+                                  context,
+                                  english: 'LIVE',
+                                  arabic: 'مباشر',
+                                ),
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.bold,
+                                  letterSpacing: 0.5,
+                                ),
+                              ),
+                            )
+                          else if (hasEpisodeLabel) ...[
+                            if (hasPrimaryLabel)
+                              Text(
+                                primaryLabel,
+                                textDirection: catalogTextDirection(
+                                  primaryLabel,
+                                  fallback: direction,
+                                ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            if (hasSecondaryTitle) ...[
+                              if (hasPrimaryLabel) const SizedBox(height: 2),
+                              Text(
+                                secondaryTitle,
+                                textDirection: catalogTextDirection(
+                                  secondaryTitle,
+                                  fallback: direction,
+                                ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  color: Color(0xD6FFFFFF),
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w500,
+                                ),
+                              ),
+                            ],
+                          ] else
+                            Text(
+                              title,
+                              textDirection: catalogTextDirection(
+                                title,
+                                fallback: direction,
+                              ),
+                              textAlign: TextAlign.start,
+                              maxLines: 2,
                               overflow: TextOverflow.ellipsis,
                               style: const TextStyle(
                                 color: Colors.white,
@@ -436,41 +519,178 @@ class _ContinueWatchingCardState extends ConsumerState<ContinueWatchingCard> {
                                 fontWeight: FontWeight.w600,
                               ),
                             ),
-                          if (hasSecondaryTitle) ...[
-                            if (hasPrimaryLabel) const SizedBox(height: 2),
-                            Text(
-                              secondaryTitle,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                color: Colors.white.withValues(alpha: 0.62),
-                                fontSize: 12,
-                                fontWeight: FontWeight.w500,
-                              ),
-                            ),
-                          ],
-                        ] else
-                          Text(
-                            item.title,
-                            textDirection: TextDirection.ltr,
-                            textAlign: TextAlign.start,
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: 14,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                      ],
+                        ],
+                      ),
                     ),
                   ),
                 ),
+                // Progress is only determinate when a duration or percentage
+                // is available. A known zero still belongs in the semantics.
+                if (hasProgress)
+                  Positioned(
+                    bottom: 0,
+                    left: 0,
+                    right: 0,
+                    child: SizedBox(
+                      height: 4,
+                      child: LinearProgressIndicator(
+                        value: history.progress,
+                        semanticsLabel: appText(
+                          context,
+                          english: 'Watch progress',
+                          arabic: 'نسبة المشاهدة',
+                        ),
+                        backgroundColor: Colors.transparent,
+                        valueColor: const AlwaysStoppedAnimation<Color>(
+                          Colors.white,
+                        ),
+                      ),
+                    ),
+                  ),
               ],
             ),
           ),
         ),
       ),
     );
+    return Semantics(button: true, child: card);
   }
+}
+
+// Touch-only cards never need a tint ticker. Initialize to the requested
+// color on mount (including the first hover scale), then paint changes
+// without rebuilding or laying out the card on each animation tick.
+class _HoverTint extends StatefulWidget {
+  const _HoverTint({required this.color});
+
+  final Color color;
+
+  @override
+  State<_HoverTint> createState() => _HoverTintState();
+}
+
+class _HoverTintState extends State<_HoverTint>
+    with SingleTickerProviderStateMixin {
+  AnimationController? _controller;
+  ValueNotifier<Color>? _current;
+  late Color _begin;
+
+  @override
+  void didUpdateWidget(_HoverTint oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.color == widget.color) return;
+    // Restart from the displayed color, including on a mid-fade reversal.
+    _current ??= ValueNotifier(oldWidget.color);
+    _begin = _current!.value;
+    _controller ??= AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 300),
+    )..addListener(_tick);
+    _controller!.forward(from: 0);
+  }
+
+  void _tick() {
+    // Duplicate endpoint ticks need not repaint the artwork underneath.
+    final t = Curves.easeInOut.transform(_controller!.value);
+    _current!.value = Color.lerp(_begin, widget.color, t)!;
+  }
+
+  @override
+  void dispose() {
+    _controller?.dispose();
+    _current?.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) =>
+      CustomPaint(painter: _TintPainter(widget.color, _current));
+}
+
+class _TintPainter extends CustomPainter {
+  _TintPainter(this.target, this.current) : super(repaint: current);
+
+  final Color target;
+  final ValueNotifier<Color>? current;
+  Color get color => current?.value ?? target;
+
+  @override
+  void paint(Canvas canvas, Size size) =>
+      canvas.drawRect(Offset.zero & size, Paint()..color = color);
+
+  @override
+  bool shouldRepaint(_TintPainter oldDelegate) => oldDelegate.color != color;
+}
+
+class _ContinueWatchingScrimPainter extends CustomPainter {
+  final double fadeHeight;
+
+  const _ContinueWatchingScrimPainter({required this.fadeHeight});
+
+  static const double _textTopAlpha = 0.52;
+  static const double _bottomAlpha = 0.86;
+  static const double _easeOutPower = 1.5;
+  static const int _fadeSteps = 8;
+  static const int _bodySteps = 4;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (size.isEmpty) return;
+
+    final height = size.height;
+    final fade = fadeHeight.clamp(0.0, height);
+    final body = height - fade;
+    // Match the slope across the fade-to-text boundary so the transition into
+    // the caption area never creates a hard line or Mach band.
+    final bodySlope = body > 0
+        ? (_bottomAlpha - _textTopAlpha) * _easeOutPower / body
+        : 0.0;
+    final endSlope = (bodySlope * fade).clamp(0.0, _textTopAlpha * 1.5);
+
+    final colors = <Color>[];
+    final stops = <double>[];
+
+    if (fade > 0) {
+      for (var i = 0; i <= _fadeSteps; i++) {
+        final s = i / _fadeSteps;
+        final s2 = s * s;
+        final s3 = s2 * s;
+        // Cubic Hermite: a(0) = 0, a'(0) = 0, a(1) = _textTopAlpha, a'(1) = endSlope.
+        final alpha =
+            ((3 * _textTopAlpha - endSlope) * s2 +
+                    (endSlope - 2 * _textTopAlpha) * s3)
+                .clamp(0.0, 1.0);
+        colors.add(Colors.black.withValues(alpha: alpha));
+        stops.add((s * fade) / height);
+      }
+    }
+
+    if (body > 0) {
+      for (var i = fade > 0 ? 1 : 0; i <= _bodySteps; i++) {
+        final u = i / _bodySteps;
+        final alpha =
+            _textTopAlpha +
+            (_bottomAlpha - _textTopAlpha) *
+                (1 - math.pow(1 - u, _easeOutPower).toDouble());
+        colors.add(Colors.black.withValues(alpha: alpha.clamp(0.0, 1.0)));
+        stops.add((fade + u * body) / height);
+      }
+    }
+
+    if (colors.length < 2) return;
+
+    final rect = Offset.zero & size;
+    final paint = Paint()
+      ..shader = ui.Gradient.linear(
+        rect.topCenter,
+        rect.bottomCenter,
+        colors,
+        stops,
+      );
+    canvas.drawRect(rect, paint);
+  }
+
+  @override
+  bool shouldRepaint(covariant _ContinueWatchingScrimPainter oldDelegate) =>
+      oldDelegate.fadeHeight != fadeHeight;
 }

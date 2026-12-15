@@ -18,6 +18,7 @@ import android.view.View
 import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
 
@@ -26,6 +27,7 @@ class MainActivity : FlutterActivity() {
     private val TV_CHANNEL = "com.animewitcher.app/tv_channel"
     private val PLAYER_CHANNEL = "com.animewitcher.app/external_player"
 
+    private val episodeOrientation = EpisodeOrientationStream(this)
     private var pipChannel: MethodChannel? = null
     private var isPlaying = false
     private var pipSessionActive = false
@@ -36,6 +38,8 @@ class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         val messenger = flutterEngine.dartExecutor.binaryMessenger
+        EventChannel(messenger, "com.animewitcher.app.player/episode_orientation")
+            .setStreamHandler(episodeOrientation)
 
         // Official Android PiP: Activity.enterPictureInPictureMode +
         // PictureInPictureParams (API 26+), with setAutoEnterEnabled on
@@ -262,6 +266,7 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        episodeOrientation.stop()
         pipSessionActive = false
         super.onDestroy()
         try {

@@ -85,6 +85,19 @@ class NativePlayer extends PlatformPlayer {
       });
   }
 
+  final _videoFrameReadyController = StreamController<bool>.broadcast();
+  bool _videoFrameReady = false;
+
+  /// Changes when mpv restarts playback for a file or begins loading a new one.
+  Stream<bool> get videoFrameReady => _videoFrameReadyController.stream;
+
+  void _setVideoFrameReady(bool ready) {
+    if (_videoFrameReady == ready || _videoFrameReadyController.isClosed)
+      return;
+    _videoFrameReady = ready;
+    _videoFrameReadyController.add(ready);
+  }
+
   /// Disposes the [Player] instance & releases the resources.
   @override
   Future<void> dispose({bool synchronized = true}) {
@@ -99,6 +112,7 @@ class NativePlayer extends PlatformPlayer {
       await stop(notify: false, synchronized: false);
 
       disposed = true;
+      unawaited(_videoFrameReadyController.close());
 
       await super.dispose();
 
@@ -1512,7 +1526,12 @@ class NativePlayer extends PlatformPlayer {
       _logError(error, 'event:$eventId ${event.ref.data.cast<Uint8>()}');
     }
 
+    if (eventId == generated.mpv_event_id.MPV_EVENT_PLAYBACK_RESTART) {
+      _setVideoFrameReady(true);
+    }
+
     if (eventId == generated.mpv_event_id.MPV_EVENT_START_FILE) {
+      _setVideoFrameReady(false);
       if (isPlayingStateChangeAllowed) {
         state = state.copyWith(
           playing: true,

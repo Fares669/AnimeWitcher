@@ -41,15 +41,10 @@ class _ReadCountEpisode extends Episode {
   _ReadCountEpisode(
     String url, {
     String? poster,
-    int episode = 0,
-    int season = 0,
-  }) : super(
-         name: 'Local active episode',
-         url: url,
-         posterUrl: poster,
-         episode: episode,
-         season: season,
-       );
+    super.name = 'Local active episode',
+    super.episode = 0,
+    super.season = 0,
+  }) : super(url: url, posterUrl: poster);
   int urlReads = 0;
 
   @override
@@ -905,10 +900,10 @@ void main() {
       ];
       final fetched = [
         for (var i = 0; i < 999; i++)
-          Episode(
+          _ReadCountEpisode(
+            'catalogue:$i',
             name: 'Provider episode $i',
-            url: 'catalogue:$i',
-            posterUrl: incomplete && i == 0 ? null : newPoster,
+            poster: incomplete && i == 0 ? null : newPoster,
           ),
       ];
       const url = 'https://video.test/local-fixture.mp4';
@@ -916,7 +911,9 @@ void main() {
         player: player,
         item: _item(saved),
         videoUrl: url,
-        episode: Episode(name: 'Current episode', url: 'catalogue:0'),
+        // Keep the active row distinct from the poster-fallback probe.
+        // copyWith returns a plain Episode, unlike the read-count fixture.
+        episode: _ReadCountEpisode('catalogue:1', name: 'Current episode'),
         selectedSource: const StreamResult(url: url, source: 'Fixture'),
       );
       catalog.artwork.single.complete(const []);
@@ -952,8 +949,8 @@ void main() {
     await flush();
     final remote = [
       for (var i = 0; i < 1199; i++)
-        Episode(name: 'Counter fixture $i', url: 'catalogue:$i'),
-      Episode(name: 'Refreshed active episode', url: activeUrl),
+        _ReadCountEpisode('catalogue:$i', name: 'Counter fixture $i'),
+      _ReadCountEpisode(activeUrl, name: 'Refreshed active episode'),
     ];
     active.urlReads = 0;
     catalog.episodes.single.complete(remote);
@@ -963,6 +960,53 @@ void main() {
     expect(active.urlReads, lessThanOrEqualTo(4));
     expect(controller.currentState.episodes, hasLength(1200));
   });
+
+  test(
+    'catalogue reconciliation keeps different editions sharing a link',
+    () async {
+      const activeUrl = 'catalogue:shared-link';
+      final active = Episode(
+        name: 'Saved dubbed episode',
+        url: activeUrl,
+        season: 2,
+        episode: 3,
+        dubStatus: DubStatus.dubbed,
+      );
+      await controller.init(
+        player: player,
+        item: _item([active]),
+        videoUrl: 'https://video.test/local-fixture.mp4',
+        episode: active,
+        selectedSource: const StreamResult(
+          url: 'https://video.test/local-fixture.mp4',
+          source: 'Local fixture',
+        ),
+      );
+      catalog.artwork.single.complete(const []);
+      await flush();
+      final differentSeason = active.copyWith(
+        name: 'Season zero special',
+        season: 0,
+      );
+      final differentEdition = active.copyWith(
+        name: 'Subtitles',
+        dubStatus: DubStatus.subbed,
+      );
+      final matching = active.copyWith(name: 'Refreshed dubbed episode');
+      catalog.episodes.single.complete([
+        differentSeason,
+        differentEdition,
+        matching,
+      ]);
+      await flush();
+      expect(controller.currentState.episodes, [
+        same(differentSeason),
+        same(differentEdition),
+        same(matching),
+      ]);
+      expect(controller.currentEpisode, same(matching));
+    },
+  );
 
   testWidgets('repeated buffering indications publish one visible phase', (
     tester,
@@ -1154,7 +1198,153 @@ void main() {
     );
   }
 
-  test('a failed manual source reverts without rescanning the catalogue', () async {
+  group('quality rollback', () {
+    const next = StreamResult(
+      url: 'https://video.test/next.mp4',
+      source: 'Second',
+    );
+    const rejected = StreamResult(
+      url: 'https://video.test/broken.mp4',
+      source: 'Broken',
+    );
+    const held = Duration(seconds: 26);
+    late StreamResult initial;
+
+    setUp(() async {
+      await startSource();
+      initial = controller.currentState.currentStream!;
+      player.value = player.value.copyWith(
+        position: held,
+        duration: const Duration(minutes: 24),
+      );
+      controller.state = controller.currentState.copyWith(
+        streams: [initial, next, rejected],
+        currentStreamIndex: 0,
+      );
+    });
+
+    test('P223 two switches roll back to the last good server rather than the first one', () async {
+      expect(await controller.switchToSource(next), isTrue);
+      player.beforeOpen = (url) {
+        if (url == rejected.url) throw StateError('unavailable');
+      };
+      expect(await controller.switchToSource(rejected), isTrue);
+      await flush();
+      expect(player.opened, [initial.url, next.url, rejected.url, next.url]);
+      final state = controller.currentState;
+      expect(state.currentStream, same(next));
+      expect(state.currentStreamIndex, 1);
+      expect(state.streams[state.currentStreamIndex], same(next));
+      expect(player.state.position, held);
+    });
+
+    test('P224 if even the original fails the cursor does not advertise a successful rollback', () async {
+      player.beforeOpen = (_) => throw StateError('both unavailable');
+      expect(await controller.switchToSource(rejected), isTrue);
+      await flush();
+      expect(player.opened, [initial.url, rejected.url, initial.url]);
+      expect(controller.currentState.errorMessage, isNotNull);
+      expect(controller.currentState.currentStreamIndex, 2);
+    });
+
+    test('P225 replacing the catalogue mid-rollback never selects an unrelated old slot', () async {
+      player.beforeOpen = (url) {
+        if (url == rejected.url) throw StateError('unavailable');
+        if (url == initial.url) {
+          controller.state = controller.currentState.copyWith(
+            streams: [
+              next,
+              rejected,
+              initial.copyWith(url: 'https://video.test/other.mp4'),
+            ],
+          );
+        }
+      };
+      expect(await controller.switchToSource(rejected), isTrue);
+      await flush();
+      expect(player.opened.last, initial.url);
+      expect(controller.currentState.currentStream, same(initial));
+      expect(controller.currentState.currentStreamIndex, isNot(0));
+    });
+
+    test(
+      'P226 a shared URL and server do not alias different track selections',
+      () async {
+        final alt = next.copyWith(headers: {'X-Fixture-Language': 'en'});
+        final chosen = next.copyWith(headers: {'X-Fixture-Language': 'ar'});
+        controller.state = controller.currentState.copyWith(
+          streams: [initial, alt, chosen],
+        );
+        expect(await controller.switchToSource(chosen), isTrue);
+        expect(player.openingHeaders.last?['X-Fixture-Language'], 'ar');
+        final state = controller.currentState;
+        expect(state.currentStream, same(chosen));
+        expect(state.currentStreamIndex, 2);
+      },
+    );
+
+    test('P227 a newly extracted object picks the matching rendition among duplicate links', () async {
+      final hd = next.copyWith(quality: '720p');
+      final fhd = next.copyWith(quality: '1080p');
+      controller.state = controller.currentState.copyWith(
+        streams: [initial, hd, fhd],
+      );
+      final resolved = fhd.copyWith(headers: {'X-Fixture': 'fresh'});
+      expect(await controller.switchToSource(resolved), isTrue);
+      final state = controller.currentState;
+      expect(state.currentStream, same(resolved));
+      expect(state.streams[state.currentStreamIndex], same(fhd));
+    });
+
+    test(
+      'P228 retrying the active object does not scan adjacent mirrors',
+      () async {
+        final others = [
+          for (var i = 0; i < 512; i++)
+            _ReadCountStream('https://video.test/fixture-$i.mp4'),
+        ];
+        controller.state = controller.currentState.copyWith(
+          streams: [...others, initial],
+          currentStreamIndex: others.length,
+        );
+        expect(await controller.switchToSource(initial), isTrue);
+        expect(player.opened, [initial.url, initial.url]);
+        final reads = others.fold<int>(0, (n, row) => n + row.urlReads);
+        debugPrint('P228 unrelated URL reads $reads');
+        expect(reads, 0);
+        expect(controller.currentState.currentStreamIndex, others.length);
+      },
+    );
+
+    test(
+      'P229 catalogue-free signed links still open without inventing a row',
+      () async {
+        final outside = next.copyWith(url: 'https://video.test/outside.mp4');
+        expect(await controller.switchToSource(outside), isTrue);
+        expect(controller.currentState.currentStream, same(outside));
+        expect(controller.currentState.currentStreamIndex, 0);
+        expect(player.opened.last, outside.url);
+      },
+    );
+
+    test(
+      'P230 a rejected replacement rolls back without resuming paused content',
+      () async {
+        await controller.pause();
+        player.beforeOpen = (url) {
+          if (url == rejected.url) throw StateError('unavailable');
+        };
+        expect(await controller.switchToSource(rejected), isTrue);
+        await flush();
+        expect(player.opened, [initial.url, rejected.url, initial.url]);
+        expect(controller.currentState.currentStream, same(initial));
+        expect(player.state.position, held);
+        expect(player.state.playing, isFalse);
+      },
+    );
+  });
+
+  test('P222 a failed manual source reverts without rescanning the catalogue', () async {
     await startSource();
     const heldPosition = Duration(seconds: 75);
     player.value = player.value.copyWith(
@@ -1193,7 +1383,9 @@ void main() {
       expect(player.value.position, heldPosition);
       expect(player.value.playing, isTrue);
       expect(controller.currentState.currentStream, same(original));
-      expect(controller.currentState.currentStreamIndex, mirrors.length + 1);
+      final restored = controller.currentState;
+      expect(restored.currentStreamIndex, mirrors.length);
+      expect(restored.streams[restored.currentStreamIndex], same(original));
       expect(controller.currentState.errorMessage, isNull);
       debugPrint('PLAYBACK0934_REVERT_CATALOGUE_READS $revertReads');
       expect(

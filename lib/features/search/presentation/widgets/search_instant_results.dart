@@ -1,13 +1,18 @@
 // Laid out after Harbor's search overlay (src/components/search/*).
 // Harbor: Copyright (c) 2026 Harbor, MIT License — see THIRD_PARTY_NOTICES.md.
 
+import 'dart:math' as math;
+
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../../../core/domain/entity/multimedia_item.dart';
 import '../../../../core/utils/localized_text.dart';
+import '../../../../shared/widgets/card_flight.dart';
 import '../../../../shared/widgets/fallback_poster_image.dart';
 import '../../../../shared/widgets/poster_plate.dart';
+import '../search_text_direction.dart';
 
 /// Which results the tabs above them show.
 enum _ResultKind { all, series, movies, animation, manga, characters }
@@ -73,6 +78,27 @@ class SearchInstantResults extends StatefulWidget {
     return suffix == null ? head : head.substring(0, suffix.start).trimRight();
   }
 
+  static bool _asciiLetter(int unit) => unit >= 0x61 && unit <= 0x7a;
+
+  static bool _containsSeriesName(
+    String title,
+    String name, {
+    required bool wordStart,
+    required bool wordEnd,
+  }) {
+    var match = title.indexOf(name);
+    while (match >= 0) {
+      final end = match + name.length;
+      final startsInsideWord =
+          wordStart && match > 0 && _asciiLetter(title.codeUnitAt(match - 1));
+      final endsInsideWord =
+          wordEnd && end < title.length && _asciiLetter(title.codeUnitAt(end));
+      if (!startsInsideWord && !endsInsideWord) return true;
+      match = title.indexOf(name, match + 1);
+    }
+    return false;
+  }
+
   /// Other entries of [top]'s series among [items]: sequels, prequels and
   /// films, by name, as the catalogue lists no relations in its search.
   static List<MultimediaItem> sameSeries(
@@ -81,9 +107,21 @@ class SearchInstantResults extends StatefulWidget {
   ) {
     final name = seriesNameOf(top.title);
     if (name.length < 3) return const <MultimediaItem>[];
+    // In ASCII names, a fragment like "Monster" in "Pocket Monsters" is
+    // not the same name. Preserve punctuation, attached sequel numbers,
+    // complete names in subtitles and the existing rules for other scripts.
+    final asciiName = name.codeUnits.every((unit) => unit < 0x80);
+    final wordStart = asciiName && _asciiLetter(name.codeUnitAt(0));
+    final wordEnd = asciiName && _asciiLetter(name.codeUnitAt(name.length - 1));
     final matches = <MultimediaItem>[];
     for (final item in items) {
-      if (item.url == top.url || !item.title.toLowerCase().contains(name)) {
+      if (item.url == top.url ||
+          !_containsSeriesName(
+            item.title.toLowerCase(),
+            name,
+            wordStart: wordStart,
+            wordEnd: wordEnd,
+          )) {
         continue;
       }
       matches.add(item);
@@ -190,6 +228,58 @@ class _SearchInstantResultsState extends State<SearchInstantResults> {
   _ResultKind _kind = _ResultKind.all;
   _SearchInstantProjection? _projection;
   _SearchInstantProjection? _animeOnlyAll;
+  // Preserve the one visible card and its artwork owner across tab changes.
+  // The keyed flight marker stays outside: pending and returning routes must
+  // lose their old origin even if two results share their artwork.
+  var _topMatch = GlobalKey();
+  int _topPresses = 0;
+
+  static (String?, String, MultimediaContentType)? _target(
+    MultimediaItem? item,
+  ) => item == null ? null : (item.provider, item.url, item.contentType);
+
+  final _mediaTabFocus = <_ResultKind, FocusNode>{};
+
+  @override
+  void dispose() {
+    for (final node in _mediaTabFocus.values) {
+      node.dispose();
+    }
+    super.dispose();
+  }
+
+  void _recoverUnavailableMediaTab(_PreviewAnime anime) {
+    bool available(_ResultKind kind) => switch (kind) {
+      _ResultKind.series => anime.series.isNotEmpty,
+      _ResultKind.movies => anime.movies.isNotEmpty,
+      _ResultKind.animation => widget.animation.isNotEmpty,
+      _ResultKind.manga => widget.manga.isNotEmpty,
+      _ResultKind.all || _ResultKind.characters => true,
+    };
+
+    if (!available(_kind)) _kind = _ResultKind.all;
+
+    for (final entry in _mediaTabFocus.entries) {
+      if (!entry.value.hasPrimaryFocus || available(entry.key)) continue;
+      // Wait until the old chip detaches; its default focus fallback would
+      // otherwise override this request. Leave newer focus outside the panel.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted ||
+            ModalRoute.isCurrentOf(context) == false ||
+            FocusManager.instance.primaryFocus != null) {
+          return;
+        }
+        final all = _mediaTabFocus[_ResultKind.all];
+        if (all != null && all.context != null && all.canRequestFocus) {
+          FocusTraversalPolicy.defaultTraversalRequestFocusCallback(
+            all,
+            alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtStart,
+          );
+        }
+      });
+      break;
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -208,6 +298,7 @@ class _SearchInstantResultsState extends State<SearchInstantResults> {
                 projection.anime.canReuse
             ? projection.anime
             : _partitionPreviewAnime(widget.items);
+        _recoverUnavailableMediaTab(anime);
         projection = _SearchInstantProjection(
           kind: _kind,
           anime: anime,
@@ -225,6 +316,11 @@ class _SearchInstantResultsState extends State<SearchInstantResults> {
             widget.manga.isEmpty) {
           _animeOnlyAll = projection;
         }
+      }
+      // Never deliver a held press (on either action) to a replacement.
+      if (_topPresses != 0 &&
+          _target(_projection?.top) != _target(projection.top)) {
+        _topMatch = GlobalKey();
       }
       _projection = projection;
     }
@@ -249,14 +345,28 @@ class _SearchInstantResultsState extends State<SearchInstantResults> {
 
     Widget tab(_ResultKind kind, String english, String arabic, int count) {
       if (kind != _ResultKind.all && count == 0) return const SizedBox.shrink();
+      // Gold still marks the active fill in the cream theme. Use the darker
+      // tone for text on that fill without changing the app-wide chip theme.
+      final selectedMediaInk =
+          _kind == kind &&
+              kind != _ResultKind.characters &&
+              colors.brightness == Brightness.light
+          ? colors.onPrimaryFixedVariant
+          : null;
       return Padding(
         padding: const EdgeInsetsDirectional.only(end: 8),
         child: ChoiceChip(
           key: ValueKey<String>('search-instant-tab-${kind.name}'),
+          focusNode: kind == _ResultKind.characters
+              ? null
+              : _mediaTabFocus.putIfAbsent(kind, FocusNode.new),
           selected: _kind == kind,
           showCheckmark: false,
           label: Text(
             '${appText(context, english: english, arabic: arabic)}  $count',
+            style: selectedMediaInk == null
+                ? null
+                : TextStyle(color: selectedMediaInk),
           ),
           onSelected: (_) => setState(() => _kind = kind),
           shape: RoundedRectangleBorder(
@@ -290,7 +400,13 @@ class _SearchInstantResultsState extends State<SearchInstantResults> {
           Padding(padding: const EdgeInsets.only(bottom: 18), child: list),
     ];
 
-    return Column(
+    final onClose = widget.onClose;
+    final closeLabel = appText(
+      context,
+      english: 'Close search preview',
+      arabic: 'إغلاق معاينة البحث',
+    );
+    final content = Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -361,14 +477,20 @@ class _SearchInstantResultsState extends State<SearchInstantResults> {
                       ),
                     ),
                   ),
-                  if (widget.onClose != null) ...[
+                  if (onClose != null) ...[
                     const SizedBox(width: 4),
                     Tooltip(
-                      message: 'Esc',
-                      child: IconButton(
-                        key: const ValueKey<String>('search-instant-close'),
-                        onPressed: widget.onClose,
-                        icon: const Icon(Icons.close_rounded),
+                      message: '$closeLabel (Esc)',
+                      excludeFromSemantics: true,
+                      child: MergeSemantics(
+                        child: Semantics(
+                          label: closeLabel,
+                          child: IconButton(
+                            key: const ValueKey<String>('search-instant-close'),
+                            onPressed: onClose,
+                            icon: const Icon(Icons.close_rounded),
+                          ),
+                        ),
                       ),
                     ),
                   ],
@@ -376,10 +498,19 @@ class _SearchInstantResultsState extends State<SearchInstantResults> {
               ),
               const SizedBox(height: 14),
               if (top != null)
-                _TopMatch(
-                  item: top,
-                  onOpen: widget.onOpen,
-                  focusNode: widget.firstFocusNode,
+                Listener(
+                  onPointerDown: (_) => _topPresses++,
+                  onPointerUp: (_) => _topPresses--,
+                  onPointerCancel: (_) => _topPresses--,
+                  child: CardFlightSource(
+                    key: ValueKey(_target(top)),
+                    child: _TopMatch(
+                      key: _topMatch,
+                      item: top,
+                      onOpen: widget.onOpen,
+                      focusNode: widget.firstFocusNode,
+                    ),
+                  ),
                 )
               else if (!showCharacters)
                 Padding(
@@ -405,19 +536,7 @@ class _SearchInstantResultsState extends State<SearchInstantResults> {
                   ),
                 ),
                 const SizedBox(height: 10),
-                SizedBox(
-                  height: 176,
-                  child: ListView.separated(
-                    key: const ValueKey<String>('search-instant-related'),
-                    scrollDirection: Axis.horizontal,
-                    itemCount: related.length,
-                    separatorBuilder: (_, _) => const SizedBox(width: 12),
-                    itemBuilder: (context, index) => _RelatedPoster(
-                      item: related[index],
-                      onOpen: widget.onOpen,
-                    ),
-                  ),
-                ),
+                _RelatedSearchRail(items: related, onOpen: widget.onOpen),
               ],
               if (showCharacters) ...[
                 const SizedBox(height: 22),
@@ -453,6 +572,16 @@ class _SearchInstantResultsState extends State<SearchInstantResults> {
         ),
       ],
     );
+    if (onClose == null) return content;
+    // The edit field already handles Escape when it owns focus. Extend only
+    // the floating preview's own Close action to the keys of its contents.
+    return CallbackShortcuts(
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.escape, includeRepeats: false):
+            onClose,
+      },
+      child: content,
+    );
   }
 }
 
@@ -466,10 +595,16 @@ class _CharacterBubble extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final image = character.image?.trim() ?? '';
-    return InkWell(
+    final target = InkWell(
       key: ValueKey<String>('search-instant-character-${character.id}'),
       borderRadius: BorderRadius.circular(12),
-      onTap: onOpen == null ? null : () => onOpen!(character),
+      onTap: onOpen == null
+          ? null
+          : () => CardFlight.run(
+              context,
+              () => onOpen!(character),
+              identity: character.id,
+            ),
       child: SizedBox(
         width: 76,
         child: Column(
@@ -501,6 +636,7 @@ class _CharacterBubble extends StatelessWidget {
         ),
       ),
     );
+    return CardFlightSource(key: ValueKey(character.id), child: target);
   }
 }
 
@@ -579,9 +715,19 @@ Size? _previewCoverSize(BuildContext context, double width) {
 /// "Series • 2002 • ★ 8.4".
 String _metaLine(BuildContext context, MultimediaItem item) {
   final parts = <String>[
-    SearchInstantResults.isMovie(item)
-        ? appText(context, english: 'Movie', arabic: 'فيلم')
-        : appText(context, english: 'Series', arabic: 'مسلسل'),
+    switch (item.contentType) {
+      MultimediaContentType.movie => appText(
+        context,
+        english: 'Movie',
+        arabic: 'فيلم',
+      ),
+      MultimediaContentType.manga => appText(
+        context,
+        english: 'Manga',
+        arabic: 'مانجا',
+      ),
+      _ => appText(context, english: 'Series', arabic: 'مسلسل'),
+    },
     if (item.year != null && item.year! > 0) '${item.year}',
   ];
   return parts.join('  •  ');
@@ -609,7 +755,12 @@ class _Score extends StatelessWidget {
 }
 
 class _TopMatch extends StatelessWidget {
-  const _TopMatch({required this.item, required this.onOpen, this.focusNode});
+  const _TopMatch({
+    super.key,
+    required this.item,
+    required this.onOpen,
+    this.focusNode,
+  });
 
   final MultimediaItem item;
   final ValueChanged<MultimediaItem> onOpen;
@@ -619,14 +770,35 @@ class _TopMatch extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
-    return Material(
+    void open() =>
+        CardFlight.run(context, () => onOpen(item), identity: item.url);
+
+    // Both pointer targets open the same result. Let the card, which names
+    // that result, own the only keyboard stop and assistive activation.
+    final openAffordance = ExcludeFocus(
+      child: ExcludeSemantics(
+        child: FilledButton.icon(
+          key: const ValueKey<String>('search-instant-open'),
+          onPressed: open,
+          style: FilledButton.styleFrom(
+            backgroundColor: colors.onSurface,
+            foregroundColor: colors.surface,
+            shape: const StadiumBorder(),
+            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+          ),
+          icon: const Icon(Icons.play_arrow_rounded),
+          label: Text(appText(context, english: 'Open', arabic: 'فتح')),
+        ),
+      ),
+    );
+    final card = Material(
       key: const ValueKey<String>('search-instant-top'),
       color: colors.surfaceContainerHighest.withValues(alpha: 0.45),
       borderRadius: BorderRadius.circular(18),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         focusNode: focusNode,
-        onTap: () => onOpen(item),
+        onTap: open,
         child: Padding(
           padding: const EdgeInsets.all(12),
           child: Row(
@@ -645,7 +817,9 @@ class _TopMatch extends StatelessWidget {
                         arabic: 'أفضل نتيجة',
                       ),
                       style: TextStyle(
-                        color: colors.primary,
+                        color: colors.brightness == Brightness.light
+                            ? colors.onPrimaryFixedVariant
+                            : colors.primary,
                         fontSize: 12,
                         fontWeight: FontWeight.w800,
                         letterSpacing: 0.6,
@@ -654,6 +828,10 @@ class _TopMatch extends StatelessWidget {
                     const SizedBox(height: 4),
                     Text(
                       item.title,
+                      textDirection: searchTextDirection(
+                        item.title,
+                        fallback: Directionality.of(context),
+                      ),
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                       style: theme.textTheme.titleLarge?.copyWith(
@@ -663,7 +841,8 @@ class _TopMatch extends StatelessWidget {
                     const SizedBox(height: 6),
                     DefaultTextStyle.merge(
                       style: TextStyle(color: colors.onSurfaceVariant),
-                      child: Row(
+                      child: Wrap(
+                        crossAxisAlignment: WrapCrossAlignment.center,
                         children: [
                           Text(_metaLine(context, item)),
                           _Score(item: item),
@@ -674,63 +853,173 @@ class _TopMatch extends StatelessWidget {
                 ),
               ),
               const SizedBox(width: 16),
-              FilledButton.icon(
-                key: const ValueKey<String>('search-instant-open'),
-                onPressed: () => onOpen(item),
-                style: FilledButton.styleFrom(
-                  backgroundColor: colors.onSurface,
-                  foregroundColor: colors.surface,
-                  shape: const StadiumBorder(),
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 20,
-                    vertical: 14,
-                  ),
-                ),
-                icon: const Icon(Icons.play_arrow_rounded),
-                label: Text(appText(context, english: 'Open', arabic: 'فتح')),
-              ),
+              openAffordance,
             ],
           ),
         ),
       ),
     );
+    return MergeSemantics(child: Semantics(button: true, child: card));
+  }
+}
+
+class _RelatedSearchRail extends StatelessWidget {
+  const _RelatedSearchRail({required this.items, required this.onOpen});
+
+  final List<MultimediaItem> items;
+  final ValueChanged<MultimediaItem> onOpen;
+
+  static const _compactHeight = 176.0;
+  static const _titleSize = 13.0;
+  static const _metaSize = 11.0;
+  static const _posterWidth = 92.0;
+  static const _captionGap = 6.0;
+  static const _titleStyle = TextStyle(
+    fontSize: _titleSize,
+    fontWeight: FontWeight.w700,
+  );
+  static const _metaStyle = TextStyle(fontSize: _metaSize);
+
+  @override
+  Widget build(BuildContext context) {
+    final scaler = MediaQuery.textScalerOf(context);
+    final enlarged =
+        scaler.scale(_titleSize) > _titleSize ||
+        scaler.scale(_metaSize) > _metaSize;
+    final width = enlarged
+        ? math.max(_posterWidth, scaler.scale(_titleSize) * 5.5)
+        : _posterWidth;
+    final lines = enlarged ? 2 : 1;
+    final height = enlarged
+        ? _heightForCaptions(context, scaler, width, lines)
+        : _compactHeight;
+    return SizedBox(
+      height: height,
+      child: ListView.separated(
+        key: const ValueKey<String>('search-instant-related'),
+        scrollDirection: Axis.horizontal,
+        itemCount: items.length,
+        separatorBuilder: (_, _) => const SizedBox(width: 12),
+        itemBuilder: (context, index) => _RelatedPoster(
+          key: ValueKey((items[index].url, index)),
+          item: items[index],
+          onOpen: onOpen,
+          width: width,
+          captionLines: lines,
+        ),
+      ),
+    );
+  }
+
+  double _heightForCaptions(
+    BuildContext context,
+    TextScaler scaler,
+    double width,
+    int lines,
+  ) {
+    final direction = Directionality.of(context);
+    final defaults = DefaultTextStyle.of(context);
+    final media = MediaQuery.of(context);
+    TextStyle scaledStyle(TextStyle style) => defaults.style
+        .merge(style)
+        .copyWith(
+          fontWeight: media.boldText ? FontWeight.bold : style.fontWeight,
+          height: media.lineHeightScaleFactorOverride,
+          letterSpacing: media.letterSpacingOverride,
+          wordSpacing: media.wordSpacingOverride,
+        );
+    final titleStyle = scaledStyle(_titleStyle);
+    final metaStyle = scaledStyle(_metaStyle);
+    // Measure captions for at most ten cards, and only at enlarged type.
+    // Keeping the rail lazy means the extra text room never loads extra art
+    // or demands larger poster textures.
+    final painter = TextPainter(
+      textDirection: direction,
+      textScaler: scaler,
+      locale: Localizations.maybeLocaleOf(context),
+      maxLines: lines,
+      ellipsis: '…',
+      textHeightBehavior:
+          defaults.textHeightBehavior ??
+          DefaultTextHeightBehavior.maybeOf(context),
+    );
+    double measure(String label, TextStyle style, TextDirection flow) {
+      painter
+        ..text = TextSpan(text: label, style: style)
+        ..textDirection = flow
+        ..layout(maxWidth: width);
+      return painter.height;
+    }
+
+    var requiredCaptions = 0.0;
+    for (final item in items) {
+      final title = measure(
+        item.title,
+        titleStyle,
+        searchTextDirection(item.title, fallback: direction),
+      );
+      final meta = measure(_metaLine(context, item), metaStyle, direction);
+      requiredCaptions = math.max(requiredCaptions, title + meta);
+    }
+    painter.dispose();
+    return math.max(
+      _compactHeight,
+      _posterWidth * 1.45 + _captionGap + requiredCaptions.ceilToDouble() + 1,
+    );
   }
 }
 
 class _RelatedPoster extends StatelessWidget {
-  const _RelatedPoster({required this.item, required this.onOpen});
+  const _RelatedPoster({
+    super.key,
+    required this.item,
+    required this.onOpen,
+    required this.width,
+    required this.captionLines,
+  });
 
   final MultimediaItem item;
   final ValueChanged<MultimediaItem> onOpen;
+  final double width;
+  final int captionLines;
 
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    return InkWell(
+    final target = InkWell(
       borderRadius: BorderRadius.circular(12),
-      onTap: () => onOpen(item),
+      onTap: () =>
+          CardFlight.run(context, () => onOpen(item), identity: item.url),
       child: SizedBox(
-        width: 92,
+        width: width,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            _Poster(item: item, width: 92, radius: 10),
-            const SizedBox(height: 6),
+            _Poster(item: item, width: _RelatedSearchRail._posterWidth),
+            const SizedBox(height: _RelatedSearchRail._captionGap),
             Text(
               item.title,
-              maxLines: 1,
+              textDirection: searchTextDirection(
+                item.title,
+                fallback: Directionality.of(context),
+              ),
+              maxLines: captionLines,
               overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+              style: _RelatedSearchRail._titleStyle,
             ),
             Text(
               _metaLine(context, item),
-              maxLines: 1,
-              style: TextStyle(fontSize: 11, color: colors.onSurfaceVariant),
+              maxLines: captionLines,
+              overflow: captionLines > 1 ? TextOverflow.ellipsis : null,
+              style: _RelatedSearchRail._metaStyle.copyWith(
+                color: colors.onSurfaceVariant,
+              ),
             ),
           ],
         ),
       ),
     );
+    return CardFlightSource(child: target);
   }
 }
 
@@ -754,47 +1043,59 @@ class _Section extends StatelessWidget {
       children: [
         _Heading(text: title),
         const SizedBox(height: 8),
-        for (final item in items)
-          InkWell(
-            key: ValueKey<String>('search-instant-row-${item.url}'),
-            borderRadius: BorderRadius.circular(12),
-            onTap: () => onOpen(item),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(vertical: 5, horizontal: 4),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.center,
-                children: [
-                  _Poster(item: item, width: 40, radius: 6),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          item.title,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.titleSmall?.copyWith(
-                            fontWeight: FontWeight.w800,
+        for (final (index, item) in items.indexed)
+          CardFlightSource.builder(
+            key: ValueKey(('row', item.url, index)),
+            builder: (context) => InkWell(
+              key: ValueKey<String>('search-instant-row-${item.url}'),
+              borderRadius: BorderRadius.circular(12),
+              onTap: () => CardFlight.run(
+                context,
+                () => onOpen(item),
+                identity: item.url,
+              ),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 5, horizontal: 4),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    _Poster(item: item, width: 40, radius: 6),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            item.title,
+                            textDirection: searchTextDirection(
+                              item.title,
+                              fallback: Directionality.of(context),
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.titleSmall?.copyWith(
+                              fontWeight: FontWeight.w800,
+                            ),
                           ),
-                        ),
-                        const SizedBox(height: 2),
-                        DefaultTextStyle.merge(
-                          style: TextStyle(
-                            fontSize: 13,
-                            color: colors.onSurfaceVariant,
+                          const SizedBox(height: 2),
+                          DefaultTextStyle.merge(
+                            style: TextStyle(
+                              fontSize: 13,
+                              color: colors.onSurfaceVariant,
+                            ),
+                            child: Wrap(
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              children: [
+                                Text(_metaLine(context, item)),
+                                _Score(item: item),
+                              ],
+                            ),
                           ),
-                          child: Row(
-                            children: [
-                              Text(_metaLine(context, item)),
-                              _Score(item: item),
-                            ],
-                          ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
           ),

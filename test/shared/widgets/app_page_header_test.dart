@@ -2,10 +2,13 @@ import 'package:animewitcher/shared/widgets/app_back_button.dart';
 import 'package:animewitcher/shared/widgets/app_page_header.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
-import 'package:flutter/rendering.dart' show RenderParagraph;
+import 'package:flutter/rendering.dart'
+    show RenderParagraph, debugOnProfilePaint;
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  const delegates = GlobalMaterialLocalizations.delegates;
+
   Widget app({
     required Locale locale,
     required String title,
@@ -14,7 +17,7 @@ void main() {
     return MaterialApp(
       locale: locale,
       supportedLocales: const <Locale>[Locale('en'), Locale('ar')],
-      localizationsDelegates: GlobalMaterialLocalizations.delegates,
+      localizationsDelegates: delegates,
       home: Scaffold(
         appBar: AppPageAppBar(title: title, actions: actions),
         body: const SizedBox.expand(),
@@ -42,6 +45,49 @@ void main() {
       closeTo(200, 1),
     );
   }
+
+  testWidgets('artwork Back ink repaints the icon without its scaffold', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        locale: const Locale('ar'),
+        supportedLocales: const [Locale('ar')],
+        localizationsDelegates: delegates,
+        home: Builder(
+          builder: (context) => Scaffold(
+            appBar: buildDesktopArtworkBackBar(context),
+            body: const SizedBox.expand(),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final back = find.byType(AppBackButton);
+    final rect = tester.getRect(back);
+    expect(rect.left, AppBackButton.artworkInset);
+    expect(rect.size, const Size.square(AppBackButton.defaultSize));
+    final scaffold = tester.renderObject(find.byType(Scaffold));
+    final icon = tester.renderObject(
+      find.byIcon(Icons.arrow_back_ios_new_rounded),
+    );
+    final gesture = await tester.startGesture(rect.center);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 120));
+
+    final paints = <RenderObject>[];
+    final previous = debugOnProfilePaint;
+    try {
+      debugOnProfilePaint = paints.add;
+      await tester.pump(const Duration(milliseconds: 16));
+    } finally {
+      debugOnProfilePaint = previous;
+      await gesture.cancel();
+      await tester.pumpAndSettle();
+    }
+    expect(paints, contains(icon));
+    expect(paints, isNot(contains(scaffold)));
+  });
 
   testWidgets('centers the page title on the physical screen in English', (
     tester,

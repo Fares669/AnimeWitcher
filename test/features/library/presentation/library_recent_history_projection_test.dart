@@ -7,6 +7,7 @@ import 'package:animewitcher/core/account/animewitcher_account_service.dart';
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/extensions/extension_manager.dart';
 import 'package:animewitcher/core/providers/device_info_provider.dart';
+import 'package:animewitcher/core/services/notification_service.dart';
 import 'package:animewitcher/core/storage/history_repository.dart';
 import 'package:animewitcher/core/storage/library_category.dart';
 import 'package:animewitcher/core/storage/secure_token_storage.dart';
@@ -287,7 +288,7 @@ void main() {
         List<Key?> displayedKeys(int count) {
           final context = tester.element(recentBody);
           final body = grid();
-          expect(body.itemCount, _historySize);
+          expect(body.itemCount, _historySize - 1);
           return [
             for (var i = 0; i < count; i++)
               (body.itemBuilder(context, i) as MultimediaCard).key,
@@ -307,11 +308,11 @@ void main() {
           await tester.pump();
         }
 
-        expect(grid().itemCount, _historySize);
+        expect(grid().itemCount, _historySize - 1);
         expect(displayedKeys(3), [
           ValueKey<String>('recent-${_url(1)}'),
           ValueKey<String>('recent-${_url(_historySize - 1)}'),
-          ValueKey<String>('recent-${_url(_historySize - 2)}'),
+          ValueKey<String>('recent-${_url(_historySize - 3)}'),
         ]);
         for (var i = 2; i <= 7; i++) {
           await save(i, 2200 + i);
@@ -320,11 +321,14 @@ void main() {
         expect(account.recentRequests, beforeReturn + 1);
 
         // Equal timestamps remain on the existing (not necessarily stable)
-        // Dart sort. The mixed media and both alternate filters stay intact.
+        // Dart sort. Anime Recent excludes the manga fixture row.
         await save(1, 2207);
 
         void expectOrder(int Function(HistoryItem, HistoryItem) compare) {
-          final expected = [...container.read(watchHistoryProvider)]
+          final expected = container
+              .read(watchHistoryProvider)
+              .where((e) => e.item.contentType != MultimediaContentType.manga)
+              .toList()
             ..sort(compare);
           expect(displayedKeys(12), [
             for (final entry in expected.take(12))
@@ -368,6 +372,15 @@ void main() {
         await onRefresh();
         await tester.pump();
         expect(account.recentRequests - beforeManual, 2);
+        final feedback = container.read(notificationServiceProvider);
+        expect(feedback.toasts.single.type, ToastType.error);
+        expect(
+          feedback.toasts.single.message,
+          contains('السجل المحفوظ لا يزال متاحًا'),
+        );
+        // Drive the real toast's auto-dismiss timer before ending the fixture.
+        await tester.pump(NotificationService.defaultDuration);
+        expect(feedback.toasts, isEmpty);
         await tester.pumpWidget(const SizedBox.shrink());
       },
     );

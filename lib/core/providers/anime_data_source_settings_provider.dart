@@ -43,7 +43,7 @@ final animeDataSourceSettingsProvider =
 
 class AnimeDataSourceSettingsNotifier
     extends Notifier<AnimeDataSourceSettings> {
-  late final SettingsRepository _repository;
+  late SettingsRepository _repository;
 
   @override
   AnimeDataSourceSettings build() {
@@ -59,27 +59,67 @@ class AnimeDataSourceSettingsNotifier
     );
   }
 
-  Future<void> setEpisodeImagesFromAniZip(bool enabled) async {
-    state = state.copyWith(episodeImagesFromAniZip: enabled);
-    await _repository.setEpisodeImagesFromAniZipEnabled(enabled);
+  /// Keep live artwork responsive, but unwind only the setting that failed.
+  /// A repository refresh or another edit owns its own, newer state.
+  Future<void> _persist({
+    required bool enabled,
+    required bool Function(AnimeDataSourceSettings) read,
+    required AnimeDataSourceSettings Function(AnimeDataSourceSettings, bool)
+    change,
+    required Future<void> Function(bool) write,
+    void Function(bool)? publish,
+  }) async {
+    final previous = read(state);
+    if (previous == enabled) return;
+    final source = _repository;
+    state = change(state, enabled);
+    publish?.call(enabled);
+    try {
+      await write(enabled);
+    } catch (_) {
+      if (ref.mounted &&
+          identical(source, _repository) &&
+          read(state) == enabled) {
+        state = change(state, previous);
+        publish?.call(previous);
+      }
+      rethrow;
+    }
   }
 
+  Future<void> setEpisodeImagesFromAniZip(bool enabled) => _persist(
+    enabled: enabled,
+    read: (s) => s.episodeImagesFromAniZip,
+    change: (s, v) => s.copyWith(episodeImagesFromAniZip: v),
+    write: _repository.setEpisodeImagesFromAniZipEnabled,
+  );
+
   Future<void> setArtworkFallback(bool enabled) async {
-    state = state.copyWith(artworkFallback: enabled);
-    applyArtworkFallbackEnabled(enabled);
-    await _repository.setArtworkFallbackEnabled(enabled);
-    if (!enabled || !ref.mounted) return;
+    if (enabled == state.artworkFallback) return;
+    final source = _repository;
+    await _persist(
+      enabled: enabled,
+      read: (s) => s.artworkFallback,
+      change: (s, v) => s.copyWith(artworkFallback: v),
+      write: source.setArtworkFallbackEnabled,
+      publish: applyArtworkFallbackEnabled,
+    );
+    bool current() =>
+        ref.mounted && identical(source, _repository) && state.artworkFallback;
+    if (!enabled || !current()) return;
     // Turning this on is how someone reacts to blank posters, so answer the
     // question now rather than at the next launch.
     final unreachable = await probeMalArtworkUnreachable();
-    if (!ref.mounted || unreachable == null) return;
+    if (!current() || unreachable == null) return;
     seedMalArtworkReachability(unreachable);
-    await _repository.setMalArtworkUnreachable(unreachable);
+    await source.setMalArtworkUnreachable(unreachable);
   }
 
-  Future<void> setHighQualityPosters(bool enabled) async {
-    state = state.copyWith(highQualityPosters: enabled);
-    applyArtworkQuality(enabled);
-    await _repository.setHighQualityPostersEnabled(enabled);
-  }
+  Future<void> setHighQualityPosters(bool enabled) => _persist(
+    enabled: enabled,
+    read: (s) => s.highQualityPosters,
+    change: (s, v) => s.copyWith(highQualityPosters: v),
+    write: _repository.setHighQualityPostersEnabled,
+    publish: applyArtworkQuality,
+  );
 }

@@ -241,6 +241,51 @@ void main() {
     expect(seen, isNot(contains('صفحة الأنمي')));
   });
 
+  testWidgets(
+    'resizing first-run setup preserves the visible step and progress',
+    (tester) async {
+      await pumpAt(tester, const Size(390, 844));
+      await tester.tap(find.text('التالي'));
+      await tester.pumpAndSettle();
+      expect(find.text('المشغل'), findsOneWidget);
+      expect(find.text('الخطوة 2 من 3'), findsOneWidget);
+
+      tester.view.physicalSize = const Size(1024, 844);
+      await tester.pumpAndSettle();
+      expect(find.text('المشغل'), findsOneWidget);
+      expect(find.text('الخطوة 3 من 4'), findsOneWidget);
+      await tester.tap(find.text('التالي'));
+      await tester.pumpAndSettle();
+      expect(find.text('الحساب'), findsOneWidget);
+
+      tester.view.physicalSize = const Size(390, 844);
+      await tester.pumpAndSettle();
+      expect(find.text('الحساب'), findsOneWidget);
+      expect(find.text('الخطوة 3 من 3'), findsOneWidget);
+      await tester.tap(find.text('رجوع'));
+      await tester.pumpAndSettle();
+      expect(find.text('المشغل'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'a hidden tablet-only setup step advances to the player on phone',
+    (tester) async {
+      await pumpAt(tester, const Size(1024, 844));
+      await tester.tap(find.text('التالي'));
+      await tester.pumpAndSettle();
+      expect(find.text('صفحة الأنمي'), findsOneWidget);
+      tester.view.physicalSize = const Size(390, 844);
+      await tester.pumpAndSettle();
+      expect(find.text('المشغل'), findsOneWidget);
+      expect(find.text('الخطوة 2 من 3'), findsOneWidget);
+      await tester.tap(find.text('رجوع'));
+      await tester.pumpAndSettle();
+      expect(find.text('المظهر'), findsOneWidget);
+    },
+  );
+
   testWidgets('a desktop starts with the layout step, all three drawn', (
     tester,
   ) async {

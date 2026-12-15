@@ -33,6 +33,12 @@ class WatchHistory extends _$WatchHistory {
     refresh();
   }
 
+  Future<void> refreshMangaFromServer() async {
+    final repository = ref.read(historyRepositoryProvider);
+    await repository.syncRecentManga();
+    refresh();
+  }
+
   Future<void> clearAllHistory() async {
     final repository = ref.read(historyRepositoryProvider);
     await repository.clearAllHistory();

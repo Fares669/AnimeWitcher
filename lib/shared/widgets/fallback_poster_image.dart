@@ -12,6 +12,7 @@ import 'package:octo_image/octo_image.dart';
 
 import '../../core/services/artwork_fallback_service.dart';
 import '../../core/utils/artwork_host_fallback.dart';
+import '../../core/utils/artwork_quality.dart';
 import '../../core/utils/image_utils.dart';
 
 /// A poster that looks elsewhere when its artwork will not load.
@@ -39,6 +40,7 @@ class FallbackPosterImage extends ConsumerStatefulWidget {
     this.coverDecodeSize,
     this.queueStaticPosterDecode = false,
     this.quietNativeDisk = false,
+    this.reuseDecodedCache = false,
     this.filterQuality = FilterQuality.medium,
     this.fadeInDuration = const Duration(milliseconds: 120),
   });
@@ -85,9 +87,15 @@ class FallbackPosterImage extends ConsumerStatefulWidget {
   /// heroes or the player.
   final bool queueStaticPosterDecode;
 
-  /// Uses the native disk-file loader for a static placeholder. Windows and
-  /// web retain their existing path; this does not queue the first frame.
+  /// Uses the native disk-file loader for a resized static placeholder.
+  /// Windows, web and full-source keys retain their existing providers.
+  /// This does not queue the first frame.
   final bool quietNativeDisk;
+
+  /// When true and a resized [memCacheWidth] is requested, reuse an already
+  /// decoded compatible entry (same URL, >= requested width and <= 2x) from
+  /// Flutter's [imageCache] instead of re-decoding a nearly identical width.
+  final bool reuseDecodedCache;
   final FilterQuality filterQuality;
   final Duration fadeInDuration;
 
@@ -433,6 +441,68 @@ class _FallbackPosterImageState extends ConsumerState<FallbackPosterImage> {
     });
   }
 
+  static final Map<(String, bool), Set<int?>> _decodedWidthsByUrl =
+      <(String, bool), Set<int?>>{};
+  static const int _maxTrackedUrls = 256;
+
+  static void _recordDecodedWidth(String url, bool highQuality, int? width) {
+    final key = (url, highQuality);
+    final set = _decodedWidthsByUrl.remove(key) ?? <int?>{};
+    set.add(width);
+    if (_decodedWidthsByUrl.length >= _maxTrackedUrls) {
+      _decodedWidthsByUrl.remove(_decodedWidthsByUrl.keys.first);
+    }
+    _decodedWidthsByUrl[key] = set;
+  }
+
+  static bool _isWidthCached(ImageProvider<Object> source, int? width) {
+    final provider = ResizeImage.resizeIfNeeded(width, null, source);
+    Object? key;
+    provider.obtainKey(ImageConfiguration.empty).then((value) => key = value);
+    if (key == null) return false;
+    final status = PaintingBinding.instance.imageCache.statusForKey(key!);
+    return status.keepAlive || status.live;
+  }
+
+  static int? _resolveCompatibleMemCacheWidth(
+    String url,
+    ImageProvider<Object> source,
+    int? requested, {
+    required bool reuseDecodedCache,
+  }) {
+    final highQuality = highQualityArtwork.value;
+    if (requested == null || !reuseDecodedCache) {
+      _recordDecodedWidth(url, highQuality, requested);
+      return requested;
+    }
+    if (_isWidthCached(source, requested)) {
+      _recordDecodedWidth(url, highQuality, requested);
+      return requested;
+    }
+    final candidates = _decodedWidthsByUrl[(url, highQuality)];
+    if (candidates != null && candidates.isNotEmpty) {
+      int? bestSized;
+      var hasFullRes = false;
+      for (final candidate in candidates) {
+        if (candidate == null) {
+          if (_isWidthCached(source, null)) hasFullRes = true;
+          continue;
+        }
+        if (candidate >= requested &&
+            candidate <= requested * 2 &&
+            _isWidthCached(source, candidate)) {
+          if (bestSized == null || candidate < bestSized) {
+            bestSized = candidate;
+          }
+        }
+      }
+      if (bestSized != null) return bestSized;
+      if (hasFullRes) return null;
+    }
+    _recordDecodedWidth(url, highQuality, requested);
+    return requested;
+  }
+
   ImageProvider<Object>? _displayProvider;
   bool _displayQueued = false;
 
@@ -533,14 +603,31 @@ class _FallbackPosterImageState extends ConsumerState<FallbackPosterImage> {
       // CachedNetworkImage itself renders through OctoImage. Keep its visual
       // options and original cache provider semantics, adding only the codec
       // adapter at the public provider boundary.
+      final provider = _displayProviderFor(
+        url,
+        coverDecodeSize,
+        // A full-source key can also have listeners that need progress.
+        // Change the provider, not the mounted image, across this threshold.
+        quietDisk:
+            quietDisk &&
+            (coverDecodeSize != null || widget.memCacheWidth != null),
+      );
+      final effectiveMemCacheWidth = coverDecodeSize == null
+          ? _resolveCompatibleMemCacheWidth(
+              url,
+              provider,
+              widget.memCacheWidth,
+              reuseDecodedCache: widget.reuseDecodedCache,
+            )
+          : null;
       image = OctoImage(
         key: key,
-        image: _displayProviderFor(url, coverDecodeSize, quietDisk: quietDisk),
+        image: provider,
         fit: widget.fit,
         alignment: widget.alignment,
         width: widget.width,
         height: widget.height,
-        memCacheWidth: coverDecodeSize == null ? widget.memCacheWidth : null,
+        memCacheWidth: effectiveMemCacheWidth,
         filterQuality: widget.filterQuality,
         placeholderBuilder: widget.placeholder,
         errorBuilder: errorBuilder,
@@ -550,6 +637,12 @@ class _FallbackPosterImageState extends ConsumerState<FallbackPosterImage> {
       );
     } else {
       _displayProvider = null;
+      final effectiveMemCacheWidth = _resolveCompatibleMemCacheWidth(
+        url,
+        CachedNetworkImageProvider(url, cacheManager: posterCacheManager),
+        widget.memCacheWidth,
+        reuseDecodedCache: widget.reuseDecodedCache,
+      );
       image = CachedNetworkImage(
         key: key,
         imageUrl: url,
@@ -558,7 +651,7 @@ class _FallbackPosterImageState extends ConsumerState<FallbackPosterImage> {
         alignment: widget.alignment,
         width: widget.width,
         height: widget.height,
-        memCacheWidth: widget.memCacheWidth,
+        memCacheWidth: effectiveMemCacheWidth,
         filterQuality: widget.filterQuality,
         placeholder: (context, _) => widget.placeholder(context),
         errorWidget: (context, _, error) => errorBuilder(context, error, null),

@@ -8,9 +8,11 @@ import 'package:octo_image/octo_image.dart';
 
 import '../../../../core/domain/entity/multimedia_item.dart';
 import '../../../../core/utils/artwork_quality.dart';
+import '../../../../core/utils/catalog_text_direction.dart';
 import '../../../../core/utils/image_utils.dart';
 import '../../../../core/account/animewitcher_comment_models.dart';
 import '../../../comments/presentation/animewitcher_comments_screen.dart';
+import '../../../../shared/widgets/card_flight.dart';
 import '../../../../shared/widgets/taskbar_visibility.dart';
 
 class NewsCard extends StatelessWidget {
@@ -39,6 +41,8 @@ class NewsCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     final compact = this.compact;
+    final publishedAt = item.publishedAt;
+    final headline = item.title.trim().isEmpty ? 'خبر بلا عنوان' : item.title;
     final expandToFill = this.expandToFill;
     final width = compact ? _compactWidth : double.infinity;
     final imageHeight = compact ? _compactImageHeight : fullImageHeight;
@@ -74,13 +78,19 @@ class NewsCard extends StatelessWidget {
                 _NewsActionIcon(
                   icon: Icons.link_rounded,
                   label: 'فتح الأنمي',
-                  onTap: onAnimeTap,
+                  articleTitle: headline,
+                  onTap: () => CardFlight.run(
+                    context,
+                    onAnimeTap!,
+                    identity: item.animeId,
+                  ),
                   size: compact ? 20 : 28,
                 ),
               ],
               _NewsActionIcon(
                 icon: Icons.chat_bubble_outline_rounded,
                 label: 'تعليقات الخبر',
+                articleTitle: headline,
                 onTap: () {
                   final target = animeWitcherNewsCommentTarget(item);
                   pushOverTaskbar<void>(
@@ -99,9 +109,12 @@ class NewsCard extends StatelessWidget {
       ],
     );
 
-    return SizedBox(
+    final card = SizedBox(
       width: width,
       child: Card(
+        // A refresh may reuse an ID with a different story or anime URL.
+        // Never complete a gesture against a destination the user didn't tap.
+        key: ValueKey((item.id, item.newsUrl, item.docRef, item.animeId)),
         margin: EdgeInsets.zero,
         elevation: 3,
         color: colors.surfaceContainerHighest,
@@ -110,6 +123,9 @@ class NewsCard extends StatelessWidget {
         ),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
+          // The headline exposes the article separately from the two
+          // thumbnail actions so assistive activation has one clear target.
+          excludeFromSemantics: true,
           onTap: onOpen,
           child: Column(
             mainAxisSize: expandToFill ? MainAxisSize.max : MainAxisSize.min,
@@ -124,15 +140,23 @@ class NewsCard extends StatelessWidget {
                   compact ? 10 : 12,
                   compact ? 7 : 9,
                   compact ? 10 : 12,
-                  compact ? 3 : 5,
+                  publishedAt == null ? (compact ? 8 : 10) : (compact ? 3 : 5),
                 ),
-                child: Directionality(
-                  textDirection: TextDirection.rtl,
+                child: Semantics(
+                  container: true,
+                  link: onOpen != null,
+                  onTap: onOpen,
                   child: Text(
-                    item.title,
+                    headline,
+                    textDirection: catalogTextDirection(
+                      headline,
+                      fallback: TextDirection.rtl,
+                    ),
                     maxLines: compact ? 2 : 3,
                     overflow: TextOverflow.ellipsis,
-                    textAlign: TextAlign.start,
+                    // Keep the text block aligned with the rest of the Arabic
+                    // card even when its catalogue title is in another script.
+                    textAlign: TextAlign.right,
                     style: TextStyle(
                       color: colors.onSurface,
                       fontSize: compact ? 12 : 15,
@@ -142,31 +166,40 @@ class NewsCard extends StatelessWidget {
                   ),
                 ),
               ),
-              Padding(
-                padding: EdgeInsets.fromLTRB(
-                  compact ? 12 : 14,
-                  0,
-                  compact ? 12 : 14,
-                  compact ? 8 : 10,
-                ),
-                child: Directionality(
-                  textDirection: TextDirection.rtl,
-                  child: Text(
-                    _newsTimeAgo(context, item.publishedAt),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: colors.onSurfaceVariant,
-                      fontSize: compact ? 10 : 11,
+              if (publishedAt != null)
+                Padding(
+                  padding: EdgeInsets.fromLTRB(
+                    compact ? 12 : 14,
+                    0,
+                    compact ? 12 : 14,
+                    compact ? 8 : 10,
+                  ),
+                  child: Directionality(
+                    textDirection: TextDirection.rtl,
+                    child: Text(
+                      _newsTimeAgo(context, publishedAt),
+                      semanticsLabel:
+                          'تاريخ النشر: ${MaterialLocalizations.of(context).formatFullDate(publishedAt.toLocal())}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: colors.onSurfaceVariant,
+                        fontSize: compact ? 10 : 11,
+                      ),
                     ),
                   ),
                 ),
-              ),
             ],
           ),
         ),
       ),
     );
+    return onAnimeTap == null
+        ? card
+        : CardFlightSource(
+            key: ValueKey((item.id, item.newsUrl, item.docRef, item.animeId)),
+            child: card,
+          );
   }
 
   Widget _buildImage(BuildContext context) {
@@ -291,44 +324,51 @@ class _NewsActionIcon extends StatelessWidget {
     required this.icon,
     required this.onTap,
     required this.label,
+    required this.articleTitle,
     required this.size,
   });
 
   final IconData icon;
   final VoidCallback? onTap;
   final String label;
+  final String articleTitle;
   final double size;
 
   @override
   Widget build(BuildContext context) {
-    return IconButton(
-      tooltip: label,
-      onPressed: onTap,
-      iconSize: size,
-      // These icons sit over the dark image gradient in both app themes.
-      color: Colors.white,
-      icon: Icon(icon),
+    return Semantics(
+      container: true,
+      excludeSemantics: true,
+      button: true,
+      label: '$label: $articleTitle',
+      onTap: onTap,
+      child: IconButton(
+        tooltip: label,
+        onPressed: onTap,
+        iconSize: size,
+        // These icons sit over the dark image gradient in both app themes.
+        color: Colors.white,
+        icon: Icon(icon),
+      ),
     );
   }
 }
 
-String _newsTimeAgo(BuildContext context, DateTime? date) {
-  if (date == null) return '';
-  final difference = DateTime.now().difference(date);
-  final elapsed = difference.isNegative ? Duration.zero : difference;
-
+String _newsTimeAgo(BuildContext context, DateTime date) {
+  final elapsed = DateTime.now().difference(date);
+  if (elapsed < const Duration(minutes: -1)) {
+    return MaterialLocalizations.of(context).formatShortDate(date.toLocal());
+  }
   if (elapsed.inMinutes < 1) return 'الآن';
-  if (elapsed.inHours < 1) {
-    final value = elapsed.inMinutes;
-    return ('منذ ' + (value == 1 ? 'دقيقة' : value.toString() + ' دقيقة'));
-  }
-  if (elapsed.inDays < 1) {
-    final value = elapsed.inHours;
-    return ('منذ ' + (value == 1 ? 'ساعة' : value.toString() + ' ساعة'));
-  }
-
-  final value = elapsed.inDays;
-  return ('منذ ' + (value == 1 ? 'يوم' : value.toString() + ' يوم'));
+  final (n, one, two, few) = elapsed.inHours < 1
+      ? (elapsed.inMinutes, 'دقيقة', 'دقيقتين', 'دقائق')
+      : elapsed.inDays < 1
+      ? (elapsed.inHours, 'ساعة', 'ساعتين', 'ساعات')
+      : (elapsed.inDays, 'يوم', 'يومين', 'أيام');
+  if (n == 1) return 'منذ $one';
+  if (n == 2) return 'منذ $two';
+  final mod = n % 100;
+  return 'منذ $n ${mod >= 3 && mod <= 10 ? few : one}';
 }
 
 /// Decode enough for a cover crop, with the existing budget cap when one is

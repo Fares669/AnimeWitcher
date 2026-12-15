@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:ui' as ui;
 
@@ -96,6 +97,56 @@ class _FakeAccountService extends AnimeWitcherAccountService {
     );
   }
 }
+
+class _ReviewOverlayAccount extends _FakeAccountService {
+  _ReviewOverlayAccount() : super(signedIn: true);
+
+  final permissions = <Completer<bool>>[];
+  int loadedLists = 0;
+
+  @override
+  Future<bool> isAnimeReviewsClosed(String animeId) {
+    reviewChecks.add(animeId);
+    final gate = Completer<bool>();
+    permissions.add(gate);
+    return gate.future;
+  }
+
+  @override
+  Future<AnimeWitcherCommentPage> loadComments(
+    AnimeWitcherCommentTarget target, {
+    AnimeWitcherCommentSort sort = AnimeWitcherCommentSort.newest,
+    FirestoreDocument? cursor,
+    int limit = 20,
+  }) {
+    loadedLists++;
+    return super.loadComments(target, sort: sort, cursor: cursor, limit: limit);
+  }
+}
+
+class _DeferredRating extends _FakeAccountService {
+  _DeferredRating() : super(signedIn: true);
+
+  final readGates = <String, Completer<int?>>{};
+  final reviewsGate = Completer<bool>();
+
+  @override
+  Future<int?> loadAnimeUserRating(String animeId) {
+    reads.add(animeId);
+    return readGates.putIfAbsent(animeId, Completer<int?>.new).future;
+  }
+
+  @override
+  Future<bool> isAnimeReviewsClosed(String animeId) {
+    reviewChecks.add(animeId);
+    return reviewsGate.future;
+  }
+}
+
+MultimediaItem _otherRatingTitle() => _item(syncData: _ratedSync()).copyWith(
+  title: 'العنوان الثاني',
+  url: 'https://animewitcher.com/anime/next-anime',
+);
 
 class _FixedAccountController extends AnimeWitcherAccountController {
   @override
@@ -245,6 +296,334 @@ Map<String, String> _ratedSync({
 }
 
 void main() {
+  Future<void> coverRatings(WidgetTester t) async {
+    final navigator = t.state<NavigatorState>(find.byType(Navigator));
+    unawaited(
+      navigator.push<void>(
+        MaterialPageRoute(
+          builder: (_) => const Scaffold(body: Text('صفحة أخرى تغطي التقييم')),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+  }
+
+  testWidgets(
+    'C460 late review permission cannot steal focus from a covering route',
+    (t) async {
+      final service = _ReviewOverlayAccount();
+      await t.pumpWidget(
+        _app(
+          service: service,
+          child: DetailsRatingsRow(
+            item: _item(syncData: _ratedSync()),
+            showSummary: false,
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(kDetailsRatingsReviewsButtonKey));
+      await t.pump();
+      expect(service.reviewChecks, ['test-anime']);
+      await coverRatings(t);
+      service.permissions.single.complete(false);
+      await t.pumpAndSettle();
+      expect(find.text('صفحة أخرى تغطي التقييم').hitTestable(), findsOneWidget);
+      expect(find.byType(AnimeWitcherCommentsScreen), findsNothing);
+      expect(service.loadedLists, 0);
+    },
+  );
+
+  testWidgets(
+    'C461 failed permission lookup cannot open reviews over the next route',
+    (t) async {
+      final service = _ReviewOverlayAccount();
+      await t.pumpWidget(
+        _app(
+          service: service,
+          child: DetailsRatingsRow(
+            item: _item(syncData: _ratedSync()),
+            showSummary: false,
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(kDetailsRatingsReviewsButtonKey));
+      await t.pump();
+      await coverRatings(t);
+      service.permissions.single.completeError(
+        StateError('fixture review permission failure'),
+      );
+      await t.pumpAndSettle();
+      expect(find.byType(AnimeWitcherCommentsScreen), findsNothing);
+      expect(find.text('صفحة أخرى تغطي التقييم').hitTestable(), findsOneWidget);
+    },
+  );
+
+  testWidgets('C462 repeated review activation only opens one real thread', (
+    t,
+  ) async {
+    final service = _ReviewOverlayAccount();
+    await t.pumpWidget(
+      _app(
+        service: service,
+        child: DetailsRatingsRow(
+          item: _item(syncData: _ratedSync()),
+          showSummary: false,
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    final reviews = find.byKey(kDetailsRatingsReviewsButtonKey);
+    await t.tap(reviews);
+    await t.pump();
+    await t.tap(reviews);
+    await t.pump();
+    expect(service.permissions, hasLength(1));
+    service.permissions.single.complete(false);
+    await t.pumpAndSettle();
+    expect(find.byType(AnimeWitcherCommentsScreen), findsOneWidget);
+    expect(service.loadedLists, 1);
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+    expect(reviews.hitTestable(), findsOneWidget);
+  });
+
+  testWidgets(
+    'C463 returning to the rating surface allows one new review request',
+    (t) async {
+      final service = _ReviewOverlayAccount();
+      await t.pumpWidget(
+        _app(
+          service: service,
+          child: DetailsRatingsRow(
+            item: _item(syncData: _ratedSync()),
+            showSummary: false,
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      final reviews = find.byKey(kDetailsRatingsReviewsButtonKey);
+      await t.tap(reviews);
+      await t.pump();
+      await coverRatings(t);
+      service.permissions.single.complete(false);
+      await t.pumpAndSettle();
+      await t.binding.handlePopRoute();
+      await t.pumpAndSettle();
+      expect(reviews.hitTestable(), findsOneWidget);
+      await t.tap(reviews);
+      await t.pump();
+      expect(service.permissions, hasLength(2));
+      service.permissions.last.complete(false);
+      await t.pumpAndSettle();
+      expect(find.byType(AnimeWitcherCommentsScreen), findsOneWidget);
+      expect(service.loadedLists, 1);
+    },
+  );
+
+  testWidgets(
+    'C464 permission failure still applies the current title local review policy',
+    (t) async {
+      final service = _ReviewOverlayAccount();
+      await t.pumpWidget(
+        _app(
+          service: service,
+          child: DetailsRatingsRow(
+            item: _item(syncData: _ratedSync()),
+            showSummary: false,
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(kDetailsRatingsReviewsButtonKey));
+      await t.pump();
+      service.permissions.single.completeError(
+        StateError('fixture permission failure'),
+      );
+      await t.pumpAndSettle();
+      expect(find.byType(AnimeWitcherCommentsScreen), findsOneWidget);
+      expect(service.loadedLists, 1);
+    },
+  );
+
+  testWidgets(
+    'C465 a pending closed response is never toasted on another screen',
+    (t) async {
+      final service = _ReviewOverlayAccount();
+      await t.pumpWidget(
+        _app(
+          service: service,
+          child: DetailsRatingsRow(
+            item: _item(syncData: _ratedSync()),
+            showSummary: false,
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      final context = t.element(find.byKey(kDetailsRatingsRowKey));
+      final notifications = ProviderScope.containerOf(context)
+          .read(notificationServiceProvider);
+      await t.tap(find.byKey(kDetailsRatingsReviewsButtonKey));
+      await t.pump();
+      await coverRatings(t);
+      service.permissions.single.complete(true);
+      await t.pumpAndSettle();
+      expect(
+        notifications.toasts.map((toast) => toast.message),
+        isNot(contains(kReviewsClosedToast)),
+      );
+      expect(find.text('صفحة أخرى تغطي التقييم').hitTestable(), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'C435 previous title late rating does not overwrite the next anime',
+    (t) async {
+      final service = _DeferredRating();
+      final selected = ValueNotifier(_item(syncData: _ratedSync()));
+      addTearDown(selected.dispose);
+      await t.pumpWidget(
+        _app(
+          service: service,
+          child: ValueListenableBuilder(
+            valueListenable: selected,
+            builder: (_, item, _) =>
+                DetailsRatingsRow(item: item, showSummary: false),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      expect(service.reads, ['test-anime']);
+      selected.value = _otherRatingTitle();
+      await t.pumpAndSettle();
+      expect(service.reads, ['test-anime', 'next-anime']);
+      service.readGates['next-anime']!.complete(9);
+      await t.pumpAndSettle();
+      service.readGates['test-anime']!.complete(2);
+      await t.pumpAndSettle();
+      expect(find.text('9/10'), findsOneWidget);
+      expect(find.text('2/10'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'C436 previous title rating is never shown while next title is loading',
+    (t) async {
+      final service = _DeferredRating();
+      final selected = ValueNotifier(_item(syncData: _ratedSync()));
+      addTearDown(selected.dispose);
+      await t.pumpWidget(
+        _app(
+          service: service,
+          child: ValueListenableBuilder(
+            valueListenable: selected,
+            builder: (_, item, _) =>
+                DetailsRatingsRow(item: item, showSummary: false),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      service.readGates['test-anime']!.complete(7);
+      await t.pumpAndSettle();
+      expect(find.text('7/10'), findsOneWidget);
+      selected.value = _otherRatingTitle();
+      await t.pumpAndSettle();
+      expect(find.text('7/10'), findsNothing);
+      service.readGates['next-anime']!.complete(null);
+      await t.pumpAndSettle();
+      expect(find.text('قيّم'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'C437 a rating dialog for a replaced title cannot rate a different title',
+    (t) async {
+      final service = _FakeAccountService(signedIn: true);
+      final selected = ValueNotifier(_item(syncData: _ratedSync()));
+      addTearDown(selected.dispose);
+      await t.pumpWidget(
+        _app(
+          service: service,
+          child: ValueListenableBuilder(
+            valueListenable: selected,
+            builder: (_, item, _) =>
+                DetailsRatingsRow(item: item, showSummary: false),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(kDetailsRatingsRateButtonKey));
+      await t.pumpAndSettle();
+      await t.tap(find.bySemanticsLabel('7').last);
+      await t.pumpAndSettle();
+      selected.value = _otherRatingTitle();
+      await t.pumpAndSettle();
+      await t.tap(find.text('تأكيد'));
+      await t.pumpAndSettle();
+      expect(service.writes, isEmpty);
+      expect(find.text('7/10'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'C438 late reviews permission cannot open a different title thread',
+    (t) async {
+      final service = _DeferredRating();
+      final selected = ValueNotifier(_item(syncData: _ratedSync()));
+      addTearDown(selected.dispose);
+      await t.pumpWidget(
+        _app(
+          service: service,
+          child: ValueListenableBuilder(
+            valueListenable: selected,
+            builder: (_, item, _) =>
+                DetailsRatingsRow(item: item, showSummary: false),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(kDetailsRatingsReviewsButtonKey));
+      await t.pumpAndSettle();
+      expect(service.reviewChecks, ['test-anime']);
+      selected.value = _otherRatingTitle();
+      await t.pumpAndSettle();
+      service.reviewsGate.complete(false);
+      await t.pumpAndSettle();
+      expect(find.byType(AnimeWitcherCommentsScreen), findsNothing);
+      expect(find.byKey(kDetailsRatingsReviewsButtonKey), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'C439 compact AnimeWitcher score scales without losing MAL at large type',
+    (t) async {
+      await t.binding.setSurfaceSize(const Size(180, 640));
+      addTearDown(() => t.binding.setSurfaceSize(null));
+      await t.pumpWidget(
+        _app(
+          service: _FakeAccountService(),
+          child: Builder(
+            builder: (context) => MediaQuery(
+              data: MediaQuery.of(context)
+                  .copyWith(textScaler: TextScaler.linear(2)),
+              child: DetailsRatingsSummary(
+                ratings: AnimeDetailsRatings.fromItem(
+                  _item(syncData: _ratedSync()),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      final native = t.getRect(find.byKey(kDetailsRatingsCompactWitcherKey));
+      final external = t.getRect(find.byKey(kDetailsRatingsCompactExternalKey));
+      expect(external.top, greaterThanOrEqualTo(native.bottom));
+      expect(t.takeException(), isNull);
+    },
+  );
+
   testWidgets(
     'rate and review metadata only projects once per signed-in build',
     (tester) async {
@@ -770,6 +1149,110 @@ void main() {
       find.descendant(of: dialogBar, matching: find.bySemanticsLabel('10')),
     );
     expect(first.left, lessThan(tenth.left));
+  });
+
+  testWidgets(
+    'C033 rating targets remain touch sized on a 390px Arabic phone',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(390, 844);
+      addTearDown(tester.view.reset);
+      final artifacts = debugShotDirectory();
+      if (artifacts != null)
+        await tester.runAsync(() async {
+          await TestFonts.loadFamily(AppTheme.appFontFamily, [
+            for (final weight in ['Regular', 'Medium', 'SemiBold', 'Bold'])
+              'assets/fonts/readex_pro/ReadexPro-$weight.ttf',
+          ]);
+          await TestFonts.loadFamily('MaterialIcons', [
+            TestFonts.materialFont('MaterialIcons-Regular.otf'),
+          ]);
+        });
+      final service = _FakeAccountService(signedIn: true, userRating: 4);
+      const key = ValueKey('score-target-shot');
+      await _pumpStack(
+        tester,
+        service: service,
+        item: _item(syncData: _ratedSync()),
+        showCountdown: false,
+        fontFamily: artifacts == null ? null : AppTheme.appFontFamily,
+        boundaryKey: key,
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(kDetailsRatingsRateButtonKey));
+      await tester.pumpAndSettle();
+      if (artifacts != null)
+        await tester.runAsync(() async {
+          final image = await tester
+              .renderObject<RenderRepaintBoundary>(find.byKey(key))
+              .toImage(pixelRatio: 2);
+          try {
+            final data = await image.toByteData(format: ui.ImageByteFormat.png);
+            File('${artifacts.path}/rating-targets.png')
+                .writeAsBytesSync(data!.buffer.asUint8List());
+          } finally {
+            image.dispose();
+          }
+        });
+      final choices = find
+          .descendant(
+            of: find.byType(AlertDialog),
+            matching: find.byType(InkWell),
+          )
+          .evaluate()
+          .where(
+            (e) =>
+                e.widget is InkWell &&
+                e.findAncestorWidgetOfExactType<ScaleRatingBar>() != null,
+          );
+      expect(choices, hasLength(10));
+      for (final element in choices) {
+        final r = tester.getRect(
+          find.byElementPredicate((e) => identical(e, element)),
+        );
+        expect(
+          r.shortestSide,
+          greaterThanOrEqualTo(48),
+          reason: 'touch bounds: $r',
+        );
+      }
+      await tester.tap(
+        find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.bySemanticsLabel('8'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('تأكيد'));
+      await tester.pumpAndSettle();
+      expect(service.userRating, 8);
+    },
+  );
+  testWidgets('C034 a large-text rating dialog remains operable in landscape', (
+    tester,
+  ) async {
+    final service = _FakeAccountService(signedIn: true, userRating: 4);
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 844);
+    addTearDown(tester.view.reset);
+    await _pumpStack(
+      tester,
+      service: service,
+      item: _item(syncData: _ratedSync()),
+      showCountdown: false,
+      showRatingsSummary: false,
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(kDetailsRatingsRateButtonKey));
+    await tester.pumpAndSettle();
+    tester.platformDispatcher.textScaleFactorTestValue = 2;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    tester.view.physicalSize = const Size(720, 300);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    await tester.ensureVisible(find.text('تأكيد'));
+    await tester.pumpAndSettle();
+    expect(find.text('تأكيد').hitTestable(), findsOneWidget);
   });
 
   testWidgets('ratings screenshots', (tester) async {

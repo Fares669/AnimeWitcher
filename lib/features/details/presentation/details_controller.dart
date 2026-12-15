@@ -9,7 +9,7 @@ import 'package:background_downloader/background_downloader.dart';
 import '../../../core/domain/entity/multimedia_item.dart';
 import '../../../core/account/account_providers.dart';
 import '../../../core/account/animewitcher_account_config.dart';
-import '../../../core/storage/library_category.dart';
+import '../../../core/account/animewitcher_account_service.dart';
 import '../../../core/extensions/base_provider.dart';
 import '../../../core/extensions/item_provider_resolution.dart';
 import '../../../core/extensions/providers/animewitcher_native_provider.dart';
@@ -84,6 +84,17 @@ Set<String> activeVideoDownloadUrlsForItem(
 String episodeSelectionKey(Episode episode) =>
     '${episode.season}|${episode.episode}|${episode.dubStatus.name}|${episode.url}';
 
+/// The metadata visible before an absent trailer or Similar list settled
+/// empty. Keep just one input pair, never a chain or an episode catalog.
+final class EmptyDetailsSection {
+  EmptyDetailsSection._(DetailsState source)
+    : item = source.item!,
+      details = source.details;
+
+  final MultimediaItem item;
+  final AsyncValue<MultimediaItem?> details;
+}
+
 class DetailsState {
   final AsyncValue<MultimediaItem?> details;
   final AsyncValue<List<Episode>> episodes;
@@ -105,6 +116,19 @@ class DetailsState {
   final Set<String> selectedEpisodeKeys;
   final bool basicDetailsResolved;
   final bool nextAiringResolved;
+  final EmptyDetailsSection? beforeEmptySections;
+
+  EmptyDetailsSection? get _emptySectionSource {
+    final current = item;
+    if (!basicDetailsResolved ||
+        current == null ||
+        current.runtimeType != MultimediaItem ||
+        !identical(current, details.asData?.value) ||
+        (current.episodes?.isNotEmpty ?? false)) {
+      return null;
+    }
+    return beforeEmptySections ?? EmptyDetailsSection._(this);
+  }
 
   const DetailsState({
     this.details = const AsyncLoading(),
@@ -127,6 +151,7 @@ class DetailsState {
     this.selectedEpisodeKeys = const <String>{},
     this.basicDetailsResolved = false,
     this.nextAiringResolved = false,
+    this.beforeEmptySections,
   });
 
   DetailsState copyWith({
@@ -150,6 +175,7 @@ class DetailsState {
     Set<String>? selectedEpisodeKeys,
     bool? basicDetailsResolved,
     bool? nextAiringResolved,
+    EmptyDetailsSection? beforeEmptySections,
   }) {
     return DetailsState(
       details: details ?? this.details,
@@ -172,6 +198,11 @@ class DetailsState {
       selectedEpisodeKeys: selectedEpisodeKeys ?? this.selectedEpisodeKeys,
       basicDetailsResolved: basicDetailsResolved ?? this.basicDetailsResolved,
       nextAiringResolved: nextAiringResolved ?? this.nextAiringResolved,
+      // Any new snapshot clears this exception by default, including metadata
+      // changes that MultimediaItem.== would ignore.
+      beforeEmptySections: details == null && item == null
+          ? this.beforeEmptySections
+          : beforeEmptySections,
     );
   }
 
@@ -268,6 +299,11 @@ class DetailsController extends _$DetailsController {
       (_, _) => _refreshPlaybackTarget(),
     );
 
+    ref.listen(episodeSortAscendingProvider, (_, ascending) {
+      if (state.isAscending != ascending) {
+        state = state.copyWith(isAscending: ascending);
+      }
+    });
     final savedAscending = ref.read(episodeSortAscendingProvider);
 
     return DetailsState(isAscending: savedAscending);
@@ -381,7 +417,7 @@ class DetailsController extends _$DetailsController {
     }
   }
 
-  Future<LibraryMembership?>? prepareAnimePageRead(MultimediaItem item) {
+  AnimeLibraryRead? prepareAnimePageRead(MultimediaItem item) {
     if (_loadStarted || item.provider == 'Local' || item.provider == 'Remote') {
       return null;
     }
@@ -398,7 +434,7 @@ class DetailsController extends _$DetailsController {
         .startAnimePageRead(item.url);
     if (request == null) return null;
     provider.prepareDetailsBatch(item.url, request.catalog);
-    return request.membership;
+    return (category: request.category, membership: request.membership);
   }
 
   Future<void> loadDetails(MultimediaItem item, {bool autoPlay = false}) async {
@@ -880,9 +916,14 @@ class DetailsController extends _$DetailsController {
     try {
       final value = await provider.getTrailers(url);
       if (!ref.mounted || generation != _loadGeneration) return;
-      final updated = (state.item ?? contextItem).copyWith(trailers: value);
+      final current = state.item ?? contextItem;
+      final updated = current.copyWith(trailers: value);
       state = state.copyWith(
         trailers: AsyncData(value),
+        beforeEmptySections:
+            value.isEmpty && (current.trailers?.isEmpty ?? true)
+            ? state._emptySectionSource
+            : null,
         details: state.details.hasValue ? AsyncData(updated) : null,
         item: updated,
       );
@@ -966,11 +1007,14 @@ class DetailsController extends _$DetailsController {
       final page = await provider.getRecommendationsPage(url);
       if (!_isCurrentCatalogLoad(generation, filterGeneration)) return;
       final value = page.items;
-      final updated = (state.item ?? contextItem).copyWith(
-        recommendations: value,
-      );
+      final current = state.item ?? contextItem;
+      final updated = current.copyWith(recommendations: value);
       state = state.copyWith(
         recommendations: AsyncData(value),
+        beforeEmptySections:
+            value.isEmpty && (current.recommendations?.isEmpty ?? true)
+            ? state._emptySectionSource
+            : null,
         similarHasMore: page.hasMore,
         details: state.details.hasValue ? AsyncData(updated) : null,
         item: updated,

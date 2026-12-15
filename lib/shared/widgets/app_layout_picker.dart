@@ -1,7 +1,10 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/navigation/app_layout_style.dart';
+import '../../core/utils/localized_text.dart';
 import 'glass_dialog.dart';
 
 /// Asks which layout to use, with a small drawing of each.
@@ -31,7 +34,7 @@ Future<void> showAppLayoutPicker(
     scrollable: true,
     title: firstRun ? 'اختر شكل التطبيق' : 'شكل التطبيق',
     description: 'مكان قائمة التنقل. يمكنك تغييره لاحقًا من الإعدادات.',
-    onConfirm: () => ref.read(appLayoutStyleProvider.notifier).select(selected),
+    onConfirm: () => unawaited(_applyLayout(context, ref, selected)),
     // A phone's two side by side, each an upright phone: a row shares the width
     // out exactly, where two halves in a wrap could round over and fold.
     buildChoices: (setState, width) => !wide
@@ -69,6 +72,33 @@ Future<void> showAppLayoutPicker(
   );
 }
 
+Future<void> _applyLayout(
+  BuildContext context,
+  WidgetRef ref,
+  AppLayoutStyle style,
+) async {
+  try {
+    await ref.read(appLayoutStyleProvider.notifier).selectAndSave(style);
+  } catch (_) {
+    if (!context.mounted ||
+        ModalRoute.isCurrentOf(context) == false ||
+        ref.read(appLayoutStyleProvider) != style) {
+      return;
+    }
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+      SnackBar(
+        content: Text(
+          appText(
+            context,
+            english: 'Layout applied for this session only. Couldn’t save it.',
+            arabic: 'طُبّق الشكل لهذه الجلسة فقط. تعذّر حفظه.',
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 /// One choice in the picker: a drawing of the layout, its name, and a line
 /// on what it is for.
 class AppLayoutOptionCard extends StatelessWidget {
@@ -90,20 +120,29 @@ class AppLayoutOptionCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
-    return Material(
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final largeText = MediaQuery.textScalerOf(context).scale(12) >= 18;
+    // The bright accent belongs in the miniature view. Its outline and
+    // status glyph need stronger contrast on the light dialog surface.
+    final selectedOutline = colors.brightness == Brightness.light
+        ? colors.onSurface
+        : colors.primary;
+    final card = Material(
       color: Colors.transparent,
       child: InkWell(
         borderRadius: BorderRadius.circular(14),
         onTap: onTap,
         child: AnimatedContainer(
-          duration: const Duration(milliseconds: 150),
+          duration: MediaQuery.disableAnimationsOf(context)
+              ? Duration.zero
+              : const Duration(milliseconds: 150),
           padding: const EdgeInsets.all(10),
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(14),
             border: Border.all(
               color: selected
-                  ? colors.primary
+                  ? selectedOutline
                   : colors.outlineVariant.withValues(alpha: 0.5),
               width: selected ? 2 : 1,
             ),
@@ -125,30 +164,41 @@ class AppLayoutOptionCard extends StatelessWidget {
                   Expanded(
                     child: Text(
                       style.label(),
-                      style: Theme.of(context).textTheme.titleSmall
-                          ?.copyWith(fontWeight: FontWeight.w700),
+                      style: theme.textTheme.titleSmall?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
                     ),
                   ),
                   if (selected)
                     Icon(
                       Icons.check_circle_rounded,
                       size: 18,
-                      color: colors.primary,
+                      color: selectedOutline,
                     ),
                 ],
               ),
               const SizedBox(height: 2),
               Text(
                 style.description(),
-                // A phone's card is narrow: room for the whole line.
-                maxLines: phone ? 3 : 2,
-                overflow: TextOverflow.ellipsis,
-                style: Theme.of(context).textTheme.bodySmall
-                    ?.copyWith(color: colors.onSurfaceVariant),
+                // The picker already scrolls. Let the explanation grow
+                // instead of hiding most of it at accessibility sizes.
+                maxLines: largeText ? null : (phone ? 3 : 2),
+                overflow: largeText ? TextOverflow.clip : TextOverflow.ellipsis,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: colors.onSurfaceVariant,
+                ),
               ),
             ],
           ),
         ),
+      ),
+    );
+    return MergeSemantics(
+      child: Semantics(
+        button: true,
+        selected: selected,
+        inMutuallyExclusiveGroup: true,
+        child: card,
       ),
     );
   }

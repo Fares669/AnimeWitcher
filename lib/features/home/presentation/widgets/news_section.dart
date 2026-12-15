@@ -3,8 +3,8 @@ import 'package:flutter/material.dart';
 import '../../../../core/domain/entity/multimedia_item.dart';
 import '../../../../core/utils/layout_constants.dart';
 import '../../../../core/utils/responsive_breakpoints.dart';
-import '../../../../shared/widgets/paged_rail.dart';
 import 'home_section_header.dart';
+import 'home_shelf_rail.dart';
 import 'news_card.dart';
 
 class NewsSection extends StatelessWidget {
@@ -15,6 +15,7 @@ class NewsSection extends StatelessWidget {
     this.onViewAll,
     this.showTitleAccent = true,
     this.onOpen,
+    this.canOpen,
     this.onAnimeTap,
   });
 
@@ -23,6 +24,7 @@ class NewsSection extends StatelessWidget {
   final VoidCallback? onViewAll;
   final bool showTitleAccent;
   final void Function(NewsItem item)? onOpen;
+  final bool Function(NewsItem item)? canOpen;
   final void Function(NewsItem item)? onAnimeTap;
 
   @override
@@ -30,6 +32,13 @@ class NewsSection extends StatelessWidget {
     if (items.isEmpty) return const SizedBox.shrink();
 
     final isDesktop = context.isDesktop;
+    final textScaler = MediaQuery.textScalerOf(context);
+    // Keep the 100px image and the existing 172px rail at regular type.
+    // Budget growth separately for two 12px title lines and a 10px timestamp,
+    // including the bundled Arabic font's line metrics.
+    final extraTitle = (textScaler.scale(12) - 12).clamp(0, double.infinity);
+    final extraDate = (textScaler.scale(10) - 10).clamp(0, double.infinity);
+    final railHeight = 172.0 + 2 * 1.5 * extraTitle + 1.65 * extraDate;
 
     return Directionality(
       textDirection: TextDirection.rtl,
@@ -43,20 +52,19 @@ class NewsSection extends StatelessWidget {
               showAccent: showTitleAccent,
               action: onViewAll == null
                   ? null
-                  : HomeViewAllButton(onTap: onViewAll!),
+                  : HomeViewAllButton(onTap: onViewAll!, section: title),
             ),
             SizedBox(
-              height: 172,
-              child: PagedRail(
-                // 200 (compact card intrinsic width from NewsCard) + 10
-                // (inter-card gap) = 210 stride so snaps land on card edges.
-                itemExtent: 210,
-                itemCount: items.length,
-                padding: EdgeInsets.symmetric(
-                  horizontal: isDesktop
-                      ? LayoutConstants.dashboardContentPadding
-                      : LayoutConstants.spacingMd,
-                ),
+              height: railHeight,
+              child: HomeShelfRail<NewsItem>(
+                items: items,
+                identity: (item) => (item.id, item.newsUrl, item.docRef),
+                // 200 content + a ten-point gap inside each fixed stride.
+                stride: 210,
+                gap: 10,
+                inset: isDesktop
+                    ? LayoutConstants.dashboardContentPadding
+                    : LayoutConstants.spacingMd,
                 itemBuilder: (context, index) {
                   final item = items[index];
                   // itemExtent hands children TIGHT width constraints, so the
@@ -70,7 +78,9 @@ class NewsSection extends StatelessWidget {
                     child: NewsCard(
                       item: item,
                       compact: true,
-                      onOpen: onOpen == null ? null : () => onOpen!(item),
+                      onOpen: onOpen == null || canOpen?.call(item) == false
+                          ? null
+                          : () => onOpen!(item),
                       onAnimeTap: onAnimeTap == null
                           ? null
                           : () => onAnimeTap!(item),

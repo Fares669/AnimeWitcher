@@ -1,9 +1,13 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
+import 'package:intl/intl.dart' show Bidi;
 import 'package:lucide_icons_flutter/lucide_icons_200.dart';
 import 'package:animewitcher/shared/widgets/app_back_button.dart';
 import 'package:flutter/services.dart';
 
 import '../../../../shared/widgets/custom_widgets.dart';
+import 'episode_chrome_motion.dart';
 import 'hotstar_player_style.dart';
 import 'player_key_activation.dart';
 
@@ -52,14 +56,20 @@ class SeekIcon extends StatelessWidget {
             // Sits a touch below centre: the arrowhead takes the top of the
             // ring, so centring the number in the box reads as high.
             padding: EdgeInsets.only(top: size * 0.08),
-            child: Text(
-              label,
-              style: TextStyle(
-                color: color,
-                fontSize: fontSize,
-                fontWeight: FontWeight.w700,
-                height: 1.0,
-                fontFeatures: const [FontFeature.tabularFigures()],
+            child: ExcludeSemantics(
+              child: Text(
+                label,
+                // The number is part of the glyph, not body copy. Its action
+                // exposes the full localized duration via the button tooltip.
+                textScaler: TextScaler.noScaling,
+                textDirection: TextDirection.ltr,
+                style: TextStyle(
+                  color: color,
+                  fontSize: fontSize,
+                  fontWeight: FontWeight.w700,
+                  height: 1.0,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
               ),
             ),
           ),
@@ -106,8 +116,7 @@ class RotateScreenIcon extends StatelessWidget {
   }
 }
 
-/// Top zone: back button + title/subtitle. Paints its own top scrim so the
-/// chrome no longer needs a separate fixed-height Positioned gradient.
+/// Top zone: back button + title/subtitle with a scrim behind the header.
 class PlayerTopBar extends StatelessWidget {
   final String title;
   final String? episodeLabel;
@@ -115,6 +124,8 @@ class PlayerTopBar extends StatelessWidget {
   final bool isTv;
   final FocusNode? backFocusNode;
   final Widget? trailing;
+  final bool useEpisodeInsets;
+  final bool showScrim;
 
   const PlayerTopBar({
     super.key,
@@ -124,85 +135,115 @@ class PlayerTopBar extends StatelessWidget {
     this.isTv = false,
     this.backFocusNode,
     this.trailing,
+    this.useEpisodeInsets = false,
+    this.showScrim = true,
   });
 
   @override
   Widget build(BuildContext context) {
     final padding = MediaQuery.viewPaddingOf(context);
+    final episodeHeader = (useEpisodeInsets || trailing != null) && !isTv;
     final edge = isTv
         ? HotstarPlayerStyle.tvEdgeInset
+        : episodeHeader
+        ? AppBackButton.artworkInset
         : HotstarPlayerStyle.edgeInset;
+    final top = episodeHeader
+        ? (kToolbarHeight - AppBackButton.defaultSize) / 2
+        : 4.0;
     final double leftPadding = isTv
         ? edge
         : (padding.left > edge ? padding.left : edge);
     final double rightPadding = isTv
         ? edge
         : (padding.right > edge ? padding.right : edge);
-    return DecoratedBox(
-      decoration: const BoxDecoration(gradient: HotstarPlayerStyle.topGradient),
-      child: SafeArea(
-        left: false,
-        right: false,
-        bottom: false,
-        child: Padding(
-          padding: EdgeInsets.fromLTRB(leftPadding, 4, rightPadding, 14),
-          child: Row(
-            children: [
-              AppBackButton(onPressed: onBack, focusNode: backFocusNode),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
+    final content = SafeArea(
+      left: false,
+      right: false,
+      bottom: false,
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(leftPadding, top, rightPadding, 14),
+        child: Row(
+          children: [
+            AppBackButton(onPressed: onBack, focusNode: backFocusNode),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    title,
+                    // Only the transport keeps its physical direction. A
+                    // bilingual title must anchor punctuation to its script.
+                    textDirection: Bidi.startsWithRtl(title)
+                        ? TextDirection.rtl
+                        : TextDirection.ltr,
+                    textAlign: TextAlign.start,
+                    style: TextStyle(
+                      color: HotstarPlayerStyle.primaryText,
+                      fontSize: isTv ? 22 : 18,
+                      fontWeight: FontWeight.w700,
+                      shadows: HotstarPlayerStyle.glyphShadows,
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  if (episodeLabel != null && episodeLabel!.isNotEmpty) ...[
+                    const SizedBox(height: 2),
                     Text(
-                      title,
-                      textDirection: TextDirection.ltr,
-                      textAlign: TextAlign.start,
+                      episodeLabel!,
+                      textDirection: Bidi.startsWithRtl(episodeLabel!)
+                          ? TextDirection.rtl
+                          : TextDirection.ltr,
                       style: TextStyle(
-                        color: HotstarPlayerStyle.primaryText,
-                        fontSize: isTv ? 22 : 18,
-                        fontWeight: FontWeight.w700,
+                        color: HotstarPlayerStyle.secondaryText,
+                        fontSize: isTv ? 16 : 13,
+                        fontWeight: FontWeight.w500,
+                        height: 1.25,
                         shadows: HotstarPlayerStyle.glyphShadows,
                       ),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                     ),
-                    if (episodeLabel != null && episodeLabel!.isNotEmpty) ...[
-                      const SizedBox(height: 2),
-                      Text(
-                        episodeLabel!,
-                        style: TextStyle(
-                          color: HotstarPlayerStyle.secondaryText,
-                          fontSize: isTv ? 16 : 13,
-                          fontWeight: FontWeight.w500,
-                          height: 1.25,
-                          shadows: HotstarPlayerStyle.glyphShadows,
-                        ),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ],
                   ],
-                ),
+                ],
               ),
-              ?trailing,
-            ],
-          ),
+            ),
+            ?trailing,
+          ],
         ),
       ),
+    );
+    if (!showScrim) return content;
+    return Stack(
+      clipBehavior: Clip.none,
+      children: [
+        const Positioned.fill(
+          bottom: -HotstarPlayerStyle.topScrimExtension,
+          child: DecoratedBox(
+            decoration: BoxDecoration(gradient: HotstarPlayerStyle.topGradient),
+          ),
+        ),
+        content,
+      ],
     );
   }
 }
 
-/// Bottom zone shell: scrubber row on top, then a single flat controls row â
-/// [leading] (playback) pinned left, a [Spacer], then [actions] (everything
-/// else) on the right. All buttons are direct siblings of one [Row].
-///
-/// The [leading] group is pinned left; the [actions] group lives in a
-/// horizontal scroll view that is right-anchored when it fits and scrolls to
-/// reveal overflow when there are more buttons than fit (otherwise the extras
-/// were simply clipped and unreachable).
+class _EpisodeSlot extends InheritedWidget {
+  const _EpisodeSlot({required this.constraints, required super.child});
+
+  final BoxConstraints constraints;
+
+  @override
+  bool updateShouldNotify(_EpisodeSlot oldWidget) =>
+      constraints != oldWidget.constraints;
+}
+
+/// Bottom zone shell: the scrubber and a responsive transport. Touch keeps
+/// the leading group pinned and uses a right-anchored action strip. Desktop
+/// can move its seek trio to its own line without covering either side.
 ///
 /// On TV, Left/Right are driven explicitly by reading-order focus traversal
 /// ([FocusNode.nextFocus]/[previousFocus]) within the row's own
@@ -213,13 +254,16 @@ class PlayerTopBar extends StatelessWidget {
 /// top-bar rows. (Off TV the handler is null, so desktop keyboard arrows keep
 /// their seek/volume behaviour and touch just scrolls.) Paints its own scrim.
 ///
-/// An optional [center] group overlays the row at its true horizontal
-/// midpoint (see [_buildRow]) — used for the desktop seek trio.
+/// The optional [center] group is the desktop seek trio.
 class PlayerBottomBar extends StatelessWidget {
   final Widget progressBar;
   final List<Widget> leading;
   final List<Widget> actions;
   final bool isTv;
+  final bool compactPortrait;
+
+  /// An expanded episode keeps the rotation and episode controls together.
+  final bool keepActionsVisible;
 
   /// On touch the [actions] go in a finger-scrollable strip (so a long list is
   /// reachable); on TV/desktop they stay a fixed right-aligned group navigated
@@ -227,12 +271,8 @@ class PlayerBottomBar extends StatelessWidget {
   /// is used only where there's no directional focus (touch).
   final bool isTouch;
 
-  /// Optional group pinned to the true horizontal center of the bar
-  /// (overlaid via [Stack], independent of how wide [leading]/[actions] are)
-  /// instead of sitting inline in the [leading] row. Used for the desktop
-  /// seek trio so it lines up under the middle of the video regardless of
-  /// the volume control's width on one side or the action icons' count on
-  /// the other.
+  /// The desktop seek trio. Keep it centered between balanced gutters
+  /// or on its own row, without intercepting clicks on other controls.
   final Widget? center;
 
   const PlayerBottomBar({
@@ -241,6 +281,8 @@ class PlayerBottomBar extends StatelessWidget {
     this.leading = const [],
     this.actions = const [],
     this.isTv = false,
+    this.compactPortrait = false,
+    this.keepActionsVisible = false,
     this.isTouch = false,
     this.center,
   });
@@ -279,68 +321,240 @@ class PlayerBottomBar extends StatelessWidget {
       decoration: const BoxDecoration(
         gradient: HotstarPlayerStyle.bottomGradient,
       ),
-      child: SafeArea(
-        left: false,
-        right: false,
-        top: false,
-        child: Padding(
-          padding: EdgeInsets.fromLTRB(leftPadding, 18, rightPadding, 6),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [progressBar, _buildRow()],
-          ),
-        ),
-      ),
+      child: compactPortrait
+          ? Padding(padding: const EdgeInsets.only(top: 18), child: progressBar)
+          : SafeArea(
+              left: false,
+              right: false,
+              top: false,
+              child: Padding(
+                padding: EdgeInsets.fromLTRB(leftPadding, 18, rightPadding, 6),
+                child: _transport(context),
+              ),
+            ),
+    );
+  }
+
+  Widget _transport(BuildContext context) {
+    final flight =
+        isTouch &&
+            keepActionsVisible &&
+            actions.isNotEmpty &&
+            MediaQuery.orientationOf(context) == Orientation.portrait
+        ? EpisodeChromeMotion.maybeOf(context)
+        : null;
+    if (flight == null) {
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [progressBar, _buildRow()],
+      );
+    }
+    // Keep the live timeline mounted. Share the last line with the
+    // essential actions until the picture can hold the full controls.
+    final moving = flight.progress != null;
+    final row = _episodeRow(condensed: moving);
+    return LayoutBuilder(
+      builder: (context, bounds) {
+        final width = bounds.maxWidth;
+        final slot = math.max(
+          kMinInteractiveDimension,
+          width / (leading.length + actions.length),
+        );
+        // A short time pair fits in 88 dp. Let it wrap before taking
+        // width from the buttons, but keep a tappable seek track.
+        final clock = (width - actions.length * kMinInteractiveDimension).clamp(
+          kMinInteractiveDimension,
+          88.0,
+        );
+        final buttons = moving
+            ? math.min(math.max(0.0, width - clock), slot * actions.length)
+            : width;
+        return Wrap(
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            SizedBox(
+              width: moving ? width - buttons : width,
+              child: progressBar,
+            ),
+            SizedBox(width: buttons, child: row),
+          ],
+        );
+      },
     );
   }
 
   Widget _buildRow() {
-    final row = FocusTraversalGroup(
-      child: Focus(
-        canRequestFocus: false,
-        skipTraversal: true,
-        onKeyEvent: isTv ? _handleRowKey : null,
-        child: Row(
+    if (center != null) return _desktopRow(center!);
+    if (isTouch && keepActionsVisible && actions.isNotEmpty) {
+      return _episodeRow();
+    }
+    return _controlsRow(leading, actions);
+  }
+
+  Widget _episodeRow({bool condensed = false}) {
+    // Keep focus and horizontal scroll state out of the width-dependent
+    // rebuild. Only these two button groups need new slot constraints.
+    Widget group(
+      List<Widget> buttons, {
+      Widget? trailing,
+      MainAxisSize size = MainAxisSize.max,
+    }) => Builder(
+      builder: (context) {
+        final slot = context
+            .dependOnInheritedWidgetOfExactType<_EpisodeSlot>()!
+            .constraints;
+        return Row(
+          mainAxisSize: size,
           children: [
-            // Left group: play/pause, lock, next, volume - always visible.
-            ...leading,
-            if (isTouch)
-              // Touch: right-anchored finger-scroll strip so a long action
-              // list is never clipped out of reach.
-              Expanded(
-                child: SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  reverse: true,
-                  child: Row(mainAxisSize: MainAxisSize.min, children: actions),
-                ),
-              )
-            else if (isTv)
-              // Keep transport geometry and D-pad traversal. Constrain only
-              // the trailing group on narrow TV viewports, without scrolling.
-              Expanded(
-                child: FittedBox(
-                  fit: BoxFit.scaleDown,
-                  alignment: AlignmentDirectional.centerEnd,
-                  child: Row(mainAxisSize: MainAxisSize.min, children: actions),
-                ),
-              )
-            else ...[
-              const Spacer(),
-              ...actions,
-            ],
+            for (final button in buttons)
+              ConstrainedBox(constraints: slot, child: button),
+            ?trailing,
           ],
-        ),
+        );
+      },
+    );
+    final strip = _actionStrip(group(actions, size: MainAxisSize.min));
+    late final single = _rowFocus(
+      group(condensed ? const [] : leading, trailing: strip),
+    );
+    late final wrapped = Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        group(leading),
+        _rowFocus(Row(children: [strip])),
+      ],
+    );
+    final count = leading.length + actions.length;
+    return LayoutBuilder(
+      builder: (context, bounds) {
+        // Spend excess button padding before wrapping. On a narrow portrait
+        // phone the lock and neighbors can move above the right-aligned group,
+        // keeping Rotate next to Episodes without a sideways swipe.
+        final width = bounds.maxWidth;
+        final split =
+            !condensed &&
+            leading.isNotEmpty &&
+            width < count * kMinInteractiveDimension &&
+            MediaQuery.orientationOf(context) == Orientation.portrait;
+        final columns = condensed
+            ? actions.length
+            : split
+            ? math.max(leading.length, actions.length)
+            : count;
+        return _EpisodeSlot(
+          constraints: BoxConstraints(
+            maxWidth: math.max(kMinInteractiveDimension, width / columns),
+          ),
+          child: split ? wrapped : single,
+        );
+      },
+    );
+  }
+
+  // Touch: a right-anchored strip keeps every action reachable.
+  Widget _actionStrip(Widget child) => Expanded(
+    child: SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      reverse: true,
+      child: child,
+    ),
+  );
+
+  Widget _rowFocus(Widget child) => FocusTraversalGroup(
+    child: Focus(
+      canRequestFocus: false,
+      skipTraversal: true,
+      onKeyEvent: isTv ? _handleRowKey : null,
+      child: child,
+    ),
+  );
+
+  Widget _controlsRow(List<Widget> leading, List<Widget> actions) {
+    return _rowFocus(
+      Row(
+        children: [
+          // Left group: play/pause, lock, next, volume - always visible.
+          ...leading,
+          if (isTouch)
+            _actionStrip(Row(mainAxisSize: MainAxisSize.min, children: actions))
+          else if (isTv)
+            // Keep transport geometry and D-pad traversal. Constrain only
+            // the trailing group on narrow TV viewports, without scrolling.
+            Expanded(
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: AlignmentDirectional.centerEnd,
+                child: Row(mainAxisSize: MainAxisSize.min, children: actions),
+              ),
+            )
+          else ...[
+            const Spacer(),
+            ...actions,
+          ],
+        ],
       ),
     );
-    if (center == null) return row;
-    // Overlaid rather than inlined so it lands at the bar's true horizontal
-    // center regardless of how wide leading/actions are on either side.
-    return Stack(
-      alignment: Alignment.center,
-      children: [
-        row,
-        Center(child: center!),
-      ],
+  }
+
+  Widget _desktopRow(Widget transport) {
+    return FocusTraversalGroup(
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          // Keep equal gutters for the volume and utility groups when
+          // there is room for three desktop actions and their key hints.
+          // At medium widths spend the gutters first, then give transport
+          // its own row. Wrap still measures actual sizes at every scale.
+          final width = constraints.maxWidth;
+          final compact = width < 560;
+          final stacked = width < 470;
+          final gutter = width < 660 ? 0.0 : (width - 228) / 2;
+          final playback = SizedBox(
+            key: const ValueKey('transport'),
+            width: stacked ? width : null,
+            child: Align(widthFactor: 1, child: transport),
+          );
+          // Preserve usable targets without the extra text-button padding
+          // around each desktop icon on a narrow surface.
+          final buttons = TextButtonTheme.of(context);
+          return TextButtonTheme(
+            data: compact
+                ? TextButtonThemeData(
+                    style: (buttons.style ?? const ButtonStyle()).copyWith(
+                      padding: const WidgetStatePropertyAll(EdgeInsets.zero),
+                      minimumSize: const WidgetStatePropertyAll(
+                        Size.square(48),
+                      ),
+                    ),
+                  )
+                : buttons,
+            child: Wrap(
+              alignment: stacked
+                  ? WrapAlignment.center
+                  : WrapAlignment.spaceBetween,
+              runSpacing: 6,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                if (stacked) playback,
+                ConstrainedBox(
+                  key: const ValueKey('volume'),
+                  constraints: BoxConstraints(minWidth: gutter),
+                  child: Row(mainAxisSize: MainAxisSize.min, children: leading),
+                ),
+                if (!stacked) playback,
+                ConstrainedBox(
+                  key: const ValueKey('utilities'),
+                  constraints: BoxConstraints(minWidth: gutter),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    mainAxisAlignment: MainAxisAlignment.end,
+                    children: actions,
+                  ),
+                ),
+              ],
+            ),
+          );
+        },
+      ),
     );
   }
 }
@@ -476,7 +690,7 @@ class _PlayerActionButtonState extends State<PlayerActionButton> {
     return Semantics(
       button: true,
       selected: widget.highlight,
-      label: widget.label,
+      // The visible text supplies the name on the same actionable node.
       child: Focus(
         focusNode: widget.focusNode,
         onFocusChange: (value) => setState(() => _focused = value),
@@ -493,6 +707,9 @@ class _PlayerActionButtonState extends State<PlayerActionButton> {
             color: Colors.transparent,
             borderRadius: BorderRadius.circular(8),
             child: InkWell(
+              // The outer Focus owns keyboard and remote activation; the
+              // inkwell still handles touch and the semantic tap action.
+              canRequestFocus: false,
               onTap: widget.onTap,
               onHighlightChanged: _setPressed,
               borderRadius: BorderRadius.circular(8),

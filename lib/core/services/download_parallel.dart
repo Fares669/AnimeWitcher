@@ -104,6 +104,7 @@ List<int> downloadConnectionRampBatches(int parts) {
 }
 
 int normalizeDownloadPartPreference(Object? raw) {
+  if (raw is num && !raw.isFinite) return kDownloadPartsAuto;
   final value = raw is num ? raw.toInt() : int.tryParse(raw?.toString() ?? '');
   return kDownloadPartChoices.contains(value) ? value! : kDownloadPartsAuto;
 }

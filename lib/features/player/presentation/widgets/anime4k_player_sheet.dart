@@ -8,6 +8,11 @@ import '../upscaling_labels.dart';
 import 'hotstar_player_style.dart';
 import 'player_ltr.dart';
 
+typedef _EnhancementChoice = ({
+  Anime4kMode? mode,
+  AdaptiveLines? lines,
+});
+
 /// Original in-player Anime4K mode list, plus independent line strength.
 /// Shader folders, network sizes and the comparison still live in settings.
 class Anime4kPlayerSheet {
@@ -20,117 +25,184 @@ class Anime4kPlayerSheet {
     AdaptiveLines? lineStrength,
     ValueChanged<AdaptiveLines>? onLineStrengthSelected,
   }) async {
-    await showPlayerDialog<void>(
+    var closing = false;
+    final choice = await showPlayerDialog<_EnhancementChoice>(
       context: context,
       builder: (ctx) {
-        return StatefulBuilder(
-          builder: (context, setState) {
-            var mode = currentMode;
-            final size = MediaQuery.sizeOf(context);
-            final isCompact = size.shortestSide < 600;
-            final maxWidth = isCompact
-                ? (size.width - 32).clamp(260.0, 340.0).toDouble()
-                : 360.0;
+        void finish([_EnhancementChoice? result]) {
+          // A queued activation from the outgoing or covered sheet must
+          // not change settings or pop the route that took its place.
+          if (closing || !ctx.mounted || ModalRoute.of(ctx)?.isCurrent != true) {
+            return;
+          }
+          closing = true;
+          Navigator.of(ctx).pop<_EnhancementChoice>(result);
+        }
 
-            return HotstarPlayerStyle.dialogFrame(
-              compact: isCompact,
-              radius: isCompact ? 14 : 16,
-              size: Size(maxWidth, size.height * 0.8),
-              body: Padding(
-                padding: const EdgeInsets.symmetric(vertical: 14),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(18, 0, 18, 10),
+        final size = MediaQuery.sizeOf(ctx);
+        final compact = size.shortestSide < 600;
+        final maxWidth = compact
+            ? (size.width - 32).clamp(260.0, 340.0).toDouble()
+            : 360.0;
+        return HotstarPlayerStyle.dialogFrame(
+          compact: compact,
+          radius: compact ? 14 : 16,
+          size: Size(maxWidth, size.height * 0.8),
+          body: Directionality(
+            textDirection: TextDirection.rtl,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 8),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Padding(
+                    padding: const EdgeInsetsDirectional.only(
+                      start: 18,
+                      end: 6,
+                    ),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Semantics(
+                            header: true,
+                            child: const Text(
+                              'ANIME4K',
+                              style: TextStyle(
+                                color: HotstarPlayerStyle.secondaryText,
+                                fontSize: 11,
+                                fontWeight: FontWeight.w800,
+                                letterSpacing: 1.2,
+                              ),
+                            ),
+                          ),
+                        ),
+                        IconButton(
+                          constraints: const BoxConstraints(
+                            minWidth: 48,
+                            minHeight: 48,
+                          ),
+                          visualDensity: VisualDensity.standard,
+                          tooltip: MaterialLocalizations.of(ctx)
+                              .closeButtonTooltip,
+                          onPressed: finish,
+                          icon: const Icon(Icons.close_rounded),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Flexible(
+                    child: SingleChildScrollView(
                       child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          const Text(
-                            'ANIME4K',
-                            style: TextStyle(
-                              color: HotstarPlayerStyle.secondaryText,
-                              fontSize: 11,
-                              fontWeight: FontWeight.w800,
-                              letterSpacing: 1.2,
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(18, 0, 18, 10),
+                            child: Text(
+                              currentMode == Anime4kMode.off &&
+                                      lineStrength != null &&
+                                      lineStrength != AdaptiveLines.off
+                                  ? appText(
+                                      ctx,
+                                      english: 'Anime4K is off. Independent line darkening is on.',
+                                      arabic: 'Anime4K متوقف. تدكين الخطوط مفعّل بشكل مستقل.',
+                                    )
+                                  : anime4kModeHint(ctx, currentMode),
+                              style: const TextStyle(
+                                color: HotstarPlayerStyle.secondaryText,
+                                fontSize: 12,
+                                height: 1.35,
+                              ),
                             ),
                           ),
-                          const SizedBox(height: 4),
-                          Text(
-                            anime4kModeHint(context, mode),
-                            style: const TextStyle(
-                              color: HotstarPlayerStyle.secondaryText,
-                              fontSize: 12,
-                              height: 1.35,
+                          Semantics(
+                            label: appText(
+                              ctx,
+                              english: 'Modes',
+                              arabic: 'الأوضاع',
+                            ),
+                            container: true,
+                            explicitChildNodes: true,
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                for (final value in Anime4kMode.values)
+                                  _ModeRow(
+                                    label: value == Anime4kMode.off
+                                        ? appText(
+                                            ctx,
+                                            english: 'Off',
+                                            arabic: 'إيقاف',
+                                          )
+                                        : '${appText(ctx, english: 'Mode', arabic: 'النمط')} ${value.label}',
+                                    selected: currentMode == value,
+                                    onTap: () =>
+                                        finish((mode: value, lines: null)),
+                                  ),
+                              ],
                             ),
                           ),
+                          if (lineStrength != null &&
+                              onLineStrengthSelected != null)
+                            Semantics(
+                              label: adaptiveLineTitle(ctx),
+                              container: true,
+                              explicitChildNodes: true,
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  ExcludeSemantics(
+                                    child: Padding(
+                                      padding: const EdgeInsets.fromLTRB(
+                                        18,
+                                        12,
+                                        18,
+                                        4,
+                                      ),
+                                      child: Align(
+                                        alignment:
+                                            AlignmentDirectional.centerStart,
+                                        child: Text(
+                                          adaptiveLineTitle(ctx),
+                                          style: const TextStyle(
+                                            color: HotstarPlayerStyle
+                                                .secondaryText,
+                                            fontSize: 12,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                  for (final level in AdaptiveLines.values)
+                                    _ModeRow(
+                                      label: level.label(ctx),
+                                      selected: level == lineStrength,
+                                      onTap: () =>
+                                          finish((mode: null, lines: level)),
+                                    ),
+                                ],
+                              ),
+                            ),
                         ],
                       ),
                     ),
-                    Flexible(
-                      child: SingleChildScrollView(
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            for (final value in Anime4kMode.values)
-                              _ModeRow(
-                                label: value == Anime4kMode.off
-                                    ? appText(
-                                        context,
-                                        english: 'Off',
-                                        arabic: 'إيقاف',
-                                      )
-                                    : '${appText(context, english: 'Mode', arabic: 'النمط')} ${value.label}',
-                                selected: mode == value,
-                                onTap: () {
-                                  setState(() => mode = value);
-                                  onModeSelected(value);
-                                  Navigator.pop<void>(ctx);
-                                },
-                              ),
-                            if (lineStrength != null &&
-                                onLineStrengthSelected != null) ...[
-                              Padding(
-                                padding: const EdgeInsets.fromLTRB(
-                                  18,
-                                  12,
-                                  18,
-                                  4,
-                                ),
-                                child: Align(
-                                  alignment: AlignmentDirectional.centerStart,
-                                  child: Text(
-                                    adaptiveLineTitle(context),
-                                    style: const TextStyle(
-                                      color: HotstarPlayerStyle.secondaryText,
-                                      fontSize: 12,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                              for (final level in AdaptiveLines.values)
-                                _ModeRow(
-                                  label: level.label(context),
-                                  selected: level == lineStrength,
-                                  onTap: () {
-                                    onLineStrengthSelected(level);
-                                    Navigator.pop<void>(ctx);
-                                  },
-                                ),
-                            ],
-                          ],
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
+                  ),
+                ],
               ),
-            );
-          },
+            ),
+          ),
         );
       },
     );
+    // The chosen handler can present another page. Deliver the result only
+    // after this dialog has popped itself, never pop after that callback.
+    if (!context.mounted || choice == null) return;
+    if (choice.mode case final mode?) {
+      onModeSelected(mode);
+    } else if (choice.lines case final lines?) {
+      onLineStrengthSelected?.call(lines);
+    }
   }
 }
 
@@ -156,28 +228,54 @@ class _ModeRow extends StatelessWidget {
             ? Colors.white.withValues(alpha: 0.08)
             : Colors.transparent,
         borderRadius: BorderRadius.circular(8),
-        child: InkWell(
-          onTap: onTap,
-          borderRadius: BorderRadius.circular(8),
-          child: Container(
-            width: double.infinity,
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(8),
-              border: Border.all(
-                color: selected
-                    ? Colors.white.withValues(alpha: 0.18)
-                    : Colors.transparent,
+        child: Semantics(
+          selected: selected,
+          button: true,
+          inMutuallyExclusiveGroup: true,
+          child: InkWell(
+            onTap: onTap,
+            borderRadius: BorderRadius.circular(8),
+            child: Container(
+              constraints: const BoxConstraints(minHeight: 48),
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(
+                  color: selected
+                      ? Colors.white.withValues(alpha: 0.18)
+                      : Colors.transparent,
+                ),
               ),
-            ),
-            child: Text(
-              label,
-              style: TextStyle(
-                color: HotstarPlayerStyle.primaryText,
-                fontFamily: font?.fontFamily,
-                fontFamilyFallback: font?.fontFamilyFallback,
-                fontSize: 14,
-                fontWeight: selected ? FontWeight.w800 : FontWeight.w500,
+              child: Row(
+                textDirection: TextDirection.rtl,
+                children: [
+                  Expanded(
+                    child: Text(
+                      label,
+                      textAlign: TextAlign.start,
+                      textDirection: TextDirection.rtl,
+                      style: TextStyle(
+                        color: HotstarPlayerStyle.primaryText,
+                        fontFamily: font?.fontFamily,
+                        fontFamilyFallback: font?.fontFamilyFallback,
+                        fontSize: 14,
+                        fontWeight: selected
+                            ? FontWeight.w800
+                            : FontWeight.w500,
+                      ),
+                    ),
+                  ),
+                  if (selected)
+                    const Padding(
+                      padding: EdgeInsets.only(right: 8),
+                      child: Icon(
+                        Icons.check_rounded,
+                        size: 18,
+                        color: HotstarPlayerStyle.primaryText,
+                      ),
+                    ),
+                ],
               ),
             ),
           ),
@@ -198,7 +296,7 @@ String anime4kModeHint(BuildContext context, Anime4kMode mode) {
     Anime4kMode.a => appText(
       context,
       english: 'Restore + upscale. The best all-rounder for most anime.',
-      arabic: 'ترميم وتكبير. الأنسب لأغلب الأنميات.',
+      arabic: 'ترميم للصورة، مع التكبير عند الحاجة. مناسب لأغلب الأنميات.',
     ),
     Anime4kMode.b => appText(
       context,
@@ -212,13 +310,15 @@ String anime4kModeHint(BuildContext context, Anime4kMode mode) {
     ),
     Anime4kMode.aa => appText(
       context,
-      english: 'Mode A run twice. Slower, for badly degraded sources.',
-      arabic: 'النمط A مرتين. أبطأ، للمصادر السيئة جدًا.',
+      english: 'Mode A may add a restore after upscaling, depending on model size and display resolution.',
+      arabic:
+          'ترميم A. قد تُضاف تمريرة بعد التكبير، حسب حجم النموذج ودقة العرض.',
     ),
     Anime4kMode.bb => appText(
       context,
-      english: 'Mode B run twice.',
-      arabic: 'النمط B مرتين.',
+      english: 'A second soft restore may follow upscaling, depending on model size and display resolution.',
+      arabic:
+          'ترميم أخف. قد تُضاف تمريرة بعد التكبير، حسب حجم النموذج ودقة العرض.',
     ),
     Anime4kMode.ca => appText(
       context,

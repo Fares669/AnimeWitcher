@@ -12,6 +12,7 @@ import '../../../../core/storage/manga_reading_repository.dart';
 import '../../../../core/utils/download_progress_data.dart';
 import '../../../../l10n/generated/app_localizations.dart';
 import '../../../../shared/widgets/custom_widgets.dart';
+import '../../../../shared/widgets/list_row_reveal.dart';
 import '../../../details/presentation/widgets/details_hero_actions.dart';
 import '../../../details/presentation/widgets/details_layout_widgets.dart'
     show buildDetailsSortToggle;
@@ -138,7 +139,6 @@ class MangaChapterList extends ConsumerStatefulWidget {
     this.onDeleteDownload,
     this.embedded = false,
     this.onSelectionBarChanged,
-    this.topAction,
     this.transition,
     this.revealKey,
   });
@@ -151,7 +151,6 @@ class MangaChapterList extends ConsumerStatefulWidget {
   final List<DownloadItem> downloads;
   final ValueChanged<DownloadItem>? onDeleteDownload;
   final ValueChanged<Widget?>? onSelectionBarChanged;
-  final Widget? topAction;
   final Animation<double>? transition;
   final Key? revealKey;
 
@@ -448,6 +447,8 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
     return _completedIndex;
   }
 
+  static const _revealStart = Offset(0, -0.045);
+
   Widget _withTransition(Widget child, {Key? key}) {
     final animation = widget.transition;
     if (animation == null) return child;
@@ -456,7 +457,7 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
       opacity: animation,
       child: SlideTransition(
         position: Tween<Offset>(
-          begin: const Offset(0, -0.045),
+          begin: _revealStart,
           end: Offset.zero,
         ).animate(animation),
         child: child,
@@ -691,13 +692,13 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
     final colors = Theme.of(context).colorScheme;
     return SizedBox(
       width: 190,
-      height: 40,
       child: TextField(
         key: const ValueKey<String>('manga-chapter-go-to'),
         controller: _goToController,
         scrollController: _goToScrollController,
-        keyboardType: const TextInputType.numberWithOptions(decimal: true),
-        textInputAction: TextInputAction.go,
+        // This search accepts chapter titles as well as (fractional) numbers.
+        keyboardType: TextInputType.text,
+        textInputAction: TextInputAction.search,
         onChanged: _search,
         onSubmitted: _search,
         style: TextStyle(color: colors.onSurface, fontSize: 13),
@@ -711,6 +712,16 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
             color: colors.onSurfaceVariant,
           ),
           prefixIconConstraints: const BoxConstraints(minWidth: 36),
+          suffixIcon: _query.isEmpty
+              ? null
+              : IconButton(
+                  tooltip: 'مسح بحث الفصول',
+                  icon: const Icon(Icons.close_rounded, size: 18),
+                  onPressed: () {
+                    _goToController.clear();
+                    _search('');
+                  },
+                ),
           filled: true,
           fillColor: kDetailsHeroGlassFallback,
           contentPadding: const EdgeInsets.symmetric(vertical: 10),
@@ -804,10 +815,6 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
         ),
         const SizedBox(height: 10),
         _filterChips(context),
-        if (widget.topAction != null) ...<Widget>[
-          const SizedBox(height: 10),
-          widget.topAction!,
-        ],
       ],
     );
   }
@@ -1326,8 +1333,11 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
           SliverList.separated(
             itemCount: chapters.length,
             separatorBuilder: (_, __) => const Divider(height: 1),
-            itemBuilder: (context, index) =>
-                _withTransition(row(chapterAt(index))),
+            itemBuilder: (context, index) => ListRowReveal.wrap(
+              animation: widget.transition,
+              begin: _revealStart,
+              child: row(chapterAt(index)),
+            ),
           ),
         ],
       );

@@ -1,5 +1,9 @@
 import 'package:background_downloader/background_downloader.dart';
 
+/// A native negative/non-finite fraction has no honest percentage yet.
+double? visibleDownloadFraction(double raw) =>
+    raw.isFinite && raw >= 0 ? raw.clamp(0.0, 1.0).toDouble() : null;
+
 /// Package-neutral presentation values projected from the V2 parent transfer.
 ///
 /// Deliberately carries no speed or remaining-time values: per-download

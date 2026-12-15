@@ -28,7 +28,6 @@ class ExpandableText extends StatefulWidget {
 
 class _ExpandableTextState extends State<ExpandableText> {
   bool _isExpanded = false;
-  bool _toggleFocused = false;
 
   void _toggle() => setState(() => _isExpanded = !_isExpanded);
 
@@ -102,62 +101,15 @@ class _ExpandableTextState extends State<ExpandableText> {
             ),
             if (isTruncated || _isExpanded) ...[
               const SizedBox(height: 4),
-              // Focusable toggle with a clear keyboard/D-pad focus cue (the
-              // default InkWell focus overlay is invisible over the hero image).
-              // FocusableActionDetector only highlights for keyboard/remote
-              // navigation — never for a touch tap — and maps Enter/Select to
-              // the toggle.
-              FocusableActionDetector(
-                mouseCursor: SystemMouseCursors.click,
-                onShowFocusHighlight: (v) => setState(() => _toggleFocused = v),
-                actions: <Type, Action<Intent>>{
-                  ActivateIntent: CallbackAction<ActivateIntent>(
-                    onInvoke: (_) {
-                      _toggle();
-                      return null;
-                    },
-                  ),
-                },
-                child: GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTap: _toggle,
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 150),
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 3,
-                    ),
-                    decoration: BoxDecoration(
-                      color: _toggleFocused
-                          ? colorScheme.primary.withValues(alpha: 0.22)
-                          : Colors.transparent,
-                      borderRadius: BorderRadius.circular(6),
-                      border: Border.all(
-                        color: _toggleFocused
-                            ? colorScheme.primary
-                            : Colors.transparent,
-                        width: 2,
-                      ),
-                      boxShadow: _toggleFocused
-                          ? [
-                              BoxShadow(
-                                color: colorScheme.primary.withValues(
-                                  alpha: 0.55,
-                                ),
-                                blurRadius: 18,
-                                spreadRadius: 1.5,
-                              ),
-                            ]
-                          : null,
-                    ),
-                    child: Text(
-                      _isExpanded ? l10n.showLess : l10n.showMore,
-                      style: TextStyle(
-                        color: widget.toggleColor ?? colorScheme.primary,
-                        fontWeight: FontWeight.bold,
-                        fontSize: (widget.style?.fontSize ?? 14) * 0.9,
-                      ),
-                    ),
+              _StoryToggle(
+                color: colorScheme.primary,
+                onTap: _toggle,
+                child: Text(
+                  _isExpanded ? l10n.showLess : l10n.showMore,
+                  style: TextStyle(
+                    color: widget.toggleColor ?? colorScheme.primary,
+                    fontWeight: FontWeight.bold,
+                    fontSize: (widget.style?.fontSize ?? 14) * 0.9,
                   ),
                 ),
               ),
@@ -165,6 +117,125 @@ class _ExpandableTextState extends State<ExpandableText> {
           ],
         );
       },
+    );
+  }
+}
+
+// Keep keyboard/D-pad focus local. A shorter synopsis can remove this button;
+// a later replacement must not inherit focus from the removed control.
+class _StoryToggle extends StatefulWidget {
+  const _StoryToggle({
+    required this.color,
+    required this.onTap,
+    required this.child,
+  });
+
+  final Color color;
+  final VoidCallback onTap;
+  final Widget child;
+
+  @override
+  State<_StoryToggle> createState() => _StoryToggleState();
+}
+
+class _StoryToggleState extends State<_StoryToggle> {
+  bool _focused = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return FocusableActionDetector(
+      mouseCursor: SystemMouseCursors.click,
+      onShowFocusHighlight: (value) => setState(() => _focused = value),
+      actions: <Type, Action<Intent>>{
+        ActivateIntent: CallbackAction<ActivateIntent>(
+          onInvoke: (_) {
+            widget.onTap();
+            return null;
+          },
+        ),
+      },
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: widget.onTap,
+        child: _ToggleGlow(
+          glow: _focused ? widget.color : null,
+          child: widget.child,
+        ),
+      ),
+    );
+  }
+}
+
+// The localized label drives layout. Paint the glow in its own tight layout
+// scope so its focus animation doesn't reflow the entire synopsis.
+class _ToggleGlow extends StatefulWidget {
+  const _ToggleGlow({required this.glow, required this.child});
+
+  final Color? glow;
+  final Widget child;
+
+  @override
+  State<_ToggleGlow> createState() => _ToggleGlowState();
+}
+
+class _ToggleGlowState extends State<_ToggleGlow> {
+  static BoxDecoration _decoration(Color? glow) => BoxDecoration(
+    color: glow?.withValues(alpha: 0.22) ?? Colors.transparent,
+    borderRadius: BorderRadius.circular(6),
+    border: Border.all(color: glow ?? Colors.transparent, width: 2),
+    boxShadow: glow == null
+        ? null
+        : [
+            BoxShadow(
+              color: glow.withValues(alpha: 0.55),
+              blurRadius: 18,
+              spreadRadius: 1.5,
+            ),
+          ],
+  );
+
+  static final _idle = _decoration(null);
+  bool _fading = false;
+
+  @override
+  void didUpdateWidget(_ToggleGlow oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.glow != widget.glow) _fading = widget.glow == null;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final glow = widget.glow;
+    return Stack(
+      clipBehavior: Clip.none,
+      children: [
+        // No extra layer or ticker for touch or after the focus fade.
+        if (glow != null || _fading)
+          Positioned.fill(
+            child: RepaintBoundary(
+              child: LayoutBuilder(
+                builder: (_, _) => TweenAnimationBuilder<Decoration>(
+                  tween: DecorationTween(
+                    begin: _idle,
+                    end: glow == null ? _idle : _decoration(glow),
+                  ),
+                  duration: const Duration(milliseconds: 150),
+                  onEnd: () {
+                    if (_fading) setState(() => _fading = false);
+                  },
+                  builder: (_, frame, _) => DecoratedBox(decoration: frame),
+                ),
+              ),
+            ),
+          ),
+        Padding(
+          padding: const EdgeInsets.symmetric(
+            horizontal: 8,
+            vertical: 3,
+          ).add(_idle.padding),
+          child: widget.child,
+        ),
+      ],
     );
   }
 }

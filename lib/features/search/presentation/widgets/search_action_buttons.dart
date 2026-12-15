@@ -6,6 +6,14 @@ import 'search_glass_surface.dart';
 import '../../../../shared/widgets/apple_liquid_glass.dart';
 import '../../../../shared/widgets/animated_sort_menu_button.dart';
 
+Color _searchActionInk(ColorScheme colors, [Color? tint]) {
+  final ink = tint ?? colors.primary;
+  // The light theme's gold is for fills. Use its darker accent on cream.
+  return colors.brightness == Brightness.light && ink == colors.primary
+      ? colors.onPrimaryFixedVariant
+      : ink;
+}
+
 /// Plain sort + filter controls matching the library header.
 /// Layout is always [sort | filter] left-to-right.
 class SearchActionButtons extends StatefulWidget {
@@ -20,6 +28,7 @@ class SearchActionButtons extends StatefulWidget {
     required this.sortIcon,
     required this.sortSystemImage,
     this.showSort = true,
+    this.isolateSortInk = false,
     this.showFilter = true,
     this.filterCount = 0,
     this.isFilterLoading = false,
@@ -37,6 +46,10 @@ class SearchActionButtons extends StatefulWidget {
   final IconData sortIcon;
   final String sortSystemImage;
   final bool showSort;
+
+  /// Only for a foreground toolbar. In the wide layout the ink belongs
+  /// behind the header blur, so moving it forward would change the ripple.
+  final bool isolateSortInk;
   final bool showFilter;
   final int filterCount;
   final bool isFilterLoading;
@@ -56,7 +69,10 @@ class SearchActionButtons extends StatefulWidget {
 class _SearchActionButtonsState extends State<SearchActionButtons> {
   @override
   Widget build(BuildContext context) {
-    final tint = widget.tintColor ?? Theme.of(context).colorScheme.primary;
+    final tint = _searchActionInk(
+      Theme.of(context).colorScheme,
+      widget.tintColor,
+    );
     final height = widget.height;
     final visibleControls =
         (widget.showSort ? 1 : 0) + (widget.showFilter ? 1 : 0);
@@ -64,6 +80,27 @@ class _SearchActionButtonsState extends State<SearchActionButtons> {
       height,
       visibleControls: visibleControls,
     );
+
+    Widget sortButton() {
+      final button = AnimatedSortMenuButton(
+        tooltip: widget.sortTooltip,
+        selectedValue: widget.sortValue,
+        items: widget.sortItems,
+        onSelected: widget.onSortSelected,
+        icon: widget.sortIcon,
+        systemImage: widget.sortSystemImage,
+        tintColor: tint,
+        size: height,
+      );
+      if (!widget.isolateSortInk) return button;
+      return RepaintBoundary(
+        child: Material(
+          type: MaterialType.transparency,
+          textStyle: DefaultTextStyle.of(context).style,
+          child: button,
+        ),
+      );
+    }
 
     final loading = widget.filterLoading;
     // Scope the request spinner to its button; the sort control, query
@@ -93,19 +130,7 @@ class _SearchActionButtonsState extends State<SearchActionButtons> {
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: <Widget>[
-              if (widget.showSort)
-                Expanded(
-                  child: AnimatedSortMenuButton(
-                    tooltip: widget.sortTooltip,
-                    selectedValue: widget.sortValue,
-                    items: widget.sortItems,
-                    onSelected: widget.onSortSelected,
-                    icon: widget.sortIcon,
-                    systemImage: widget.sortSystemImage,
-                    tintColor: tint,
-                    size: height,
-                  ),
-                ),
+              if (widget.showSort) Expanded(child: sortButton()),
               if (widget.showFilter)
                 Expanded(
                   child: loading == null
@@ -148,42 +173,61 @@ class _ActionIcon extends StatelessWidget {
 
     return Tooltip(
       message: tooltip,
+      excludeFromSemantics: true,
       child: Semantics(
+        excludeSemantics: true,
         button: true,
         enabled: onPressed != null,
         label: tooltip,
+        value: isLoading
+            ? 'جارٍ تحميل الفلاتر'
+            : showBadge
+            ? 'عدد الفلاتر المفعّلة: $badgeCount'
+            : null,
         onTap: onPressed,
-        child: GestureDetector(
-          // Own the entire square ourselves instead of relying on IconButton's
-          // platform tap-target geometry. This keeps the painted filter icon
-          // and its hitbox pixel-aligned inside RTL AppBar leading slots on iOS.
-          behavior: HitTestBehavior.opaque,
-          onTap: onPressed,
-          child: SizedBox(
-            width: size,
-            height: size,
-            child: Center(
-              child: isLoading
-                  ? SizedBox.square(
-                      dimension: 18,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2,
-                        color: color,
-                      ),
-                    )
-                  : Stack(
-                      clipBehavior: Clip.none,
-                      alignment: Alignment.center,
-                      children: [
-                        Icon(icon, size: 22, color: color),
-                        if (showBadge)
-                          Positioned(
-                            right: -6,
-                            top: -6,
-                            child: SearchFilterBadge(count: badgeCount),
+        child: AbsorbPointer(
+          absorbing: isLoading,
+          child: InkWell(
+            // Keep the whole square, including RTL AppBar corners, tappable.
+            // InkWell also exposes Tab/Enter activation and visible focus.
+            borderRadius: BorderRadius.circular(size / 2),
+            excludeFromSemantics: true,
+            onTap: onPressed,
+            // Keep the node focusable when the real tap is disabled. The
+            // absorber blocks pointer input; Enter still has no tap action.
+            onTapDown: isLoading ? (_) {} : null,
+            splashFactory: isLoading ? NoSplash.splashFactory : null,
+            highlightColor: isLoading ? Colors.transparent : null,
+            child: SizedBox(
+              width: size,
+              height: size,
+              child: Center(
+                child: isLoading
+                    ? SizedBox.square(
+                        dimension: 18,
+                        // The live ring is the only changing paint while
+                        // options load or the modal is above Search.
+                        child: RepaintBoundary(
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: color,
                           ),
-                      ],
-                    ),
+                        ),
+                      )
+                    : Stack(
+                        clipBehavior: Clip.none,
+                        alignment: Alignment.center,
+                        children: [
+                          Icon(icon, size: 22, color: color),
+                          if (showBadge)
+                            Positioned(
+                              right: -6,
+                              top: -6,
+                              child: SearchFilterBadge(count: badgeCount),
+                            ),
+                        ],
+                      ),
+              ),
             ),
           ),
         ),
@@ -228,6 +272,57 @@ class SearchFilterBadge extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+}
+
+/// Keeps cancellation reachable even when a submitted search is still busy.
+/// The progress ring occupies the same trailing slot as the clear action.
+class SearchFieldClearButton extends StatelessWidget {
+  const SearchFieldClearButton({
+    super.key,
+    required this.focusNode,
+    required this.searching,
+    required this.onPressed,
+  });
+
+  final FocusNode focusNode;
+  final bool searching;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    // Expose the busy state on the same accessible action. The visual
+    // indicator must not create another stop or hide the clear command.
+    final button = MergeSemantics(
+      child: Semantics(
+        liveRegion: searching,
+        value: searching ? 'جارٍ البحث' : null,
+        child: IconButton(
+          focusNode: focusNode,
+          tooltip: 'مسح',
+          icon: const Icon(Icons.close_rounded, size: 18),
+          onPressed: onPressed,
+        ),
+      ),
+    );
+    if (!searching) return button;
+    return Stack(
+      alignment: Alignment.center,
+      children: [
+        ExcludeSemantics(
+          child: IgnorePointer(
+            child: SizedBox.square(
+              dimension: 26,
+              child: CircularProgressIndicator(
+                strokeWidth: 1.5,
+                color: _searchActionInk(Theme.of(context).colorScheme),
+              ),
+            ),
+          ),
+        ),
+        button,
+      ],
     );
   }
 }

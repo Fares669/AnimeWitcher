@@ -46,6 +46,16 @@ class SettingsRepository {
     return _storageService.getDefaultHomeScreen();
   }
 
+  Future<void> saveTaskbarPreferences({
+    required List<String> order,
+    required Set<String> hidden,
+    String? startRoute,
+  }) => _storageService.saveTaskbarPreferences(
+    order: order,
+    hidden: hidden,
+    startRoute: startRoute,
+  );
+
   Future<void> setTaskbarOrder(List<String> order) =>
       _storageService.setTaskbarOrder(order);
 

@@ -22,7 +22,7 @@ void main() {
   });
 
   test(
-    'subtitle format still follows the exact case-insensitive URL suffix',
+    'subtitle format follows the case-insensitive path suffix',
     () {
       expect(
         externalSubtitleMimeType('https://video.test/Sub.VtT'),
@@ -31,7 +31,7 @@ void main() {
       expect(externalSubtitleMimeType('.VTT'), 'text/vtt');
       expect(
         externalSubtitleMimeType('foo.vtt?key=fixture'),
-        'application/x-subrip',
+        'text/vtt',
       );
       expect(externalSubtitleMimeType('foo.sRt'), 'application/x-subrip');
       expect(externalSubtitleMimeType(''), 'application/x-subrip');

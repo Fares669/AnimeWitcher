@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:collection/collection.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:animewitcher/shared/widgets/apple_liquid_glass.dart';
@@ -15,17 +16,25 @@ import 'package:wakelock_plus/wakelock_plus.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 
 import '../../../core/domain/entity/multimedia_item.dart';
+import '../../../core/utils/image_fallbacks.dart';
 import '../../../core/utils/immersive_mode.dart';
+import '../../../core/utils/responsive_breakpoints.dart';
 import '../../../core/utils/window_controls_visibility.dart';
 import '../../../core/providers/device_info_provider.dart';
 import '../../../core/storage/settings_repository.dart';
-import '../../../features/settings/presentation/player_settings_provider.dart';
+import '../../../core/services/notification_service.dart';
+import '../../details/presentation/playback_launcher.dart';
+import '../../settings/presentation/general_settings_provider.dart';
+import '../../settings/presentation/player_settings_provider.dart';
 import '../data/anime4k.dart';
 import '../data/adaptive_line_source.dart';
 import '../data/upscaling_preferences.dart';
 import '../data/upscaling_runtime.dart';
 import '../data/video_display_geometry.dart';
+import 'episode_navigation.dart';
 import 'widgets/animewitcher_player_controls.dart';
+import 'widgets/episode_startup_artwork.dart';
+import 'widgets/episode_watch_page.dart';
 import 'widgets/player_ltr.dart';
 import 'widgets/player_subtitle_overlay.dart';
 import 'player_controller.dart';
@@ -43,6 +52,7 @@ class PlayerScreen extends ConsumerStatefulWidget {
   final Episode? episode;
   final StreamResult? selectedSource;
   final Future<List<StreamResult>>? sourceResolution;
+  final bool autoSelectEpisodeSource;
 
   const PlayerScreen({
     super.key,
@@ -52,6 +62,7 @@ class PlayerScreen extends ConsumerStatefulWidget {
     this.episode,
     this.selectedSource,
     this.sourceResolution,
+    this.autoSelectEpisodeSource = false,
   });
 
   @override
@@ -75,7 +86,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   final ValueNotifier<bool> _controlsVisible = ValueNotifier(false);
 
   void _syncWindowControls() {
-    windowControlsHidden.value = !_controlsVisible.value;
+    windowControlsHidden.value =
+        (!_usesEpisodePage || _episodeFullscreen) && !_controlsVisible.value;
   }
 
   final GlobalKey<AnimeWitcherPlayerControlsState> _controlsKeyFinal =
@@ -93,8 +105,25 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   DateTime? _lastBackAt;
 
   final _platformService = PlayerPlatformService();
+  final _playerViewport = GlobalKey();
+
+  bool _initializedWatchRoute = false;
+  bool _episodeFullscreen = false;
+  bool _episodeInPip = false;
+  bool _choosingWatchEpisode = false;
+  int? _mpvFrameSession;
+  bool _videoSurfaceReady = false;
+  StreamSubscription<bool>? _mpvFrameSub;
+  Future<void> _windowModeChange = Future<void>.value();
+
+  bool get _usesEpisodePage =>
+      !_isTv &&
+      (widget.item.contentType == MultimediaContentType.anime ||
+          widget.item.contentType == MultimediaContentType.series);
 
   bool _isExiting = false;
+  Future<void>? _committedStop;
+  ModalRoute<dynamic>? _deferredExitRoute;
   bool _isTv = false;
   bool _isTablet = false;
   bool _wasPlayingBeforeBackground = false;
@@ -125,18 +154,17 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     // The window's caption buttons are painted over the video, so they follow
     // the player's own controls in and out of view.
     _controlsVisible.addListener(_syncWindowControls);
-    _syncWindowControls();
 
     final deviceProfile = ref.read(deviceProfileProvider).asData?.value;
     _isTv = deviceProfile?.isTv ?? false;
     _isTablet = deviceProfile?.isTablet ?? false;
+    _syncWindowControls();
 
-    // Full screen for the duration, through the same helper the setting uses
-    // — iOS answers only one of these calls, and asking it for Android's
-    // sticky mode left the bar sitting on the picture. Held, because opening
-    // an episode turns the phone to landscape and the window that comes back
-    // from that carries the bars in their default state.
-    holdImmersiveFullScreen(true);
+    if (_usesEpisodePage) {
+      _platformService.setEpisodePageOrientation(fullscreen: false);
+    } else {
+      holdImmersiveFullScreen(true);
+    }
     WakelockPlus.enable();
 
     // Keep the renderer buffer bounded; mpv has its own adaptive demuxer cache.
@@ -214,6 +242,20 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
 
     // Phase 8: Initialize video_view engine (ExoPlayer on Android, AVPlayer on iOS/macOS)
     _videoViewController = _platformService.createAdaptiveController();
+    if (_usesEpisodePage) {
+      final native = _player.platform;
+      if (native is NativePlayer) {
+        _mpvFrameSub = native.videoFrameReady.listen((ready) {
+          if (!mounted || _isExiting) return;
+          setState(() {
+            _mpvFrameSession = ready
+                ? ref.read(playerControllerProvider).sourceSessionId
+                : null;
+          });
+        });
+      }
+      unawaited(_waitForVideoSurface());
+    }
 
     _settingsSub = ref.listenManual<AsyncValue<PlayerSettings>>(
       playerSettingsProvider,
@@ -259,12 +301,20 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       },
       hasConfirmed: () => _playerController.hasConfirmedPlaybackFrame,
       onTimeout: () {
-        if (mounted) unawaited(_handleBack());
+        // The episode page has an in-place server picker. A slow or failed
+        // automatic attempt must not dismiss the page or a manual choice.
+        if (!mounted ||
+            (_usesEpisodePage && _playerController.canChooseEpisodeSource)) {
+          return;
+        }
+        unawaited(_handleBack());
       },
     );
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || _isExiting) return;
+      _initializedWatchRoute = true;
+      _syncEpisodeRotation();
       _playerController.init(
         player: _player,
         item: widget.item,
@@ -273,6 +323,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
         episode: widget.episode,
         selectedSource: widget.selectedSource,
         sourceResolution: widget.sourceResolution,
+        autoSelectEpisodeSource: widget.autoSelectEpisodeSource,
         videoViewController: _videoViewController,
         localPlaybackReady: localPlaybackReady,
       );
@@ -283,7 +334,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
 
   Anime4kViewport? _readAnime4kViewport() {
     if (!mounted || _isExiting) return null;
-    final box = context.findRenderObject();
+    final box = _playerViewport.currentContext?.findRenderObject();
     if (box is! RenderBox || !box.hasSize) return null;
     final dpr = View.of(context).devicePixelRatio;
     return (
@@ -389,6 +440,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    _syncEpisodeRotation();
     if (state == AppLifecycleState.hidden ||
         state == AppLifecycleState.paused ||
         state == AppLifecycleState.resumed) {
@@ -511,13 +563,17 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     );
 
     _displayWrites.invalidate();
+    unawaited(_mpvFrameSub?.cancel());
     unawaited(_displayParams?.cancel());
     _videoFit.removeListener(_scheduleDisplayGeometry);
     _settingsSub?.close();
     _startupWatchdog.close();
     _playerController.disposeController(player: _player);
 
-    unawaited(disposePlayerAfterExit(_player));
+    unawaited(
+      _committedStop?.then((_) => disposePlayerAfterExit(_player)) ??
+          disposePlayerAfterExit(_player),
+    );
     _videoViewController.dispose();
     _controlsVisible.removeListener(_syncWindowControls);
     windowControlsHidden.value = false;
@@ -535,12 +591,14 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       _spaceHeldForSpeed = false;
       _speedBeforeSpaceHold = null;
     }
-    if (!Platform.isAndroid && !Platform.isIOS) {
-      try {
-        windowManager.setFullScreen(false);
-      } catch (e) {
-        if (kDebugMode) debugPrint('PlayerScreen.dispose: $e');
-      }
+    if (!Platform.isAndroid && !Platform.isIOS && !_isExiting) {
+      // Normal Back already releases the window if necessary. Only a
+      // direct route removal needs this legacy cleanup.
+      unawaited(
+        windowManager.setFullScreen(false).catchError((Object error) {
+          if (kDebugMode) debugPrint('PlayerScreen.dispose: $error');
+        }),
+      );
     }
     super.dispose();
   }
@@ -569,7 +627,12 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     // no PopScope-back, so Escape is its dismissal key.
     if (event is KeyDownEvent &&
         event.logicalKey == LogicalKeyboardKey.escape) {
-      return _consumeBack() ? KeyEventResult.handled : KeyEventResult.ignored;
+      if (_consumeBack()) return KeyEventResult.handled;
+      if (_usesEpisodePage) {
+        unawaited(_handleBack());
+        return KeyEventResult.handled;
+      }
+      return KeyEventResult.ignored;
     }
 
     // Space-hold â 2Ã speed (non-TV). Only when no control is focused, so
@@ -795,7 +858,12 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       // it. Short enough not to eat an intentional fast double-press.
       return true;
     }
-    if (_controlsKeyFinal.currentState?.isFullscreen == true) {
+    if (_controlsKeyFinal.currentState?.closeSettingsPanel() == true) {
+      _lastBackAt = now;
+      return true;
+    }
+    if (!_usesEpisodePage &&
+        _controlsKeyFinal.currentState?.isFullscreen == true) {
       _lastBackAt = now;
       unawaited(_controlsKeyFinal.currentState?.toggleFullscreen());
       return true;
@@ -824,14 +892,29 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   Future<void> _restoreOrientation() =>
       _platformService.restoreOrientation(isTablet: _isTablet, isTv: _isTv);
 
-  Future<void> _handleBack() async {
-    if (!context.mounted || _isExiting) return;
+  void _detachPlayback() {
     _isExiting = true;
-    final orientationRestored = _restoreOrientation();
     _startupWatchdog.close();
     // Invalidate startup/resume work BEFORE stop yields. A late cloud bookmark
     // must not reopen the engine after stop, or target a subsequently opened route.
     _playerController.disposeController(player: _player);
+  }
+
+  // Cupertino commits the pop itself. Stop immediately, never pop the
+  // revealed route, and let disposal wait for the bounded media_kit stop.
+  void _onEpisodePopped() {
+    if (!mounted || _isExiting) return;
+    _detachPlayback();
+    unawaited(_restoreOrientation());
+    _committedStop = stopPlayerBeforeExit(_player);
+    _closeAdaptivePlayer();
+  }
+
+  Future<void> _handleBack() async {
+    if (!context.mounted || _isExiting) return;
+    final exitRoute = ModalRoute.of(context);
+    _detachPlayback();
+    final orientationRestored = _restoreOrientation();
 
     // Silence the audio before leaving rather than relying on disposal to do
     // it. Player.dispose() reaches its own stop() only after awaiting player
@@ -839,30 +922,53 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     // synchronous dispose() can start that and return, leaving the episode
     // audible over whatever screen comes next.
     await stopPlayerBeforeExit(_player);
+    if (!mounted) return;
+    _closeAdaptivePlayer();
+    await orientationRestored;
+    await _finishPlayerExit(exitRoute);
+  }
+
+  void _closeAdaptivePlayer() {
     try {
       // The native engine only carries live streams, but it is closed the
       // same way rather than left to whatever teardown happens later.
       _videoViewController.close();
     } catch (e) {
-      if (kDebugMode) debugPrint('PlayerScreen._handleBack close: $e');
+      if (kDebugMode) debugPrint('PlayerScreen._closeAdaptivePlayer: $e');
     }
+  }
 
+  Future<void> _finishPlayerExit(ModalRoute<dynamic>? route) async {
+    if (!mounted || route == null || !route.isActive) return;
     if (!Platform.isAndroid && !Platform.isIOS) {
-      try {
-        await windowManager.setFullScreen(false);
-        await Future<void>.delayed(const Duration(seconds: 1));
-      } catch (e) {
-        if (kDebugMode) debugPrint('PlayerScreen._handleBack: $e');
-      }
+      await _windowModeChange;
+      await restoreDesktopPlayerWindow(
+        isFullScreen: windowManager.isFullScreen,
+        leaveFullScreen: () => windowManager.setFullScreen(false),
+        ownsWindow: () => mounted && route.isCurrent,
+      );
     }
 
-    await orientationRestored;
+    if (!mounted || !route.isActive) return;
     // Back the bars come before the route even starts leaving; dispose
     // repeats this, and once more after orientation settles.
-    if (Platform.isAndroid || Platform.isIOS) {
+    if (route.isCurrent && (Platform.isAndroid || Platform.isIOS)) {
       applyImmersiveFullScreen(false);
     }
-    if (mounted) context.pop();
+    if (dismissPlayerExitRoute(route, popCurrent: () => context.pop())) return;
+
+    // GoRouter owns its page stack. Don't remove a covered page directly;
+    // when it is revealed, complete the same Back through GoRouter.
+    setState(() => _deferredExitRoute = route);
+  }
+
+  void _scheduleDeferredExit(BuildContext context) {
+    final route = _deferredExitRoute;
+    if (route == null || ModalRoute.isCurrentOf(context) != true) return;
+    _deferredExitRoute = null;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) unawaited(_finishPlayerExit(route));
+    });
   }
 
   void _publishPersistentPlayerHeader({required bool controlsVisible}) {
@@ -876,9 +982,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     // button must stay visible even before normal player controls appear.
     final playerState = ref.read(playerControllerProvider);
     final showBack =
-        controlsVisible ||
-        playerState.uiPhase.fullscreenBlocking ||
-        playerState.errorMessage != null;
+        !_usesEpisodePage &&
+        (controlsVisible ||
+            playerState.uiPhase.fullscreenBlocking ||
+            playerState.errorMessage != null);
     applePersistentGlassHeaderController.show(
       ApplePersistentGlassHeaderConfig(
         owner: this,
@@ -892,8 +999,113 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     );
   }
 
+  Future<void> _waitForVideoSurface() async {
+    try {
+      await _videoController.waitUntilFirstFrameRendered;
+      if (mounted && !_isExiting) setState(() => _videoSurfaceReady = true);
+    } catch (error) {
+      if (kDebugMode) debugPrint('Player video surface unavailable: $error');
+    }
+  }
+
+  void _syncEpisodeRotation() {
+    if (!_usesEpisodePage || !_initializedWatchRoute || _isExiting) return;
+    _platformService.syncEpisodeRotation(
+      active:
+          !_episodeInPip &&
+          WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed,
+      isTablet: _isTablet,
+      isTv: _isTv,
+      canRotate: _canRotateEpisode,
+      onLandscape: _toggleEpisodeFullscreen,
+    );
+  }
+
+  bool _canRotateEpisode() =>
+      mounted &&
+      !_isExiting &&
+      !_episodeInPip &&
+      !_playerController.isInPip &&
+      WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed &&
+      ModalRoute.isCurrentOf(context) == true &&
+      !Navigator.of(context).userGestureInProgress;
+
+  void _onEpisodePipChanged(bool active) {
+    if (!mounted || _isExiting || _episodeInPip == active) return;
+    setState(() => _episodeInPip = active);
+    _syncEpisodeRotation();
+  }
+
+  void _toggleEpisodeFullscreen() {
+    if (_isExiting) return;
+    final fullscreen = !_episodeFullscreen;
+    setState(() => _episodeFullscreen = fullscreen);
+    _syncWindowControls();
+    _platformService.setEpisodePageOrientation(fullscreen: fullscreen);
+    _syncEpisodeRotation();
+    if (Platform.isIOS || Platform.isAndroid) {
+      holdImmersiveFullScreen(fullscreen);
+    } else {
+      _windowModeChange = _windowModeChange
+          .then((_) async {
+            if (_isExiting || !mounted || fullscreen != _episodeFullscreen)
+              return;
+            await windowManager.setFullScreen(fullscreen);
+          })
+          .catchError((Object error) {
+            if (kDebugMode) debugPrint('Player window mode: $error');
+          });
+    }
+    _controlsKeyFinal.currentState?.showControls();
+  }
+
+  Future<void> _playFromEpisodePage(Episode episode) async {
+    if (_choosingWatchEpisode || _isExiting || !_initializedWatchRoute) return;
+    final route = ModalRoute.of(context);
+    final item = _playerController.multimediaItem ?? widget.item;
+    final initial = ref.read(playerControllerProvider);
+    final anchor = _playerController.currentEpisode;
+
+    bool ownsChoice() =>
+        mounted &&
+        !_isExiting &&
+        route?.isCurrent != false &&
+        ref.read(playerControllerProvider).sourceSessionId ==
+            initial.sourceSessionId &&
+        samePlaybackEpisode(anchor, _playerController.currentEpisode);
+
+    // Only the explicit picker needs a modal lock. The inline automatic
+    // request has controller ownership and can be superseded by another row.
+    final automatic =
+        _playerController.canChooseEpisodeSource &&
+        ref.read(generalSettingsProvider).autoSelectStreamSource;
+    if (!automatic) _choosingWatchEpisode = true;
+    try {
+      if (automatic) {
+        await _playerController.replaceEpisodeAutomatically(episode);
+        return;
+      }
+      final source = await ref
+          .read(playbackLauncherProvider)
+          .chooseSourceForItem(context, item, episode.url, episode: episode);
+      if (source == null || !ownsChoice()) return;
+      final current = _playerController.multimediaItem?.episodes
+          ?.firstWhereOrNull((row) => samePlaybackEpisode(row, episode));
+      await _playerController.replaceEpisode(current ?? episode, source);
+    } catch (_) {
+      if (mounted && ownsChoice()) {
+        ref
+            .read(notificationServiceProvider)
+            .showError(AppLocalizations.of(context)!.playbackError);
+      }
+    } finally {
+      if (!automatic) _choosingWatchEpisode = false;
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
+    _scheduleDeferredExit(context);
     if (appleUsesPersistentLiquidGlassHeader) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         _publishPersistentPlayerHeader(controlsVisible: _controlsVisible.value);
@@ -907,7 +1119,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       playerControllerProvider.select((s) => s.isLoading),
     );
 
-    if (errorMessage != null) {
+    if (errorMessage != null && !_usesEpisodePage) {
       return PlayerLtr(
         child: Scaffold(
           body: SafeArea(
@@ -970,63 +1182,158 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       );
     }
 
+    Future<void> popCallback(bool didPop, Object? _) async {
+      if (didPop) return;
+      if (_consumeBack()) return;
+      await _handleBack();
+    }
+
+    if (_usesEpisodePage) {
+      final playback = ref.watch(
+        playerControllerProvider.select(
+          (state) => (
+            episodeUrl: state.activeEpisodeUrl,
+            sourceSession: state.sourceSessionId,
+            episodes: state.episodes,
+            blocking: state.uiPhase.fullscreenBlocking,
+            useAdaptiveEngine: state.useExoPlayer,
+          ),
+        ),
+      );
+      final item = _initializedWatchRoute
+          ? _playerController.multimediaItem ?? widget.item
+          : widget.item;
+      final episode = _initializedWatchRoute
+          ? _playerController.currentEpisode ?? widget.episode
+          : widget.episode;
+      final episodes = _initializedWatchRoute
+          ? playback.episodes
+          : item.episodes ?? const <Episode>[];
+
+      Widget page(bool hasFrame) {
+        final waiting =
+            !_initializedWatchRoute || playback.blocking || !hasFrame;
+        return EpisodeWatchPage(
+          item: item,
+          episodes: episodes.isEmpty && episode != null ? [episode] : episodes,
+          current: episode,
+          expanded: _episodeFullscreen || _episodeInPip,
+          inPip: _episodeInPip,
+          displayTarget: _measureViewport(const SizedBox.expand()),
+          onPlay: _playFromEpisodePage,
+          player: _buildPlayerViewport(
+            isLoading: isLoading,
+            startupArtwork: waiting || errorMessage != null
+                ? EpisodeStartupArtwork(
+                    still: AppImageFallbacks.optional(episode?.posterUrl),
+                    fallback: AppImageFallbacks.banner(
+                      bannerUrl: item.bannerUrl,
+                      posterUrl: item.posterUrl,
+                    ),
+                  )
+                : null,
+            waitingForEpisodeFrame: waiting,
+            episodePlaybackError: _initializedWatchRoute ? errorMessage : null,
+          ),
+        );
+      }
+
+      return EpisodePageBackScope(
+        allowSwipe: !_episodeFullscreen && !_episodeInPip && !_isExiting,
+        // A vetoed pop (e.g. Android Back with the gear open) dismisses
+        // the overlay first, using the same guard as the standalone player.
+        onBack: () => unawaited(popCallback(false, null)),
+        onPopped: _onEpisodePopped,
+        child: ListenableBuilder(
+          listenable: _videoViewController.videoSize,
+          builder: (_, _) => page(
+            playback.useAdaptiveEngine
+                ? !_videoViewController.videoSize.value.isEmpty
+                : _videoSurfaceReady &&
+                      (_player.platform is! NativePlayer ||
+                          _mpvFrameSession == playback.sourceSession),
+          ),
+        ),
+      );
+    }
+
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: popCallback,
+      child: Scaffold(
+        body: _measureViewport(_buildPlayerViewport(isLoading: isLoading)),
+      ),
+    );
+  }
+
+  Widget _buildPlayerViewport({
+    required bool isLoading,
+    Widget? startupArtwork,
+    bool waitingForEpisodeFrame = false,
+    String? episodePlaybackError,
+  }) {
+    final inlinePortrait =
+        _usesEpisodePage &&
+        !_episodeFullscreen &&
+        !_episodeInPip &&
+        context.isHandset &&
+        MediaQuery.orientationOf(context) == Orientation.portrait;
     return PlayerLtr(
-      child: PopScope(
-        canPop: false,
-        onPopInvokedWithResult: (didPop, result) async {
-          if (didPop) return;
-          // Single guarded path (shared with the root key handler): close the
-          // sources panel, else hide TV controls. Only exit when nothing is
-          // left to dismiss. The de-dupe inside prevents the dual Back
-          // delivery (KeyEvent + route-pop) from skipping a step into exit.
-          if (_consumeBack()) return;
-          await _handleBack();
-        },
-        child: Scaffold(
-          body: Focus(
-            focusNode: _rootFocusNode,
-            autofocus: true,
-            onKeyEvent: _handleKey,
-            // Map the TV remote OK key (select) to ActivateIntent so the
-            // focused control activates natively (Enter/Space/gameButtonA are
-            // already mapped by WidgetsApp). When no control is focused this
-            // bubbles up to the root handler instead.
-            child: Shortcuts(
-              shortcuts: const <ShortcutActivator, Intent>{
-                SingleActivator(LogicalKeyboardKey.select): ActivateIntent(),
-              },
+      child: Focus(
+        focusNode: _rootFocusNode,
+        autofocus: true,
+        onKeyEvent: _handleKey,
+        child: Shortcuts(
+          shortcuts: const <ShortcutActivator, Intent>{
+            SingleActivator(LogicalKeyboardKey.select): ActivateIntent(),
+          },
+          child: ClipRect(
+            clipper: inlinePortrait ? const _PortraitPlayerClipper() : null,
+            child: ColoredBox(
+              color: Colors.black,
               child: Stack(
+                fit: StackFit.expand,
                 children: [
                   RepaintBoundary(
                     child: ValueListenableBuilder<BoxFit>(
                       valueListenable: _videoFit,
-                      builder: (_, fit, child) => Center(
-                        // Phase 8: Switch engine based on stream type
+                      builder: (_, fit, _) => Center(
                         child: Consumer(
                           builder: (context, ref, _) {
-                            final useExoPlayer = ref.watch(
+                            final useAdaptive = ref.watch(
                               playerControllerProvider.select(
                                 (s) => s.useExoPlayer,
                               ),
                             );
-                            if (useExoPlayer) {
-                              return vv.VideoView(
-                                controller: _videoViewController,
-                                videoFit: fit,
-                              );
-                            }
-                            return Video(
-                              controller: _videoController,
-                              fit: fit,
-                              // The drawable is already sized in physical
-                              // pixels; do not blur it again in Flutter.
-                              filterQuality: FilterQuality.none,
-                              subtitleViewConfiguration:
-                                  const SubtitleViewConfiguration(
-                                    visible: false,
-                                    style: TextStyle(color: Colors.transparent),
-                                  ),
-                              controls: (state) => const SizedBox.shrink(),
+                            final video = useAdaptive
+                                ? vv.VideoView(
+                                    controller: _videoViewController,
+                                    videoFit: fit,
+                                  )
+                                : Video(
+                                    controller: _videoController,
+                                    fit: fit,
+                                    // The drawable is already sized in physical pixels.
+                                    filterQuality: FilterQuality.none,
+                                    subtitleViewConfiguration:
+                                        const SubtitleViewConfiguration(
+                                          visible: false,
+                                          style: TextStyle(
+                                            color: Colors.transparent,
+                                          ),
+                                        ),
+                                    controls: (state) =>
+                                        const SizedBox.shrink(),
+                                  );
+                            // The rail's handle can paint below the
+                            // picture in the portrait watch page.
+                            // Removing a wrapper on rotation also removes
+                            // the actual video texture. Only switch clipping.
+                            return ClipRect(
+                              clipBehavior: inlinePortrait
+                                  ? Clip.hardEdge
+                                  : Clip.none,
+                              child: video,
                             );
                           },
                         ),
@@ -1036,6 +1343,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                   PlayerSubtitleOverlay(
                     controller: _videoController,
                     controlsVisible: _controlsVisible,
+                  ),
+                  Positioned.fill(
+                    child: startupArtwork ?? const SizedBox.shrink(),
                   ),
                   Positioned.fill(
                     child: RepaintBoundary(
@@ -1050,11 +1360,22 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                         logoUrl: widget.item.logoUrl,
                         onResize: _updateResizeMode,
                         onBackPointer: _handleBack,
+                        onToggleEpisodeFullscreen: _usesEpisodePage
+                            ? _toggleEpisodeFullscreen
+                            : null,
+                        episodeFullscreen: _episodeFullscreen,
+                        waitingForEpisodeFrame: waitingForEpisodeFrame,
+                        episodePlaybackError: episodePlaybackError,
+                        onPipChanged: _usesEpisodePage
+                            ? _onEpisodePipChanged
+                            : null,
                         onRequestRootFocus: () => _rootFocusNode.requestFocus(),
-                        onVisibilityChanged: (v) {
+                        onVisibilityChanged: (visible) {
                           if (!mounted) return;
-                          _controlsVisible.value = v;
-                          _publishPersistentPlayerHeader(controlsVisible: v);
+                          _controlsVisible.value = visible;
+                          _publishPersistentPlayerHeader(
+                            controlsVisible: visible,
+                          );
                         },
                       ),
                     ),
@@ -1067,6 +1388,30 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       ),
     );
   }
+
+  Widget _measureViewport(Widget child) =>
+      NotificationListener<SizeChangedLayoutNotification>(
+        onNotification: (_) {
+          _scheduleDisplayGeometry();
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted && !_isExiting) {
+              _playerController.upscalingViewportChanged(_player);
+            }
+          });
+          return false;
+        },
+        child: SizeChangedLayoutNotifier(key: _playerViewport, child: child),
+      );
+}
+
+class _PortraitPlayerClipper extends CustomClipper<Rect> {
+  const _PortraitPlayerClipper();
+
+  @override
+  Rect getClip(Size size) => Rect.fromLTWH(0, 0, size.width, size.height + 8);
+
+  @override
+  bool shouldReclip(_PortraitPlayerClipper oldClipper) => false;
 }
 
 class AnimeWitcherEmbeddedSubtitleView extends ConsumerStatefulWidget {

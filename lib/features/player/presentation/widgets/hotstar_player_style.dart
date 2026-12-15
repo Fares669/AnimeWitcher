@@ -15,7 +15,7 @@ class HotstarPlayerStyle {
   static const Color accent = AppTheme.animeWitcherAccent;
   static const Color hotstar = AppTheme.animeWitcherAccent;
   static const Color accentAlt = AppTheme.animeWitcherAccent;
-  static const Color primaryText = Color(0xF2FFFFFF);
+  static const Color primaryText = AppTheme.darkWarmOnSurface;
   static const Color secondaryText = Color(0xA6FFFFFF);
   static const Color mutedText = Color(0x73FFFFFF);
   static const Color divider = Color(0x1FFFFFFF);
@@ -54,6 +54,9 @@ class HotstarPlayerStyle {
   /// bar itself is content-sized; this is a layout estimate, not a clamp.
   static const double bottomChromeHeight = 132;
 
+  /// Extra space for the top scrim to fade into the picture below the header.
+  static const double topScrimExtension = 48;
+
   /// Focus-ring treatment shared by every focusable control so play/pause,
   /// seek, scrubber, action, and utility buttons look identical when focused.
   static const double focusScale = 1.04;
@@ -62,8 +65,17 @@ class HotstarPlayerStyle {
   static const LinearGradient topGradient = LinearGradient(
     begin: Alignment.topCenter,
     end: Alignment.bottomCenter,
-    colors: [Color(0xCC000000), Color(0x66000000), Color(0x00000000)],
-    stops: [0.0, 0.55, 1.0],
+    // Keep the header readable, then ease the fade as it approaches clear video.
+    colors: [
+      Color(0xCC000000),
+      Color(0xC2000000),
+      Color(0xA4000000),
+      Color(0x6C000000),
+      Color(0x32000000),
+      Color(0x0B000000),
+      Color(0x00000000),
+    ],
+    stops: [0.0, 0.40, 0.54, 0.68, 0.82, 0.94, 1.0],
   );
 
   static const LinearGradient bottomGradient = LinearGradient(

@@ -182,10 +182,81 @@ class PlayerPlatformService {
     }
   }
 
+  // Physical orientation is independent of our portrait/landscape locks.
+  // Share one event handler so an old route cannot cancel its replacement.
+  static final _phonePosture = const EventChannel(
+    'com.animewitcher.app.player/episode_orientation',
+  ).receiveBroadcastStream();
+  StreamSubscription<dynamic>? _postureSubscription;
+  // Null for the standalone player. Orientation and presentation are separate:
+  // a fullscreen episode can be held either upright or sideways.
+  bool? _episodeFullscreen;
+  bool? _lastLandscape;
+
+  void _stopEpisodeRotation() {
+    final current = _postureSubscription;
+    _postureSubscription = null;
+    unawaited(current?.cancel());
+  }
+
+  /// One listener follows the visible phone episode across expand/minimize.
+  /// Only a new sideways posture can expand an inline episode.
+  void syncEpisodeRotation({
+    required bool active,
+    required bool isTablet,
+    required bool isTv,
+    required bool Function() canRotate,
+    required VoidCallback onLandscape,
+  }) {
+    if (!active ||
+        !_isMobile ||
+        isTablet ||
+        isTv ||
+        _orientationEnded ||
+        _episodeFullscreen == null) {
+      _stopEpisodeRotation();
+      return;
+    }
+    _postureSubscription ??= _phonePosture.listen(
+      (value) {
+        if (_orientationEnded ||
+            _postureSubscription == null ||
+            value is! bool ||
+            value == _lastLandscape ||
+            !canRotate()) {
+          return;
+        }
+        final first = _lastLandscape == null;
+        _lastLandscape = value;
+        if (_episodeFullscreen == true) {
+          // A late first sample (or replay on resume) isn't a turn. Don't
+          // immediately reverse an explicit Expand/Rotate button press.
+          if (!first) _lockOrientation(landscape: value);
+        } else if (value) {
+          onLandscape();
+        }
+      },
+      onError: (Object error) {
+        // Sensor unavailable: leave the normal buttons in charge.
+        if (kDebugMode) debugPrint('Episode rotation unavailable: $error');
+      },
+    );
+  }
+
   Future<void> _orientationChange = Future<void>.value();
   Future<void>? _orientationRestore;
   List<DeviceOrientation>? _requestedOrientations;
+  Orientation? _manualOrientation;
   int _orientationRequestId = 0;
+
+  static const _landscape = [
+    DeviceOrientation.landscapeLeft,
+    DeviceOrientation.landscapeRight,
+  ];
+  static const _portrait = [
+    DeviceOrientation.portraitUp,
+    DeviceOrientation.portraitDown,
+  ];
   bool _orientationEnded = false;
 
   bool get _isMobile =>
@@ -205,11 +276,16 @@ class PlayerPlatformService {
     _requestedOrientations = orientations;
     _orientationChange = _orientationChange
         .then((_) async {
-          if (_orientationEnded) return;
+          // Metadata can arrive in a burst while the platform is busy.
+          // Only the latest request should enter the channel.
+          if (_orientationEnded || requestId != _orientationRequestId) return;
           await SystemChrome.setPreferredOrientations(orientations);
         })
         .catchError((Object error) {
-          if (requestId == _orientationRequestId) _requestedOrientations = null;
+          if (requestId == _orientationRequestId) {
+            _requestedOrientations = null;
+            _manualOrientation = null;
+          }
           if (kDebugMode) debugPrint('Player orientation: $error');
         });
   }
@@ -220,6 +296,7 @@ class PlayerPlatformService {
     required bool isTv,
   }) {
     _orientationEnded = true;
+    _stopEpisodeRotation();
     return _orientationRestore ??= _orientationChange
         .then((_) async {
           if (!_isMobile || isTv) return;
@@ -232,31 +309,43 @@ class PlayerPlatformService {
         });
   }
 
+  void setEpisodePageOrientation({required bool fullscreen}) {
+    if (!_isMobile || _orientationEnded) return;
+    if (!fullscreen && _episodeFullscreen == true) {
+      // Minimize while sideways must survive a resume/PiP replay. If the
+      // phone hasn't reported yet, wait for upright before auto-expanding.
+      _lastLandscape ??= true;
+    }
+    _episodeFullscreen = fullscreen;
+    _lockOrientation(landscape: fullscreen);
+  }
+
+  void _lockOrientation({required bool landscape}) {
+    _manualOrientation = landscape
+        ? Orientation.landscape
+        : Orientation.portrait;
+    _setOrientation(landscape ? _landscape : _portrait);
+  }
+
   void toggleOrientation(BuildContext context) {
-    final orientation = MediaQuery.of(context).orientation;
-    _setOrientation(
-      orientation == Orientation.landscape
-          ? const [DeviceOrientation.portraitUp, DeviceOrientation.portraitDown]
-          : const [
-              DeviceOrientation.landscapeLeft,
-              DeviceOrientation.landscapeRight,
-            ],
-    );
+    if (!_isMobile || _orientationEnded || _episodeFullscreen == false) return;
+    // The device viewport can still report the old size while the channel
+    // is applying the previous tap. Toggle from the user's latest intent.
+    final previous = _manualOrientation ?? MediaQuery.orientationOf(context);
+    _lockOrientation(landscape: previous != Orientation.landscape);
   }
 
   void updateOrientation(int? width, int? height) {
-    if (width == null || height == null || width <= 0 || height <= 0) return;
-    _setOrientation(
-      width >= height
-          ? const [
-              DeviceOrientation.landscapeLeft,
-              DeviceOrientation.landscapeRight,
-            ]
-          : const [
-              DeviceOrientation.portraitUp,
-              DeviceOrientation.portraitDown,
-            ],
-    );
+    // A video's aspect never decides whether a watch page is upright.
+    if (_episodeFullscreen != null ||
+        _manualOrientation != null ||
+        width == null ||
+        height == null ||
+        width <= 0 ||
+        height <= 0) {
+      return;
+    }
+    _setOrientation(width >= height ? _landscape : _portrait);
   }
 
   Future<bool> toggleFullscreen() async {

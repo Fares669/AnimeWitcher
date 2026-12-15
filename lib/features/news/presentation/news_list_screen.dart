@@ -8,6 +8,8 @@ import 'package:animewitcher/shared/widgets/app_page_header.dart';
 import '../../../core/extensions/base_provider.dart';
 import '../../../core/domain/entity/multimedia_item.dart';
 import '../../../core/utils/artwork_quality.dart';
+import '../../../core/utils/catalog_request_window.dart';
+import '../../../l10n/generated/app_localizations.dart';
 import '../../home/presentation/widgets/news_card.dart';
 import 'news_utils.dart';
 
@@ -52,11 +54,13 @@ class _NewsListScreenState extends State<NewsListScreen> {
   static const _columnGap = 12.0;
 
   late final ScrollController _scrollController;
-  late AppPageAppBar _appBar = _makeAppBar();
+  final _newsArticleOpener = NewsArticleOpener();
+  late AppPageAppBar _appBar;
 
   // Feed page updates do not change the progressive header. Keep the same
   // header widget so its theme-aware tree only rebuilds for its own inputs.
-  AppPageAppBar _makeAppBar() => AppPageAppBar(
+  AppPageAppBar _makeAppBar() => AppPageAppBar.adaptive(
+    context,
     title: widget.title,
     onBack: () => Navigator.of(context).maybePop(),
   );
@@ -64,8 +68,15 @@ class _NewsListScreenState extends State<NewsListScreen> {
   bool _canAppendInPlace = false;
   bool _hasMore = true;
   bool _isLoading = false;
+  bool _refreshFailed = false;
+  bool _pageLoadFailed = false;
+  bool _loadScheduled = false;
   int _nextOffset = 0;
   int _sourceGeneration = 0;
+  // A pull and a continuation are independent. Only page zero is shared,
+  // and switching feeds must release both waiters, not their shared source.
+  final _firstWindow = CatalogRequestWindow();
+  final _appendWindow = CatalogRequestWindow();
   _PendingFirstNewsPage? _pendingFirstPage;
   Future<ProviderNewsPage>? _pendingSnapshotAppend;
 
@@ -73,12 +84,24 @@ class _NewsListScreenState extends State<NewsListScreen> {
   void initState() {
     super.initState();
     _scrollController = ScrollController()..addListener(_onScroll);
+    _installPreview();
+  }
+
+  void _installPreview() {
+    _canAppendInPlace = false;
     _items = List<NewsItem>.from(widget.initialItems);
     _nextOffset = widget.initialNextOffset;
     _hasMore = widget.initialHasMore;
     if (_items.isEmpty && _hasMore) {
-      WidgetsBinding.instance.addPostFrameCallback((_) => _loadMore());
+      _scheduleLoad();
     }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // Refresh on theme or text-scale changes, not on normal article appends.
+    _appBar = _makeAppBar();
   }
 
   @override
@@ -87,18 +110,45 @@ class _NewsListScreenState extends State<NewsListScreen> {
     if (oldWidget.title != widget.title) {
       _appBar = _makeAppBar();
     }
-    if (!identical(oldWidget.loadPage, widget.loadPage)) {
-      _sourceGeneration++;
-      _pendingFirstPage = null;
-      _pendingSnapshotAppend = null;
+    // Method tear-offs can be equal without being identical. Re-reading
+    // one is not a source switch. A changed seed or cursor, however, is a
+    // new snapshot, even if the same provider still owns it.
+    if (oldWidget.loadPage != widget.loadPage ||
+        oldWidget.initialNextOffset != widget.initialNextOffset ||
+        oldWidget.initialHasMore != widget.initialHasMore ||
+        oldWidget.refreshReplacesPagination !=
+            widget.refreshReplacesPagination ||
+        !listEquals(oldWidget.initialItems, widget.initialItems)) {
+      _retireRequests();
       _isLoading = false;
+      _loadScheduled = false;
+      _pageLoadFailed = false;
+      _refreshFailed = false;
+      _installPreview();
     }
+  }
+
+  void _retireRequests() {
+    _sourceGeneration++;
+    _pendingFirstPage = null;
+    _pendingSnapshotAppend = null;
+    _firstWindow.cancel();
+    _appendWindow.cancel();
+  }
+
+  void _scheduleLoad() {
+    _loadScheduled = true;
+    final generation = _sourceGeneration;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || generation != _sourceGeneration) return;
+      _loadScheduled = false;
+      _loadMore();
+    });
   }
 
   @override
   void dispose() {
-    _pendingFirstPage = null;
-    _pendingSnapshotAppend = null;
+    _retireRequests();
     _scrollController
       ..removeListener(_onScroll)
       ..dispose();
@@ -114,16 +164,21 @@ class _NewsListScreenState extends State<NewsListScreen> {
 
   Future<ProviderNewsPage> _requestPage(int offset) async {
     final loadPage = widget.loadPage;
-    if (offset != 0) return loadPage(offset, 20);
+    if (offset != 0) {
+      return _appendWindow.run(() => loadPage(offset, 20));
+    }
 
     // An initial load and a pull can request the same first page. Share only
     // the pending fetch; each caller still decides how to apply the result.
     final pending = _pendingFirstPage;
-    if (pending != null && identical(pending.loadPage, loadPage)) {
+    if (pending != null && pending.loadPage == loadPage) {
       return pending.future;
     }
 
-    final request = _PendingFirstNewsPage(loadPage, loadPage(0, 20));
+    final request = _PendingFirstNewsPage(
+      loadPage,
+      _firstWindow.run(() => loadPage(0, 20)),
+    );
     _pendingFirstPage = request;
     try {
       return await request.future;
@@ -132,12 +187,19 @@ class _NewsListScreenState extends State<NewsListScreen> {
     }
   }
 
-  Future<void> _loadMore() async {
-    if (_isLoading || !_hasMore) return;
+  Future<void> _loadMore({bool retry = false}) async {
+    // A scroll notification can fire again when the footer changes size.
+    // After an error only an explicit retry or refresh may issue another call.
+    if (!mounted || _isLoading || !_hasMore || (_pageLoadFailed && !retry)) {
+      return;
+    }
     final generation = _sourceGeneration;
     final offset = _nextOffset;
     final snapshotAppend = widget.refreshReplacesPagination && offset > 0;
-    setState(() => _isLoading = true);
+    setState(() {
+      _pageLoadFailed = false;
+      _isLoading = true;
+    });
     final request = _requestPage(offset);
     if (snapshotAppend) _pendingSnapshotAppend = request;
     bool isCurrent() =>
@@ -147,13 +209,22 @@ class _NewsListScreenState extends State<NewsListScreen> {
     try {
       final page = await request;
       if (!isCurrent()) return;
+      if (page.hasMore && page.nextOffset <= offset) {
+        // Stop automatic scrolling at a stuck cursor, but keep this page
+        // explicitly retryable. A broken response is not a genuinely empty feed.
+        setState(() {
+          if (page.items.isNotEmpty) _appendItems(page.items);
+          _pageLoadFailed = true;
+        });
+        return;
+      }
       setState(() {
         _appendItems(page.items);
         _nextOffset = page.nextOffset;
         _hasMore = page.hasMore;
       });
     } catch (_) {
-      if (isCurrent()) setState(() => _hasMore = false);
+      if (isCurrent()) setState(() => _pageLoadFailed = true);
     } finally {
       if (isCurrent()) {
         setState(() {
@@ -199,54 +270,140 @@ class _NewsListScreenState extends State<NewsListScreen> {
 
   Future<void> _refresh() async {
     final generation = _sourceGeneration;
+    if (_refreshFailed) setState(() => _refreshFailed = false);
     try {
       final page = await _requestPage(0);
       // The callback can change while a pull is pending. Its old result
       // cannot replace the selected source's list or pagination state.
       if (!mounted || generation != _sourceGeneration) return;
+      if (page.hasMore && page.nextOffset <= 0) {
+        throw StateError('The news page cursor did not advance.');
+      }
       setState(() {
         if (_pendingSnapshotAppend != null) {
           // The old positive-offset page may still complete, but only the
           // newly refreshed cursor can own the next append and its spinner.
           _pendingSnapshotAppend = null;
+          _appendWindow.cancel();
           _isLoading = false;
         }
         _items = page.items;
+        _pageLoadFailed = false;
+        _refreshFailed = false;
         _canAppendInPlace = false;
         _nextOffset = page.nextOffset;
         _hasMore = page.hasMore;
       });
     } catch (_) {
-      // Keep the already visible articles when refresh is unavailable.
+      if (!mounted || generation != _sourceGeneration) return;
+      if (_items.isNotEmpty) {
+        // Preserve the articles and their pagination cursor. Only an explicit
+        // refresh can retry this request; scrolling still owns page appends.
+        if (!_refreshFailed) setState(() => _refreshFailed = true);
+        return;
+      }
+      setState(() {
+        _nextOffset = 0;
+        _hasMore = true;
+        _pageLoadFailed = true;
+      });
     }
   }
 
   @override
   Widget build(BuildContext context) {
+    final generation = _sourceGeneration;
     final size = MediaQuery.sizeOf(context);
+    final safe = MediaQuery.paddingOf(context);
     final columns = newsListColumnCount(size);
     final galleryCoverSize = _galleryCoverSize(size);
-    final landscapeExtent = newsListLandscapeMainAxisExtent(
-      size: size,
-      padding: MediaQuery.paddingOf(context),
+    final resize = MediaQuery.textScalerOf(context);
+    // The grid needs room for its three-line title, date and image actions.
+    // Grow only at accessibility sizes; the standard two-column extent stays.
+    final toolbarHeight = _appBar.preferredSize.height;
+    final landscapeExtent = math.max(
+      newsListLandscapeMainAxisExtent(
+        size: size,
+        padding: safe,
+        toolbarHeight: toolbarHeight,
+      ),
+      64 + resize.scale(15) * 3 * 1.35 + resize.scale(11) * 1.55,
     );
-    final headerTop = appPageHeaderContentTopInset(context);
+    final headerTop = safe.top + toolbarHeight;
+    final feedPadding = EdgeInsets.fromLTRB(
+      _sideInset + safe.left,
+      headerTop + 12,
+      _sideInset + safe.right,
+      28 + safe.bottom,
+    );
+    final itemCount =
+        _items.length + (_hasMore || _isLoading || _pageLoadFailed ? 1 : 0);
     return Scaffold(
       extendBodyBehindAppBar: true,
       appBar: _appBar,
+      bottomNavigationBar: _refreshFailed && _items.isNotEmpty
+          ? Semantics(
+              liveRegion: true,
+              child: SafeArea(
+                top: false,
+                child: ListTile(
+                  key: const ValueKey('news-refresh-notice'),
+                  tileColor: Theme.of(context).colorScheme.surfaceContainerHigh,
+                  title: const Text('تعذّر تحديث الأخبار'),
+                  trailing: IconButton(
+                    tooltip: AppLocalizations.of(context)!.retry,
+                    icon: const Icon(Icons.refresh_rounded),
+                    onPressed: () async {
+                      if (mounted &&
+                          generation == _sourceGeneration &&
+                          _refreshFailed) {
+                        await _refresh();
+                      }
+                    },
+                  ),
+                ),
+              ),
+            )
+          : null,
       body: MouseDragRefreshIndicator(
-        onRefresh: _refresh,
-        child: columns == 1
+        // Reset scroll and any active pull when replacing the visible feed.
+        key: ValueKey(generation),
+        onRefresh: () async {
+          if (mounted && generation == _sourceGeneration) await _refresh();
+        },
+        child: _items.isEmpty
+            ? CustomScrollView(
+                controller: _scrollController,
+                physics: const AlwaysScrollableScrollPhysics(),
+                slivers: [
+                  SliverPadding(
+                    padding: EdgeInsets.fromLTRB(
+                      24 + safe.left,
+                      headerTop + 16,
+                      24 + safe.right,
+                      24 + safe.bottom,
+                    ),
+                    sliver: SliverFillRemaining(
+                      hasScrollBody: false,
+                      child: Center(
+                        child: _isLoading || _loadScheduled
+                            ? const CircularProgressIndicator()
+                            : _NewsMessage(
+                                failed: _pageLoadFailed,
+                                hasMore: _hasMore,
+                                onRetry: _pageAction(retry: _pageLoadFailed),
+                              ),
+                      ),
+                    ),
+                  ),
+                ],
+              )
+            : columns == 1
             ? ListView.separated(
                 controller: _scrollController,
-                padding: EdgeInsets.fromLTRB(
-                  _sideInset,
-                  headerTop + 12,
-                  _sideInset,
-                  28,
-                ),
+                padding: feedPadding,
                 physics: const AlwaysScrollableScrollPhysics(),
-                itemCount: _items.length + (_isLoading ? 1 : 0),
+                itemCount: itemCount,
                 separatorBuilder: (_, index) {
                   if (index >= _items.length - 1) {
                     return const SizedBox.shrink();
@@ -261,12 +418,7 @@ class _NewsListScreenState extends State<NewsListScreen> {
               )
             : GridView.builder(
                 controller: _scrollController,
-                padding: EdgeInsets.fromLTRB(
-                  _sideInset,
-                  headerTop + 12,
-                  _sideInset,
-                  28,
-                ),
+                padding: feedPadding,
                 physics: const AlwaysScrollableScrollPhysics(),
                 gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
                   crossAxisCount: 2,
@@ -274,7 +426,7 @@ class _NewsListScreenState extends State<NewsListScreen> {
                   crossAxisSpacing: _columnGap,
                   mainAxisExtent: landscapeExtent,
                 ),
-                itemCount: _items.length + (_isLoading ? 1 : 0),
+                itemCount: itemCount,
                 itemBuilder: (context, index) => _newsItem(
                   index,
                   expandToFill: true,
@@ -320,35 +472,159 @@ class _NewsListScreenState extends State<NewsListScreen> {
     return (bucket(paintWidth), bucket(paintHeight));
   }
 
+  VoidCallback _pageAction({bool retry = false}) {
+    final generation = _sourceGeneration;
+    final cursor = _nextOffset;
+    return () async {
+      if (generation == _sourceGeneration &&
+          cursor == _nextOffset &&
+          retry == _pageLoadFailed) {
+        await _loadMore(retry: retry);
+      }
+    };
+  }
+
   Widget _newsItem(
     int index, {
     required bool expandToFill,
     required (int, int)? galleryCoverSize,
   }) {
     if (index >= _items.length) {
-      return const Padding(
-        padding: EdgeInsets.all(16),
-        child: Center(child: CircularProgressIndicator()),
+      if (_pageLoadFailed) {
+        return Center(
+          child: TextButton.icon(
+            onPressed: _pageAction(retry: true),
+            icon: const Icon(Icons.refresh_rounded),
+            label: const Text('إعادة محاولة تحميل المزيد'),
+          ),
+        );
+      }
+      if (_isLoading) {
+        return const Padding(
+          padding: EdgeInsets.all(16),
+          child: Center(child: CircularProgressIndicator()),
+        );
+      }
+
+      // Also reachable by keyboard, or when the returned page is shorter than
+      // the viewport and there is nothing to scroll to trigger a fetch.
+      return Center(
+        child: TextButton.icon(
+          onPressed: _pageAction(),
+          icon: const Icon(Icons.expand_more_rounded),
+          label: const Text('تحميل المزيد'),
+        ),
       );
     }
 
     final item = _items[index];
-    final onOpen = widget.onOpen == null
-        ? () {
-            openNewsUrl(item);
-          }
-        : () {
-            widget.onOpen!(item);
-          };
+    final source = _sourceGeneration;
+    // Delayed pointer/assistive activation must still refer to the same
+    // currently visible edition, including in-place duplicate corrections.
+    bool isCurrent() =>
+        mounted &&
+        source == _sourceGeneration &&
+        index < _items.length &&
+        identical(_items[index], item);
+
+    Future<void> open() async {
+      if (!isCurrent()) return;
+      final custom = widget.onOpen;
+      if (custom != null) {
+        custom(item);
+      } else if (newsArticleUri(item) != null) {
+        await _newsArticleOpener.open(context, item);
+      }
+    }
+
     return NewsCard(
       item: item,
       compact: false,
       expandToFill: expandToFill,
       galleryCoverSize: galleryCoverSize,
-      onOpen: onOpen,
+      onOpen: widget.onOpen != null || newsArticleUri(item) != null
+          ? open
+          : null,
       onAnimeTap: widget.onAnimeTap == null
           ? null
-          : () => widget.onAnimeTap!(item),
+          : () {
+              if (isCurrent()) widget.onAnimeTap?.call(item);
+            },
+    );
+  }
+}
+
+/// The feed completed with no articles, or failed before showing its first
+/// article. These outcomes need distinct feedback; neither proves it is offline.
+class _NewsMessage extends StatelessWidget {
+  const _NewsMessage({
+    required this.failed,
+    required this.hasMore,
+    required this.onRetry,
+  });
+  final bool failed;
+  final bool hasMore;
+  final VoidCallback onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    return Semantics(
+      liveRegion: true,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          DecoratedBox(
+            decoration: BoxDecoration(
+              color: colors.surfaceContainerHigh,
+              borderRadius: BorderRadius.circular(20),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Icon(
+                failed ? Icons.feed_outlined : Icons.newspaper_rounded,
+                color: colors.onSurfaceVariant,
+                size: 32,
+              ),
+            ),
+          ),
+          const SizedBox(height: 16),
+          Text(
+            failed
+                ? 'تعذّر تحميل الأخبار'
+                : hasMore
+                ? 'لا توجد أخبار في هذه الصفحة'
+                : 'لا توجد أخبار حاليًا',
+            textAlign: TextAlign.center,
+            style: theme.textTheme.titleLarge,
+          ),
+          const SizedBox(height: 8),
+          Text(
+            failed
+                ? 'أعِد المحاولة لعرض أحدث الأخبار.'
+                : hasMore
+                ? 'يمكنك الانتقال إلى الصفحة التالية.'
+                : 'ستظهر الأخبار الجديدة هنا عند توفرها.',
+            textAlign: TextAlign.center,
+            style: theme.textTheme.bodyMedium?.copyWith(
+              color: colors.onSurfaceVariant,
+            ),
+          ),
+          if (failed || hasMore) ...[
+            const SizedBox(height: 20),
+            FilledButton.icon(
+              onPressed: onRetry,
+              icon: Icon(
+                failed ? Icons.refresh_rounded : Icons.expand_more_rounded,
+              ),
+              label: Text(
+                failed ? AppLocalizations.of(context)!.retry : 'تحميل المزيد',
+              ),
+            ),
+          ],
+        ],
+      ),
     );
   }
 }

@@ -119,6 +119,11 @@ Future<int?> showAnimeRatingDialog(
         builder: (context, setDialogState) {
           final colors = Theme.of(context).colorScheme;
           return AlertDialog(
+            scrollable: true,
+            insetPadding: const EdgeInsets.symmetric(
+              horizontal: 24,
+              vertical: 24,
+            ),
             backgroundColor: Colors.transparent,
             elevation: 0,
             contentPadding: EdgeInsets.zero,
@@ -131,7 +136,8 @@ Future<int?> showAnimeRatingDialog(
                 child: DecoratedBox(
                   decoration: BoxDecoration(
                     color: colors.surfaceContainerHighest.withValues(
-                      alpha: 0.55,
+                      // Keep the score legible over both bright and dark covers.
+                      alpha: colors.brightness == Brightness.light ? 0.9 : 0.75,
                     ),
                     borderRadius: BorderRadius.circular(20),
                     border: Border.all(
@@ -139,12 +145,15 @@ Future<int?> showAnimeRatingDialog(
                     ),
                   ),
                   child: Padding(
-                    padding: const EdgeInsets.fromLTRB(24, 20, 24, 12),
+                    padding: const EdgeInsets.fromLTRB(18, 20, 18, 14),
                     child: _ratingDialogBody(
                       context,
                       rating: rating,
                       initialRating: initialRating,
                       dialogContext: dialogContext,
+                      // Read the mutable draft at activation, even before
+                      // the next frame has repainted a newly tapped star.
+                      onConfirm: () => Navigator.pop(dialogContext, rating),
                       onChanged: (value) =>
                           setDialogState(() => rating = value),
                     ),
@@ -164,6 +173,7 @@ Widget _ratingDialogBody(
   required int rating,
   required int initialRating,
   required BuildContext dialogContext,
+  required VoidCallback onConfirm,
   required ValueChanged<int> onChanged,
 }) {
   // A width to aim for, not one to insist on: a narrow window would
@@ -174,7 +184,7 @@ Widget _ratingDialogBody(
     initialRating: initialRating,
     rating: rating,
     textAlign: TextAlign.center,
-    onConfirm: () => Navigator.pop(dialogContext, rating),
+    onConfirm: onConfirm,
     onChanged: onChanged,
   );
   return ConstrainedBox(
@@ -192,12 +202,28 @@ Widget _ratingDialogBody(
         const SizedBox(height: 10),
         ...parts.inputs,
         const SizedBox(height: 14),
-        Wrap(
-          alignment: WrapAlignment.end,
-          spacing: 4,
-          runSpacing: 4,
-          children: parts.buttons,
-        ),
+        if (parts.buttons.length >= 2)
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 8,
+            runSpacing: 4,
+            children: [
+              Wrap(
+                spacing: 4,
+                runSpacing: 4,
+                children: parts.buttons.sublist(0, parts.buttons.length - 1),
+              ),
+              parts.buttons.last,
+            ],
+          )
+        else
+          Wrap(
+            alignment: WrapAlignment.start,
+            spacing: 4,
+            runSpacing: 4,
+            children: parts.buttons,
+          ),
       ],
     ),
   );
@@ -212,33 +238,67 @@ Widget _ratingDialogBody(
   required VoidCallback onConfirm,
   required ValueChanged<int> onChanged,
   TextAlign? textAlign,
-}) => (
-  inputs: [
-    Text(
-      '$rating /10',
-      textAlign: textAlign,
-      style: Theme.of(context).textTheme.headlineSmall
-          ?.copyWith(fontWeight: FontWeight.w800),
-    ),
-    const SizedBox(height: 12),
-    FittedBox(
-      fit: BoxFit.scaleDown,
-      child: ScaleRatingBar(rating: rating, starSize: 30, onChanged: onChanged),
-    ),
-  ],
-  buttons: [
-    if (initialRating > 0)
-      TextButton(
-        onPressed: () => Navigator.pop(dialogContext, 0),
-        child: const Text('مسح التقييم'),
+}) {
+  // Animation leaves a dismissed route mounted briefly. Its callbacks
+  // must never close a second screen or change a covered draft.
+  final route = ModalRoute.of(dialogContext);
+  bool active() => dialogContext.mounted && route?.isCurrent == true;
+  VoidCallback guard(VoidCallback action) => () {
+    if (active()) action();
+  };
+  return (
+    inputs: [
+      Semantics(
+        liveRegion: true,
+        excludeSemantics: true,
+        label: rating == 0 ? 'لم تحدد تقييمًا بعد' : 'التقييم: $rating من 10',
+        child: Text(
+          '$rating /10',
+          textDirection: TextDirection.ltr,
+          textAlign: textAlign,
+          style: Theme.of(context).textTheme.headlineSmall
+              ?.copyWith(fontWeight: FontWeight.w800),
+        ),
       ),
-    TextButton(
-      onPressed: () => Navigator.pop(dialogContext),
-      child: const Text('إلغاء'),
-    ),
-    FilledButton(
-      onPressed: rating <= 0 ? null : onConfirm,
-      child: const Text('تأكيد'),
-    ),
-  ],
-);
+      const SizedBox(height: 12),
+      ScaleRatingBar(
+        rating: rating,
+        starSize: 26,
+        onChanged: (value) {
+          if (active()) onChanged(value);
+        },
+        scorePicker: true,
+      ),
+    ],
+    buttons: [
+      if (initialRating > 0)
+        TextButton(
+          style: TextButton.styleFrom(
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+            minimumSize: const Size(0, 44),
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          ),
+          onPressed: guard(() => Navigator.pop(dialogContext, 0)),
+          child: const Text('مسح التقييم'),
+        ),
+      TextButton(
+        style: TextButton.styleFrom(
+          padding: const EdgeInsets.symmetric(horizontal: 10),
+          minimumSize: const Size(0, 44),
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        ),
+        onPressed: guard(() => Navigator.pop(dialogContext)),
+        child: const Text('إلغاء'),
+      ),
+      FilledButton(
+        style: FilledButton.styleFrom(
+          padding: const EdgeInsets.symmetric(horizontal: 18),
+          minimumSize: const Size(0, 44),
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        ),
+        onPressed: rating <= 0 ? null : guard(onConfirm),
+        child: const Text('تأكيد'),
+      ),
+    ],
+  );
+}

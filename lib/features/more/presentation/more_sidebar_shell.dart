@@ -39,28 +39,57 @@ Widget buildMoreCatalogTabs(
   required TabController controller,
   required Iterable<String> tabLabels,
   required List<Widget> Function() tabChildren,
+  bool fitTabLabelHeight = false,
+  bool fitHeaderTitleHeight = false,
+  Color? selectedTabColor,
 }) {
   final embedded = MorePaneScope.of(context);
-  final headerTop = appPageHeaderContentTopInset(context);
-  return Scaffold(
-    extendBodyBehindAppBar: true,
-    appBar: AppPageAppBar(
-      title: title,
-      canPop: !embedded && Navigator.of(context).canPop(),
-      onBack: () => Navigator.of(context).pop(),
-    ),
-    body: Padding(
-      padding: EdgeInsets.only(top: headerTop),
-      child: Column(
-        children: [
-          FilterStyleTabBar(
-            controller: controller,
-            tabs: [for (final label in tabLabels) FilterStyleTab(label: label)],
-          ),
-          Expanded(
-            child: TabBarView(controller: controller, children: tabChildren()),
-          ),
-        ],
+  final canPop = !embedded && Navigator.of(context).canPop();
+  void goBack() => Navigator.of(context).pop();
+  Widget page(PreferredSizeWidget header) {
+    final headerTop =
+        MediaQuery.paddingOf(context).top + header.preferredSize.height;
+    return Scaffold(
+      extendBodyBehindAppBar: true,
+      appBar: header,
+      body: Padding(
+        padding: EdgeInsets.only(top: headerTop),
+        child: Column(
+          children: [
+            FilterStyleTabBar(
+              controller: controller,
+              selectedColor: selectedTabColor,
+              tabs: [
+                for (final label in tabLabels)
+                  FilterStyleTab(
+                    label: label,
+                    fitLabelHeight: fitTabLabelHeight,
+                  ),
+              ],
+            ),
+            Expanded(
+              child: TabBarView(
+                controller: controller,
+                children: tabChildren(),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  if (!fitHeaderTitleHeight) {
+    return page(AppPageAppBar(title: title, canPop: canPop, onBack: goBack));
+  }
+  return LayoutBuilder(
+    builder: (context, pane) => page(
+      AppPageAppBar.fittingTitle(
+        context,
+        title: title,
+        paneWidth: pane.maxWidth,
+        canPop: canPop,
+        onBack: goBack,
       ),
     ),
   );
@@ -168,12 +197,15 @@ class _MoreSidebarShellState extends State<MoreSidebarShell> {
               for (var g = 0; g < widget.groups.length; g++) ...[
                 Padding(
                   padding: const EdgeInsets.fromLTRB(14, 12, 14, 8),
-                  child: Text(
-                    widget.groups[g].heading,
-                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                      color: colors.onSurfaceVariant.withValues(alpha: 0.7),
-                      fontWeight: FontWeight.w700,
-                      letterSpacing: 0.8,
+                  child: Semantics(
+                    header: true,
+                    child: Text(
+                      widget.groups[g].heading,
+                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                        color: colors.onSurfaceVariant.withValues(alpha: 0.7),
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: 0.8,
+                      ),
                     ),
                   ),
                 ),
@@ -228,6 +260,7 @@ class _SidebarRowState extends DesktopSidebarRowState<_SidebarRow> {
       selected: widget.selected,
       onTap: widget.onTap,
       verticalPadding: 11,
+      accessibleSizing: true,
       accent: colors.primary,
       onSurface: colors.onSurface,
       onSurfaceVariant: colors.onSurfaceVariant,
@@ -253,6 +286,7 @@ class MoreSidebarHeader extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     final photo = photoUrl?.trim() ?? '';
+    final largeText = MediaQuery.textScalerOf(context).scale(14) >= 20;
 
     return AppleLiquidGlassSurface(
       borderRadius: BorderRadius.circular(14),
@@ -267,16 +301,15 @@ class MoreSidebarHeader extends StatelessWidget {
             CircleAvatar(
               radius: 20,
               backgroundColor: colors.surfaceContainerHighest,
-              backgroundImage: photo.isEmpty
+              foregroundImage: photo.isEmpty
                   ? null
                   : AccountProfileAvatar(NetworkImage(photo)),
-              child: photo.isEmpty
-                  ? Icon(
-                      Icons.person_rounded,
-                      size: 20,
-                      color: colors.onSurfaceVariant,
-                    )
-                  : null,
+              onForegroundImageError: photo.isEmpty ? null : (_, _) {},
+              child: Icon(
+                Icons.person_rounded,
+                size: 20,
+                color: colors.onSurfaceVariant,
+              ),
             ),
             const SizedBox(width: 12),
             Expanded(
@@ -285,15 +318,19 @@ class MoreSidebarHeader extends StatelessWidget {
                 children: [
                   Text(
                     name,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
+                    maxLines: largeText ? null : 1,
+                    overflow: largeText
+                        ? TextOverflow.clip
+                        : TextOverflow.ellipsis,
                     style: Theme.of(context).textTheme.titleSmall
                         ?.copyWith(fontWeight: FontWeight.w700),
                   ),
                   Text(
                     subtitle,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
+                    maxLines: largeText ? null : 1,
+                    overflow: largeText
+                        ? TextOverflow.clip
+                        : TextOverflow.ellipsis,
                     style: Theme.of(context).textTheme.bodySmall?.copyWith(
                       color: colors.onSurfaceVariant.withValues(alpha: 0.8),
                     ),

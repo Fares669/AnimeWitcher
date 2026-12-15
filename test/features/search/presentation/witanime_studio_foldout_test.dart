@@ -112,10 +112,19 @@ void main() {
       for (final element in chips()) {
         final chip = element.widget as Material;
         final shape = chip.shape! as StadiumBorder;
-        final ink = chip.child! as InkWell;
-        final padding = ink.child! as Padding;
-        final label = padding.child! as Text;
-        styles.add(label.style!);
+        // A pill may include semantics or a minimum touch target. Count the
+        // actual painted label style, not a particular nesting of wrappers.
+        final labels = <Text>[];
+        void visit(Element e) {
+          if (e.widget case final Text text) {
+            labels.add(text);
+          } else {
+            e.visitChildren(visit);
+          }
+        }
+
+        element.visitChildren(visit);
+        styles.add(labels.single.style!);
         shapes.add(shape);
         sides.add(shape.side);
       }

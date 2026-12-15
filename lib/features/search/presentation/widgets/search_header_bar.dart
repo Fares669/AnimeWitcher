@@ -37,6 +37,9 @@ class SearchHeaderBar extends ConsumerStatefulWidget {
   final bool showFilter;
   final bool isCompact;
 
+  static double extentForField(double fieldExtent) =>
+      kToolbarHeight + fieldExtent - AppSearchField.height;
+
   const SearchHeaderBar({
     super.key,
     required this.textController,
@@ -75,6 +78,7 @@ class _SearchHeaderBarState extends ConsumerState<SearchHeaderBar> {
     );
     final isCompact = widget.isCompact;
     final fieldDirection = Directionality.of(context);
+    final fieldExtent = AppSearchField.accessibleExtentOf(context);
     // The same wording the home bar uses, so the two read as one control.
     // Names what is being searched, so a manga search does not read as an
     // anime one.
@@ -90,7 +94,7 @@ class _SearchHeaderBarState extends ConsumerState<SearchHeaderBar> {
     );
     Widget buildField(BuildContext context, String text, Widget? child) {
       Widget? suffix;
-      if (searching) {
+      if (text.isEmpty && searching) {
         suffix = Padding(
           padding: const EdgeInsets.all(12),
           child: AppLoadingIndicator(
@@ -99,10 +103,9 @@ class _SearchHeaderBarState extends ConsumerState<SearchHeaderBar> {
           ),
         );
       } else if (text.isNotEmpty) {
-        suffix = IconButton(
+        suffix = SearchFieldClearButton(
           focusNode: widget.clearButtonFocusNode,
-          tooltip: appText(context, english: 'Clear', arabic: 'مسح'),
-          icon: const Icon(Icons.close_rounded, size: 18),
+          searching: searching,
           onPressed: () {
             widget.textController.clear();
             ref.read(searchSuggestionControllerProvider.notifier).clear();
@@ -112,8 +115,9 @@ class _SearchHeaderBarState extends ConsumerState<SearchHeaderBar> {
         );
       }
 
-      return AppSearchField(
+      final field = AppSearchField(
         controller: widget.textController,
+        fieldExtent: fieldExtent,
         focusNode: widget.searchFocusNode,
         hintText: searchHint,
         textDirection: searchTextDirection(text, fallback: fieldDirection),
@@ -121,6 +125,9 @@ class _SearchHeaderBarState extends ConsumerState<SearchHeaderBar> {
         onSubmitted: widget.onSubmitted,
         suffixIcon: suffix,
       );
+      // Wide toolbar ink paints behind the blur. Keep that ordering and
+      // reuse the stationary editor while the sort button animates.
+      return RepaintBoundary(child: field);
     }
 
     final displayText = widget.displayText;
@@ -129,7 +136,7 @@ class _SearchHeaderBarState extends ConsumerState<SearchHeaderBar> {
         horizontal: 24 + windowControlsSymmetricInset,
       ),
       child: SizedBox(
-        height: 56,
+        height: SearchHeaderBar.extentForField(fieldExtent),
         child: Center(
           child: ConstrainedBox(
             constraints: BoxConstraints(

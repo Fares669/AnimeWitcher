@@ -41,7 +41,41 @@ class _WitanimeReportDialog extends ConsumerStatefulWidget {
 class _WitanimeReportDialogState extends ConsumerState<_WitanimeReportDialog> {
   WitanimeReportReason _reason = WitanimeReportReason.brokenStream;
   final TextEditingController _detailsController = TextEditingController();
+  final _feedback = GlobalKey();
   bool _submitting = false;
+  String? _error;
+
+  void _showFailure(String message) {
+    if (!mounted) return;
+    setState(() {
+      _error = message;
+      _submitting = false;
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted ||
+          _error == null ||
+          ModalRoute.of(context)?.isCurrent != true) {
+        return;
+      }
+      final target = _feedback.currentContext;
+      if (target != null) {
+        Scrollable.ensureVisible(target, alignment: 1);
+      }
+    });
+  }
+
+  /// A link/notification can open another route before a slow request finishes.
+  /// Close only the dialog that owns this submission.
+  void _closeReport() {
+    final route = ModalRoute.of(context);
+    if (route == null || !route.isActive) return;
+    final navigator = Navigator.of(context);
+    if (route.isCurrent) {
+      navigator.pop();
+    } else {
+      navigator.removeRoute(route);
+    }
+  }
 
   @override
   void dispose() {
@@ -50,47 +84,71 @@ class _WitanimeReportDialogState extends ConsumerState<_WitanimeReportDialog> {
   }
 
   Future<void> _submit() async {
-    setState(() => _submitting = true);
-    final result = await ref
-        .read(witanimeSupportServiceProvider)
-        .submitEpisodeReport(
-          targetUrl: widget.targetUrl,
-          reason: _reason,
-          details: _detailsController.text,
-        );
+    if (_submitting || ModalRoute.of(context)?.isCurrent != true) return;
+    setState(() {
+      _submitting = true;
+      _error = null;
+    });
+    final WitanimeSubmissionResult result;
+    try {
+      result = await ref
+          .read(witanimeSupportServiceProvider)
+          .submitEpisodeReport(
+            targetUrl: widget.targetUrl,
+            reason: _reason,
+            details: _detailsController.text,
+          );
+    } catch (_) {
+      _showFailure('تعذر إرسال البلاغ. حاول مرة أخرى.');
+      return;
+    }
     if (!mounted) return;
     final notifications = ref.read(notificationServiceProvider);
     if (result.accepted) {
-      Navigator.of(context).pop();
+      _closeReport();
       notifications.showSuccess(result.message);
       return;
     }
     if (result.requiresBrowserVerification && result.fallbackUri != null) {
-      final opened =
-          await (widget.openLink?.call(result.fallbackUri!) ??
-              launchUrl(
-                result.fallbackUri!,
-                mode: LaunchMode.externalApplication,
-              ));
+      if (ModalRoute.of(context)?.isCurrent != true) {
+        // Do not open an external app over a screen the viewer navigated to.
+        _showFailure(result.message);
+        return;
+      }
+      bool opened;
+      try {
+        opened =
+            await (widget.openLink?.call(result.fallbackUri!) ??
+                launchUrl(
+                  result.fallbackUri!,
+                  mode: LaunchMode.externalApplication,
+                ));
+      } on Exception {
+        opened = false;
+      }
       if (!mounted) return;
-      Navigator.of(context).pop();
       if (!opened) {
-        notifications.showError('تعذر فتح موقع Witanime.');
+        _showFailure('تعذر فتح موقع Witanime.');
       } else {
+        _closeReport();
         notifications.showInfo(result.message);
       }
       return;
     }
-    setState(() => _submitting = false);
-    notifications.showError(result.message);
+    _showFailure(result.message);
   }
 
   @override
   Widget build(BuildContext context) {
-    return AlertDialog(
-      title: Text('الإبلاغ عن مشكلة · ${widget.title}'),
-      content: SingleChildScrollView(
-        child: Column(
+    const note = 'تفاصيل إضافية (اختياري)';
+    final largeText = MediaQuery.textScalerOf(context).scale(16) > 20;
+    return PopScope(
+      canPop: !_submitting,
+      child: AlertDialog(
+        scrollable: true,
+        insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
+        title: Text('الإبلاغ عن مشكلة · ${widget.title}'),
+        content: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -98,7 +156,10 @@ class _WitanimeReportDialogState extends ConsumerState<_WitanimeReportDialog> {
               groupValue: _reason,
               onChanged: (value) {
                 if (!_submitting && value != null) {
-                  setState(() => _reason = value);
+                  setState(() {
+                    if (_reason != value) _error = null;
+                    _reason = value;
+                  });
                 }
               },
               child: Column(
@@ -106,6 +167,7 @@ class _WitanimeReportDialogState extends ConsumerState<_WitanimeReportDialog> {
                 children: [
                   for (final option in WitanimeReportReason.values)
                     RadioListTile<WitanimeReportReason>(
+                      enabled: !_submitting,
                       dense: true,
                       contentPadding: EdgeInsets.zero,
                       value: option,
@@ -115,33 +177,61 @@ class _WitanimeReportDialogState extends ConsumerState<_WitanimeReportDialog> {
               ),
             ),
             const SizedBox(height: 8),
-            TextField(
-              controller: _detailsController,
-              enabled: !_submitting,
-              maxLines: 3,
-              decoration: const InputDecoration(
-                labelText: 'تفاصيل إضافية (اختياري)',
-                border: OutlineInputBorder(),
+            if (largeText) ...[
+              const ExcludeSemantics(child: Text(note)),
+              const SizedBox(height: 8),
+            ],
+            Semantics(
+              label: largeText ? note : null,
+              child: TextField(
+                controller: _detailsController,
+                enabled: !_submitting,
+                onChanged: (_) {
+                  if (_error != null) setState(() => _error = null);
+                },
+                maxLines: 3,
+                decoration: InputDecoration(
+                  labelText: largeText ? null : note,
+                  border: const OutlineInputBorder(),
+                ),
               ),
             ),
+            if (_error case final message?) ...[
+              const SizedBox(height: 8),
+              Semantics(
+                key: _feedback,
+                liveRegion: true,
+                child: Text(
+                  message,
+                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+                ),
+              ),
+            ],
           ],
         ),
+        actions: [
+          TextButton(
+            onPressed: _submitting
+                ? null
+                : () {
+                    if (!_submitting) _closeReport();
+                  },
+            child: const Text('إلغاء'),
+          ),
+          FilledButton(
+            onPressed: _submitting ? null : _submit,
+            child: _submitting
+                ? const SizedBox.square(
+                    dimension: 18,
+                    child: CircularProgressIndicator(
+                      semanticsLabel: 'جارٍ إرسال البلاغ',
+                      strokeWidth: 2,
+                    ),
+                  )
+                : const Text('إرسال البلاغ'),
+          ),
+        ],
       ),
-      actions: [
-        TextButton(
-          onPressed: _submitting ? null : () => Navigator.of(context).pop(),
-          child: const Text('إلغاء'),
-        ),
-        FilledButton(
-          onPressed: _submitting ? null : _submit,
-          child: _submitting
-              ? const SizedBox.square(
-                  dimension: 18,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                )
-              : const Text('إرسال البلاغ'),
-        ),
-      ],
     );
   }
 }

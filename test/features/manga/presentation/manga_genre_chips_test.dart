@@ -9,6 +9,7 @@ import 'package:animewitcher/features/home/presentation/view_all_screen.dart';
 import 'package:animewitcher/features/manga/presentation/widgets/manga_genre_chips.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:dio/dio.dart';
+import 'package:animewitcher/shared/widgets/multimedia_card.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -132,15 +133,16 @@ void main() {
       isTrue,
     );
     expect(other.calls, isEmpty);
-    expect(
-      find.byKey(const ValueKey('https://example.test/manga/2')),
-      findsOneWidget,
+    // The overlap is displayed once even though its key is provider-scoped.
+    Finder cardNamed(String title) => find.byWidgetPredicate(
+      (widget) => widget is MultimediaCard && widget.title == title,
     );
+    expect(cardNamed('مانجا 2'), findsOneWidget);
     expect(
-      tester.getCenter(find.text('مانجا 1').first).dx,
-      greaterThan(tester.getCenter(find.text('مانجا 2').first).dx),
+      tester.getCenter(cardNamed('مانجا 1')).dx,
+      greaterThan(tester.getCenter(cardNamed('مانجا 2')).dx),
     );
-    await tester.tap(find.text('مانجا 3').first);
+    await tester.tap(cardNamed('مانجا 3').hitTestable());
     await tester.pumpAndSettle();
     expect(find.text('تفاصيل: مانجا 3 (original)'), findsOneWidget);
 

@@ -72,6 +72,7 @@ final class _Catalogue extends AnimeWitcherNativeProvider {
   final archives = <Completer<List<String>>>[];
   final pageCalls = <(String, int, int)>[];
   final archiveRefreshFlags = <bool>[];
+  Future<ProviderMediaPage> Function()? onArchived;
 
   @override
   Future<AnimeWitcherSeasonConfig> getSeasonConfig() {
@@ -95,6 +96,7 @@ final class _Catalogue extends AnimeWitcherNativeProvider {
     int limit = 30,
   }) async {
     pageCalls.add((season, offset, limit));
+    if (season == _archived && onArchived != null) return onArchived!();
     return ProviderMediaPage(
       items: [
         MultimediaItem(
@@ -233,7 +235,145 @@ class _ReadCountedLabels extends ListBase<String> {
       throw UnsupportedError('read-only archive fixture');
 }
 
+class _ArchiveJourney {
+  bool hidden = false;
+  final requests = <Completer<ProviderMediaPage>>[];
+  late final _Catalogue api;
+  late final ProviderContainer scope;
+
+  Future<void> start(WidgetTester t) async {
+    t.view.physicalSize = const Size(390, 844);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    final storage = MemoryStorageService();
+    final dio = Dio()..httpClientAdapter = _NoSockets();
+    addTearDown(() => dio.close(force: true));
+    api =
+        _Catalogue(
+            dio,
+            SettingsRepository(storage),
+            'archive-policy',
+            isEcchiHidden: () => hidden,
+          )
+          ..onArchived = () {
+            final request = Completer<ProviderMediaPage>();
+            requests.add(request);
+            return request.future;
+          };
+    final selection = _Selection(api);
+    await t.pumpWidget(
+      ProviderScope(
+        overrides: [
+          storageServiceProvider.overrideWithValue(storage),
+          activeProviderProvider.overrideWith(() => selection),
+          animeWitcherAccountControllerProvider.overrideWith(_SignedOut.new),
+        ],
+        child: const MaterialApp(
+          locale: Locale('ar'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: SeasonsScreen(),
+        ),
+      ),
+    );
+    scope = ProviderScope.containerOf(t.element(_screen), listen: false);
+    await _frames(t);
+    api.finishConfig();
+    await _frames(t);
+    await _selectTab(t, _otherTab);
+    api.finishArchive();
+    await _frames(t);
+    final winter = find.descendant(
+      of: find.ancestor(of: _year2025, matching: find.byType(Column)).first,
+      matching: find.widgetWithText(FilledButton, 'شتاء'),
+    );
+    await t.tap(winter.hitTestable());
+    await _frames(t);
+    expect(requests, hasLength(1));
+  }
+
+  void finish(int index, String title) {
+    requests[index].complete(
+      ProviderMediaPage(
+        items: [
+          MultimediaItem(
+            url: 'https://fixture.invalid/list/$index',
+            title: title,
+            posterUrl: '',
+            catalogType: 'مسلسل',
+          ),
+        ],
+        nextOffset: 1,
+        hasMore: false,
+      ),
+    );
+  }
+
+  Future<void> change(WidgetTester t, bool value) async {
+    hidden = value;
+    scope.read(accountDataRevisionProvider.notifier).bump();
+    await _frames(t);
+    if (!api.configs.last.isCompleted) {
+      api.finishConfig();
+      await _frames(t);
+    }
+    if (!api.archives.last.isCompleted) {
+      api.finishArchive();
+      await _frames(t);
+    }
+  }
+}
+
 void main() {
+  testWidgets(
+    'Archive policy: Enabling the filter removes stale visible rows before awaiting replacements',
+    (t) async {
+      final journey = _ArchiveJourney();
+      await journey.start(t);
+      journey.finish(0, 'العنوان السابق');
+      await _frames(t);
+      expect(find.text('العنوان السابق').hitTestable(), findsWidgets);
+      await journey.change(t, true);
+      expect(find.text('العنوان السابق'), findsNothing);
+      expect(journey.requests, hasLength(2));
+      journey.finish(1, 'النتيجة الحالية');
+      await _frames(t);
+      expect(find.text('النتيجة الحالية').hitTestable(), findsWidgets);
+      expect(journey.api.pageCalls.where((row) => row.$1 == _archived), [
+        (_archived, 0, 30),
+        (_archived, 0, 30),
+      ]);
+    },
+  );
+  testWidgets(
+    'Archive policy: In-flight unrestricted data cannot reappear after changing discovery policy',
+    (t) async {
+      final journey = _ArchiveJourney();
+      await journey.start(t);
+      await journey.change(t, true);
+      journey.finish(0, 'نتيجة متقاعدة');
+      await _frames(t);
+      expect(find.text('نتيجة متقاعدة'), findsNothing);
+      expect(journey.requests, hasLength(2));
+      journey.finish(1, 'النتيجة المرشحة');
+      await _frames(t);
+      expect(find.text('النتيجة المرشحة').hitTestable(), findsWidgets);
+    },
+  );
+  testWidgets(
+    'Archive policy: An unrelated account revision preserves the open year without fetching again',
+    (t) async {
+      final journey = _ArchiveJourney();
+      await journey.start(t);
+      journey.finish(0, 'من نفس الموسم');
+      await _frames(t);
+      await journey.change(t, false);
+      expect(journey.api.configs, hasLength(1));
+      expect(journey.requests, hasLength(1));
+      expect(find.text('من نفس الموسم').hitTestable(), findsWidgets);
+    },
+  );
+
   testWidgets('archive retry and fresh provider/config generations stay local', (
     tester,
   ) async {

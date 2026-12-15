@@ -12,6 +12,8 @@ import '../../../../core/domain/entity/multimedia_item.dart';
 import '../../../../core/utils/artwork_quality.dart';
 import '../../../../core/utils/storyblok_image.dart';
 import '../../../../core/utils/image_fallbacks.dart';
+import '../../../../core/utils/window_controls_inset.dart';
+import '../../../../shared/widgets/artwork_status_bar_band.dart';
 import '../../../../shared/widgets/thumbnail_error_placeholder.dart';
 import '../../../../shared/widgets/fallback_poster_image.dart';
 import 'premium_details_widgets.dart';
@@ -38,6 +40,7 @@ class DetailsDesktopHero extends ConsumerWidget {
     this.slivers,
     required this.onRefresh,
     this.onPosterTap,
+    this.topTrailingAction,
     this.heroActions,
     this.story,
     this.nextAiring,
@@ -80,6 +83,10 @@ class DetailsDesktopHero extends ConsumerWidget {
   /// Opens the fullscreen poster viewer at the largest available artwork.
   /// Reached by tapping the poster; the title only supports copying.
   final VoidCallback? onPosterTap;
+
+  /// Optional plain icon action placed in the physical top-right corner of the
+  /// hero artwork so it scrolls away with the banner rather than staying pinned.
+  final Widget? topTrailingAction;
 
   /// Actions for this anime, shown beneath its metadata. They used to sit in
   /// the toolbar, where the window's own caption buttons are painted over the
@@ -153,6 +160,11 @@ class DetailsDesktopHero extends ConsumerWidget {
       maxWidth: storyblokBannerWidth,
     );
 
+    // A phone sizes this header from width, not the scroll viewport's
+    // available height. Let the live viewport resize with the keyboard, but
+    // don't rebuild the refresh and scroll widgets for each inset tick.
+    // This only lives for one hero build: new data, theme and actions win.
+    ({double width, Size viewport, double top, Widget view})? phone;
     return LayoutBuilder(
       builder: (context, constraints) {
         // How far down the actions sit. Enough of the picture is left above
@@ -163,11 +175,13 @@ class DetailsDesktopHero extends ConsumerWidget {
         final viewport = MediaQuery.sizeOf(context);
         final isPortraitPhone = compact && viewport.height > viewport.width;
         final mediaTopInset = MediaQuery.viewPaddingOf(context).top;
-        final view = View.of(context);
-        final rawTopInset = view.viewPadding.top / view.devicePixelRatio;
-        final topIsolation = isPortraitPhone
-            ? (rawTopInset > mediaTopInset ? rawTopInset : mediaTopInset)
-            : 0.0;
+        final last = phone;
+        if (last != null &&
+            last.width == constraints.maxWidth &&
+            last.viewport == viewport &&
+            last.top == mediaTopInset) {
+          return last.view;
+        }
         final portraitBannerHeight = isPortraitPhone
             ? constraints.maxWidth * 9 / 16
             : 0.0;
@@ -213,6 +227,10 @@ class DetailsDesktopHero extends ConsumerWidget {
           builder: (BuildContext context, int? decodeWidth) =>
               FallbackPosterImage(
                 imageUrl: backdrop,
+                // Both hero images use static placeholders. Read cached files
+                // natively, without queuing the first visible frame.
+                quietNativeDisk: true,
+                reuseDecodedCache: true,
                 preferBanner: true,
                 manga: artworkIsManga,
                 malId: artworkMalId,
@@ -263,12 +281,9 @@ class DetailsDesktopHero extends ConsumerWidget {
         final page = Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            if (isPortraitPhone && topIsolation > 0)
-              SizedBox(
-                key: const ValueKey<String>('details-hero-top-isolation'),
-                width: double.infinity,
-                height: topIsolation,
-                child: ColoredBox(color: scaffoldColor),
+            if (isPortraitPhone)
+              const ArtworkStatusBarBand(
+                key: ValueKey<String>('details-hero-top-isolation'),
               ),
             // The artwork and what sits on it are one piece of the page,
             // so they leave together as it is scrolled. Pinned behind the
@@ -400,7 +415,9 @@ class DetailsDesktopHero extends ConsumerWidget {
                         ),
                         if (heroActions != null) ...[
                           SizedBox(height: compact ? 18 : 24),
-                          heroActions!,
+                          // Keep the stationary glass controls out of repaints
+                          // as the synopsis below expands or collapses.
+                          RepaintBoundary(child: heroActions!),
                         ],
                         if (nextAiring != null) ...[
                           const SizedBox(height: 16),
@@ -410,6 +427,12 @@ class DetailsDesktopHero extends ConsumerWidget {
                     ),
                   ),
                 ),
+                if (topTrailingAction != null)
+                  Positioned(
+                    top: isPortraitPhone ? 5 : mediaTopInset + 5,
+                    right: 8 + windowControlsTrailingInset,
+                    child: topTrailingAction!,
+                  ),
               ],
             ),
 
@@ -447,7 +470,7 @@ class DetailsDesktopHero extends ConsumerWidget {
           ],
         );
 
-        return MouseDragRefreshIndicator(
+        final view = MouseDragRefreshIndicator(
           onRefresh: onRefresh,
           child: lazy == null
               ? SingleChildScrollView(
@@ -459,7 +482,7 @@ class DetailsDesktopHero extends ConsumerWidget {
                   key: const PageStorageKey<String>('desktop-details-info-tab'),
                   physics: const AlwaysScrollableScrollPhysics(),
                   slivers: <Widget>[
-                    SliverToBoxAdapter(child: page),
+                    SliverToBoxAdapter(child: RepaintBoundary(child: page)),
                     SliverPadding(
                       padding: EdgeInsets.fromLTRB(_side, 0, _side, _side),
                       sliver: SliverMainAxisGroup(slivers: lazy),
@@ -467,6 +490,15 @@ class DetailsDesktopHero extends ConsumerWidget {
                   ],
                 ),
         );
+        if (compact) {
+          phone = (
+            width: constraints.maxWidth,
+            viewport: viewport,
+            top: mediaTopInset,
+            view: view,
+          );
+        }
+        return view;
       },
     );
   }
@@ -522,6 +554,8 @@ class DetailsDesktopHero extends ConsumerWidget {
               builder: (BuildContext context, int? decodeWidth) =>
                   FallbackPosterImage(
                     imageUrl: artworkUrl,
+                    quietNativeDisk: true,
+                    reuseDecodedCache: true,
                     malId: artworkMalId,
                     title: artworkTitle,
                     manga: artworkIsManga,

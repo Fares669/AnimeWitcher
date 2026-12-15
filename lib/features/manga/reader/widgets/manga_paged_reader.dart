@@ -9,6 +9,18 @@ import 'manga_paged_preloader.dart';
 import 'manga_paged_split_layout.dart';
 import 'manga_zoomable_page.dart';
 
+/// For keyboard and edge-tap turns, use the actual split halves rather
+/// than skipping directly to the next numbered source page.
+class MangaPagedSplitNavigator {
+  _MangaPagedReaderState? _reader;
+
+  bool turn(bool forward) => _reader?._turnSplitPage(forward) ?? false;
+
+  /// Keep the current viewport only for an instant turn to a warm neighbor.
+  bool jumpIfReady(List<MangaPage> pages, int from, int target) =>
+      _reader?._jumpIfReady(pages, from, target) ?? false;
+}
+
 class MangaPagedReader extends StatefulWidget {
   const MangaPagedReader({
     super.key,
@@ -23,6 +35,7 @@ class MangaPagedReader extends StatefulWidget {
     this.trailingPage,
     this.onTrailingAdvance,
     this.navigationController,
+    this.splitNavigator,
     this.onDoubleTap,
   });
 
@@ -37,6 +50,7 @@ class MangaPagedReader extends StatefulWidget {
   final Widget? trailingPage;
   final VoidCallback? onTrailingAdvance;
   final MangaZoomNavigationController? navigationController;
+  final MangaPagedSplitNavigator? splitNavigator;
   final VoidCallback? onDoubleTap;
 
   @override
@@ -46,12 +60,15 @@ class MangaPagedReader extends StatefulWidget {
 class _MangaPagedReaderState extends State<MangaPagedReader> {
   late final PageController _controller;
   final Set<int> _widePages = <int>{};
-  int _lastActualPage = 0;
   late int _currentSpreadIndex;
   bool _onTrailingPage = false;
   bool _trailingAdvanceRequested = false;
   final _preloader = MangaPagedPreloader();
+  MangaReadyPages? _ready;
+  bool _turning = false;
+  bool _needsReset = false;
   bool _preloadScheduled = false;
+  bool _splitReanchorScheduled = false;
 
   int _splitWidePageCount = -1;
   MangaPagedSplitLayout? _cachedSplitLayout;
@@ -109,17 +126,77 @@ class _MangaPagedReaderState extends State<MangaPagedReader> {
   @override
   void initState() {
     super.initState();
-    _lastActualPage = _safeInitialPage;
     _currentSpreadIndex = _spreadForPage(_safeInitialPage);
     _controller = PageController(initialPage: _currentSpreadIndex);
+    widget.splitNavigator?._reader = this;
     _schedulePreload();
   }
 
   @override
   void dispose() {
+    _detachSplitNavigator(widget.splitNavigator);
     _preloader.dispose();
     _controller.dispose();
     super.dispose();
+  }
+
+  void _detachSplitNavigator(MangaPagedSplitNavigator? navigator) {
+    if (identical(navigator?._reader, this)) navigator!._reader = null;
+  }
+
+  bool get _supportsWarmTurns =>
+      !_needsReset &&
+      widget.splitNavigator != null &&
+      widget.navigationController != null &&
+      widget.pageBuilder == null &&
+      !widget.doublePage &&
+      !widget.settings.splitWidePages &&
+      !widget.settings.landscapeZoom;
+
+  bool _jumpIfReady(List<MangaPage> pages, int from, int target) {
+    // Only an aligned, idle viewport can be moved in place. A second
+    // command can arrive before the first turn has even laid out its page.
+    final ready = _ready;
+    if (ready == null ||
+        !_supportsWarmTurns ||
+        _turning ||
+        _onTrailingPage ||
+        !identical(widget.pages, pages) ||
+        widget.initialPage != from ||
+        _currentSpreadIndex != from ||
+        from < 0 ||
+        from >= pages.length ||
+        target < 0 ||
+        target >= pages.length ||
+        (target - from).abs() != 1 ||
+        !ready.contains(pages[from]) ||
+        !ready.contains(pages[target]) ||
+        widget.navigationController?.canLeaveAtRest != true ||
+        !_controller.hasClients ||
+        !_controller.position.hasContentDimensions ||
+        _controller.position.isScrollingNotifier.value ||
+        _controller.page != from) {
+      return false;
+    }
+
+    _turning = true;
+    try {
+      _controller.jumpToPage(target);
+      return _currentSpreadIndex == target;
+    } finally {
+      _turning = false;
+    }
+  }
+
+  bool _turnSplitPage(bool forward) {
+    if (_widePages.isEmpty || !_controller.hasClients) return false;
+    final layout = _splitLayout;
+    if (layout == null) return false;
+    final current = _controller.page?.round() ?? _currentSpreadIndex;
+    final target = current + (forward ? 1 : -1);
+    if (target < 0 || target >= layout.length) return false;
+    _wheelTurn(forward);
+    return true;
   }
 
   void _schedulePreload() {
@@ -161,6 +238,15 @@ class _MangaPagedReaderState extends State<MangaPagedReader> {
   @override
   void didUpdateWidget(covariant MangaPagedReader oldWidget) {
     super.didUpdateWidget(oldWidget);
+    // Switching off auto-zoom doesn't undo a transform already applied
+    // to a wide neighbor. Discard that old state on the next explicit turn.
+    if (oldWidget.settings.landscapeZoom && !widget.settings.landscapeZoom) {
+      _needsReset = true;
+    }
+    if (!identical(oldWidget.splitNavigator, widget.splitNavigator)) {
+      _detachSplitNavigator(oldWidget.splitNavigator);
+      widget.splitNavigator?._reader = this;
+    }
     if (!identical(oldWidget.pages, widget.pages) ||
         oldWidget.pageBuilder != widget.pageBuilder ||
         oldWidget.doublePage != widget.doublePage ||
@@ -177,10 +263,26 @@ class _MangaPagedReaderState extends State<MangaPagedReader> {
         _widePages.contains(pageIndex)) {
       return;
     }
+    // Pin the currently viewed half or trailing card before any newly
+    // decoded wide pages shift the row map. More than one late result may
+    // arrive in the same frame; remap that anchor just once.
+    final previous = _splitLayout!;
+    final row = _controller.hasClients
+        ? _controller.page?.round() ?? _currentSpreadIndex
+        : _currentSpreadIndex;
+    final trailing = row >= previous.length;
+    final anchor = trailing ? null : previous.at(row);
     setState(() => _widePages.add(pageIndex));
+    if (_splitReanchorScheduled) return;
+    _splitReanchorScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      _splitReanchorScheduled = false;
       if (!mounted || !_controller.hasClients) return;
-      final target = _spreadForPage(_lastActualPage);
+      final layout = _splitLayout;
+      if (layout == null) return;
+      final target = trailing
+          ? layout.length
+          : layout.spreadForPage(anchor!.page) + (anchor.part == 2 ? 1 : 0);
       if ((_controller.page ?? target).round() != target) {
         _controller.jumpToPage(target);
       }
@@ -199,6 +301,9 @@ class _MangaPagedReaderState extends State<MangaPagedReader> {
     if (custom != null) return custom(context, page);
     return _MangaPagedImage(
       page: page,
+      ready: _supportsWarmTurns && page.imageUrl.startsWith('file:')
+          ? _ready ??= MangaReadyPages()
+          : null,
       settings: widget.settings,
       rtl: widget.rtl,
       slice: slice,
@@ -261,7 +366,10 @@ class _MangaPagedReaderState extends State<MangaPagedReader> {
 
   bool _handleOverscroll(OverscrollNotification notification) {
     final callback = widget.onTrailingAdvance;
-    if (!_onTrailingPage ||
+    // A wide-text chapter card may scroll vertically inside the last page.
+    // Reaching the bottom of its text is not a horizontal page turn.
+    if (notification.metrics.axis != widget.scrollDirection ||
+        !_onTrailingPage ||
         _trailingAdvanceRequested ||
         callback == null ||
         !mangaReaderShouldAdvancePastTransition(
@@ -281,18 +389,29 @@ class _MangaPagedReaderState extends State<MangaPagedReader> {
     final splitLayout = _splitLayout;
     final spreadCount =
         doubleLayout?.length ?? splitLayout?.length ?? widget.pages.length;
-    return NotificationListener<OverscrollNotification>(
-      onNotification: _handleOverscroll,
+    return NotificationListener<ScrollNotification>(
+      // Explicit turns bypass scroll-only effects (e.g. hiding the toolbar)
+      // just as replacing the PageView did. Drags and wheel input still bubble.
+      onNotification: (notification) =>
+          _turning ||
+          (notification is OverscrollNotification &&
+              _handleOverscroll(notification)),
       child: PageView.builder(
         controller: _controller,
         scrollDirection: widget.scrollDirection,
-        reverse: widget.rtl && widget.scrollDirection == Axis.horizontal,
+        reverse: mangaReaderScrollReverse(
+          context,
+          widget.scrollDirection,
+          reverse: widget.rtl && widget.scrollDirection == Axis.horizontal,
+        ),
         allowImplicitScrolling: true,
         physics: widget.settings.animatePageTransitions
             ? null
             : const PageScrollPhysics(),
         itemCount: spreadCount + (widget.trailingPage == null ? 0 : 1),
         onPageChanged: (spreadIndex) {
+          // A swipe or wheel turn may leave an off-screen zoom alive.
+          if (!_turning) _needsReset = true;
           if (spreadIndex >= spreadCount) {
             setState(() => _onTrailingPage = true);
             _schedulePreload();
@@ -307,9 +426,10 @@ class _MangaPagedReaderState extends State<MangaPagedReader> {
             _onTrailingPage = false;
             _trailingAdvanceRequested = false;
           });
-          _lastActualPage = actual;
           _schedulePreload();
-          widget.onPageChanged(actual);
+          // An instant turn already updated reading progress in the screen.
+          // Only a real scroll should report another change or flash.
+          if (!_turning) widget.onPageChanged(actual);
         },
         itemBuilder: (context, index) {
           if (index >= spreadCount) return widget.trailingPage!;
@@ -343,6 +463,7 @@ class _MangaPagedReaderState extends State<MangaPagedReader> {
 class _MangaPagedImage extends StatefulWidget {
   const _MangaPagedImage({
     required this.page,
+    required this.ready,
     required this.settings,
     required this.rtl,
     required this.slice,
@@ -354,6 +475,7 @@ class _MangaPagedImage extends StatefulWidget {
   });
 
   final MangaPage page;
+  final MangaReadyPages? ready;
   final MangaReaderSettings settings;
   final bool rtl;
   final MangaReaderPageSlice slice;
@@ -383,6 +505,7 @@ class _MangaPagedImageState extends State<_MangaPagedImage> {
     if (!isSlice) {
       image = MangaPageImage(
         page: widget.page,
+        readyPages: widget.ready,
         settings: widget.settings,
         fit: BoxFit.contain,
         expand: true,

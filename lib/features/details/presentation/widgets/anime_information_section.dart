@@ -5,6 +5,7 @@ import '../../../../core/domain/entity/multimedia_item.dart';
 import '../../../../core/extensions/base_provider.dart';
 import '../../../../core/extensions/item_provider_resolution.dart';
 import '../../../../core/extensions/providers/animewitcher_native_provider.dart';
+import '../../../../core/utils/digit_normalization.dart';
 import '../../../../shared/widgets/details_information_grid.dart';
 import '../../../home/presentation/view_all_screen.dart';
 
@@ -18,6 +19,7 @@ String? cleanAnimeInfoValue(dynamic raw) {
       lower == 'n/a' ||
       lower == 'none' ||
       lower == 'unknown' ||
+      value == '—' ||
       value == '?' ||
       value == '؟') {
     return null;
@@ -51,8 +53,8 @@ List<String> normalizedAnimeStudios(String? raw) {
   final seen = <String>{};
   final studios = <String>[];
   for (final candidate in cleaned.split(RegExp(r'[,،|]'))) {
-    final studio = candidate.trim();
-    if (studio.isEmpty) continue;
+    final studio = cleanAnimeInfoValue(candidate);
+    if (studio == null) continue;
     if (seen.add(studio.toLowerCase())) studios.add(studio);
   }
   return studios;
@@ -79,11 +81,12 @@ class AnimeInformationSection extends StatelessWidget {
     return null;
   }
 
-  String? _durationLabel(BuildContext context, Map<String, String> data) {
+  String? _durationLabel(Map<String, String> data) {
     final raw = cleanAnimeInfoValue(data['awDuration']);
     int? minutes;
     if (raw != null) {
-      final match = RegExp(r'[0-9]+').firstMatch(raw);
+      final match = RegExp(r'[−-]?[0-9]+')
+          .firstMatch(normalizeLocalizedDigits(raw));
       minutes = match == null ? null : int.tryParse(match.group(0)!);
     }
     if (minutes == null || minutes <= 0) minutes = item.duration;
@@ -166,7 +169,7 @@ class AnimeInformationSection extends StatelessWidget {
     final entries = <_AnimeInfoEntry?>[
       entry('المصدر', 'Source', source),
       entry('البلد', 'Country', country),
-      entry('مدة الحلقة', 'Episode duration', _durationLabel(context, data)),
+      entry('مدة الحلقة', 'Episode duration', _durationLabel(data)),
       if (startDate != null || endDate != null) ...[
         _AnimeInfoEntry(label: 'بداية العرض', value: startDate ?? '?'),
         _AnimeInfoEntry(label: 'نهاية العرض', value: endDate ?? '?'),
@@ -231,8 +234,6 @@ class _AnimeInfoValue extends StatelessWidget {
       children: [
         Text(
           entry.label,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
           style: textTheme.titleSmall?.copyWith(
             color: colors.onSurface,
             fontWeight: FontWeight.w700,

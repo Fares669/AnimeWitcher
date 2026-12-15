@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 
 /// The app's compact search field used by Library and Search.
@@ -14,9 +16,23 @@ class AppSearchField extends StatelessWidget {
     this.onSubmitted,
     this.suffixIcon,
     this.textDirection,
+    this.fieldExtent = height,
   });
 
   static const double height = 42;
+
+  /// Room for Search's single-line editor without scaling text down. The
+  /// bundled Readex face needs 1.5 em including its Arabic line metrics.
+  /// Callers that cannot grow their surrounding toolbar keep [height].
+  static double accessibleExtentOf(BuildContext context) {
+    final theme = Theme.of(context);
+    final style = theme.useMaterial3
+        ? theme.textTheme.bodyLarge
+        : theme.textTheme.titleMedium;
+    final size = MediaQuery.textScalerOf(context).scale(style?.fontSize ?? 16);
+    final line = size * math.max(1.5, style?.height ?? 1.5);
+    return math.max(height, (line + 8).ceilToDouble());
+  }
 
   final Key? fieldKey;
   final TextEditingController controller;
@@ -26,6 +42,7 @@ class AppSearchField extends StatelessWidget {
   final ValueChanged<String>? onSubmitted;
   final Widget? suffixIcon;
   final TextDirection? textDirection;
+  final double fieldExtent;
 
   @override
   Widget build(BuildContext context) {
@@ -55,7 +72,7 @@ class AppSearchField extends StatelessWidget {
     );
 
     return SizedBox(
-      height: height,
+      height: fieldExtent,
       child: textDirection == null
           ? field
           : Directionality(textDirection: textDirection!, child: field),

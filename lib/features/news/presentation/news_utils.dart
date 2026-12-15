@@ -22,11 +22,54 @@ double newsListLandscapeMainAxisExtent({
   return available.clamp(188.0, 420.0);
 }
 
-Future<void> openNewsUrl(NewsItem item) async {
+/// Only web links can be news articles. Incomplete links offer no action.
+Uri? newsArticleUri(NewsItem item) {
   final rawUrl = item.newsUrl?.trim();
-  if (rawUrl == null || rawUrl.isEmpty) return;
-
+  if (rawUrl == null || rawUrl.isEmpty) return null;
   final uri = Uri.tryParse(rawUrl);
-  if (uri == null || !uri.hasScheme) return;
-  await launchUrl(uri, mode: LaunchMode.externalApplication);
+  return uri != null &&
+          (uri.scheme == 'https' || uri.scheme == 'http') &&
+          uri.host.isNotEmpty
+      ? uri
+      : null;
+}
+
+Future<bool> _launchArticle(Uri uri) =>
+    launchUrl(uri, mode: LaunchMode.externalApplication);
+
+/// One launcher per surface, so rapidly tapping a headline cannot open
+/// two browser tabs. Results from a closed or covered route have no UI owner.
+class NewsArticleOpener {
+  bool _opening = false;
+
+  Future<void> open(BuildContext context, NewsItem item) async {
+    final uri = newsArticleUri(item);
+    if (_opening || uri == null) return;
+    final route = ModalRoute.of(context);
+    if (route?.isCurrent == false) return;
+    _opening = true;
+    bool opened;
+    try {
+      opened = await _launchArticle(uri);
+    } catch (_) {
+      opened = false;
+    } finally {
+      _opening = false;
+    }
+
+    if (opened || !context.mounted || route?.isCurrent == false) return;
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+      SnackBar(
+        content: const Text('تعذّر فتح رابط الخبر.'),
+        action: SnackBarAction(
+          label: 'إعادة المحاولة',
+          onPressed: () {
+            if (context.mounted && route?.isCurrent != false) {
+              open(context, item);
+            }
+          },
+        ),
+      ),
+    );
+  }
 }

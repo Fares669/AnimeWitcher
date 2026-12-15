@@ -45,6 +45,13 @@ Future<File?> ensureDownloadedEpisodeArtwork({
 Future<File?> existingDownloadedPosterArtwork(String logicalId) =>
     downloadArtworkStoreV2.existing(logicalId, DownloadArtworkKindV2.poster);
 
+Future<File?> firstExistingDownloadedPosterArtwork(
+  Iterable<String> logicalIds,
+) => downloadArtworkStoreV2.firstExisting(
+  logicalIds,
+  DownloadArtworkKindV2.poster,
+);
+
 Future<File?> ensureDownloadedPosterArtwork({
   required String logicalId,
   required String? posterUrl,

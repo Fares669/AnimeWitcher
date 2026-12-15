@@ -38,10 +38,13 @@ class AnimePosterShimmer extends StatelessWidget {
     final isDesktopLandscape = context.isDesktopLandscape;
     final isDesktop = context.isDesktop;
     final effectiveCompact = isDesktopLandscape;
+    final scaler = characterCaptionSpace
+        ? TextScaler.noScaling
+        : MediaQuery.textScalerOf(context);
     final titleHeight =
-        (effectiveCompact ? 12.0 : (isDesktop ? 15.0 : 13.0)) * 1.2;
+        scaler.scale(effectiveCompact ? 12.0 : (isDesktop ? 15.0 : 13.0)) * 1.2;
     final subtitleHeight =
-        (effectiveCompact ? 10.0 : (isDesktop ? 12.0 : 11.0)) * 1.2;
+        scaler.scale(effectiveCompact ? 10.0 : (isDesktop ? 12.0 : 11.0)) * 1.2;
     final characterTitleHeight =
         MultimediaCardLayout.characterCaptionExtent(context) - 6;
 
@@ -87,6 +90,7 @@ class AnimeCatalogShimmer extends StatelessWidget {
     super.key,
     this.itemCount,
     this.padding,
+    this.gridDelegate,
     this.physics = const AlwaysScrollableScrollPhysics(),
     this.characterCaptionSpace = false,
   });
@@ -100,6 +104,9 @@ class AnimeCatalogShimmer extends StatelessWidget {
 
   final int? itemCount;
   final EdgeInsetsGeometry? padding;
+
+  /// Optional geometry shared with an accessibility-adaptive results grid.
+  final SliverGridDelegate? gridDelegate;
   final ScrollPhysics? physics;
 
   /// Character tiles render the poster + one name skeleton only.
@@ -129,22 +136,19 @@ class AnimeCatalogShimmer extends StatelessWidget {
         physics: physics,
         padding:
             padding ??
-            EdgeInsets.fromLTRB(
-              horizontalPadding,
-              16,
-              horizontalPadding,
-              110,
+            EdgeInsets.fromLTRB(horizontalPadding, 16, horizontalPadding, 110),
+        gridDelegate:
+            gridDelegate ??
+            ResponsiveBreakpoints.animeGridDelegate(
+              context,
+              maxCrossAxisExtent: isDesktop ? 240 : 150,
+              childAspectRatio: childAspectRatio,
+              crossAxisSpacing: crossAxisSpacing,
+              mainAxisSpacing: mainAxisSpacing,
+              handsetPortraitCrossAxisCount:
+                  MultimediaCardLayout.handsetPortraitGridColumns,
+              horizontalPadding: horizontalPadding,
             ),
-        gridDelegate: ResponsiveBreakpoints.animeGridDelegate(
-          context,
-          maxCrossAxisExtent: isDesktop ? 240 : 150,
-          childAspectRatio: childAspectRatio,
-          crossAxisSpacing: crossAxisSpacing,
-          mainAxisSpacing: mainAxisSpacing,
-          handsetPortraitCrossAxisCount:
-              MultimediaCardLayout.handsetPortraitGridColumns,
-          horizontalPadding: horizontalPadding,
-        ),
         itemCount: count,
         itemBuilder: (context, index) => AnimePosterShimmer(
           key: ValueKey('anime-catalog-shimmer-$index'),

@@ -158,6 +158,91 @@ RequestOptions _algoliaQuery(List<RequestOptions> requests) {
 
 void main() {
   test(
+    'Broadcast airing projection: one series page carries only usable dates',
+    () async {
+      final date = DateTime.utc(2027, 1, 23, 18);
+      final unix = date.millisecondsSinceEpoch ~/ 1000;
+      final stub = _stubDio(
+        algoliaPayload: {
+          'nbPages': 1,
+          'hits': [
+            {'objectID': 'seconds', 'name': 'seconds', 'nextEpTimeInSec': unix},
+            {
+              'objectID': 'millis',
+              'name': 'millis',
+              'nextEpisodeTime': unix * 1000,
+            },
+            {
+              'objectID': 'details',
+              'name': 'details',
+              'details': {'nextAiringAt': date.toIso8601String()},
+            },
+            {
+              'objectID': 'invalid',
+              'name': 'invalid',
+              'nextAiringAt': 'Infinity',
+            },
+            {'objectID': 'missing', 'name': 'missing'},
+            {
+              'objectID': 'completed',
+              'name': 'completed',
+              'nextAiringAt': date.toIso8601String(),
+              'details': {'state': 'مكتمل'},
+            },
+          ],
+        },
+      );
+      addTearDown(() => stub.dio.close(force: true));
+
+      final page = await _provider(stub.dio).getBroadcastSchedulePage('السبت');
+      expect(page.items.map((hit) => hit.nextAiring?.unixTime), [
+        unix,
+        unix,
+        unix,
+        null,
+        null,
+        null,
+      ]);
+      final query = _algoliaQuery(stub.requests);
+      final params = Uri.splitQueryString(
+        (query.data as Map)['params'] as String,
+      );
+      expect(
+        jsonDecode(params['attributesToRetrieve']!) as List<dynamic>,
+        containsAll(['nextEpTimeInSec', 'nextEpisodeTime', 'nextAiringAt']),
+      );
+      expect(
+        stub.requests.where((r) => r.uri.path.contains(':runQuery')),
+        isEmpty,
+      );
+      expect(
+        stub.requests.where((r) => r.uri.path.contains('/anime_list/')),
+        isEmpty,
+      );
+    },
+  );
+
+  test('Broadcast airing projection: the existing Firestore fallback carries an ISO date', () async {
+    final date = DateTime.utc(2027, 1, 23, 18);
+    final data = _document('local');
+    (data['fields'] as Map<String, dynamic>)['nextAiringAt'] = {
+      'timestampValue': date.toIso8601String(),
+    };
+    final stub = _stubDio(algoliaStatus: 503, runQueryDocuments: [data]);
+    addTearDown(() => stub.dio.close(force: true));
+
+    final page = await _provider(stub.dio).getBroadcastSchedulePage('السبت');
+    expect(
+      page.items.single.nextAiring?.unixTime,
+      date.millisecondsSinceEpoch ~/ 1000,
+    );
+    expect(
+      stub.requests.where((r) => r.uri.path.contains(':runQuery')),
+      hasLength(1),
+    );
+  });
+
+  test(
     'broadcast schedule uses Algolia series query with show_time and 12 hits',
     () async {
       final stub = _stubDio();

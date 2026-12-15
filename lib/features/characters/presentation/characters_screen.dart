@@ -13,6 +13,7 @@ import '../../../core/extensions/native_provider_resolution.dart';
 import '../../../core/extensions/providers/animewitcher_native_provider.dart';
 import '../../../core/utils/request_generation.dart';
 import '../../../core/utils/responsive_breakpoints.dart';
+import '../../../shared/widgets/card_flight.dart';
 import '../../../shared/widgets/anime_catalog_shimmer.dart';
 import '../../../shared/widgets/app_page_header.dart';
 import '../../../shared/widgets/catalog_direction.dart';
@@ -306,7 +307,7 @@ class _CharactersScreenState extends ConsumerState<CharactersScreen>
 
   void _openCharacter(AnimeWitcherCharacterHit character) {
     Navigator.of(context).push(
-      MaterialPageRoute<void>(
+      CardFlight.route<void>(
         builder: (_) => CharacterDetailsScreen(
           characterId: character.id,
           initialName: character.name,

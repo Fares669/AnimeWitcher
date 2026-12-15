@@ -57,8 +57,8 @@ enum TaskbarDestination {
     TaskbarDestination.search => l10n.search,
     TaskbarDestination.library => l10n.library,
     TaskbarDestination.downloads => l10n.downloads,
-    TaskbarDestination.settings => 'المزيد',
-    TaskbarDestination.manga => 'المانجا',
+    TaskbarDestination.settings => l10n.taskbarMore,
+    TaskbarDestination.manga => l10n.taskbarManga,
   };
 }
 

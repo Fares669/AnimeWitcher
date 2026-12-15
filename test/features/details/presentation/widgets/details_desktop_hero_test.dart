@@ -1,6 +1,10 @@
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/features/details/presentation/widgets/details_desktop_hero.dart';
 import 'package:animewitcher/features/details/presentation/widgets/premium_details_widgets.dart';
+import 'package:animewitcher/features/details/presentation/widgets/details_hero_actions.dart';
+import 'package:animewitcher/features/details/presentation/widgets/details_hero_library_actions.dart';
+import 'package:animewitcher/l10n/generated/app_localizations.dart';
+import 'package:animewitcher/shared/widgets/expandable_text.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
@@ -381,6 +385,156 @@ void main() {
         (posterRect.center.dy - infoRect.center.dy).abs(),
         lessThanOrEqualTo(2),
       );
+    },
+  );
+
+  testWidgets(
+    'story animation retains the action row without freezing updates',
+    (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final saved = ValueNotifier(false);
+      addTearDown(saved.dispose);
+      final item = MultimediaItem(
+        title: 'Story',
+        url: 'https://example.test/story',
+        posterUrl: '',
+      );
+      const story = 'Chapter one\nChapter two\nChapter three\nChapter four';
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            locale: const Locale('en'),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: DetailsDesktopHero(
+                compact: true,
+                displayItem: item,
+                details: item,
+                detailsState: AsyncData<MultimediaItem?>(item),
+                isMovie: false,
+                itemUrl: item.url,
+                onRefresh: () async {},
+                heroActions: ValueListenableBuilder<bool>(
+                  valueListenable: saved,
+                  builder: (_, value, _) => DetailsHeroActionRow(
+                    children: [
+                      const Text('Library'),
+                      DetailsHeroFavoriteButton(
+                        favorite: value,
+                        onPressed: () => saved.value = !value,
+                      ),
+                    ],
+                  ),
+                ),
+                story: const ExpandableText(text: story, maxLines: 2),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final row = tester.renderObject(find.byType(DetailsHeroActionRow));
+      final favorite = find.byType(DetailsHeroFavoriteButton);
+      final before = tester.getRect(favorite);
+      final paragraph = tester.renderObject(find.text(story));
+      await tester.tap(find.text('Show more'));
+      await tester.pump();
+      final previous = debugOnProfilePaint;
+      final paints = <RenderObject>{};
+      try {
+        debugOnProfilePaint = paints.add;
+        await tester.pump(const Duration(milliseconds: 58));
+      } finally {
+        debugOnProfilePaint = previous;
+      }
+      expect(paints, contains(paragraph));
+      expect(paints, isNot(contains(row)));
+      expect(tester.getRect(favorite), before);
+      await tester.tap(favorite);
+      await tester.pumpAndSettle();
+      expect(find.byIcon(Icons.favorite_rounded), findsOneWidget);
+      expect(find.text('Show less'), findsOneWidget);
+      expect(tester.getRect(favorite), before);
+    },
+  );
+
+  testWidgets(
+    'phone keyboard resizes the live viewport without rebuilding the scroll view',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(390, 844);
+      addTearDown(tester.view.reset);
+      final area = ValueNotifier(const Size(390, 844));
+      addTearDown(area.dispose);
+      final item = MultimediaItem(
+        title: 'A tall story',
+        url: '/test',
+        posterUrl: '',
+      );
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            home: Scaffold(
+              body: Align(
+                alignment: Alignment.topLeft,
+                child: ValueListenableBuilder(
+                  valueListenable: area,
+                  builder: (_, size, child) =>
+                      SizedBox.fromSize(size: size, child: child),
+                  child: DetailsDesktopHero(
+                    compact: true,
+                    showPoster: true,
+                    displayItem: item,
+                    details: item,
+                    detailsState: AsyncValue<MultimediaItem?>.data(item),
+                    isMovie: false,
+                    itemUrl: item.url,
+                    onRefresh: () async {},
+                    slivers: const [
+                      SliverToBoxAdapter(child: SizedBox(height: 1200)),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final view = find.byKey(
+        const PageStorageKey<String>('desktop-details-info-tab'),
+      );
+      final original = tester.widget<CustomScrollView>(view);
+      final scroll = find
+          .descendant(of: view, matching: find.byType(Scrollable))
+          .first;
+      final position = tester.state<ScrollableState>(scroll).position;
+      position.jumpTo(48);
+      await tester.pumpAndSettle();
+      final poster = find.byKey(const ValueKey('details-hero-poster'));
+      final initial = tester.getRect(poster);
+      final end = position.maxScrollExtent;
+      for (final height in [720.0, 562.0, 698.0, 844.0]) {
+        area.value = Size(390, height);
+        await tester.pump();
+        expect(tester.widget(view), same(original));
+        expect(position.pixels, 48);
+        expect(position.viewportDimension, height);
+        expect(position.maxScrollExtent, closeTo(end + 844 - height, .01));
+        expect(tester.getRect(poster), initial);
+      }
+      area.value = const Size(340, 698);
+      await tester.pump();
+      expect(tester.widget(view), isNot(same(original)));
+      expect(
+        tester.getRect(poster).top,
+        closeTo(initial.top - 50 * 9 / 16, .01),
+      );
+      expect(tester.state<ScrollableState>(scroll).position, same(position));
+      expect(position.pixels, 48);
     },
   );
 }

@@ -137,7 +137,34 @@ void main() {
       await tester.pump(const Duration(milliseconds: 32));
       final moving = tester.widgetList<FallbackPosterImage>(artwork).toList();
       expect(moving, hasLength(2));
-      await tester.pump(const Duration(milliseconds: 64));
+      // The posters should move without rebuilding their animation wrappers.
+      final wrappers = <Element>{};
+      for (final image in artwork.evaluate()) {
+        image.visitAncestorElements((element) {
+          if (element.widget is HomeHeroCarousel) return false;
+          wrappers.add(element);
+          return true;
+        });
+      }
+      double scale(Finder image) => tester
+          .renderObject<RenderBox>(image)
+          .getTransformTo(null)
+          .entry(0, 0);
+      final outgoing = scale(artwork.first);
+      final incoming = scale(artwork.last);
+      var builds = 0;
+      final previous = debugOnRebuildDirtyWidget;
+      debugOnRebuildDirtyWidget = (element, _) {
+        if (wrappers.contains(element)) builds++;
+      };
+      try {
+        await tester.pump(const Duration(milliseconds: 64));
+      } finally {
+        debugOnRebuildDirtyWidget = previous;
+      }
+      expect(scale(artwork.first), greaterThan(outgoing));
+      expect(scale(artwork.last), greaterThan(incoming));
+      expect(builds, 0);
       expect(tester.widgetList<FallbackPosterImage>(artwork).toList(), [
         same(moving.first),
         same(moving.last),

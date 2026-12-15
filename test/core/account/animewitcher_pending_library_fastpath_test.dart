@@ -13,6 +13,7 @@ import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/services/app_diagnostics.dart';
 import 'package:animewitcher/core/services/download_v2/download_v2_diagnostics.dart';
 import 'package:animewitcher/core/storage/download_persistence_worker.dart';
+import 'package:animewitcher/core/storage/library_category.dart';
 import 'package:animewitcher/core/storage/secure_token_storage.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:dio/dio.dart';
@@ -115,6 +116,48 @@ class _Firestore extends FirestoreRestClient {
   final writeStarted = Completer<void>();
   Completer<void>? writeGate;
   String? delayedEarlyWrite;
+  Completer<Map<String, Map<String, dynamic>?>>? membershipBatch;
+  final membershipBatches = <List<String>>[];
+  Completer<void>? pointGate;
+  Completer<void>? favoriteGate;
+  final membershipPoints = <String>[];
+
+  @override
+  Future<Map<String, Map<String, dynamic>?>> batchGetAnimePage(
+    List<String> paths,
+    String token, {
+    CancelToken? cancelToken,
+  }) {
+    expect(token, _token);
+    membershipBatches.add(paths);
+    return membershipBatch!.future;
+  }
+
+  @override
+  Future<FirestoreDocument?> findLibraryDocument(
+    String collectionPath,
+    String id,
+    String token, {
+    required bool favorite,
+    bool manga = false,
+    bool canonicalKnownMissing = false,
+  }) async {
+    final gate = favorite ? favoriteGate ?? pointGate : pointGate;
+    if (gate == null) {
+      return super.findLibraryDocument(
+        collectionPath,
+        id,
+        token,
+        favorite: favorite,
+        manga: manga,
+        canonicalKnownMissing: canonicalKnownMissing,
+      );
+    }
+    expect(token, _token);
+    membershipPoints.add('$collectionPath/$id');
+    await gate.future;
+    return null;
+  }
 
   @override
   Future<List<FirestoreDocument>> listDocuments(
@@ -222,6 +265,215 @@ void main() {
     );
     expect((await account.restoreCachedSession()).isSignedIn, isTrue);
   });
+
+  test('owned canonical row answers without projecting other titles', () async {
+    const title = 'https://animewitcher.com/watch/owned';
+    const alias = 'https://www.animewitcher.com/watch/owned/episode-2';
+    const other = 'https://animewitcher.com/watch/foreign';
+    const noOwner = 'https://animewitcher.com/watch/ownerless';
+    const mangaRow = 'https://animewitcher.com/watch/unrelated-manga';
+    final inspected = _Reads();
+    await library.putAll({
+      title: _Row(_row('owned'), inspected),
+      other: _row('foreign', owner: 'other-account'),
+      noOwner: _row('ownerless', owner: null),
+      mangaRow: _row('ignored', url: mangaRow, manga: true),
+      for (var i = 0; i < 300; i++)
+        i: _Row(_row('not-requested-$i'), inspected),
+    });
+    inspected.urls = 0;
+    expect(account.peekAnimeLibraryMembership(alias), (
+      category: LibraryCategory.watching,
+      favorite: false,
+    ));
+    expect(inspected.urls, 1);
+    for (final url in [
+      other,
+      noOwner,
+      mangaRow,
+      'https://animewitcher.com/watch/unknown',
+    ]) {
+      expect(account.peekAnimeLibraryMembership(url), isNull);
+    }
+    expect(inspected.urls, 1);
+    expect(storage.projectedCards, 0);
+    expect(firestore.reads, isEmpty);
+    expect(firestore.membershipPoints, isEmpty);
+  });
+
+  test('a malformed local journal is a cache miss, not a route error', () async {
+    const title = 'https://animewitcher.com/watch/owned';
+    await library.put(title, _row('owned'));
+    await Hive.box<dynamic>(StorageService.kSettingsBox).put(_journal, 7);
+    expect(account.peekAnimeLibraryMembership(title), isNull);
+    expect(firestore.membershipPoints, isEmpty);
+  });
+
+  test('page and point share one request and keep its known result', () async {
+    const title = 'https://animewitcher.com/watch/owned';
+    const alias = 'https://www.animewitcher.com/watch/owned/episode-2';
+    const catalog = 'anime_list/owned';
+    const category = '$_root/user_anime/owned';
+    const favorite = '$_root/fav_anime/owned';
+    const wire = <String, dynamic>{
+      'type': {'stringValue': 'watching'},
+    };
+    final batch = Completer<Map<String, Map<String, dynamic>?>>();
+    firestore.membershipBatch = batch;
+    final request = account.startAnimePageRead(title)!;
+    final second = account.startAnimePageRead(alias)!;
+    final point = account.fetchAnimeLibraryMembership(title);
+    expect(identical(request.membership, second.membership), isTrue);
+    expect(identical(request.catalog, second.catalog), isTrue);
+    expect(identical(point, request.membership), isTrue);
+    expect(account.peekAnimeLibraryMembership(title), isNull);
+    batch.complete({catalog: wire, category: wire, favorite: {}});
+    expect(await request.catalog, wire);
+    const expected = (category: LibraryCategory.watching, favorite: true);
+    expect(await point, expected);
+    expect(account.peekAnimeLibraryMembership(alias), expected);
+    expect(firestore.membershipBatches, [
+      [catalog, category, favorite],
+    ]);
+    expect(firestore.membershipPoints, isEmpty);
+  });
+
+  test(
+    'cold canonical category settles independently of a legacy favorite',
+    () async {
+      const title = 'https://animewitcher.com/watch/slow-favorite';
+      const catalog = 'anime_list/slow-favorite';
+      const category = '$_root/user_anime/slow-favorite';
+      const favorite = '$_root/fav_anime/slow-favorite';
+      final batch = Completer<Map<String, Map<String, dynamic>?>>();
+      final favoriteGate = Completer<void>();
+      firestore
+        ..membershipBatch = batch
+        ..favoriteGate = favoriteGate;
+      final request = account.startAnimePageRead(title)!;
+      var membershipComplete = false;
+      final membership = request.membership.then((value) {
+        membershipComplete = true;
+        return value;
+      });
+      batch.complete({
+        catalog: {},
+        category: {
+          'type': {'stringValue': 'watching'},
+        },
+        favorite: null,
+      });
+      expect(await request.category, (category: LibraryCategory.watching));
+      expect(membershipComplete, isFalse);
+      expect(account.peekAnimeLibraryMembership(title), isNull);
+      expect(firestore.membershipPoints, [favorite]);
+      favoriteGate.complete();
+      expect(await membership, (
+        category: LibraryCategory.watching,
+        favorite: false,
+      ));
+      expect(firestore.membershipBatches, [
+        [catalog, category, favorite],
+      ]);
+    },
+  );
+
+  test(
+    'unlisted anime page read skips extra user_anime query like AnimeWitcher APK',
+    () async {
+      const title = 'https://animewitcher.com/watch/unlisted-show';
+      const catalog = 'anime_list/unlisted-show';
+      const category = '$_root/user_anime/unlisted-show';
+      const favorite = '$_root/fav_anime/unlisted-show';
+      final batch = Completer<Map<String, Map<String, dynamic>?>>();
+      final favoriteGate = Completer<void>();
+      firestore
+        ..membershipBatch = batch
+        ..favoriteGate = favoriteGate;
+      final request = account.startAnimePageRead(title)!;
+      batch.complete({catalog: {}, category: null, favorite: null});
+      expect(await request.category, (category: null));
+      expect(firestore.membershipPoints, [favorite]);
+      favoriteGate.complete();
+      expect(await request.membership, (category: null, favorite: false));
+    },
+  );
+
+  test(
+    'two cold point reads coalesce and only a confirmed miss is empty',
+    () async {
+      const title = 'https://animewitcher.com/watch/missing';
+      const alias = 'https://www.animewitcher.com/watch/missing/episode-2';
+      final gate = Completer<void>();
+      firestore.pointGate = gate;
+      final read = account.startAnimeLibraryRead(title)!;
+      final first = read.membership;
+      final second = account.fetchAnimeLibraryMembership(alias);
+      expect(identical(first, second), isTrue);
+      expect(account.startAnimePageRead(title), isNull);
+      expect(account.peekAnimeLibraryMembership(title), isNull);
+      gate.complete();
+      const absent = (category: null, favorite: false);
+      expect(await read.category, (category: null));
+      expect(await first, absent);
+      expect(account.peekAnimeLibraryMembership(title), absent);
+      expect(
+        firestore.membershipPoints,
+        unorderedEquals([
+          '$_root/user_anime/missing',
+          '$_root/fav_anime/missing',
+        ]),
+      );
+    },
+  );
+
+  test(
+    'a point read superseded by a local anime write cannot republish',
+    () async {
+      const title = 'https://animewitcher.com/watch/mutated';
+      const catalog = 'anime_list/mutated';
+      const category = '$_root/user_anime/mutated';
+      const favorite = '$_root/fav_anime/mutated';
+      final batch = Completer<Map<String, Map<String, dynamic>?>>();
+      firestore.membershipBatch = batch;
+      final first = account.startAnimePageRead(title)!;
+      batch.complete({
+        catalog: {},
+        category: {
+          'type': {'stringValue': 'watching'},
+        },
+        favorite: {},
+      });
+      expect((await first.membership)?.category, LibraryCategory.watching);
+      final gate = Completer<void>();
+      firestore.pointGate = gate;
+      final earlier = account.fetchAnimeLibraryMembership(title);
+      await Future<void>.delayed(Duration.zero);
+      final item = MultimediaItem(
+        title: 'Native fixture',
+        url: title,
+        posterUrl: '',
+      );
+      final mutations = <(int, String?)>[];
+      void record() => mutations.add((
+        account.animeLibraryRevision.value,
+        account.lastAnimeLibraryChangedId,
+      ));
+      account.animeLibraryRevision.addListener(record);
+      addTearDown(() => account.animeLibraryRevision.removeListener(record));
+      final save = account.saveLibraryItem(
+        item,
+        LibraryCategory.completed,
+        favorite: true,
+      );
+      expect(account.peekAnimeLibraryMembership(title), isNull);
+      gate.complete();
+      expect(await earlier, isNull);
+      await save;
+      expect(mutations, [(1, 'mutated'), (2, 'mutated')]);
+      expect(account.peekAnimeLibraryMembership(title), isNull);
+    },
+  );
 
   test('clean upload-only sync skips projecting the saved library', () async {
     const size = 1200;

@@ -8,7 +8,86 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
 
+Future<void> _until(WidgetTester t, bool Function() ready) async {
+  for (var i = 0; i < 100 && !ready(); i++) {
+    await t.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 4)),
+    );
+    await t.pump(const Duration(milliseconds: 20));
+  }
+  expect(ready(), isTrue);
+}
+
 void main() {
+  testWidgets('image C741: damaged offline GIF can retry the same file', (
+    t,
+  ) async {
+    final directory = Directory.systemTemp.createTempSync(
+      'manga-damaged-page-',
+    );
+    addTearDown(() => directory.deleteSync(recursive: true));
+    final file = File('${directory.path}/damaged.gif')
+      ..writeAsStringSync('GIF89a');
+    var settlements = 0;
+    final dimensions = <Size>[];
+    await t.pumpWidget(
+      MaterialApp(
+        home: MangaPageImage(
+          page: MangaPage(index: 1, imageUrl: file.uri.toString()),
+          onLoadSettled: () => settlements++,
+          onImageSize: dimensions.add,
+        ),
+      ),
+    );
+    final retry = find.widgetWithText(FilledButton, 'إعادة المحاولة');
+    await _until(t, () => retry.evaluate().isNotEmpty);
+    await t.pump();
+    expect(retry.hitTestable(), findsOneWidget);
+    expect(settlements, 1);
+    expect(dimensions, isEmpty);
+
+    file.writeAsBytesSync(img.encodeGif(img.Image(width: 11, height: 19)));
+    await t.tap(retry);
+    await _until(t, () => dimensions.isNotEmpty);
+    expect(dimensions, [const Size(11, 19)]);
+    expect(settlements, 2);
+    expect(retry, findsNothing);
+    expect(t.takeException(), isNull);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('image C742: late damaged GIF never masks a replacement page', (
+    t,
+  ) async {
+    final directory = Directory.systemTemp.createTempSync(
+      'manga-switch-damaged-',
+    );
+    addTearDown(() => directory.deleteSync(recursive: true));
+    final broken = File('${directory.path}/delayed.gif')
+      ..writeAsStringSync('GIF89a');
+    final replacement = File('${directory.path}/valid.gif')
+      ..writeAsBytesSync(img.encodeGif(img.Image(width: 13, height: 21)));
+    final events = <(String, Size?)>[];
+    Widget show(File file) => MaterialApp(
+      home: MangaPageImage(
+        page: MangaPage(index: 0, imageUrl: file.uri.toString()),
+        onImageSize: (size) => events.add((file.path, size)),
+        onLoadSettled: () => events.add((file.path, null)),
+      ),
+    );
+    await t.pumpWidget(show(broken));
+    await t.pumpWidget(show(replacement));
+    await _until(t, () => events.length >= 2);
+    await t.pump(const Duration(milliseconds: 210));
+    expect(events, [
+      (replacement.path, const Size(13, 21)),
+      (replacement.path, null),
+    ]);
+    expect(find.text('إعادة المحاولة'), findsNothing);
+    expect(t.takeException(), isNull);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('a reused page widget updates its local file and decoder tier', (
     tester,
   ) async {

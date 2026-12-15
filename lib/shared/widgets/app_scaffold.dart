@@ -79,7 +79,7 @@ class _TopBarBranchInset extends InheritedWidget {
   bool updateShouldNotify(_TopBarBranchInset oldWidget) => oldWidget.top != top;
 }
 
-class _AppBranchViewports extends StatelessWidget {
+class _AppBranchViewports extends StatefulWidget {
   const _AppBranchViewports({
     required this.currentIndex,
     required this.children,
@@ -89,8 +89,32 @@ class _AppBranchViewports extends StatelessWidget {
   final List<Widget> children;
 
   @override
+  State<_AppBranchViewports> createState() => _AppBranchViewportsState();
+}
+
+class _AppBranchViewportsState extends State<_AppBranchViewports> {
+  IndexedStack? _viewports;
+  double _top = 0;
+
+  @override
   Widget build(BuildContext context) {
     final top = _TopBarBranchInset.of(context);
+    final currentIndex = widget.currentIndex;
+    final count = widget.children.length;
+    var viewports = _viewports;
+    // A push or pop on this tab needs new pages, not a new stack of focus,
+    // visibility and ticker gates around every retained navigator.
+    if (viewports == null ||
+        viewports.index != currentIndex ||
+        viewports.children.length != count ||
+        _top != top) {
+      _top = top;
+      viewports = _viewports = _buildViewports(currentIndex, count, top);
+    }
+    return _BranchPages(pages: widget.children, child: viewports);
+  }
+
+  IndexedStack _buildViewports(int currentIndex, int count, double top) {
     final home = TaskbarDestination.home.branchIndex;
     // Preserve go_router's default layout and ticker/visibility semantics.
     // Give each retained navigator a stable height: Offstage still lays out
@@ -98,18 +122,57 @@ class _AppBranchViewports extends StatelessWidget {
     return IndexedStack(
       index: currentIndex,
       children: [
-        for (var index = 0; index < children.length; index++)
+        for (var index = 0; index < count; index++)
           Offstage(
             offstage: index != currentIndex,
             child: TickerMode(
               enabled: index == currentIndex,
               child: Padding(
                 padding: EdgeInsets.only(top: index == home ? 0 : top),
-                child: children[index],
+                child: _BranchMedia(
+                  active: index == currentIndex,
+                  index: index,
+                ),
               ),
             ),
           ),
       ],
+    );
+  }
+}
+
+// GoRouter publishes fresh navigator proxies even when the tab keys and
+// selected index are unchanged. Pass every update through to the live slots.
+class _BranchPages extends InheritedWidget {
+  const _BranchPages({required this.pages, required super.child});
+  final List<Widget> pages;
+
+  @override
+  bool updateShouldNotify(_BranchPages oldWidget) => true;
+}
+
+// An on-screen keyboard belongs to the active tab. Leave the other
+// navigators at their normal bottom safe area until they are selected,
+// without suppressing changes to size, theme, or accessibility settings.
+class _BranchMedia extends StatelessWidget {
+  const _BranchMedia({required this.active, required this.index});
+
+  final bool active;
+  final int index;
+
+  @override
+  Widget build(BuildContext context) {
+    final media = MediaQuery.of(context);
+    return MediaQuery(
+      data: active || media.viewInsets.bottom == 0
+          ? media
+          : media.copyWith(
+              viewInsets: media.viewInsets.copyWith(bottom: 0),
+              padding: media.padding.copyWith(bottom: media.viewPadding.bottom),
+            ),
+      child: context
+          .dependOnInheritedWidgetOfExactType<_BranchPages>()!
+          .pages[index],
     );
   }
 }
@@ -188,9 +251,26 @@ class _DockScaffold extends StatelessWidget {
   }
 }
 
+// go_router supplies a new shell configuration even when a push/pop leaves
+// the selected tab unchanged. Send it to the navigator slot without rebuilding
+// the surrounding dock, rail and offstage menu tree on those same-tab updates.
+class _BranchOutlet extends InheritedWidget {
+  const _BranchOutlet({required this.shell, required super.child});
+
+  final StatefulNavigationShell shell;
+
+  static Widget buildBranch(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<_BranchOutlet>()!.shell;
+
+  @override
+  bool updateShouldNotify(_BranchOutlet oldWidget) =>
+      !identical(oldWidget.shell, shell);
+}
+
 class _AppScaffoldState extends ConsumerState<AppScaffold> {
   bool _askedForLayout = false;
   int? _previousBranchIndex;
+  late Widget _navigation;
 
   @override
   void initState() {
@@ -240,25 +320,17 @@ class _AppScaffoldState extends ConsumerState<AppScaffold> {
       });
     }
 
-    final (:defaultIndex, destinations: taskbarDestinations) = ref.watch(
-      _shellNavigationProvider,
-    );
-    final isAtDefaultHome = widget.navigationShell.currentIndex == defaultIndex;
-
-    final isDesktopPlatform = ResponsiveBreakpoints.isDesktopPlatform();
-    // Desktops and tablets offer the rail and the top bar; phones have the
-    // dock and the side menu together.
-    final layoutsAvailable = appLayoutsAvailable(context);
-    final layout = effectiveAppLayout(
-      stored: ref.watch(appLayoutStyleProvider),
-      isDesktopPlatform: layoutsAvailable,
-    );
-
-    void onDestination(TaskbarDestination destination) =>
-        _onItemTapped(destination.branchIndex);
     final currentIndex = widget.navigationShell.currentIndex;
     if (_previousBranchIndex != currentIndex) {
       _previousBranchIndex = currentIndex;
+      // The two drawer focus gates live inside a full-window LayoutBuilder.
+      // Only focus changes in this branch should require a drawer layout.
+      _navigation = Focus(
+        canRequestFocus: false,
+        skipTraversal: true,
+        includeSemantics: false,
+        child: Consumer(builder: _buildNavigation),
+      );
       if (currentIndex == TaskbarDestination.library.branchIndex) {
         // StatefulShellRoute retains pages across tab switches. initState()
         // on LibraryScreen runs only once, so refresh on every actual entry.
@@ -273,6 +345,29 @@ class _AppScaffoldState extends ConsumerState<AppScaffold> {
         });
       }
     }
+
+    return _BranchOutlet(shell: widget.navigationShell, child: _navigation);
+  }
+
+  Widget _buildNavigation(BuildContext context, WidgetRef ref, Widget? _) {
+    final currentIndex = widget.navigationShell.currentIndex;
+    const branch = Builder(builder: _BranchOutlet.buildBranch);
+    final (:defaultIndex, destinations: taskbarDestinations) = ref.watch(
+      _shellNavigationProvider,
+    );
+    final isAtDefaultHome = currentIndex == defaultIndex;
+
+    final isDesktopPlatform = ResponsiveBreakpoints.isDesktopPlatform();
+    // Desktops and tablets offer the rail and the top bar; phones have the
+    // dock and the side menu together.
+    final layoutsAvailable = appLayoutsAvailable(context);
+    final layout = effectiveAppLayout(
+      stored: ref.watch(appLayoutStyleProvider),
+      isDesktopPlatform: layoutsAvailable,
+    );
+
+    void onDestination(TaskbarDestination destination) =>
+        _onItemTapped(destination.branchIndex);
 
     // Every layout shares the same fixed browse menu, independent of the
     // customizable taskbar order and visibility.
@@ -310,7 +405,7 @@ class _AppScaffoldState extends ConsumerState<AppScaffold> {
             onNews: () => openNewsScreen(context, ref),
             onAccount: () => openAccountScreen(context),
           ),
-          child: widget.navigationShell,
+          child: branch,
         ),
       );
     }
@@ -328,7 +423,7 @@ class _AppScaffoldState extends ConsumerState<AppScaffold> {
               Positioned.fill(
                 child: _TopBarBranchInset(
                   top: AppTopBar.totalHeight(context),
-                  child: widget.navigationShell,
+                  child: branch,
                 ),
               ),
               Positioned(
@@ -359,7 +454,7 @@ class _AppScaffoldState extends ConsumerState<AppScaffold> {
           onTap: onDestination,
           onNews: layoutsAvailable ? () => openNewsScreen(context, ref) : null,
         ),
-        child: widget.navigationShell,
+        child: branch,
       ),
     );
   }

@@ -159,7 +159,80 @@ final class _CountedActor extends Actor {
   }
 }
 
+class _SectionProbe extends SingleChildRenderObjectWidget {
+  const _SectionProbe({required super.child});
+
+  @override
+  _RenderSectionProbe createRenderObject(BuildContext context) =>
+      _RenderSectionProbe();
+}
+
+class _RenderSectionProbe extends RenderProxyBox {
+  int layouts = 0;
+  int paints = 0;
+
+  @override
+  void performLayout() {
+    layouts++;
+    super.performLayout();
+  }
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    paints++;
+    super.paint(context, offset);
+  }
+}
+
 void main() {
+  testWidgets(
+    'sliding extra tabs leaves the surrounding details section idle',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(390, 920));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(
+        _app(
+          SingleChildScrollView(
+            child: _SectionProbe(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const Text('Details'),
+                  DetailsExtraTabs(
+                    similar: const AsyncData([]),
+                    related: const AsyncData([]),
+                    cast: const AsyncData([]),
+                    relatedHasMore: false,
+                    onTabBecameVisible: (_) {},
+                    onAnimeTap: (_) {},
+                    onCharacterTap: (_) {},
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final controller = tester.widget<TabBar>(find.byType(TabBar)).controller!;
+      final section = tester.renderObject<_RenderSectionProbe>(
+        find.byType(_SectionProbe),
+      );
+      await tester.tap(find.byType(Tab).at(1));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 64));
+      final start = controller.animation!.value;
+      final work = (section.layouts, section.paints);
+      for (var i = 0; i < 3; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      expect(controller.animation!.value, inExclusiveRange(start, 1));
+      expect((section.layouts, section.paints), work);
+      await tester.pumpAndSettle();
+      expect(controller.index, detailsExtraRelatedTabIndex);
+    },
+  );
+
   testWidgets('character tab remeasures height for changed text layout', (
     tester,
   ) async {
@@ -1725,6 +1798,75 @@ void main() {
     expect(parent.position.pixels, greaterThan(80));
   });
 
+  Widget loadingRail(List<int> visited, {double above = 0}) => _app(
+    CustomScrollView(
+      slivers: [
+        SliverToBoxAdapter(
+          child: Column(
+            children: [
+              if (above > 0)
+                SizedBox(height: above, child: const Text('above-fold')),
+              DetailsExtraTabs(
+                similar: const AsyncLoading(),
+                related: const AsyncLoading(),
+                relatedHasMore: false,
+                cast: const AsyncLoading(),
+                onTabBecameVisible: visited.add,
+                onAnimeTap: (_) {},
+                onCharacterTap: (_) {},
+              ),
+            ],
+          ),
+        ),
+      ],
+    ),
+  );
+
+  testWidgets('a taller viewport wakes a deferred Similar rail once', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 600);
+    addTearDown(tester.view.reset);
+    final visited = <int>[];
+    await tester.pumpWidget(loadingRail(visited, above: 640));
+    await tester.pump();
+    expect(visited, isEmpty);
+    tester.view.physicalSize = const Size(390, 1280);
+    await tester.pump();
+    await tester.pump();
+    expect(visited, <int>[detailsExtraSimilarTabIndex]);
+    expect(tester.binding.hasScheduledFrame, isTrue);
+  });
+
+  testWidgets('a visible loading ring leaves the details viewport alone', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(390, 920));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final visited = <int>[];
+    await tester.pumpWidget(loadingRail(visited));
+    await tester.pump();
+    expect(visited, <int>[detailsExtraSimilarTabIndex]);
+    final section = tester.renderObject(find.byType(SliverToBoxAdapter).first);
+    final ring = tester.renderObject(
+      find.descendant(
+        of: find.byType(CircularProgressIndicator),
+        matching: find.byType(CustomPaint),
+      ),
+    );
+    final painted = <RenderObject>[];
+    final previous = debugOnProfilePaint;
+    try {
+      debugOnProfilePaint = painted.add;
+      await tester.pump(const Duration(milliseconds: 16));
+    } finally {
+      debugOnProfilePaint = previous;
+    }
+    expect(painted, contains(ring));
+    expect(painted, isNot(contains(section)));
+  });
+
   testWidgets(
     'similar extra tab waits until the section is on screen and caches',
     (tester) async {
@@ -1732,42 +1874,21 @@ void main() {
       addTearDown(() => tester.binding.setSurfaceSize(null));
 
       final visited = <int>[];
-      await tester.pumpWidget(
-        _app(
-          CustomScrollView(
-            slivers: [
-              SliverToBoxAdapter(
-                child: Column(
-                  children: [
-                    const SizedBox(height: 2000, child: Text('above-fold')),
-                    DetailsExtraTabs(
-                      similar: const AsyncLoading(),
-                      related: const AsyncLoading(),
-                      relatedHasMore: false,
-                      cast: const AsyncLoading(),
-                      onTabBecameVisible: visited.add,
-                      onAnimeTap: (_) {},
-                      onCharacterTap: (_) {},
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        ),
-      );
+      await tester.pumpWidget(loadingRail(visited, above: 2000));
       await tester.pump();
       await tester.pump();
 
       expect(find.text('above-fold'), findsOneWidget);
       expect(find.text(animeWitcherSimilarTabLabel), findsOneWidget);
       expect(visited, isEmpty);
+      expect(tester.binding.hasScheduledFrame, isFalse);
 
       await tester.ensureVisible(find.byType(DetailsExtraTabs));
       await tester.pump();
       await tester.pump();
 
       expect(visited, <int>[detailsExtraSimilarTabIndex]);
+      expect(tester.binding.hasScheduledFrame, isTrue);
 
       final verticalScrollable = find.byWidgetPredicate((widget) {
         return widget is Scrollable &&
@@ -1822,6 +1943,81 @@ void main() {
         detailsExtraSimilarTabIndex,
         detailsExtraRelatedTabIndex,
       ]);
+    },
+  );
+
+  testWidgets(
+    'single-row similar, related and single-rail characters keep the full two-row height on phones',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(390, 920));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final body = find.byKey(const ValueKey('details-extra-tab-view'));
+      await tester.pumpWidget(
+        _app(
+          DetailsExtraTabs(
+            similar: AsyncData(<MultimediaItem>[
+              for (var index = 0; index < 6; index++) _item('S$index', 's$index'),
+            ]),
+            related: AsyncData(<MultimediaItem>[_item('R0', 'r0')]),
+            relatedHasMore: false,
+            cast: AsyncData(<Actor>[
+              _actor(
+                id: 'm1',
+                name: 'Main One',
+                role: 'شخصية رئيسية',
+                likes: 10,
+              ),
+            ]),
+            onTabBecameVisible: (_) {},
+            onAnimeTap: (_) {},
+            onCharacterTap: (_) {},
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      final twoRowHeight = tester.getSize(body).height;
+
+      // Switch to Related (1 item = single row): height must stay fixed.
+      await tester.tap(find.text(animeWitcherRelatedTabLabel));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(tester.getSize(body).height, closeTo(twoRowHeight, 0.5));
+
+      // Switch to Characters (single role rail): height must not shrink below
+      // the two-row height.
+      await tester.tap(find.text(animeWitcherCharactersTabLabel));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(tester.getSize(body).height, closeTo(twoRowHeight, 0.5));
+
+      // Repump with 0–3 similar items: height must still match two rows.
+      for (final count in [0, 1, 3]) {
+        await tester.pumpWidget(
+          _app(
+            DetailsExtraTabs(
+              similar: AsyncData(<MultimediaItem>[
+                for (var index = 0; index < count; index++)
+                  _item('S$index', 's$index'),
+              ]),
+              related: const AsyncData(<MultimediaItem>[]),
+              relatedHasMore: false,
+              cast: const AsyncData(<Actor>[]),
+              onTabBecameVisible: (_) {},
+              onAnimeTap: (_) {},
+              onCharacterTap: (_) {},
+            ),
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 350));
+        expect(
+          tester.getSize(body).height,
+          closeTo(twoRowHeight, 0.5),
+          reason: 'similar count=$count must keep the full two-row height',
+        );
+      }
     },
   );
 }

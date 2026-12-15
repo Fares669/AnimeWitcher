@@ -5,6 +5,7 @@ import 'package:riverpod_annotation/riverpod_annotation.dart';
 
 import '../../../core/domain/entity/multimedia_item.dart';
 import '../../../core/domain/stream_source_preferences.dart';
+import '../../../core/providers/device_info_provider.dart';
 import '../../../core/router/app_router.dart';
 import '../../../core/services/external_player_service.dart';
 import '../../../core/extensions/item_provider_resolution.dart';
@@ -12,6 +13,7 @@ import '../../../core/extensions/base_provider.dart';
 import '../../../core/extensions/provider_stream_exception.dart';
 import '../../../core/extensions/providers/animewitcher_native_provider.dart';
 import '../../../core/extensions/providers/witanime_provider.dart';
+import '../../player/presentation/episode_navigation.dart';
 import '../../settings/presentation/player_settings_provider.dart';
 import '../../settings/presentation/general_settings_provider.dart';
 
@@ -63,6 +65,9 @@ class _PlaybackLaunch {
 class PlaybackLauncher {
   final Ref _ref;
   static final _pendingOrigins = Expando<bool>();
+  // The drawer, Next and Previous on one player route share the most recent
+  // source choice. File lookups may finish after another click or route pop.
+  final _inPlayerSourceIntents = Expando<Object>();
 
   PlaybackLauncher(this._ref);
 
@@ -101,7 +106,11 @@ class PlaybackLauncher {
     final episodes = item.episodes;
     if (episodes == null || episodes.isEmpty) return episode;
 
-    return matchResumeEpisode(
+    final exact = episodes.firstWhereOrNull(
+      (value) => samePlaybackEpisode(value, episode),
+    );
+    return exact ??
+        matchResumeEpisode(
           episodes,
           resumeEpisodeUrl: progressUrl,
           resumeEpisodeNumber: episode?.episode,
@@ -194,7 +203,8 @@ class PlaybackLauncher {
   Episode episodeFromContinueWatching(HistoryItem history) {
     return Episode(
       name: history.episodeTitle ?? '',
-      url: history.lastEpisodeUrl ?? '',
+      url: history.lastEpisodeUrl?.trim() ?? '',
+      isResumeHint: true,
       season: history.season ?? 0,
       episode: history.episode ?? 0,
       posterUrl: history.episodePosterUrl,
@@ -222,7 +232,9 @@ class PlaybackLauncher {
   ) async {
     final item = history.item;
     final savedUrl = history.lastEpisodeUrl?.trim() ?? '';
-    final hintEpisode = episodeFromContinueWatching(history);
+    final hint = episodeFromContinueWatching(history);
+    final hintEpisode =
+        resolvePlaybackHint(item.episodes ?? const [], hint) ?? hint;
 
     if (savedUrl.isNotEmpty) {
       final localFile = await launch.wait(
@@ -357,10 +369,19 @@ class PlaybackLauncher {
     String episodeDataUrl, {
     Episode? episode,
   }) async {
+    if (!context.mounted) return null;
+    final origin =
+        ModalRoute.of(context) ?? Navigator.of(context, rootNavigator: true);
+    final launch = _PlaybackLaunch(context, origin);
+    if (!launch.isCurrent) return null;
+    final intent = Object();
+    _inPlayerSourceIntents[origin] = intent;
+    bool ownsSelection() =>
+        launch.isCurrent && identical(_inPlayerSourceIntents[origin], intent);
     final localFile = await _ref
         .read(downloadedFilesProvider.notifier)
         .resolveFile(item, episode: episode);
-    if (!context.mounted) return null;
+    if (!context.mounted || !ownsSelection()) return null;
 
     if (localFile != null) {
       return StreamResult(
@@ -377,7 +398,13 @@ class PlaybackLauncher {
       return null;
     }
 
-    return _chooseSource(context, provider, episodeDataUrl, episode: episode);
+    final selected = await _chooseSource(
+      context,
+      provider,
+      episodeDataUrl,
+      episode: episode,
+    );
+    return ownsSelection() ? selected : null;
   }
 
   Future<StreamResult?> _resolveSelectedSource(
@@ -604,7 +631,7 @@ class PlaybackLauncher {
     final savedEpisodes = <Episode>[...?catalogueItem.episodes];
     final episodeToAdd = currentEpisode;
     if (episodeToAdd != null &&
-        !savedEpisodes.any((value) => value.url == episodeToAdd.url)) {
+        !savedEpisodes.any((value) => samePlaybackEpisode(value, episodeToAdd))) {
       savedEpisodes.add(episodeToAdd);
     }
     final playerItem = savedEpisodes.isEmpty
@@ -662,6 +689,34 @@ class PlaybackLauncher {
       _ref
           .read(notificationServiceProvider)
           .showError('لم يتم العثور على مزود التشغيل.');
+      return;
+    }
+
+    // On the internal episode page a stalled automatic lookup must not
+    // trap the viewer behind a modal. Let the player own it so Settings can
+    // replace the pending server without popping the route or changing prefs.
+    if (preferredPlayer == null &&
+        preselectedSource == null &&
+        playerEpisode != null &&
+        playerItem.provider != 'Local' &&
+        playerItem.provider != 'Remote' &&
+        (playerItem.contentType == MultimediaContentType.anime ||
+            playerItem.contentType == MultimediaContentType.series) &&
+        _ref.read(generalSettingsProvider).autoSelectStreamSource &&
+        _ref.read(deviceProfileProvider).asData?.value.isTv == false) {
+      _recordEpisodeOpened(playerItem, playerEpisode);
+      if (!context.mounted || !launch.isCurrent) return;
+      await launch.push(
+        PlayerRoute(
+          $extra: PlayerRouteExtra(
+            item: playerItem,
+            videoUrl: localOrEpisodeUrl,
+            progressUrl: canonicalProgressUrl,
+            episode: playerEpisode,
+            autoSelectEpisodeSource: true,
+          ),
+        ),
+      );
       return;
     }
 

@@ -525,6 +525,27 @@ void main() {
         expect(tester.takeException(), isNull);
       }
 
+      // Confirm all-history deletion explicitly; cancelling changes nothing.
+      final dialog = find.byType(AlertDialog);
+      final clear = find.text('مسح الكل').hitTestable();
+      await tester.tap(clear);
+      await tester.pumpAndSettle();
+      expect(dialog, findsOneWidget);
+      await tester.tap(
+        find.descendant(of: dialog, matching: find.text('إلغاء')),
+      );
+      await tester.pumpAndSettle();
+      expect(container.read(recentSearchesProvider), [_old]);
+      await tester.tap(clear);
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.descendant(of: dialog, matching: find.text('مسح الكل')),
+      );
+      await tester.pumpAndSettle();
+      expect(container.read(recentSearchesProvider), isEmpty);
+      container.read(recentSearchesProvider.notifier).record(_old);
+      await tester.pump();
+
       final first = source.first.anime.values;
       await type(
         _first,
@@ -593,7 +614,39 @@ void main() {
       expect(tester.widget<TextField>(field).controller!.text, _short);
       expect(find.text(_old), findsOneWidget);
 
-      await tester.tap(find.byKey(const ValueKey('phone-suggestion-see-all')));
+      // A software keyboard reduces the actual body height; tapping Enter is
+      // not a substitute for being able to reach the ranked rows and CTA.
+      tester.view.viewInsets = const FakeViewPadding(bottom: 420);
+      await tester.pump();
+      final footer = find.byKey(const ValueKey('phone-suggestion-see-all'));
+      final bottom = tester.getBottomLeft(footer).dy;
+      debugPrint(
+        'DISCOVERY keyboard starts at 380; suggestion footer bottom=$bottom',
+      );
+      expect(bottom, lessThanOrEqualTo(380));
+      expect(footer.hitTestable(), findsOneWidget);
+      final panel = find.descendant(
+        of: preview,
+        matching: find.byType(Scrollable),
+      );
+      await tester.drag(panel, const Offset(0, -350));
+      await tester.pumpAndSettle();
+      expect(
+        find
+            .byKey(
+              ValueKey('phone-suggestion-${source.short.manga.values[1].url}'),
+            )
+            .hitTestable(),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: footer,
+          matching: find.byIcon(Icons.chevron_right_rounded),
+        ),
+        findsOneWidget,
+      );
+      await tester.tap(footer);
       await pumpUntil(
         tester,
         () => find.byType(SearchResultSection).evaluate().isNotEmpty,

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
@@ -16,21 +17,31 @@ import '../player_controller.dart';
 import '../player_gesture_handler.dart';
 import '../../../../shared/widgets/custom_widgets.dart';
 import '../../../settings/presentation/player_settings_provider.dart';
+import 'episode_chrome_motion.dart';
 import 'hotstar_player_style.dart';
 import 'player_control_components.dart';
 import '../../../skip/data/skip_service.dart';
 
 import 'package:animewitcher/core/utils/localized_text.dart';
 
-/// Fades the controls and stops their progress paints after they disappear.
+/// Fades the controls and stops their clock updates after they disappear.
 class PlayerChromeFade extends StatefulWidget {
   const PlayerChromeFade({
     super.key,
     required this.visible,
     required this.duration,
     required this.child,
-  });
+  }) : _transport = false;
 
+  /// Touch transport has its own buffering status and gesture semantics.
+  const PlayerChromeFade.transport({
+    super.key,
+    required this.visible,
+    required this.duration,
+    required this.child,
+  }) : _transport = true;
+
+  final bool _transport;
   final bool visible;
   final Duration duration;
   final Widget child;
@@ -40,51 +51,75 @@ class PlayerChromeFade extends StatefulWidget {
 }
 
 class _PlayerChromeFadeState extends State<PlayerChromeFade> {
-  late bool _updateTimeline = widget.visible;
+  late bool _updatesEnabled = widget.visible;
 
   @override
   void didUpdateWidget(PlayerChromeFade oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.visible) _updateTimeline = true;
+    if (widget.visible) _updatesEnabled = true;
   }
 
   @override
   Widget build(BuildContext context) {
+    final content = _PlayerChromeActivity(
+      updatesEnabled: _updatesEnabled,
+      child: widget.child,
+    );
     return AnimatedOpacity(
       opacity: widget.visible ? 1.0 : 0.0,
       duration: widget.duration,
       onEnd: () {
-        if (!widget.visible && _updateTimeline) {
-          setState(() => _updateTimeline = false);
+        if (!widget.visible && _updatesEnabled) {
+          setState(() => _updatesEnabled = false);
         }
       },
-      child: _PlayerTimelineVisibility(
-        updatesEnabled: _updateTimeline,
-        child: widget.child,
-      ),
+      // A fade is paint only once the chrome stops accepting input. Don't
+      // expose its stale labels as destinations during that interval.
+      child: widget._transport
+          ? content
+          : ExcludeSemantics(excluding: !widget.visible, child: content),
     );
   }
 }
 
-class _PlayerTimelineVisibility extends InheritedWidget {
-  const _PlayerTimelineVisibility({
+class _PlayerChromeActivity extends InheritedWidget {
+  const _PlayerChromeActivity({
     required this.updatesEnabled,
     required super.child,
   });
 
   final bool updatesEnabled;
 
+  static bool enabledOf(BuildContext context) =>
+      context
+          .dependOnInheritedWidgetOfExactType<_PlayerChromeActivity>()
+          ?.updatesEnabled ??
+      true;
+
   @override
-  bool updateShouldNotify(_PlayerTimelineVisibility oldWidget) =>
+  bool updateShouldNotify(_PlayerChromeActivity oldWidget) =>
       updatesEnabled != oldWidget.updatesEnabled;
 }
 
 /// The timeline handles clock-only updates without rebuilding the controls.
 class PlayerProgressBar extends ConsumerStatefulWidget {
+  static EdgeInsets inlineActionsPaddingOf(BuildContext context) {
+    final safe = MediaQuery.viewPaddingOf(context);
+    return EdgeInsets.fromLTRB(
+      math.max(12.0, safe.left),
+      0,
+      math.max(4.0, safe.right),
+      4,
+    );
+  }
+
   final Player player;
   final vv.VideoController? videoViewController;
   final VoidCallback? onSeekStart;
   final VoidCallback? onSeekEnd;
+
+  /// Actions next to the clock when the rail meets the edge of the video.
+  final List<Widget>? edgeActions;
 
   /// On TV the scrubber becomes a focusable element: D-pad Left/Right seek by
   /// the configured step and the thumb enlarges while focused. Off TV the
@@ -100,6 +135,7 @@ class PlayerProgressBar extends ConsumerStatefulWidget {
     this.videoViewController,
     this.onSeekStart,
     this.onSeekEnd,
+    this.edgeActions,
     this.isTv = false,
     this.focusNode,
     this.onArrowUp,
@@ -112,98 +148,162 @@ class PlayerProgressBar extends ConsumerStatefulWidget {
 
 class _PlayerProgressBarState extends ConsumerState<PlayerProgressBar> {
   double? _dragValue;
-  late final FocusNode _scrubFocusNode;
+  FocusNode? _ownedScrubNode;
+  FocusNode get _scrubFocusNode =>
+      widget.focusNode ??
+      (_ownedScrubNode ??= FocusNode(debugLabel: 'scrubber'));
   static const double _sliderTrackInset = 24;
-  ProviderSubscription<int>? _streamIndexSub;
+  ProviderSubscription<(int, int, bool, String?)>? _sourceSub;
+  int _gestureRevision = 0;
+  bool _savingClockPreference = false;
 
   @override
   void initState() {
     super.initState();
-    _scrubFocusNode = widget.focusNode ?? FocusNode(debugLabel: 'scrubber');
     _watchStreamChanges();
   }
 
+  @override
+  void didUpdateWidget(covariant PlayerProgressBar oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final useNative = ref.read(playerControllerProvider).useExoPlayer;
+    final oldBackend =
+        (useNative ? oldWidget.videoViewController : null) ?? oldWidget.player;
+    final newBackend =
+        (useNative ? widget.videoViewController : null) ?? widget.player;
+    // The parent can swap its playback objects without a new provider session.
+    // The clock adapts, but an in-flight seek still belongs to the old object.
+    if (!identical(oldBackend, newBackend) ||
+        oldWidget.focusNode != widget.focusNode ||
+        (oldWidget.edgeActions == null) != (widget.edgeActions == null) ||
+        oldWidget.isTv != widget.isTv) {
+      _invalidateScrubAfterLayout();
+    }
+  }
+
+  void _invalidateScrubAfterLayout() {
+    if (_dragValue == null) return;
+    _dragValue = null;
+    final revision = ++_gestureRevision;
+    // The enclosing player may own a hide/defer timer. Notify after layout,
+    // and only if a newer gesture has not taken ownership.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _dragValue == null && _gestureRevision == revision) {
+        widget.onSeekEnd?.call();
+      }
+    });
+  }
+
   void _watchStreamChanges() {
-    // `currentStreamIndex` ticks every time the active source changes
-    // (source picker, quality switch, episode autoplay). Cheap int
-    // comparison; no allocations.
-    _streamIndexSub = ref.listenManual<int>(
-      playerControllerProvider.select((s) => s.currentStreamIndex),
-      (prev, next) {
-        if (prev != null && prev != next && _dragValue != null && mounted) {
-          setState(() => _dragValue = null);
+    _sourceSub = ref.listenManual(
+      playerControllerProvider.select(
+        (state) => (
+          state.sourceSessionId,
+          state.currentStreamIndex,
+          state.useExoPlayer,
+          state.activeEpisodeUrl,
+        ),
+      ),
+      (previous, next) {
+        if (previous != null && previous != next) {
+          _cancelGesture(invalidate: true);
         }
       },
     );
   }
 
+  void _cancelGesture({bool invalidate = false}) {
+    if (!mounted || _dragValue == null) return;
+    setState(() {
+      _dragValue = null;
+      if (invalidate) _gestureRevision++;
+    });
+    widget.onSeekEnd?.call();
+  }
+
   @override
   void dispose() {
-    _streamIndexSub?.close();
-    if (widget.focusNode == null) {
-      _scrubFocusNode.dispose();
-    }
+    _sourceSub?.close();
+    _ownedScrubNode?.dispose();
     super.dispose();
+  }
+
+  Future<void> _saveClockPreference(bool showRemaining) async {
+    // The label still offers the same action until persistence publishes. Keep
+    // repeated taps on that label from starting identical writes.
+    if (_savingClockPreference) return;
+    _savingClockPreference = true;
+    try {
+      await ref
+          .read(playerSettingsProvider.notifier)
+          .setShowRemainingTime(showRemaining);
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        SnackBar(
+          content: Text(
+            appText(
+              context,
+              english: 'Could not save your time display. Try again.',
+              arabic: 'تعذّر حفظ طريقة عرض الوقت. حاول مرة أخرى.',
+            ),
+          ),
+        ),
+      );
+    } finally {
+      _savingClockPreference = false;
+    }
   }
 
   Widget _buildTimeHeader({
     required bool isLive,
     required bool showRemaining,
+    required bool compact,
     Widget? label,
   }) {
+    final inset = compact ? 0.0 : _sliderTrackInset;
     if (isLive) {
       return Padding(
-        padding: const EdgeInsets.symmetric(horizontal: _sliderTrackInset),
-        child: Align(
+        padding: EdgeInsets.symmetric(horizontal: inset),
+        child: const Align(
           alignment: Alignment.centerLeft,
-          child: Container(
-            height: 22,
-            padding: const EdgeInsets.symmetric(horizontal: 8),
-            decoration: BoxDecoration(
-              color: Colors.red.withValues(alpha: 0.16),
-              borderRadius: BorderRadius.circular(4),
-              border: Border.all(
-                color: Colors.red.withValues(alpha: 0.45),
-                width: 1,
-              ),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(Icons.circle, color: Colors.red, size: 7),
-                SizedBox(width: 5),
-                Text(
-                  appText(context, english: 'LIVE', arabic: 'مباشر'),
-                  style: TextStyle(
-                    color: Colors.red,
-                    fontWeight: FontWeight.w800,
-                    fontSize: 11,
-                    letterSpacing: 0.5,
-                  ),
-                ),
-              ],
-            ),
-          ),
+          child: _LivePlaybackBadge(),
         ),
       );
     }
 
+    final actionLabel = showRemaining
+        ? appText(
+            context,
+            english: 'Show elapsed time',
+            arabic: 'عرض الوقت المنقضي',
+          )
+        : appText(
+            context,
+            english: 'Show remaining time',
+            arabic: 'عرض الوقت المتبقي',
+          );
+
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: _sliderTrackInset),
+      padding: EdgeInsets.symmetric(horizontal: inset),
       child: Align(
         alignment: Alignment.centerLeft,
-        child: MouseRegion(
-          cursor: SystemMouseCursors.click,
-          child: GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTap: () {
-              ref
-                  .read(playerSettingsProvider.notifier)
-                  .setShowRemainingTime(!showRemaining);
-            },
-            child: Padding(
-              padding: const EdgeInsets.only(bottom: 2),
-              child: label!,
+        child: Semantics(
+          label: actionLabel,
+          button: true,
+          textDirection: TextDirection.rtl,
+          child: Tooltip(
+            message: actionLabel,
+            excludeFromSemantics: true,
+            child: Material(
+              type: MaterialType.transparency,
+              child: InkWell(
+                onTap: () => unawaited(_saveClockPreference(!showRemaining)),
+                child: Padding(
+                  padding: const EdgeInsets.only(bottom: 2),
+                  child: label!,
+                ),
+              ),
             ),
           ),
         ),
@@ -224,13 +324,13 @@ class _PlayerProgressBarState extends ConsumerState<PlayerProgressBar> {
       playerControllerProvider.select((s) => s.skipSegments),
     );
 
-    _scrubFocusNode.canRequestFocus = widget.isTv && canSeek;
-    _scrubFocusNode.skipTraversal = !(widget.isTv && canSeek);
-
     final videoViewController = useExoPlayer
         ? widget.videoViewController
         : null;
     final isLive = ref.watch(playerControllerProvider.select((s) => s.isLive));
+    final edgeActions = widget.edgeActions;
+    final compact =
+        edgeActions != null || EpisodeChromeMotion.movingOf(context);
 
     final showRemaining =
         !isLive &&
@@ -249,66 +349,156 @@ class _PlayerProgressBarState extends ConsumerState<PlayerProgressBar> {
       videoViewController: videoViewController,
       builder: (context, duration, signals) {
         final durationMs = duration.inMilliseconds.toDouble();
+        final canScrub = canSeek && durationMs > 0;
+        if (!canScrub && _dragValue != null) {
+          // Duration can vanish without a new source ID (live recovery, for
+          // example). This builder is already laying out the new clock; do
+          // not keep rendering the previous preview or commit its old target.
+          _invalidateScrubAfterLayout();
+        }
         final fixedPosition = _dragValue == null
             ? null
             : Duration(milliseconds: _dragValue!.toInt());
-        return Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            if (isLive)
-              _buildTimeHeader(
-                isLive: true,
-                showRemaining: false,
-              )
-            else
-              _buildTimeHeader(
-                isLive: false,
-                showRemaining: showRemaining,
-                label: _TimelineTime(
+        final timeHeader = _buildTimeHeader(
+          compact: compact,
+          isLive: isLive,
+          showRemaining: showRemaining,
+          label: isLive
+              ? null
+              : _TimelineTime(
                   duration: duration,
                   position: signals.position,
                   fixedPosition: fixedPosition,
                   showRemaining: showRemaining,
                 ),
+        );
+        final seekBar = _SeekBar(
+          // A reassigned remote must not inherit the previous focus
+          // listener or a delayed seek from the previous owner.
+          key: ObjectKey(_scrubFocusNode),
+          focusable: widget.isTv && canScrub,
+          edgeAligned: edgeActions != null,
+          signals: signals,
+          fixedValue: _dragValue,
+          durationMs: durationMs,
+          min: 0.0,
+          max: durationMs > 0 ? durationMs : 1.0,
+          step: 30 * 1000.0, // D-pad Left/Right jump 30 seconds.
+          focusNode: _scrubFocusNode,
+          onArrowUp: widget.onArrowUp,
+          onArrowDown: widget.onArrowDown,
+          canSeek: canScrub,
+          gestureRevision: _gestureRevision,
+          skipSegments: skipSegments,
+          onChanged: canScrub
+              ? (val) {
+                  if (_dragValue == null) return;
+                  setState(() => _dragValue = val);
+                }
+              : null,
+          onChangeStart: canScrub
+              ? (val) {
+                  widget.onSeekStart?.call();
+                  setState(() => _dragValue = val);
+                }
+              : null,
+          onChangeEnd: canScrub
+              ? (val) {
+                  if (_dragValue == null) return;
+                  ref
+                      .read(playerControllerProvider.notifier)
+                      .seekTo(
+                        Duration(
+                          milliseconds: val.clamp(0, durationMs).toInt(),
+                        ),
+                      );
+                  _cancelGesture();
+                }
+              : null,
+          onChangeCancel: _cancelGesture,
+        );
+        if (edgeActions != null) {
+          return Stack(
+            clipBehavior: Clip.none,
+            children: [
+              // Give the thin line a taller touch target, with the control
+              // buttons taking precedence where the targets meet.
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: 0,
+                height: 24,
+                child: seekBar,
               ),
-            SizedBox(
-              height: 36,
-              child: _SeekBar(
-                signals: signals,
-                fixedValue: _dragValue,
-                durationMs: durationMs,
-                min: 0.0,
-                max: durationMs > 0 ? durationMs : 1.0,
-                step: 30 * 1000.0, // D-pad Left/Right jump 30 seconds.
-                focusNode: _scrubFocusNode,
-                onArrowUp: widget.onArrowUp,
-                onArrowDown: widget.onArrowDown,
-                canSeek: canSeek,
-                skipSegments: skipSegments,
-                onChanged: canSeek
-                    ? (val) => setState(() => _dragValue = val)
-                    : null,
-                onChangeStart: canSeek
-                    ? (val) {
-                        widget.onSeekStart?.call();
-                        setState(() => _dragValue = val);
-                      }
-                    : null,
-                onChangeEnd: canSeek
-                    ? (val) {
-                        ref
-                            .read(playerControllerProvider.notifier)
-                            .seekTo(Duration(milliseconds: val.toInt()));
-                        widget.onSeekEnd?.call();
-                        setState(() => _dragValue = null);
-                      }
-                    : null,
+              Padding(
+                padding: PlayerProgressBar.inlineActionsPaddingOf(context),
+                child: Row(
+                  children: [
+                    Expanded(child: timeHeader),
+                    ...edgeActions,
+                  ],
+                ),
               ),
-            ),
+            ],
+          );
+        }
+
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            timeHeader,
+            SizedBox(height: 36, child: seekBar),
           ],
         );
       },
+    );
+  }
+}
+
+/// A status, not a timeline action. Give it its own backing so a bright
+/// scene and the variable lower-chrome gradient cannot wash out the label.
+class _LivePlaybackBadge extends StatelessWidget {
+  const _LivePlaybackBadge();
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      container: true,
+      excludeSemantics: true,
+      textDirection: TextDirection.rtl,
+      label: appText(context, english: 'Live stream', arabic: 'بث مباشر'),
+      child: Container(
+        constraints: const BoxConstraints(minHeight: 22),
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+        decoration: BoxDecoration(
+          color: const Color(0xE66B1622),
+          borderRadius: BorderRadius.circular(4),
+          border: Border.all(color: const Color(0xA6FF9B8C)),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(Icons.circle, color: Color(0xFFFFA899), size: 7),
+            const SizedBox(width: 5),
+            Flexible(
+              // Keep the full label and system text scale even if a narrow
+              // player needs a second line. Don't paint beyond the pill.
+              child: Text(
+                appText(context, english: 'LIVE', arabic: 'مباشر'),
+                textDirection: TextDirection.rtl,
+                textAlign: TextAlign.right,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontWeight: FontWeight.w800,
+                  fontSize: 11,
+                  letterSpacing: 0.5,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }
@@ -391,9 +581,10 @@ class _TimelineTimeState extends State<_TimelineTime> {
   @override
   Widget build(BuildContext context) => Text(
     _labels.at(_position, showRemaining: widget.showRemaining),
-    maxLines: 1,
-    softWrap: false,
-    overflow: TextOverflow.clip,
+    // Keep the familiar single line when it fits, but don't lose the end
+    // of a long timestamp when the system's large-text setting is enabled.
+    maxLines: 2,
+    overflow: TextOverflow.ellipsis,
     style: const TextStyle(
       color: HotstarPlayerStyle.primaryText,
       fontSize: 13,
@@ -466,11 +657,7 @@ class _ProgressClockState extends State<_ProgressClock> {
   }
 
   void _syncListening() {
-    final enabled =
-        context
-            .dependOnInheritedWidgetOfExactType<_PlayerTimelineVisibility>()
-            ?.updatesEnabled ??
-        true;
+    final enabled = _PlayerChromeActivity.enabledOf(context);
     if (enabled == _listening) return;
     if (enabled) {
       _attach();
@@ -524,7 +711,8 @@ class _ProgressClockState extends State<_ProgressClock> {
   void _onVideoViewDuration() {
     _setDuration(
       Duration(
-        milliseconds: widget.videoViewController!.mediaInfo.value?.duration ?? 0,
+        milliseconds:
+            widget.videoViewController!.mediaInfo.value?.duration ?? 0,
       ),
     );
   }
@@ -532,8 +720,12 @@ class _ProgressClockState extends State<_ProgressClock> {
   void _detach(_ProgressClock oldWidget) {
     if (!_listening) return;
     _listening = false;
-    oldWidget.videoViewController?.position.removeListener(_onVideoViewPosition);
-    oldWidget.videoViewController?.mediaInfo.removeListener(_onVideoViewDuration);
+    oldWidget.videoViewController?.position.removeListener(
+      _onVideoViewPosition,
+    );
+    oldWidget.videoViewController?.mediaInfo.removeListener(
+      _onVideoViewDuration,
+    );
     for (final subscription in _subscriptions) {
       unawaited(subscription.cancel());
     }
@@ -570,6 +762,7 @@ class PlayerPlayPauseButton extends StatelessWidget {
   /// instead. Used for the corner button on desktop/TV so the spinner isn't
   /// hidden away where it's easy to miss.
   final bool showBufferingSpinner;
+  final bool bareSpinner;
 
   /// The glyph's own size, when it should differ from the button's circle.
   ///
@@ -597,6 +790,7 @@ class PlayerPlayPauseButton extends StatelessWidget {
     this.focusNode,
     this.onPressed,
     this.showBufferingSpinner = true,
+    this.bareSpinner = false,
   });
 
   @override
@@ -618,6 +812,7 @@ class PlayerPlayPauseButton extends StatelessWidget {
                   videoViewController!.playbackState.value ==
                   vv.VideoControllerPlaybackState.playing;
               return _buildButton(
+                context,
                 isPlaying: isPlaying,
                 isSpinning: isBuffering,
               );
@@ -626,10 +821,14 @@ class PlayerPlayPauseButton extends StatelessWidget {
         }
 
         return StreamBuilder<bool>(
+          // StreamBuilder otherwise preserves the previous player's latest
+          // sample until the replacement publishes a play/pause change.
+          key: ObjectKey(player),
           stream: player.stream.playing,
           initialData: player.state.playing,
           builder: (context, snapshot) {
             return _buildButton(
+              context,
               isPlaying: snapshot.data ?? false,
               isSpinning: isBuffering,
             );
@@ -639,38 +838,52 @@ class PlayerPlayPauseButton extends StatelessWidget {
     );
   }
 
-  Widget _buildButton({required bool isPlaying, required bool isSpinning}) {
+  Widget _buildButton(
+    BuildContext context, {
+    required bool isPlaying,
+    required bool isSpinning,
+  }) {
     return CustomButton(
       focusNode: focusNode,
       onPressed: onPressed ?? () => player.playOrPause(),
       showFocusHighlight: isTv,
       shape: const CircleBorder(),
-      child: SizedBox(
-        width: size,
-        height: size,
-        child: Center(
-          child: isSpinning
-              ? const _PlayerSpinner()
-              : _HoverTintedIcon(
-                  icon: isPlaying ? LucideIcons200.pause : LucideIcons200.play,
-                  color: foregroundColor ?? Colors.white,
-                  hoverColor: hoverColor,
-                  size: iconSize ?? size * 0.88,
-                ),
+      child: Semantics(
+        label: isPlaying
+            ? appText(context, english: 'Pause', arabic: 'إيقاف مؤقت')
+            : appText(context, english: 'Play', arabic: 'تشغيل'),
+        textDirection: appUsesEnglish(context)
+            ? TextDirection.ltr
+            : TextDirection.rtl,
+        child: SizedBox(
+          width: size,
+          height: size,
+          child: Center(
+            child: isSpinning
+                ? _PlayerSpinner(bare: bareSpinner)
+                : _HoverTintedIcon(
+                    icon: isPlaying
+                        ? LucideIcons200.pause
+                        : LucideIcons200.play,
+                    color: foregroundColor ?? Colors.white,
+                    hoverColor: hoverColor,
+                    size: iconSize ?? size * 0.88,
+                  ),
+          ),
         ),
       ),
     );
   }
 }
 
-/// ±10s seek button shown beside [PlayerPlayPauseButton] in the touch
+/// Relative-time button shown beside [PlayerPlayPauseButton] in the touch
 /// centered overlay. The desktop/TV control row uses [PlayerIconButton]
 /// for the same action instead, to match the rest of that row's buttons.
 class PlayerSeekButton extends StatelessWidget {
   final bool forward;
   final int seconds;
   final String tooltip;
-  final VoidCallback onPressed;
+  final VoidCallback? onPressed;
   final double size;
 
   const PlayerSeekButton({
@@ -697,6 +910,9 @@ class PlayerSeekButton extends StatelessWidget {
               forward: forward,
               seconds: seconds,
               size: size * 0.55,
+              color: onPressed == null
+                  ? HotstarPlayerStyle.mutedText
+                  : Colors.white,
             ),
           ),
         ),
@@ -719,6 +935,7 @@ class PlayerVolumeControl extends ConsumerStatefulWidget {
 class _PlayerVolumeControlState extends ConsumerState<PlayerVolumeControl> {
   double? _volume;
   double? _dragValue;
+  bool _trackFocused = false;
   double _lastNonZero = 1.0;
 
   /// A level waiting for the engine to finish taking the previous one.
@@ -753,6 +970,7 @@ class _PlayerVolumeControlState extends ConsumerState<PlayerVolumeControl> {
           _dragValue != null) {
         return;
       }
+      if (!level.isFinite) return;
       final clamped = level.clamp(0.0, _maxVolume);
       if (clamped > 0) _lastNonZero = clamped;
       // The tap or drag release already drew its optimistic value. Only a
@@ -777,7 +995,24 @@ class _PlayerVolumeControlState extends ConsumerState<PlayerVolumeControl> {
       var next = value;
       while (true) {
         if (!mounted) return;
-        await ref.read(playerControllerProvider.notifier).setVolumeLevel(next);
+        try {
+          await ref
+              .read(playerControllerProvider.notifier)
+              .setVolumeLevel(next);
+        } catch (_) {
+          if (!mounted) return;
+          // A platform rejection belongs to just this value. Never discard a
+          // more recent adjustment (especially Mute) queued behind it.
+          if (_pendingLevel == null) {
+            setState(() => _dragValue = null);
+            unawaited(_refresh());
+            ref
+                .read(playerGestureHandlerProvider.notifier)
+                .showToast('تعذّر تغيير صوت الجهاز', Icons.error_outline);
+            return;
+          }
+        }
+        if (!mounted) return;
         final queued = _pendingLevel;
         if (queued == null) {
           if (_dragValue == null) unawaited(_refresh());
@@ -786,28 +1021,59 @@ class _PlayerVolumeControlState extends ConsumerState<PlayerVolumeControl> {
         _pendingLevel = null;
         next = queued;
       }
-    } catch (_) {
-      _pendingLevel = null;
-      if (!mounted) return;
-      setState(() => _dragValue = null);
-      unawaited(_refresh());
-      ref
-          .read(playerGestureHandlerProvider.notifier)
-          .showToast('تعذّر تغيير صوت الجهاز', Icons.error_outline);
     } finally {
       _committing = false;
     }
   }
 
-  void _toggleMute() {
-    final current = _dragValue ?? _volume ?? 1.0;
-    final target = current > 0 ? 0.0 : _lastNonZero;
+  double get _level => _dragValue ?? _volume ?? 1.0;
+
+  void _toggleMute() => _setLevel(_level > 0 ? 0.0 : _lastNonZero);
+
+  void _setLevel(double value, {bool dragging = false}) {
+    final level = value.clamp(0.0, _maxVolume);
+    if ((_dragValue ?? _volume) == level) return;
     setState(() {
-      _volume = target;
+      if (dragging) {
+        _dragValue = level;
+      } else {
+        _volume = level;
+        if (level > 0) _lastNonZero = level;
+        _dragValue = null;
+      }
+    });
+    unawaited(_commit(level));
+  }
+
+  void _finishDrag() {
+    // The last pointer update may have arrived after the most recent paint.
+    // The sound has already followed it: reconcile, never write it again.
+    final level = _dragValue;
+    if (level == null) return;
+    setState(() {
+      _volume = level;
+      if (level > 0) _lastNonZero = level;
       _dragValue = null;
     });
-    unawaited(_commit(target));
+    if (!_committing) unawaited(_refresh());
   }
+
+  KeyEventResult _trackKey(FocusNode _, KeyEvent event) {
+    final value = switch (event.logicalKey) {
+      LogicalKeyboardKey.arrowRight ||
+      LogicalKeyboardKey.arrowUp => _level + .05,
+      LogicalKeyboardKey.arrowLeft ||
+      LogicalKeyboardKey.arrowDown => _level - .05,
+      LogicalKeyboardKey.home => 0.0,
+      LogicalKeyboardKey.end => _maxVolume,
+      _ => null,
+    };
+    if (value == null) return KeyEventResult.ignored;
+    if (event is KeyDownEvent || event is KeyRepeatEvent) _setLevel(value);
+    return KeyEventResult.handled;
+  }
+
+  static String _percentage(double level) => '${(level * 100).round()}%';
 
   IconData _iconFor(double value) =>
       value <= 0.0 ? LucideIcons200.volumeX : LucideIcons200.volume2;
@@ -864,6 +1130,9 @@ class _PlayerVolumeControlState extends ConsumerState<PlayerVolumeControl> {
       if (_dragValue != null) return; // don't fight an active drag
       if (!next.showOSD || next.osdValue == null) return;
       if (!_volumeOsdIcons.contains(next.osdIcon)) return;
+      // A hardware key can report a fresher level while the initial read
+      // (or a previous write's readback) is still crossing the platform.
+      _refreshSerial++;
       final clamped = next.osdValue!.clamp(0.0, _maxVolume);
       if (clamped == _volume) return;
       setState(() {
@@ -883,36 +1152,56 @@ class _PlayerVolumeControlState extends ConsumerState<PlayerVolumeControl> {
       children: [
         PlayerIconButton(
           icon: _iconFor(display),
-          tooltip: appText(context, english: 'Mute', arabic: 'كتم الصوت'),
+          tooltip: display == 0
+              ? appText(context, english: 'Unmute', arabic: 'إلغاء كتم الصوت')
+              : appText(context, english: 'Mute', arabic: 'كتم الصوت'),
           onPressed: _toggleMute,
         ),
-        // Held left to right so the track fills away from the speaker in
-        // Arabic too, the way a level reads.
+        // A volume level always increases toward the right. Focus owns
+        // arrows here; they must not bubble to the player's seek shortcuts.
         Directionality(
           textDirection: TextDirection.ltr,
-          child: Tooltip(
-            message: '${(display * 100).round()}%',
-            child: _VolumeTrack(
-              fraction: _fractionFor(display, maxVolume),
-              boostFraction: maxVolume > 1.0 ? _normalFraction : 1.0,
-              boostColor: _boostColor(display, maxVolume),
-              boosting: display > 1.0,
-              onFraction: (fraction) {
-                final value = _valueFor(fraction, maxVolume);
-                setState(() => _dragValue = value);
-                // The sound follows the pointer rather than waiting for it to
-                // be let go.
-                unawaited(_commit(value));
-              },
-              onFractionEnd: (fraction) {
-                final value = _valueFor(fraction, maxVolume);
-                setState(() {
-                  _volume = value;
-                  if (value > 0) _lastNonZero = value;
-                  _dragValue = null;
-                });
-                unawaited(_commit(value));
-              },
+          child: Focus(
+            onFocusChange: (focused) => setState(() => _trackFocused = focused),
+            onKeyEvent: _trackKey,
+            child: Semantics(
+              container: true,
+              excludeSemantics: true,
+              slider: true,
+              label: 'مستوى الصوت',
+              textDirection: TextDirection.rtl,
+              value: _percentage(display),
+              increasedValue: display < maxVolume
+                  ? _percentage((display + .05).clamp(0.0, maxVolume))
+                  : null,
+              decreasedValue: display > 0
+                  ? _percentage((display - .05).clamp(0.0, maxVolume))
+                  : null,
+              onIncrease: display < maxVolume
+                  ? () => _setLevel(_level + .05)
+                  : null,
+              onDecrease: display > 0 ? () => _setLevel(_level - .05) : null,
+              child: Tooltip(
+                message: _percentage(display),
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(8),
+                    border: _trackFocused
+                        ? Border.all(color: Colors.white, width: 2)
+                        : null,
+                  ),
+                  child: _VolumeTrack(
+                    fraction: _fractionFor(display, maxVolume),
+                    boostFraction: maxVolume > 1.0 ? _normalFraction : 1.0,
+                    boostColor: _boostColor(display, maxVolume),
+                    boosting: display > 1.0,
+                    onTap: (f) => _setLevel(_valueFor(f, maxVolume)),
+                    onDrag: (f) =>
+                        _setLevel(_valueFor(f, maxVolume), dragging: true),
+                    onDragEnd: _finishDrag,
+                  ),
+                ),
+              ),
             ),
           ),
         ),
@@ -933,14 +1222,59 @@ class _PlayerVolumeControlState extends ConsumerState<PlayerVolumeControl> {
 }
 
 class _PlayerSpinner extends StatelessWidget {
-  const _PlayerSpinner();
+  const _PlayerSpinner({required this.bare});
+
+  final bool bare;
 
   @override
   Widget build(BuildContext context) {
-    return const SizedBox(
-      width: 42,
-      height: 42,
-      child: CircularProgressIndicator(color: Colors.white, strokeWidth: 3.5),
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    // The same spinner can live in the touch Play/Pause button or in
+    // the standalone overlay. Announce the stall in either location without
+    // borrowing or replacing the surrounding transport action.
+    return Semantics(
+      container: true,
+      excludeSemantics: true,
+      liveRegion: true,
+      textDirection: appUsesEnglish(context)
+          ? TextDirection.ltr
+          : TextDirection.rtl,
+      label: appText(
+        context,
+        english: 'Buffering',
+        arabic: 'جارٍ التخزين المؤقت',
+      ),
+      child: SizedBox.square(
+        dimension: 42,
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            // Only the standalone player uses a contrast plate. Episode
+            // playback leaves the picture visible through the ring.
+            color: bare ? null : const Color(0xB8000000),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.all(6),
+            child: reduceMotion
+                ? const Icon(
+                    Icons.hourglass_empty_rounded,
+                    size: 24,
+                    color: Colors.white,
+                    shadows: HotstarPlayerStyle.glyphShadows,
+                  )
+                // Keep the touch ring mounted through a hide/show cycle.
+                // After fade-out the standalone indicator owns the stall;
+                // resume this ring's original phase on the first visible tick.
+                : TickerMode(
+                    enabled: _PlayerChromeActivity.enabledOf(context),
+                    child: const CircularProgressIndicator(
+                      color: Colors.white,
+                      strokeWidth: 3.5,
+                    ),
+                  ),
+          ),
+        ),
+      ),
     );
   }
 }
@@ -955,10 +1289,13 @@ class PlayerBufferingIndicator extends StatelessWidget {
   /// stall is easy to miss.
   final bool isTouch;
 
+  final bool bareSpinner;
+
   const PlayerBufferingIndicator({
     super.key,
     this.isVisible = false,
     this.isTouch = false,
+    this.bareSpinner = false,
   });
 
   @override
@@ -979,11 +1316,17 @@ class PlayerBufferingIndicator extends StatelessWidget {
         // While the blocking loading UI is up, defer to it.
         if (isLoading) return const SizedBox.shrink();
 
-        return const IgnorePointer(child: Center(child: _PlayerSpinner()));
+        return IgnorePointer(
+          child: Center(child: _PlayerSpinner(bare: bareSpinner)),
+        );
       },
     );
   }
 }
+
+// A logical interval is independent of the current viewport. Seams, like
+// pointer coordinates, are always measured in logical pixels after projection.
+typedef _TrackSpan = ({_TrackInterval source, double start, double end});
 
 class _TrackInterval {
   final double start;
@@ -995,6 +1338,21 @@ class _TrackInterval {
     required this.end,
     required this.isSkipSegment,
   });
+
+  // Adjacent intervals each yield one logical pixel to the seam.
+  double get leftInset => start > 0 ? 1 : 0;
+  double get rightInset => end < 1 ? 1 : 0;
+
+  double filledWidth(double fraction, double width) {
+    if (start == 0 && end == 1) return fraction * width;
+    if (fraction <= start) return 0;
+    if (fraction >= end) return width;
+    // The local width already excludes the seam. Project the clock
+    // through the whole interval before trimming the leading pixel.
+    final relative = (fraction - start) / (end - start);
+    final fullWidth = width + leftInset + rightInset;
+    return (relative * fullWidth - leftInset).clamp(0.0, width);
+  }
 }
 
 class _SeekBar extends StatefulWidget {
@@ -1008,12 +1366,19 @@ class _SeekBar extends StatefulWidget {
   final VoidCallback? onArrowUp;
   final VoidCallback? onArrowDown;
   final bool canSeek;
+  final bool focusable;
+  final bool edgeAligned;
+  final int gestureRevision;
+  final VoidCallback onChangeCancel;
   final List<SkipSegment> skipSegments;
   final ValueChanged<double>? onChanged;
   final ValueChanged<double>? onChangeStart;
   final ValueChanged<double>? onChangeEnd;
 
   const _SeekBar({
+    super.key,
+    required this.focusable,
+    required this.edgeAligned,
     required this.signals,
     required this.fixedValue,
     required this.durationMs,
@@ -1024,6 +1389,8 @@ class _SeekBar extends StatefulWidget {
     this.onArrowUp,
     this.onArrowDown,
     required this.canSeek,
+    required this.gestureRevision,
+    required this.onChangeCancel,
     required this.skipSegments,
     this.onChanged,
     this.onChangeStart,
@@ -1036,13 +1403,12 @@ class _SeekBar extends StatefulWidget {
         max,
       );
 
-  _TrackMotion motion(double width) => (
+  _TrackMotion get motion => (
     signals: signals,
     fixedValue: fixedValue,
     min: min,
     max: max,
     durationMs: durationMs,
-    width: width,
   );
 
   @override
@@ -1050,7 +1416,10 @@ class _SeekBar extends StatefulWidget {
 }
 
 class _SeekBarState extends State<_SeekBar> with DpadSliderLifecycle<_SeekBar> {
+  static const double _edgeRailHeight = 4;
+
   bool _isDragging = false;
+  bool _pointerDragging = false;
   double? _pendingDpadSeek;
   PlaybackChromeDeadline? _dpadCommit;
 
@@ -1062,6 +1431,7 @@ class _SeekBarState extends State<_SeekBar> with DpadSliderLifecycle<_SeekBar> {
   FocusNode? get suppliedSliderFocusNode => widget.focusNode;
 
   void _handleDpadSeek(double newValue) {
+    if (_pointerDragging) return;
     if (!_isDragging) {
       setState(() {
         _isDragging = true;
@@ -1078,16 +1448,44 @@ class _SeekBarState extends State<_SeekBar> with DpadSliderLifecycle<_SeekBar> {
   }
 
   void _commitDpadSeek() {
-    final value = _pendingDpadSeek!;
+    final value = _pendingDpadSeek;
     _pendingDpadSeek = null;
-    widget.onChangeEnd?.call(value);
+    if (value != null && widget.canSeek) widget.onChangeEnd?.call(value);
     setState(() => _isDragging = false);
+  }
+
+  void _cancelDpadCommit() {
+    _dpadCommit?.cancel();
+    _pendingDpadSeek = null;
+  }
+
+  @override
+  void didUpdateWidget(_SeekBar oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.gestureRevision != widget.gestureRevision ||
+        oldWidget.canSeek && !widget.canSeek) {
+      _cancelDpadCommit();
+      _isDragging = false;
+      _pointerDragging = false;
+      _lastDragValue = null;
+      _hoverX = 0;
+    }
   }
 
   @override
   void dispose() {
     _dpadCommit?.cancel();
     super.dispose();
+  }
+
+  void _cancelPointerDrag() {
+    if (!_pointerDragging) return;
+    setState(() {
+      _isDragging = false;
+      _pointerDragging = false;
+    });
+    _lastDragValue = null;
+    widget.onChangeCancel();
   }
 
   double _getValueFromOffset(double localX, double trackWidth) {
@@ -1100,44 +1498,41 @@ class _SeekBarState extends State<_SeekBar> with DpadSliderLifecycle<_SeekBar> {
     List<SkipSegment> segments,
     double min,
     double max,
-    double width,
     List<_TrackInterval> intervals,
-  })? _trackIntervals;
+  })?
+  _trackIntervals;
 
-  List<_TrackInterval> _visualIntervals(double trackWidth) {
+  List<_TrackInterval> _logicalIntervals() {
     final cached = _trackIntervals;
     if (cached != null &&
         identical(cached.segments, widget.skipSegments) &&
         cached.min == widget.min &&
-        cached.max == widget.max &&
-        cached.width == trackWidth) {
+        cached.max == widget.max) {
       return cached.intervals;
     }
 
-    // Calculate track intervals based on skip segments
+    // Merge and sort once per source or duration, not once per width.
     final List<_TrackInterval> intervals = [];
     if (widget.max <= widget.min || widget.skipSegments.isEmpty) {
-      intervals.add(
-        _TrackInterval(
-          start: 0.0,
-          end: trackWidth,
-          isSkipSegment: false,
-        ),
-      );
+      intervals.add(_TrackInterval(start: 0.0, end: 1.0, isSkipSegment: false));
     } else {
       final List<_TrackInterval> rawIntervals = [];
       for (final seg in widget.skipSegments) {
         final double startMs = seg.startTime * 1000.0;
         final double endMs = seg.endTime * 1000.0;
-        final double startRatio = (startMs / (widget.max - widget.min))
-            .clamp(0.0, 1.0);
-        final double endRatio = (endMs / (widget.max - widget.min))
-            .clamp(0.0, 1.0);
+        final double startRatio = (startMs / (widget.max - widget.min)).clamp(
+          0.0,
+          1.0,
+        );
+        final double endRatio = (endMs / (widget.max - widget.min)).clamp(
+          0.0,
+          1.0,
+        );
         if (startRatio < endRatio) {
           rawIntervals.add(
             _TrackInterval(
-              start: startRatio * trackWidth,
-              end: endRatio * trackWidth,
+              start: startRatio,
+              end: endRatio,
               isSkipSegment: true,
             ),
           );
@@ -1157,48 +1552,18 @@ class _SeekBarState extends State<_SeekBar> with DpadSliderLifecycle<_SeekBar> {
             ),
           );
         }
-        final double segStart = seg.start.clamp(currentX, trackWidth);
-        final double segEnd = seg.end.clamp(segStart, trackWidth);
+        final double segStart = seg.start.clamp(currentX, 1.0);
+        final double segEnd = seg.end.clamp(segStart, 1.0);
         if (segStart < segEnd) {
           intervals.add(
-            _TrackInterval(
-              start: segStart,
-              end: segEnd,
-              isSkipSegment: true,
-            ),
+            _TrackInterval(start: segStart, end: segEnd, isSkipSegment: true),
           );
           currentX = segEnd;
         }
       }
-      if (currentX < trackWidth) {
+      if (currentX < 1.0) {
         intervals.add(
-          _TrackInterval(
-            start: currentX,
-            end: trackWidth,
-            isSkipSegment: false,
-          ),
-        );
-      }
-    }
-
-    // Adjust intervals to introduce a 2px visual gap (seam)
-    final List<_TrackInterval> visualIntervals = [];
-    for (final interval in intervals) {
-      double start = interval.start;
-      double end = interval.end;
-      if (start > 0.0) {
-        start += 1.0;
-      }
-      if (end < trackWidth) {
-        end -= 1.0;
-      }
-      if (start < end) {
-        visualIntervals.add(
-          _TrackInterval(
-            start: start,
-            end: end,
-            isSkipSegment: interval.isSkipSegment,
-          ),
+          _TrackInterval(start: currentX, end: 1.0, isSkipSegment: false),
         );
       }
     }
@@ -1207,74 +1572,110 @@ class _SeekBarState extends State<_SeekBar> with DpadSliderLifecycle<_SeekBar> {
       segments: widget.skipSegments,
       min: widget.min,
       max: widget.max,
-      width: trackWidth,
-      intervals: visualIntervals,
+      intervals: intervals,
     );
-    return visualIntervals;
+    return intervals;
+  }
+
+  ({List<_TrackInterval> source, double width, List<_TrackSpan> spans})?
+  _projection;
+
+  List<_TrackSpan> _visualIntervals(double width) {
+    final source = _logicalIntervals();
+    final previous = _projection;
+    if (previous != null &&
+        identical(previous.source, source) &&
+        previous.width == width) {
+      return previous.spans;
+    }
+    final spans = <_TrackSpan>[];
+    for (final interval in source) {
+      final start = interval.start * width + interval.leftInset;
+      final end = interval.end * width - interval.rightInset;
+      if (start < end) spans.add((source: interval, start: start, end: end));
+    }
+    _projection = (source: source, width: width, spans: spans);
+    return spans;
+  }
+
+  // A segment narrower than its two seams can disappear on resize.
+  // Retain the slots only when every visible segment is still the same.
+  static bool _sameIntervals(List<_TrackSpan> a, List<_TrackSpan> b) {
+    if (identical(a, b)) return true;
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (!identical(a[i].source, b[i].source)) return false;
+    }
+    return true;
   }
 
   _SeekTrackLayers? _lastTrackLayers;
 
   _SeekTrackLayers _trackLayers(
-    List<_TrackInterval> intervals,
+    List<_TrackSpan> intervals,
     _TrackMotion motion,
     int hoveredIndex,
     Color accent,
   ) {
     final previous = _lastTrackLayers;
-    // Moving the marker inside one interval does not change any track layer.
-    // The same cached extent still reads live positions from its signals.
     if (previous != null &&
         previous.extent.motion == motion &&
-        identical(previous.intervals, intervals) &&
         previous.hoveredIndex == hoveredIndex &&
-        previous.accent == accent) {
+        previous.accent == accent &&
+        previous.edgeAligned == widget.edgeAligned &&
+        _sameIntervals(previous.intervals, intervals)) {
       return previous;
     }
-
     final extent = previous != null && previous.extent.motion == motion
         ? previous.extent
         : _TrackExtentCache(motion);
-    double height(int i) => i == hoveredIndex ? 7.0 : 5.0;
-    final children = [
-      for (var i = 0; i < intervals.length; i++)
-        _buildIntervalBackground(intervals[i], height(i)),
-      for (final buffered in const [true, false])
-        for (var i = 0; i < intervals.length; i++)
-          _buildIntervalFill(
-            intervals[i],
-            extent,
-            height(i),
-            accent,
-            buffered: buffered,
+    final children = <LayoutId>[];
+    // Keep this paint order: backgrounds first, then buffered and played.
+    for (final layer in _TrackLayer.values) {
+      for (var i = 0; i < intervals.length; i++) {
+        final source = intervals[i].source;
+        final height = widget.edgeAligned
+            ? _edgeRailHeight
+            : (i == hoveredIndex ? 7.0 : 5.0);
+        children.add(
+          LayoutId(
+            id: children.length,
+            child: layer == _TrackLayer.background
+                ? _buildIntervalBackground(source, height)
+                : _buildIntervalFill(
+                    source,
+                    extent,
+                    height,
+                    accent,
+                    buffered: layer == _TrackLayer.buffered,
+                  ),
           ),
-    ];
+        );
+      }
+    }
     return _lastTrackLayers = (
       extent: extent,
       intervals: intervals,
       hoveredIndex: hoveredIndex,
       accent: accent,
+      edgeAligned: widget.edgeAligned,
       children: children,
     );
   }
 
   Widget _buildIntervalBackground(_TrackInterval interval, double height) =>
-      Positioned(
-        left: interval.start,
-        width: interval.end - interval.start,
-        child: Align(
-          alignment: Alignment.center,
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 150),
-            curve: const Cubic(0.4, 0.0, 0.2, 1.0),
-            height: height,
-            width: double.infinity,
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(4.0),
-              color: interval.isSkipSegment
-                  ? HotstarPlayerStyle.skipSegment.withValues(alpha: 0.35)
-                  : const Color(0x4DCFDEF6), // rgba(207, 222, 246, 0.30)
-            ),
+      Align(
+        alignment: Alignment.center,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 150),
+          curve: const Cubic(0.4, 0.0, 0.2, 1.0),
+          height: height,
+          width: double.infinity,
+          decoration: BoxDecoration(
+            borderRadius: widget.edgeAligned ? null : BorderRadius.circular(4),
+            color: interval.isSkipSegment
+                ? HotstarPlayerStyle.skipSegment.withValues(alpha: 0.35)
+                : const Color(0x4DCFDEF6), // rgba(207, 222, 246, 0.30)
           ),
         ),
       );
@@ -1304,37 +1705,26 @@ class _SeekBarState extends State<_SeekBar> with DpadSliderLifecycle<_SeekBar> {
   Widget build(BuildContext context) {
     return Focus(
       focusNode: sliderNode,
-      canRequestFocus: widget.canSeek,
-      skipTraversal: !widget.canSeek,
+      canRequestFocus: widget.focusable,
+      skipTraversal: !widget.focusable,
       onKeyEvent: (node, event) {
-        if (!widget.canSeek) return KeyEventResult.ignored;
+        if (!widget.focusable) return KeyEventResult.ignored;
         if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
           return KeyEventResult.ignored;
         }
 
         final logicalKey = event.logicalKey;
 
-        // Left arrow: decrease value
-        if (logicalKey == LogicalKeyboardKey.arrowLeft) {
-          final newValue = (widget.value - widget.step).clamp(
-            widget.min,
-            widget.max,
-          );
-          if (newValue != widget.value) {
-            _handleDpadSeek(newValue);
-          }
-          return KeyEventResult.handled;
-        }
-
-        // Right arrow: increase value
-        if (logicalKey == LogicalKeyboardKey.arrowRight) {
-          final newValue = (widget.value + widget.step).clamp(
-            widget.min,
-            widget.max,
-          );
-          if (newValue != widget.value) {
-            _handleDpadSeek(newValue);
-          }
+        // A second key press can arrive before the first preview has
+        // rebuilt. Accumulate from the pending request, not the last paint.
+        if (logicalKey == LogicalKeyboardKey.arrowLeft ||
+            logicalKey == LogicalKeyboardKey.arrowRight) {
+          final current = _pendingDpadSeek ?? widget.value;
+          final step = logicalKey == LogicalKeyboardKey.arrowRight
+              ? widget.step
+              : -widget.step;
+          final next = (current + step).clamp(widget.min, widget.max);
+          if (next != current) _handleDpadSeek(next);
           return KeyEventResult.handled;
         }
 
@@ -1367,19 +1757,23 @@ class _SeekBarState extends State<_SeekBar> with DpadSliderLifecycle<_SeekBar> {
         return KeyEventResult.ignored;
       },
       child: Container(
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(24),
-          border: sliderFocused
-              ? Border.all(
-                  color: Theme.of(context).colorScheme.primary,
-                  width: 2,
-                )
-              : Border.all(color: Colors.transparent, width: 2),
-        ),
-        padding: EdgeInsets.symmetric(
-          horizontal: sliderFocused ? 6.0 : 8.0,
-          vertical: sliderFocused ? 2.0 : 4.0,
-        ),
+        decoration: widget.edgeAligned
+            ? null
+            : BoxDecoration(
+                borderRadius: BorderRadius.circular(24),
+                border: sliderFocused
+                    ? Border.all(
+                        color: Theme.of(context).colorScheme.primary,
+                        width: 2,
+                      )
+                    : Border.all(color: Colors.transparent, width: 2),
+              ),
+        padding: widget.edgeAligned
+            ? null
+            : EdgeInsets.symmetric(
+                horizontal: sliderFocused ? 6.0 : 8.0,
+                vertical: sliderFocused ? 2.0 : 4.0,
+              ),
         child: LayoutBuilder(
           builder: (context, constraints) {
             final trackWidth = constraints.maxWidth;
@@ -1392,7 +1786,7 @@ class _SeekBarState extends State<_SeekBar> with DpadSliderLifecycle<_SeekBar> {
                 : -1;
             final layers = _trackLayers(
               visualIntervals,
-              widget.motion(trackWidth),
+              widget.motion,
               hoveredIntervalIndex,
               Theme.of(context).colorScheme.primary,
             );
@@ -1451,8 +1845,10 @@ class _SeekBarState extends State<_SeekBar> with DpadSliderLifecycle<_SeekBar> {
                 behavior: HitTestBehavior.opaque,
                 onHorizontalDragStart: widget.canSeek
                     ? (details) {
+                        _cancelDpadCommit();
                         setState(() {
                           _isDragging = true;
+                          _pointerDragging = true;
                           _hoverX = details.localPosition.dx;
                         });
                         final val = _getValueFromOffset(
@@ -1465,6 +1861,7 @@ class _SeekBarState extends State<_SeekBar> with DpadSliderLifecycle<_SeekBar> {
                     : null,
                 onHorizontalDragUpdate: widget.canSeek
                     ? (details) {
+                        if (!_pointerDragging) return;
                         setState(() {
                           _hoverX = details.localPosition.dx;
                         });
@@ -1478,16 +1875,26 @@ class _SeekBarState extends State<_SeekBar> with DpadSliderLifecycle<_SeekBar> {
                     : null,
                 onHorizontalDragEnd: widget.canSeek
                     ? (details) {
+                        if (!_pointerDragging) return;
                         setState(() {
                           _isDragging = false;
+                          _pointerDragging = false;
                         });
                         widget.onChangeEnd?.call(
                           _lastDragValue ?? widget.value,
                         );
+                        _lastDragValue = null;
                       }
                     : null,
-                onTapDown: widget.canSeek
+                onHorizontalDragCancel: widget.canSeek
+                    ? _cancelPointerDrag
+                    : null,
+                onTapUp: widget.canSeek
                     ? (details) {
+                        if (_pendingDpadSeek != null) {
+                          _cancelDpadCommit();
+                          setState(() => _isDragging = false);
+                        }
                         final val = _getValueFromOffset(
                           details.localPosition.dx,
                           trackWidth,
@@ -1497,120 +1904,147 @@ class _SeekBarState extends State<_SeekBar> with DpadSliderLifecycle<_SeekBar> {
                         widget.onChangeEnd?.call(val);
                       }
                     : null,
-                child: Container(
-                  height: 36.0,
-                  width: double.infinity,
-                  padding: const EdgeInsets.symmetric(vertical: 12.0),
-                  child: Stack(
-                    alignment: Alignment.centerLeft,
-                    clipBehavior: Clip.none,
-                    children: [
-                      ...layers.children,
+                child: Listener(
+                  behavior: HitTestBehavior.translucent,
+                  // Raw cancel fires before the ancestor drag recognizer,
+                  // which can otherwise report end for an already-won drag.
+                  onPointerCancel: (_) => _cancelPointerDrag(),
+                  child: Container(
+                    width: double.infinity,
+                    padding: widget.edgeAligned
+                        ? null
+                        : const EdgeInsets.symmetric(vertical: 12),
+                    child: CustomMultiChildLayout(
+                      delegate: _SeekLayout(
+                        visualIntervals,
+                        hoverX: _hoverX,
+                        edgeHeight: widget.edgeAligned ? _edgeRailHeight : null,
+                      ),
+                      children: [
+                        ...layers.children,
 
-                      // 3.5 Hover Vertical Line (only when hovered and not dragging)
-                      if (_isTrackHovered && !_isDragging)
-                        (() {
-                          final height = hoveredIntervalIndex == -1
-                              ? 8.0
-                              : 7.0;
+                        // 3.5 Hover Vertical Line (only when hovered and not dragging)
+                        if (_isTrackHovered && !_isDragging)
+                          (() {
+                            final height = hoveredIntervalIndex == -1
+                                ? 8.0
+                                : 7.0;
 
-                          return Positioned(
-                            left: _hoverX,
-                            child: FractionalTranslation(
-                              translation: const Offset(-0.5, 0.0),
-                              child: Align(
-                                alignment: Alignment.center,
-                                child: Container(
-                                  width: 1.5,
-                                  height: height,
-                                  color: Colors.white,
-                                ),
-                              ),
-                            ),
-                          );
-                        }()),
-
-                      // 3.6 Hover/Drag Timestamp Tooltip (visible on hover and during active drag)
-                      if (_isTrackHovered || _isDragging)
-                        (() {
-                          final double tooltipPositionX =
-                              (_isDragging && _hoverX == 0.0)
-                              ? extent.value(buffered: false)
-                              : _hoverX;
-
-                          return Positioned(
-                            left: tooltipPositionX.clamp(
-                              20.0,
-                              trackWidth - 20.0,
-                            ),
-                            top: -38.0, // Float higher above the seek bar
-                            child: FractionalTranslation(
-                              translation: const Offset(-0.5, 0.0),
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 10.0,
-                                  vertical: 5.0,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: const Color(
-                                    0xE61A1A1A,
-                                  ), // rgba(26, 26, 26, 0.9) - dark grey
-                                  borderRadius: BorderRadius.circular(
-                                    16.0,
-                                  ), // Pill shape
-                                  border: Border.all(
-                                    color: Colors.white.withValues(alpha: 0.15),
-                                    width: 0.5,
-                                  ),
-                                  boxShadow: [
-                                    BoxShadow(
-                                      color: Colors.black.withValues(
-                                        alpha: 0.25,
-                                      ),
-                                      blurRadius: 4.0,
-                                      offset: const Offset(0.0, 2.0),
-                                    ),
-                                  ],
-                                ),
-                                child: _tooltipTime(
-                                  _getValueFromOffset(
-                                    tooltipPositionX,
-                                    trackWidth,
-                                  ),
-                                ),
-                              ),
-                            ),
-                          );
-                        }()),
-
-                      // The thumb also follows the clock in paint. Its
-                      // independently animated hover/focus size is unchanged.
-                      if (widget.canSeek)
-                        Positioned(
-                          left: 0,
-                          child: IgnorePointer(
-                            child: _PlayheadOffset(
-                              extent: extent,
+                            return LayoutId(
+                              id: _SeekOverlay.marker,
                               child: FractionalTranslation(
                                 translation: const Offset(-0.5, 0.0),
-                                child: AnimatedContainer(
-                                  duration: const Duration(milliseconds: 150),
-                                  curve: const Cubic(0.4, 0.0, 0.2, 1.0),
-                                  width: thumbWidth,
-                                  height: thumbHeight,
+                                child: Align(
+                                  alignment: Alignment.center,
+                                  child: Container(
+                                    width: 1.5,
+                                    height: height,
+                                    color: Colors.white,
+                                  ),
+                                ),
+                              ),
+                            );
+                          }()),
+
+                        // 3.6 Hover/Drag Timestamp Tooltip (visible on hover and during active drag)
+                        if (_isTrackHovered || _isDragging)
+                          (() {
+                            final x =
+                                (_pendingDpadSeek == null
+                                        ? _hoverX
+                                        : extent.fraction(buffered: false) *
+                                              trackWidth)
+                                    .clamp(0.0, trackWidth);
+                            final fraction = trackWidth == 0
+                                ? 0.0
+                                : x / trackWidth;
+                            final time =
+                                _pendingDpadSeek?.clamp(
+                                  widget.min,
+                                  widget.max,
+                                ) ??
+                                _getValueFromOffset(x, trackWidth);
+                            // The old fixed 20px margin could not contain a
+                            // long clock and inverted on a tiny viewport.
+                            // Place the complete pill above the track and
+                            // let its own width determine both endpoints.
+                            return LayoutId(
+                              id: _SeekOverlay.time,
+                              child: Align(
+                                heightFactor: 1,
+                                alignment: Alignment(fraction * 2 - 1, 0),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10.0,
+                                    vertical: 5.0,
+                                  ),
                                   decoration: BoxDecoration(
-                                    color: Theme.of(context).colorScheme.primary
-                                        .withValues(alpha: thumbOpacity),
+                                    color: const Color(
+                                      0xE61A1A1A,
+                                    ), // rgba(26, 26, 26, 0.9) - dark grey
                                     borderRadius: BorderRadius.circular(
-                                      thumbRadius,
+                                      16.0,
+                                    ), // Pill shape
+                                    border: Border.all(
+                                      color: Colors.white.withValues(
+                                        alpha: 0.15,
+                                      ),
+                                      width: 0.5,
+                                    ),
+                                    boxShadow: [
+                                      BoxShadow(
+                                        color: Colors.black.withValues(
+                                          alpha: 0.25,
+                                        ),
+                                        blurRadius: 4.0,
+                                        offset: const Offset(0.0, 2.0),
+                                      ),
+                                    ],
+                                  ),
+                                  child: FittedBox(
+                                    fit: BoxFit.scaleDown,
+                                    child: _tooltipTime(time),
+                                  ),
+                                ),
+                              ),
+                            );
+                          }()),
+
+                        // The thumb also follows the clock in paint. Its
+                        // independently animated hover/focus size is unchanged.
+                        if (widget.canSeek)
+                          LayoutId(
+                            id: _SeekOverlay.thumb,
+                            child: IgnorePointer(
+                              child: _PlayheadOffset(
+                                extent: extent,
+                                trackWidth: trackWidth,
+                                child: FractionalTranslation(
+                                  translation: Offset(
+                                    -0.5,
+                                    widget.edgeAligned ? 0.5 : 0,
+                                  ),
+                                  child: AnimatedContainer(
+                                    duration: const Duration(milliseconds: 150),
+                                    curve: const Cubic(0.4, 0.0, 0.2, 1.0),
+                                    width: thumbWidth,
+                                    height: thumbHeight,
+                                    decoration: BoxDecoration(
+                                      color: Theme.of(context)
+                                          .colorScheme
+                                          .primary
+                                          .withValues(alpha: thumbOpacity),
+                                      borderRadius: BorderRadius.circular(
+                                        thumbRadius,
+                                      ),
                                     ),
                                   ),
                                 ),
                               ),
                             ),
                           ),
-                        ),
-                    ],
+                      ],
+                    ),
                   ),
                 ),
               ),
@@ -1628,29 +2062,26 @@ class _SeekBarState extends State<_SeekBar> with DpadSliderLifecycle<_SeekBar> {
     Color accent, {
     required bool buffered,
   }) {
-    return Positioned(
-      left: interval.start,
-      width: interval.end - interval.start,
-      child: Align(
-        alignment: Alignment.center,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 150),
-          curve: const Cubic(0.4, 0.0, 0.2, 1.0),
-          height: height,
-          width: double.infinity,
-          child: ClipRRect(
-            clipper: _TimelineClipper(
-              extent,
-              interval.start,
-              buffered: buffered,
-            ),
-            child: ColoredBox(
-              color: buffered
-                  ? Colors.white.withValues(alpha: 0.25)
-                  : interval.isSkipSegment
-                  ? HotstarPlayerStyle.skipSegment
-                  : accent,
-            ),
+    return Align(
+      alignment: Alignment.center,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 150),
+        curve: const Cubic(0.4, 0.0, 0.2, 1.0),
+        height: height,
+        width: double.infinity,
+        child: ClipRRect(
+          clipper: _TimelineClipper(
+            extent,
+            interval,
+            buffered: buffered,
+            radius: widget.edgeAligned ? Radius.zero : const Radius.circular(4),
+          ),
+          child: ColoredBox(
+            color: buffered
+                ? Colors.white.withValues(alpha: 0.25)
+                : interval.isSkipSegment
+                ? HotstarPlayerStyle.skipSegment
+                : accent,
           ),
         ),
       ),
@@ -1658,22 +2089,71 @@ class _SeekBarState extends State<_SeekBar> with DpadSliderLifecycle<_SeekBar> {
   }
 }
 
+enum _TrackLayer { background, buffered, played }
+
+enum _SeekOverlay { marker, time, thumb }
+
+/// Keep layer slots mounted while fullscreen motion changes the track width.
+/// Animated rail heights still determine their own vertical placement.
+class _SeekLayout extends MultiChildLayoutDelegate {
+  _SeekLayout(this.spans, {required this.hoverX, required this.edgeHeight});
+
+  final List<_TrackSpan> spans;
+  final double hoverX;
+  final double? edgeHeight;
+
+  @override
+  void performLayout(Size size) {
+    void place(Object id, double left, {double? width, double? bottom}) {
+      final child = layoutChild(id, BoxConstraints.tightFor(width: width));
+      final top = bottom == null
+          ? (size.height - child.height) / 2
+          : size.height - bottom - child.height;
+      positionChild(id, Offset(left, top));
+    }
+
+    final edge = edgeHeight;
+    final bottom = edge == null ? null : 0.0;
+    var id = 0;
+    for (var i = 0; i < _TrackLayer.values.length; i++) {
+      for (final span in spans) {
+        place(id++, span.start, width: span.end - span.start, bottom: bottom);
+      }
+    }
+    if (hasChild(_SeekOverlay.marker)) {
+      place(_SeekOverlay.marker, hoverX, bottom: bottom);
+    }
+    if (hasChild(_SeekOverlay.time)) {
+      place(_SeekOverlay.time, 0, width: size.width, bottom: 20);
+    }
+    if (hasChild(_SeekOverlay.thumb)) {
+      place(_SeekOverlay.thumb, 0, bottom: edge == null ? null : edge / 2);
+    }
+  }
+
+  @override
+  bool shouldRelayout(_SeekLayout oldDelegate) =>
+      oldDelegate.spans != spans ||
+      oldDelegate.hoverX != hoverX ||
+      oldDelegate.edgeHeight != edgeHeight;
+}
+
 typedef _SeekTrackLayers = ({
   _TrackExtentCache extent,
-  List<_TrackInterval> intervals,
+  List<_TrackSpan> intervals,
   int hoveredIndex,
   Color accent,
-  List<Widget> children,
+  bool edgeAligned,
+  List<LayoutId> children,
 });
 
-/// Stable seek geometry; its signals change paint, not widget layout.
+/// Clock inputs do not change when the player grows or shrinks.
 typedef _TrackMotion = ({
   _ProgressSignals signals,
   double? fixedValue,
   double min,
   double max,
   double durationMs,
-  double width,
 });
 
 extension on _TrackMotion {
@@ -1699,46 +2179,48 @@ class _TrackExtentCache {
   double? _played;
   double _buffered = 0.0;
 
-  double value({required bool buffered}) {
+  double fraction({required bool buffered}) {
     if (buffered) {
       final buffer = liveBuffer;
       if (buffer == null) return 0.0;
       final ms = buffer.value.inMilliseconds;
       if (_bufferMs != ms) {
         _bufferMs = ms;
-        _buffered = _bufferExtent(ms);
+        _buffered = _bufferFraction(ms);
       }
       return _buffered;
     }
     final fixed = motion.fixedValue;
-    if (fixed != null) return _played ??= _playedExtent(fixed);
+    if (fixed != null) return _played ??= _playedFraction(fixed);
 
     final ms = motion.signals.position.value.inMilliseconds;
     if (_positionMs != ms) {
       _positionMs = ms;
-      _played = _playedExtent(ms);
+      _played = _playedFraction(ms);
     }
     return _played!;
   }
 
-  double _bufferExtent(int ms) =>
-      (ms / motion.durationMs).clamp(0.0, 1.0) * motion.width;
+  double _bufferFraction(int ms) => (ms / motion.durationMs).clamp(0.0, 1.0);
 
-  double _playedExtent(num ms) {
+  double _playedFraction(num ms) {
     final range = motion.max - motion.min;
-    return range > 0
-        ? ((ms - motion.min) / range).clamp(0.0, 1.0) * motion.width
-        : 0.0;
+    return range > 0 ? ((ms - motion.min) / range).clamp(0.0, 1.0) : 0.0;
   }
 }
 
 class _TimelineClipper extends CustomClipper<RRect> {
-  _TimelineClipper(this.extent, this.start, {required this.buffered})
-    : _signal = buffered ? extent.liveBuffer : extent.motion.livePlayhead;
+  _TimelineClipper(
+    this.extent,
+    this.interval, {
+    required this.buffered,
+    required this.radius,
+  }) : _signal = buffered ? extent.liveBuffer : extent.motion.livePlayhead;
 
   final _TrackExtentCache extent;
-  final double start;
+  final _TrackInterval interval;
   final bool buffered;
+  final Radius radius;
   final ValueListenable<Duration>? _signal;
   double? _laidOutWidth;
   double? _lastClipWidth;
@@ -1764,7 +2246,7 @@ class _TimelineClipper extends CustomClipper<RRect> {
   }
 
   double _clipWidth(double width) =>
-      (extent.value(buffered: buffered) - start).clamp(0.0, width);
+      interval.filledWidth(extent.fraction(buffered: buffered), width);
 
   void _onSample() {
     final laidOutWidth = _laidOutWidth;
@@ -1786,37 +2268,55 @@ class _TimelineClipper extends CustomClipper<RRect> {
     _lastClipWidth = width;
     return RRect.fromRectAndRadius(
       Rect.fromLTWH(0, 0, width, size.height),
-      const Radius.circular(4),
+      radius,
     );
   }
 
   @override
   bool shouldReclip(_TimelineClipper oldClipper) =>
       oldClipper.extent.motion != extent.motion ||
-      oldClipper.start != start ||
-      oldClipper.buffered != buffered;
+      oldClipper.interval != interval ||
+      oldClipper.buffered != buffered ||
+      oldClipper.radius != radius;
 }
 
 class _PlayheadOffset extends SingleChildRenderObjectWidget {
-  const _PlayheadOffset({required this.extent, required super.child});
+  const _PlayheadOffset({
+    required this.extent,
+    required this.trackWidth,
+    required super.child,
+  });
+
+  final double trackWidth;
 
   final _TrackExtentCache extent;
 
   @override
   _RenderPlayheadOffset createRenderObject(BuildContext context) =>
-      _RenderPlayheadOffset(extent);
+      _RenderPlayheadOffset(extent, trackWidth);
 
   @override
   void updateRenderObject(
     BuildContext context,
     _RenderPlayheadOffset renderObject,
-  ) => renderObject.extent = extent;
+  ) {
+    renderObject
+      ..extent = extent
+      ..trackWidth = trackWidth;
+  }
 }
 
 /// The thumb is decorative (the whole track handles pointer/keyboard input).
 /// Its translation cannot affect layout or hit testing.
 class _RenderPlayheadOffset extends RenderProxyBox {
-  _RenderPlayheadOffset(this._extent);
+  _RenderPlayheadOffset(this._extent, this._trackWidth);
+
+  double _trackWidth;
+  set trackWidth(double width) {
+    if (width == _trackWidth) return;
+    _trackWidth = width;
+    markNeedsPaint();
+  }
 
   _TrackExtentCache _extent;
   double? _paintedEdge;
@@ -1826,7 +2326,7 @@ class _RenderPlayheadOffset extends RenderProxyBox {
     // frame for another sample that cannot change its painted offset. Leave
     // the in-range path free of extra normalization work.
     final edge = _paintedEdge;
-    if (edge != null && edge == _extent.value(buffered: false)) return;
+    if (edge != null && edge == _extent.fraction(buffered: false)) return;
     markNeedsPaint();
   }
 
@@ -1861,8 +2361,9 @@ class _RenderPlayheadOffset extends RenderProxyBox {
   void paint(PaintingContext context, Offset offset) {
     final thumb = child;
     if (thumb == null) return;
-    final dx = _extent.value(buffered: false);
-    _paintedEdge = dx == 0.0 || dx == _extent.motion.width ? dx : null;
+    final fraction = _extent.fraction(buffered: false);
+    _paintedEdge = fraction == 0.0 || fraction == 1.0 ? fraction : null;
+    final dx = fraction * _trackWidth;
     context.paintChild(thumb, offset + Offset(dx, 0));
   }
 }
@@ -1879,8 +2380,9 @@ class _VolumeTrack extends StatelessWidget {
     required this.boostFraction,
     required this.boostColor,
     required this.boosting,
-    required this.onFraction,
-    required this.onFractionEnd,
+    required this.onTap,
+    required this.onDrag,
+    required this.onDragEnd,
   });
 
   final double fraction;
@@ -1889,8 +2391,9 @@ class _VolumeTrack extends StatelessWidget {
   final double boostFraction;
   final Color boostColor;
   final bool boosting;
-  final ValueChanged<double> onFraction;
-  final ValueChanged<double> onFractionEnd;
+  final ValueChanged<double> onTap;
+  final ValueChanged<double> onDrag;
+  final VoidCallback onDragEnd;
 
   static const double _width = 108;
   static const double _height = 8;
@@ -1908,13 +2411,16 @@ class _VolumeTrack extends StatelessWidget {
     // worth hitting without aiming.
     return SizedBox(
       width: _width,
-      height: _thumb + 12,
+      height: 44,
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
-        onTapDown: (details) => onFractionEnd(_at(details.localPosition.dx)),
+        onTapUp: (details) => onTap(_at(details.localPosition.dx)),
+        onHorizontalDragStart: (details) =>
+            onDrag(_at(details.localPosition.dx)),
         onHorizontalDragUpdate: (details) =>
-            onFraction(_at(details.localPosition.dx)),
-        onHorizontalDragEnd: (_) => onFractionEnd(fraction),
+            onDrag(_at(details.localPosition.dx)),
+        onHorizontalDragEnd: (_) => onDragEnd(),
+        onHorizontalDragCancel: onDragEnd,
         child: Stack(
           alignment: Alignment.centerLeft,
           clipBehavior: Clip.none,

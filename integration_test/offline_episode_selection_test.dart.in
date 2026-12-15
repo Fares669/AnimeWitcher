@@ -1,0 +1,16 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:integration_test/integration_test.dart';
+
+import '../test/support/offline_episode_journey.dart';
+
+void main() {
+  IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  testWidgets(
+    'a second offline episode selection supersedes the first pending file',
+    exerciseLatestOfflineEpisode,
+  );
+  testWidgets(
+    'a player route cannot start a pending episode while closing',
+    exerciseLeavePendingOfflineEpisode,
+  );
+}

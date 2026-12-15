@@ -10,10 +10,15 @@ bool mangaReaderShouldAdvancePastTransition({
   required double overscroll,
 }) => extentAfter <= 0.5 && overscroll > 0;
 
-/// The slim divider the scrolling readers leave between chapters instead of
-/// the full transition page: the finished chapter above, the next chapter
-/// below, and nothing to stop and tap — the readers advance on their own
-/// when this scrolls into view. Tapping the next chapter still works.
+enum MangaReaderChapterHandoffState { ready, loading, failed }
+
+// Keep chapter separators compact at ordinary type sizes. Readers using
+// large system type can scroll to see the full name, including its ending.
+bool _capChapterDividerName(BuildContext context) =>
+    MediaQuery.textScalerOf(context).scale(16) < 24;
+
+/// A short handoff inside the scrolling reader; advancing by scrolling does
+/// not require this button. If offered, the same action works by tap or key.
 class MangaReaderChapterDivider extends StatelessWidget {
   const MangaReaderChapterDivider({
     super.key,
@@ -21,16 +26,17 @@ class MangaReaderChapterDivider extends StatelessWidget {
     required this.nextChapter,
     required this.mangaName,
     this.onContinue,
+    this.handoff = MangaReaderChapterHandoffState.ready,
   });
-
   final MangaChapter currentChapter;
   final MangaChapter? nextChapter;
   final String mangaName;
   final VoidCallback? onContinue;
-
+  final MangaReaderChapterHandoffState handoff;
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final capName = _capChapterDividerName(context);
     return ColoredBox(
       color: theme.scaffoldBackgroundColor,
       child: Padding(
@@ -40,16 +46,20 @@ class MangaReaderChapterDivider extends StatelessWidget {
             constraints: const BoxConstraints(maxWidth: 420),
             child: Column(
               mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
+              children: [
                 Row(
-                  children: <Widget>[
+                  children: [
                     const Expanded(child: Divider()),
-                    Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 12),
-                      child: Text(
-                        'تم إكمال الفصل',
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: theme.colorScheme.onSurfaceVariant,
+                    Flexible(
+                      flex: 4,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                        child: Text(
+                          'تم إكمال الفصل',
+                          textAlign: TextAlign.center,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: theme.colorScheme.onSurfaceVariant,
+                          ),
                         ),
                       ),
                     ),
@@ -58,9 +68,9 @@ class MangaReaderChapterDivider extends StatelessWidget {
                 ),
                 const SizedBox(height: 8),
                 Text(
-                  currentChapter.name,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
+                  currentChapter.displayName,
+                  maxLines: capName ? 2 : null,
+                  overflow: capName ? TextOverflow.ellipsis : TextOverflow.clip,
                   textAlign: TextAlign.center,
                   style: theme.textTheme.titleSmall?.copyWith(
                     fontWeight: FontWeight.w600,
@@ -75,8 +85,21 @@ class MangaReaderChapterDivider extends StatelessWidget {
                   color: theme.colorScheme.onSurfaceVariant,
                 ),
                 const SizedBox(height: 6),
-                if (nextChapter != null)
-                  _nextCard(context)
+                if (nextChapter case final next?)
+                  if (handoff == MangaReaderChapterHandoffState.ready &&
+                      onContinue == null)
+                    _ChapterCard(chapter: next, primary: true, compact: true)
+                  else
+                    _ChapterHandoffCard(
+                      key: ValueKey((
+                        currentChapter.mangaId,
+                        currentChapter.id,
+                        next.id,
+                      )),
+                      chapter: next,
+                      handoff: handoff,
+                      onContinue: onContinue,
+                    )
                 else
                   Text(
                     'لا يوجد فصل تالٍ — أنهيت قراءة $mangaName',
@@ -90,52 +113,78 @@ class MangaReaderChapterDivider extends StatelessWidget {
       ),
     );
   }
+}
 
-  Widget _nextCard(BuildContext context) {
-    final theme = Theme.of(context);
-    final card = Container(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-      decoration: BoxDecoration(
-        color: theme.colorScheme.primaryContainer,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(
-          color: theme.colorScheme.primary.withValues(alpha: 0.3),
+class _ChapterHandoffCard extends StatefulWidget {
+  const _ChapterHandoffCard({
+    super.key,
+    required this.chapter,
+    required this.handoff,
+    required this.onContinue,
+  });
+
+  final MangaChapter chapter;
+  final MangaReaderChapterHandoffState handoff;
+  final VoidCallback? onContinue;
+
+  @override
+  State<_ChapterHandoffCard> createState() => _ChapterHandoffCardState();
+}
+
+class _ChapterHandoffCardState extends State<_ChapterHandoffCard> {
+  FocusNode? _actionFocus;
+
+  @override
+  void dispose() {
+    _actionFocus?.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final chapter = widget.chapter;
+    if (widget.handoff == MangaReaderChapterHandoffState.loading) {
+      final status = Semantics(
+        container: true,
+        liveRegion: true,
+        label: 'جارٍ تحميل الفصل التالي: ${chapter.displayName}',
+        child: ExcludeSemantics(
+          child: _ChapterCard(
+            chapter: chapter,
+            primary: true,
+            compact: true,
+            title: 'جارٍ تحميل الفصل التالي',
+          ),
         ),
-      ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: <Widget>[
-          Text(
-            'الفصل التالي',
-            style: theme.textTheme.bodySmall?.copyWith(
-              color: theme.colorScheme.onPrimaryContainer.withValues(
-                alpha: 0.7,
-              ),
-            ),
-          ),
-          const SizedBox(height: 4),
-          Text(
-            nextChapter!.name,
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-            textAlign: TextAlign.center,
-            style: theme.textTheme.titleMedium?.copyWith(
-              fontWeight: FontWeight.w600,
-            ),
-          ),
-        ],
-      ),
-    );
-    if (onContinue == null) return card;
-    return Semantics(
-      button: true,
-      label: 'متابعة إلى الفصل التالي',
-      child: GestureDetector(
-        key: const ValueKey<String>('manga-reader-next-chapter-transition'),
-        behavior: HitTestBehavior.opaque,
-        onTap: onContinue,
-        child: card,
-      ),
+      );
+      final focus = _actionFocus;
+      if (focus == null) return status;
+      // Keep the existing action's keyboard focus while it is pending. The
+      // status is not an action or a tab stop, and never takes focus back.
+      return Focus(
+        focusNode: focus,
+        skipTraversal: true,
+        includeSemantics: false,
+        child: status,
+      );
+    }
+    final onContinue = widget.onContinue;
+    final focus = onContinue == null
+        ? null
+        : _actionFocus ??= FocusNode(debugLabel: 'Reader next chapter');
+    // InkWell uses the external node's traversal flag from the pending state.
+    focus?.skipTraversal = false;
+    final failed = widget.handoff == MangaReaderChapterHandoffState.failed;
+    return _ChapterCard(
+      chapter: chapter,
+      primary: true,
+      compact: true,
+      onContinue: onContinue,
+      focusNode: focus,
+      title: failed ? 'تعذر التحميل. إعادة المحاولة' : null,
+      actionLabel: failed
+          ? 'إعادة محاولة تحميل الفصل التالي: ${chapter.displayName}'
+          : null,
     );
   }
 }
@@ -149,205 +198,102 @@ class MangaReaderChapterTransitionPage extends StatelessWidget {
     required this.readerMode,
     this.onContinue,
   });
-
   final MangaChapter currentChapter;
   final MangaChapter? nextChapter;
   final String mangaName;
   final MangaReaderMode readerMode;
   final VoidCallback? onContinue;
 
-  String _t(BuildContext context, String en, String ar) => ar;
-
   @override
-  Widget build(BuildContext context) => ColoredBox(
-    color: Theme.of(context).scaffoldBackgroundColor,
-    child: readerMode.isVertical ? _vertical(context) : _horizontal(context),
-  );
-
-  Widget _vertical(BuildContext context) => Center(
-    child: LayoutBuilder(
-      builder: (context, constraints) => FittedBox(
-        fit: BoxFit.scaleDown,
-        child: ConstrainedBox(
-          constraints: BoxConstraints(
-            maxWidth: constraints.maxWidth.clamp(100.0, 480.0),
-            maxHeight: double.infinity,
-          ),
-          child: Padding(
-            padding: const EdgeInsets.all(24),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                Icon(
-                  Icons.auto_stories_outlined,
-                  size: 48,
-                  color: Theme.of(context).colorScheme.primary,
-                ),
-                const SizedBox(height: 20),
-                Text(
-                  _t(context, 'End of chapter', 'نهاية الفصل'),
-                  style: Theme.of(context).textTheme.headlineSmall
-                      ?.copyWith(fontWeight: FontWeight.bold),
-                ),
-                const SizedBox(height: 16),
-                _chapterCard(
-                  context,
-                  label: _t(context, 'Chapter completed', 'تم إكمال الفصل'),
-                  name: currentChapter.name,
-                  primary: false,
-                ),
-                const SizedBox(height: 16),
-                Icon(
-                  nextChapter == null
-                      ? Icons.check_circle_outline
-                      : Icons.keyboard_arrow_down,
-                  size: 32,
-                ),
-                const SizedBox(height: 16),
-                if (nextChapter != null) ...<Widget>[
-                  _chapterCard(
-                    context,
-                    label: _t(context, 'Next chapter', 'الفصل التالي'),
-                    name: nextChapter!.name,
-                    primary: true,
-                    onTap: onContinue,
-                  ),
-                  const SizedBox(height: 20),
-                  Text(
-                    _t(
-                      context,
-                      'Continue to next chapter',
-                      'متابعة إلى الفصل التالي',
-                    ),
-                  ),
-                ] else
-                  _endCard(context),
-              ],
-            ),
-          ),
-        ),
-      ),
-    ),
-  );
-
-  Widget _horizontal(BuildContext context) {
-    final current = _chapterCard(
-      context,
-      label: _t(context, 'Chapter completed', 'تم إكمال الفصل'),
-      name: currentChapter.name,
-      primary: false,
-    );
-    final next = nextChapter == null
-        ? _endCard(context)
-        : _chapterCard(
-            context,
-            label: _t(context, 'Next chapter', 'الفصل التالي'),
-            name: nextChapter!.name,
-            primary: true,
-            onTap: onContinue,
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return ColoredBox(
+      color: theme.scaffoldBackgroundColor,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final scale = MediaQuery.textScalerOf(context).scale(16) / 16;
+          final stacked =
+              readerMode.isVertical ||
+              constraints.maxWidth < 400 * scale.clamp(1.0, 2.0);
+          final current = _ChapterCard(chapter: currentChapter, primary: false);
+          final next = nextChapter == null
+              ? _endCard(context)
+              : _ChapterCard(
+                  chapter: nextChapter!,
+                  primary: true,
+                  onContinue: onContinue,
+                  title: readerMode.isVertical && onContinue != null
+                      ? 'متابعة إلى الفصل التالي'
+                      : null,
+                );
+          final arrow = Icon(
+            nextChapter == null
+                ? Icons.check_circle_outline
+                : stacked
+                ? Icons.keyboard_arrow_down
+                : readerMode.isRtl
+                ? Icons.keyboard_arrow_left
+                : Icons.keyboard_arrow_right,
+            size: stacked ? 28 : 36,
+            color: theme.colorScheme.onSurfaceVariant,
           );
-    final arrow = Icon(
-      nextChapter == null
-          ? Icons.check_circle_outline
-          : readerMode.isRtl
-          ? Icons.keyboard_arrow_left
-          : Icons.keyboard_arrow_right,
-      size: 36,
-    );
-
-    return Center(
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.all(24),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            Icon(
-              Icons.auto_stories_outlined,
-              size: 40,
-              color: Theme.of(context).colorScheme.primary,
-            ),
-            const SizedBox(height: 16),
-            Text(
-              _t(context, 'End of chapter', 'نهاية الفصل'),
-              style: Theme.of(context).textTheme.headlineSmall
-                  ?.copyWith(fontWeight: FontWeight.bold),
-            ),
-            const SizedBox(height: 20),
-            ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 600),
-              child: IntrinsicHeight(
-                child: Row(
-                  children: readerMode.isRtl
-                      ? <Widget>[
-                          Expanded(child: next),
-                          const SizedBox(width: 12),
-                          Center(child: arrow),
-                          const SizedBox(width: 12),
+          return Center(
+            child: SingleChildScrollView(
+              primary: false,
+              padding: const EdgeInsets.all(24),
+              child: ConstrainedBox(
+                constraints: BoxConstraints(maxWidth: stacked ? 432 : 600),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      Icons.auto_stories_outlined,
+                      size: 40,
+                      color: theme.colorScheme.primary,
+                    ),
+                    const SizedBox(height: 16),
+                    Semantics(
+                      header: true,
+                      child: Text(
+                        'نهاية الفصل',
+                        textAlign: TextAlign.center,
+                        style: theme.textTheme.headlineSmall?.copyWith(
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 20),
+                    if (stacked)
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          current,
+                          const SizedBox(height: 8),
+                          arrow,
+                          const SizedBox(height: 8),
+                          next,
+                        ],
+                      )
+                    else
+                      Row(
+                        textDirection: readerMode.isRtl
+                            ? TextDirection.rtl
+                            : TextDirection.ltr,
+                        children: [
                           Expanded(child: current),
-                        ]
-                      : <Widget>[
-                          Expanded(child: current),
                           const SizedBox(width: 12),
-                          Center(child: arrow),
+                          arrow,
                           const SizedBox(width: 12),
                           Expanded(child: next),
                         ],
+                      ),
+                  ],
                 ),
               ),
             ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _chapterCard(
-    BuildContext context, {
-    required String label,
-    required String name,
-    required bool primary,
-    VoidCallback? onTap,
-  }) {
-    final theme = Theme.of(context);
-    final card = Container(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-      decoration: BoxDecoration(
-        color: primary
-            ? theme.colorScheme.primaryContainer
-            : theme.colorScheme.surface,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(
-          color: primary
-              ? theme.colorScheme.primary.withValues(alpha: 0.3)
-              : theme.colorScheme.outline.withValues(alpha: 0.2),
-        ),
-      ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: <Widget>[
-          Text(label, textAlign: TextAlign.center),
-          const SizedBox(height: 6),
-          Text(
-            name,
-            maxLines: 3,
-            overflow: TextOverflow.ellipsis,
-            textAlign: TextAlign.center,
-            style: theme.textTheme.titleMedium?.copyWith(
-              fontWeight: FontWeight.w600,
-            ),
-          ),
-        ],
-      ),
-    );
-    if (onTap == null) return card;
-    return Semantics(
-      button: true,
-      label: _t(context, 'Continue to next chapter', 'متابعة إلى الفصل التالي'),
-      child: GestureDetector(
-        key: const ValueKey<String>('manga-reader-next-chapter-transition'),
-        behavior: HitTestBehavior.opaque,
-        onTap: onTap,
-        child: card,
+          );
+        },
       ),
     );
   }
@@ -360,25 +306,102 @@ class MangaReaderChapterTransitionPage extends StatelessWidget {
     ),
     child: Column(
       mainAxisSize: MainAxisSize.min,
-      children: <Widget>[
+      children: [
         const Icon(Icons.last_page, size: 24),
         const SizedBox(height: 6),
         Text(
-          _t(context, 'No next chapter', 'لا يوجد فصل تالٍ'),
+          'لا يوجد فصل تالٍ',
           textAlign: TextAlign.center,
           style: Theme.of(context).textTheme.titleMedium
               ?.copyWith(fontWeight: FontWeight.w600),
         ),
         const SizedBox(height: 4),
-        Text(
-          _t(
-            context,
-            'You have finished reading $mangaName',
-            'أنهيت قراءة $mangaName',
-          ),
-          textAlign: TextAlign.center,
-        ),
+        Text('أنهيت قراءة $mangaName', textAlign: TextAlign.center),
       ],
     ),
   );
+}
+
+class _ChapterCard extends StatelessWidget {
+  const _ChapterCard({
+    required this.chapter,
+    required this.primary,
+    this.compact = false,
+    this.onContinue,
+    this.title,
+    this.actionLabel,
+    this.focusNode,
+  });
+  final MangaChapter chapter;
+  final bool primary;
+  final bool compact;
+  final VoidCallback? onContinue;
+  final String? title;
+  final String? actionLabel;
+  final FocusNode? focusNode;
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final ink = primary ? colors.onPrimaryContainer : colors.onSurface;
+    final capName = compact && _capChapterDividerName(context);
+    final content = Padding(
+      padding: EdgeInsets.symmetric(
+        horizontal: 16,
+        vertical: compact ? 10 : 12,
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            title ?? (primary ? 'الفصل التالي' : 'تم إكمال الفصل'),
+            textAlign: TextAlign.center,
+            style:
+                (compact
+                        ? theme.textTheme.bodySmall
+                        : theme.textTheme.bodyMedium)
+                    ?.copyWith(color: ink),
+          ),
+          SizedBox(height: compact ? 4 : 6),
+          Text(
+            chapter.displayName,
+            maxLines: capName ? 2 : null,
+            overflow: capName ? TextOverflow.ellipsis : TextOverflow.clip,
+            textAlign: TextAlign.center,
+            style: theme.textTheme.titleMedium?.copyWith(
+              color: ink,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ],
+      ),
+    );
+    final rounded = BorderRadius.circular(12);
+    return Material(
+      color: primary ? colors.primaryContainer : colors.surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: rounded,
+        side: BorderSide(
+          color: primary
+              ? colors.primary.withValues(alpha: .3)
+              : colors.outline.withValues(alpha: .2),
+        ),
+      ),
+      child: onContinue == null
+          ? content
+          : Semantics(
+              button: true,
+              label:
+                  actionLabel ??
+                  'متابعة إلى الفصل التالي: ${chapter.displayName}',
+              child: InkWell(
+                key: const ValueKey('manga-reader-next-chapter-transition'),
+                onTap: onContinue,
+                focusNode: focusNode,
+                borderRadius: rounded,
+                child: ExcludeSemantics(child: content),
+              ),
+            ),
+    );
+  }
 }

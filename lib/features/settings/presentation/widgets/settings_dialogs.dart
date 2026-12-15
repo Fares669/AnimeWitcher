@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../shared/widgets/custom_widgets.dart';
@@ -17,6 +18,7 @@ import '../general_settings_provider.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/core/utils/localized_text.dart';
 
+import 'settings_dialog_route.dart';
 import '../cache_provider.dart';
 import '../../../../core/services/download_concurrency.dart';
 import '../../../../core/services/download_parallel.dart';
@@ -27,6 +29,7 @@ import 'package:animewitcher/core/services/notification_service.dart';
 /// No license text is read when the app, About, or video settings opens.
 Future<void> showComponentLicenses(BuildContext context) {
   final strings = AppLocalizations.of(context)!;
+  const copyLabel = 'نسخ الترخيص';
   final bundle = DefaultAssetBundle.of(context);
   Future<String?> readLicense() async {
     try {
@@ -41,38 +44,116 @@ Future<void> showComponentLicenses(BuildContext context) {
   }
 
   final document = readLicense();
+  ({String message, bool failed})? copyStatus;
+  var copying = false;
   return showDialog<void>(
     context: context,
-    builder: (context) => AlertDialog(
-      key: const ValueKey('component-licenses-dialog'),
-      title: Text(strings.componentLicenses),
-      content: SizedBox(
-        width: 460,
-        child: FutureBuilder<String?>(
-          future: document,
-          builder: (_, snapshot) {
-            if (snapshot.connectionState != ConnectionState.done) {
-              return const Center(child: CircularProgressIndicator());
+    builder: (_) => FutureBuilder<String?>(
+      future: document,
+      builder: (context, snapshot) => StatefulBuilder(
+        builder: (context, update) {
+          final loading = snapshot.connectionState != ConnectionState.done;
+          final license = snapshot.data;
+          final hasDocument = license?.trim().isNotEmpty == true;
+
+          Future<void> copy() async {
+            if (copying || !hasDocument) return;
+            copying = true;
+            var result = (message: 'تم نسخ نص الترخيص', failed: false);
+            try {
+              await Clipboard.setData(ClipboardData(text: license!));
+            } catch (_) {
+              result = (message: 'تعذّر النسخ. جرّب مرة ثانية.', failed: true);
+            } finally {
+              copying = false;
             }
-            final license = snapshot.data;
-            if (license == null) {
-              return Text(strings.componentLicenseUnavailable);
-            }
-            return SingleChildScrollView(
-              child: Directionality(
-                textDirection: TextDirection.ltr,
-                child: SelectableText(license),
+            if (context.mounted) update(() => copyStatus = result);
+          }
+
+          final media = MediaQuery.of(context);
+          final height =
+              media.size.height -
+              media.padding.vertical -
+              media.viewInsets.vertical;
+          // Keep the footer from taking the reading area when enlarged action
+          // labels need two rows in a short window.
+          final compact = height < 168 + 2 * media.textScaler.scale(14);
+          final colors = Theme.of(context).colorScheme;
+          void close() => Navigator.pop(context);
+
+          return AlertDialog(
+            key: const ValueKey('component-licenses-dialog'),
+            scrollable: true,
+            insetPadding: compact
+                ? const EdgeInsets.symmetric(horizontal: 16, vertical: 8)
+                : null,
+            actionsPadding: compact
+                ? const EdgeInsetsDirectional.fromSTEB(12, 0, 12, 8)
+                : null,
+            title: Text(strings.componentLicenses),
+            content: SizedBox(
+              width: 460,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (loading)
+                    Center(
+                      child: CircularProgressIndicator(
+                        semanticsLabel: strings.loading,
+                      ),
+                    )
+                  else if (hasDocument)
+                    Directionality(
+                      textDirection: TextDirection.ltr,
+                      child: SelectableText(license!),
+                    )
+                  else
+                    Text(strings.componentLicenseUnavailable),
+                ],
               ),
-            );
-          },
-        ),
+            ),
+            actions: [
+              if (copyStatus case final status?)
+                Semantics(
+                  liveRegion: true,
+                  label: compact ? status.message : null,
+                  child: compact
+                      ? Tooltip(
+                          message: status.message,
+                          excludeFromSemantics: true,
+                          child: Icon(
+                            status.failed
+                                ? Icons.error_outline_rounded
+                                : Icons.check_circle_outline_rounded,
+                            color: status.failed
+                                ? colors.error
+                                : colors.onSurface,
+                          ),
+                        )
+                      : Text(status.message),
+                ),
+              if (hasDocument)
+                if (compact)
+                  IconButton(
+                    tooltip: copyLabel,
+                    onPressed: copy,
+                    icon: const Icon(Icons.copy_rounded),
+                  )
+                else
+                  TextButton(onPressed: copy, child: const Text(copyLabel)),
+              if (compact)
+                IconButton(
+                  tooltip: strings.close,
+                  onPressed: close,
+                  icon: const Icon(Icons.close_rounded),
+                )
+              else
+                TextButton(onPressed: close, child: Text(strings.close)),
+            ],
+          );
+        },
       ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: Text(strings.close),
-        ),
-      ],
     ),
   );
 }
@@ -103,50 +184,155 @@ void showDefaultHomeScreenDialog(
   String current,
 ) {
   final l10n = AppLocalizations.of(context)!;
-  final settings = ref.read(generalSettingsProvider);
-  final options =
-      visibleTaskbarDestinations(
-            settings.taskbarOrder,
-            settings.hiddenTaskbarItems,
-          )
-          .map(
-            (destination) => <String, String>{
-              'label': destination.label(l10n),
-              'route': destination.route,
-            },
-          )
-          .toList(growable: false);
+  final initial = ref.read(generalSettingsProvider).defaultHomeScreen;
+  String? pending;
+  String? failedRoute;
+  final feedbackAnchor = GlobalKey();
 
   showGlassDialog<void>(
     context: context,
-    builder: (context) => AlertDialog(
-      surfaceTintColor: Colors.transparent,
-      title: Text(l10n.defaultHomeScreen),
-      content: RadioGroup<String>(
-        groupValue: current,
-        onChanged: (val) {
-          if (val == null) return;
-          ref.read(generalSettingsProvider.notifier).setDefaultHomeScreen(val);
-          Navigator.pop<void>(context);
-        },
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: options.map((opt) {
-              return ListTile(
-                title: Text(opt['label']!),
-                leading: Radio<String>(value: opt['route']!),
-                onTap: () {
-                  ref
-                      .read(generalSettingsProvider.notifier)
-                      .setDefaultHomeScreen(opt['route']!);
-                  Navigator.pop<void>(context);
-                },
-              );
-            }).toList(),
+    builder: (_) => Consumer(
+      builder: (_, dialogRef, _) {
+        final tabs = dialogRef.watch(
+          generalSettingsProvider.select(
+            (s) => (
+              order: s.taskbarOrder,
+              hidden: s.hiddenTaskbarItems,
+              start: s.defaultHomeScreen,
+            ),
           ),
-        ),
-      ),
+        );
+        final options = visibleTaskbarDestinations(tabs.order, tabs.hidden);
+        final preferred = tabs.start == initial ? current : tabs.start;
+        final selected = options.any((item) => item.route == preferred)
+            ? preferred
+            : options.first.route;
+
+        return StatefulBuilder(
+          builder: (context, setState) {
+            final route = ModalRoute.of(context)!;
+            bool editable() =>
+                context.mounted && route.isCurrent && pending == null;
+            void revealFeedback(String attempt) {
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (!context.mounted ||
+                    !route.isCurrent ||
+                    (pending ?? failedRoute) != attempt) {
+                  return;
+                }
+                final status = feedbackAnchor.currentContext;
+                if (status == null) return;
+                Scrollable.ensureVisible(
+                  status,
+                  alignmentPolicy:
+                      ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
+                );
+              });
+            }
+
+            Future<void> save(String? value) async {
+              if (value == null || value == selected || !editable()) return;
+              // A pending inline Manga switch can finish while this page is open.
+              final live = dialogRef.read(generalSettingsProvider);
+              final resolved = resolveInitialTaskbarRoute(
+                value,
+                live.taskbarOrder,
+                live.hiddenTaskbarItems,
+              );
+              if (resolved != value) return;
+              final navigator = Navigator.of(context);
+              setState(() {
+                pending = value;
+                failedRoute = null;
+              });
+              revealFeedback(value);
+              try {
+                await dialogRef
+                    .read(generalSettingsProvider.notifier)
+                    .setDefaultHomeScreen(value);
+                if (context.mounted) finishSettingsDialog(navigator, route);
+              } catch (_) {
+                if (!context.mounted) return;
+                setState(() {
+                  pending = null;
+                  failedRoute = value;
+                });
+                revealFeedback(value);
+              }
+            }
+
+            final attempt = pending ?? failedRoute;
+            // Keep feedback beside the attempted choice. If that destination
+            // disappears while saving, retain feedback after the remaining rows.
+            final feedbackRoute =
+                attempt == null || options.any((item) => item.route == attempt)
+                ? attempt
+                : options.last.route;
+
+            return PopScope(
+              canPop: pending == null,
+              child: AlertDialog(
+                scrollable: true,
+                surfaceTintColor: Colors.transparent,
+                title: Text(l10n.defaultHomeScreen),
+                content: RadioGroup<String>(
+                  groupValue: pending ?? selected,
+                  onChanged: save,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      for (final option in options) ...[
+                        RadioListTile<String>(
+                          key: ValueKey(option.route),
+                          title: Text(option.label(l10n)),
+                          value: option.route,
+                          enabled: pending == null,
+                        ),
+                        if (option.route == feedbackRoute)
+                          Semantics(
+                            key: feedbackAnchor,
+                            liveRegion: true,
+                            child: Padding(
+                              padding: const EdgeInsetsDirectional.fromSTEB(
+                                16,
+                                4,
+                                16,
+                                8,
+                              ),
+                              child: Text(
+                                failedRoute != null
+                                    ? 'تعذّر حفظ صفحة البداية. جرّب مرة ثانية.'
+                                    : 'جارٍ حفظ صفحة البداية…',
+                                style: failedRoute != null
+                                    ? TextStyle(
+                                        color: Theme.of(context)
+                                            .colorScheme
+                                            .error,
+                                      )
+                                    : null,
+                              ),
+                            ),
+                          ),
+                      ],
+                    ],
+                  ),
+                ),
+                actions: [
+                  TextButton(
+                    onPressed: pending != null
+                        ? null
+                        : () {
+                            if (editable()) Navigator.pop<void>(context);
+                          },
+                    child: Text(l10n.cancel),
+                  ),
+                ],
+              ),
+            );
+          },
+        );
+      },
     ),
   );
 }
@@ -159,9 +345,11 @@ String formatSeekDuration(int seconds, AppLocalizations l10n) {
   return '$seconds ${l10n.sec}';
 }
 
-/// Formats readahead seconds for display (e.g. "5 min", "10 min").
+/// Displays the precise saved buffer depth, including partial minutes.
 String formatReadahead(int seconds, AppLocalizations l10n) {
-  return '${seconds ~/ 60} ${l10n.min}';
+  return seconds % 60 == 0
+      ? '${seconds ~/ 60} ${l10n.min}'
+      : '$seconds ${l10n.sec}';
 }
 
 /// Returns a human-readable name for a player ID.
@@ -186,67 +374,310 @@ int _closestSeekDurationIndex(int current) {
   return bestIndex;
 }
 
-/// Shows a discrete slider for the seek duration. Moving the thumb is only a
-/// preview; the setting is committed when Save is pressed.
-void showDurationDialog(BuildContext context, WidgetRef ref, int current) {
+/// Keep the draft and the user's place on a failed write. A setting can
+/// appear in several routes; a delayed completion must dismiss only its owner.
+void _showNumericSetting(
+  BuildContext context, {
+  required String title,
+  required String keyPrefix,
+  required int min,
+  required int max,
+  required int initialStep,
+  required int current,
+  required String Function(int) label,
+  required Future<void> Function(int) write,
+  int Function(int)? toValue,
+  String Function(int)? help,
+}) {
   final l10n = AppLocalizations.of(context)!;
-  var selectedIndex = _closestSeekDurationIndex(current);
+  var step = initialStep;
+  var saving = false;
+  var failed = false;
+  final failureAnchor = GlobalKey();
+  int valueAt(int tick) => toValue?.call(tick) ?? tick;
 
   showGlassDialog<void>(
     context: context,
-    builder: (ctx) => StatefulBuilder(
-      builder: (context, setState) {
-        final selected = kSeekDurationOptions[selectedIndex];
-        return AlertDialog(
-          surfaceTintColor: Colors.transparent,
-          title: Text(l10n.selectSeekDuration),
-          content: SizedBox(
-            width: 420,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  formatSeekDuration(selected, l10n),
-                  key: const ValueKey('seek-duration-value'),
-                  style: Theme.of(ctx).textTheme.headlineSmall
-                      ?.copyWith(fontWeight: FontWeight.bold),
-                ),
-                const SizedBox(height: 8),
-                CustomSlider(
-                  key: const ValueKey('seek-duration-slider'),
-                  value: selectedIndex.toDouble(),
-                  min: 0,
-                  max: (kSeekDurationOptions.length - 1).toDouble(),
-                  divisions: kSeekDurationOptions.length - 1,
-                  step: 1.0,
-                  onChanged: (value) =>
-                      setState(() => selectedIndex = value.round()),
-                ),
-              ],
+    builder: (_) => StatefulBuilder(
+      builder: (ctx, setState) {
+        final selected = valueAt(step);
+        final theme = Theme.of(ctx);
+        final route = ModalRoute.of(ctx)!;
+        bool editable() => !saving && ctx.mounted && route.isCurrent;
+
+        Future<void> save() async {
+          if (!editable()) return;
+          final value = valueAt(step);
+          final navigator = Navigator.of(ctx);
+          if (value == current) {
+            navigator.pop<void>();
+            return;
+          }
+          setState(() {
+            saving = true;
+            failed = false;
+          });
+          try {
+            await write(value);
+          } catch (_) {
+            if (ctx.mounted) {
+              setState(() {
+                saving = false;
+                failed = true;
+              });
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                // In a short dialog the new status can land below the
+                // viewport. Reveal it only for the still-active draft.
+                if (!editable() || !failed) return;
+                final status = failureAnchor.currentContext;
+                if (status == null) return;
+                Scrollable.ensureVisible(
+                  status,
+                  alignmentPolicy:
+                      ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
+                );
+              });
+            }
+            return;
+          }
+          if (ctx.mounted) finishSettingsDialog(navigator, route);
+        }
+
+        return PopScope<void>(
+          canPop: !saving,
+          child: AlertDialog(
+            surfaceTintColor: Colors.transparent,
+            scrollable: true,
+            title: Text(title),
+            content: SizedBox(
+              width: 420,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    label(selected),
+                    key: ValueKey('$keyPrefix-value'),
+                    style: theme.textTheme.headlineSmall?.copyWith(
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  CustomSlider(
+                    key: ValueKey('$keyPrefix-slider'),
+                    semanticFormatterCallback: (v) => label(valueAt(v.round())),
+                    value: step.toDouble(),
+                    min: min.toDouble(),
+                    max: max.toDouble(),
+                    divisions: max - min,
+                    step: 1.0,
+                    focusable: !saving,
+                    onChanged: saving
+                        ? null
+                        : (value) {
+                            if (!editable() || step == value.round()) return;
+                            setState(() {
+                              step = value.round();
+                              failed = false;
+                            });
+                          },
+                  ),
+                  if (help != null) ...[
+                    const SizedBox(height: 4),
+                    Text(
+                      help(selected),
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                  if (failed || saving)
+                    Semantics(
+                      key: failed ? failureAnchor : null,
+                      liveRegion: true,
+                      child: Padding(
+                        padding: const EdgeInsets.only(top: 8),
+                        child: Text(
+                          saving
+                              ? 'جارٍ الحفظ…'
+                              : 'تعذّر الحفظ. حاول مرة أخرى.',
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                            color: saving
+                                ? theme.colorScheme.onSurface
+                                : theme.colorScheme.error,
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
             ),
+            actions: [
+              TextButton(
+                onPressed: saving
+                    ? null
+                    : () {
+                        if (editable()) Navigator.pop<void>(ctx);
+                      },
+                style: TextButton.styleFrom(
+                  foregroundColor: theme.colorScheme.onSurfaceVariant,
+                ),
+                child: Text(l10n.cancel),
+              ),
+              CustomButton(
+                isPrimary: true,
+                onPressed: saving ? null : save,
+                child: Text(l10n.save),
+              ),
+            ],
           ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop<void>(ctx),
-              child: Text(
-                l10n.cancel,
-                style: TextStyle(
-                  color: Theme.of(ctx).colorScheme.onSurfaceVariant,
+        );
+      },
+    ),
+  );
+}
+
+/// Moving the thumb is only a preview; commit on Save.
+void showDurationDialog(BuildContext context, WidgetRef ref, int current) {
+  final l10n = AppLocalizations.of(context)!;
+  _showNumericSetting(
+    context,
+    title: l10n.selectSeekDuration,
+    keyPrefix: 'seek-duration',
+    min: 0,
+    max: kSeekDurationOptions.length - 1,
+    initialStep: _closestSeekDurationIndex(current),
+    current: current,
+    toValue: (i) => kSeekDurationOptions[i],
+    label: (seconds) => formatSeekDuration(seconds, l10n),
+    write: (value) =>
+        ref.read(playerSettingsProvider.notifier).setSeekDuration(value),
+  );
+}
+
+class _SettingChoice<T extends Object> {
+  const _SettingChoice(this.id, this.label, {this.help, this.icon});
+
+  final T id;
+  final String label;
+  final String? help;
+  final IconData? icon;
+}
+
+Widget _writeStatus(BuildContext context, bool failed) => Semantics(
+  liveRegion: true,
+  child: Text(
+    failed
+        ? appText(
+            context,
+            english: 'Could not save. Try again.',
+            arabic: 'تعذّر الحفظ. حاول مرة أخرى.',
+          )
+        : appText(context, english: 'Saving…', arabic: 'جارٍ الحفظ…'),
+    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+      color: failed
+          ? Theme.of(context).colorScheme.error
+          : Theme.of(context).colorScheme.onSurface,
+    ),
+  ),
+);
+
+/// Wait for storage before closing a choice. On a failed write the previous
+/// value stays selected; the attempted row can be tapped again to retry.
+void _showSettingChoice<T extends Object>(
+  BuildContext context, {
+  required String title,
+  required T current,
+  required List<_SettingChoice<T>> options,
+  required Future<void> Function(T) write,
+  bool showCancel = false,
+}) {
+  T? attempt;
+  var saving = false;
+  showGlassDialog<void>(
+    context: context,
+    builder: (_) => StatefulBuilder(
+      builder: (ctx, setState) {
+        final route = ModalRoute.of(ctx)!;
+        final compact =
+            MediaQuery.sizeOf(ctx).width < 380 ||
+            MediaQuery.textScalerOf(ctx).scale(16) > 20;
+        bool editable() =>
+            !saving && context.mounted && ctx.mounted && route.isCurrent;
+
+        Future<void> choose(T? id) async {
+          if (id == null || !editable()) return;
+          final navigator = Navigator.of(ctx);
+          if (id == current) {
+            navigator.pop<void>();
+            return;
+          }
+          setState(() {
+            attempt = id;
+            saving = true;
+          });
+          try {
+            await write(id);
+          } catch (_) {
+            if (ctx.mounted) setState(() => saving = false);
+            return;
+          }
+          if (ctx.mounted) finishSettingsDialog(navigator, route);
+        }
+
+        return PopScope<void>(
+          canPop: !saving,
+          child: AlertDialog(
+            surfaceTintColor: Colors.transparent,
+            scrollable: true,
+            title: Text(title),
+            insetPadding: const EdgeInsets.symmetric(
+              horizontal: 20,
+              vertical: 16,
+            ),
+            content: SizedBox(
+              width: 420,
+              child: RadioGroup<T>(
+                groupValue: current,
+                onChanged: choose,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    for (final option in options) ...[
+                      MergeSemantics(
+                        child: ListTile(
+                          enabled: !saving,
+                          contentPadding: EdgeInsets.zero,
+                          leading: Radio<T>(value: option.id, enabled: !saving),
+                          title: Text(option.label),
+                          subtitle: option.help == null
+                              ? null
+                              : Text(option.help!),
+                          trailing: compact || option.icon == null
+                              ? null
+                              : Icon(option.icon),
+                          onTap: saving ? null : () => choose(option.id),
+                        ),
+                      ),
+                      if (option.id == attempt) _writeStatus(ctx, !saving),
+                    ],
+                  ],
                 ),
               ),
             ),
-            CustomButton(
-              isPrimary: true,
-              onPressed: () async {
-                await ref
-                    .read(playerSettingsProvider.notifier)
-                    .setSeekDuration(kSeekDurationOptions[selectedIndex]);
-                if (ctx.mounted) Navigator.pop<void>(ctx);
-              },
-              child: Text(l10n.save),
-            ),
-          ],
+            actions: showCancel
+                ? [
+                    TextButton(
+                      onPressed: saving
+                          ? null
+                          : () {
+                              if (editable()) Navigator.pop<void>(ctx);
+                            },
+                      child: Text(AppLocalizations.of(ctx)!.cancel),
+                    ),
+                  ]
+                : null,
+          ),
         );
       },
     ),
@@ -256,42 +687,17 @@ void showDurationDialog(BuildContext context, WidgetRef ref, int current) {
 /// Shows a dialog to pick the default resize mode.
 void showResizeDialog(BuildContext context, WidgetRef ref, String current) {
   final l10n = AppLocalizations.of(context)!;
-  final options = <Map<String, String>>[
-    {'label': l10n.fit, 'value': 'Fit'},
-    {'label': l10n.zoom, 'value': 'Zoom'},
-    {'label': l10n.stretch, 'value': 'Stretch'},
-  ];
-  showGlassDialog<void>(
-    context: context,
-    builder: (ctx) => AlertDialog(
-      surfaceTintColor: Colors.transparent,
-      title: Text(l10n.defaultResizeMode),
-      content: RadioGroup<String>(
-        groupValue: current,
-        onChanged: (val) {
-          if (val == null) return;
-          ref.read(playerSettingsProvider.notifier).setDefaultResizeMode(val);
-          Navigator.pop<void>(ctx);
-        },
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: options.map((e) {
-              return ListTile(
-                title: Text(e['label']!),
-                leading: Radio<String>(value: e['value']!),
-                onTap: () {
-                  ref
-                      .read(playerSettingsProvider.notifier)
-                      .setDefaultResizeMode(e['value']!);
-                  Navigator.pop<void>(ctx);
-                },
-              );
-            }).toList(),
-          ),
-        ),
-      ),
-    ),
+  _showSettingChoice(
+    context,
+    title: l10n.defaultResizeMode,
+    current: current,
+    options: [
+      _SettingChoice('Fit', l10n.fit),
+      _SettingChoice('Zoom', l10n.zoom),
+      _SettingChoice('Stretch', l10n.stretch),
+    ],
+    write: (mode) =>
+        ref.read(playerSettingsProvider.notifier).setDefaultResizeMode(mode),
   );
 }
 
@@ -316,70 +722,20 @@ void showDownloadConcurrencyDialog(
   WidgetRef ref,
   int current,
 ) {
-  final l10n = AppLocalizations.of(context)!;
-  var selected = clampDownloadConcurrency(current);
-
-  showGlassDialog<void>(
-    context: context,
-    builder: (ctx) => StatefulBuilder(
-      builder: (context, setState) => AlertDialog(
-        surfaceTintColor: Colors.transparent,
-        title: Text(downloadConcurrencyTitle()),
-        content: SizedBox(
-          width: 420,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                _downloadConcurrencyDialogValue(selected),
-                key: const ValueKey('download-concurrency-value'),
-                style: Theme.of(ctx).textTheme.headlineSmall
-                    ?.copyWith(fontWeight: FontWeight.bold),
-              ),
-              const SizedBox(height: 8),
-              CustomSlider(
-                key: const ValueKey('download-concurrency-slider'),
-                value: selected.toDouble(),
-                min: kDownloadConcurrencyMin.toDouble(),
-                max: kDownloadConcurrencyMax.toDouble(),
-                divisions: kDownloadConcurrencyMax - kDownloadConcurrencyMin,
-                step: 1.0,
-                onChanged: (value) => setState(() => selected = value.round()),
-              ),
-              const SizedBox(height: 4),
-              Text(
-                'يحدد عدد الحلقات التي يمكن تنزيلها معًا قبل وضع البقية في الانتظار.',
-                style: Theme.of(ctx).textTheme.bodySmall?.copyWith(
-                  color: Theme.of(ctx).colorScheme.onSurfaceVariant,
-                ),
-              ),
-            ],
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop<void>(ctx),
-            child: Text(
-              l10n.cancel,
-              style: TextStyle(
-                color: Theme.of(ctx).colorScheme.onSurfaceVariant,
-              ),
-            ),
-          ),
-          CustomButton(
-            isPrimary: true,
-            onPressed: () async {
-              await ref
-                  .read(generalSettingsProvider.notifier)
-                  .setDownloadConcurrency(selected);
-              if (ctx.mounted) Navigator.pop<void>(ctx);
-            },
-            child: Text(l10n.save),
-          ),
-        ],
-      ),
-    ),
+  _showNumericSetting(
+    context,
+    title: downloadConcurrencyTitle(),
+    keyPrefix: 'download-concurrency',
+    min: kDownloadConcurrencyMin,
+    max: kDownloadConcurrencyMax,
+    initialStep: clampDownloadConcurrency(current),
+    current: current,
+    label: _downloadConcurrencyDialogValue,
+    help: (_) =>
+        'يحدد عدد الحلقات التي يمكن تنزيلها معًا قبل وضع البقية في الانتظار.',
+    write: (value) => ref
+        .read(generalSettingsProvider.notifier)
+        .setDownloadConcurrency(value),
   );
 }
 
@@ -402,72 +758,21 @@ String _downloadPartsDialogValue(int value) {
 /// 0 is Auto, followed by every manual connection count from 1 through 16.
 /// The backend already uses the same range; this changes only the picker UX.
 void showDownloadPartsDialog(BuildContext context, WidgetRef ref, int current) {
-  final l10n = AppLocalizations.of(context)!;
-  var selected = normalizeDownloadPartPreference(current);
-
-  showGlassDialog<void>(
-    context: context,
-    builder: (ctx) => StatefulBuilder(
-      builder: (context, setState) => AlertDialog(
-        surfaceTintColor: Colors.transparent,
-        title: Text(downloadPartsTitle()),
-        content: SizedBox(
-          width: 420,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                _downloadPartsDialogValue(selected),
-                key: const ValueKey('download-parts-value'),
-                style: Theme.of(ctx).textTheme.headlineSmall
-                    ?.copyWith(fontWeight: FontWeight.bold),
-              ),
-              const SizedBox(height: 8),
-              CustomSlider(
-                key: const ValueKey('download-parts-slider'),
-                value: selected.toDouble(),
-                min: kDownloadPartsAuto.toDouble(),
-                max: kDownloadPartsMax.toDouble(),
-                divisions: kDownloadPartsMax - kDownloadPartsAuto,
-                step: 1.0,
-                onChanged: (value) => setState(() => selected = value.round()),
-              ),
-              const SizedBox(height: 4),
-              Text(
-                selected == kDownloadPartsAuto
-                    ? 'تلقائي يختار عدد الاتصالات حسب حجم الملف ودعم الخادم لطلبات Range.'
-                    : 'يحدد الحد الأقصى لاتصالات الحلقة الواحدة. التقسيم يعمل فقط عندما يدعم الخادم Range.',
-                style: Theme.of(ctx).textTheme.bodySmall?.copyWith(
-                  color: Theme.of(ctx).colorScheme.onSurfaceVariant,
-                ),
-              ),
-            ],
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop<void>(ctx),
-            child: Text(
-              l10n.cancel,
-              style: TextStyle(
-                color: Theme.of(ctx).colorScheme.onSurfaceVariant,
-              ),
-            ),
-          ),
-          CustomButton(
-            isPrimary: true,
-            onPressed: () async {
-              await ref
-                  .read(generalSettingsProvider.notifier)
-                  .setDownloadParallelParts(selected);
-              if (ctx.mounted) Navigator.pop<void>(ctx);
-            },
-            child: Text(l10n.save),
-          ),
-        ],
-      ),
-    ),
+  _showNumericSetting(
+    context,
+    title: downloadPartsTitle(),
+    keyPrefix: 'download-parts',
+    min: kDownloadPartsAuto,
+    max: kDownloadPartsMax,
+    initialStep: normalizeDownloadPartPreference(current),
+    current: current,
+    label: _downloadPartsDialogValue,
+    help: (value) => value == kDownloadPartsAuto
+        ? 'تلقائي يختار عدد الاتصالات حسب حجم الملف ودعم الخادم لطلبات Range.'
+        : 'يحدد الحد الأقصى لاتصالات الحلقة الواحدة. التقسيم يعمل فقط عندما يدعم الخادم Range.',
+    write: (value) => ref
+        .read(generalSettingsProvider.notifier)
+        .setDownloadParallelParts(value),
   );
 }
 
@@ -479,77 +784,160 @@ String downloadNotificationsSubtitle(DownloadNotificationPrefs prefs) {
   return 'مخصصة';
 }
 
-void showDownloadNotificationsDialog(BuildContext context, WidgetRef ref) {
-  var prefs = ref.read(generalSettingsProvider).downloadNotifications;
-  final l10n = AppLocalizations.of(context)!;
+enum _NotificationSaveStatus { idle, saving, failed }
 
+final _notificationSave =
+    NotifierProvider.autoDispose<_NotificationSave, _NotificationSaveStatus>(
+      _NotificationSave.new,
+    );
+
+/// Closing a dialog is allowed during a live notification change. Keep only
+/// the in-flight write across that gap, not stale errors on a later visit.
+class _NotificationSave extends Notifier<_NotificationSaveStatus> {
+  @override
+  _NotificationSaveStatus build() => _NotificationSaveStatus.idle;
+
+  Future<void> apply(
+    DownloadNotificationPrefs before,
+    DownloadNotificationPrefs next,
+  ) async {
+    if (state == _NotificationSaveStatus.saving || before == next) return;
+    if (before != ref.read(generalSettingsProvider).downloadNotifications) {
+      return;
+    }
+    final pending = ref.keepAlive();
+    state = _NotificationSaveStatus.saving;
+    try {
+      await ref
+          .read(generalSettingsProvider.notifier)
+          .setDownloadNotificationPrefs(next);
+      if (ref.mounted) state = _NotificationSaveStatus.idle;
+    } catch (_) {
+      if (ref.mounted) state = _NotificationSaveStatus.failed;
+    } finally {
+      pending.close();
+    }
+  }
+}
+
+void showDownloadNotificationsDialog(BuildContext context, WidgetRef ref) {
+  final l10n = AppLocalizations.of(context)!;
   showGlassDialog<void>(
     context: context,
-    builder: (ctx) => StatefulBuilder(
-      builder: (context, setState) {
-        Future<void> apply(DownloadNotificationPrefs next) async {
-          await ref
-              .read(generalSettingsProvider.notifier)
-              .setDownloadNotificationPrefs(next);
-          setState(() => prefs = next);
+    builder: (_) => Consumer(
+      builder: (context, dialogRef, _) {
+        final prefs = dialogRef.watch(
+          generalSettingsProvider.select((s) => s.downloadNotifications),
+        );
+        final status = dialogRef.watch(_notificationSave);
+        final applying = status == _NotificationSaveStatus.saving;
+        final updateFailed = status == _NotificationSaveStatus.failed;
+        final route = ModalRoute.of(context)!;
+        void apply(DownloadNotificationPrefs next) {
+          if (!context.mounted || !route.isCurrent) return;
+          dialogRef.read(_notificationSave.notifier).apply(prefs, next);
         }
+
+        final enabledCount = [
+          prefs.running,
+          prefs.complete,
+          prefs.paused,
+          prefs.canceled,
+          prefs.error,
+        ].where((enabled) => enabled).length;
 
         return AlertDialog(
           surfaceTintColor: Colors.transparent,
+          scrollable: true,
+          insetPadding: MediaQuery.sizeOf(context).height < 360
+              ? const EdgeInsets.symmetric(horizontal: 20, vertical: 16)
+              : null,
           title: Text(downloadNotificationsTitle()),
           content: RepaintBoundary(
             key: const ValueKey('download-notifications-dialog'),
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  SwitchListTile(
-                    secondary: const Icon(Icons.notifications_active_rounded),
-                    title: const Text('كل الإشعارات'),
-                    value: prefs.allEnabled,
-                    onChanged: (val) => apply(prefs.copyAll(val)),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (applying || updateFailed)
+                  Semantics(
+                    liveRegion: true,
+                    child: Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: Text(
+                        applying
+                            ? 'جارٍ تحديث الإشعارات…'
+                            : 'تعذّر تحديث الإشعارات. جرّب مرة ثانية.',
+                        style: updateFailed
+                            ? TextStyle(
+                                color: Theme.of(context).colorScheme.error,
+                              )
+                            : null,
+                      ),
+                    ),
                   ),
-                  SwitchListTile(
-                    secondary: const Icon(Icons.play_arrow_rounded),
-                    title: const Text('البدء'),
-                    value: prefs.running,
-                    onChanged: (val) => apply(prefs.copyWith(running: val)),
-                  ),
-                  SwitchListTile(
-                    secondary: const Icon(Icons.check_circle_rounded),
-                    title: const Text('الانتهاء'),
-                    value: prefs.complete,
-                    onChanged: (val) => apply(prefs.copyWith(complete: val)),
-                  ),
-                  SwitchListTile(
-                    secondary: const Icon(Icons.pause_rounded),
-                    title: const Text('الإيقاف'),
-                    value: prefs.paused,
-                    onChanged: (val) => apply(prefs.copyWith(paused: val)),
-                  ),
-                  SwitchListTile(
-                    secondary: const Icon(Icons.cancel_rounded),
-                    title: const Text('الإلغاء'),
-                    value: prefs.canceled,
-                    onChanged: (val) => apply(prefs.copyWith(canceled: val)),
-                  ),
-                  SwitchListTile(
-                    secondary: const Icon(Icons.error_outline_rounded),
-                    title: const Text('التوقف أو الفشل'),
-                    value: prefs.error,
-                    onChanged: (val) => apply(prefs.copyWith(error: val)),
-                  ),
-                ],
-              ),
+                SwitchListTile(
+                  secondary: const Icon(Icons.notifications_active_rounded),
+                  title: const Text('كل الإشعارات'),
+                  subtitle: Text('مفعّلة: $enabledCount من 5'),
+                  value: prefs.allEnabled,
+                  onChanged: applying
+                      ? null
+                      : (val) => apply(prefs.copyAll(val)),
+                ),
+                SwitchListTile(
+                  secondary: const Icon(Icons.play_arrow_rounded),
+                  title: const Text('البدء'),
+                  value: prefs.running,
+                  onChanged: applying
+                      ? null
+                      : (val) => apply(prefs.copyWith(running: val)),
+                ),
+                SwitchListTile(
+                  secondary: const Icon(Icons.check_circle_rounded),
+                  title: const Text('الانتهاء'),
+                  value: prefs.complete,
+                  onChanged: applying
+                      ? null
+                      : (val) => apply(prefs.copyWith(complete: val)),
+                ),
+                SwitchListTile(
+                  secondary: const Icon(Icons.pause_rounded),
+                  title: const Text('الإيقاف'),
+                  value: prefs.paused,
+                  onChanged: applying
+                      ? null
+                      : (val) => apply(prefs.copyWith(paused: val)),
+                ),
+                SwitchListTile(
+                  secondary: const Icon(Icons.cancel_rounded),
+                  title: const Text('الإلغاء'),
+                  value: prefs.canceled,
+                  onChanged: applying
+                      ? null
+                      : (val) => apply(prefs.copyWith(canceled: val)),
+                ),
+                SwitchListTile(
+                  secondary: const Icon(Icons.error_outline_rounded),
+                  title: const Text('التوقف أو الفشل'),
+                  value: prefs.error,
+                  onChanged: applying
+                      ? null
+                      : (val) => apply(prefs.copyWith(error: val)),
+                ),
+              ],
             ),
           ),
           actions: [
             TextButton(
-              onPressed: () => Navigator.pop<void>(ctx),
+              onPressed: () {
+                if (context.mounted && route.isCurrent) {
+                  Navigator.pop<void>(context);
+                }
+              },
               child: Text(
                 l10n.close,
                 style: TextStyle(
-                  color: Theme.of(ctx).colorScheme.onSurfaceVariant,
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
                 ),
               ),
             ),
@@ -564,66 +952,25 @@ void showDownloadNotificationsDialog(BuildContext context, WidgetRef ref) {
 /// the thumb is provisional until Save, matching the other numeric settings.
 void showReadaheadDialog(BuildContext context, WidgetRef ref, int current) {
   final l10n = AppLocalizations.of(context)!;
-  var selectedMinutes = (current / 60).round().clamp(1, 20).toInt();
-
-  showGlassDialog<void>(
-    context: context,
-    builder: (ctx) => StatefulBuilder(
-      builder: (context, setState) {
-        final selectedSeconds = selectedMinutes * 60;
-        return AlertDialog(
-          surfaceTintColor: Colors.transparent,
-          title: Text(l10n.selectBufferDepth),
-          content: SizedBox(
-            width: 420,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  formatReadahead(selectedSeconds, l10n),
-                  key: const ValueKey('buffer-depth-value'),
-                  style: Theme.of(ctx).textTheme.headlineSmall
-                      ?.copyWith(fontWeight: FontWeight.bold),
-                ),
-                const SizedBox(height: 8),
-                CustomSlider(
-                  key: const ValueKey('buffer-depth-slider'),
-                  value: selectedMinutes.toDouble(),
-                  min: 1,
-                  max: 20,
-                  divisions: 19,
-                  step: 1.0,
-                  onChanged: (value) =>
-                      setState(() => selectedMinutes = value.round()),
-                ),
-              ],
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop<void>(ctx),
-              child: Text(
-                l10n.cancel,
-                style: TextStyle(
-                  color: Theme.of(ctx).colorScheme.onSurfaceVariant,
-                ),
-              ),
-            ),
-            CustomButton(
-              isPrimary: true,
-              onPressed: () async {
-                await ref
-                    .read(playerSettingsProvider.notifier)
-                    .setReadaheadSeconds(selectedMinutes * 60);
-                if (ctx.mounted) Navigator.pop<void>(ctx);
-              },
-              child: Text(l10n.save),
-            ),
-          ],
-        );
-      },
-    ),
+  final durations = <int>[
+    for (var minute = 1; minute <= 20; minute++) minute * 60,
+  ];
+  final initial = current.clamp(durations.first, durations.last).toInt();
+  // Preserve an in-range saved partial minute until the user actually edits
+  // it. The usual one-minute stops remain available around that value.
+  if (initial % 60 != 0) durations.insert(initial ~/ 60, initial);
+  _showNumericSetting(
+    context,
+    title: l10n.selectBufferDepth,
+    keyPrefix: 'buffer-depth',
+    min: 1,
+    max: durations.length,
+    initialStep: durations.indexOf(initial) + 1,
+    current: current,
+    toValue: (step) => durations[step - 1],
+    label: (seconds) => formatReadahead(seconds, l10n),
+    write: (value) =>
+        ref.read(playerSettingsProvider.notifier).setReadaheadSeconds(value),
   );
 }
 
@@ -637,54 +984,140 @@ void showDefaultPlayerDialog(
   final platformPlayers = ExternalPlayerService.instance
       .getPlayersForPlatform();
 
-  showGlassDialog<void>(
+  // The built-in option has no external ID. Keep null for persistence,
+  // but use a concrete group value so keyboard selection works too.
+  _showSettingChoice(
+    context,
+    title: l10n.defaultPlayer,
+    current: currentPlayerId ?? '',
+    options: [
+      _SettingChoice(
+        '',
+        l10n.internalPlayer,
+        help: l10n.builtInPlayer,
+        icon: Icons.play_circle_filled_rounded,
+      ),
+      for (final player in platformPlayers)
+        _SettingChoice(player.id, player.displayName, icon: player.icon),
+    ],
+    showCancel: true,
+    write: (id) => ref
+        .read(playerSettingsProvider.notifier)
+        .setPreferredPlayer(id.isEmpty ? null : id),
+  );
+}
+
+/// Shows a dialog to factory reset.
+Future<void> showFactoryResetDialog(BuildContext context) async {
+  final l10n = AppLocalizations.of(context)!;
+  final container = ProviderScope.containerOf(context, listen: false);
+  var resetting = false;
+  var failed = false;
+  var complete = false;
+
+  await showGlassDialog<void>(
     context: context,
-    builder: (context) => AlertDialog(
-      surfaceTintColor: Colors.transparent,
-      title: Text(l10n.defaultPlayer),
-      content: SingleChildScrollView(
-        child: RadioGroup<String?>(
-          groupValue: currentPlayerId,
-          onChanged: (val) {
-            ref.read(playerSettingsProvider.notifier).setPreferredPlayer(val);
-            Navigator.pop<void>(context);
-          },
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              ListTile(
-                title: Text(l10n.internalPlayer),
-                subtitle: Text(l10n.builtInPlayer),
-                leading: const Radio<String?>(value: null),
-                trailing: const Icon(Icons.play_circle_filled_rounded),
-                onTap: () {
-                  ref
-                      .read(playerSettingsProvider.notifier)
-                      .setPreferredPlayer(null);
-                  Navigator.pop<void>(context);
-                },
+    barrierDismissible: false,
+    builder: (_) => StatefulBuilder(
+      builder: (context, update) {
+        Future<void> reset() async {
+          if (resetting) return;
+          update(() {
+            resetting = true;
+            failed = false;
+          });
+          try {
+            await runFactoryReset(
+              // Keep credential cleanup ahead of local preferences/metadata.
+              clearAccountSession: () => container
+                  .read(animeWitcherAccountControllerProvider.notifier)
+                  .signOut(),
+              clearSecureTokens: () =>
+                  container.read(secureTokenStorageProvider).clearAll(),
+              clearLocalData: () =>
+                  container.read(settingsRepositoryProvider).deleteAllData(),
+            );
+          } catch (_) {
+            if (context.mounted) {
+              update(() {
+                resetting = false;
+                failed = true;
+              });
+            }
+            return;
+          }
+          complete = true;
+          if (context.mounted) Navigator.of(context).pop<void>();
+        }
+
+        return PopScope(
+          canPop: !resetting,
+          child: AlertDialog(
+            scrollable: true,
+            surfaceTintColor: Colors.transparent,
+            title: Text(l10n.factoryResetDialogTitle),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(l10n.factoryResetDialogContent),
+                if (failed || resetting) ...[
+                  const SizedBox(height: 12),
+                  Semantics(
+                    liveRegion: true,
+                    child: Text(
+                      failed
+                          ? 'تعذّرت إعادة ضبط التطبيق. جرّب مرة ثانية.'
+                          : 'جارٍ إعادة ضبط التطبيق…',
+                      style: TextStyle(
+                        color: failed
+                            ? Theme.of(context).colorScheme.error
+                            : Theme.of(context).colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+            actions: [
+              TextButton(
+                onPressed: resetting
+                    ? null
+                    : () => Navigator.pop<void>(context),
+                child: Text(l10n.cancel),
               ),
-              const Divider(),
-              ...platformPlayers.map((player) {
-                return ListTile(
-                  title: Text(player.displayName),
-                  leading: Radio<String?>(value: player.id),
-                  trailing: Icon(player.icon),
-                  onTap: () {
-                    ref
-                        .read(playerSettingsProvider.notifier)
-                        .setPreferredPlayer(player.id);
-                    Navigator.pop<void>(context);
-                  },
-                );
-              }),
+              TextButton(
+                onPressed: resetting ? null : reset,
+                style: TextButton.styleFrom(
+                  foregroundColor: Theme.of(context).colorScheme.error,
+                ),
+                child: Text(l10n.factoryReset),
+              ),
             ],
           ),
-        ),
-      ),
+        );
+      },
+    ),
+  );
+  if (complete && context.mounted) await AppUtils.restartApp(context);
+}
+
+/// Confirms a cache clear without blocking unrelated settings during I/O.
+Future<void> showClearCacheDialog(BuildContext context) async {
+  final l10n = AppLocalizations.of(context)!;
+  final container = ProviderScope.containerOf(context, listen: false);
+  if (container.read(cacheClearProvider) == CacheClearStatus.running) return;
+  var confirmed = false;
+  final result = await showGlassDialog<bool>(
+    context: context,
+    builder: (context) => AlertDialog(
+      scrollable: true,
+      surfaceTintColor: Colors.transparent,
+      title: Text(l10n.clearCacheDialogTitle),
+      content: Text(l10n.clearCacheDialogContent),
       actions: [
         TextButton(
-          onPressed: () => Navigator.pop<void>(context),
+          onPressed: () => Navigator.pop<bool>(context, false),
           child: Text(
             l10n.cancel,
             style: TextStyle(
@@ -692,109 +1125,24 @@ void showDefaultPlayerDialog(
             ),
           ),
         ),
-      ],
-    ),
-  );
-}
-
-/// Shows a dialog to factory reset.
-void showFactoryResetDialog(BuildContext context, WidgetRef ref) {
-  final l10n = AppLocalizations.of(context)!;
-  final callerContext = context;
-  showGlassDialog<void>(
-    context: context,
-    builder: (dialogContext) => AlertDialog(
-      surfaceTintColor: Colors.transparent,
-      title: Text(l10n.factoryResetDialogTitle),
-      content: Text(l10n.factoryResetDialogContent),
-      actions: [
         TextButton(
-          onPressed: () => Navigator.pop<void>(dialogContext),
-          child: Text(
-            l10n.cancel,
-            style: TextStyle(
-              color: Theme.of(dialogContext).colorScheme.onSurfaceVariant,
-            ),
-          ),
-        ),
-        TextButton(
-          onPressed: () async {
-            Navigator.pop<void>(dialogContext);
-            await runFactoryReset(
-              // Clear OAuth credentials (including platform-secure storage)
-              // before wiping Hive and preferences. A factory reset must not
-              // restore a prior account after the app restarts.
-              clearAccountSession: () => ref
-                  .read(animeWitcherAccountControllerProvider.notifier)
-                  .signOut(),
-              clearSecureTokens: () =>
-                  ref.read(secureTokenStorageProvider).clearAll(),
-              // Deep clean extensions, preferences, and Hive databases.
-              clearLocalData: () =>
-                  ref.read(settingsRepositoryProvider).deleteAllData(),
-            );
-
-            // Restart App - use caller's context; dialog context may be disposed after pop
-            if (callerContext.mounted) {
-              await AppUtils.restartApp(callerContext);
-            }
+          onPressed: () {
+            if (confirmed) return;
+            confirmed = true;
+            Navigator.pop<bool>(context, true);
           },
           style: TextButton.styleFrom(
-            foregroundColor: Theme.of(dialogContext).colorScheme.error,
-          ),
-          child: Text(l10n.factoryReset),
-        ),
-      ],
-    ),
-  );
-}
-
-/// Shows a dialog to clear the image & video cache.
-void showClearCacheDialog(BuildContext context, WidgetRef ref) {
-  final l10n = AppLocalizations.of(context)!;
-  final callerContext = context;
-  showGlassDialog<void>(
-    context: context,
-    builder: (dialogContext) => AlertDialog(
-      surfaceTintColor: Colors.transparent,
-      title: Text(l10n.clearCacheDialogTitle),
-      content: Text(l10n.clearCacheDialogContent),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop<void>(dialogContext),
-          child: Text(
-            l10n.cancel,
-            style: TextStyle(
-              color: Theme.of(dialogContext).colorScheme.onSurfaceVariant,
-            ),
-          ),
-        ),
-        TextButton(
-          onPressed: () async {
-            Navigator.pop<void>(dialogContext);
-            final repository = ref.read(settingsRepositoryProvider);
-            final notifications = ref.read(notificationServiceProvider);
-            try {
-              await repository.clearImageVideoCache();
-              if (callerContext.mounted) {
-                notifications.showSuccess(l10n.cacheCleared);
-              }
-            } catch (error) {
-              if (callerContext.mounted) {
-                notifications.showError(l10n.errorPrefix(error.toString()));
-              }
-            } finally {
-              if (callerContext.mounted) ref.invalidate(cacheSizeProvider);
-            }
-          },
-          style: TextButton.styleFrom(
-            foregroundColor: Theme.of(dialogContext).colorScheme.error,
+            foregroundColor: Theme.of(context).colorScheme.error,
           ),
           child: Text(l10n.clearCacheNow),
         ),
       ],
     ),
   );
+  if (result != true || !context.mounted) return;
+  final notifications = container.read(notificationServiceProvider);
+  final ok = await container.read(cacheClearProvider.notifier).clear();
+  if (ok && context.mounted) notifications.showSuccess(l10n.cacheCleared);
 }
 
 /// Shows a dialog to toggle the visibility of individual player control
@@ -903,41 +1251,82 @@ void showPlayerControlsDialog(BuildContext context, WidgetRef ref) {
           ),
       ];
   final values = [for (final row in rows) row.value];
+  final pending = <int>{};
+  final failed = <int>{};
   showGlassDialog<void>(
     context: context,
-    builder: (ctx) => StatefulBuilder(
-      builder: (context, setState) {
-        return AlertDialog(
-          surfaceTintColor: Colors.transparent,
-          title: Text(l10n.playerControls),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                for (var i = 0; i < rows.length; i++)
-                  SwitchListTile(
-                    secondary: Icon(rows[i].icon),
-                    title: Text(rows[i].label),
-                    value: values[i],
-                    onChanged: (val) {
-                      rows[i].set(val);
-                      setState(() => values[i] = val);
-                    },
-                  ),
-              ],
+    builder: (_) => StatefulBuilder(
+      builder: (ctx, setState) {
+        final route = ModalRoute.of(ctx)!;
+        final compact =
+            MediaQuery.sizeOf(ctx).width < 380 ||
+            MediaQuery.textScalerOf(ctx).scale(16) > 20;
+        Future<void> apply(int index, bool value) async {
+          if (!ctx.mounted ||
+              !route.isCurrent ||
+              pending.contains(index) ||
+              values[index] == value) {
+            return;
+          }
+          final previous = values[index];
+          setState(() {
+            pending.add(index);
+            failed.remove(index);
+            values[index] = value;
+          });
+          try {
+            await rows[index].set(value);
+          } catch (_) {
+            values[index] = previous;
+            failed.add(index);
+          }
+          if (ctx.mounted) setState(() => pending.remove(index));
+        }
+
+        return PopScope<void>(
+          canPop: pending.isEmpty,
+          child: AlertDialog(
+            surfaceTintColor: Colors.transparent,
+            scrollable: true,
+            title: Text(l10n.playerControls),
+            insetPadding: const EdgeInsets.symmetric(
+              horizontal: 20,
+              vertical: 16,
             ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop<void>(ctx),
-              child: Text(
-                l10n.close,
-                style: TextStyle(
-                  color: Theme.of(ctx).colorScheme.onSurfaceVariant,
-                ),
+            content: SizedBox(
+              width: 420,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  for (var i = 0; i < rows.length; i++)
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      secondary: compact ? null : Icon(rows[i].icon),
+                      title: Text(rows[i].label),
+                      subtitle: failed.contains(i) || pending.contains(i)
+                          ? _writeStatus(ctx, failed.contains(i))
+                          : null,
+                      value: values[i],
+                      onChanged: pending.contains(i)
+                          ? null
+                          : (val) => apply(i, val),
+                    ),
+                ],
               ),
             ),
-          ],
+            actions: [
+              TextButton(
+                onPressed: pending.isEmpty
+                    ? () {
+                        if (ctx.mounted && route.isCurrent && pending.isEmpty) {
+                          Navigator.pop<void>(ctx);
+                        }
+                      }
+                    : null,
+                child: Text(l10n.close),
+              ),
+            ],
+          ),
         );
       },
     ),
@@ -950,74 +1339,55 @@ void showFillerBehaviourDialog(BuildContext context, WidgetRef ref) {
       ref.read(playerSettingsProvider).asData?.value.fillerBehaviour ??
       FillerBehaviour.note;
 
-  showGlassDialog<void>(
-    context: context,
-    builder: (context) => AlertDialog(
-      surfaceTintColor: Colors.transparent,
-      title: Text(
-        appText(
-          context,
-          english: 'Skip filler episodes',
-          arabic: 'تخطي حلقات الفلر',
-        ),
-      ),
-      content: RadioGroup<FillerBehaviour>(
-        groupValue: current,
-        onChanged: (value) {
-          if (value == null) return;
-          ref.read(playerSettingsProvider.notifier).setFillerBehaviour(value);
-          Navigator.pop<void>(context);
-        },
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            for (final option in FillerBehaviour.values)
-              ListTile(
-                title: Text(switch (option) {
-                  FillerBehaviour.off => appText(
-                    context,
-                    english: 'Play them',
-                    arabic: 'تشغيلها',
-                  ),
-                  FillerBehaviour.note => appText(
-                    context,
-                    english: 'Tell me, with a skip button',
-                    arabic: 'تنبيهي مع زر تخطي',
-                  ),
-                  FillerBehaviour.skip => appText(
-                    context,
-                    english: 'Skip them',
-                    arabic: 'تخطيها',
-                  ),
-                }),
-                subtitle: Text(switch (option) {
-                  FillerBehaviour.off => appText(
-                    context,
-                    english: 'Filler is played like any other episode',
-                    arabic: 'تُشغّل حلقات الفلر كغيرها',
-                  ),
-                  FillerBehaviour.note => appText(
-                    context,
-                    english: 'The next-episode card says so and offers the episode after it',
-                    arabic: 'تظهر ملاحظة على بطاقة الحلقة التالية مع الانتقال إلى ما بعدها',
-                  ),
-                  FillerBehaviour.skip => appText(
-                    context,
-                    english: 'Playback continues at the next story episode',
-                    arabic: 'يكمل التشغيل عند أول حلقة من القصة',
-                  ),
-                }),
-                leading: Radio<FillerBehaviour>(value: option),
-                onTap: () {
-                  ref
-                      .read(playerSettingsProvider.notifier)
-                      .setFillerBehaviour(option);
-                  Navigator.pop<void>(context);
-                },
-              ),
-          ],
-        ),
-      ),
+  _showSettingChoice(
+    context,
+    title: appText(
+      context,
+      english: 'Skip filler episodes',
+      arabic: 'تخطي حلقات الفلر',
     ),
+    current: current,
+    options: [
+      for (final option in FillerBehaviour.values)
+        _SettingChoice(
+          option,
+          switch (option) {
+            FillerBehaviour.off => appText(
+              context,
+              english: 'Play them',
+              arabic: 'تشغيلها',
+            ),
+            FillerBehaviour.note => appText(
+              context,
+              english: 'Tell me, with a skip button',
+              arabic: 'تنبيهي مع زر تخطي',
+            ),
+            FillerBehaviour.skip => appText(
+              context,
+              english: 'Skip them',
+              arabic: 'تخطيها',
+            ),
+          },
+          help: switch (option) {
+            FillerBehaviour.off => appText(
+              context,
+              english: 'Filler is played like any other episode',
+              arabic: 'تُشغّل حلقات الفلر كغيرها',
+            ),
+            FillerBehaviour.note => appText(
+              context,
+              english: 'The next-episode card says so and offers the episode after it',
+              arabic: 'تظهر ملاحظة على بطاقة الحلقة التالية مع الانتقال إلى ما بعدها',
+            ),
+            FillerBehaviour.skip => appText(
+              context,
+              english: 'Playback continues at the next story episode',
+              arabic: 'يكمل التشغيل عند أول حلقة من القصة',
+            ),
+          },
+        ),
+    ],
+    write: (value) =>
+        ref.read(playerSettingsProvider.notifier).setFillerBehaviour(value),
   );
 }

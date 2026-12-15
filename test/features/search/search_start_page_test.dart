@@ -52,12 +52,7 @@ void main() {
     for (final (index, chip) in chips.indexed) {
       expect((chip.label as Text).data, recents[index]);
       expect(chip.backgroundColor, color);
-      expect(
-        chip.shape,
-        const RoundedRectangleBorder(
-          borderRadius: BorderRadius.all(Radius.circular(99)),
-        ),
-      );
+      expect(chip.shape, const StadiumBorder());
     }
     await tester.tap(find.text(recents.first).hitTestable());
     expect(ran, recents.first);
@@ -92,7 +87,16 @@ void main() {
     expect(find.text('مسح الكل'), findsOneWidget);
     final deleteIcon = find.byIcon(Icons.delete_outline);
     expect(deleteIcon, findsOneWidget);
-    expect(tester.widget<Icon>(deleteIcon).color, Colors.red);
+    final button = tester.widget<TextButton>(
+      find.ancestor(of: deleteIcon, matching: find.byType(TextButton)),
+    );
+    // Inherit one destructive-action token for the icon and the text; a
+    // fixed red would fail contrast in the light theme.
+    expect(tester.widget<Icon>(deleteIcon).color, isNull);
+    expect(
+      button.style!.foregroundColor!.resolve({}),
+      Theme.of(tester.element(deleteIcon)).colorScheme.error,
+    );
     await tester.tap(find.text('مسح الكل'));
     expect(cleared, 1);
   });

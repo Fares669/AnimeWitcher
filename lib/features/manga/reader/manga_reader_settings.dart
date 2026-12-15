@@ -5,6 +5,36 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
+/// Display names shared by the reader's quick panel and full settings.
+String mangaReaderNavigationLayoutName(int value) => switch (value) {
+  1 => 'حرف L',
+  2 => 'مثل كيندل',
+  3 => 'الحواف',
+  4 => 'يمين ويسار',
+  5 => 'معطل',
+  _ => 'الافتراضي',
+};
+
+String mangaReaderTapInversionName(int value) => switch (value) {
+  1 => 'أفقي',
+  2 => 'عمودي',
+  3 => 'كلاهما',
+  _ => 'بدون',
+};
+
+String mangaReaderZoomStartName(int value) => switch (value) {
+  1 => 'اليمين',
+  2 => 'الوسط',
+  _ => 'اليسار',
+};
+
+String mangaReaderHideSensitivityName(int value) => switch (value) {
+  0 => 'حساسية عالية جدًا',
+  2 => 'حساسية متوسطة',
+  3 => 'حساسية منخفضة',
+  _ => 'حساسية عالية',
+};
+
 enum MangaReaderMode {
   vertical,
   pagedLtr,
@@ -31,6 +61,16 @@ extension MangaReaderModeX on MangaReaderMode {
       this == MangaReaderMode.pagedRtl ||
       this == MangaReaderMode.horizontalContinuousRtl;
 }
+
+/// Flutter already mirrors horizontal scrolling for an RTL interface. Use the
+/// selected reading direction once, without changing text direction in pages.
+bool mangaReaderScrollReverse(
+  BuildContext context,
+  Axis axis, {
+  required bool reverse,
+}) => axis == Axis.horizontal && Directionality.of(context) == TextDirection.rtl
+    ? !reverse
+    : reverse;
 
 enum MangaReaderScaleType {
   fitScreen,
@@ -261,8 +301,24 @@ class MangaReaderSettings {
   ({bool enabled, double speed}) autoScrollForManga(String mangaId) {
     final id = mangaId.trim();
     return (
-      enabled: personalAutoScrollEnabled[id] ?? false,
-      speed: personalAutoScrollSpeed[id] ?? 10,
+      enabled: personalAutoScrollEnabled[id] ?? autoScrollEnabled,
+      speed: personalAutoScrollSpeed[id] ?? autoScrollSpeed,
+    );
+  }
+
+  bool hasMangaAutoScroll(String mangaId) {
+    final id = mangaId.trim();
+    return personalAutoScrollEnabled.containsKey(id) ||
+        personalAutoScrollSpeed.containsKey(id);
+  }
+
+  /// Return this manga to the shared default without editing other books.
+  MangaReaderSettings withoutMangaAutoScroll(String mangaId) {
+    final id = mangaId.trim();
+    if (!hasMangaAutoScroll(id)) return this;
+    return copyWith(
+      personalAutoScrollEnabled: {...personalAutoScrollEnabled}..remove(id),
+      personalAutoScrollSpeed: {...personalAutoScrollSpeed}..remove(id),
     );
   }
 
@@ -283,6 +339,12 @@ class MangaReaderSettings {
     return copyWith(
       personalDoublePage: <String, bool>{...personalDoublePage, id: enabled},
     );
+  }
+
+  MangaReaderSettings withoutMangaDoublePage(String mangaId) {
+    final id = mangaId.trim();
+    if (!personalDoublePage.containsKey(id)) return this;
+    return copyWith(personalDoublePage: {...personalDoublePage}..remove(id));
   }
 
   MangaReaderSettings withMangaAutoScroll(
@@ -724,9 +786,13 @@ MangaReaderLandscapeZoomTarget? mangaReaderLandscapeZoomTarget({
   final scale = fitHeightScale / fitScreenScale;
   if (!scale.isFinite || scale <= 1.01) return null;
 
+  // Fit-screen centers wide art between two empty bands. Zoom about
+  // the vertical center to cancel those bands instead of enlarging the
+  // top one until it fills the viewport. Keep rotated pages unchanged.
+  final edgeY = settings.dualPageRotateToFit ? 0.0 : viewport.height / 2;
   final focalPoint = switch (settings.zoomStartPosition) {
-    0 => Offset.zero,
-    1 => Offset(viewport.width, 0),
+    0 => Offset(0, edgeY),
+    1 => Offset(viewport.width, edgeY),
     _ => viewport.center(Offset.zero),
   };
   return MangaReaderLandscapeZoomTarget(scale: scale, focalPoint: focalPoint);
@@ -782,11 +848,13 @@ bool shouldUseMangaDoublePage({
   required Size viewport,
   required MangaReaderMode mode,
   bool forceDoublePage = false,
+  bool? titleOverride,
 }) {
   final horizontalContinuous =
       mode == MangaReaderMode.horizontalContinuous ||
       mode == MangaReaderMode.horizontalContinuousRtl;
   if (horizontalContinuous) return false;
+  if (titleOverride != null) return titleOverride;
   if (forceDoublePage) return true;
   return settings.doublePageAuto && viewport.width > viewport.height;
 }

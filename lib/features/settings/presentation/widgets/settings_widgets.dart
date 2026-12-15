@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 
 import '../../../../core/utils/layout_constants.dart';
@@ -34,12 +36,15 @@ class SettingsGroup extends StatelessWidget {
                 4,
                 LayoutConstants.spacingSm,
               ),
-              child: Text(
-                title,
-                style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                  color: colors.onSurfaceVariant.withValues(alpha: 0.75),
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: 0.4,
+              child: Semantics(
+                header: true,
+                child: Text(
+                  title,
+                  style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                    color: colors.onSurfaceVariant,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: 0.4,
+                  ),
                 ),
               ),
             ),
@@ -64,8 +69,23 @@ class SettingsChoices<T> extends StatelessWidget {
     required this.selected,
     required this.label,
     required this.onSelected,
+    this.enabled = true,
     this.swatch,
-  }) : _onboarding = false;
+  }) : _onboarding = false,
+       _appearance = false;
+
+  /// Appearance choices need visible selection and readable labels even in
+  /// narrow panes, without changing ordinary settings or onboarding chips.
+  const SettingsChoices.appearance({
+    super.key,
+    required this.values,
+    required this.selected,
+    required this.label,
+    required this.onSelected,
+    required Color Function(T value) this.swatch,
+  }) : _onboarding = false,
+       _appearance = true,
+       enabled = true;
 
   /// The same selector with the higher-contrast palette of first-run setup.
   const SettingsChoices.onboarding({
@@ -74,10 +94,14 @@ class SettingsChoices<T> extends StatelessWidget {
     required this.selected,
     required this.label,
     required this.onSelected,
+    this.enabled = true,
     this.swatch,
-  }) : _onboarding = true;
+  }) : _onboarding = true,
+       _appearance = false;
 
   final bool _onboarding;
+  final bool _appearance;
+  final bool enabled;
   final List<T> values;
   final T selected;
   final String Function(T value) label;
@@ -88,7 +112,8 @@ class SettingsChoices<T> extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
     final swatchBorder = _onboarding
         ? Colors.white38
         : colors.onSurface.withValues(alpha: 0.35);
@@ -100,31 +125,49 @@ class SettingsChoices<T> extends StatelessWidget {
     final padding = _onboarding
         ? const EdgeInsets.symmetric(horizontal: 8, vertical: 6)
         : const EdgeInsets.symmetric(horizontal: 6, vertical: 4);
-    return Wrap(
+    const swatchSlot = 20.0;
+    const appearanceLabelPadding = EdgeInsets.symmetric(horizontal: 6);
+    Widget choices({double? labelWidth}) => Wrap(
       spacing: 8,
       runSpacing: 8,
       children: [
         for (final value in values)
           ChoiceChip(
-            avatar: swatch == null
-                ? null
-                : Container(
-                    width: 16,
-                    height: 16,
-                    decoration: BoxDecoration(
-                      color: swatch!(value),
-                      shape: BoxShape.circle,
-                      border: Border.all(color: swatchBorder),
+            avatar: _swatch(value, swatchBorder),
+            avatarBoxConstraints: _appearance
+                ? const BoxConstraints.tightFor(
+                    width: swatchSlot,
+                    height: swatchSlot,
+                  )
+                : null,
+            label: labelWidth == null
+                ? Text(label(value))
+                : ConstrainedBox(
+                    constraints: BoxConstraints(maxWidth: labelWidth),
+                    child: Builder(
+                      builder: (context) => DefaultTextStyle(
+                        // Preserve the chip's own selected/unselected colours
+                        // but let the label wrap instead of fading at one line.
+                        style: DefaultTextStyle.of(context).style,
+                        child: Text(label(value)),
+                      ),
                     ),
                   ),
-            label: Text(label(value)),
+            labelPadding: _appearance ? appearanceLabelPadding : null,
+            materialTapTargetSize: _appearance
+                ? MaterialTapTargetSize.padded
+                : null,
+            visualDensity: _appearance ? VisualDensity.standard : null,
             selected: value == selected,
-            onSelected: (_) => onSelected(value),
+            onSelected: enabled ? (_) => onSelected(value) : null,
             showCheckmark: false,
             backgroundColor: background,
             selectedColor: colors.primary,
             labelStyle: TextStyle(
               color: value == selected ? selectedLabel : labelColor,
+              fontFamily: _appearance
+                  ? theme.textTheme.labelLarge?.fontFamily
+                  : null,
               fontWeight: FontWeight.w700,
             ),
             side: BorderSide.none,
@@ -135,6 +178,47 @@ class SettingsChoices<T> extends StatelessWidget {
           ),
       ],
     );
+    if (!_appearance) return choices();
+    return LayoutBuilder(
+      builder: (context, bounds) {
+        // RawChip measures its label before reserving room for the swatch
+        // and padding. Fit both measurements to the actual text area so a
+        // newly wrapped label grows the chip rather than getting clipped.
+        final labelWidth =
+            bounds.maxWidth -
+            swatchSlot -
+            padding.horizontal -
+            appearanceLabelPadding.horizontal;
+        return choices(labelWidth: math.max(0.0, labelWidth));
+      },
+    );
+  }
+
+  Widget? _swatch(T value, Color border) {
+    final color = swatch?.call(value);
+    if (color == null) return null;
+    final marked = _appearance && value == selected;
+    final size = _appearance ? 18.0 : 16.0;
+    return Container(
+      width: size,
+      height: size,
+      decoration: BoxDecoration(
+        color: color,
+        shape: BoxShape.circle,
+        border: Border.all(color: border),
+      ),
+      alignment: marked ? Alignment.center : null,
+      child: marked
+          ? Icon(
+              Icons.check_rounded,
+              size: 12,
+              // Use the higher contrast on the swatch itself, not the pill.
+              color: color.computeLuminance() > 0.179
+                  ? Colors.black
+                  : Colors.white,
+            )
+          : null,
+    );
   }
 }
 
@@ -144,11 +228,18 @@ class SettingsTile extends StatefulWidget {
   final String title;
   final String? subtitle;
 
+  /// Optional visual formatting of [subtitle], with the original wording
+  /// retained for assistive technology and value-pill placement.
+  final String? displaySubtitle;
+
   /// Keeps explanatory text under the title, even when it is short enough to
   /// otherwise be treated as a current value in a trailing pill.
   final bool subtitleIsDescription;
   final Widget? trailing;
   final VoidCallback? onTap;
+
+  /// Additional assistive context for the row action, not its secondary UI.
+  final String? actionHint;
   final bool isLast;
   final bool isBeta;
   final FocusNode? focusNode;
@@ -156,6 +247,7 @@ class SettingsTile extends StatefulWidget {
   /// Shown under the row inside the same tile: a row of choices, say, so a
   /// setting with a few values is picked where it is read.
   final Widget? below;
+  final EdgeInsetsGeometry? belowPadding;
 
   const SettingsTile({
     super.key,
@@ -163,13 +255,16 @@ class SettingsTile extends StatefulWidget {
     this.leading,
     required this.title,
     this.subtitle,
+    this.displaySubtitle,
     this.subtitleIsDescription = false,
     this.trailing,
     this.onTap,
+    this.actionHint,
     this.isLast = false,
     this.isBeta = false,
     this.focusNode,
     this.below,
+    this.belowPadding,
   });
 
   @override
@@ -178,6 +273,40 @@ class SettingsTile extends StatefulWidget {
 
 class _SettingsTileState extends State<SettingsTile> {
   bool _isFocused = false;
+  int _focusRequest = 0;
+
+  void _focusChanged(bool focused) {
+    if (!mounted || _isFocused == focused) return;
+    final request = ++_focusRequest;
+    setState(() => _isFocused = focused);
+    if (!focused) return;
+
+    final focus = FocusManager.instance.primaryFocus;
+    final targetContext = focus?.context;
+    if (focus == null || targetContext == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      // The pane can hand keyboard focus elsewhere before this frame lays out.
+      // Center only the control that requested it, while this row still owns it.
+      if (!mounted ||
+          request != _focusRequest ||
+          !focus.hasPrimaryFocus ||
+          !targetContext.mounted ||
+          !identical(focus.context, targetContext) ||
+          ModalRoute.isCurrentOf(context) == false) {
+        return;
+      }
+      final target = targetContext.findRenderObject();
+      if (target == null || !target.attached) return;
+      Scrollable.maybeOf(targetContext)?.position.ensureVisible(
+        target,
+        alignment: 0.5,
+        duration: MediaQuery.disableAnimationsOf(context)
+            ? Duration.zero
+            : const Duration(milliseconds: 380),
+        curve: Curves.fastOutSlowIn,
+      );
+    });
+  }
 
   /// Longest a subtitle can be and still read as the setting's current value.
   ///
@@ -198,8 +327,30 @@ class _SettingsTileState extends State<SettingsTile> {
 
   @override
   Widget build(BuildContext context) {
-    final primary = Theme.of(context).colorScheme.primary;
-    final onSurface = Theme.of(context).colorScheme.onSurface;
+    // Current values normally align in trailing pills. At accessibility
+    // sizes the title and value need the same column so neither is clipped.
+    final valuePill =
+        _showsValuePill && MediaQuery.textScalerOf(context).scale(14) < 20;
+    final subtitle = widget.displaySubtitle ?? widget.subtitle;
+    final subtitleSemanticsLabel = widget.displaySubtitle == null
+        ? null
+        : widget.subtitle;
+    final colors = Theme.of(context).colorScheme;
+    final primary = colors.primary;
+    final onSurface = colors.onSurface;
+    // The light theme uses gold for fills, but that pale tone blends into
+    // the cream tile. Use its stronger ink tone for the keyboard outline.
+    final focusOutline = colors.brightness == Brightness.light
+        ? colors.onPrimaryFixedVariant
+        : primary;
+    final label = Text(
+      widget.title,
+      style: Theme.of(context).textTheme.titleSmall?.copyWith(
+        fontWeight: FontWeight.w700,
+        color: onSurface,
+      ),
+    );
+    final hint = widget.actionHint;
     return Padding(
       padding: const EdgeInsets.only(bottom: 8),
       child: Container(
@@ -218,33 +369,18 @@ class _SettingsTileState extends State<SettingsTile> {
               focusNode: widget.focusNode,
               canRequestFocus: false,
               skipTraversal: true,
-              onFocusChange: (f) {
-                setState(() => _isFocused = f);
-                if (f) {
-                  // Center the focused setting row in the viewport.
-                  WidgetsBinding.instance.addPostFrameCallback((_) {
-                    final ctx = FocusManager.instance.primaryFocus?.context;
-                    final ro = ctx?.findRenderObject();
-                    if (ctx != null && ctx.mounted && ro != null) {
-                      Scrollable.maybeOf(ctx)?.position.ensureVisible(
-                        ro,
-                        alignment: 0.5,
-                        duration: const Duration(milliseconds: 380),
-                        curve: Curves.fastOutSlowIn,
-                      );
-                    }
-                  });
-                }
-              },
+              onFocusChange: _focusChanged,
               child: AnimatedContainer(
-                duration: const Duration(milliseconds: 150),
+                duration: MediaQuery.disableAnimationsOf(context)
+                    ? Duration.zero
+                    : const Duration(milliseconds: 150),
                 decoration: BoxDecoration(
                   borderRadius: BorderRadius.circular(16),
                   color: _isFocused
                       ? primary.withValues(alpha: 0.22)
                       : Colors.transparent,
                   border: Border.all(
-                    color: _isFocused ? primary : Colors.transparent,
+                    color: _isFocused ? focusOutline : Colors.transparent,
                     width: 2,
                   ),
                 ),
@@ -268,14 +404,9 @@ class _SettingsTileState extends State<SettingsTile> {
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         Flexible(
-                          child: Text(
-                            widget.title,
-                            style: Theme.of(context).textTheme.titleSmall
-                                ?.copyWith(
-                                  fontWeight: FontWeight.w700,
-                                  color: onSurface,
-                                ),
-                          ),
+                          child: hint == null
+                              ? label
+                              : Semantics(hint: hint, child: label),
                         ),
                         if (widget.isBeta) ...[
                           const SizedBox(width: 8),
@@ -305,13 +436,14 @@ class _SettingsTileState extends State<SettingsTile> {
                         ],
                       ],
                     ),
-                    subtitle: _showsValuePill
+                    subtitle: valuePill
                         ? null
                         : widget.subtitle != null
                         ? Padding(
                             padding: const EdgeInsets.only(top: 2),
                             child: Text(
-                              widget.subtitle!,
+                              subtitle!,
+                              semanticsLabel: subtitleSemanticsLabel,
                               style: Theme.of(context).textTheme.bodySmall
                                   ?.copyWith(
                                     color: Theme.of(context)
@@ -322,15 +454,19 @@ class _SettingsTileState extends State<SettingsTile> {
                             ),
                           )
                         : null,
-                    trailing: _showsValuePill
-                        ? _ValuePill(text: widget.subtitle!)
+                    trailing: valuePill
+                        ? _ValuePill(
+                            text: subtitle!,
+                            semanticsLabel: subtitleSemanticsLabel,
+                          )
                         : widget.trailing ??
-                              Icon(
-                                Directionality.of(context) == TextDirection.rtl
-                                    ? Icons.chevron_left_rounded
-                                    : Icons.chevron_right_rounded,
-                                size: 20,
-                              ),
+                              (widget.onTap == null
+                                  ? null
+                                  : const Icon(
+                                      // This glyph already mirrors in RTL.
+                                      Icons.chevron_right_rounded,
+                                      size: 20,
+                                    )),
                     onTap: widget.onTap,
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(16),
@@ -341,7 +477,9 @@ class _SettingsTileState extends State<SettingsTile> {
             ),
             if (widget.below case final below?)
               Padding(
-                padding: const EdgeInsetsDirectional.fromSTEB(56, 0, 16, 14),
+                padding:
+                    widget.belowPadding ??
+                    const EdgeInsetsDirectional.fromSTEB(56, 0, 16, 14),
                 child: below,
               ),
           ],
@@ -353,9 +491,10 @@ class _SettingsTileState extends State<SettingsTile> {
 
 /// A setting's current value, at the end of its row.
 class _ValuePill extends StatelessWidget {
-  const _ValuePill({required this.text});
+  const _ValuePill({required this.text, this.semanticsLabel});
 
   final String text;
+  final String? semanticsLabel;
 
   @override
   Widget build(BuildContext context) {
@@ -369,6 +508,7 @@ class _ValuePill extends StatelessWidget {
       ),
       child: Text(
         text,
+        semanticsLabel: semanticsLabel,
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
         style: Theme.of(context).textTheme.bodySmall
@@ -376,4 +516,116 @@ class _ValuePill extends StatelessWidget {
       ),
     );
   }
+}
+
+/// A labeled toggle that still accepts a tap anywhere on the setting tile.
+/// The switch supplies the state to assistive technology; the row supplies
+/// its name and the single keyboard/remote activation target.
+class SettingsToggleTile extends StatefulWidget {
+  const SettingsToggleTile({
+    super.key,
+    required this.icon,
+    required this.title,
+    this.subtitle,
+    this.isLast = false,
+    required this.value,
+    required this.onChanged,
+  });
+
+  final IconData icon;
+  final String title;
+  final String? subtitle;
+  final bool isLast;
+  final bool value;
+  final Future<void> Function(bool)? onChanged;
+
+  @override
+  State<SettingsToggleTile> createState() => _SettingsToggleTileState();
+}
+
+class _SettingsToggleTileState extends State<SettingsToggleTile> {
+  bool _saving = false;
+  bool _failed = false;
+
+  // A row tap and a trailing Switch gesture are two ways to edit the same
+  // setting. Interlock only this row, not unrelated settings in the group.
+  Future<void> _write(bool value) async {
+    if (!mounted ||
+        _saving ||
+        widget.value == value ||
+        ModalRoute.isCurrentOf(context) == false) {
+      return;
+    }
+    final change = widget.onChanged;
+    if (change == null) return;
+    setState(() {
+      _saving = true;
+      _failed = false;
+    });
+    try {
+      await change(value);
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _failed = true;
+        _saving = false;
+      });
+      return;
+    }
+    if (mounted) setState(() => _saving = false);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final canChange = widget.onChanged != null;
+    final enabled = !_saving && canChange;
+    final value = widget.value;
+    return MergeSemantics(
+      // A pending write must not remove the row's keyboard focus. Keep its
+      // callback guarded by _write, but offer no pointer or screen-reader tap
+      // action until the write finishes.
+      child: IgnorePointer(
+        ignoring: _saving,
+        child: SettingsTile(
+          icon: widget.icon,
+          title: widget.title,
+          subtitle: widget.subtitle,
+          isLast: widget.isLast,
+          onTap: canChange ? () => _write(!value) : null,
+          trailing: ExcludeFocus(
+            child: Switch(value: value, onChanged: enabled ? _write : null),
+          ),
+          below: _saving || _failed
+              ? SettingsSaveFeedback(failed: _failed)
+              : null,
+        ),
+      ),
+    );
+  }
+}
+
+/// The same live, retryable storage feedback for simple and compound rows.
+class SettingsSaveFeedback extends StatelessWidget {
+  const SettingsSaveFeedback({super.key, required this.failed});
+
+  final bool failed;
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+    liveRegion: true,
+    child: Text(
+      !failed
+          ? appText(context, english: 'Saving…', arabic: 'جارٍ الحفظ…')
+          : appText(
+              context,
+              english: 'Could not save. Try again.',
+              arabic: 'تعذّر الحفظ. حاول مرة أخرى.',
+            ),
+      style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+        color: failed
+            ? Theme.of(context).colorScheme.error
+            : Theme.of(context).colorScheme.onSurface,
+      ),
+    ),
+  );
 }

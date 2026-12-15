@@ -2,10 +2,13 @@ import 'dart:math' as math;
 import 'dart:ui';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart'
+    show PipelineOwner, RenderConstrainedBox;
 import 'package:flutter/services.dart';
 import 'package:animewitcher/core/navigation/taskbar_destination.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/shared/widgets/app_side_menu.dart';
+import 'interface_effects_scope.dart';
 
 class CustomBottomNavBar extends StatelessWidget {
   final int currentBranchIndex;
@@ -54,11 +57,13 @@ class CustomBottomNavBar extends StatelessWidget {
         ),
       );
     }
+    final blurEnabled = InterfaceEffectsScope.blurEnabledOf(context);
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
     final isDark = theme.brightness == Brightness.dark;
     // Include the news and menu cells when positioning the tab highlight.
-    final count = destinations.length + (onNews == null ? 0 : 1) + (showMenu ? 1 : 0);
+    final count =
+        destinations.length + (onNews == null ? 0 : 1) + (showMenu ? 1 : 0);
     final selectedIndex = destinations.indexWhere(
       (destination) => destination.branchIndex == currentBranchIndex,
     );
@@ -67,11 +72,16 @@ class CustomBottomNavBar extends StatelessWidget {
         ? 0
         : (isRtl ? count - 1 - selectedIndex : selectedIndex);
 
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
     final highlight = AnimatedOpacity(
-      duration: const Duration(milliseconds: 180),
+      duration: reduceMotion
+          ? Duration.zero
+          : const Duration(milliseconds: 180),
       opacity: selectedIndex < 0 ? 0 : 1,
       child: AnimatedAlign(
-        duration: const Duration(milliseconds: 260),
+        duration: reduceMotion
+            ? Duration.zero
+            : const Duration(milliseconds: 260),
         curve: Curves.easeOutCubic,
         alignment: count <= 1
             ? Alignment.center
@@ -150,21 +160,26 @@ class CustomBottomNavBar extends StatelessWidget {
               child: ClipRRect(
                 borderRadius: BorderRadius.circular(height / 2),
                 child: BackdropFilter(
+                  enabled: blurEnabled,
                   filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
-                  child: Container(
-                    height: height,
-                    // Matches the home search bar's fill. It sits over
-                    // artwork, so it leans on the blur behind it rather
-                    // than on being opaque.
-                    color: colorScheme.surfaceContainerHighest.withValues(
-                      alpha: 0.5,
-                    ),
-                    child: Stack(
-                      fit: StackFit.expand,
-                      children: [
-                        highlight,
-                        Row(children: tabs),
-                      ],
+                  child: _DrawerDock(
+                    slide: AppSideMenuScope.maybeOf(context)?.slide,
+                    child: ColoredBox(
+                      // Keep the original glass fill when enabled; use the
+                      // same theme color, opaque, for readable unblurred tabs.
+                      color: colorScheme.surfaceContainerHighest.withValues(
+                        alpha: blurEnabled ? 0.5 : 1,
+                      ),
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          highlight,
+                          // Covering or revealing a route repaints the shell.
+                          // Retain just the icons, not the live backdrop,
+                          // selection highlight or the page underneath.
+                          RepaintBoundary(child: Row(children: tabs)),
+                        ],
+                      ),
                     ),
                   ),
                 ),
@@ -174,6 +189,68 @@ class CustomBottomNavBar extends StatelessWidget {
         );
       },
     );
+  }
+}
+
+/// Keep the tint and controls in a small retained layer only during a slide.
+/// The rounded clip and live backdrop blur stay outside that layer.
+class _DrawerDock extends SingleChildRenderObjectWidget {
+  const _DrawerDock({required this.slide, required super.child});
+  final Animation<double>? slide;
+
+  @override
+  _RenderDrawerDock createRenderObject(BuildContext context) =>
+      _RenderDrawerDock(slide);
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    _RenderDrawerDock renderObject,
+  ) => renderObject.slide = slide;
+}
+
+class _RenderDrawerDock extends RenderConstrainedBox {
+  _RenderDrawerDock(this._slide)
+    : super(
+        additionalConstraints: const BoxConstraints.tightFor(
+          height: CustomBottomNavBar.height,
+        ),
+      );
+
+  Animation<double>? _slide;
+  bool _moving = false;
+
+  set slide(Animation<double>? value) {
+    if (value == _slide) return;
+    if (attached) _slide?.removeListener(_sync);
+    _slide = value;
+    if (attached) _slide?.addListener(_sync);
+    _sync();
+  }
+
+  @override
+  void attach(PipelineOwner owner) {
+    super.attach(owner);
+    _slide?.addListener(_sync);
+    _sync();
+  }
+
+  @override
+  void detach() {
+    _slide?.removeListener(_sync);
+    super.detach();
+  }
+
+  @override
+  bool get isRepaintBoundary => _moving;
+
+  void _sync() {
+    final t = _slide?.value ?? 0;
+    final moving = t > 0 && t < 1;
+    if (moving == _moving) return;
+    _moving = moving;
+    markNeedsCompositingBitsUpdate();
+    markNeedsPaint();
   }
 }
 
@@ -209,36 +286,43 @@ class _NavTabCellState extends State<_NavTabCell> {
       label: widget.label,
       child: Tooltip(
         message: widget.label,
-        child: Focus(
-          onFocusChange: (focused) => setState(() => _isFocused = focused),
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 150),
-            decoration: _isFocused
-                ? BoxDecoration(
-                    borderRadius: BorderRadius.circular(26),
-                    border: Border.all(color: colorScheme.primary, width: 2),
-                    boxShadow: [
-                      BoxShadow(
-                        color: colorScheme.primary.withValues(alpha: 0.3),
-                        blurRadius: 8,
-                        spreadRadius: 1,
-                      ),
-                    ],
-                  )
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 150),
+          // Keep the decoration and its insets mounted in both states. Adding
+          // a DecoratedBox/Padding only on focus would replace the InkWell
+          // just as Flutter moves keyboard focus to it.
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(26),
+            border: Border.all(
+              color: _isFocused ? colorScheme.primary : Colors.transparent,
+              width: 2,
+            ),
+            boxShadow: _isFocused
+                ? [
+                    BoxShadow(
+                      color: colorScheme.primary.withValues(alpha: .3),
+                      blurRadius: 8,
+                      spreadRadius: 1,
+                    ),
+                  ]
                 : null,
-            child: InkWell(
-              borderRadius: BorderRadius.circular(26),
-              focusColor: Colors.transparent,
-              hoverColor: colorScheme.primary.withValues(alpha: 0.08),
-              onTap: widget.onTap,
-              child: Center(
-                child: Icon(
-                  widget.isSelected ? widget.selectedIcon : widget.icon,
-                  color: widget.isSelected
-                      ? colorScheme.primary
-                      : colorScheme.onSurfaceVariant,
-                  size: 24,
-                ),
+          ),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(26),
+            focusColor: Colors.transparent,
+            hoverColor: colorScheme.primary.withValues(alpha: 0.08),
+            // Use the actionable InkWell as the one keyboard stop.
+            onFocusChange: (focused) => setState(() => _isFocused = focused),
+            onTap: widget.onTap,
+            child: Center(
+              child: Icon(
+                widget.isSelected ? widget.selectedIcon : widget.icon,
+                color: widget.isSelected
+                    ? (colorScheme.brightness == Brightness.light
+                          ? colorScheme.onPrimaryFixedVariant
+                          : colorScheme.primary)
+                    : colorScheme.onSurfaceVariant,
+                size: 24,
               ),
             ),
           ),

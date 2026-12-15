@@ -206,8 +206,10 @@ void main() {
     );
 
     final row = find.text('شريط المواسم');
-    await tester.ensureVisible(row);
-    await tester.tap(row);
+    await Scrollable.ensureVisible(tester.element(row), alignment: 0.5);
+    await tester.pumpAndSettle();
+    expect(row.hitTestable(), findsOneWidget);
+    await tester.tap(row.hitTestable());
     await tester.pumpAndSettle();
     await tester.tap(find.text(SeasonsBarStyle.pills.label()));
     await tester.tap(find.text('تطبيق'));

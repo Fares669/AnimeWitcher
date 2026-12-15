@@ -1,9 +1,14 @@
 import 'package:flutter/widgets.dart';
 
-/// Returns [arabic]. [english] is ignored and kept only so existing call
-/// sites do not need a mass rewrite.
+import '../../l10n/generated/app_localizations.dart';
+
+/// Localized UI copy kept next to its call site. Use the app's delegate so
+/// preview widgets without app localizations keep their original Arabic.
+bool appUsesEnglish(BuildContext context) =>
+    AppLocalizations.of(context)?.localeName == 'en';
+
 String appText(
   BuildContext context, {
   required String english,
   required String arabic,
-}) => arabic;
+}) => appUsesEnglish(context) ? english : arabic;

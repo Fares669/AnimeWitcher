@@ -36,4 +36,36 @@ void main() {
     expect(lightTheme.colorScheme.secondary, AppTheme.animeWitcherAccent);
   });
 
+  test(
+    'dark heading and menu text styles use warm onSurface instead of pure white',
+    () {
+      for (final theme in [
+        AppTheme.createDarkTheme(null),
+        AppTheme.createPaletteTheme(AppTheme.oceanPalette),
+      ]) {
+        final onSurface = theme.colorScheme.onSurface;
+        expect(onSurface, AppTheme.darkWarmOnSurface);
+        expect(onSurface, isNot(Colors.white));
+        expect(onSurface, isNot(const Color(0xFFF9FAFB)));
+
+        final styles = <TextStyle?>[
+          theme.textTheme.displayLarge,
+          theme.textTheme.displayMedium,
+          theme.textTheme.displaySmall,
+          theme.textTheme.headlineLarge,
+          theme.textTheme.headlineMedium,
+          theme.textTheme.headlineSmall,
+          theme.textTheme.titleLarge,
+          theme.textTheme.titleMedium,
+          theme.textTheme.titleSmall,
+          theme.textTheme.labelLarge,
+          theme.dialogTheme.titleTextStyle,
+          theme.appBarTheme.titleTextStyle,
+        ];
+        for (final style in styles) {
+          expect(style?.color, onSurface);
+        }
+      }
+    },
+  );
 }

@@ -353,7 +353,15 @@ void main() {
       ),
     );
 
-    expect(find.text('Chapter 1 • 5/10'), findsOneWidget);
+    expect(
+      find.byWidgetPredicate(
+        (widget) =>
+            widget is Text &&
+            widget.textSpan?.toPlainText(includeSemanticsLabels: false) ==
+                'Chapter 1 • 5/10',
+      ),
+      findsOneWidget,
+    );
     expect(find.byType(Dismissible), findsNothing);
   });
 

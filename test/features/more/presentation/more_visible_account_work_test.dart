@@ -60,9 +60,10 @@ class _Selection extends ActiveProvider {
 }
 
 class _Native extends AnimeWitcherNativeProvider {
-  _Native(Dio dio, StorageService storage)
+  _Native(Dio dio, StorageService storage, {this.label = 'من المصدر المحلي'})
     : super(dio, SettingsRepository(storage));
 
+  final String label;
   bool restricted = false;
   final offsets = <int>[];
 
@@ -75,10 +76,7 @@ class _Native extends AnimeWitcherNativeProvider {
     CancelToken? cancelToken,
   }) async {
     offsets.add(offset);
-    return _page(
-      restricted ? 'من القائمة المصفاة' : 'من المصدر المحلي',
-      offset,
-    );
+    return _page(restricted ? 'من القائمة المصفاة' : label, offset);
   }
 }
 
@@ -243,7 +241,10 @@ void main() {
         final memory = MemoryStorageService();
         final native = _Native(transport, memory);
         final selection = _Selection(native);
-        final changes = List.generate(3, (_) => _Native(transport, memory));
+        final changes = [
+          for (var i = 1; i <= 2; i++)
+            _Native(transport, memory, label: 'من المصدر البديل $i'),
+        ];
         final witanime = _Witanime();
         final account = _Account();
         await tester.pumpWidget(
@@ -331,7 +332,7 @@ void main() {
               fromAccount: true,
             );
           }
-          for (final replacement in [...changes.take(2), native]) {
+          for (final replacement in [...changes, native]) {
             await measure(
               () => selection.publish(replacement),
               fromAccount: false,
@@ -376,14 +377,6 @@ void main() {
             );
           }, fromAccount: true);
         }
-        if (wide) {
-          for (final replacement in [...changes.take(2), native]) {
-            await measure(
-              () => selection.publish(replacement),
-              fromAccount: false,
-            );
-          }
-        }
         await _pump(tester);
         noOpFrames.add(await _pixels(tester));
         expect(noOpFrames[noOpFrames.length - 2], noOpFrames.last);
@@ -394,6 +387,31 @@ void main() {
         expect(position.pixels, visibleOffset);
         expect(native.offsets, [0]);
         expect(changes.expand((provider) => provider.offsets), isEmpty);
+
+        // A replaced provider instance is invisible to the sidebar when
+        // its package/label stays the same, but retires the live catalogue's
+        // data source and must request a fresh first page.
+        final expectedNativeOffsets = <int>[0];
+        if (wide) {
+          for (final replacement in [...changes, native]) {
+            expect(replacement.packageName, native.packageName);
+            await measure(
+              () => selection.publish(replacement),
+              fromAccount: false,
+            );
+            await _pump(tester);
+            if (identical(replacement, native)) expectedNativeOffsets.add(0);
+            expect(
+              replacement.offsets,
+              identical(replacement, native) ? expectedNativeOffsets : [0],
+            );
+            expect(
+              find.textContaining(replacement.label).hitTestable(),
+              findsWidgets,
+            );
+            expect(coming, findsOneWidget);
+          }
+        }
 
         debugPrint(
           'C22_MORE ${size.width} account=$accountHeaders catalog=$catalogHeaders groups=$groups destinations=$destinations rgba=${noOpFrames.join(',')}',
@@ -412,7 +430,8 @@ void main() {
         );
         scope.read(accountDataRevisionProvider.notifier).bump();
         await _pump(tester);
-        expect(native.offsets, [0, 0]);
+        expectedNativeOffsets.add(0);
+        expect(native.offsets, expectedNativeOffsets);
         expect(
           find.textContaining('من القائمة المصفاة').hitTestable(),
           findsWidgets,
@@ -472,8 +491,11 @@ void main() {
         account.publish(AnimeWitcherAccountSnapshot(profile: profile));
         await _pump(tester);
         expect(identical(beforeEmail, header()), wide);
+        // A visible identity change still refreshes the handset, but only
+        // the Account reveal control can expose the full address.
+        expect(find.text('new@example.test'), findsNothing);
         expect(
-          find.text('new@example.test'),
+          find.text('n•••@example.test'),
           wide ? findsNothing : findsOneWidget,
         );
 
@@ -490,8 +512,10 @@ void main() {
           ),
         );
         await _pump(tester);
-        // With no display name, the email really is a title on both layouts.
-        expect(find.text('new@example.test'), findsWidgets);
+        // Without a display name, preserve one recognizable, masked
+        // identity on either layout, never a raw fallback title.
+        expect(find.text('new@example.test'), findsNothing);
+        expect(find.text('n•••@example.test'), findsOneWidget);
         if (!wide) {
           account.loading();
           await tester.pump();

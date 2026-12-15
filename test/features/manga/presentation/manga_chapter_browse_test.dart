@@ -596,6 +596,112 @@ void main() {
       number: number,
     );
 
+    test('C527 mixed Arabic text and Western digits match a stored Arabic-Indic title', () {
+      expect(
+        mangaChapterMatchesQuery(chapter(12, 'الفصل ١٢ البداية'), 'الفصل 12'),
+        isTrue,
+      );
+    });
+
+    test('C528 a mixed chapter name query preserves fractional matching across localized decimal marks', () {
+      expect(
+        mangaChapterMatchesQuery(chapter(12.5, 'الفصل 12٫5'), 'الفصل ١٢٫٥'),
+        isTrue,
+      );
+      expect(
+        mangaChapterMatchesQuery(chapter(12.4, 'الفصل 12٫4'), 'الفصل ١٢٫٥'),
+        isFalse,
+      );
+    });
+
+    test('C529 a pasted full-width numeric prefix matches the programme chapter number', () {
+      expect(mangaChapterMatchesQuery(chapter(129, 'البداية'), '１２'), isTrue);
+      expect(mangaChapterMatchesQuery(chapter(29, 'البداية'), '１２'), isFalse);
+    });
+
+    test('C530 full-width numbers in an unnumbered title keep fractional search available', () {
+      expect(
+        mangaChapterMatchesQuery(chapter(null, 'Chapter １２．５'), '12.5'),
+        isTrue,
+      );
+    });
+
+    test(
+      'C531 a title query with a literal comma keeps the literal punctuation',
+      () {
+        expect(
+          mangaChapterMatchesQuery(
+            chapter(9, 'مغامرة, جديدة'),
+            'مغامرة, جديدة',
+          ),
+          isTrue,
+        );
+        expect(
+          mangaChapterMatchesQuery(
+            chapter(9, 'مغامرة. جديدة'),
+            'مغامرة, جديدة',
+          ),
+          isFalse,
+        );
+      },
+    );
+
+    test('C532 a numbered chapter marker outranks an earlier volume number when the catalogue has no number', () {
+      final extra = chapter(null, 'الجزء ٢ - الفصل ٥٠');
+      expect(mangaChapterMatchesQuery(extra, '50'), isTrue);
+      expect(mangaChapterMatchesQuery(extra, '2'), isFalse);
+    });
+
+    testWidgets(
+      'C533 mixed localized query respects an active unread filter and clears back to its group',
+      (t) async {
+        MangaChapter named(int n, String name) => MangaChapter(
+          id: 'c$n',
+          mangaId: 'm1',
+          url: 'https://example.test/c$n',
+          name: name,
+          number: n.toDouble(),
+        );
+        final first = named(1, 'الفصل ١ - البداية');
+        final next = named(12, 'الفصل ١٢ - الانطلاق');
+        final other = named(24, 'الفصل ٢٤ - العودة');
+        await t.pumpWidget(
+          _app(
+            await _readUpTo(1),
+            chapters: [other, next, first],
+            direction: TextDirection.rtl,
+          ),
+        );
+        final unread = find.byKey(
+          const ValueKey<String>('manga-chapter-filter-unread'),
+        );
+        await t.tap(unread.hitTestable());
+        await t.pumpAndSettle();
+        final search = find.byKey(
+          const ValueKey<String>('manga-chapter-go-to'),
+        );
+        await t.enterText(search, 'الفصل 12');
+        await t.pumpAndSettle();
+        expect(find.text(next.name), findsOneWidget);
+        expect(find.text(first.name), findsNothing);
+        expect(find.text(other.name), findsNothing);
+        final clear = find.byTooltip('مسح بحث الفصول');
+        await t.tap(clear.hitTestable());
+        await t.pumpAndSettle();
+        expect(find.text(next.name), findsOneWidget);
+        expect(find.text(other.name), findsOneWidget);
+        expect(find.text(first.name), findsNothing);
+        expect(t.widget<ChoiceChip>(unread).selected, isTrue);
+      },
+    );
+
+    test('C534 actual chapter numbers keep authority while a phrase still searches its rendered words', () {
+      final selected = chapter(2, 'الجزء 99 - الفصل 10');
+      expect(mangaChapterMatchesQuery(selected, '2'), isTrue);
+      expect(mangaChapterMatchesQuery(selected, '99'), isFalse);
+      expect(mangaChapterMatchesQuery(selected, 'الجزء 99'), isTrue);
+    });
+
     test('a number keeps the chapters that start with it', () {
       expect(mangaChapterMatchesQuery(chapter(1, 'الفصل 1'), '1'), isTrue);
       expect(mangaChapterMatchesQuery(chapter(10, 'الفصل 10'), '1'), isTrue);

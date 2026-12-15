@@ -25,6 +25,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:media_kit/media_kit.dart' as mk;
 
+import '../../../../support/offline_episode_journey.dart';
+
 class _DrawerCatalogue extends ListBase<Episode> {
   _DrawerCatalogue(this.source);
   final List<Episode> source;
@@ -255,6 +257,16 @@ class _NavigationPlayer extends _Player {
 }
 
 void main() {
+  registerOfflineDrawerLayoutTests();
+  testWidgets(
+    '183 choosing another local episode supersedes an earlier slow file lookup',
+    exerciseLatestOfflineEpisode,
+  );
+  testWidgets(
+    '184 exiting the player before downloaded file resolution never starts playback',
+    exerciseLeavePendingOfflineEpisode,
+  );
+
   testWidgets('watched drawer rows skip stale progress storage reads', (
     tester,
   ) async {
@@ -301,9 +313,7 @@ void main() {
       (w) => w is LinearProgressIndicator && w.value == 1,
     );
     expect(progress, findsNWidgets(4));
-    debugPrint(
-      'PLAYBACK0846_WATCHED_HISTORY_READS ${history.total}',
-    );
+    debugPrint('PLAYBACK0846_WATCHED_HISTORY_READS ${history.total}');
     expect(history.total, 0);
 
     final beforeRows = watched.reads;
@@ -373,7 +383,20 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Local episode 2'), findsOneWidget);
     debugPrint('PLAYBACK0852_SAME_DUB_CATALOGUE_READS ${catalogue.reads}');
-    expect(catalogue.reads, 2);
+    // The active episode already identifies its audio edition. Moving
+    // through this cached list must not scan the provider catalogue again.
+    expect(catalogue.reads, 0);
+    final activeRow = find.ancestor(
+      of: find.text('Local episode 2'),
+      matching: find.byType(AnimatedContainer),
+    ).first;
+    expect(
+      find.descendant(
+        of: activeRow,
+        matching: find.byIcon(Icons.play_arrow_rounded),
+      ),
+      findsOneWidget,
+    );
 
     controller.select(episodes.last);
     await tester.pumpAndSettle();
@@ -578,9 +601,82 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('917 drawer width is bounded by the actual player region', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    const viewport = Key('nested-player');
+    const card = Key('drawer-body');
+    var dismissed = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Center(
+            child: SizedBox(
+              width: 240,
+              height: 330,
+              key: viewport,
+              child: PlayerSidePanel(
+                isVisible: true,
+                onDismiss: () => dismissed++,
+                child: const ColoredBox(key: card, color: Colors.black),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    final frame = tester.getRect(find.byKey(viewport));
+    final panel = tester.getRect(find.byKey(card));
+    expect(panel.left, greaterThan(frame.left));
+    expect(panel.right, frame.right);
+    await tester.tapAt(frame.centerLeft + const Offset(3, 0));
+    expect(dismissed, 1);
+  });
+
+  testWidgets('918 reduce motion snaps episode drawer fully open and shut', (
+    tester,
+  ) async {
+    final visible = ValueNotifier(false);
+    addTearDown(visible.dispose);
+    final widget = MaterialApp(
+      home: Scaffold(
+        body: Builder(
+          builder: (context) => MediaQuery(
+            data: MediaQuery.of(context).copyWith(disableAnimations: true),
+            child: ValueListenableBuilder<bool>(
+              valueListenable: visible,
+              builder: (_, value, _) => PlayerSidePanel(
+                isVisible: value,
+                onDismiss: () => visible.value = false,
+                child: const ColoredBox(color: Colors.black),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpWidget(widget);
+    final overflow = find.byType(OverflowBox);
+    expect(tester.getSize(overflow).width, 0);
+    visible.value = true;
+    await tester.pump();
+    expect(tester.getSize(overflow).width, greaterThan(250));
+    visible.value = false;
+    await tester.pump();
+    expect(tester.getSize(overflow).width, 0);
+  });
+
   for (final anchorInViewport in [true, false]) {
     testWidgets(
-      'player projects only laid-out drawer rows, anchor visible: $anchorInViewport',
+      anchorInViewport
+          ? 'player projects only laid-out drawer rows when its anchor is visible'
+          : '919 remote episode can be reached without materializing the catalogue',
       (tester) async {
         tester.view.physicalSize = const Size(1280, 720);
         tester.view.devicePixelRatio = 1;
@@ -722,8 +818,13 @@ void main() {
         final beforeOpen = watched.reads;
         await tester.tap(find.byTooltip(l10n.episodes));
         await tester.pump();
-        expect(panel, findsOneWidget);
-        final openingElement = tester.element(panel);
+        final mountedPanel = find.byType(
+          PlayerEpisodesPanel,
+          skipOffstage: false,
+        );
+        expect(mountedPanel, findsOneWidget);
+        expect(panel, findsNothing, reason: 'zero-width drawer stays offstage');
+        final openingElement = tester.element(mountedPanel);
         expect(slideWidth(), 0);
         await tester.pump(const Duration(milliseconds: 80));
         expect(slideWidth(), inExclusiveRange(0, 437.5));
@@ -837,7 +938,8 @@ void main() {
             container.read(playerControllerProvider).showEpisodeList,
             isFalse,
           );
-          expect(tester.element(panel), same(openingElement));
+          expect(panel, findsNothing, reason: 'closed drawer stays offstage');
+          expect(tester.element(mountedPanel), same(openingElement));
           expect(files.selected, [next]);
           expect(controller.startedEpisodes, isEmpty);
           // The actual playback launcher finishes a local source only after
@@ -847,6 +949,19 @@ void main() {
           expect(controller.startedEpisodes.single.$1, same(next));
           expect(controller.startedEpisodes.single.$2?.source, 'محلي');
         } else {
+          final beforeJump = watched.reads;
+          final jump = find.byTooltip('انتقل إلى الحلقة الحالية');
+          expect(jump, findsOneWidget);
+          await tester.tap(jump);
+          await tester.pumpAndSettle();
+          expect(find.text('Story 3-400').hitTestable(), findsOneWidget);
+          expect(find.text('Story 3-399').hitTestable(), findsOneWidget);
+          expect(find.text('Story 1-1'), findsNothing);
+          expect(
+            FocusManager.instance.primaryFocus?.debugLabel,
+            'episodes_panel_anchor',
+          );
+          expect(watched.reads - beforeJump, inInclusiveRange(1, 80));
           controlsKey.currentState!.closeActivePanel();
           await tester.pumpAndSettle();
         }

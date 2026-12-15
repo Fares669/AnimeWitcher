@@ -18,6 +18,7 @@ import 'package:animewitcher/core/storage/settings_repository.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/core/utils/artwork_quality.dart';
 import 'package:animewitcher/features/home/presentation/home_screen.dart';
+import 'package:animewitcher/features/home/presentation/widgets/continue_watching_card.dart';
 import 'package:animewitcher/features/home/presentation/widgets/continue_watching_section.dart';
 import 'package:animewitcher/features/library/presentation/history_provider.dart';
 import 'package:animewitcher/features/search/data/mal_rankings.dart';
@@ -166,7 +167,14 @@ Future<void> _paint(WidgetTester tester) async {
   }
 }
 
-Finder _card(int index) => find.byKey(ValueKey(_url(index)));
+Finder _card(int index) {
+  final url = _url(index);
+  return find.byWidgetPredicate(
+    (widget) =>
+        widget is ContinueWatchingCard && widget.historyItem.item.url == url,
+    description: 'Continue Watching card for $url',
+  );
+}
 
 Future<int> _readyWidth(WidgetTester tester, int index) async {
   final images = find.descendant(

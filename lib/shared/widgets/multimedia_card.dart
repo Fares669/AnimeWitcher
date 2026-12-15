@@ -1,15 +1,23 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
+
 import 'poster_plate.dart';
+
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 
 import '../../core/domain/entity/multimedia_item.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/utils/artwork_quality.dart';
 import '../../core/utils/catalog_rating.dart';
+import '../../core/utils/airing_time.dart';
 import '../../core/utils/catalog_label.dart';
 import '../../core/utils/image_fallbacks.dart';
+import '../../core/utils/localized_text.dart';
 import '../../core/utils/responsive_breakpoints.dart';
+import 'card_flight.dart';
 import 'cards_wrapper.dart';
 import 'fallback_poster_image.dart';
 import 'thumbnail_error_placeholder.dart';
@@ -30,12 +38,17 @@ String heroTagWithId(
   bool dashed = false,
 }) => dashed ? '$scope-${item.id}-$index' : '${scope}_${item.id}_$index';
 
+Object multimediaCardFlightIdentity(MultimediaItem item) =>
+    (item.provider, item.url, item.contentType);
+
 class MultimediaCardLayout {
   static const double captionHeight = 46;
   static const double posterRadius = 12;
   static const double portraitGridAspectRatio = 0.52;
   static const double landscapeGridAspectRatio = 1.12;
   static const double desktopPortraitGridAspectRatio = 0.54;
+  static const double airingBadgeFontSize = 12;
+  static const double largeAiringBadgeFontSize = 24;
 
   /// Character cards reserve less room below the poster because they only
   /// render one name line, while anime cards reserve title + type space.
@@ -125,7 +138,11 @@ class MultimediaCardLayout {
     final isDesktop = context.isDesktop;
     final titleSize = effectiveCompact ? 12.0 : (isDesktop ? 15.0 : 13.0);
     final subtitleSize = effectiveCompact ? 10.0 : (isDesktop ? 12.0 : 11.0);
-    return 6 + (titleSize * 1.2) + 2 + (subtitleSize * 1.2);
+    final scaler = MediaQuery.textScalerOf(context);
+    return 6 +
+        scaler.scale(titleSize) * 1.2 +
+        2 +
+        scaler.scale(subtitleSize) * 1.2;
   }
 
   /// Character cards only have the name line under the image.
@@ -156,6 +173,87 @@ class MultimediaCardLayout {
   }
 }
 
+// Keep Hero, Image and their TickerMode listeners outside the caption's
+// layout builder. A covered route or retained tab must still mute its images,
+// but that notification shouldn't relayout and repaint every whole card.
+class _PosterAndCaption extends MultiChildRenderObjectWidget {
+  _PosterAndCaption({
+    required this.aspectRatio,
+    required Widget poster,
+    required Widget caption,
+  }) : super(children: [poster, caption]);
+
+  final double aspectRatio;
+
+  @override
+  _RenderPosterAndCaption createRenderObject(BuildContext context) =>
+      _RenderPosterAndCaption(aspectRatio);
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    _RenderPosterAndCaption renderObject,
+  ) {
+    renderObject.aspectRatio = aspectRatio;
+  }
+}
+
+class _PosterParentData extends ContainerBoxParentData<RenderBox> {}
+
+class _RenderPosterAndCaption extends RenderBox
+    with
+        ContainerRenderObjectMixin<RenderBox, _PosterParentData>,
+        RenderBoxContainerDefaultsMixin<RenderBox, _PosterParentData> {
+  _RenderPosterAndCaption(this._aspectRatio);
+
+  double _aspectRatio;
+  set aspectRatio(double value) {
+    if (_aspectRatio == value) return;
+    _aspectRatio = value;
+    markNeedsLayout();
+  }
+
+  @override
+  void setupParentData(RenderBox child) {
+    if (child.parentData is! _PosterParentData) {
+      child.parentData = _PosterParentData();
+    }
+  }
+
+  @override
+  void performLayout() {
+    final width = constraints.maxWidth;
+    final caption = lastChild!;
+    // A scaled rating may use a second line only if the slot has room.
+    caption.layout(
+      BoxConstraints(
+        minWidth: width,
+        maxWidth: width,
+        maxHeight: constraints.maxHeight,
+      ),
+      parentUsesSize: true,
+    );
+    // Grids and rails fill the available slot. A shrink-wrapped card
+    // instead keeps its poster's natural portrait or landscape ratio.
+    final height = constraints.hasBoundedHeight
+        ? constraints.maxHeight - caption.size.height
+        : width / _aspectRatio;
+    firstChild!.layout(BoxConstraints.tightFor(width: width, height: height));
+    (caption.parentData! as BoxParentData).offset = Offset(0, height);
+    size = constraints.hasBoundedHeight
+        ? constraints.biggest
+        : constraints.constrain(Size(width, height + caption.size.height));
+  }
+
+  @override
+  void paint(PaintingContext context, Offset offset) =>
+      defaultPaint(context, offset);
+
+  @override
+  bool hitTestChildren(BoxHitTestResult result, {required Offset position}) =>
+      defaultHitTestChildren(result, position: position);
+}
+
 class MultimediaCard extends StatelessWidget {
   final String? imageUrl;
   final String title;
@@ -184,7 +282,12 @@ class MultimediaCard extends StatelessWidget {
   /// Release year drawn on the bottom-right of the poster.
   final int? year;
 
-  /// Optional yellow badge at the top-right (`مدبلج`, relation, …).
+  final Object? _flightIdentity;
+  final CardFlightSourceRegistry? flightSourceRegistry;
+  final CatalogCardAiring? _airingTiming;
+  final DateTime Function() _airingClock;
+
+  /// Optional theme-accent badge at the top-right (`مدبلج`, relation, …).
   final String? posterBadge;
 
   /// MyAnimeList id, used only to find replacement artwork when the
@@ -198,6 +301,9 @@ class MultimediaCard extends StatelessWidget {
 
   /// Looks replacement artwork up as a manga rather than an anime.
   final bool manga;
+
+  /// Marker for a confirmed Watching title in the Home release preview.
+  final bool highlightWatching;
 
   const MultimediaCard({
     super.key,
@@ -218,7 +324,11 @@ class MultimediaCard extends StatelessWidget {
     this.malId,
     this.lookupTitle = '',
     this.manga = false,
-  });
+    this.highlightWatching = false,
+  }) : _flightIdentity = null,
+       flightSourceRegistry = null,
+       _airingTiming = null,
+       _airingClock = DateTime.now;
 
   MultimediaCard.fromItem({
     super.key,
@@ -231,7 +341,14 @@ class MultimediaCard extends StatelessWidget {
     this.isPortrait = true,
     this.showImageLoadingShimmer = true,
     bool showRelationBadge = false,
-  }) : imageUrl = AppImageFallbacks.poster(item.posterUrl),
+    MultimediaCardTiming timing = MultimediaCardTiming.catalog,
+    DateTime Function() airingClock = DateTime.now,
+    this.highlightWatching = false,
+    this.flightSourceRegistry,
+  }) : _flightIdentity = flightSourceRegistry == null
+           ? (item.provider, item.url)
+           : multimediaCardFlightIdentity(item),
+       imageUrl = AppImageFallbacks.poster(item.posterUrl),
        malId = item.artworkLookupMalId,
        lookupTitle = item.artworkLookupTitle,
        manga = item.contentType == MultimediaContentType.manga,
@@ -240,6 +357,8 @@ class MultimediaCard extends StatelessWidget {
        subtitle = multimediaCardSubtitle(item),
        catalogRating = preferredCatalogRating(item),
        year = multimediaCardYear(item),
+       _airingTiming = multimediaCardAiring(item, timing),
+       _airingClock = airingClock,
        posterBadge = multimediaCardPosterBadge(
          item,
          showRelationBadge: showRelationBadge,
@@ -247,6 +366,18 @@ class MultimediaCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final date = _airingTiming?.date;
+    if (date != null && date.isAfter(_airingClock())) {
+      return _AiringCardClock(
+        date: date,
+        now: _airingClock,
+        builder: _buildWithCountdown,
+      );
+    }
+    return _buildWithCountdown(context, null);
+  }
+
+  Widget _buildWithCountdown(BuildContext context, String? countdown) {
     final isDesktopLandscape = context.isDesktopLandscape;
     final isDesktop = context.isDesktop;
     final effectiveCompact = compact || isDesktopLandscape;
@@ -254,8 +385,7 @@ class MultimediaCard extends StatelessWidget {
       context,
       isPortrait: isPortrait,
     );
-    final badgeText =
-        episodeBadge == null || episodeBadge!.trim().isEmpty
+    final badgeText = episodeBadge == null || episodeBadge!.trim().isEmpty
         ? null
         : episodeBadge;
     final normalizedPosterBadge = posterBadge?.trim();
@@ -264,10 +394,19 @@ class MultimediaCard extends StatelessWidget {
         ? null
         : normalizedPosterBadge;
     final normalizedSubtitle = subtitle?.trim();
-    final caption = normalizedSubtitle == null || normalizedSubtitle.isEmpty
+    final airingDirection = AppLocalizations.of(context)?.localeName == 'en'
+        ? TextDirection.ltr
+        : TextDirection.rtl;
+    final captionIsAiring = countdown != null && _airingTiming!.inCaption;
+    final caption = captionIsAiring
+        ? countdown
+        : normalizedSubtitle == null || normalizedSubtitle.isEmpty
         ? null
         : normalizedSubtitle;
-    final yearText = year == null || year! <= 0 ? null : '$year';
+    final posterAiring = captionIsAiring ? null : countdown;
+    final yearText = _airingTiming != null || year == null || year! <= 0
+        ? null
+        : '$year';
 
     final normalizedImageUrl = imageUrl?.trim();
     final imageWidget = Hero(
@@ -310,10 +449,19 @@ class MultimediaCard extends StatelessWidget {
       height: 1.2,
     );
 
-    final semanticParts = <String>[title];
+    final semanticParts = <String>[
+      title,
+      if (highlightWatching)
+        appText(
+          context,
+          english: 'Currently watching',
+          arabic: 'أشاهده حاليًا',
+        ),
+    ];
     if (badgeText != null) semanticParts.add(badgeText);
     if (cornerBadge != null) semanticParts.add(cornerBadge);
     if (yearText != null) semanticParts.add(yearText);
+    if (posterAiring != null) semanticParts.add(posterAiring);
     if (caption != null) semanticParts.add(caption);
     if (catalogRating case final rating?) {
       final source = switch (rating.source) {
@@ -325,11 +473,14 @@ class MultimediaCard extends StatelessWidget {
     }
     final semanticLabel = semanticParts.join('، ');
 
+    // A card can move while open. Detach the captured box if another title
+    // recycles its slot, but retain focus when only the index changes.
     return Semantics(
+      key: ValueKey(('poster', _flightIdentity ?? heroTag)),
       button: true,
       label: semanticLabel,
       hint: AppLocalizations.of(context)?.viewDetails ?? 'عرض التفاصيل',
-      onTap: onTap,
+      onTap: () => CardFlight.run(context, onTap, identity: heroTag),
       onLongPress: onLongPress,
       child: ExcludeSemantics(
         child: RepaintBoundary(
@@ -338,6 +489,11 @@ class MultimediaCard extends StatelessWidget {
             onLongPress: onLongPress,
             focusNode: focusNode,
             scaleFactor: 1.05,
+            retainChildOnScale: true,
+            flightSourceRegistry: flightSourceRegistry,
+            flightSourceIdentity: flightSourceRegistry == null
+                ? null
+                : _flightIdentity,
             child: SizedBox(
               width: cardWidth,
               child: _buildCard(
@@ -347,8 +503,11 @@ class MultimediaCard extends StatelessWidget {
                 subtitleTextStyle: subtitleTextStyle,
                 badgeText: badgeText,
                 cornerBadge: cornerBadge,
+                posterAiring: posterAiring,
+                airingDirection: airingDirection,
                 yearText: yearText,
                 caption: caption,
+                captionIsAiring: captionIsAiring,
               ),
             ),
           ),
@@ -407,10 +566,20 @@ class MultimediaCard extends StatelessWidget {
     );
   }
 
-  Widget _buildYellowBadge(BuildContext context, String text) {
+  Widget _buildPrimaryBadge(
+    BuildContext context,
+    String text, {
+    TextDirection? countdownDirection,
+  }) {
     final colors = Theme.of(context).colorScheme;
+    final countdown = countdownDirection != null;
+    final enlargedCountdown =
+        countdown &&
+        MediaQuery.textScalerOf(context)
+                .scale(MultimediaCardLayout.airingBadgeFontSize) >=
+            MultimediaCardLayout.largeAiringBadgeFontSize;
     return Container(
-      constraints: const BoxConstraints(maxWidth: 108),
+      constraints: countdown ? null : const BoxConstraints(maxWidth: 108),
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
       decoration: BoxDecoration(
         color: colors.primary,
@@ -418,15 +587,39 @@ class MultimediaCard extends StatelessWidget {
       ),
       child: Text(
         text,
-        maxLines: 1,
+        maxLines: countdown ? (enlargedCountdown ? 3 : 2) : 1,
         overflow: TextOverflow.ellipsis,
+        textDirection: countdownDirection,
+        textAlign: countdown ? TextAlign.start : null,
         style: TextStyle(
           color: colors.onPrimary,
-          fontSize: 11,
-          height: 1.1,
-          fontWeight: FontWeight.w800,
+          fontSize: countdown ? MultimediaCardLayout.airingBadgeFontSize : 11,
+          height: countdown ? null : 1.1,
+          fontWeight: countdown ? FontWeight.w700 : FontWeight.w800,
         ),
       ),
+    );
+  }
+
+  Widget _buildWatchingIndicator(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return Stack(
+      key: const ValueKey('watching-poster-indicator'),
+      alignment: Alignment.center,
+      children: [
+        // Back only the play cutout, so its contrast is independent of the
+        // artwork without changing the icon silhouette or poster decoration.
+        SizedBox.square(
+          dimension: 14,
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: colors.onPrimary,
+            ),
+          ),
+        ),
+        Icon(Icons.play_circle_fill_rounded, size: 24, color: colors.primary),
+      ],
     );
   }
 
@@ -435,6 +628,8 @@ class MultimediaCard extends StatelessWidget {
     required Widget imageWidget,
     required String? badgeText,
     required String? cornerBadge,
+    required String? posterAiring,
+    required TextDirection airingDirection,
     required String? yearText,
   }) {
     return ClipRRect(
@@ -443,17 +638,48 @@ class MultimediaCard extends StatelessWidget {
         fit: StackFit.expand,
         children: [
           imageWidget,
-          if (cornerBadge != null)
+          if (cornerBadge != null || highlightWatching)
             Positioned(
               top: 6,
+              left: 6,
               right: 6,
-              child: _buildYellowBadge(context, cornerBadge),
+              child: IgnorePointer(
+                child: Row(
+                  // Keep the status in the physical top-right in either
+                  // direction. The ordinary tag also respects the same inset.
+                  textDirection: TextDirection.ltr,
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (cornerBadge != null)
+                      Flexible(child: _buildPrimaryBadge(context, cornerBadge)),
+                    if (highlightWatching) ...[
+                      if (cornerBadge != null) const SizedBox(width: 4),
+                      _buildWatchingIndicator(context),
+                    ],
+                  ],
+                ),
+              ),
             ),
           if (badgeText != null)
             Positioned(
               right: 6,
               bottom: 6,
-              child: _buildYellowBadge(context, badgeText),
+              child: _buildPrimaryBadge(context, badgeText),
+            )
+          else if (posterAiring != null)
+            Positioned(
+              left: 7,
+              right: 7,
+              bottom: 6,
+              child: Align(
+                alignment: Alignment.centerRight,
+                child: _buildPrimaryBadge(
+                  context,
+                  posterAiring,
+                  countdownDirection: airingDirection,
+                ),
+              ),
             )
           else if (yearText != null)
             Positioned(
@@ -562,16 +788,58 @@ class MultimediaCard extends StatelessWidget {
     required TextStyle titleTextStyle,
     required TextStyle subtitleTextStyle,
     required String? caption,
+    required TextDirection captionDirection,
+    required BoxConstraints constraints,
+    required TextScaler scaler,
   }) {
     final hasRating = catalogRating != null;
-    final subtitleHeight =
-        (subtitleTextStyle.fontSize ?? 11) * (subtitleTextStyle.height ?? 1.2);
+    final subtitleSize = subtitleTextStyle.fontSize ?? 11;
+    final scaledSize = scaler.scale(subtitleSize);
+    final subtitleHeight = scaledSize * (subtitleTextStyle.height ?? 1.2);
+    final contentWidth = (constraints.maxWidth - 4)
+        .clamp(0.0, double.infinity)
+        .toDouble();
+
+    // Leave one compact row at ordinary sizes. When a scaled source, score
+    // and category compete for a narrow slot, give the rating a separate
+    // line if the bounded card can still display its poster.
+    final stackRating =
+        hasRating &&
+        caption != null &&
+        scaledSize > subtitleSize &&
+        contentWidth < 8 * scaledSize &&
+        constraints.maxHeight >=
+            8 +
+                scaler.scale(titleTextStyle.fontSize!) * 1.2 +
+                2 * subtitleHeight +
+                24;
+    final gap = contentWidth.clamp(0.0, 8.0).toDouble();
+    final label = caption == null
+        ? null
+        : Text(
+            caption,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            textDirection: captionDirection,
+            textAlign: TextAlign.left,
+            style: subtitleTextStyle,
+          );
+
+    Widget rating(double width) => ConstrainedBox(
+      constraints: BoxConstraints(maxWidth: width),
+      child: FittedBox(
+        fit: BoxFit.scaleDown,
+        alignment: Alignment.centerLeft,
+        child: _buildCatalogRating(subtitleTextStyle),
+      ),
+    );
 
     return Padding(
       padding: const EdgeInsetsDirectional.only(top: 6, start: 2, end: 2),
       child: Directionality(
         textDirection: TextDirection.ltr,
         child: Column(
+          mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
@@ -583,31 +851,21 @@ class MultimediaCard extends StatelessWidget {
               style: titleTextStyle,
             ),
             const SizedBox(height: 2),
-            if (caption != null || hasRating)
-              SizedBox(
-                height: subtitleHeight,
-                child: Row(
-                  children: [
-                    if (caption != null)
-                      Flexible(
-                        child: Text(
-                          caption,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          textDirection: TextDirection.ltr,
-                          textAlign: TextAlign.left,
-                          style: subtitleTextStyle,
-                        ),
-                      ),
-                    // Intentionally no bullet/dot between the catalog caption
-                    // and the rating source.
-                    if (caption != null && hasRating) const SizedBox(width: 8),
-                    if (hasRating) _buildCatalogRating(subtitleTextStyle),
-                  ],
-                ),
-              )
-            else
-              SizedBox(height: subtitleHeight),
+            if (stackRating) SizedBox(height: subtitleHeight, child: label),
+            SizedBox(
+              height: subtitleHeight,
+              child: !hasRating
+                  ? label
+                  : label == null || stackRating
+                  ? rating(contentWidth)
+                  : Row(
+                      children: [
+                        Flexible(child: label),
+                        SizedBox(width: gap),
+                        rating((contentWidth - gap) * 0.72),
+                      ],
+                    ),
+            ),
           ],
         ),
       ),
@@ -621,50 +879,142 @@ class MultimediaCard extends StatelessWidget {
     required TextStyle subtitleTextStyle,
     required String? badgeText,
     required String? cornerBadge,
+    required String? posterAiring,
+    required TextDirection airingDirection,
     required String? yearText,
     required String? caption,
+    required bool captionIsAiring,
   }) {
     final poster = _buildPosterStack(
       context,
       imageWidget: imageWidget,
       badgeText: badgeText,
       cornerBadge: cornerBadge,
+      posterAiring: posterAiring,
+      airingDirection: airingDirection,
       yearText: yearText,
     );
-    final captionBlock = _buildCaption(
-      titleTextStyle: titleTextStyle,
-      subtitleTextStyle: subtitleTextStyle,
-      caption: caption,
+    return _PosterAndCaption(
+      aspectRatio: MultimediaCardLayout.posterAspectRatio(
+        isPortrait: isPortrait,
+      ),
+      poster: poster,
+      caption: LayoutBuilder(
+        builder: (context, constraints) => _buildCaption(
+          titleTextStyle: titleTextStyle,
+          subtitleTextStyle: subtitleTextStyle,
+          caption: caption,
+          captionDirection: captionIsAiring
+              ? airingDirection
+              : TextDirection.ltr,
+          constraints: constraints,
+          scaler: MediaQuery.textScalerOf(context),
+        ),
+      ),
     );
+  }
+}
 
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final boundedHeight =
-            constraints.maxHeight.isFinite &&
-            constraints.maxHeight < double.infinity;
-        if (boundedHeight) {
-          return Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Expanded(child: poster),
-              captionBlock,
-            ],
-          );
-        }
-        return Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            AspectRatio(
-              aspectRatio: MultimediaCardLayout.posterAspectRatio(
-                isPortrait: isPortrait,
-              ),
-              child: poster,
-            ),
-            captionBlock,
-          ],
-        );
-      },
-    );
+/// Only currently scheduled cards mount a clock. Parked screens and hidden
+/// apps cancel it, and an entry stops waking as soon as its deadline elapses.
+class _AiringCardClock extends StatefulWidget {
+  const _AiringCardClock({
+    required this.date,
+    required this.now,
+    required this.builder,
+  });
+
+  final DateTime date;
+  final DateTime Function() now;
+  final Widget Function(BuildContext, String?) builder;
+
+  @override
+  State<_AiringCardClock> createState() => _AiringCardClockState();
+}
+
+class _AiringCardClockState extends State<_AiringCardClock>
+    with WidgetsBindingObserver {
+  Timer? _timer;
+  bool _routeVisible = false;
+  late bool _appVisible;
+
+  static bool _isVisible(AppLifecycleState? state) =>
+      state == null ||
+      state == AppLifecycleState.resumed ||
+      state == AppLifecycleState.inactive;
+
+  @override
+  void initState() {
+    super.initState();
+    final binding = WidgetsBinding.instance;
+    _appVisible = _isVisible(binding.lifecycleState);
+    binding.addObserver(this);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _routeVisible = TickerMode.valuesOf(context).enabled;
+    _schedule();
+  }
+
+  @override
+  void didUpdateWidget(covariant _AiringCardClock oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.date != oldWidget.date || widget.now != oldWidget.now) {
+      _schedule();
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final visible = _isVisible(state);
+    if (visible == _appVisible) return;
+    _appVisible = visible;
+    if (visible && _routeVisible) setState(() {});
+    _schedule();
+  }
+
+  void _schedule() {
+    _timer?.cancel();
+    _timer = null;
+    if (!_routeVisible || !_appVisible) return;
+    final remaining = widget.date.difference(widget.now());
+    if (remaining <= Duration.zero) return;
+    _timer = Timer(nextAiringLabelChange(remaining), () {
+      if (!mounted) return;
+      setState(() {});
+      _schedule();
+    });
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final remaining = widget.date.difference(widget.now());
+    if (remaining <= Duration.zero) return widget.builder(context, null);
+    final strings = AppLocalizations.of(context);
+    // Keep the original Arabic long-wait form instead of applying ICU's
+    // repeated "few" category to 103–110 days (and similar intervals).
+    if (strings == null ||
+        (strings.localeName == 'ar' && remaining.inDays > 100)) {
+      return widget.builder(context, formatAiringCountdown(remaining));
+    }
+    final countdown = switch (remaining) {
+      Duration(inDays: final days) when days > 0 => strings.airingInDays(days),
+      Duration(inHours: final hours) when hours > 0 => strings.airingInHours(
+        hours,
+      ),
+      Duration(inMinutes: final minutes) when minutes > 0 =>
+        strings.airingInMinutes(minutes),
+      _ => strings.airingInUnderMinute,
+    };
+    return widget.builder(context, countdown);
   }
 }

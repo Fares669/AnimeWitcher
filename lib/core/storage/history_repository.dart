@@ -189,11 +189,37 @@ class HistoryRepository {
           );
   }
 
+  bool _isMangaHistoryUrl(String url, {MultimediaContentType? contentType}) {
+    if (contentType == MultimediaContentType.manga) return true;
+    final uri = Uri.tryParse(url.trim());
+    if (uri != null) {
+      final segments = uri.pathSegments.where((s) => s.isNotEmpty).toList();
+      if (segments.length >= 2 && segments[segments.length - 2] == 'manga') {
+        return true;
+      }
+    }
+    return false;
+  }
+
   Future<void> removeFromHistory(String url) async {
+    final stored = _storageService.getWatchHistory().cast<Map<String, dynamic>?>().firstWhere(
+      (row) => (row?['url'] ?? '').toString() == url,
+      orElse: () => null,
+    );
+    final storedType = stored == null
+        ? null
+        : MultimediaItem.parseContentType(
+            (stored['type'] as String?) ??
+                (stored['contentType'] as String?) ??
+                'movie',
+          );
+    final isManga = _isMangaHistoryUrl(url, contentType: storedType);
     await _storageService.removeFromHistory(url);
     reportBackgroundSyncFailure(
-      _accountService.removeLastWatched(url),
-      'remove recently-watched item',
+      isManga
+          ? _accountService.removeLastWatchedManga(url)
+          : _accountService.removeLastWatched(url),
+      isManga ? 'remove recently-read manga item' : 'remove recently-watched item',
     );
   }
 
@@ -208,23 +234,43 @@ class HistoryRepository {
       timestamp,
       position,
     );
+    final isManga = item.item.contentType == MultimediaContentType.manga;
     reportBackgroundSyncFailure(
-      _accountService.recordLastWatched(item: item.item),
-      'update recently-watched timestamp',
+      isManga
+          ? _accountService.recordLastWatchedManga(item: item.item)
+          : _accountService.recordLastWatched(item: item.item),
+      isManga
+          ? 'update recently-read manga timestamp'
+          : 'update recently-watched timestamp',
     );
   }
 
   Future<void> clearAllHistory() async {
-    final urls = _storageService
-        .getWatchHistory()
-        .map((item) => (item['url'] ?? '').toString())
-        .where((url) => url.isNotEmpty)
-        .toList(growable: false);
+    final rows = _storageService.getWatchHistory();
+    final entries = <(String url, bool isManga)>[
+      for (final row in rows)
+        if ((row['url'] ?? '').toString().isNotEmpty)
+          (
+            (row['url'] ?? '').toString(),
+            _isMangaHistoryUrl(
+              (row['url'] ?? '').toString(),
+              contentType: MultimediaItem.parseContentType(
+                (row['type'] as String?) ??
+                    (row['contentType'] as String?) ??
+                    'movie',
+              ),
+            ),
+          ),
+    ];
     await _storageService.clearAllHistory();
-    for (final url in urls) {
+    for (final (url, isManga) in entries) {
       reportBackgroundSyncFailure(
-        _accountService.removeLastWatched(url),
-        'clear recently-watched item',
+        isManga
+            ? _accountService.removeLastWatchedManga(url)
+            : _accountService.removeLastWatched(url),
+        isManga
+            ? 'clear recently-read manga item'
+            : 'clear recently-watched item',
       );
     }
   }
@@ -249,9 +295,12 @@ class HistoryRepository {
       episodeServerNumber: episodeServerNumber,
       episodePosterUrl: episodePosterUrl,
     );
+    final isManga = item.contentType == MultimediaContentType.manga;
     reportBackgroundSyncFailure(
-      _accountService.recordLastWatched(item: item),
-      'record recently-watched item',
+      isManga
+          ? _accountService.recordLastWatchedManga(item: item)
+          : _accountService.recordLastWatched(item: item),
+      isManga ? 'record recently-read manga item' : 'record recently-watched item',
     );
   }
 
@@ -346,6 +395,10 @@ class HistoryRepository {
 
   Future<void> syncRecentWatched() async {
     await _accountService.syncRecentWatched();
+  }
+
+  Future<void> syncRecentManga() async {
+    await _accountService.syncRecentManga();
   }
 
   // StorageService replaces the sorted snapshot after committing history

@@ -134,24 +134,64 @@ class _AnimeWitcherAccountImageCropScreenState
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     final image = _image;
-    return Scaffold(
-      backgroundColor: Colors.black,
-      appBar: switch ((_isAvatar, _saving)) {
-        (true, false) => const _AccountCropAppBar(isAvatar: true),
-        (true, true) => const _AccountCropAppBar(isAvatar: true, saving: true),
-        (false, false) => const _AccountCropAppBar(),
-        (false, true) => const _AccountCropAppBar(saving: true),
-      },
-      body: SafeArea(
-        top: false,
-        child: image == null
-            ? _buildLoadingOrFailure(colors)
-            : Column(
-                children: [
-                  Expanded(child: _buildCropCanvas(image, colors)),
-                  _buildControls(colors),
-                ],
-              ),
+    return PopScope<Uint8List>(
+      canPop: !_saving,
+      child: Scaffold(
+        backgroundColor: Colors.black,
+        appBar: switch ((_isAvatar, _saving)) {
+          (true, false) => const _AccountCropAppBar(isAvatar: true),
+          (true, true) => const _AccountCropAppBar(
+            isAvatar: true,
+            saving: true,
+          ),
+          (false, false) => const _AccountCropAppBar(),
+          (false, true) => const _AccountCropAppBar(saving: true),
+        },
+        body: SafeArea(
+          top: false,
+          child: image == null
+              ? _buildLoadingOrFailure(colors)
+              : LayoutBuilder(
+                  builder: (context, bounds) {
+                    // The photo stays in place while larger instructions and
+                    // controls can scroll. A short phone in landscape otherwise
+                    // spends most of its height on the controls.
+                    final canvas = Expanded(
+                      child: _buildCropCanvas(image, colors),
+                    );
+                    final sideBySide =
+                        bounds.maxWidth >= 520 &&
+                        bounds.maxHeight < 380 &&
+                        bounds.maxWidth > bounds.maxHeight * 1.4;
+                    final panelWidth = sideBySide
+                        ? math.min(380.0, bounds.maxWidth * 0.48)
+                        : bounds.maxWidth;
+                    final panel = SingleChildScrollView(
+                      primary: false,
+                      child: _buildControls(panelWidth),
+                    );
+                    if (sideBySide) {
+                      return Row(
+                        children: [
+                          canvas,
+                          SizedBox(width: panelWidth, child: panel),
+                        ],
+                      );
+                    }
+                    return Column(
+                      children: [
+                        canvas,
+                        ConstrainedBox(
+                          constraints: BoxConstraints(
+                            maxHeight: bounds.maxHeight * .56,
+                          ),
+                          child: panel,
+                        ),
+                      ],
+                    );
+                  },
+                ),
+        ),
       ),
     );
   }
@@ -161,7 +201,7 @@ class _AnimeWitcherAccountImageCropScreenState
       return const Center(child: CircularProgressIndicator());
     }
     return Center(
-      child: Padding(
+      child: SingleChildScrollView(
         padding: const EdgeInsets.all(24),
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -179,6 +219,7 @@ class _AnimeWitcherAccountImageCropScreenState
             ),
             const SizedBox(height: 14),
             OutlinedButton.icon(
+              style: OutlinedButton.styleFrom(foregroundColor: Colors.white),
               onPressed: () => unawaited(_decodeImage()),
               icon: const Icon(Icons.refresh_rounded),
               label: Text(
@@ -245,8 +286,45 @@ class _AnimeWitcherAccountImageCropScreenState
     );
   }
 
-  Widget _buildControls(ColorScheme colors) {
+  Widget _buildControls(double panelWidth) {
     final ratioText = _isAvatar ? '1:1' : '7:4';
+    final stackActions =
+        panelWidth < 330 || MediaQuery.textScalerOf(context).scale(14) > 18;
+    final reset = OutlinedButton.icon(
+      style: OutlinedButton.styleFrom(
+        foregroundColor: Colors.white,
+        disabledForegroundColor: Colors.white38,
+        side: const BorderSide(color: Colors.white54),
+        minimumSize: const Size(0, 48),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      ),
+      onPressed: _saving ? null : _resetCrop,
+      icon: const Icon(Icons.restart_alt_rounded),
+      label: Text(
+        appText(context, english: 'Reset', arabic: 'إعادة الضبط'),
+        textAlign: TextAlign.center,
+      ),
+    );
+    final useImage = FilledButton.icon(
+      style: FilledButton.styleFrom(
+        minimumSize: const Size(0, 48),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      ),
+      onPressed: _saving ? null : _finishCrop,
+      icon: _saving
+          ? const SizedBox.square(
+              dimension: 18,
+              child: CircularProgressIndicator(
+                strokeWidth: 2,
+                color: Colors.white,
+              ),
+            )
+          : const Icon(Icons.check_rounded),
+      label: Text(
+        appText(context, english: 'Use image', arabic: 'استخدام الصورة'),
+        textAlign: TextAlign.center,
+      ),
+    );
     return ColoredBox(
       color: Colors.black,
       child: Padding(
@@ -268,62 +346,68 @@ class _AnimeWitcherAccountImageCropScreenState
             const SizedBox(height: 4),
             Text(
               ratioText,
-              style: TextStyle(
-                color: colors.primary,
+              textDirection: TextDirection.ltr,
+              style: const TextStyle(
+                color: Colors.white,
                 fontWeight: FontWeight.w700,
               ),
             ),
             Row(
               children: [
-                const Icon(Icons.remove_rounded, color: Colors.white70),
+                _sizeButton(increase: false),
                 Expanded(
                   child: Slider(
                     min: _minimumCropScale,
                     max: 1,
                     value: _cropScale,
+                    semanticFormatterCallback: (v) => '${(v * 100).round()}%',
                     onChanged: _saving
                         ? null
                         : (value) => _updateCrop(_cropCenter, value),
                   ),
                 ),
-                const Icon(Icons.add_rounded, color: Colors.white70),
+                _sizeButton(increase: true),
               ],
             ),
-            Row(
-              children: [
-                Expanded(
-                  child: OutlinedButton.icon(
-                    onPressed: _saving ? null : _resetCrop,
-                    icon: const Icon(Icons.restart_alt_rounded),
-                    label: Text(
-                      appText(context, english: 'Reset', arabic: 'إعادة الضبط'),
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: FilledButton.icon(
-                    onPressed: _saving ? null : _finishCrop,
-                    icon: _saving
-                        ? const SizedBox.square(
-                            dimension: 18,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : const Icon(Icons.check_rounded),
-                    label: Text(
-                      appText(
-                        context,
-                        english: 'Use image',
-                        arabic: 'استخدام الصورة',
-                      ),
-                    ),
-                  ),
-                ),
-              ],
-            ),
+            if (stackActions)
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [useImage, const SizedBox(height: 8), reset],
+              )
+            else
+              Row(
+                children: [
+                  Expanded(child: reset),
+                  const SizedBox(width: 12),
+                  Expanded(child: useImage),
+                ],
+              ),
           ],
         ),
       ),
+    );
+  }
+
+  Widget _sizeButton({required bool increase}) {
+    final atLimit = increase
+        ? _cropScale >= 1
+        : _cropScale <= _minimumCropScale;
+    return IconButton(
+      color: Colors.white,
+      disabledColor: Colors.white38,
+      tooltip: increase
+          ? appText(context, english: 'Enlarge frame', arabic: 'تكبير الإطار')
+          : appText(context, english: 'Shrink frame', arabic: 'تصغير الإطار'),
+      icon: Icon(increase ? Icons.add_rounded : Icons.remove_rounded),
+      onPressed: _saving || atLimit
+          ? null
+          : () => _updateCrop(
+              _cropCenter,
+              (_cropScale + (increase ? .05 : -.05)).clamp(
+                _minimumCropScale,
+                1.0,
+              ),
+            ),
     );
   }
 
@@ -382,8 +466,12 @@ class _AnimeWitcherAccountImageCropScreenState
     _gestureStartFocalPoint = details.localFocalPoint;
     _gestureStartScale = _cropScale;
     _gestureStartRadius = (details.localFocalPoint - cropRect.center).distance;
-    _resizingFromHandle = _cropHandlePoints(cropRect)
-        .any((point) => (details.localFocalPoint - point).distance <= 34);
+    // A fixed 34 dp radius swallows the centre of a small avatar. Keep
+    // the centre draggable even at the smallest frame size.
+    final grabRadius = math.min(34.0, cropRect.shortestSide * .32);
+    _resizingFromHandle = _cropHandlePoints(
+      cropRect,
+    ).any((point) => (details.localFocalPoint - point).distance <= grabRadius);
   }
 
   void _onScaleUpdate(ScaleUpdateDetails details) {
@@ -417,6 +505,7 @@ class _AnimeWitcherAccountImageCropScreenState
   }
 
   void _updateCrop(Offset center, double scale) {
+    if (!mounted || _saving) return;
     final clampedCenter = _clampCropCenter(center, scale);
     // Pointer updates can continue once the crop has reached its limit.
     if (scale == _cropScale && clampedCenter == _cropCenter) return;
@@ -444,6 +533,7 @@ class _AnimeWitcherAccountImageCropScreenState
   }
 
   void _resetCrop() {
+    if (!mounted || _saving) return;
     setState(() {
       _cropCenter = const Offset(0.5, 0.5);
       _cropScale = _initialCropScale;
@@ -507,7 +597,14 @@ class _AnimeWitcherAccountImageCropScreenState
         'kind': widget.kind.name,
         if (!kIsWeb) ...{'width': targetWidth, 'height': targetHeight},
       });
-      if (mounted) Navigator.of(context).pop(result);
+      if (!mounted) return;
+      final route = ModalRoute.of<Uint8List>(context);
+      if (route == null || !route.isActive) return;
+      if (route.isCurrent) {
+        Navigator.of(context).pop(result);
+      } else {
+        Navigator.of(context).removeRoute(route, result);
+      }
     } catch (_) {
       if (!mounted) return;
       setState(() => _saving = false);
@@ -548,10 +645,13 @@ final class _AccountCropAppBar extends StatelessWidget
         english: isAvatar ? 'Crop account picture' : 'Crop cover',
         arabic: isAvatar ? 'قص صورة الحساب' : 'قص الغلاف',
       ),
+      style: const TextStyle(color: Colors.white),
     ),
     actions: [
       IconButton(
         tooltip: MaterialLocalizations.of(context).closeButtonTooltip,
+        color: Colors.white,
+        disabledColor: Colors.white38,
         onPressed: saving ? null : () => Navigator.of(context).pop(),
         icon: const Icon(Icons.close_rounded),
       ),

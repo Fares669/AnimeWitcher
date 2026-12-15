@@ -4,14 +4,17 @@ import 'package:animewitcher/shared/widgets/mouse_drag_refresh_indicator.dart';
 
 import '../../../core/domain/entity/multimedia_item.dart';
 import '../../../core/extensions/base_provider.dart';
+import '../../../core/extensions/home_section_titles.dart';
 
 import 'package:animewitcher/core/router/app_router.dart';
 
+import '../../../core/utils/catalog_label.dart';
 import '../../../core/utils/image_utils.dart';
 import '../../../core/utils/localized_text.dart';
 import '../../../core/utils/responsive_breakpoints.dart';
 import '../../../shared/widgets/catalog_page.dart';
 import '../../../shared/widgets/multimedia_card.dart';
+import 'widgets/home_watching_episodes.dart';
 
 enum ViewAllCategory {
   popularMovies,
@@ -46,8 +49,17 @@ class ViewAllScreen extends StatefulWidget {
   /// as the home section instead of switching to two landscape cards.
   final bool forcePortrait;
 
+  /// Embedded catalog panes use their surrounding sidebar for navigation.
+  final bool canPop;
+
+  /// Keep the alphabetical catalog's fixed title readable at large text sizes.
+  final bool fitHeaderTitle;
+
   /// Displayed for an exhausted, genuinely empty collection.
   final String? emptyMessage;
+
+  /// Marks titles currently in the signed-in user's Watching list.
+  final bool highlightWatching;
 
   const ViewAllScreen({
     super.key,
@@ -59,7 +71,10 @@ class ViewAllScreen extends StatefulWidget {
     this.initialOffset,
     this.initialHasMore = true,
     this.forcePortrait = false,
+    this.canPop = true,
+    this.fitHeaderTitle = false,
     this.emptyMessage,
+    this.highlightWatching = false,
   });
 
   @override
@@ -100,9 +115,15 @@ class _ViewAllScreenState extends State<ViewAllScreen> {
         oldWidget.loadPage == widget.loadPage &&
         oldWidget.initialOffset == widget.initialOffset &&
         oldWidget.initialHasMore == widget.initialHasMore &&
-        listEquals(oldWidget.initialMediaList, widget.initialMediaList)) {
-      // Orientation changes must not restart paging or reset scroll position.
-      if (oldWidget.forcePortrait != widget.forcePortrait) _resetAspectRatio();
+        _refreshMatchingSeed(oldWidget.initialMediaList)) {
+      // Neither fresh metadata nor a layout update is a new page source.
+      if (oldWidget.forcePortrait != widget.forcePortrait ||
+          (!widget.forcePortrait &&
+              widget.initialMediaList.isNotEmpty &&
+              oldWidget.initialMediaList.first.posterImageUrl !=
+                  widget.initialMediaList.first.posterImageUrl)) {
+        _resetAspectRatio();
+      }
       return;
     }
     if (oldWidget.category == ViewAllCategory.providerContent) {
@@ -114,13 +135,40 @@ class _ViewAllScreenState extends State<ViewAllScreen> {
     _scheduleInitialPage();
   }
 
+  // MultimediaItem equality omits route and presentation fields such as
+  // media type, request headers and year. Keep fresh instances in the visible
+  // seed without discarding appended rows, the cursor, or a pending request.
+  bool _refreshMatchingSeed(List<MultimediaItem> previous) {
+    final next = widget.initialMediaList;
+    if (identical(previous, next)) return true;
+    if (!_isProvider) return listEquals(previous, next);
+    if (previous.length != next.length) return false;
+    bool changed = false;
+    for (int i = 0; i < next.length; i++) {
+      if (identical(previous[i], next[i])) continue;
+      if (_itemKey(previous[i]) != _itemKey(next[i])) return false;
+      changed = true;
+    }
+    if (!changed) return true;
+
+    // The original seed may include duplicate aliases. Only first occurrences
+    // occupy slots, so never write a later alias over a continuation page.
+    final seen = <String>{};
+    int slot = 0;
+    for (final item in next) {
+      if (seen.add(_itemKey(item))) _providerItems[slot++] = item;
+    }
+    return true;
+  }
+
   void _resetSource() {
     _providerItems.clear();
     _providerSeen = null;
     _providerLoading = false;
     _providerLoadError = null;
     _emptyProviderPages = 0;
-    _providerOffset = widget.initialOffset ?? 0;
+    final cursor = widget.initialOffset ?? 0;
+    _providerOffset = cursor < 0 ? 0 : cursor;
     _providerHasMore = widget.loadPage != null && widget.initialHasMore;
 
     if (_isProvider) {
@@ -159,6 +207,14 @@ class _ViewAllScreenState extends State<ViewAllScreen> {
     });
   }
 
+  // Providers can reuse relative links, including identical paths for an
+  // anime and its manga. Keep their spelling intact in a separate namespace
+  // from normalized, globally unique native watch IDs.
+  String _scopedKey(MultimediaItem item, String identity) {
+    final provider = item.provider ?? '';
+    return 'source:${item.contentType.index}:${provider.length}:$provider:$identity';
+  }
+
   String _itemKey(MultimediaItem item) {
     final url = item.url.trim();
     if (url.isNotEmpty) {
@@ -172,23 +228,27 @@ class _ViewAllScreenState extends State<ViewAllScreen> {
         return 'animewitcher:watch:${url.substring(nativeWatch.length)}';
       }
       // These catalogue adapters supply URLs on their own exact origin.
-      // Only AnimeWitcher watch links have a normalized key here; the
-      // external URL, including its original spelling, is already the key.
+      // Avoid another URI parse on these known external paths.
       if (url.startsWith('https://witanime.site/') ||
           url.startsWith('https://anime3rb.com/')) {
-        return url;
+        return _scopedKey(item, url);
       }
       final uri = Uri.tryParse(url);
       if (uri != null &&
+          (uri.scheme == 'https' || uri.scheme == 'http') &&
+          !uri.hasPort &&
+          uri.userInfo.isEmpty &&
           (uri.host == 'animewitcher.com' ||
               uri.host == 'www.animewitcher.com') &&
           uri.pathSegments.length >= 2 &&
-          uri.pathSegments.first == 'watch') {
+          uri.pathSegments.first == 'watch' &&
+          uri.pathSegments[1].isNotEmpty) {
         return 'animewitcher:watch:${uri.pathSegments[1]}';
       }
-      return url;
+      return _scopedKey(item, url);
     }
-    return '${item.id}|${item.title}|${item.posterUrl}';
+    final fallback = '${item.id}:${item.title.length}:${item.title}:${item.posterUrl}';
+    return 'missing:${_scopedKey(item, fallback)}';
   }
 
   static bool _hasPlainWatchId(String url, int start) {
@@ -286,6 +346,20 @@ class _ViewAllScreenState extends State<ViewAllScreen> {
     }
   }
 
+  // Growing a window or dismissing the keyboard may remove the last
+  // scrollable pixel without sending a scroll event. Fill the empty space
+  // using the existing failure, in-flight and exhaustion guards.
+  bool _onGridMetrics(ScrollMetricsNotification notification) {
+    if (notification.depth == 0 &&
+        notification.metrics.axis == Axis.vertical &&
+        _isProvider &&
+        _providerItems.isNotEmpty &&
+        _scrollController.hasClients) {
+      _ensureProviderFill(onlyIfNotScrollable: true);
+    }
+    return false;
+  }
+
   Future<void> _retryProviderPage() {
     _emptyProviderPages = 0;
     return _loadNextProviderPage();
@@ -329,6 +403,9 @@ class _ViewAllScreenState extends State<ViewAllScreen> {
   @override
   Widget build(BuildContext context) {
     final items = _isProvider ? _providerItems : widget.initialMediaList;
+    final timing = _isProvider && isLatestEpisodesSectionTitle(widget.title)
+        ? MultimediaCardTiming.latestEpisode
+        : MultimediaCardTiming.catalog;
     final isLoading = _isProvider && _providerLoading;
     final hasProviderLoadError = _isProvider && _providerLoadError != null;
 
@@ -351,6 +428,9 @@ class _ViewAllScreenState extends State<ViewAllScreen> {
     );
     return CatalogPage(
       title: widget.title,
+      adaptiveHeader: true,
+      fitHeaderTitle: widget.fitHeaderTitle,
+      canPop: widget.canPop,
       onBack: () => Navigator.of(context).maybePop(),
       background: DecoratedBox(
         decoration: BoxDecoration(
@@ -366,71 +446,127 @@ class _ViewAllScreenState extends State<ViewAllScreen> {
         ),
         child: const SizedBox.expand(),
       ),
-      builder: (context, topInset) => CatalogBody(
-        topInset: topInset,
-        isLoading: isLoading,
-        emptyMessage: !_providerHasMore ? widget.emptyMessage : null,
-        errorMessage: hasProviderLoadError && items.isEmpty ? '' : null,
-        errorWidget: hasProviderLoadError && items.isEmpty
-            ? MouseDragRefreshIndicator(
-                onRefresh: _retryProviderPage,
-                child: ListView(
-                  physics: const AlwaysScrollableScrollPhysics(),
-                  children: [
-                    SizedBox(height: MediaQuery.sizeOf(context).height * 0.2),
-                    _ProviderPageLoadError(
-                      isEmptyCatalog: true,
-                      onRetry: _retryProviderPage,
-                    ),
-                  ],
-                ),
+      builder: (context, topInset) {
+        final colors = Theme.of(context).colorScheme;
+        // At accessibility text sizes the retry can't fit in one poster
+        // cell. Keep a single full-width recovery panel outside the grid.
+        final useWideRetry = MediaQuery.textScalerOf(context).scale(14) > 22;
+        Widget buildCatalogBody(Set<MultimediaItem> watching) => CatalogBody(
+          topInset: topInset,
+          isLoading: isLoading,
+          emptyMessage: !_providerHasMore
+              ? widget.emptyMessage ??
+                    appText(
+                      context,
+                      english: 'No titles in this collection.',
+                      arabic: 'لا توجد عناوين في هذه المجموعة.',
+                    )
+              : null,
+          errorMessage: hasProviderLoadError && items.isEmpty ? '' : null,
+          errorWidget: hasProviderLoadError && items.isEmpty
+              ? MouseDragRefreshIndicator(
+                  onRefresh: _retryProviderPage,
+                  child: ListView(
+                    physics: const AlwaysScrollableScrollPhysics(),
+                    children: [
+                      SizedBox(height: MediaQuery.sizeOf(context).height * 0.2),
+                      _ProviderPageLoadError(
+                        isEmptyCatalog: true,
+                        onRetry: _retryProviderPage,
+                      ),
+                    ],
+                  ),
+                )
+              : null,
+          scrollController: _scrollController,
+          footer: isLoading
+              ? CatalogFooter.loading
+              : hasProviderLoadError && !useWideRetry
+              ? CatalogFooter.retry
+              : CatalogFooter.none,
+          footerBuilder: hasProviderLoadError && !isLoading && !useWideRetry
+              ? (context, _) => _ProviderPageLoadError(
+                  compact: true,
+                  onRetry: _retryProviderPage,
+                )
+              : null,
+          isPortrait: _isPortrait,
+          maxCrossAxisExtent: maxExtent,
+          childAspectRatio: childAspectRatio,
+          horizontalPadding: gridHorizontalPadding,
+          crossAxisSpacing: gridCrossAxisSpacing,
+          mainAxisSpacing: gridMainAxisSpacing,
+          handsetPortraitColumns: _isPortrait
+              ? MultimediaCardLayout.handsetPortraitGridColumns
+              : null,
+          bottomPadding: 16,
+          itemCount: items.length,
+          itemBuilder: (context, index) {
+            final item = items[index];
+            final uniqueTag = heroTagWithId(
+              'view_all_${widget.category.name}',
+              item,
+              index,
+            );
+            return MultimediaCard.fromItem(
+              key: ValueKey(_itemKey(item)),
+              item: item,
+              timing: timing,
+              heroTag: uniqueTag,
+              isPortrait: _isPortrait,
+              highlightWatching: watching.contains(item),
+              onTap: () {
+                if (widget.onTap != null) {
+                  widget.onTap!(item);
+                } else {
+                  item.openDetails(context);
+                }
+              },
+            );
+          },
+        );
+        final body = widget.highlightWatching && items.isNotEmpty
+            ? HomeWatchingEpisodes(
+                items: items,
+                builder: (_, watching) => buildCatalogBody(watching),
               )
-            : null,
-        scrollController: _scrollController,
-        footer: isLoading
-            ? CatalogFooter.loading
-            : hasProviderLoadError
-            ? CatalogFooter.retry
-            : CatalogFooter.none,
-        footerBuilder: hasProviderLoadError && !isLoading
-            ? (context, _) => _ProviderPageLoadError(
-                compact: true,
-                onRetry: _retryProviderPage,
-              )
-            : null,
-        isPortrait: _isPortrait,
-        maxCrossAxisExtent: maxExtent,
-        childAspectRatio: childAspectRatio,
-        horizontalPadding: gridHorizontalPadding,
-        crossAxisSpacing: gridCrossAxisSpacing,
-        mainAxisSpacing: gridMainAxisSpacing,
-        handsetPortraitColumns: _isPortrait
-            ? MultimediaCardLayout.handsetPortraitGridColumns
-            : null,
-        bottomPadding: 16,
-        itemCount: items.length,
-        itemBuilder: (context, index) {
-          final item = items[index];
-          final uniqueTag = heroTagWithId(
-            'view_all_${widget.category.name}',
-            item,
-            index,
-          );
-          return MultimediaCard.fromItem(
-            key: ValueKey(_itemKey(item)),
-            item: item,
-            heroTag: uniqueTag,
-            isPortrait: _isPortrait,
-            onTap: () {
-              if (widget.onTap != null) {
-                widget.onTap!(item);
-              } else {
-                item.openDetails(context);
-              }
-            },
-          );
-        },
-      ),
+            : buildCatalogBody(const {});
+        return NotificationListener<ScrollMetricsNotification>(
+          onNotification: _onGridMetrics,
+          child: SafeArea(
+            // CatalogPage already gives the grid its header offset.
+            top: false,
+            bottom: false,
+            child: useWideRetry
+                ? Column(
+                    children: [
+                      Expanded(child: body),
+                      if (hasProviderLoadError && items.isNotEmpty)
+                        Material(
+                          color: colors.surfaceContainerHigh,
+                          child: SafeArea(
+                            top: false,
+                            child: ConstrainedBox(
+                              constraints: BoxConstraints(
+                                maxHeight:
+                                    MediaQuery.sizeOf(context).height * 0.47,
+                              ),
+                              child: SingleChildScrollView(
+                                primary: false,
+                                child: _ProviderPageLoadError(
+                                  compact: true,
+                                  onRetry: _retryProviderPage,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
+                  )
+                : body,
+          ),
+        );
+      },
     );
   }
 }

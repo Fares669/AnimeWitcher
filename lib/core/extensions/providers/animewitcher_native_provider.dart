@@ -12,6 +12,7 @@ import '../../network/bounded_batch_scheduler.dart';
 import '../../network/next_airing_timeout.dart';
 import '../../network/stale_connection_retry.dart';
 import '../../storage/settings_repository.dart';
+import '../../utils/airing_time.dart';
 import '../../utils/digit_normalization.dart';
 import '../../utils/storyblok_image.dart';
 import '../../utils/episode_label.dart';
@@ -1344,6 +1345,20 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     'show_time',
   ];
 
+  static const _nextEpisodeTimeFields = <String>[
+    'nextEpTimeInSec',
+    'next_ep_time_in_sec',
+    'nextEpisodeTime',
+    'next_episode_time',
+    'nextAiringAt',
+    'airingAt',
+  ];
+
+  static const _broadcastAttributes = <String>[
+    ..._searchAttributes,
+    ..._nextEpisodeTimeFields,
+  ];
+
   /// Attributes retrieved by the official Android `Index.browse` coming-soon
   /// drawer (`MainAnimeListFragment` with status "لم يتم بثه بعد").
   static const List<String> _comingSoonBrowseAttributes = <String>[
@@ -1393,6 +1408,8 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     'date',
     'doc_ref',
     'episode_id',
+    'episode_number',
+    'episodeNumber',
     'anime_id',
     'episode_name',
     'title',
@@ -1462,6 +1479,7 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
 
     final number = value is num ? value : num.tryParse(_text(value));
     if (number != null) {
+      if (!number.isFinite || number.abs() > 8640000000000000) return null;
       var timestamp = number.toInt();
       if (timestamp.abs() < 100000000000) {
         timestamp *= 1000;
@@ -1830,6 +1848,7 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
   MultimediaItem _mapHit(
     Map<String, dynamic> source, {
     bool recent = false,
+    bool includeBroadcastAiring = false,
     String? url,
     List<String>? tags,
   }) {
@@ -1914,6 +1933,7 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
 
     final poster = _readHitMap(source['poster']);
     final fullPoster = _highestQualityPosterFromHit(source, poster: poster);
+    final status = _statusFromHit(source, hitDetails);
     return MultimediaItem(
       title: title.isEmpty ? 'AnimeWitcher' : title,
       url: url ?? _makeAnimeUrl(source),
@@ -1932,10 +1952,16 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
           : MultimediaContentType.anime,
       provider: packageName,
       year: _yearFromHit(source, hitDetails),
-      status: _statusFromHit(source, hitDetails),
+      status: status,
       tags: tags ?? _stringList(source['tags']),
       source: 'AnimeWitcher Native',
       episodeBadge: episodeBadge,
+      catalogEpisodeNumber: recent
+          ? _catalogEpisodeNumber(source, episodeBadge)
+          : null,
+      nextAiring: includeBroadcastAiring && status != ShowStatus.completed
+          ? _broadcastAiringFromHit(source, hitDetails)
+          : null,
       catalogType: _catalogTypeFromHit(source, hitDetails),
       publishedAt: recent
           ? _newsDate(source['date'] ?? source['created_at'])
@@ -2117,6 +2143,7 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     Iterable<dynamic> hits, {
     bool recent = false,
     bool applyEcchiFilter = true,
+    bool includeBroadcastAiring = false,
   }) async {
     final Iterable<Map<String, dynamic>> maps;
     if (recent && _useHighQualityPosters) {
@@ -2139,7 +2166,15 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
       // A later incomplete duplicate must not bypass the privacy preference.
       final tags = _stringList(hit['tags']);
       if (hideEcchi && _containsEcchiTag(tags)) continue;
-      output.add(_mapHit(hit, recent: recent, url: url, tags: tags));
+      output.add(
+        _mapHit(
+          hit,
+          recent: recent,
+          includeBroadcastAiring: includeBroadcastAiring,
+          url: url,
+          tags: tags,
+        ),
+      );
     }
     return applyEcchiFilter ? output.toList(growable: false) : output;
   }
@@ -2472,9 +2507,14 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     required int pageNumber,
     required int hitsPerPage,
     bool recent = false,
+    bool includeBroadcastAiring = false,
   }) async {
     final rawHits = _list(payload['hits']);
-    final items = await _dedupeHits(rawHits, recent: recent);
+    final items = await _dedupeHits(
+      rawHits,
+      recent: recent,
+      includeBroadcastAiring: includeBroadcastAiring,
+    );
     final nbPages = int.tryParse(_text(payload['nbPages'])) ?? 0;
     final hasMore = nbPages > 0
         ? pageNumber + 1 < nbPages
@@ -2492,6 +2532,7 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     required int offset,
     required int limit,
     CancelToken? cancelToken,
+    bool includeBroadcastAiring = false,
   }) async {
     final query = <String, dynamic>{
       'from': const <Map<String, dynamic>>[
@@ -2530,7 +2571,10 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
       final hit = _firestoreDocumentHit(_readHitMap(rowRaw)['document']);
       if (hit.isNotEmpty) hits.add(hit);
     }
-    final items = await _dedupeHits(hits);
+    final items = await _dedupeHits(
+      hits,
+      includeBroadcastAiring: includeBroadcastAiring,
+    );
     final hasMore = hits.length > limit;
     final visible = items.take(limit).toList(growable: false);
     final consumed = hasMore ? limit : hits.length;
@@ -2620,7 +2664,7 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
         page: 0,
         hitsPerPage: 100,
         filters: _filterGroup('details.state', const <String>['مستمر'], 'OR'),
-        attributes: _searchAttributes,
+        attributes: _broadcastAttributes,
       );
       for (final rawHit in _list(algolia['hits'])) {
         final hit = _map(rawHit);
@@ -2638,7 +2682,11 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
 
     final lists = await Future.wait(
       animeWitcherBroadcastDays.map(
-        (day) => _dedupeHits(grouped[day]!, applyEcchiFilter: false),
+        (day) => _dedupeHits(
+          grouped[day]!,
+          applyEcchiFilter: false,
+          includeBroadcastAiring: true,
+        ),
       ),
     );
     return <String, List<MultimediaItem>>{
@@ -2689,7 +2737,7 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
         hitsPerPage: safeLimit,
         maxHitsPerPage: safeLimit,
         filters: filters,
-        attributes: _searchAttributes,
+        attributes: _broadcastAttributes,
         cancelToken: cancelToken,
         throwOnFailure: true,
       );
@@ -2697,6 +2745,7 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
         payload,
         pageNumber: pageNumber,
         hitsPerPage: safeLimit,
+        includeBroadcastAiring: true,
       );
     } on DioException catch (error) {
       if (CancelToken.isCancel(error)) rethrow;
@@ -2710,6 +2759,7 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
       offset: safeOffset,
       limit: safeLimit,
       cancelToken: cancelToken,
+      includeBroadcastAiring: true,
     );
   }
 
@@ -2819,9 +2869,9 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     final safeLimit = limit.clamp(10, 50).toInt();
     final safeOffset = offset < 0 ? 0 : offset;
     final pageNumber = safeOffset ~/ safeLimit;
-    // SearchActivity uses searchAsync on the selected sort index. The APK
-    // drawer "قائمة الأنمي" browses `series_name_asc` instead; this app has
-    // no equivalent drawer screen, so an empty search stays on `series`.
+    // Ordinary search uses its selected sort index. The separate
+    // "قائمة الأنمي" catalog explicitly requests `series_name_asc` with an
+    // empty query, without altering the Search tab's usual `series` default.
     final searchIndex = _searchIndexForSort(filters.sort);
     final scope = recordScope == null ? null : _committedAnimeSearchScope;
     final payload = await _algoliaQuery(
@@ -4622,6 +4672,13 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     _episodeRecordRequests.remove(key);
   }
 
+  /// Home's failed catalogue can reload without force-closing healthy
+  /// streams on the shared transport. Refresh constants if no read is pending;
+  /// the normal Home request and idle-socket recovery still run as usual.
+  void prepareForHomeNetworkRetry() {
+    _remoteConstantsExpiresAt = DateTime.fromMillisecondsSinceEpoch(0);
+  }
+
   @override
   void prepareForNetworkRetry() {
     _remoteConstantsExpiresAt = DateTime.fromMillisecondsSinceEpoch(0);
@@ -5422,7 +5479,12 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
       final date = DateTime.tryParse(_text(raw));
       if (date != null) value = date.millisecondsSinceEpoch / 1000;
     }
-    if (value == null || value <= 0) return 0;
+    if (value == null ||
+        !value.isFinite ||
+        value <= 0 ||
+        value > 253402300799999) {
+      return 0;
+    }
     if (value > 100000000000) value /= 1000;
     return value.floor();
   }
@@ -5436,6 +5498,26 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
           source['nextAiringAt'] ??
           source['airingAt'],
     );
+  }
+
+  NextAiring? _broadcastAiringFromHit(
+    Map<String, dynamic> source,
+    Map<String, dynamic> details,
+  ) {
+    // The existing schedule page may carry the same optional deadline as the
+    // details endpoint. Never fetch detail pages to populate the grid.
+    for (final fields in [source, details]) {
+      for (final key in _nextEpisodeTimeFields) {
+        final value = fields[key];
+        if (value == null) continue;
+        final seconds = _normalizeUnixSeconds(value);
+        if (airingInstantFromUnixTime(seconds) != null) {
+          // A series row does not necessarily name the upcoming episode.
+          return NextAiring(episode: 0, unixTime: seconds);
+        }
+      }
+    }
+    return null;
   }
 
   @override
@@ -5528,6 +5610,22 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     if (explicit != null) return int.tryParse(explicit.group(1)!) ?? 0;
     final numeric = RegExp(r'^\d+$').firstMatch(normalized);
     return numeric == null ? 0 : int.tryParse(numeric.group(0)!) ?? 0;
+  }
+
+  num? _catalogEpisodeNumber(Map<String, dynamic> source, String? badge) {
+    final numeric = _serverEpisodeNumberText(source);
+    if (numeric != null) {
+      return num.tryParse(
+        normalizeLocalizedDigits(numeric.trim())
+            .replaceAll(',', '.')
+            .replaceAll('٫', '.'),
+      );
+    }
+    if (badge?.trim().isNotEmpty == true) {
+      return episodeNumberFromGenericLabel(badge);
+    }
+    final fromId = _episodeNumberFromId(_text(source['episode_id']));
+    return fromId > 0 ? fromId : null;
   }
 
   DubStatus _episodeDubStatus(String serverName) {
@@ -6082,7 +6180,9 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     String episodeId,
   ) async {
     final parent = 'anime_list/$animeId/episodes/$episodeId';
-    final raw = await _firestoreRestRunQuery(
+    // This is the final lookup, not an optional summary: an outage must
+    // release the prefetch entry so the viewer's Retry can fetch again.
+    final raw = await _firestoreRestRunQueryOrThrow(
       <String, dynamic>{
         'from': const <Map<String, dynamic>>[
           <String, dynamic>{'collectionId': 'servers'},

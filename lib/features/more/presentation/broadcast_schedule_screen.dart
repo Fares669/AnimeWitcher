@@ -15,10 +15,18 @@ import '../../../core/extensions/base_provider.dart';
 import '../../../core/extensions/extension_manager.dart';
 import '../../../core/extensions/native_provider_resolution.dart';
 import '../../../core/extensions/providers/animewitcher_native_provider.dart';
+import '../../../core/utils/catalog_label.dart';
+import '../../../core/utils/localized_text.dart';
+import '../../../core/utils/offset_pager.dart';
 import '../../../shared/widgets/anime_catalog_shimmer.dart';
 import '../../../shared/widgets/catalog_direction.dart';
+import '../../../shared/widgets/multimedia_card.dart' show MultimediaCardLayout;
 import 'more_catalog_card.dart';
+import 'more_catalog_feedback.dart';
 import 'more_catalog_grid_layout.dart';
+
+String broadcastScheduleTitle(BuildContext context) =>
+    appText(context, english: 'Episode schedule', arabic: 'جدول البث');
 
 class BroadcastScheduleScreen extends ConsumerStatefulWidget {
   const BroadcastScheduleScreen({super.key});
@@ -36,6 +44,7 @@ class _BroadcastScheduleDayState {
     this.loading = false,
     this.loaded = false,
     this.error,
+    this.retryRefresh = false,
   });
 
   final List<MultimediaItem> items;
@@ -44,6 +53,7 @@ class _BroadcastScheduleDayState {
   final bool loading;
   final bool loaded;
   final Object? error;
+  final bool retryRefresh;
 }
 
 typedef _NativeScheduleInputs = ({
@@ -159,10 +169,20 @@ class _BroadcastScheduleScreenState
     _resetSchedule();
   }
 
-  Future<void> _loadDay(String day, {required bool refresh}) async {
+  Future<void> _loadDay(
+    String day, {
+    required bool refresh,
+    bool retry = false,
+  }) async {
     final state = _dayStates[day]!;
     final previous = state.value;
-    if (!refresh && (previous.loading || !previous.hasMore)) return;
+    if (refresh && previous.loading && previous.nextOffset == 0) return;
+    if (!refresh &&
+        (previous.loading ||
+            !previous.hasMore ||
+            (previous.error != null && !retry))) {
+      return;
+    }
     final provider = _readCatalogProvider();
     _rememberInputs(provider);
     if (provider == null) {
@@ -171,7 +191,9 @@ class _BroadcastScheduleScreenState
         items: previous.items,
         nextOffset: previous.nextOffset,
         hasMore: previous.hasMore,
+        loaded: previous.loaded,
         error: StateError('Broadcast schedule provider is unavailable'),
+        retryRefresh: refresh,
       );
       return;
     }
@@ -190,6 +212,17 @@ class _BroadcastScheduleScreenState
       );
     }
 
+    void recordFailure(Object error) {
+      state.value = _BroadcastScheduleDayState(
+        items: previous.items,
+        nextOffset: previous.nextOffset,
+        hasMore: previous.hasMore,
+        loaded: previous.loaded,
+        error: error,
+        retryRefresh: refresh,
+      );
+    }
+
     try {
       final page = await provider.getBroadcastSchedulePage(
         day,
@@ -199,12 +232,15 @@ class _BroadcastScheduleScreenState
         cancelToken: token,
       );
       if (!mounted || !identical(_requestTokens[day], token)) return;
-      // The map preserves each URL's first position and final payload.
+      if (page.hasMore && page.nextOffset <= offset) {
+        throw StateError('Broadcast schedule cursor did not advance');
+      }
+      // The map preserves each item's first position and final payload.
       // Feed the two pages directly, without copying a combined input list.
       final deduped = <String, MultimediaItem>{
         if (!refresh)
-          for (final item in previous.items) item.url: item,
-        for (final item in page.items) item.url: item,
+          for (final item in previous.items) multimediaItemPageKey(item): item,
+        for (final item in page.items) multimediaItemPageKey(item): item,
       }.values.toList(growable: false);
       state.value = _BroadcastScheduleDayState(
         items: deduped,
@@ -212,28 +248,11 @@ class _BroadcastScheduleScreenState
         hasMore: page.hasMore,
         loaded: true,
       );
-    } on DioException catch (error) {
-      if (CancelToken.isCancel(error) ||
-          !mounted ||
-          !identical(_requestTokens[day], token)) {
-        return;
-      }
-      state.value = _BroadcastScheduleDayState(
-        items: previous.items,
-        nextOffset: previous.nextOffset,
-        hasMore: previous.hasMore,
-        loaded: previous.loaded,
-        error: error,
-      );
     } catch (error) {
+      // Only a superseded request should disappear silently. If the current
+      // provider cancels independently, leave a working retry, not a spinner.
       if (!mounted || !identical(_requestTokens[day], token)) return;
-      state.value = _BroadcastScheduleDayState(
-        items: previous.items,
-        nextOffset: previous.nextOffset,
-        hasMore: previous.hasMore,
-        loaded: previous.loaded,
-        error: error,
-      );
+      recordFailure(error);
     } finally {
       if (identical(_requestTokens[day], token)) {
         _requestTokens.remove(day);
@@ -260,18 +279,25 @@ class _BroadcastScheduleScreenState
       if (previous != next) _onAccountRevision();
     });
     ref.listen(activeProviderProvider, (previous, next) {
-      if (previous?.packageName != next?.packageName &&
+      if (!identical(previous, next) &&
           (next?.supportsBroadcastSchedule == true ||
               previous?.supportsBroadcastSchedule == true)) {
         _resetSchedule();
       }
     });
 
+    final colors = Theme.of(context).colorScheme;
     return buildMoreCatalogTabs(
       context,
-      title: 'جدول البث',
+      title: broadcastScheduleTitle(context),
+      // Brand gold is a fill, not a readable foreground on the cream theme.
+      selectedTabColor: colors.brightness == Brightness.light
+          ? colors.onPrimaryFixedVariant
+          : null,
       controller: _tabController,
       tabLabels: animeWitcherBroadcastDays,
+      fitTabLabelHeight: true,
+      fitHeaderTitleHeight: true,
       tabChildren: () => [
         for (final day in animeWitcherBroadcastDays)
           // A hidden request may finish while another day is in
@@ -283,6 +309,7 @@ class _BroadcastScheduleScreenState
               state: state,
               onRefresh: () => _loadDay(day, refresh: true),
               onLoadMore: () => _loadDay(day, refresh: false),
+              onRetryAppend: () => _loadDay(day, refresh: false, retry: true),
             ),
           ),
       ],
@@ -296,6 +323,7 @@ class _ScheduleDayBody extends StatelessWidget {
     required this.state,
     required this.onRefresh,
     required this.onLoadMore,
+    required this.onRetryAppend,
   });
 
   final String day;
@@ -303,58 +331,125 @@ class _ScheduleDayBody extends StatelessWidget {
 
   final Future<void> Function() onRefresh;
   final Future<void> Function() onLoadMore;
+  final Future<void> Function() onRetryAppend;
 
   @override
   Widget build(BuildContext context) {
     if ((state.loading || !state.loaded) &&
         state.items.isEmpty &&
         state.error == null) {
-      return const AnimeCatalogShimmer();
+      final grid = _broadcastGridLayout(context);
+      return Semantics(
+        container: true,
+        liveRegion: true,
+        excludeSemantics: true,
+        label: 'جارٍ تحميل جدول البث ليوم $day',
+        child: AnimeCatalogShimmer(
+          padding: grid.padding,
+          gridDelegate: grid.delegate,
+        ),
+      );
     }
     if (state.error != null && state.items.isEmpty) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Icon(Icons.cloud_off_rounded, size: 42),
-              const SizedBox(height: 12),
-              Text('تعذر تحميل جدول البث', textAlign: TextAlign.center),
-              const SizedBox(height: 12),
-              FilledButton.tonalIcon(
-                onPressed: () => unawaited(onRefresh()),
-                icon: const Icon(Icons.refresh_rounded),
-                label: Text('إعادة المحاولة'),
-              ),
-            ],
-          ),
-        ),
+      return CatalogFirstPageError(
+        message: 'تعذر تحميل جدول البث',
+        onRetry: state.retryRefresh ? onRefresh : onRetryAppend,
       );
     }
     if (state.items.isEmpty) {
       return MouseDragRefreshIndicator(
         onRefresh: onRefresh,
-        child: ListView(
+        child: CustomScrollView(
           physics: const AlwaysScrollableScrollPhysics(),
-          padding: const EdgeInsets.fromLTRB(24, 120, 24, 110),
-          children: [
-            Text('لا يوجد بث مجدول لهذا اليوم', textAlign: TextAlign.center),
+          slivers: [
+            SliverFillRemaining(
+              hasScrollBody: false,
+              child: SafeArea(
+                top: false,
+                minimum: const EdgeInsets.symmetric(horizontal: 24),
+                child: Center(
+                  child: state.hasMore
+                      ? TextButton.icon(
+                          onPressed: onLoadMore,
+                          icon: const Icon(Icons.expand_more_rounded),
+                          label: const Text(
+                            'تحميل المزيد',
+                            textAlign: TextAlign.center,
+                          ),
+                        )
+                      : const Text(
+                          'لا يوجد بث مجدول لهذا اليوم',
+                          textAlign: TextAlign.center,
+                        ),
+                ),
+              ),
+            ),
           ],
         ),
       );
     }
-    return MouseDragRefreshIndicator(
-      onRefresh: onRefresh,
-      child: _ScheduleGrid(
-        items: state.items,
-        day: day,
-        isLoadingMore: state.loading,
-        hasMore: state.hasMore,
-        onLoadMore: onLoadMore,
-      ),
+    return Column(
+      children: [
+        Expanded(
+          child: MouseDragRefreshIndicator(
+            onRefresh: onRefresh,
+            child: _ScheduleGrid(
+              items: state.items,
+              day: day,
+              // Refresh retains old rows but restarts at cursor zero. Its
+              // pull-to-refresh feedback is separate from pending append.
+              isLoadingMore: state.loading && state.nextOffset > 0,
+              hasMore: !state.loading && state.hasMore && state.error == null,
+              onLoadMore: onLoadMore,
+            ),
+          ),
+        ),
+        if (state.error != null)
+          CatalogRecoveryNotice(
+            message: state.retryRefresh
+                ? 'تعذر تحديث الجدول، يتم عرض النتائج السابقة'
+                : 'تعذر تحميل المزيد من الجدول',
+            onRetry: state.retryRefresh ? onRefresh : onRetryAppend,
+          ),
+      ],
     );
   }
+}
+
+({EdgeInsets padding, SliverGridDelegate delegate}) _broadcastGridLayout(
+  BuildContext context,
+) {
+  final grid = moreCatalogGridLayout(context);
+  final delegate = grid.delegate;
+  final countdownSize = MediaQuery.textScalerOf(context)
+      .scale(MultimediaCardLayout.airingBadgeFontSize);
+  if (countdownSize < MultimediaCardLayout.largeAiringBadgeFontSize ||
+      delegate is! SliverGridDelegateWithFixedCrossAxisCount ||
+      delegate.crossAxisCount != 3) {
+    return grid;
+  }
+  // Keep the ordinary gallery density. At accessibility sizes the live
+  // countdown needs room for a word, not three narrow ellipsized tiles.
+  // This depends only on the viewport, never on a card's ticking deadline.
+  final usableWidth =
+      MediaQuery.sizeOf(context).width - grid.padding.horizontal;
+  final minimumWidth = 26 + 3.8 * countdownSize; // Badge margins + scaled ink.
+  final columns =
+      ((usableWidth + delegate.crossAxisSpacing) /
+              (minimumWidth + delegate.crossAxisSpacing))
+          .floor()
+          .clamp(1, delegate.crossAxisCount)
+          .toInt();
+  if (columns == delegate.crossAxisCount) return grid;
+  return (
+    padding: grid.padding,
+    delegate: SliverGridDelegateWithFixedCrossAxisCount(
+      crossAxisCount: columns,
+      crossAxisSpacing: delegate.crossAxisSpacing,
+      mainAxisSpacing: delegate.mainAxisSpacing,
+      childAspectRatio: delegate.childAspectRatio,
+    ),
+  );
 }
 
 class _ScheduleGrid extends StatelessWidget {
@@ -374,10 +469,19 @@ class _ScheduleGrid extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final grid = moreCatalogGridLayout(context);
+    final grid = _broadcastGridLayout(context);
+    final tailCount = isLoadingMore
+        ? AnimeCatalogShimmer.loadMoreCount
+        : (hasMore ? 1 : 0);
     return NotificationListener<ScrollNotification>(
       onNotification: (notification) {
-        if (notification.depth == 0 &&
+        if (notification is ScrollUpdateNotification &&
+            notification.depth == 0 &&
+            notification.metrics.pixels >
+                notification.metrics.minScrollExtent &&
+            notification.metrics.maxScrollExtent >
+                notification.metrics.minScrollExtent &&
+            (notification.scrollDelta ?? 0) > 0 &&
             hasMore &&
             !isLoadingMore &&
             notification.metrics.extentAfter < 360) {
@@ -393,19 +497,42 @@ class _ScheduleGrid extends StatelessWidget {
           gridDelegate: grid.delegate,
           // MoreCatalogCard already paints its image and labels in a boundary.
           addRepaintBoundaries: false,
-          itemCount: items.length + (isLoadingMore ? 1 : 0),
+          itemCount: items.length + tailCount,
           itemBuilder: (context, index) {
             if (index >= items.length) {
-              return const RepaintBoundary(
-                child: Center(child: CircularProgressIndicator.adaptive()),
+              if (isLoadingMore) {
+                const poster = RepaintBoundary(child: AnimePosterShimmer());
+                return index == items.length
+                    ? Semantics(
+                        container: true,
+                        liveRegion: true,
+                        excludeSemantics: true,
+                        label: appText(
+                          context,
+                          english: 'Loading more broadcasts',
+                          arabic: 'جارٍ تحميل المزيد من جدول البث',
+                        ),
+                        child: poster,
+                      )
+                    : const ExcludeSemantics(child: poster);
+              }
+              return RepaintBoundary(
+                child: Center(
+                  child: IconButton(
+                    tooltip: 'تحميل المزيد',
+                    onPressed: onLoadMore,
+                    icon: const Icon(Icons.expand_more_rounded),
+                  ),
+                ),
               );
             }
             final item = items[index];
             return MoreCatalogCard(
-              key: ValueKey((day, item.url)),
+              key: ValueKey((day, multimediaItemPageKey(item))),
               scope: 'broadcast-$day',
               item: item,
               index: index,
+              timing: MultimediaCardTiming.broadcast,
             );
           },
         ),

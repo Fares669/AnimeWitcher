@@ -1,6 +1,8 @@
 import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+
 import '../../core/utils/layout_constants.dart';
 
 /// Material frame for a multi-selection dock. Its caller owns placement,
@@ -70,6 +72,11 @@ class CustomSlider extends StatefulWidget {
   /// external −/+ controls and the slider is just a visual indicator.
   final bool focusable;
 
+  /// Speaks the actual setting (seconds, connections, etc.) instead of the
+  /// default percentage of the track. Preserve the same formatting for the
+  /// next/previous accessibility value as for the visible current value.
+  final SemanticFormatterCallback? semanticFormatterCallback;
+
   const CustomSlider({
     super.key,
     required this.value,
@@ -86,6 +93,7 @@ class CustomSlider extends StatefulWidget {
     this.onArrowUp,
     this.onArrowDown,
     this.focusable = true,
+    this.semanticFormatterCallback,
   });
 
   @override
@@ -117,37 +125,28 @@ class _CustomSliderState extends State<CustomSlider>
   Widget build(BuildContext context) {
     return Focus(
       focusNode: sliderNode,
-      canRequestFocus: widget.focusable,
-      skipTraversal: !widget.focusable,
+      canRequestFocus: widget.focusable && widget.onChanged != null,
+      skipTraversal: !widget.focusable || widget.onChanged == null,
       onKeyEvent: (node, event) {
-        if (!widget.focusable) return KeyEventResult.ignored;
+        if (!widget.focusable || widget.onChanged == null) {
+          return KeyEventResult.ignored;
+        }
         if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
           return KeyEventResult.ignored;
         }
 
         final logicalKey = event.logicalKey;
 
-        // Left arrow: decrease value
-        if (logicalKey == LogicalKeyboardKey.arrowLeft) {
-          final newValue = (widget.value - widget.step).clamp(
-            widget.min,
-            widget.max,
-          );
-          if (newValue != widget.value) {
-            _handleDpadSeek(newValue);
-          }
-          return KeyEventResult.handled;
-        }
-
-        // Right arrow: increase value
-        if (logicalKey == LogicalKeyboardKey.arrowRight) {
-          final newValue = (widget.value + widget.step).clamp(
-            widget.min,
-            widget.max,
-          );
-          if (newValue != widget.value) {
-            _handleDpadSeek(newValue);
-          }
+        // A physical key moves the thumb toward that side of the track.
+        // Flutter paints larger values on the left in RTL.
+        if (logicalKey == LogicalKeyboardKey.arrowLeft ||
+            logicalKey == LogicalKeyboardKey.arrowRight) {
+          final increase =
+              (logicalKey == LogicalKeyboardKey.arrowRight) ==
+              (Directionality.of(context) == TextDirection.ltr);
+          final next = (widget.value + (increase ? widget.step : -widget.step))
+              .clamp(widget.min, widget.max);
+          if (next != widget.value) _handleDpadSeek(next);
           return KeyEventResult.handled;
         }
 
@@ -201,6 +200,7 @@ class _CustomSliderState extends State<CustomSlider>
             min: widget.min,
             max: widget.max,
             divisions: widget.divisions,
+            semanticFormatterCallback: widget.semanticFormatterCallback,
             onChanged: widget.onChanged,
             onChangeStart: widget.onChangeStart,
             onChangeEnd: widget.onChangeEnd,
@@ -227,6 +227,12 @@ class CustomTextField extends StatefulWidget {
   final String? hintText;
   final bool obscureText;
   final TextInputType? keyboardType;
+  final bool? enabled;
+  final TextDirection? textDirection;
+  final Iterable<String>? autofillHints;
+  final ValueChanged<String>? onChanged;
+  final bool autocorrect;
+  final bool enableSuggestions;
 
   const CustomTextField({
     super.key,
@@ -238,6 +244,12 @@ class CustomTextField extends StatefulWidget {
     this.hintText,
     this.obscureText = false,
     this.keyboardType,
+    this.enabled,
+    this.textDirection,
+    this.autofillHints,
+    this.onChanged,
+    this.autocorrect = true,
+    this.enableSuggestions = true,
   });
 
   @override
@@ -316,6 +328,12 @@ class _CustomTextFieldState extends State<CustomTextField> {
       textInputAction: widget.textInputAction ?? TextInputAction.done,
       obscureText: widget.obscureText,
       keyboardType: widget.keyboardType,
+      enabled: widget.enabled,
+      textDirection: widget.textDirection,
+      autofillHints: widget.autofillHints,
+      onChanged: widget.onChanged,
+      autocorrect: widget.autocorrect,
+      enableSuggestions: widget.enableSuggestions,
       onSubmitted: (value) {
         // Call user callback first — it may navigate away or close a host
         // dialog, so bail out if we got unmounted before moving focus.
@@ -416,12 +434,10 @@ class _CustomButtonState extends State<CustomButton> {
               ? Color.lerp(primaryColor, Colors.white, 0.18)
               : (widget.backgroundColor ?? primaryColor),
           foregroundColor: Theme.of(context).colorScheme.onPrimary,
-          disabledBackgroundColor: Theme.of(
-            context,
-          ).colorScheme.onSurface.withValues(alpha: 0.12),
-          disabledForegroundColor: Theme.of(
-            context,
-          ).colorScheme.onSurface.withValues(alpha: 0.38),
+          disabledBackgroundColor: Theme.of(context).colorScheme.onSurface
+              .withValues(alpha: 0.12),
+          disabledForegroundColor: Theme.of(context).colorScheme.onSurface
+              .withValues(alpha: 0.38),
           // No inner side on focus — the outer accent ring (below) is the
           // focus indicator. Mixing both produced double rings.
           side: BorderSide.none,
@@ -445,9 +461,8 @@ class _CustomButtonState extends State<CustomButton> {
           foregroundColor: _isFocused
               ? Theme.of(context).colorScheme.onSurface
               : Theme.of(context).colorScheme.onSurfaceVariant,
-          disabledForegroundColor: Theme.of(
-            context,
-          ).colorScheme.onSurface.withValues(alpha: 0.38),
+          disabledForegroundColor: Theme.of(context).colorScheme.onSurface
+              .withValues(alpha: 0.38),
           side: widget.isOutlined
               ? BorderSide(color: Theme.of(context).colorScheme.outline)
               : BorderSide.none,

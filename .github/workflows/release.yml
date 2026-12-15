@@ -3,6 +3,11 @@ name: Build & Release
 on:
   workflow_dispatch:
     inputs:
+      publish_after_build:
+        description: 'Publish after builds pass (false leaves a draft for review)'
+        required: true
+        default: true
+        type: boolean
       build_android:
         description: 'Build Android'
         required: true
@@ -99,7 +104,9 @@ jobs:
           name: ${{ needs.version.outputs.version }}
           commit: ${{ github.sha }}
           bodyFile: "CHANGELOG.md"
-          allowUpdates: true
+          # A draft-only dispatch stages a new release, not an update to one
+          # that could already be public. Matrix jobs still upload to the draft.
+          allowUpdates: ${{ github.event_name != 'workflow_dispatch' || inputs.publish_after_build }}
           draft: true
           token: ${{ secrets.GITHUB_TOKEN }}
 
@@ -363,7 +370,18 @@ jobs:
             arch: x64
     steps:
       - uses: actions/checkout@v5
-      
+
+      - name: Ensure unzip is available for flutter-action
+        shell: pwsh
+        run: |
+          if (-not (Get-Command unzip -CommandType Application -ErrorAction SilentlyContinue)) {
+            choco install unzip -y --no-progress
+            $unzip = Get-Command unzip -CommandType Application -ErrorAction SilentlyContinue
+            if ($unzip) {
+              Split-Path $unzip.Source | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+            }
+          }
+
       - uses: subosito/flutter-action@v2
         with:
           channel: 'stable'
@@ -534,6 +552,7 @@ jobs:
     if: >-
       ${{
         always() &&
+        (github.event_name != 'workflow_dispatch' || inputs.publish_after_build) &&
         needs.create_release.result == 'success' &&
         (needs.android.result == 'success' || needs.android.result == 'skipped') &&
         (needs.ios.result == 'success' || needs.ios.result == 'skipped') &&

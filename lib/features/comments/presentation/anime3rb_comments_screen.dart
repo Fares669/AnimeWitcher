@@ -1084,7 +1084,8 @@ class _Anime3rbDetailsCommentsPreviewState
   List<Anime3rbComment> _preview = const <Anime3rbComment>[];
   int? _total;
   bool _loading = true;
-  String? _loadedUrl;
+  bool _failed = false;
+  int _requestGeneration = 0;
 
   @override
   void initState() {
@@ -1097,32 +1098,39 @@ class _Anime3rbDetailsCommentsPreviewState
   @override
   void didUpdateWidget(covariant Anime3rbDetailsCommentsPreview oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.item.url != widget.item.url) {
+    if (oldWidget.item.url != widget.item.url ||
+        oldWidget.item.provider != widget.item.provider) {
+      _preview = const [];
+      _total = null;
       _load();
     }
   }
 
   Future<void> _load() async {
+    if (!mounted) return;
+    final generation = ++_requestGeneration;
     final target = Anime3rbCommentTarget.fromAnime(widget.item);
-    if (target == null) {
-      if (mounted) setState(() => _loading = false);
-      return;
-    }
-    _loadedUrl = widget.item.url;
-    setState(() => _loading = true);
+    setState(() {
+      _loading = target != null;
+      _failed = false;
+    });
+    if (target == null) return;
     try {
       final page = await ref
           .read(anime3rbCommentsServiceProvider)
           .loadComments(target, limit: 3);
-      if (!mounted || _loadedUrl != widget.item.url) return;
+      if (!mounted || _requestGeneration != generation) return;
       setState(() {
         _preview = page.items;
         _total = page.totalCount;
         _loading = false;
       });
     } catch (_) {
-      if (!mounted || _loadedUrl != widget.item.url) return;
-      setState(() => _loading = false);
+      if (!mounted || _requestGeneration != generation) return;
+      setState(() {
+        _loading = false;
+        _failed = true;
+      });
     }
   }
 
@@ -1150,6 +1158,20 @@ class _Anime3rbDetailsCommentsPreviewState
           const Padding(
             padding: EdgeInsets.symmetric(vertical: 16),
             child: Center(child: AppLoadingIndicator()),
+          )
+        else if (_failed)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text('تعذر تحميل التعليقات'),
+                TextButton(
+                  onPressed: _load,
+                  child: const Text('إعادة المحاولة'),
+                ),
+              ],
+            ),
           )
         else if (_preview.isEmpty)
           Padding(
@@ -1185,22 +1207,43 @@ class _Anime3rbDetailsCommentsPreviewState
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Row(
-                          children: [
-                            Expanded(
-                              child: Text(
-                                comment.author.name,
-                                style: const TextStyle(
-                                  fontWeight: FontWeight.w700,
-                                ),
+                        LayoutBuilder(
+                          builder: (context, constraints) {
+                            final large =
+                                constraints.maxWidth <
+                                180 *
+                                    MediaQuery.textScalerOf(context).scale(14) /
+                                    14;
+                            final name = Text(
+                              comment.author.name,
+                              style: const TextStyle(
+                                fontWeight: FontWeight.w700,
                               ),
-                            ),
-                            if (comment.createdAt != null)
-                              Text(
-                                formatArabicRelativeTime(comment.createdAt!),
-                                style: Theme.of(context).textTheme.bodySmall,
-                              ),
-                          ],
+                            );
+                            final time = comment.createdAt;
+                            final date = time == null
+                                ? null
+                                : Text(
+                                    formatArabicRelativeTime(time),
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .bodySmall,
+                                  );
+                            if (date == null) return name;
+                            return large
+                                ? Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [name, date],
+                                  )
+                                : Row(
+                                    children: [
+                                      Expanded(child: name),
+                                      const SizedBox(width: 8),
+                                      date,
+                                    ],
+                                  );
+                          },
                         ),
                         const SizedBox(height: 4),
                         Text(

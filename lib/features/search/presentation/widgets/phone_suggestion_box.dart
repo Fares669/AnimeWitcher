@@ -1,9 +1,12 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 
 import '../../../../core/domain/entity/multimedia_item.dart';
 import '../../../../core/utils/localized_text.dart';
 import '../../../../shared/widgets/fallback_poster_image.dart';
 import '../../../../shared/widgets/poster_plate.dart';
+import '../search_text_direction.dart';
 
 /// On a phone, the box under the search field while it is typed in: the
 /// first few results as compact rows, and a last row that runs the full
@@ -15,6 +18,8 @@ class PhoneSuggestionBox extends StatefulWidget {
     required this.items,
     this.animation = const <MultimediaItem>[],
     this.manga = const <MultimediaItem>[],
+    this.firstItemFocusNode,
+    this.failure,
     required this.loading,
     required this.onOpen,
     required this.onSeeAll,
@@ -27,6 +32,8 @@ class PhoneSuggestionBox extends StatefulWidget {
   final List<MultimediaItem> animation;
   final List<MultimediaItem> manga;
   final bool loading;
+  final FocusNode? firstItemFocusNode;
+  final Widget? failure;
   final ValueChanged<MultimediaItem> onOpen;
   final VoidCallback onSeeAll;
 
@@ -43,7 +50,8 @@ class _PhoneSuggestionBoxState extends State<PhoneSuggestionBox> {
     super.didUpdateWidget(oldWidget);
     if (!identical(oldWidget.items, widget.items) ||
         !identical(oldWidget.animation, widget.animation) ||
-        !identical(oldWidget.manga, widget.manga)) {
+        !identical(oldWidget.manga, widget.manga) ||
+        oldWidget.firstItemFocusNode != widget.firstItemFocusNode) {
       _rows = _buildRows();
     }
   }
@@ -52,7 +60,13 @@ class _PhoneSuggestionBoxState extends State<PhoneSuggestionBox> {
     final rows = <Widget>[];
     for (final group in [widget.items, widget.animation, widget.manga]) {
       for (final item in group.take(_shown - rows.length)) {
-        rows.add(_PhoneSuggestionRow(item: item, onOpen: _open));
+        rows.add(
+          _PhoneSuggestionRow(
+            item: item,
+            onOpen: _open,
+            focusNode: rows.isEmpty ? widget.firstItemFocusNode : null,
+          ),
+        );
       }
       if (rows.length == _shown) break;
     }
@@ -71,80 +85,217 @@ class _PhoneSuggestionBoxState extends State<PhoneSuggestionBox> {
       shadowColor: Colors.black,
       borderRadius: BorderRadius.circular(16),
       clipBehavior: Clip.antiAlias,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          SizedBox(
-            height: 2,
-            child: widget.loading
-                ? const LinearProgressIndicator(minHeight: 2)
-                : null,
-          ),
-          if (_rows.isEmpty)
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 22),
-              child: Text(
-                widget.loading
-                    ? appText(
-                        context,
-                        english: 'Searching…',
-                        arabic: 'جارٍ البحث…',
-                      )
-                    : appText(
-                        context,
-                        english: 'No results found',
-                        arabic: 'لم يتم العثور على نتائج',
-                      ),
-                textAlign: TextAlign.center,
-                style: TextStyle(color: colors.onSurfaceVariant),
-              ),
-            )
-          else
-            ..._rows,
-          Divider(
-            height: 1,
-            color: colors.outlineVariant.withValues(alpha: 0.4),
-          ),
-          InkWell(
-            key: const ValueKey<String>('phone-suggestion-see-all'),
-            onTap: widget.onSeeAll,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
-              child: Row(
-                children: [
-                  Expanded(
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final content = Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (_rows.isEmpty && widget.failure != null)
+                widget.failure!
+              else if (_rows.isEmpty)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 22),
+                  child: Semantics(
+                    liveRegion: true,
                     child: Text(
-                      appText(
-                        context,
-                        english: 'All results for "${widget.query}"',
-                        arabic: 'عرض كل النتائج لـ "${widget.query}"',
-                      ),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontWeight: FontWeight.w700),
+                      widget.loading
+                          ? appText(
+                              context,
+                              english: 'Searching…',
+                              arabic: 'جارٍ البحث…',
+                            )
+                          : appText(
+                              context,
+                              english: 'No results found',
+                              arabic: 'لم يتم العثور على نتائج',
+                            ),
+                      textAlign: TextAlign.center,
+                      style: TextStyle(color: colors.onSurfaceVariant),
                     ),
                   ),
-                  const Icon(Icons.chevron_left_rounded),
-                ],
+                )
+              else
+                ..._rows,
+            ],
+          );
+          const footerInset = 16.0;
+          const pinnedFooterPadding = 13.0;
+          const progressHeight = 2.0;
+          const dividerHeight = 1.0;
+          const footerStyle = TextStyle(fontWeight: FontWeight.w700);
+          final scaler = MediaQuery.textScalerOf(context);
+          // Under extreme insets there may not be room even for a fixed footer.
+          // Let the entire panel scroll instead of clipping the focused field.
+          var compact = constraints.maxHeight < 60 + scaler.scale(18) * 2;
+          final defaultText = DefaultTextStyle.of(context);
+          final footerFont = defaultText.style.fontSize ?? 14;
+          final iconWidth = IconTheme.of(context).size ?? 24;
+          final labelWidth = constraints.maxWidth - 2 * footerInset - iconWidth;
+          // Keep the command readable before its redundant query echo. The
+          // search box still displays that query, and semantics names it.
+          final wrapAction = labelWidth < 12 * scaler.scale(footerFont);
+          final fullLabel = appText(
+            context,
+            english: 'All results for "${widget.query}"',
+            arabic: 'عرض كل النتائج لـ "${widget.query}"',
+          );
+          final footerLabel = wrapAction
+              ? appText(
+                  context,
+                  english: 'All results',
+                  arabic: 'عرض كل النتائج',
+                )
+              : fullLabel;
+          if (!compact && wrapAction && constraints.hasBoundedHeight) {
+            // A wrapped footer can fill nearly the whole gap above the
+            // keyboard. Pin it only if the result viewport can still show
+            // at least one minimum-size touch target.
+            final label = TextPainter(
+              text: TextSpan(
+                text: footerLabel,
+                style: defaultText.style
+                    .merge(footerStyle)
+                    .copyWith(
+                      height: MediaQuery.maybeLineHeightScaleFactorOverrideOf(
+                        context,
+                      ),
+                      letterSpacing: MediaQuery.maybeLetterSpacingOverrideOf(
+                        context,
+                      ),
+                      wordSpacing: MediaQuery.maybeWordSpacingOverrideOf(
+                        context,
+                      ),
+                    ),
+              ),
+              textDirection: Directionality.of(context),
+              textScaler: scaler,
+              locale: Localizations.maybeLocaleOf(context),
+              maxLines: defaultText.maxLines,
+              textHeightBehavior:
+                  defaultText.textHeightBehavior ??
+                  DefaultTextHeightBehavior.maybeOf(context),
+            )..layout(maxWidth: math.max(0.0, labelWidth));
+            final pinnedHeight = math.max(
+              kMinInteractiveDimension,
+              math.max(iconWidth, label.height) + 2 * pinnedFooterPadding,
+            );
+            label.dispose();
+            compact =
+                constraints.maxHeight -
+                    pinnedHeight -
+                    progressHeight -
+                    dividerHeight <
+                kMinInteractiveDimension;
+          }
+          final seeAll = InkWell(
+            key: const ValueKey<String>('phone-suggestion-see-all'),
+            focusNode: _rows.isEmpty && widget.failure == null
+                ? widget.firstItemFocusNode
+                : null,
+            onTap: widget.onSeeAll,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(
+                minHeight: kMinInteractiveDimension,
+              ),
+              child: Padding(
+                padding: EdgeInsets.symmetric(
+                  horizontal: footerInset,
+                  vertical: compact && wrapAction ? 5 : pinnedFooterPadding,
+                ),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        footerLabel,
+                        semanticsLabel: wrapAction ? fullLabel : null,
+                        maxLines: wrapAction ? null : 1,
+                        overflow: wrapAction
+                            ? TextOverflow.clip
+                            : TextOverflow.ellipsis,
+                        style: footerStyle,
+                      ),
+                    ),
+                    const Icon(Icons.chevron_right_rounded),
+                  ],
+                ),
               ),
             ),
-          ),
-        ],
+          );
+          // Give the indeterminate line a local layout scope inside this
+          // fixed slot. Otherwise each tick relays through the panel's
+          // LayoutBuilder and repaints the Search field and backdrop.
+          final progress = SizedBox(
+            height: progressHeight,
+            child: widget.loading
+                ? RepaintBoundary(
+                    child: LayoutBuilder(
+                      builder: (_, _) => const LinearProgressIndicator(
+                        minHeight: progressHeight,
+                      ),
+                    ),
+                  )
+                : null,
+          );
+          final divider = Divider(
+            height: dividerHeight,
+            color: colors.outlineVariant.withValues(alpha: 0.4),
+          );
+          if (compact) {
+            return SingleChildScrollView(
+              primary: false,
+              keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.manual,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [progress, content, divider, seeAll],
+              ),
+            );
+          }
+          return Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              progress,
+              Flexible(
+                child: SingleChildScrollView(
+                  primary: false,
+                  keyboardDismissBehavior:
+                      ScrollViewKeyboardDismissBehavior.manual,
+                  child: content,
+                ),
+              ),
+              divider,
+              seeAll,
+            ],
+          );
+        },
       ),
     );
   }
 }
 
 class _PhoneSuggestionRow extends StatelessWidget {
-  const _PhoneSuggestionRow({required this.item, required this.onOpen});
+  const _PhoneSuggestionRow({
+    required this.item,
+    required this.onOpen,
+    this.focusNode,
+  });
 
   final MultimediaItem item;
   final ValueChanged<MultimediaItem> onOpen;
+  final FocusNode? focusNode;
 
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
+    const titleSize = 14.5;
+    final titleScale =
+        MediaQuery.textScalerOf(context).scale(titleSize) / titleSize;
+    // At large type, a single line can hide the only word or sequel number
+    // that distinguishes two suggestions. Keep normal rows compact, and
+    // bound long titles so they don't crowd out the surrounding preview.
+    final titleLines = titleScale >= 2.4 ? 3 : (titleScale >= 1.6 ? 2 : 1);
     final kind = switch (item.contentType) {
       MultimediaContentType.movie => appText(
         context,
@@ -161,6 +312,7 @@ class _PhoneSuggestionRow extends StatelessWidget {
     final year = item.year;
     return InkWell(
       key: ValueKey<String>('phone-suggestion-${item.url}'),
+      focusNode: focusNode,
       onTap: () => onOpen(item),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
@@ -188,10 +340,14 @@ class _PhoneSuggestionRow extends StatelessWidget {
                 children: [
                   Text(
                     item.title,
-                    maxLines: 1,
+                    textDirection: searchTextDirection(
+                      item.title,
+                      fallback: Directionality.of(context),
+                    ),
+                    maxLines: titleLines,
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
-                      fontSize: 14.5,
+                      fontSize: titleSize,
                       fontWeight: FontWeight.w700,
                     ),
                   ),

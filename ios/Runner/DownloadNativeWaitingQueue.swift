@@ -1,157 +1,18 @@
 #if os(iOS)
 import Foundation
-// Separate native journal survives Dart suspension. Synchronous, serial appends
-// finish before background completion handlers can suspend the process.
+// The user-facing diagnostic journal has been removed. Keep the existing
+// call boundary inert so background transfer ownership and callbacks are
+// unchanged. No queue, file I/O, or preference can re-enable recording.
 enum DownloadNativeDiagnosticLog {
-  private static let queue = DispatchQueue(label: "animewitcher.download.log")
-  private static let key = "downloadDiagnosticLogEnabled"
-  private static var enabled = UserDefaults.standard.bool(forKey: key)
-  private static var file: URL?
-  private static var size = 0
-  private static var sequence = 0
-  private static var lastProgress: [String: TimeInterval] = [:]
-  private static weak var loggedSession: URLSession?
-  private static let session = String(Int64(Date().timeIntervalSince1970 * 1000000))
-
-  static func configure(_ value: Bool) {
-    queue.sync {
-      enabled = value
-      UserDefaults.standard.set(value, forKey: key)
-      lastProgress.removeAll()
-      loggedSession = nil
-    }
-  }
-
-  private static func progressOwnerKey(_ task: URLSessionTask) -> String {
-    if let taskId = DownloadNativeWaitingQueue.taskId(from: task), !taskId.isEmpty {
-      if let part = taskId.range(of: ".part.", options: .backwards) {
-        return String(taskId[..<part.lowerBound])
-      }
-      return taskId
-    }
-    return "native:\(task.taskIdentifier)"
-  }
-
-  static func record(_ event: String, task: URLSessionTask, error: Error? = nil) {
-    queue.sync {
-      guard enabled else { return }
-      let now = Date().timeIntervalSince1970
-      let progressKey = progressOwnerKey(task)
-      if event == "progress" {
-        if let previous = lastProgress[progressKey], now - previous < 1.0 { return }
-        lastProgress[progressKey] = now
-      } else {
-        lastProgress.removeValue(forKey: progressKey)
-      }
-      sequence += 1
-      var row: [String: Any] = ["time": ISO8601DateFormatter().string(from: Date()),
-        "session": session, "sequence": sequence, "source": "ios", "event": event,
-        "nativeTaskId": task.taskIdentifier, "bytes": task.countOfBytesReceived,
-        "total": task.countOfBytesExpectedToReceive, "state": task.state.rawValue]
-      if let id = DownloadNativeWaitingQueue.taskId(from: task) { row["taskId"] = id }
-      if let response = task.response as? HTTPURLResponse { row["httpStatus"] = response.statusCode }
-      if let error = error as NSError? { row["errorDomain"] = error.domain; row["errorCode"] = error.code }
-      appendLocked(row, event: event)
-    }
-  }
-
-  /// These are throttled plugin fractions, not exact wire bytes. A silent
-  /// callback interval alone does not establish that background transport stopped.
+  static func configure(_ value: Bool) {}
+  static func record(_ event: String, task: URLSessionTask, error: Error? = nil) {}
   static func recordPluginProgress(
     taskId: String, parentTaskId: String?, attemptGeneration: Int?,
     progress: Double, inForeground: Bool
-  ) {
-    queue.sync {
-      guard enabled, !taskId.isEmpty, progress.isFinite, (0...1).contains(progress) else { return }
-      let progressKey = "\(taskId):\(attemptGeneration ?? 0)"
-      let now = Date().timeIntervalSince1970
-      if let previous = lastProgress[progressKey], now - previous < 5.0, progress < 1 { return }
-      lastProgress[progressKey] = now
-      if lastProgress.count > 256, let oldest = lastProgress.min(by: { $0.value < $1.value })?.key {
-        lastProgress.removeValue(forKey: oldest)
-      }
-      var fields: [String: Any] = ["taskId": taskId, "progress": progress, "inForeground": inForeground]
-      if let parentTaskId { fields["parentTaskId"] = parentTaskId }
-      if let attemptGeneration { fields["attemptGeneration"] = attemptGeneration }
-      recordLocked("progress.plugin", fields: fields)
-    }
-  }
-
-  static func clearPluginProgress(taskId: String, attemptGeneration: Int?) {
-    queue.sync { _ = lastProgress.removeValue(forKey: "\(taskId):\(attemptGeneration ?? 0)") }
-  }
-
-  /// Observe the actual session without changing its scheduling policy.
-  static func recordSessionConfiguration(_ session: URLSession) {
-    queue.sync {
-      guard enabled, loggedSession !== session else { return }
-      loggedSession = session
-      let config = session.configuration
-      recordLocked("urlsession.configuration", fields: [
-        "backgroundSession": config.identifier != nil,
-        "isDiscretionary": config.isDiscretionary,
-        "sessionSendsLaunchEvents": config.sessionSendsLaunchEvents,
-        "requestTimeoutSeconds": config.timeoutIntervalForRequest,
-        "resourceTimeoutSeconds": config.timeoutIntervalForResource,
-      ])
-    }
-  }
-
-  /// Lifecycle diagnostics use a closed field vocabulary. Never persist URLs,
-  /// credentials, display names or arbitrary error descriptions from callers.
-  static func record(_ event: String, fields: [String: Any] = [:]) {
-    queue.sync {
-      guard enabled else { return }
-      recordLocked(event, fields: fields)
-    }
-  }
-
-  private static func recordLocked(_ event: String, fields: [String: Any]) {
-    let allowed: Set<String> = ["taskId", "parentTaskId", "leaseIdentifier",
-      "requestAgeMillis", "leaseAgeMillis", "elapsedMillis", "progress",
-      "transferredBytes", "totalBytes", "completedCount", "batchTotal",
-      "activeLease", "success", "status", "failure", "errorCode", "errorKind",
-      "completedUnits", "totalUnits", "attemptGeneration", "nativeTaskId",
-      "inForeground", "backgroundSession", "isDiscretionary", "sessionSendsLaunchEvents",
-      "requestTimeoutSeconds", "resourceTimeoutSeconds"]
-    sequence += 1
-    var row = fields.filter { allowed.contains($0.key) }
-    row["time"] = ISO8601DateFormatter().string(from: Date())
-    row["session"] = session
-    row["sequence"] = sequence
-    row["source"] = "ios"
-    row["event"] = event
-    appendLocked(row, event: event)
-  }
-
-  private static func appendLocked(_ row: [String: Any], event: String) {
-    do {
-      var data = try JSONSerialization.data(withJSONObject: row, options: [.sortedKeys])
-      data.append(0x0a)
-      let fm = FileManager.default
-      let directory = fm.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("log", isDirectory: true)
-      try fm.createDirectory(at: directory, withIntermediateDirectories: true)
-      if file == nil || size + data.count > 4 * 1024 * 1024 {
-        file = directory.appendingPathComponent("download-ios-\(session)-\(String(format: "%020d", sequence)).log")
-        try Data().write(to: file!)
-        size = 0
-        let files = try fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
-          .filter { $0.lastPathComponent.hasPrefix("download-ios-") && $0.pathExtension == "log" }
-          .sorted { $0.lastPathComponent > $1.lastPathComponent }
-        for old in files.dropFirst(5) where old != file { try fm.removeItem(at: old) }
-      }
-      let handle = try FileHandle(forWritingTo: file!)
-      defer { try? handle.close() }
-      try handle.seekToEnd()
-      try handle.write(contentsOf: data)
-      if event != "progress" && event != "progress.plugin" { try handle.synchronize() }
-      size += data.count
-    } catch {
-      // Logging must never fail or interrupt URLSession delegate handling.
-      file = nil
-    }
-  }
-
+  ) {}
+  static func clearPluginProgress(taskId: String, attemptGeneration: Int?) {}
+  static func recordSessionConfiguration(_ session: URLSession) {}
+  static func record(_ event: String, fields: [String: Any] = [:]) {}
 }
 
 import ObjectiveC

@@ -26,10 +26,16 @@ class MangaReaderAutoScrollButton extends StatelessWidget {
     return Align(
       alignment: Alignment.bottomRight,
       child: IconButton(
-        onPressed: onToggle,
-        icon: Icon(
-          isPlaying ? Icons.pause_circle : Icons.play_circle,
+        tooltip: isPlaying
+            ? 'إيقاف التمرير التلقائي مؤقتًا'
+            : 'تشغيل التمرير التلقائي',
+        // Keep the control visible over both white paper and dark artwork.
+        style: IconButton.styleFrom(
+          backgroundColor: const Color(0xB3000000),
+          foregroundColor: Colors.white,
         ),
+        onPressed: onToggle,
+        icon: Icon(isPlaying ? Icons.pause_circle : Icons.play_circle),
       ),
     );
   }

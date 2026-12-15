@@ -145,6 +145,46 @@ bool _batchRecordBelongsToProvider(
   return downloadProviderScopeV2(recordedId) == providerScope;
 }
 
+bool _downloadOriginIsCurrent(BuildContext context) =>
+    context.mounted && ModalRoute.of(context)?.isCurrent != false;
+
+/// Own a temporary loader instead of popping whatever happens to be on top
+/// when a server or file check finishes.
+final class _DownloadStage {
+  _DownloadStage._(this.navigator, this.route);
+
+  final NavigatorState navigator;
+  final DialogRoute<void> route;
+
+  static _DownloadStage show(BuildContext context, WidgetBuilder builder) {
+    final navigator = Navigator.of(context, rootNavigator: true);
+    final route = DialogRoute<void>(
+      context: context,
+      builder: builder,
+      themes: InheritedTheme.capture(from: context, to: navigator.context),
+      barrierColor:
+          DialogTheme.of(context).barrierColor ??
+          Theme.of(context).dialogTheme.barrierColor ??
+          Colors.black54,
+      barrierDismissible: false,
+    );
+    unawaited(navigator.push(route));
+    return _DownloadStage._(navigator, route);
+  }
+
+  /// False means another destination owns focus or the stage was cancelled.
+  bool dismiss() {
+    if (!navigator.mounted || !route.isActive) return false;
+    final wasCurrent = route.isCurrent;
+    if (wasCurrent) {
+      navigator.pop();
+    } else {
+      navigator.removeRoute(route);
+    }
+    return wasCurrent;
+  }
+}
+
 class DownloadLauncher {
   final Ref _ref;
   final Set<String> _launchingItems = <String>{};
@@ -443,6 +483,9 @@ class DownloadLauncher {
     String? episodeUrl,
     Episode? episode,
   }) async {
+    // Deliberate opens for different episodes remain independent even if a
+    // sibling picker is visible; only reject late follow-up from a covered one.
+    if (!context.mounted) return;
     final l10n = AppLocalizations.of(context)!;
     final resolveUrl = episodeUrl ?? episode?.url ?? item.url;
     if (resolveUrl.isEmpty) return;
@@ -457,7 +500,7 @@ class DownloadLauncher {
       return;
     }
     bool isCanceled = false;
-    bool loadingDialogShown = false;
+    _DownloadStage? loadingStage;
 
     try {
       final sourceFuture = provider.loadDownloadStreamSources(resolveUrl);
@@ -466,6 +509,7 @@ class DownloadLauncher {
       final StreamResult? selected;
       if (preferences.autoSelectStreamSource) {
         final sources = await sourceFuture;
+        if (!_downloadOriginIsCurrent(context)) return;
         selected = await resolvePreferredStreamSource(
           sources,
           qualityPriority: preferences.streamQualityPriority,
@@ -493,26 +537,21 @@ class DownloadLauncher {
           episodeLabel: episodePickerTitle(resolvedEpisode),
         );
       }
-      if (selected == null || !context.mounted) return;
+      if (selected == null || !_downloadOriginIsCurrent(context)) return;
       var streams = [selected, ...alternatives];
       if (selected.requiresResolution) {
-        isCanceled = false;
-        loadingDialogShown = true;
-        unawaited(
-          LoadingDialog.show(
-            context,
+        loadingStage = _DownloadStage.show(
+          context,
+          (_) => LoadingDialog(
             message: l10n.loading,
-            onCancel: () {
-              isCanceled = true;
-              loadingDialogShown = false;
-            },
+            onCancel: () => isCanceled = true,
           ),
         );
         final resolved = await provider.loadDownloadStreams(selected.url);
-        if (isCanceled || !context.mounted) return;
-        if (loadingDialogShown) {
-          Navigator.of(context, rootNavigator: true).pop();
-          loadingDialogShown = false;
+        final wasCurrent = loadingStage.dismiss();
+        loadingStage = null;
+        if (isCanceled || !wasCurrent || !_downloadOriginIsCurrent(context)) {
+          return;
         }
         if (resolved.isEmpty) {
           throw Exception('تعذر استخراج رابط صالح من هذا المصدر.');
@@ -524,7 +563,7 @@ class DownloadLauncher {
                 : stream.copyWith(refreshUrl: selected.url),
         ];
       }
-      if (!context.mounted) return;
+      if (!_downloadOriginIsCurrent(context)) return;
 
       await _verifyAndDownload(
         context,
@@ -535,10 +574,9 @@ class DownloadLauncher {
         episode: resolvedEpisode,
       );
     } catch (e) {
-      if (!context.mounted || isCanceled) return;
-      if (loadingDialogShown) {
-        Navigator.of(context, rootNavigator: true).pop();
-        loadingDialogShown = false;
+      final wasCurrent = loadingStage?.dismiss() ?? true;
+      if (isCanceled || !wasCurrent || !_downloadOriginIsCurrent(context)) {
+        return;
       }
       _ref
           .read(notificationServiceProvider)
@@ -580,69 +618,63 @@ class DownloadLauncher {
     final navContext = rootNavigatorKey.currentContext ?? context;
 
     bool isCanceled = false;
-    unawaited(
-      showDialog<void>(
-        context: navContext,
-        barrierDismissible: false,
-        builder: (ctx) {
-          return PopScope(
-            canPop: false,
-            child: AlertDialog(
-              content: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const AppLoadingIndicator(),
-                  const SizedBox(height: 16),
-                  Text(l10n.verifyingSourceSize),
-                ],
-              ),
-              actions: [
-                CustomButton(
-                  isPrimary: false,
-                  onPressed: () {
-                    isCanceled = true;
-                    Navigator.of(ctx).pop();
-                  },
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 16,
-                      vertical: 8,
-                    ),
-                    child: Text(l10n.cancel),
-                  ),
+    final verification = _DownloadStage.show(navContext, (ctx) {
+      return PopScope(
+        canPop: false,
+        child: AlertDialog(
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const AppLoadingIndicator(),
+              const SizedBox(height: 16),
+              Text(l10n.verifyingSourceSize),
+            ],
+          ),
+          actions: [
+            CustomButton(
+              isPrimary: false,
+              onPressed: () {
+                isCanceled = true;
+                Navigator.of(ctx).pop();
+              },
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 8,
                 ),
-              ],
+                child: Text(l10n.cancel),
+              ),
             ),
-          );
-        },
-      ),
-    );
+          ],
+        ),
+      );
+    });
 
     var stream = streams.first;
     DownloadSourceMetadataV2? metadata;
     final candidates = providerId != animeWitcherNativeProviderId
         ? streams
         : [stream];
-    for (final candidate in candidates) {
-      final probe = await probeDownloadSourceV2(
-        _ref.read(dioClientProvider),
-        candidate.url,
-        headers: candidate.headers,
-      ).timeout(const Duration(seconds: 15), onTimeout: () => null);
-      if (isCanceled || !navContext.mounted) return;
-      if (_isDownloadable(probe, providerId)) {
-        stream = candidate;
-        metadata = probe;
-        break;
+    var wasCurrent = false;
+    try {
+      for (final candidate in candidates) {
+        final probe = await probeDownloadSourceV2(
+          _ref.read(dioClientProvider),
+          candidate.url,
+          headers: candidate.headers,
+        ).timeout(const Duration(seconds: 15), onTimeout: () => null);
+        if (isCanceled || !verification.route.isCurrent) return;
+        if (_isDownloadable(probe, providerId)) {
+          stream = candidate;
+          metadata = probe;
+          break;
+        }
       }
+    } finally {
+      wasCurrent = verification.dismiss();
     }
 
-    if (!navContext.mounted) return;
-    if (!isCanceled) {
-      Navigator.of(navContext, rootNavigator: true).pop();
-    } else {
-      return;
-    }
+    if (isCanceled || !wasCurrent || !_downloadOriginIsCurrent(context)) return;
 
     final finalContext = rootNavigatorKey.currentContext ?? navContext;
 

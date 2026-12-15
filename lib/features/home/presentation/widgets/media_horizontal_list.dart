@@ -1,23 +1,22 @@
 import 'dart:async';
 import 'dart:collection';
-import 'dart:math' as math;
 
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../../../../core/network/poster_cache.dart';
 import '../../../../core/router/app_router.dart';
-import '../../../../shared/widgets/paged_rail.dart';
 
+import '../../../../shared/widgets/card_flight.dart';
 import '../../../../shared/widgets/multimedia_card.dart';
 import '../view_all_screen.dart';
 import '../../../../core/domain/entity/multimedia_item.dart';
 import '../../../../core/extensions/base_provider.dart';
-import '../../../../core/utils/artwork_quality.dart';
+import '../../../../core/extensions/home_section_titles.dart';
+import '../../../../core/utils/catalog_label.dart';
 import '../../../../core/utils/image_utils.dart';
-import '../../../../core/utils/responsive_breakpoints.dart';
 import 'home_poster_rail_layout.dart';
 import 'home_section_header.dart';
+import 'home_shelf_rail.dart';
 
 class MediaHorizontalList extends StatefulWidget {
   final String title;
@@ -26,12 +25,22 @@ class MediaHorizontalList extends StatefulWidget {
   final void Function(MultimediaItem)? onTap;
   final bool showViewAll;
   final String? heroTagPrefix;
+
+  /// Stable section provenance, not a localized title or a hero/index tag.
+  /// If omitted, a detached card cannot be reacquired by this shelf.
+  final Object? flightShelfIdentity;
   final Future<ProviderMediaPage> Function(int offset)? loadViewAllPage;
   final int? initialViewAllOffset;
   final bool initialViewAllHasMore;
   final bool showWhenEmpty;
   final bool forcePortrait;
   final bool warmProviderPosters;
+  final Set<MultimediaItem> highlightedWatching;
+  final bool highlightWatchingInViewAll;
+
+  /// The Home preview can pin a subset without changing View All's cursor
+  /// and source order.
+  final List<MultimediaItem>? viewAllSeed;
 
   const MediaHorizontalList({
     super.key,
@@ -41,12 +50,16 @@ class MediaHorizontalList extends StatefulWidget {
     this.onTap,
     this.showViewAll = true,
     this.heroTagPrefix,
+    this.flightShelfIdentity,
     this.loadViewAllPage,
     this.initialViewAllOffset,
     this.initialViewAllHasMore = true,
     this.showWhenEmpty = false,
     this.forcePortrait = false,
     this.warmProviderPosters = false,
+    this.highlightedWatching = const {},
+    this.highlightWatchingInViewAll = false,
+    this.viewAllSeed,
   });
 
   @override
@@ -54,11 +67,33 @@ class MediaHorizontalList extends StatefulWidget {
 }
 
 class _MediaHorizontalListState extends State<MediaHorizontalList> {
-  late ScrollController _scrollController;
   bool _isPortrait = true;
   String? _aspectProbeUrl;
   int _aspectProbeGeneration = 0;
   bool _posterWarmScheduled = false;
+  CardFlightSourceRegistry? _flightSources;
+
+  bool _hasUniqueFlightSource(Object identity) {
+    if (identity is! (String?, String, MultimediaContentType)) return false;
+    final (provider, url, type) = identity;
+    var found = false;
+    for (final item in widget.mediaList) {
+      if (item.provider != provider ||
+          item.url != url ||
+          item.contentType != type) {
+        continue;
+      }
+      if (found) return false;
+      found = true;
+    }
+    return found;
+  }
+
+  @override
+  void dispose() {
+    _flightSources?.dispose();
+    super.dispose();
+  }
 
   // Cache the aspect ratio for a given URL to prevent layout shifts
   // when the widget is destroyed and recreated during scrolling. Bounded
@@ -91,7 +126,6 @@ class _MediaHorizontalListState extends State<MediaHorizontalList> {
   @override
   void initState() {
     super.initState();
-    _scrollController = ScrollController();
     _updateAspectProbe();
     _schedulePosterWarm();
   }
@@ -99,8 +133,21 @@ class _MediaHorizontalListState extends State<MediaHorizontalList> {
   @override
   void didUpdateWidget(MediaHorizontalList oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.flightShelfIdentity != widget.flightShelfIdentity ||
+        oldWidget.category != widget.category) {
+      // An element can survive while this slot starts displaying a different
+      // section. Even a still-attached poster no longer owns the old launch.
+      _flightSources?.dispose();
+      _flightSources = null;
+    }
     _updateAspectProbe();
-    _schedulePosterWarm();
+    // A membership refresh only reorders cards; keep the existing warm
+    // request for this same set of artwork. Other rails are unchanged.
+    if (widget.viewAllSeed == null ||
+        !identical(oldWidget.viewAllSeed, widget.viewAllSeed) ||
+        oldWidget.warmProviderPosters != widget.warmProviderPosters) {
+      _schedulePosterWarm();
+    }
   }
 
   void _schedulePosterWarm() {
@@ -151,37 +198,21 @@ class _MediaHorizontalListState extends State<MediaHorizontalList> {
   }
 
   @override
-  void dispose() {
-    _scrollController.dispose();
-    super.dispose();
-  }
-
-  @override
   Widget build(BuildContext context) {
     if (widget.mediaList.isEmpty && !widget.showWhenEmpty) {
       return const SizedBox.shrink();
     }
+    final flightSources = widget.flightShelfIdentity == null
+        ? null
+        : _flightSources ??= CardFlightSourceRegistry(_hasUniqueFlightSource);
     final isPortrait = widget.forcePortrait || _isPortrait;
+    final timing =
+        widget.category == ViewAllCategory.providerContent &&
+            isLatestEpisodesSectionTitle(widget.title)
+        ? MultimediaCardTiming.latestEpisode
+        : MultimediaCardTiming.catalog;
     final (:cardWidth, :listHeight, :spacing, :horizontalPadding) =
         homePosterRailLayout(context, isPortrait: isPortrait);
-    // Warmed poster rails already fetch ahead. A low-RAM handset need not
-    // also mount and decode a full 1200 logical pixels on each side.
-    final cacheExtent =
-        !kIsWeb &&
-            defaultTargetPlatform == TargetPlatform.android &&
-            artworkUsesLowRamAndroid &&
-            context.isHandset &&
-            widget.warmProviderPosters &&
-            isPortrait
-        ? math.min(
-            1200.0,
-            math.max(
-              600.0,
-              MediaQuery.sizeOf(context).width + cardWidth + spacing,
-            ),
-          )
-        : 1200.0;
-
     return Directionality(
       textDirection: TextDirection.rtl,
       child: Column(
@@ -194,17 +225,20 @@ class _MediaHorizontalListState extends State<MediaHorizontalList> {
             // things to look at on a page made of artwork.
             action: widget.showViewAll
                 ? HomeViewAllButton(
+                    section: widget.title,
                     onTap: () {
                       ViewAllRoute(
                         $extra: ViewAllRouteExtra(
                           title: widget.title,
-                          initialMediaList: widget.mediaList,
+                          initialMediaList:
+                              widget.viewAllSeed ?? widget.mediaList,
                           category: widget.category,
                           onTap: widget.onTap,
                           loadPage: widget.loadViewAllPage,
                           initialOffset: widget.initialViewAllOffset,
                           initialHasMore: widget.initialViewAllHasMore,
                           forcePortrait: widget.forcePortrait,
+                          highlightWatching: widget.highlightWatchingInViewAll,
                         ),
                       ).push<void>(context);
                     },
@@ -214,15 +248,17 @@ class _MediaHorizontalListState extends State<MediaHorizontalList> {
           if (widget.mediaList.isNotEmpty)
             SizedBox(
               height: listHeight,
-              child: PagedRail(
-                controller: _scrollController,
-                itemExtent: cardWidth + spacing,
-                cacheExtent: cacheExtent,
+              child: HomeShelfRail<MultimediaItem>(
+                items: widget.mediaList,
+                identity: multimediaCardFlightIdentity,
+                stride: cardWidth + spacing,
+                gap: spacing,
                 clipBehavior: Clip.none,
-                padding: EdgeInsets.symmetric(horizontal: horizontalPadding),
-                itemCount: widget.mediaList.length,
+                inset: horizontalPadding,
                 itemBuilder: (context, index) {
                   final item = widget.mediaList[index];
+                  final missingFlightUrl =
+                      flightSources != null && item.url.trim().isEmpty;
                   final itemTitle = item.title;
                   final prefix = widget.heroTagPrefix ?? 'list';
                   final uniqueTag =
@@ -239,8 +275,26 @@ class _MediaHorizontalListState extends State<MediaHorizontalList> {
                     key: ValueKey('${widget.title}-rail-$index'),
                     padding: EdgeInsetsDirectional.only(end: spacing),
                     child: MultimediaCard.fromItem(
+                      // A refresh can replace a pressed slot before pointer-up.
+                      // A metadata-only edit still belongs to the same route.
+                      // A missing URL identifies no work. Keep the exact
+                      // mounted item only, within this shelf's current scope.
+                      key: missingFlightUrl
+                          ? ValueKey((flightSources, ObjectKey(item)))
+                          : ValueKey((
+                              item.provider,
+                              item.url,
+                              item.contentType,
+                            )),
                       item: item,
+                      flightSourceRegistry: missingFlightUrl
+                          ? null
+                          : flightSources,
+                      timing: timing,
                       heroTag: uniqueTag,
+                      highlightWatching: widget.highlightedWatching.contains(
+                        item,
+                      ),
                       isPortrait: isPortrait,
                       onTap: () {
                         if (widget.onTap != null) {

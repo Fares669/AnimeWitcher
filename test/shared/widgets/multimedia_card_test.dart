@@ -1,9 +1,11 @@
+import 'package:animewitcher/shared/widgets/fallback_poster_image.dart';
 import 'package:animewitcher/shared/widgets/multimedia_card.dart';
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/utils/catalog_rating.dart';
 import 'package:animewitcher/core/theme/app_theme.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show debugOnProfilePaint;
 import 'package:flutter_test/flutter_test.dart';
 
 Widget _cardApp({required MultimediaCard card, ThemeData? theme}) {
@@ -17,6 +19,70 @@ Widget _cardApp({required MultimediaCard card, ThemeData? theme}) {
 }
 
 void main() {
+  testWidgets('muting a retained poster does not repaint its caption', (
+    tester,
+  ) async {
+    const title = 'قصة جديدة';
+    var opened = 0;
+    final tab = ValueNotifier<int>(0);
+    addTearDown(tab.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ValueListenableBuilder<int>(
+            valueListenable: tab,
+            child: SizedBox(
+              width: 111,
+              height: 220,
+              child: MultimediaCard(
+                title: title,
+                imageUrl: null,
+                subtitle: 'مسلسل',
+                catalogRating: const CatalogRating(
+                  source: CatalogRatingSource.mal,
+                  score: 8.75,
+                ),
+                heroTag: 'retained-poster',
+                onTap: () => opened++,
+              ),
+            ),
+            builder: (_, selected, card) => IndexedStack(
+              index: selected,
+              children: [
+                TickerMode(enabled: selected == 0, child: card!),
+                const SizedBox.shrink(),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    final caption = tester.renderObject(find.text('8.75'));
+    final poster = tester.state(find.byType(FallbackPosterImage));
+    final tickers = TickerMode.getValuesNotifier(poster.context);
+    expect(tickers.value.enabled, isTrue);
+    final previous = debugOnProfilePaint;
+    var repaints = 0;
+    debugOnProfilePaint = (object) {
+      if (identical(object, caption)) repaints++;
+    };
+    try {
+      tab.value = 1;
+      await tester.pump();
+      expect(tickers.value.enabled, isFalse);
+      tab.value = 0;
+      await tester.pump();
+    } finally {
+      debugOnProfilePaint = previous;
+    }
+    expect(tickers.value.enabled, isTrue);
+    expect(tester.state(find.byType(FallbackPosterImage)), same(poster));
+    expect(tester.renderObject(find.text('8.75')), same(caption));
+    expect(repaints, 0);
+    await tester.tap(find.text('8.75'));
+    expect(opened, 1);
+  });
+
   for (final badge in ['  الحلقة ٠٠٢.٥  ', '  Chapter 0002.50  ']) {
     testWidgets('preserves the complete episode/chapter badge $badge', (
       tester,

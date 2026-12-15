@@ -231,6 +231,7 @@ void main() {
               .overrideWith(() => _Details(item)),
         ],
         child: MaterialApp(
+          locale: const Locale('ar'),
           localizationsDelegates: AppLocalizations.localizationsDelegates,
           supportedLocales: AppLocalizations.supportedLocales,
           theme: ThemeData.dark(),

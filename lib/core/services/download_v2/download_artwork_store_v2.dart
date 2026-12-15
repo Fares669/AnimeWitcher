@@ -160,6 +160,48 @@ final class DownloadArtworkStoreV2 {
     }
   }
 
+  /// Read the first owned image for an archive group with one path-provider
+  /// call and one I/O job. Pending publications use the existing serialized
+  /// per-task path, preserving first-match ownership and ordering.
+  Future<File?> firstExisting(
+    Iterable<String> logicalIds,
+    DownloadArtworkKindV2 kind,
+  ) async {
+    if (kIsWeb) return null;
+    final ids = {
+      for (final id in logicalIds)
+        if (id.trim().isNotEmpty) id,
+    };
+    if (ids.isEmpty) return null;
+
+    Future<File?> individually() async {
+      for (final id in ids) {
+        final file = await existing(id, kind);
+        if (file != null) return file;
+      }
+      return null;
+    }
+
+    if (ids.any(_publications.containsKey)) return individually();
+    try {
+      final support = await _supportDirectory().timeout(_fetchTimeout);
+      if (ids.any(_publications.containsKey)) return individually();
+      return await runLocalFileIo(() {
+        for (final id in ids) {
+          try {
+            final file = _existingSync(support, id, kind);
+            if (file != null) return file;
+          } catch (_) {
+            // A malformed or unavailable owner cannot mask the next one.
+          }
+        }
+        return null;
+      });
+    } catch (_) {
+      return null;
+    }
+  }
+
   static File? _existingSync(
     Directory support,
     String logicalId,

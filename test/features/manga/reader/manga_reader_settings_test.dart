@@ -372,8 +372,8 @@ void main() {
 
     expect(leftTarget, isNotNull);
     expect(leftTarget!.scale, greaterThan(1));
-    expect(leftTarget.focalPoint.dx, 0);
-    expect(rightTarget!.focalPoint.dx, viewport.width);
+    expect(leftTarget.focalPoint, viewport.centerLeft(Offset.zero));
+    expect(rightTarget!.focalPoint, viewport.centerRight(Offset.zero));
     expect(centerTarget!.focalPoint, viewport.center(Offset.zero));
   });
 }

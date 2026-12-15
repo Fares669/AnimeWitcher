@@ -24,7 +24,14 @@ void main() {
 
     expect(filterLibraryTitles(stream(), '  piEcE '), [one, two, one]);
     expect(filterLibraryTitles(stream(), 'PIECE\tred'), [two]);
-    expect(filterLibraryTitles(stream(), 'وَن'), isEmpty);
+    // Vowel marks are ignored in both the title and the query (UI551),
+    // but an actual different letter must still exclude the title.
+    expect(filterLibraryTitles(stream(), 'وَن'), [three]);
+    expect(filterLibraryTitles(stream(), 'وَم'), isEmpty);
+    final vocalized = _item('وَن بِيس', 5);
+    final aliases = [vocalized, four, three, vocalized];
+    expect(filterLibraryTitles(aliases, 'ون'), [vocalized, three, vocalized]);
+    expect(vocalized.title, 'وَن بِيس');
     expect(filterLibraryTitles(stream(), 'ون 新'), [three]);
     final blank = filterLibraryTitles(stream(), '\u00a0 \t');
     expect(blank, [one, two, three, four, one]);

@@ -22,6 +22,7 @@ import 'package:animewitcher/features/details/presentation/widgets/details_anime
 import 'package:animewitcher/features/details/presentation/widgets/details_comments_preview.dart';
 import 'package:animewitcher/features/details/presentation/widgets/details_extra_tabs.dart';
 import 'package:animewitcher/features/details/presentation/widgets/details_hero_actions.dart';
+import 'package:animewitcher/features/details/presentation/widgets/details_hero_library_actions.dart';
 import 'package:animewitcher/features/details/presentation/widgets/details_seasons_bar.dart';
 import 'package:animewitcher/features/library/presentation/library_media_kind.dart';
 import 'package:animewitcher/features/library/presentation/library_provider.dart';
@@ -73,6 +74,11 @@ final class _EmptyLibrary extends Library {
   }) async {}
 }
 
+typedef _FixtureLibraryRead = ({
+  Future<({LibraryCategory? category})?> category,
+  Future<LibraryMembership?> membership,
+});
+
 final class _MembershipAccount extends AnimeWitcherAccountService {
   _MembershipAccount(_Storage storage)
     : super(storage: storage, secureStorage: SecureTokenStorage(storage));
@@ -83,7 +89,22 @@ final class _MembershipAccount extends AnimeWitcherAccountService {
   );
   int reads = 0;
   String owner = 'test-account';
+  Object? sessionIdentity;
+  LibraryMembership? cachedMembership;
+  _FixtureLibraryRead? splitRead;
   Future<LibraryMembership?> Function()? readMembership;
+
+  @override
+  _FixtureLibraryRead? startAnimeLibraryRead(String url) {
+    if (splitRead != null) reads++;
+    return splitRead;
+  }
+
+  @override
+  Object? get animeLibrarySessionIdentity => sessionIdentity;
+
+  @override
+  LibraryMembership? peekAnimeLibraryMembership(String url) => cachedMembership;
 
   @override
   bool get isSignedIn => true;
@@ -251,6 +272,7 @@ Future<ProviderContainer> _openDetailsWithoutLibrary(
   _Storage storage,
   _MembershipAccount account, {
   AnimeWitcherNativeProvider? source,
+  bool navigate = false,
 }) async {
   await tester.binding.setSurfaceSize(const Size(590, 900));
   addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -269,17 +291,210 @@ Future<ProviderContainer> _openDetailsWithoutLibrary(
             .overrideWith(() => _NoEpisodeDetailsController(_coldItem)),
       ],
       child: MaterialApp(
+        locale: const Locale('ar'),
         localizationsDelegates: AppLocalizations.localizationsDelegates,
         supportedLocales: AppLocalizations.supportedLocales,
         theme: ThemeData.dark(),
-        home: DetailsScreen(item: _coldItem),
+        home: navigate
+            ? Builder(
+                builder: (context) => Scaffold(
+                  body: TextButton(
+                    onPressed: () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => DetailsScreen(item: _coldItem),
+                      ),
+                    ),
+                    child: const Text('Open anime details'),
+                  ),
+                ),
+              )
+            : DetailsScreen(item: _coldItem),
       ),
     ),
   );
+  if (navigate) {
+    await tester.tap(find.text('Open anime details'));
+    // MaterialRoute enters offstage before the transition starts. Settle the
+    // transition only; the separately controlled membership future stays held.
+    await tester.pumpAndSettle();
+  }
   return ProviderScope.containerOf(tester.element(find.byType(DetailsScreen)));
 }
 
 void main() {
+  Future<({Finder strip, List<MultimediaItem> opened})> mountSeasonStrip(
+    WidgetTester tester, {
+    SeasonsBarStyle style = SeasonsBarStyle.cards,
+    bool reduceMotion = false,
+    double scale = 1,
+  }) async {
+    tester.view.physicalSize = const Size(320, 740);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final storage = _Storage()
+      ..settings[SeasonsBarStyleNotifier.storageKey] = style.name;
+    final current = _franchiseFixture(
+      1,
+      provider: animeWitcherNativeProviderId,
+    );
+    final nodes = {
+      for (var i = 1; i <= 5; i++)
+        i: AniListFranchiseNode(
+          item: _franchiseFixture(i),
+          related: i == 5 ? [] : [_franchiseFixture(i + 1, relation: 'SEQUEL')],
+        ),
+    };
+    final catalogue = _CatalogueProbe(storage, {
+      for (var i = 2; i <= 5; i++)
+        i: _franchiseFixture(i, provider: animeWitcherNativeProviderId),
+    });
+    final opened = <MultimediaItem>[];
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          itemSourceProvider(animeWitcherNativeProviderId)
+              .overrideWithValue(catalogue),
+          storageServiceProvider.overrideWithValue(storage),
+          aniListFranchiseServiceProvider.overrideWithValue(
+            _FranchiseProbe(nodes),
+          ),
+        ],
+        child: MaterialApp(
+          locale: const Locale('ar'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(context).copyWith(
+              textScaler: TextScaler.linear(scale),
+              disableAnimations: reduceMotion,
+            ),
+            child: child!,
+          ),
+          home: Scaffold(
+            body: DetailsSeasonsBar(
+              itemUrl: current.url,
+              current: current,
+              onOpen: opened.add,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final strip = find.descendant(
+      of: find.byType(DetailsSeasonsBar),
+      matching: find.byType(Scrollable),
+    );
+    expect(strip, findsOneWidget);
+    expect(Directionality.of(tester.element(strip)), TextDirection.rtl);
+    expect(catalogue.requests.single, {2, 3, 4, 5});
+    return (strip: strip, opened: opened);
+  }
+
+  testWidgets(
+    'C476 next seasons arrow exposes an Arabic screen-reader action',
+    (tester) async {
+      await mountSeasonStrip(tester);
+      final arrow = find.bySemanticsLabel('المواسم التالية');
+      expect(arrow, findsOneWidget);
+      expect(
+        tester.getSemantics(arrow),
+        matchesSemantics(
+          label: 'المواسم التالية',
+          isButton: true,
+          hasTapAction: true,
+          hasFocusAction: true,
+          isFocusable: true,
+        ),
+      );
+    },
+  );
+
+  testWidgets(
+    'C477 the next strip arrow has a 44-point target on a narrow phone',
+    (tester) async {
+      await mountSeasonStrip(tester);
+      final arrow = find.ancestor(
+        of: find.byIcon(Icons.chevron_left_rounded),
+        matching: find.byType(InkWell),
+      );
+      expect(arrow, findsOneWidget);
+      expect(tester.getSize(arrow).shortestSide, greaterThanOrEqualTo(44));
+      expect(tester.getCenter(arrow).dx, lessThan(44));
+    },
+  );
+
+  testWidgets(
+    'C478 reduced-motion season navigation moves the viewport without animation',
+    (tester) async {
+      final fixture = await mountSeasonStrip(tester, reduceMotion: true);
+      final position = tester.state<ScrollableState>(fixture.strip).position;
+      expect(position.pixels, 0);
+      await tester.tap(find.byIcon(Icons.chevron_left_rounded));
+      await tester.pump();
+      expect(position.pixels, greaterThan(230));
+      await tester.pumpAndSettle();
+      expect(fixture.opened, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'C479 previously hidden seasons can be reached with a labelled RTL return control',
+    (tester) async {
+      final fixture = await mountSeasonStrip(tester);
+      await tester.tap(find.byIcon(Icons.chevron_left_rounded));
+      await tester.pumpAndSettle();
+      final returnArrow = find.bySemanticsLabel('المواسم السابقة');
+      expect(returnArrow.hitTestable(), findsOneWidget);
+      expect(tester.getCenter(returnArrow).dx, greaterThan(276));
+      await tester.tap(returnArrow.hitTestable());
+      await tester.pumpAndSettle();
+      expect(tester.state<ScrollableState>(fixture.strip).position.pixels, 0);
+    },
+  );
+
+  testWidgets(
+    'C480 enlarged Arabic season pills fit the painted label and its vertical padding',
+    (tester) async {
+      final fixture = await mountSeasonStrip(
+        tester,
+        style: SeasonsBarStyle.pills,
+        scale: 2.5,
+      );
+      final label = find.text('الموسم 1');
+      expect(label, findsOneWidget);
+      final centeredLine = tester.getSize(label).height;
+      // The line may have been constrained by an already too-short viewport;
+      // independently measure its natural height at the same text size.
+      final text = tester.widget<Text>(label);
+      final painter = TextPainter(
+        text: TextSpan(text: text.data, style: text.style),
+        textDirection: TextDirection.rtl,
+        textScaler: const TextScaler.linear(2.5),
+      )..layout();
+      expect(centeredLine, greaterThanOrEqualTo(painter.height));
+      expect(
+        tester.getSize(fixture.strip).height,
+        greaterThanOrEqualTo(painter.height + 8),
+      );
+      painter.dispose();
+    },
+  );
+
+  testWidgets(
+    'C481 moving a season strip still selects the correct underlying work',
+    (tester) async {
+      final fixture = await mountSeasonStrip(tester);
+      await tester.tap(find.byIcon(Icons.chevron_left_rounded));
+      await tester.pumpAndSettle();
+      final next = find.text('الموسم 3');
+      expect(next.hitTestable(), findsOneWidget);
+      await tester.tap(next.hitTestable());
+      await tester.pumpAndSettle();
+      expect(fixture.opened.single.syncData!['malId'], '3');
+    },
+  );
+
   testWidgets(
     'phone details places anime news between metadata and discovery even without episodes',
     (tester) async {
@@ -635,6 +850,102 @@ void main() {
     debugPrint('DETAILS10_PARITY ${labels.join('|')}');
   });
 
+  testWidgets('known anime list is visible before a delayed membership read', (
+    tester,
+  ) async {
+    final storage = _Storage();
+    final response = Completer<LibraryMembership?>();
+    final account = _MembershipAccount(storage)
+      ..cachedMembership = (category: LibraryCategory.watching, favorite: true)
+      ..readMembership = () => response.future;
+    await _openDetailsWithoutLibrary(tester, storage, account, navigate: true);
+    expect(account.reads, 1);
+    expect(response.isCompleted, isFalse);
+    expect(find.text('أشاهده حاليًا'), findsOneWidget);
+    expect(find.byIcon(Icons.favorite_rounded), findsOneWidget);
+    expect(find.text('جارٍ التحقق من القائمة…'), findsNothing);
+    expect(find.text('أضف لقائمة'), findsNothing);
+
+    response.complete((category: LibraryCategory.completed, favorite: false));
+    await tester.pumpAndSettle();
+    expect(find.text('تمت مشاهدته'), findsOneWidget);
+    expect(find.byIcon(Icons.favorite_border_rounded), findsOneWidget);
+  });
+
+  testWidgets('cold anime keeps stable add-to-list and empty heart until resolved', (
+    tester,
+  ) async {
+    final storage = _Storage();
+    final category = Completer<({LibraryCategory? category})?>();
+    final membership = Completer<LibraryMembership?>();
+    final account = _MembershipAccount(storage)
+      ..splitRead = (category: category.future, membership: membership.future);
+    await _openDetailsWithoutLibrary(tester, storage, account, navigate: true);
+    expect(find.text('أضف لقائمة'), findsOneWidget);
+    expect(find.byIcon(Icons.favorite_border_rounded), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byType(DetailsHeroLibraryMenu),
+        matching: find.byIcon(Icons.keyboard_arrow_down_rounded),
+      ),
+      findsOneWidget,
+    );
+    expect(find.byIcon(Icons.hourglass_empty_rounded), findsNothing);
+    expect(find.text('جارٍ التحقق من القائمة…'), findsNothing);
+
+    category.complete((category: LibraryCategory.watching));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(find.text('أشاهده حاليًا'), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byType(DetailsHeroLibraryMenu),
+        matching: find.byIcon(Icons.keyboard_arrow_down_rounded),
+      ),
+      findsOneWidget,
+    );
+    expect(find.byIcon(Icons.favorite_border_rounded), findsOneWidget);
+    expect(find.byIcon(Icons.hourglass_empty_rounded), findsNothing);
+    expect(find.byTooltip('جارٍ التحقق من المفضلة…'), findsNothing);
+    expect(account.reads, 1);
+    expect(membership.isCompleted, isFalse);
+
+    membership.completeError(StateError('offline favorite fixture'));
+    await tester.pumpAndSettle();
+    expect(find.text('أشاهده حاليًا'), findsOneWidget);
+    expect(find.byIcon(Icons.favorite_border_rounded), findsOneWidget);
+    expect(find.byTooltip('أعد التحقق من المفضلة'), findsNothing);
+    final fresh = Completer<LibraryMembership?>();
+    account.splitRead = (category: category.future, membership: fresh.future);
+    await tester.tap(find.byIcon(Icons.favorite_border_rounded));
+    await tester.pump();
+    expect(account.reads, 2);
+    expect(find.text('أشاهده حاليًا'), findsOneWidget);
+    fresh.complete((category: LibraryCategory.watching, favorite: true));
+    await tester.pumpAndSettle();
+    expect(find.byIcon(Icons.favorite_rounded), findsOneWidget);
+    expect(find.byIcon(Icons.hourglass_empty_rounded), findsNothing);
+  });
+
+  testWidgets('a failed refresh preserves already known anime membership', (
+    tester,
+  ) async {
+    final storage = _Storage();
+    final account = _MembershipAccount(storage)
+      ..cachedMembership = (
+        category: LibraryCategory.continueLater,
+        favorite: true,
+      )
+      ..readMembership = () async => throw StateError('offline fixture');
+    await _openDetailsWithoutLibrary(tester, storage, account);
+    await tester.pumpAndSettle();
+    expect(account.reads, 1);
+    expect(find.text('أكملها لاحقًا'), findsOneWidget);
+    expect(find.byIcon(Icons.favorite_rounded), findsOneWidget);
+    expect(find.text('أعد التحقق من القائمة'), findsNothing);
+    expect(find.text('أضف لقائمة'), findsNothing);
+  });
+
   testWidgets('opens an anime and resolves its server list without the shelf', (
     tester,
   ) async {
@@ -645,9 +956,11 @@ void main() {
     await _openDetailsWithoutLibrary(tester, storage, account);
     await tester.pump();
     expect(account.reads, 1);
-    expect(find.text('جارٍ التحقق من القائمة…'), findsOneWidget);
+    expect(find.text('أضف لقائمة'), findsOneWidget);
+    expect(find.byIcon(Icons.favorite_border_rounded), findsOneWidget);
+    expect(find.byIcon(Icons.hourglass_empty_rounded), findsNothing);
+    expect(find.text('جارٍ التحقق من القائمة…'), findsNothing);
     expect(find.byTooltip('الإبلاغ عن مشكلة'), findsOneWidget);
-    expect(find.text('أضف لقائمة'), findsNothing);
 
     response.complete((category: LibraryCategory.completed, favorite: true));
     await tester.pumpAndSettle();
@@ -657,28 +970,66 @@ void main() {
   });
 
   testWidgets(
-    'failed lookup can be retried; only confirmed absence is unlisted',
+    'failed lookup keeps default buttons and retries cleanly on heart tap',
     (tester) async {
       final storage = _Storage();
       final account = _MembershipAccount(storage)
         ..readMembership = () async => throw StateError('connection failed');
       await _openDetailsWithoutLibrary(tester, storage, account);
       await tester.pumpAndSettle();
-      expect(find.text('أعد التحقق من القائمة'), findsOneWidget);
-      expect(find.text('أضف لقائمة'), findsNothing);
+      expect(find.text('أضف لقائمة'), findsOneWidget);
+      expect(find.byIcon(Icons.favorite_border_rounded), findsOneWidget);
+      expect(find.text('أعد التحقق من القائمة'), findsNothing);
+      expect(find.byIcon(Icons.hourglass_empty_rounded), findsNothing);
 
       final response = Completer<LibraryMembership?>();
       account.readMembership = () => response.future;
-      await tester.tap(find.text('أعد التحقق من القائمة'));
+      await tester.tap(find.byIcon(Icons.favorite_border_rounded));
       await tester.pump();
       expect(account.reads, 2);
-      expect(find.text('جارٍ التحقق من القائمة…'), findsOneWidget);
+      expect(find.text('أضف لقائمة'), findsOneWidget);
+      expect(find.text('جارٍ التحقق من القائمة…'), findsNothing);
       response.complete((category: null, favorite: true));
       await tester.pumpAndSettle();
       expect(find.text('أضف لقائمة'), findsOneWidget);
       expect(find.byIcon(Icons.favorite_rounded), findsOneWidget);
     },
   );
+
+  testWidgets('the same UID with a new session cannot publish its old read', (
+    tester,
+  ) async {
+    final storage = _Storage();
+    final oldReply = Completer<LibraryMembership?>();
+    final reply = Completer<LibraryMembership?>();
+    final account = _MembershipAccount(storage)
+      ..sessionIdentity = 'old profile/session'
+      ..cachedMembership = (category: LibraryCategory.watching, favorite: true)
+      ..readMembership = () => oldReply.future;
+    final container = await _openDetailsWithoutLibrary(
+      tester,
+      storage,
+      account,
+    );
+    expect(find.text('أشاهده حاليًا'), findsOneWidget);
+    account
+      ..sessionIdentity = 'new profile/session'
+      ..cachedMembership = null
+      ..readMembership = () => reply.future;
+    container.read(accountDataRevisionProvider.notifier).bump();
+    await tester.pump();
+    expect(find.text('أشاهده حاليًا'), findsNothing);
+    expect(find.text('أضف لقائمة'), findsOneWidget);
+    expect(find.byIcon(Icons.favorite_border_rounded), findsOneWidget);
+    expect(account.reads, 2);
+    oldReply.complete((category: LibraryCategory.watching, favorite: true));
+    await tester.pump();
+    expect(find.text('أضف لقائمة'), findsOneWidget);
+    expect(find.text('أشاهده حاليًا'), findsNothing);
+    reply.complete((category: LibraryCategory.completed, favorite: false));
+    await tester.pumpAndSettle();
+    expect(find.text('تمت مشاهدته'), findsOneWidget);
+  });
 
   testWidgets('a late server reply cannot show the previous account list', (
     tester,
@@ -772,11 +1123,13 @@ void main() {
       expect(trailer, findsOneWidget);
       final reportCenter = tester.getCenter(report);
       final trailerCenter = tester.getCenter(trailer);
-      expect(reportCenter.dy, closeTo(trailerCenter.dy, .5));
-      expect(reportCenter.dx, lessThan(trailerCenter.dx));
+      // Report sits as a bare icon in the top-right corner of the hero above
+      // the hero action row and scrolls away with the artwork.
+      expect(reportCenter.dy, lessThan(trailerCenter.dy));
+      expect(reportCenter.dx, greaterThan(trailerCenter.dx));
       expect(
         tester.getTopLeft(find.byType(NextAiringChip)).dy,
-        greaterThan(tester.getBottomLeft(report).dy),
+        greaterThan(tester.getBottomLeft(trailer).dy),
       );
       await chooseListFromDetailsHero(tester, choose: 'أرغب بمشاهدته');
       await tester.tap(find.byIcon(Icons.favorite_rounded));

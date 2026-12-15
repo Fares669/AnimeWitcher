@@ -21,6 +21,7 @@ import '../../../core/providers/anime_data_source_settings_provider.dart';
 
 import '../../details/presentation/downloaded_file_provider.dart';
 import '../../../core/domain/entity/multimedia_item.dart';
+import '../../../core/domain/stream_source_preferences.dart';
 import '../../../core/extensions/base_provider.dart';
 import '../../../core/extensions/item_provider_resolution.dart';
 import '../../../core/extensions/providers/anime3rb_provider.dart';
@@ -40,6 +41,7 @@ import 'episode_navigation.dart';
 import '../../details/presentation/stream_source_prefetch.dart';
 import '../../../core/utils/image_fallbacks.dart';
 import '../../../core/utils/stream_response_validator.dart';
+import '../../settings/presentation/general_settings_provider.dart';
 import '../../settings/presentation/player_settings_provider.dart';
 import '../../../core/services/local_proxy_service.dart';
 import '../../skip/data/intro_db_service.dart';
@@ -54,6 +56,7 @@ import '../../../core/storage/settings_repository.dart';
 import 'playback_recovery_policy.dart';
 import 'playback_resume.dart';
 import 'player_platform_service.dart';
+import 'player_shortcuts.dart' show minPlaybackSpeed;
 import 'skip_duration_wait.dart';
 import '../data/anime4k.dart';
 import '../data/anime4k_mpv_audit.dart';
@@ -231,6 +234,7 @@ class PlayerState {
 
   bool get canSeek => !useExoPlayer || isSeekable;
   bool get supportsPlaybackSpeed => !isLive;
+  double get minSupportedPlaybackSpeed => useExoPlayer ? 0.5 : minPlaybackSpeed;
   double get maxPlaybackSpeed => useExoPlayer ? 2.0 : 3.0;
   // Device media volume has the same 0–100% range on both engines.
   bool get supportsVolumeBoost => false;
@@ -239,6 +243,8 @@ class PlayerState {
 
   PlayerState copyWith({
     String? errorMessage,
+    bool clearError = false,
+    bool clearEpisodeSources = false,
     String? playerTitle,
     List<StreamResult>? streams,
     int? currentStreamIndex,
@@ -271,28 +277,51 @@ class PlayerState {
     List<SkipSegment>? skipSegments,
     List<Episode>? episodes,
   }) {
+    // Opening publishes a complete new Up Next card. Closing releases the
+    // whole snapshot. Only normal (non-visibility) updates patch the current
+    // card: an omitted field from a new episode is not previous metadata.
+    final retainPrompt = showNextEpisodeOverlay == null;
     return PlayerState(
-      errorMessage: errorMessage ?? this.errorMessage,
+      errorMessage: clearError ? null : errorMessage ?? this.errorMessage,
       playerTitle: playerTitle ?? this.playerTitle,
-      streams: streams ?? this.streams,
-      currentStreamIndex: currentStreamIndex ?? this.currentStreamIndex,
-      currentStream: currentStream ?? this.currentStream,
+      streams: clearEpisodeSources ? const [] : streams ?? this.streams,
+      currentStreamIndex: clearEpisodeSources
+          ? 0
+          : currentStreamIndex ?? this.currentStreamIndex,
+      currentStream: clearEpisodeSources
+          ? null
+          : currentStream ?? this.currentStream,
       activeEpisodeUrl: activeEpisodeUrl ?? this.activeEpisodeUrl,
-      previousStream: previousStream ?? this.previousStream,
-      externalSubtitles: externalSubtitles ?? this.externalSubtitles,
+      previousStream: clearEpisodeSources
+          ? null
+          : previousStream ?? this.previousStream,
+      externalSubtitles: clearEpisodeSources
+          ? const []
+          : externalSubtitles ?? this.externalSubtitles,
       showNextEpisodeOverlay:
           showNextEpisodeOverlay ?? this.showNextEpisodeOverlay,
-      nextEpisodeTitle: nextEpisodeTitle ?? this.nextEpisodeTitle,
-      nextEpisodePosterUrl: nextEpisodePosterUrl ?? this.nextEpisodePosterUrl,
-      nextEpisodeRating: nextEpisodeRating ?? this.nextEpisodeRating,
-      nextEpisodeNumber: nextEpisodeNumber ?? this.nextEpisodeNumber,
-      nextEpisodeSeason: nextEpisodeSeason ?? this.nextEpisodeSeason,
-      nextEpisodeRuntime: nextEpisodeRuntime ?? this.nextEpisodeRuntime,
+      nextEpisodeTitle:
+          nextEpisodeTitle ?? (retainPrompt ? this.nextEpisodeTitle : null),
+      nextEpisodePosterUrl:
+          nextEpisodePosterUrl ??
+          (retainPrompt ? this.nextEpisodePosterUrl : null),
+      nextEpisodeRating:
+          nextEpisodeRating ?? (retainPrompt ? this.nextEpisodeRating : null),
+      nextEpisodeNumber:
+          nextEpisodeNumber ?? (retainPrompt ? this.nextEpisodeNumber : null),
+      nextEpisodeSeason:
+          nextEpisodeSeason ?? (retainPrompt ? this.nextEpisodeSeason : null),
+      nextEpisodeRuntime:
+          nextEpisodeRuntime ?? (retainPrompt ? this.nextEpisodeRuntime : null),
       nextEpisodeDescription:
-          nextEpisodeDescription ?? this.nextEpisodeDescription,
-      nextEpisodeIsFinal: nextEpisodeIsFinal ?? this.nextEpisodeIsFinal,
+          nextEpisodeDescription ??
+          (retainPrompt ? this.nextEpisodeDescription : null),
+      nextEpisodeIsFinal:
+          nextEpisodeIsFinal ??
+          (retainPrompt ? this.nextEpisodeIsFinal : false),
       nextEpisodeServerName:
-          nextEpisodeServerName ?? this.nextEpisodeServerName,
+          nextEpisodeServerName ??
+          (retainPrompt ? this.nextEpisodeServerName : null),
       isAdaptiveBufferingActive:
           isAdaptiveBufferingActive ?? this.isAdaptiveBufferingActive,
       showEpisodeList: showEpisodeList ?? this.showEpisodeList,
@@ -327,6 +356,56 @@ class _PendingContinueCheckpoint {
   final Episode? episode;
   final _ContinueCheckpoint values;
   bool retryOnFailure = false;
+}
+
+// One engine write at a time. A picker choice followed by a temporary
+// hold needs both values; intermediate slider positions never need a queue.
+final class _PlaybackRateBatch {
+  _PlaybackRateBatch(PlayerState state)
+    : sourceSession = state.sourceSessionId,
+      native = state.useExoPlayer,
+      live = state.isLive;
+
+  final int sourceSession;
+  final bool native;
+  final bool live;
+
+  bool matches(PlayerState state) =>
+      sourceSession == state.sourceSessionId &&
+      native == state.useExoPlayer &&
+      live == state.isLive;
+  final settled = Completer<void>();
+  double? choice;
+  double? temporary;
+
+  void request(double rate, bool persist) {
+    if (persist) {
+      choice = rate;
+      temporary = null;
+    } else {
+      temporary = rate;
+    }
+  }
+}
+
+// Only the newest unsent scrub target matters. Relative skips must accumulate
+// against it, since an asynchronous decoder may still expose an older clock.
+final class _UserSeek {
+  _UserSeek(this.target, PlayerState state, this.open)
+    : session = state.sourceSessionId,
+      stream = state.currentStream;
+
+  Duration target;
+  final int session;
+  final int open;
+  final StreamResult? stream;
+  final settled = Completer<void>();
+
+  bool matches(PlayerState state, int rendererOpen) =>
+      session == state.sourceSessionId &&
+      open == rendererOpen &&
+      identical(stream, state.currentStream) &&
+      !state.useExoPlayer;
 }
 
 class PlayerController extends Notifier<PlayerState> {
@@ -453,6 +532,12 @@ class PlayerController extends Notifier<PlayerState> {
   StreamSubscription<dynamic>? _bufferingSub;
   StreamSubscription<dynamic>? _completedSub;
   StreamSubscription<dynamic>? _rateSub;
+  _PlaybackRateBatch? _rateBatch;
+  _UserSeek? _userSeek;
+  double? _preferredVodSpeed;
+  bool _rateSourceWasLive = false;
+  double? _pendingSpeedPreference;
+  bool _savingSpeedPreference = false;
   StreamSubscription<dynamic>? _logSub;
   StreamSubscription<dynamic>? _trackSub;
   VoidCallback? _autoSubtitleOnTrack;
@@ -564,6 +649,21 @@ class PlayerController extends Notifier<PlayerState> {
     List<Episode>? fillerEpisodes,
   })? _nextEpisodeWarmAttempt;
   bool _manualSelectionPending = false;
+  int _manualChoice = 0;
+  int _episodeChoice = 0;
+  // The renderer still reports the old episode while the new list resolves.
+  bool _awaitingEpisodeMedia = false;
+  int _previousStreamIndex = -1;
+  int? _manualOpenSession;
+  List<StreamResult>? _startupSourceChoices;
+  ({int session, String link, Future<List<StreamResult>> request})?
+  _sourceExtraction;
+
+  // A quality change must not turn a deliberate pause (including one
+  // received during asynchronous extraction or seeking) into autoplay.
+  bool get _keepSourcePaused =>
+      _pausedAt != null || (_isAppBackgrounded && !_isInPip);
+
   // Audio tracks that have already failed with decode errors for the current
   // stream. When one track fails, we try the next one before source-switching.
   final Set<String> _failedAudioTrackIds = {};
@@ -677,7 +777,11 @@ class PlayerController extends Notifier<PlayerState> {
 
   int _beginSourceSession({bool resetAttempts = false}) {
     _cancelAutoSubtitleSelection();
+    _openingVideoView = null;
+    _cancelBufferOverlayTimers();
     final nextSessionId = ++_sourceSessionSerial;
+    _sourceExtraction = null;
+    _startupSourceChoices = null;
     _retireHealthProbeBatches();
     _cancelHlsMasterRequests();
     if (_skipSourceSession != null) _resetSkipDuration();
@@ -874,6 +978,7 @@ class PlayerController extends Notifier<PlayerState> {
     Episode? episode,
     StreamResult? selectedSource,
     Future<List<StreamResult>>? sourceResolution,
+    bool autoSelectEpisodeSource = false,
     VideoController? videoViewController,
     Future<void>? localPlaybackReady,
   }) async {
@@ -884,8 +989,18 @@ class PlayerController extends Notifier<PlayerState> {
     _cancelAutoSubtitleSelection();
     if (_isInitialized && !_isDisposed) releaseOptionalUpscaling();
     _isDisposed = false;
+    _awaitingEpisodeMedia = false;
+    _openingVideoView = null;
+    _cancelBufferOverlayTimers();
+    _latestBufferDepletionTime = null;
+    _preferredVodSpeed = null;
+    _rateSourceWasLive = false;
+    _rateBatch = null;
+    _userSeek = null;
     // The provider survives routes. Never reuse a previous route's source ID.
     final initialSourceSessionId = ++_sourceSessionSerial;
+    _sourceExtraction = null;
+    _startupSourceChoices = null;
     _retireHealthProbeBatches();
     _cancelHlsMasterRequests();
     state = PlayerState(sourceSessionId: initialSourceSessionId);
@@ -973,12 +1088,7 @@ class PlayerController extends Notifier<PlayerState> {
     final int openSessionId;
     if (selectedSource != null && !selectedSource.requiresResolution) {
       openSessionId = _beginSourceSession(resetAttempts: true);
-      state = state.copyWith(
-        streams: <StreamResult>[selectedSource],
-        currentStreamIndex: 0,
-      );
-      _setSourceAttemptsFromStreams(<StreamResult>[selectedSource]);
-      await _loadStreamAtIndex(0, sourceSessionId: openSessionId);
+      await _openStartupSource(selectedSource, openSessionId);
     } else {
       // Some picker entries are intermediate provider URLs. Preserve the
       // user's exact selection and let the provider resolve that one entry
@@ -990,9 +1100,26 @@ class PlayerController extends Notifier<PlayerState> {
       await _initStream(
         forceNewSourceSession: false,
         sourceResolution: sourceResolution,
+        autoSelectEpisodeSource: autoSelectEpisodeSource,
       );
     }
+    await _applyStartupSettings(openSessionId, player);
+  }
+
+  Future<void> _openStartupSource(StreamResult source, int session) {
+    final streams = [source];
+    state = state.copyWith(
+      streams: streams,
+      currentStreamIndex: 0,
+      clearError: true,
+    );
+    _setSourceAttemptsFromStreams(streams);
+    return _loadStreamAtIndex(0, sourceSessionId: session);
+  }
+
+  Future<void> _applyStartupSettings(int openSessionId, Player player) async {
     if (!_isCurrentSourceSession(openSessionId) ||
+        state.errorMessage != null ||
         !identical(_player, player) ||
         state.uiPhase.kind == PlaybackUiPhaseKind.error) {
       return;
@@ -1008,8 +1135,11 @@ class PlayerController extends Notifier<PlayerState> {
     // changes on a live source are usually ignored / fight back).
     final settings = ref.read(playerSettingsProvider).asData?.value;
     final defaultSpeed = settings?.defaultPlaybackSpeed ?? 1.0;
-    if (defaultSpeed != 1.0 && !state.isLive) {
-      await setPlaybackSpeed(defaultSpeed);
+    if (_preferredVodSpeed == null && defaultSpeed.isFinite) {
+      _preferredVodSpeed = defaultSpeed;
+      if (defaultSpeed != 1.0 && !state.isLive) {
+        await setPlaybackSpeed(defaultSpeed);
+      }
     }
   }
 
@@ -1029,7 +1159,7 @@ class PlayerController extends Notifier<PlayerState> {
     final posters = <String, String>{};
     bool isCurrent() => !_isDisposed && generation == _catalogGeneration;
 
-    void publish() {
+    void publish({Episode? resolvedHint}) {
       if (!isCurrent()) return;
       var updated = episodes;
       if (posters.isNotEmpty) {
@@ -1049,8 +1179,28 @@ class PlayerController extends Notifier<PlayerState> {
       }
       // Reconcile the episode that is active now, never the one that started
       // this request or a same-number entry from a different dub/server.
-      final progressUrl = _currentProgressUrl;
-      _episode = updated.firstWhereOrNull((e) => e.url == progressUrl) ?? _episode;
+      final active = resolvedHint ?? _episode;
+      if (active == null) {
+        final progressUrl = _currentProgressUrl;
+        _episode = updated.firstWhereOrNull((row) => row.url == progressUrl);
+      } else {
+        final activeUrl = active.url;
+        Episode? replacement;
+        for (final row in updated) {
+          if (row.runtimeType != active.runtimeType ||
+              row.season != active.season ||
+              row.episode != active.episode ||
+              row.url != activeUrl) {
+            continue;
+          }
+          if (row.dubStatus == active.dubStatus) {
+            replacement = row;
+            break;
+          }
+          if (active.dubStatus == DubStatus.none) replacement ??= row;
+        }
+        _episode = replacement ?? active;
+      }
       // Item/episode equality omits artwork; an actual new list notifies
       // the drawer, but an unchanged metadata response has nothing to publish.
       if (!identical(updated, state.episodes)) {
@@ -1063,8 +1213,11 @@ class PlayerController extends Notifier<PlayerState> {
         final fetched = await provider.getEpisodes(url);
         if (!isCurrent() || fetched.isEmpty) return;
         Map<String, Episode>? saved;
-        final merged = <String, Episode>{};
+        // Keep Episode equality and the edition dimension, but cache the
+        // fields so repeated hash lookups do not reread each URL.
+        final merged = <(Type, String, int, int, DubStatus), Episode>{};
         for (final episode in fetched) {
+          final episodeUrl = episode.url;
           String? fallback;
           if (episode.posterUrl == null) {
             // A complete artwork response does not need a second map of the
@@ -1072,20 +1225,61 @@ class PlayerController extends Notifier<PlayerState> {
             final savedByUrl = saved ??= {
               for (final previous in episodes) previous.url: previous,
             };
-            fallback = savedByUrl[episode.url]?.posterUrl;
+            fallback = savedByUrl[episodeUrl]?.posterUrl;
           }
           // The provider already supplies an immutable episode object.
           // Only a missing poster needs a replacement.
-          merged[episode.url] = fallback == null
+          merged[(
+            episode.runtimeType,
+            episodeUrl,
+            episode.season,
+            episode.episode,
+            episode.dubStatus,
+          )] = fallback == null
               ? episode
               : episode.copyWith(posterUrl: fallback);
         }
-        // An unavailable server entry must not hide its saved offline variant.
+        // Keep saved editions that the server no longer lists. An untagged
+        // history hint for a fetched episode is replaced by its catalog entry.
+        Set<(Type, String, int, int)>? fetchedIdentities;
+        Episode? resolvedHint;
         for (final episode in episodes) {
-          merged.putIfAbsent(episode.url, () => episode);
+          final episodeUrl = episode.url;
+          final key = (
+            episode.runtimeType,
+            episodeUrl,
+            episode.season,
+            episode.episode,
+            episode.dubStatus,
+          );
+          if (episode.isResumeHint) {
+            final row = resolvePlaybackHint(fetched, episode);
+            if (row != null) {
+              // A background response must not reverse an in-place switch.
+              if (_episode?.isResumeHint == true &&
+                  samePlaybackEpisode(_episode, episode)) {
+                resolvedHint = row;
+              }
+              continue;
+            }
+          }
+          if (episode.dubStatus == DubStatus.none &&
+              !merged.containsKey(key) &&
+              (fetchedIdentities ??= {
+                for (final row in fetched)
+                  (row.runtimeType, row.url, row.season, row.episode),
+              }).contains((
+                episode.runtimeType,
+                episodeUrl,
+                episode.season,
+                episode.episode,
+              ))) {
+            continue;
+          }
+          merged.putIfAbsent(key, () => episode);
         }
         episodes = merged.values.toList(growable: false);
-        publish();
+        publish(resolvedHint: resolvedHint);
       } catch (error) {
         if (kDebugMode) _debugPrint('Player catalog refresh skipped: $error');
       }
@@ -1601,6 +1795,19 @@ class PlayerController extends Notifier<PlayerState> {
     }
   }
 
+  // A route keeps both decoders alive. Event authority switches at open
+  // dispatch, not when the future returns: media_kit can publish its first
+  // frame during open, while video_view can still send a delayed close.
+  int _rendererOpen = 0;
+  bool? _openingVideoView;
+  bool get _videoViewOwnsEvents => _openingVideoView ?? state.useExoPlayer;
+
+  bool _acceptMediaEvents(Player player) =>
+      !_isDisposed &&
+      !_awaitingEpisodeMedia &&
+      identical(_player, player) &&
+      !_videoViewOwnsEvents;
+
   final _videoViewListenerCancels = <VoidCallback>[];
 
   void _clearVideoViewListeners() {
@@ -1615,8 +1822,14 @@ class PlayerController extends Notifier<PlayerState> {
     if (controller == null) return;
 
     void listen(Listenable source, VoidCallback callback) {
+      final metadata = identical(source, controller.mediaInfo);
       void accepted() {
-        if (_isDisposed || !identical(_videoViewController, controller)) return;
+        if (_isDisposed ||
+            _awaitingEpisodeMedia ||
+            !identical(_videoViewController, controller) ||
+            (!metadata && !_videoViewOwnsEvents)) {
+          return;
+        }
         callback();
       }
 
@@ -1627,16 +1840,25 @@ class PlayerController extends Notifier<PlayerState> {
     listen(controller.mediaInfo, () {
       final info = controller.mediaInfo.value;
       if (info != null) {
+        // A secondary renderer can confirm a provisional live URL as VOD,
+        // but metadata for its previous channel has no authority here.
+        if (!_videoViewOwnsEvents &&
+            (info.source.isEmpty || info.source != state.currentStream?.url)) {
+          return;
+        }
         final detectedIsLive =
             _item.contentType == MultimediaContentType.livestream
             ? true
             : info.isLive;
-        if (info.isSeekable != state.isSeekable ||
-            detectedIsLive != state.isLive) {
+        final changedKind = detectedIsLive != state.isLive;
+        if (info.isSeekable != state.isSeekable || changedKind) {
           state = state.copyWith(
             isSeekable: info.isSeekable,
             isLive: detectedIsLive,
           );
+          if (changedKind) {
+            _syncPlaybackRate(rendererChanged: state.useExoPlayer);
+          }
         }
 
         if (!_hasConfirmedPlaybackFrame &&
@@ -1658,41 +1880,7 @@ class PlayerController extends Notifier<PlayerState> {
       }
     });
 
-    listen(controller.loading, () {
-      final isLoading = controller.loading.value;
-      _onBufferingChanged(isLoading);
-      if (isLoading) {
-        _handleBufferStall();
-        // Buffering started — cancel any pending HIDE (we're back in
-        // buffering state, the overlay should stay/come up). Schedule the
-        // SHOW debounce; 400 ms swallows sub-half-second blips without
-        // flashing the overlay (H-PLAYER-6).
-        _bufferingHideTimer?.cancel();
-        _stallTimer?.cancel();
-        _stallTimer = Timer(const Duration(milliseconds: 400), () {
-          if (_hasConfirmedPlaybackFrame) {
-            _enterRuntimePhase(kind: PlaybackUiPhaseKind.bufferingRuntime);
-          } else {
-            _enterStartupPhase(kind: PlaybackUiPhaseKind.bufferingInitial);
-          }
-        });
-      } else {
-        // Buffering ended — cancel the show timer first (in case the blip
-        // ended within the 400 ms window, never show the overlay at all).
-        _stallTimer?.cancel();
-        // Then defer the hide by 200 ms so a rapid re-buffer doesn't
-        // strobe the overlay off→on→off.
-        if (_hasConfirmedPlaybackFrame &&
-            state.uiPhase.kind == PlaybackUiPhaseKind.bufferingRuntime) {
-          _bufferingHideTimer?.cancel();
-          _bufferingHideTimer = Timer(const Duration(milliseconds: 200), () {
-            if (state.uiPhase.kind == PlaybackUiPhaseKind.bufferingRuntime) {
-              _setIdlePhase();
-            }
-          });
-        }
-      }
-    });
+    listen(controller.loading, () => _rendererBuffering(controller.loading.value));
 
     listen(controller.error, () {
       final error = controller.error.value;
@@ -1758,42 +1946,17 @@ class PlayerController extends Notifier<PlayerState> {
     });
 
     listen(controller.playbackState, () {
-      final playing =
-          controller.playbackState.value ==
-          VideoControllerPlaybackState.playing;
-      if (!playing) {
-        saveProgress();
-        // Bug 2 (ExoPlayer branch): clear buffering overlay on pause.
-        // See media_kit branch in _setupEventDrivenProgressSaving for
-        // rationale.
-        _stallTimer?.cancel();
-        _bufferingHideTimer?.cancel();
-        if (state.uiPhase.kind == PlaybackUiPhaseKind.bufferingRuntime) {
-          _setIdlePhase();
-        }
-      } else {
-        // Do NOT call _confirmPlaybackStarted() here — ExoPlayer/AVPlayer fires
-        // playbackState=playing when it starts buffering, before any frames arrive.
-        // Confirmation happens via position listener (position > 0).
+      if (controller.playbackState.value !=
+          VideoControllerPlaybackState.playing) {
+        _rendererPaused();
       }
     });
 
     listen(controller.finishedTimes, () {
-      final completions = controller.finishedTimes.value;
-      if (completions > 0) {
-        final isLive =
-            _item.contentType == MultimediaContentType.livestream ||
-            _isLiveStream(_videoUrl);
-        if (isLive && state.currentStream != null) {
-          _enterRuntimePhase(kind: PlaybackUiPhaseKind.reconnectingLive);
-          unawaited(_changeStream(state.currentStream!, resetPosition: true));
-        }
-      }
+      if (controller.finishedTimes.value > 0) _rendererFinished();
     });
 
     listen(controller.position, () {
-      if (!state.useExoPlayer) return;
-
       final posMs = controller.position.value;
       final durationMs = controller.mediaInfo.value?.duration ?? 0;
       if (posMs > 0) _lastKnownPlaybackPositionMs = posMs;
@@ -1871,6 +2034,7 @@ class PlayerController extends Notifier<PlayerState> {
     final next = episodeAtOffsetInVariant(
       episodes,
       currentUrl: active?.url ?? _videoUrl,
+      currentEpisode: active,
       variant: isSeries ? active?.dubStatus ?? DubStatus.none : DubStatus.none,
     );
     _nextEpisodeOverlayLookup = (
@@ -1912,7 +2076,25 @@ class PlayerController extends Notifier<PlayerState> {
 
   void _setupRateListener() {
     _rateSub?.cancel();
-    _rateSub = _player.stream.rate.listen(_publishPlaybackSpeed);
+    final player = _player;
+    _rateSub = player.stream.rate.listen(
+      (rate) {
+        if (_isDisposed ||
+            !identical(_player, player) ||
+            !state.supportsPlaybackSpeed ||
+            state.useExoPlayer ||
+            (_rateBatch?.matches(state) ?? false) ||
+            !rate.isFinite ||
+            rate < state.minSupportedPlaybackSpeed ||
+            rate > state.maxPlaybackSpeed) {
+          return;
+        }
+        _publishPlaybackSpeed(rate);
+      },
+      onError: (Object _) {
+        // A missing telemetry event must not interrupt later speed updates.
+      },
+    );
   }
 
   void _publishPlaybackSpeed(double rate) {
@@ -1927,7 +2109,7 @@ class PlayerController extends Notifier<PlayerState> {
     _durationSub?.cancel();
     final player = _player;
     _durationSub = player.stream.duration.listen((duration) {
-      if (_isDisposed || !identical(_player, player)) return;
+      if (!_acceptMediaEvents(player)) return;
       _onMediaKitSkipDuration(duration);
       if (duration.inMilliseconds >= 30000) {
         _lastKnownPlaybackDurationMs = duration.inMilliseconds;
@@ -1947,42 +2129,70 @@ class PlayerController extends Notifier<PlayerState> {
 
   void _setupBufferingMonitor() {
     _bufferingSub?.cancel();
-    _bufferingSub = _player.stream.buffering.listen((isBuffering) {
-      _onBufferingChanged(isBuffering);
-      if (isBuffering) {
-        _handleBufferStall();
-        // Cancel pending hide and arm the show debounce. See ExoPlayer
-        // branch comment above for the 400 ms / 200 ms rationale.
-        _bufferingHideTimer?.cancel();
-        _stallTimer?.cancel();
-        _stallTimer = Timer(const Duration(milliseconds: 400), () {
-          if (_hasConfirmedPlaybackFrame) {
-            _enterRuntimePhase(kind: PlaybackUiPhaseKind.bufferingRuntime);
-          } else {
-            _enterStartupPhase(kind: PlaybackUiPhaseKind.bufferingInitial);
-          }
-        });
-      } else {
-        _stallTimer?.cancel();
-        if (_hasConfirmedPlaybackFrame &&
-            state.uiPhase.kind == PlaybackUiPhaseKind.bufferingRuntime) {
-          _bufferingHideTimer?.cancel();
-          _bufferingHideTimer = Timer(const Duration(milliseconds: 200), () {
-            if (state.uiPhase.kind == PlaybackUiPhaseKind.bufferingRuntime) {
-              _setIdlePhase();
-            }
-          });
-        }
-      }
+    final player = _player;
+    _bufferingSub = player.stream.buffering.listen((buffering) {
+      if (_acceptMediaEvents(player)) _rendererBuffering(buffering);
     });
   }
 
+  void _cancelBufferOverlayTimers() {
+    _stallTimer?.cancel();
+    _stallTimer = null;
+    _bufferingHideTimer?.cancel();
+    _bufferingHideTimer = null;
+  }
+
+  void _rendererBuffering(bool buffering) {
+    _onBufferingChanged(buffering);
+    _cancelBufferOverlayTimers();
+    if (buffering) {
+      _handleBufferStall();
+      // Ignore short stalls and debounce the end to avoid overlay flicker.
+      _stallTimer = Timer(const Duration(milliseconds: 400), () {
+        _stallTimer = null;
+        if (_hasConfirmedPlaybackFrame) {
+          _enterRuntimePhase(kind: PlaybackUiPhaseKind.bufferingRuntime);
+        } else {
+          _enterStartupPhase(kind: PlaybackUiPhaseKind.bufferingInitial);
+        }
+      });
+    } else if (_hasConfirmedPlaybackFrame &&
+        state.uiPhase.kind == PlaybackUiPhaseKind.bufferingRuntime) {
+      _bufferingHideTimer = Timer(const Duration(milliseconds: 200), () {
+        _bufferingHideTimer = null;
+        if (state.uiPhase.kind == PlaybackUiPhaseKind.bufferingRuntime) {
+          _setIdlePhase();
+        }
+      });
+    }
+  }
+
+  void _rendererPaused() {
+    saveProgress();
+    // A deliberate pause is not a playback stall. The subsequent seek/play
+    // can arm a new timer. Only a position/frame signal confirms startup.
+    _cancelBufferOverlayTimers();
+    if (state.uiPhase.kind == PlaybackUiPhaseKind.bufferingRuntime) {
+      _setIdlePhase();
+    }
+  }
+
+  void _rendererFinished() {
+    final live =
+        _item.contentType == MultimediaContentType.livestream ||
+        _isLiveStream(_videoUrl);
+    final stream = state.currentStream;
+    if (!live || stream == null) return;
+    _enterRuntimePhase(kind: PlaybackUiPhaseKind.reconnectingLive);
+    unawaited(_changeStream(stream, resetPosition: true));
+  }
+
   /// Current playback position regardless of which backend is in use.
-  Duration get _currentPosition => state.useExoPlayer
+  Duration get _currentPosition => _videoViewOwnsEvents
       ? Duration(milliseconds: _videoViewController?.position.value ?? 0)
       : _player.state.position;
 
-  bool get _backendIsBuffering => state.useExoPlayer
+  bool get _backendIsBuffering => _videoViewOwnsEvents
       ? (_videoViewController?.loading.value ?? false)
       : _player.state.buffering;
 
@@ -2121,19 +2331,19 @@ class PlayerController extends Notifier<PlayerState> {
     // error fires (mpv resets state.track.audio to "no" before the error
     // event propagates, making state.track.audio unreliable at error time).
     _trackSub?.cancel();
-    final trackPlayer = _player;
-    _trackSub = trackPlayer.stream.track.listen((track) {
+    final player = _player;
+    _trackSub = player.stream.track.listen((track) {
+      if (!_acceptMediaEvents(player)) return;
       final id = track.audio.id;
       if (id != 'no' && id != 'auto') {
         _lastKnownAudioTrackId = id;
       }
-      final subtitleReady = _autoSubtitleOnTrack;
-      if (subtitleReady != null && identical(trackPlayer, _player)) {
-        subtitleReady();
-      }
+      _autoSubtitleOnTrack?.call();
     });
 
-    _errorSub = _player.stream.error.listen((error) {
+    _errorSub?.cancel();
+    _errorSub = player.stream.error.listen((error) {
+      if (!_acceptMediaEvents(player)) return;
       if (_isReconnectingCurrentStream || _isRecoveringFromStall) return;
       if (kDebugMode) _debugPrint("Player Error: $error");
       final errLower = error.toLowerCase();
@@ -2558,47 +2768,20 @@ class PlayerController extends Notifier<PlayerState> {
   }
 
   void _setupEventDrivenProgressSaving() {
+    final player = _player;
     _playingSub?.cancel();
-    _playingSub = _player.stream.playing.listen((isPlaying) {
-      if (!isPlaying) {
-        saveProgress();
-        // Bug 2: clear any in-flight buffering overlay when the user
-        // pauses. Without this, "seek → buffering starts → user pauses
-        // before buffer fills" leaves the spinner stuck on top of a
-        // paused video forever. The spinner is meaningful for an active
-        // playback stall, not for an intentional pause — the next seek/
-        // play will arm it again if needed.
-        _stallTimer?.cancel();
-        _bufferingHideTimer?.cancel();
-        if (state.uiPhase.kind == PlaybackUiPhaseKind.bufferingRuntime) {
-          _setIdlePhase();
-        }
-      } else {
-        // Do NOT call _confirmPlaybackStarted() here — media_kit fires
-        // playing=true as soon as open() is called, before any frames arrive.
-        // Confirmation happens in _positionSub (position > 0) and
-        // Real playback confirmation comes from position/frame signals.
-      }
+    _playingSub = player.stream.playing.listen((playing) {
+      if (!playing && _acceptMediaEvents(player)) _rendererPaused();
     });
 
     _completedSub?.cancel();
-    _completedSub = _player.stream.completed.listen((isCompleted) {
-      if (isCompleted) {
-        final isLive =
-            _item.contentType == MultimediaContentType.livestream ||
-            _isLiveStream(_videoUrl);
-        if (isLive && state.currentStream != null) {
-          if (kDebugMode) {
-            _debugPrint("Live stream reached EOF. Forcing auto-reconnect...");
-          }
-          _enterRuntimePhase(kind: PlaybackUiPhaseKind.reconnectingLive);
-          unawaited(_changeStream(state.currentStream!, resetPosition: true));
-        }
-      }
+    _completedSub = player.stream.completed.listen((completed) {
+      if (completed && _acceptMediaEvents(player)) _rendererFinished();
     });
 
     _positionSub?.cancel();
-    _positionSub = _player.stream.position.listen((pos) {
+    _positionSub = player.stream.position.listen((pos) {
+      if (!_acceptMediaEvents(player)) return;
       _maybeConfirmPlaybackStarted(pos.inMilliseconds);
 
       final now = DateTime.now();
@@ -2688,6 +2871,7 @@ class PlayerController extends Notifier<PlayerState> {
         PlaybackUiPhaseKind.fetchingSources,
     bool forceNewSourceSession = true,
     Future<List<StreamResult>>? sourceResolution,
+    bool autoSelectEpisodeSource = false,
   }) async {
     // Any stream-level transition (new episode, source retry, manual
     // quality switch) should re-arm the next-episode overlay. Without
@@ -2719,6 +2903,7 @@ class PlayerController extends Notifier<PlayerState> {
     }
 
     if (await _handleSpecialProviders()) return;
+    if (!_isCurrentSourceSession(sourceSessionId)) return;
 
     final activeProvider = _resolveProvider();
     if (activeProvider == null) {
@@ -2733,8 +2918,9 @@ class PlayerController extends Notifier<PlayerState> {
 
     try {
       if (_videoUrl.isNotEmpty) {
-        final rawStreams =
-            await (sourceResolution ?? activeProvider.loadStreams(_videoUrl));
+        final rawStreams = autoSelectEpisodeSource
+            ? await _preferredEpisodeStreams(activeProvider, sourceSessionId)
+            : await (sourceResolution ?? activeProvider.loadStreams(_videoUrl));
         if (!_isCurrentSourceSession(sourceSessionId)) return;
         if (rawStreams.isNotEmpty) {
           // A source explicitly chosen in AnimeWitcher's picker must not be
@@ -2826,49 +3012,142 @@ class PlayerController extends Notifier<PlayerState> {
     return false;
   }
 
-  /// Every source this episode has — each quality from each server — as the
-  /// picker before playback lists them, so the player's quality menu can
-  /// offer them all rather than only the one that is playing. Shares the
-  /// picker's fetch, so opening it twice does not ask twice.
+  // The episode page owns auto-selection. A manual selection or another
+  // episode retires this session, including any remaining fallback requests.
+  Future<List<StreamResult>> _preferredEpisodeStreams(
+    AnimeWitcherProvider provider,
+    int session,
+  ) async {
+    final settings = ref.read(generalSettingsProvider);
+    final choices = await provider.loadStreamSources(_currentProgressUrl);
+    if (!_isCurrentSourceSession(session)) return const [];
+    _startupSourceChoices = choices;
+    try {
+      final selected = await resolvePreferredStreamSource(
+        choices,
+        qualityPriority: settings.streamQualityPriority,
+        serverPriority: settings.streamServerPriority,
+        resolveCandidate: (candidate) async {
+          if (!_isCurrentSourceSession(session)) return const [];
+          return _extractSource(provider, candidate.url, session);
+        },
+        tryNextOnError: (error) =>
+            error is! ProviderRateLimitException || error.canTryNextSource,
+      );
+      return selected == null ? const [] : [selected];
+    } finally {
+      if (_isCurrentSourceSession(session)) _startupSourceChoices = null;
+    }
+  }
+
+  AnimeWitcherProvider? get _episodeSourceProvider {
+    if (!_hasTransport ||
+        _item.provider == 'Remote' ||
+        _item.provider == 'Local' ||
+        AppUtils.isLocalFile(_videoUrl) ||
+        _currentProgressUrl.trim().isEmpty) {
+      return null;
+    }
+    return _resolveProvider();
+  }
+
+  bool get canChooseEpisodeSource => _episodeSourceProvider != null;
+
+  /// Server choices belong to the episode, not the current server token.
+  /// During recovery a previous empty response must not block Retry for the
+  /// lifetime of a warm cache entry. Normal playback keeps its cached list.
   Future<List<StreamResult>> episodeSources() async {
-    final provider = _resolveProvider();
-    final url = currentEpisodeUrl;
-    if (provider == null || url == null || url.isEmpty) {
-      return const <StreamResult>[];
+    final provider = _episodeSourceProvider;
+    if (provider == null) return const [];
+    final url = _currentProgressUrl;
+    final pending = _startupSourceChoices;
+    if (pending != null && pending.isNotEmpty) return pending;
+    if (!_hasConfirmedPlaybackFrame ||
+        state.errorMessage != null ||
+        state.uiPhase.kind == PlaybackUiPhaseKind.error) {
+      return provider.loadStreamSources(url);
     }
     return ref.read(streamSourcePrefetchProvider).sources(provider, url);
+  }
+
+  Future<List<StreamResult>> _extractSource(
+    AnimeWitcherProvider provider,
+    String link,
+    int session,
+  ) async {
+    final pending = _sourceExtraction;
+    if (pending != null && pending.session == session && pending.link == link) {
+      return pending.request;
+    }
+    final request = provider.loadStreams(link);
+    final extraction = (session: session, link: link, request: request);
+    _sourceExtraction = extraction;
+    try {
+      return await request;
+    } finally {
+      if (_sourceExtraction == extraction) _sourceExtraction = null;
+    }
   }
 
   /// Switches playback to [source] from the quality menu, keeping the
   /// position. A source that is only a server link is resolved to a playable
   /// stream first, the same way the picker does when one is chosen.
   Future<bool> switchToSource(StreamResult source) async {
+    if (!_hasTransport) return false;
     var sourceSessionId = state.sourceSessionId;
     if (!_isCurrentSourceSession(sourceSessionId)) return false;
+    final choice = ++_manualChoice;
+    if (source.url.trim().isEmpty) return false;
     var playable = source;
     if (source.requiresResolution) {
       final provider = _resolveProvider();
       if (provider == null) return false;
       final List<StreamResult> streams;
       try {
-        streams = await provider.loadStreams(source.url);
+        streams = await _extractSource(provider, source.url, sourceSessionId);
       } catch (error) {
         if (kDebugMode) _debugPrint('Error switching streams: $error');
         return false;
       }
-      if (!_isCurrentSourceSession(sourceSessionId) || streams.isEmpty) {
+      if (!_isCurrentSourceSession(sourceSessionId) ||
+          choice != _manualChoice) {
         return false;
       }
-      playable = streams.first;
+      // A server link or empty row is not a playable media URL. Do not feed
+      // either into the backend or change the current position on failure.
+      final candidate = streams.firstWhereOrNull(
+        (row) => !row.requiresResolution && row.url.trim().isNotEmpty,
+      );
+      if (candidate == null) return false;
+      playable = candidate;
     }
-    // Supersede an initial open or a pending recovery health batch. A normal
-    // switch during confirmed playback needs no extra source generation.
-    if (!_hasConfirmedPlaybackFrame ||
+    // A failed or pending first open has no playing stream to revert to.
+    // Replace its attempts and use the normal startup/resume path, including
+    // the settings skipped by the now-superseded init().
+    if (!_hasConfirmedPlaybackFrame) {
+      final player = _player;
+      sourceSessionId = _beginSourceSession(resetAttempts: true);
+      await _openStartupSource(playable, sourceSessionId);
+      await _applyStartupSettings(sourceSessionId, player);
+      return choice == _manualChoice &&
+          _isCurrentSourceSession(sourceSessionId) &&
+          state.errorMessage == null &&
+          state.uiPhase.kind != PlaybackUiPhaseKind.error;
+    }
+    // Supersede recovery probes or a second choice while opening. Normal
+    // confirmed switches retain their existing session.
+    if (_manualOpenSession == sourceSessionId ||
         (_healthProbeBatches?.isNotEmpty ?? false)) {
       sourceSessionId = _beginSourceSession();
     }
-    await _changeStream(playable, manualSelection: true);
-    return _isCurrentSourceSession(sourceSessionId);
+    _manualOpenSession = sourceSessionId;
+    try {
+      await _changeStream(playable, manualSelection: true);
+      return choice == _manualChoice &&
+          _isCurrentSourceSession(sourceSessionId);
+    } finally {
+      if (_manualOpenSession == sourceSessionId) _manualOpenSession = null;
+    }
   }
 
   AnimeWitcherProvider? _resolveProvider() =>
@@ -2978,15 +3257,50 @@ class PlayerController extends Notifier<PlayerState> {
     required bool useVideoView,
     required int sourceSessionId,
     bool play = true,
+    bool preservePause = false,
   }) async {
     if (!_isCurrentSourceSession(sourceSessionId)) return;
     _cancelAutoSubtitleSelection();
-    final player = _player;
     final retiring = beforeUpscalingSourceChange();
     if (retiring != null) {
       await retiring;
       if (!_isCurrentSourceSession(sourceSessionId)) return;
     }
+
+    _awaitingEpisodeMedia = false;
+    final opening = ++_rendererOpen;
+    _userSeek = null;
+    _cancelBufferOverlayTimers();
+    if (state.useExoPlayer != useVideoView) _resetBufferWatchdog();
+    _openingVideoView = useVideoView;
+    try {
+      await _openRenderer(
+        playUrl, stream, headers,
+        useVideoView: useVideoView,
+        sourceSessionId: sourceSessionId,
+        play: play,
+        preservePause: preservePause,
+      );
+    } finally {
+      if (_rendererOpen == opening) _openingVideoView = null;
+    }
+  }
+
+  Future<void> _openRenderer(
+    String playUrl,
+    StreamResult stream,
+    Map<String, String> headers, {
+    required bool useVideoView,
+    required int sourceSessionId,
+    required bool play,
+    required bool preservePause,
+  }) async {
+    final player = _player;
+    final rendererChanged = state.useExoPlayer != useVideoView;
+    bool shouldPlay() =>
+        play &&
+        !_shouldPauseLocalStartup(playUrl) &&
+        !(preservePause && _keepSourcePaused);
     if (useVideoView) {
       // Pause media_kit so it stops consuming bandwidth while video_view plays.
       // (media_kit.open() will replace it if the user switches back.)
@@ -3028,9 +3342,7 @@ class PlayerController extends Notifier<PlayerState> {
         await _localPlaybackReady;
         if (!_isCurrentSourceSession(sourceSessionId)) return;
       }
-      _videoViewController?.setAutoPlay(
-        play && !_shouldPauseLocalStartup(playUrl),
-      );
+      _videoViewController?.setAutoPlay(shouldPlay());
       final subs = state.externalSubtitles;
       _armSkipDuration(sourceSessionId, videoViewSource: finalUrl);
 
@@ -3053,6 +3365,7 @@ class PlayerController extends Notifier<PlayerState> {
       // This backend dispatches open; position is the later readiness signal.
       final isLivePlayback = state.isLive || _detectResolvedLiveState(playUrl);
       state = state.copyWith(useExoPlayer: true, isSeekable: !isLivePlayback);
+      _syncPlaybackRate(rendererChanged: rendererChanged);
       upscalingPlaybackOpened();
       _scheduleAutoSubtitleSelection();
       return;
@@ -3129,7 +3442,7 @@ class PlayerController extends Notifier<PlayerState> {
     _skipMediaKitReset = player.state.duration == Duration.zero;
     await player.open(
       Media(mediaKitUrl, httpHeaders: headers),
-      play: play && !_shouldPauseLocalStartup(playUrl),
+      play: shouldPlay(),
     );
     if (!_isCurrentSourceSession(sourceSessionId)) {
       return;
@@ -3142,6 +3455,7 @@ class PlayerController extends Notifier<PlayerState> {
       }
     }
     state = state.copyWith(useExoPlayer: false, isSeekable: true);
+    _syncPlaybackRate(rendererChanged: rendererChanged);
     upscalingPlaybackOpened();
     unawaited(applyAnime4kShaders());
     _scheduleAutoSubtitleSelection();
@@ -3389,32 +3703,103 @@ class PlayerController extends Notifier<PlayerState> {
     }
   }
 
-  Future<void> seekTo(Duration position, {bool fast = false}) async {
-    if (!state.canSeek) return;
+  bool get _hasTransport => _isInitialized && !_isDisposed;
 
-    _isNextEpisodeOverlayForced = false;
+  Future<void> seekTo(Duration position, {bool fast = false}) =>
+      _requestSeek(position, relative: false, fast: fast);
 
-    final clamped = position < Duration.zero ? Duration.zero : position;
+  Future<void> seekRelative(Duration amount, {bool fast = false}) =>
+      _requestSeek(amount, relative: true, fast: fast);
 
-    if (state.useExoPlayer && _videoViewController != null) {
-      _videoViewController!.seekTo(clamped.inMilliseconds, fast: fast);
-      return;
+  Future<void> _requestSeek(
+    Duration amount, {
+    required bool relative,
+    required bool fast,
+  }) {
+    if (!_hasTransport ||
+        !state.canSeek ||
+        state.useExoPlayer != _videoViewOwnsEvents ||
+        (relative && amount == Duration.zero)) {
+      return Future.value();
     }
 
-    await _player.seek(clamped);
+    _isNextEpisodeOverlayForced = false;
+    if (state.useExoPlayer) {
+      // video_view owns its range check and dispatches synchronously.
+      final view = _videoViewController;
+      if (view != null) {
+        final start = relative ? view.position.value : 0;
+        final target = (Duration(milliseconds: start) + amount).inMilliseconds;
+        view.seekTo(target < 0 ? 0 : target, fast: fast);
+      }
+      return Future.value();
+    }
+
+    final playback = _player.state;
+    final current = _userSeek;
+    final pending = current != null && current.matches(state, _rendererOpen)
+        ? current
+        : null;
+    final start = relative
+        ? (pending?.target ?? playback.position)
+        : Duration.zero;
+    final target = _boundSeek(start + amount, playback.duration);
+    if (pending != null) {
+      pending.target = target;
+      return pending.settled.future;
+    }
+    final request = _userSeek = _UserSeek(target, state, _rendererOpen);
+    unawaited(_dispatchSeeks(request, _player));
+    return request.settled.future;
   }
 
-  Future<void> seekRelative(Duration amount, {bool fast = false}) async {
-    if (!state.canSeek) return;
+  Duration _boundSeek(Duration target, Duration duration) {
+    if (target.isNegative) return Duration.zero;
+    // Live DVR duration is a moving window, not an absolute end time.
+    if (!state.isLive && duration > Duration.zero && target > duration) {
+      return duration;
+    }
+    return target;
+  }
 
-    final currentPosition = state.useExoPlayer
-        ? Duration(milliseconds: _videoViewController?.position.value ?? 0)
-        : _player.state.position;
-
-    await seekTo(currentPosition + amount, fast: fast);
+  Future<void> _dispatchSeeks(_UserSeek request, Player player) async {
+    bool ownsTarget() =>
+        identical(_userSeek, request) &&
+        _isCurrentSourceSession(request.session) &&
+        request.matches(state, _rendererOpen);
+    try {
+      // NativePlayer.seek waits on renderer attachment inside a shared lock.
+      // Wait outside it so a different episode can still initialize and play.
+      if (player.platform is NativePlayer &&
+          !await _waitForNativePlayerReady(player, request.session)) {
+        return;
+      }
+      while (ownsTarget()) {
+        final target = _boundSeek(request.target, player.state.duration);
+        request.target = target;
+        try {
+          await player.seek(target);
+        } catch (error) {
+          // User controls launch unawaited seeks. A rejected jump must not
+          // discard a newer target or escape into Flutter's event loop.
+          if (kDebugMode && ownsTarget()) {
+            _debugPrint('User seek failed: ${error.runtimeType}');
+          }
+        }
+        if (request.target == target) break;
+      }
+    } catch (error) {
+      if (kDebugMode && ownsTarget()) {
+        _debugPrint('Seek readiness failed: ${error.runtimeType}');
+      }
+    } finally {
+      if (identical(_userSeek, request)) _userSeek = null;
+      request.settled.complete();
+    }
   }
 
   Future<void> play({bool forRecovery = false}) async {
+    if (!_hasTransport) return;
     final sourceSessionId = state.sourceSessionId;
     if (!_isCurrentSourceSession(sourceSessionId)) return;
     final player = _player;
@@ -3443,6 +3828,7 @@ class PlayerController extends Notifier<PlayerState> {
     bool onlyWhileBackgrounded = false,
     bool forRecovery = false,
   }) async {
+    if (!_hasTransport) return;
     final sourceSessionId = state.sourceSessionId;
     if (!_isCurrentSourceSession(sourceSessionId) ||
         (onlyWhileBackgrounded && !_isAppBackgrounded)) {
@@ -3483,6 +3869,7 @@ class PlayerController extends Notifier<PlayerState> {
   }
 
   bool get isPlaying {
+    if (!_hasTransport) return false;
     if (state.useExoPlayer && _videoViewController != null) {
       return _videoViewController!.playbackState.value ==
           VideoControllerPlaybackState.playing;
@@ -3848,6 +4235,34 @@ class PlayerController extends Notifier<PlayerState> {
     }
   }
 
+  // The chosen object matters: the same transport can advertise several
+  // renditions or track headers. Keep the cheap common path for retry.
+  int _sourceIndex(StreamResult target) {
+    final rows = state.streams;
+    final active = state.currentStreamIndex;
+    if (active >= 0 && active < rows.length && identical(rows[active], target)) {
+      return active;
+    }
+    int? sameServer;
+    int? sameRendition;
+    late final url = target.url;
+    for (var index = 0; index < rows.length; index++) {
+      final row = rows[index];
+      if (identical(row, target)) return index;
+      if (row.url != url || row.source != target.source) continue;
+      sameServer ??= index;
+      if (row.quality != target.quality) continue;
+      sameRendition ??= index;
+      if (row.requiresResolution == target.requiresResolution &&
+          identical(row.headers, target.headers) &&
+          identical(row.subtitles, target.subtitles) &&
+          row.refreshUrl == target.refreshUrl) {
+        return index;
+      }
+    }
+    return sameRendition ?? sameServer ?? active;
+  }
+
   Future<void> _changeStream(
     StreamResult stream, {
     bool isRevert = false,
@@ -3857,16 +4272,12 @@ class PlayerController extends Notifier<PlayerState> {
     final sourceSessionId = state.sourceSessionId;
     if (!_isCurrentSourceSession(sourceSessionId)) return;
     _cancelAutoSubtitleSelection();
+    final restoreIndex = _previousStreamIndex;
     if (!isRevert) {
-      final matchingIndex = state.streams.indexWhere(
-        (candidate) =>
-            candidate.url == stream.url && candidate.source == stream.source,
-      );
+      _previousStreamIndex = state.currentStreamIndex;
       state = state.copyWith(
         previousStream: state.currentStream,
-        currentStreamIndex: matchingIndex == -1
-            ? state.currentStreamIndex
-            : matchingIndex,
+        currentStreamIndex: _sourceIndex(stream),
       );
     }
 
@@ -3923,13 +4334,35 @@ class PlayerController extends Notifier<PlayerState> {
         useVideoView: useVideoView,
         sourceSessionId: sourceSessionId,
         play: !holdPosition,
+        preservePause: manualSelection || isRevert,
       );
 
       if (!_isCurrentSourceSession(sourceSessionId)) return;
       if (holdPosition) {
-        await _seekThenPlay(oldPos.inMilliseconds);
-      } else if (resetPosition) {
-        await seekTo(Duration.zero, fast: true);
+        await _seekThenPlay(
+          oldPos.inMilliseconds,
+          preservePause: manualSelection || isRevert,
+        );
+      } else if (resetPosition && state.canSeek) {
+        // Internal recovery is not user scrubbing. Propagate seek failures
+        // into the existing source retry path rather than consuming them.
+        _isNextEpisodeOverlayForced = false;
+        if (state.useExoPlayer) {
+          _videoViewController?.seekTo(0, fast: true);
+        } else {
+          await _player.seek(Duration.zero);
+        }
+      }
+      // Restore the cursor only once the previous source actually reopened.
+      // No catalogue rescan, and no pointing into a reordered/replaced list.
+      if (isRevert &&
+          _isCurrentSourceSession(sourceSessionId) &&
+          identical(state.currentStream, stream) &&
+          restoreIndex != state.currentStreamIndex &&
+          restoreIndex >= 0 &&
+          restoreIndex < state.streams.length &&
+          identical(state.streams[restoreIndex], stream)) {
+        state = state.copyWith(currentStreamIndex: restoreIndex);
       }
     } catch (e) {
       if (!_isCurrentSourceSession(sourceSessionId)) return;
@@ -4167,61 +4600,10 @@ class PlayerController extends Notifier<PlayerState> {
     // to the one filler-skipping landed on.
     if (nextEpisode.url != adjacent.url) selectedSource = null;
 
-    // Smart Next Episode: downloaded files bypass network source selection.
-    final localFile = await ref
-        .read(downloadedFilesProvider.notifier)
-        .resolveFile(_item, episode: nextEpisode);
-
-    if (!_isCurrentSourceSession(sourceSessionId)) return;
-    final bool isLocal = localFile != null;
-    final bool useDirectSelectedSource =
-        !isLocal &&
-        selectedSource != null &&
-        !selectedSource.requiresResolution;
-    final String finalUrl =
-        localFile?.path ??
-        ((selectedSource?.requiresResolution ?? false)
-            ? selectedSource!.url
-            : nextEpisode.url);
-    final sourceResolution = _startDeferredSourceResolution(finalUrl);
-
-    // Save current episode's progress BEFORE updating _episode/_videoUrl.
-    saveProgress();
-    await pause();
-    if (!_isCurrentSourceSession(sourceSessionId)) return;
-
-    _suppressNextEpisodeDetection = true;
-    _hasConfirmedPlaybackFrame = false;
-    _videoUrl = finalUrl;
-    _episode = nextEpisode;
-    _progressUrl = nextEpisode.url;
-    await _recordEpisodeOpened(nextEpisode);
-    if (!_isCurrentSourceSession(sourceSessionId)) return;
-    _resetPerEpisodeState();
-    _maybeFetchSkipSegments();
-
-    state = state.copyWith(
-      playerTitle: _item.title,
-      activeEpisodeUrl: nextEpisode.url,
-      showNextEpisodeOverlay: false,
-    );
-
-    if (useDirectSelectedSource) {
-      // `selectedSource` is already promoted to non-null by the
-      // `useDirectSelectedSource` guard computed above, so no `!` is needed.
-      final sourceSessionId = _beginSourceSession(resetAttempts: true);
-      state = state.copyWith(
-        streams: <StreamResult>[selectedSource],
-        currentStreamIndex: 0,
-      );
-      _setSourceAttemptsFromStreams(<StreamResult>[selectedSource]);
-      await _loadStreamAtIndex(0, sourceSessionId: sourceSessionId);
-      return;
-    }
-
-    await _initStream(
-      requestedPhaseKind: PlaybackUiPhaseKind.loadingNextEpisode,
-      sourceResolution: sourceResolution,
+    await _loadEpisode(
+      nextEpisode,
+      selectedSource: selectedSource,
+      replacePending: true,
     );
   }
 
@@ -4252,9 +4634,33 @@ class PlayerController extends Notifier<PlayerState> {
   Future<void> loadEpisode(
     Episode episode, {
     StreamResult? selectedSource,
+  }) => _loadEpisode(episode, selectedSource: selectedSource);
+
+  Future<void> replaceEpisode(Episode episode, StreamResult selectedSource) =>
+      _loadEpisode(episode, selectedSource: selectedSource, replacePending: true);
+
+  /// Start automatic discovery inside this route, after the usual local-file
+  /// check. Settings and newer episode choices can supersede that discovery.
+  Future<void> replaceEpisodeAutomatically(Episode episode) => _loadEpisode(
+    episode,
+    replacePending: true,
+    autoSelectEpisodeSource: true,
+  );
+
+  Future<void> _loadEpisode(
+    Episode episode, {
+    StreamResult? selectedSource,
+    bool replacePending = false,
+    bool autoSelectEpisodeSource = false,
   }) async {
     final sourceSessionId = state.sourceSessionId;
-    if (!_isCurrentSourceSession(sourceSessionId) || state.isLoading) return;
+    if (!_isCurrentSourceSession(sourceSessionId) ||
+        (state.isLoading && !replacePending)) {
+      return;
+    }
+    final choice = ++_episodeChoice;
+    bool ownsChoice() =>
+        choice == _episodeChoice && _isCurrentSourceSession(sourceSessionId);
     state = state.copyWith(showEpisodeList: false);
 
     saveProgress();
@@ -4263,8 +4669,9 @@ class PlayerController extends Notifier<PlayerState> {
         .read(downloadedFilesProvider.notifier)
         .resolveFile(_item, episode: episode);
 
-    if (!_isCurrentSourceSession(sourceSessionId)) return;
+    if (!ownsChoice()) return;
     final bool isLocal = localFile != null;
+    final automatic = autoSelectEpisodeSource && !isLocal;
     final bool useDirectSelectedSource =
         !isLocal &&
         selectedSource != null &&
@@ -4274,16 +4681,18 @@ class PlayerController extends Notifier<PlayerState> {
         ((selectedSource?.requiresResolution ?? false)
             ? selectedSource!.url
             : episode.url);
-    final sourceResolution = _startDeferredSourceResolution(finalUrl);
+    final sourceResolution = automatic
+        ? null
+        : _startDeferredSourceResolution(finalUrl);
 
     await pause();
-    if (!_isCurrentSourceSession(sourceSessionId)) return;
+    if (!ownsChoice()) return;
 
+    final episodeSession = _beginSourceSession(resetAttempts: true);
+    _awaitingEpisodeMedia = automatic;
     _episode = episode;
     _videoUrl = finalUrl;
     _progressUrl = episode.url;
-    await _recordEpisodeOpened(episode);
-    if (!_isCurrentSourceSession(sourceSessionId)) return;
     _hasConfirmedPlaybackFrame = false;
     _suppressNextEpisodeDetection = true;
     _resetPerEpisodeState();
@@ -4292,34 +4701,45 @@ class PlayerController extends Notifier<PlayerState> {
     state = state.copyWith(
       playerTitle: _item.title,
       activeEpisodeUrl: episode.url,
+      clearEpisodeSources: automatic,
       showNextEpisodeOverlay: false,
+      clearError: true,
+      uiPhase: const PlaybackUiPhase(
+        kind: PlaybackUiPhaseKind.loadingNextEpisode,
+        fullscreenBlocking: true,
+      ),
     );
+    await _recordEpisodeOpened(episode);
+    if (!_isCurrentSourceSession(episodeSession)) return;
 
     if (useDirectSelectedSource) {
       // `selectedSource` is already promoted to non-null by the
       // `useDirectSelectedSource` guard computed above, so no `!` is needed.
-      final sourceSessionId = _beginSourceSession(resetAttempts: true);
       state = state.copyWith(
         streams: <StreamResult>[selectedSource],
         currentStreamIndex: 0,
       );
       _setSourceAttemptsFromStreams(<StreamResult>[selectedSource]);
-      await _loadStreamAtIndex(0, sourceSessionId: sourceSessionId);
+      await _loadStreamAtIndex(0, sourceSessionId: episodeSession);
       return;
     }
 
     await _initStream(
       requestedPhaseKind: PlaybackUiPhaseKind.loadingNextEpisode,
+      forceNewSourceSession: false,
       sourceResolution: sourceResolution,
+      autoSelectEpisodeSource: automatic,
     );
+    if (automatic) await _applyStartupSettings(episodeSession, _player);
   }
 
   void saveProgress() {
+    if (_awaitingEpisodeMedia) return;
     try {
       // Read position/duration from whichever engine is currently active.
       int pos;
       int dur;
-      if (state.useExoPlayer && _videoViewController != null) {
+      if (_videoViewOwnsEvents && _videoViewController != null) {
         pos = _videoViewController!.position.value;
         dur = _videoViewController!.mediaInfo.value?.duration ?? 0;
       } else {
@@ -4520,7 +4940,10 @@ class PlayerController extends Notifier<PlayerState> {
     _skipDuration.cancel();
     _cancelAutoSubtitleSelection();
     _disableAnime4kMetal();
+    _userSeek = null;
     final closingSession = ++_sourceSessionSerial;
+    _sourceExtraction = null;
+    _startupSourceChoices = null;
     _retireHealthProbeBatches();
     _cancelHlsMasterRequests();
     _nextEpisodeOverlayLookup = null;
@@ -5279,6 +5702,7 @@ class PlayerController extends Notifier<PlayerState> {
   Future<void> _seekThenPlay(
     int positionMs, {
     bool requireRestore = false,
+    bool preservePause = false,
   }) async {
     final sourceSessionId = state.sourceSessionId;
     if (positionMs <= 0 || !_isCurrentSourceSession(sourceSessionId)) return;
@@ -5295,8 +5719,8 @@ class PlayerController extends Notifier<PlayerState> {
     if (requireRestore && !restored) {
       throw StateError('Playback recovery position was not confirmed');
     }
-    if (requireRestore &&
-        (_pausedAt != null || (_isAppBackgrounded && !_isInPip))) {
+    if (preservePause && _keepSourcePaused) return;
+    if (requireRestore && _keepSourcePaused) {
       throw StateError('Playback recovery suspended by pause or background');
     }
     if (!_shouldPauseLocalStartup(state.currentStream?.url ?? _videoUrl)) {
@@ -5393,22 +5817,133 @@ class PlayerController extends Notifier<PlayerState> {
   /// be remembered for the next playback session. Transient sites — the
   /// space-hold 2× boost and its revert — pass false so a momentary
   /// long-press doesn't permanently change the user's default speed.
-  Future<void> setPlaybackSpeed(double rate, {bool persist = false}) async {
-    final appliedRate = rate.clamp(0.5, state.maxPlaybackSpeed);
-
-    if (state.useExoPlayer && _videoViewController != null) {
-      _videoViewController!.setSpeed(appliedRate);
-    } else {
-      await _player.setRate(appliedRate);
+  Future<void> setPlaybackSpeed(double rate, {bool persist = false}) {
+    if (_isDisposed ||
+        !_isInitialized ||
+        !rate.isFinite ||
+        !state.supportsPlaybackSpeed) {
+      return Future<void>.value();
     }
-    _publishPlaybackSpeed(appliedRate);
+    return _requestRate(rate, persist: persist);
+  }
 
-    if (persist) {
-      unawaited(
-        ref
-            .read(playerSettingsProvider.notifier)
-            .setDefaultPlaybackSpeed(appliedRate),
-      );
+  // A live feed must not inherit a VOD boost. A temporary renderer limit
+  // must likewise not become the saved default when returning to MediaKit.
+  void _syncPlaybackRate({required bool rendererChanged}) {
+    final live = state.isLive;
+    if (!rendererChanged && _rateSourceWasLive == live) return;
+    _rateSourceWasLive = live;
+    _rateBatch = null;
+    if (live) {
+      if (state.useExoPlayer) {
+        _publishPlaybackSpeed(1);
+      } else if (state.playbackSpeed != 1) {
+        unawaited(_requestRate(1));
+      }
+      return;
+    }
+    final desired = _preferredVodSpeed ?? 1.0;
+    if (rendererChanged || desired != 1 || state.playbackSpeed != 1) {
+      unawaited(_requestRate(desired));
+    }
+  }
+
+  Future<void> _requestRate(double rate, {bool persist = false}) {
+    final applied = rate.clamp(
+      state.minSupportedPlaybackSpeed,
+      state.maxPlaybackSpeed,
+    );
+    final current = _rateBatch;
+    if (current != null && current.matches(state)) {
+      current.request(applied, persist);
+      return current.settled.future;
+    }
+    final batch = _rateBatch = _PlaybackRateBatch(state);
+    batch.request(applied, persist);
+    unawaited(_drainPlaybackRates(batch));
+    return batch.settled.future;
+  }
+
+  Future<void> _drainPlaybackRates(_PlaybackRateBatch batch) async {
+    double? accepted;
+    double? preference;
+    bool ownsSource() =>
+        identical(_rateBatch, batch) &&
+        _isCurrentSourceSession(batch.sourceSession) &&
+        batch.matches(state);
+    try {
+      while (ownsSource()) {
+        final requested = batch.choice ?? batch.temporary;
+        if (requested == null) break;
+        final persist = batch.choice != null;
+        if (persist) {
+          batch.choice = null;
+        } else {
+          batch.temporary = null;
+        }
+        if (accepted != requested) {
+          try {
+            if (state.useExoPlayer) {
+              if (_videoViewController?.setSpeed(requested) != true) continue;
+            } else {
+              await _player.setRate(requested);
+            }
+          } catch (_) {
+            // Unawaited shortcuts can outlive a decoder. Keep the last
+            // successful value and allow a queued choice or retry to run.
+            continue;
+          }
+          accepted = requested;
+        }
+        if (persist) preference = requested;
+      }
+      if (accepted == null) return;
+      if (!ownsSource()) {
+        // A same-player VOD acknowledgement may arrive after a live handoff.
+        if (!batch.native &&
+            !batch.live &&
+            accepted != 1 &&
+            _isCurrentSourceSession(batch.sourceSession) &&
+            state.isLive &&
+            !state.useExoPlayer &&
+            _rateBatch == null) {
+          unawaited(_requestRate(1));
+        }
+        return;
+      }
+      _rateBatch = null;
+      if (preference != null) {
+        _preferredVodSpeed = preference;
+        unawaited(_saveSpeedPreference(preference));
+      }
+      _publishPlaybackSpeed(accepted);
+    } finally {
+      if (identical(_rateBatch, batch)) _rateBatch = null;
+      batch.settled.complete();
+    }
+  }
+
+  // Serialize only settings writes, never playback. A slow storage backend
+  // must not restore an older preference after the user's latest choice.
+  Future<void> _saveSpeedPreference(double speed) async {
+    _pendingSpeedPreference = speed;
+    if (_savingSpeedPreference) return;
+    _savingSpeedPreference = true;
+    try {
+      while (ref.mounted && _pendingSpeedPreference != null) {
+        final next = _pendingSpeedPreference!;
+        _pendingSpeedPreference = null;
+        try {
+          await ref
+              .read(playerSettingsProvider.notifier)
+              .setDefaultPlaybackSpeed(next);
+        } catch (_) {
+          // Storage can close independently of a successful engine write.
+          // Keep the applied speed and accept the next user selection.
+        }
+      }
+    } finally {
+      _savingSpeedPreference = false;
     }
   }
 

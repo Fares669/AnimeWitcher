@@ -877,7 +877,12 @@ void main() {
       );
       expect(container.read(searchPagedResultsProvider).nextOffset, 2);
 
-      final stageTwo = notifier.loadMore();
+      // Automatic paging is blocked until the visible Retry is activated.
+      final failedResponse = source.actorPages[('actors', 2)]!;
+      await notifier.loadMore();
+      expect(source.actorPages[('actors', 2)], same(failedResponse));
+      final stageTwo = notifier.loadMore(retry: true);
+      expect(source.actorPages[('actors', 2)], isNot(same(failedResponse)));
       source.actorPages[('actors', 2)]!.complete(
         ProviderCharacterPage(items: [sameId, last], page: 2, hasMore: true),
       );

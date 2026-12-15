@@ -11,6 +11,7 @@ import '../../../core/extensions/extension_manager.dart';
 import '../../../core/extensions/base_provider.dart';
 import '../../../core/extensions/providers/animewitcher_native_provider.dart';
 import '../../../core/domain/entity/multimedia_item.dart';
+import '../../../core/utils/catalog_request_window.dart';
 import 'search_domain.dart';
 import 'search_page_index.dart';
 
@@ -103,6 +104,9 @@ class SearchAggregateState {
   final List<Actor> characters;
   final bool isLoading;
   final bool isLoadingMore;
+  final bool loadMoreFailed;
+  final bool visibleReloadFailed;
+  final Set<SearchDomain> failedAllDomains;
   final bool hasMore;
   final int nextOffset;
   final String? errorMessage;
@@ -112,6 +116,9 @@ class SearchAggregateState {
     this.characters = const [],
     this.isLoading = false,
     this.isLoadingMore = false,
+    this.loadMoreFailed = false,
+    this.visibleReloadFailed = false,
+    this.failedAllDomains = const {},
     this.hasMore = false,
     this.nextOffset = 0,
     this.errorMessage,
@@ -122,6 +129,9 @@ class SearchAggregateState {
     List<Actor>? characters,
     bool? isLoading,
     bool? isLoadingMore,
+    bool? loadMoreFailed,
+    bool? visibleReloadFailed,
+    Set<SearchDomain>? failedAllDomains,
     bool? hasMore,
     int? nextOffset,
     String? errorMessage,
@@ -132,6 +142,9 @@ class SearchAggregateState {
       characters: characters ?? this.characters,
       isLoading: isLoading ?? this.isLoading,
       isLoadingMore: isLoadingMore ?? this.isLoadingMore,
+      loadMoreFailed: loadMoreFailed ?? this.loadMoreFailed,
+      visibleReloadFailed: visibleReloadFailed ?? this.visibleReloadFailed,
+      failedAllDomains: failedAllDomains ?? this.failedAllDomains,
       hasMore: hasMore ?? this.hasMore,
       nextOffset: nextOffset ?? this.nextOffset,
       errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
@@ -212,6 +225,16 @@ typedef _AllAnimeHandoff = ({
   int generation,
 });
 
+// Select directly on the revision source. An intermediate provider would
+// defer cancellation of in-flight requests after an account or policy change.
+void _listenForAccountCatalogChange(Ref ref, void Function() onChanged) {
+  final revisions = ref.read(accountDataRevisionProvider.notifier);
+  ref.listen(
+    accountDataRevisionProvider.select((_) => revisions.catalogRevision),
+    (_, _) => onChanged(),
+  );
+}
+
 class PagedSearchNotifier extends Notifier<SearchAggregateState> {
   final _mediaIndex = SearchPageIndex<MultimediaItem>();
   final _characterIndex = SearchPageIndex<Actor>();
@@ -221,13 +244,14 @@ class PagedSearchNotifier extends Notifier<SearchAggregateState> {
   ProviderSearchFilters _filters = const ProviderSearchFilters();
   Future<void>? _scheduledReload;
   CancelToken? _nativePage;
+  final _pageWindow = CatalogRequestWindow();
   WeakReference<AnimeWitcherProvider>? _settledCommittedProvider;
   _AllAnimeHandoff? _visibleAllAnime;
   _AllAnimeHandoff? _nextAnimeHandoff;
   static const _handoffAge = Duration(seconds: 30);
 
   _AccountSearchScope _accountSearchScope() => (
-    revision: ref.read(accountDataRevisionProvider),
+    revision: ref.read(accountDataRevisionProvider.notifier).catalogRevision,
     owner: ref.read(animeWitcherAccountServiceProvider).accountUid,
   );
 
@@ -241,8 +265,8 @@ class PagedSearchNotifier extends Notifier<SearchAggregateState> {
     ref.read(searchDomainProvider.notifier).set(SearchDomain.anime);
   }
 
-  /// A failed reply can leave cards visible with no UI error. Only reuse
-  /// results from the current catalog that stayed healthy since page zero.
+  /// Failed reloads can leave the old cards visible. Only reuse results
+  /// from the current catalog that stayed healthy since page zero.
   bool get canKeepCommittedResultsOnFilterApply {
     final settled = _settledCommittedProvider?.target;
     return settled != null &&
@@ -258,7 +282,7 @@ class PagedSearchNotifier extends Notifier<SearchAggregateState> {
   SearchAggregateState build() {
     ref.onDispose(() {
       _generation++;
-      _cancelNativePage();
+      _cancelCommittedPage();
       _scheduledReload = null;
       _visibleAllAnime = null;
       _nextAnimeHandoff = null;
@@ -286,7 +310,7 @@ class PagedSearchNotifier extends Notifier<SearchAggregateState> {
     });
     // An account switch must immediately hide the previous account's items.
     // A failed replacement request must never reveal its cached results.
-    ref.listen(accountDataRevisionProvider, (_, _) {
+    _listenForAccountCatalogChange(ref, () {
       _nextAnimeHandoff = null;
       _scheduleReload(clearExisting: true);
     });
@@ -366,23 +390,28 @@ class PagedSearchNotifier extends Notifier<SearchAggregateState> {
     int offset,
     SearchDomain domain,
   ) async {
-    // The committed Manga filter path shares pending catalog requests only
-    // without a token. Leave it and other providers alone in the single-domain path.
-    if (provider is! AnimeWitcherNativeProvider ||
-        (domain != SearchDomain.anime && domain != SearchDomain.animation)) {
-      return _loadPage(provider, offset, domain);
-    }
-
-    final token = CancelToken();
+    // Only these transports own the underlying request. Manga can share a
+    // pending fetch and third parties aren't required to accept cancellation.
+    final canCancel =
+        provider is AnimeWitcherNativeProvider &&
+        (domain == SearchDomain.anime || domain == SearchDomain.animation);
+    final token = canCancel ? CancelToken() : null;
     _nativePage = token;
+
     try {
-      return await _loadPage(provider, offset, domain, cancelToken: token);
+      return await _pageWindow.run(
+        () => _loadPage(provider, offset, domain, cancelToken: token),
+      );
+    } on TimeoutException {
+      token?.cancel('Search page timed out');
+      rethrow;
     } finally {
       if (identical(_nativePage, token)) _nativePage = null;
     }
   }
 
-  void _cancelNativePage() {
+  void _cancelCommittedPage() {
+    _pageWindow.cancel();
     final token = _nativePage;
     _nativePage = null;
     token?.cancel('Committed search superseded');
@@ -397,9 +426,9 @@ class PagedSearchNotifier extends Notifier<SearchAggregateState> {
 
   /// The first page of each category at once, for [SearchDomain.all]: one
   /// result group per category that found something, named after it, and
-  /// the characters beside them. A category that fails is left out rather
-  /// than failing the rest; only when every one fails is it an error. There
-  /// is no next page — each group links to its own category for more.
+  /// the characters beside them. A failed category is identified separately
+  /// so the remaining results stay useful. Only when every one fails is it a
+  /// full error. Each group links to its own category for more.
   Future<({SearchAggregateState state, _AllAnimeHandoff? handoff})>
   _loadEverything(AnimeWitcherProvider provider, int generation) async {
     const media = <SearchDomain>[
@@ -420,6 +449,7 @@ class PagedSearchNotifier extends Notifier<SearchAggregateState> {
     }
 
     CancelToken? nativeToken;
+    Set<SearchDomain>? failed;
     _AllAnimeHandoff? handoff;
     Future<ProviderMediaPage?> mediaPage(SearchDomain domain) {
       final catalog = domain == SearchDomain.anime
@@ -475,6 +505,7 @@ class PagedSearchNotifier extends Notifier<SearchAggregateState> {
         (page) => page,
         onError: (Object e) {
           if (e is! DioException || !CancelToken.isCancel(e)) {
+            (failed ??= <SearchDomain>{}).add(domain);
             debugPrint('[SEARCH ALL] ${domain.name} failed: $e');
           }
           return null;
@@ -492,6 +523,7 @@ class PagedSearchNotifier extends Notifier<SearchAggregateState> {
             ).then<ProviderCharacterPage?>(
               (page) => page,
               onError: (Object e) {
+                (failed ??= <SearchDomain>{}).add(SearchDomain.characters);
                 debugPrint('[SEARCH ALL] characters failed: $e');
                 return null;
               },
@@ -514,6 +546,9 @@ class PagedSearchNotifier extends Notifier<SearchAggregateState> {
                 ),
           ],
           characters: characters?.items ?? const <Actor>[],
+          failedAllDomains: failed == null
+              ? const {}
+              : Set.unmodifiable(failed!),
           isLoading: false,
         ),
         handoff: handoff,
@@ -526,6 +561,7 @@ class PagedSearchNotifier extends Notifier<SearchAggregateState> {
   Future<void> _scheduleReload({
     bool clearExisting = false,
     bool initial = false,
+    bool keepReloadNotice = false,
   }) {
     const cleared = SearchAggregateState(isLoading: true);
     final scheduled = _scheduledReload;
@@ -540,7 +576,7 @@ class PagedSearchNotifier extends Notifier<SearchAggregateState> {
     final generation = ++_generation;
     _visibleAllAnime = null;
     _settledCommittedProvider = null;
-    _cancelNativePage();
+    _cancelCommittedPage();
     _mediaIndex.reset();
     _characterIndex.reset();
     final reload = Future<void>.microtask(() async {
@@ -560,6 +596,9 @@ class PagedSearchNotifier extends Notifier<SearchAggregateState> {
           : state.copyWith(
               isLoading: true,
               isLoadingMore: false,
+              loadMoreFailed: false,
+              visibleReloadFailed: keepReloadNotice,
+              failedAllDomains: const {},
               hasMore: false,
               nextOffset: 0,
               clearError: true,
@@ -644,8 +683,8 @@ class PagedSearchNotifier extends Notifier<SearchAggregateState> {
     } catch (e) {
       if (_isCurrent(generation, requestDomain)) {
         debugPrint('[SEARCH PAGE] initial load failed: $e');
-        // Keep the last rendered cards on transient network failures. Show the
-        // recoverable empty state only when there is nothing left to display.
+        // Keep the last rendered cards on transient network failures, but
+        // don't present them as results for the failed sort/filter request.
         final hasCards =
             state.characters.isNotEmpty ||
             state.results.any((entry) => entry.results.isNotEmpty);
@@ -653,6 +692,7 @@ class PagedSearchNotifier extends Notifier<SearchAggregateState> {
           isLoading: false,
           isLoadingMore: false,
           hasMore: false,
+          visibleReloadFailed: hasCards,
           errorMessage: hasCards ? null : 'Unable to load search results.',
           clearError: hasCards,
         );
@@ -660,18 +700,27 @@ class PagedSearchNotifier extends Notifier<SearchAggregateState> {
     }
   }
 
-  Future<void> loadMore() async {
-    if (state.isLoading || state.isLoadingMore || !state.hasMore) return;
+  Future<void> loadMore({bool retry = false}) async {
+    if (state.isLoading ||
+        state.isLoadingMore ||
+        !state.hasMore ||
+        (state.loadMoreFailed && !retry)) {
+      return;
+    }
     final provider = _provider();
     if (provider == null) return;
     final generation = _generation;
     final requestDomain = _domain;
-    state = state.copyWith(isLoadingMore: true);
+    final cursor = state.nextOffset;
+    state = state.copyWith(isLoadingMore: true, loadMoreFailed: false);
 
     try {
       if (requestDomain == SearchDomain.characters) {
-        final page = await _loadCharacterPage(provider, state.nextOffset);
+        final page = await _loadCharacterPage(provider, cursor);
         if (!_isCurrent(generation, requestDomain)) return;
+        if (page.hasMore && page.page + 1 <= cursor) {
+          throw StateError('The character page cursor did not advance.');
+        }
         final merged = _characterIndex.append(
           state.characters,
           page.items,
@@ -688,12 +737,11 @@ class PagedSearchNotifier extends Notifier<SearchAggregateState> {
         return;
       }
 
-      final page = await _loadCommittedPage(
-        provider,
-        state.nextOffset,
-        requestDomain,
-      );
+      final page = await _loadCommittedPage(provider, cursor, requestDomain);
       if (!_isCurrent(generation, requestDomain)) return;
+      if (page.hasMore && page.nextOffset <= cursor) {
+        throw StateError('The search page cursor did not advance.');
+      }
       final current = state.results.isEmpty
           ? const <MultimediaItem>[]
           : state.results.first.results;
@@ -725,14 +773,25 @@ class PagedSearchNotifier extends Notifier<SearchAggregateState> {
       if (_isCurrent(generation, requestDomain)) {
         debugPrint('[SEARCH PAGE] load more failed: $e');
         _settledCommittedProvider = null;
-        state = state.copyWith(isLoadingMore: false);
+        state = state.copyWith(isLoadingMore: false, loadMoreFailed: true);
       }
     }
   }
 
+  Future<void> retryVisibleResults() async {
+    if (!state.visibleReloadFailed || state.isLoading) return;
+    // Retry just this query. The previous request failed, but the catalog
+    // still has useful results; do not force-close shared healthy requests.
+    await _scheduleReload(keepReloadNotice: true);
+  }
+
   Future<void> retry() {
     _nextAnimeHandoff = null;
-    _provider()?.prepareForNetworkRetry();
+    try {
+      _provider()?.prepareForNetworkRetry();
+    } catch (_) {
+      // A provider's optional connection reset must not block the retry.
+    }
     return _scheduleReload();
   }
 }
@@ -754,6 +813,9 @@ class SearchSuggestionState {
   final List<MultimediaItem> manga;
   final List<Actor> characters;
   final bool isLoading;
+  // A single title catalogue failed. Mixed queries keep their established
+  // best-effort result merge rather than treating one missing source as fatal.
+  final bool mediaFailed;
   final String query;
 
   const SearchSuggestionState({
@@ -763,6 +825,7 @@ class SearchSuggestionState {
     this.manga = const [],
     this.characters = const [],
     this.isLoading = false,
+    this.mediaFailed = false,
     this.query = '',
   });
 
@@ -779,6 +842,7 @@ class SearchSuggestionState {
     List<MultimediaItem>? manga,
     List<Actor>? characters,
     bool? isLoading,
+    bool? mediaFailed,
     String? query,
   }) {
     return SearchSuggestionState(
@@ -788,6 +852,7 @@ class SearchSuggestionState {
       manga: manga ?? this.manga,
       characters: characters ?? this.characters,
       isLoading: isLoading ?? this.isLoading,
+      mediaFailed: mediaFailed ?? this.mediaFailed,
       query: query ?? this.query,
     );
   }
@@ -795,13 +860,14 @@ class SearchSuggestionState {
 
 @riverpod
 class SearchSuggestionController extends _$SearchSuggestionController {
+  final _mediaWait = CatalogRequestWindow();
   Timer? _debounce;
   CancelToken? _inFlight;
   int _generation = 0;
 
   @override
   SearchSuggestionState build() {
-    ref.listen(accountDataRevisionProvider, (_, _) {
+    _listenForAccountCatalogChange(ref, () {
       // Invalidate the in-flight generation and purge the previous account's
       // instant suggestions before requesting the current account's catalog.
       _restartForCatalogChange();
@@ -823,6 +889,7 @@ class SearchSuggestionController extends _$SearchSuggestionController {
 
   void _cancelPendingWork() {
     _debounce?.cancel();
+    _mediaWait.cancel();
     _debounce = null;
     final inFlight = _inFlight;
     _inFlight = null;
@@ -833,6 +900,13 @@ class SearchSuggestionController extends _$SearchSuggestionController {
 
   void onQueryChanged(String query) => _applyQuery(query);
 
+  void retryMedia(SearchSuggestionState failed) {
+    if (!ref.mounted || !failed.mediaFailed || !identical(failed, state)) {
+      return;
+    }
+    _applyQuery(failed.query, force: true);
+  }
+
   void _applyQuery(String query, {bool force = false}) {
     if (!force && query == state.query) return;
 
@@ -841,15 +915,7 @@ class SearchSuggestionController extends _$SearchSuggestionController {
     if (query.trim().length < 2) {
       // A catalog change does not change an already empty short-query view.
       if (force) return;
-      state = state.copyWith(
-        query: query,
-        suggestions: const [],
-        items: const [],
-        animation: const [],
-        manga: const [],
-        characters: const [],
-        isLoading: false,
-      );
+      state = SearchSuggestionState(query: query);
       return;
     }
 
@@ -862,8 +928,13 @@ class SearchSuggestionController extends _$SearchSuggestionController {
       // owned separately by PagedSearchNotifier.
       final token = CancelToken();
       _inFlight = token;
+      var singleMedia = false;
       try {
         final domain = ref.read(searchDomainProvider);
+        singleMedia =
+            domain == SearchDomain.anime ||
+            domain == SearchDomain.animation ||
+            domain == SearchDomain.manga;
         final everything = domain == SearchDomain.all;
         final animeProvider = ref.read(activeProviderProvider);
         List<AnimeWitcherProvider>? providers;
@@ -883,15 +954,18 @@ class SearchSuggestionController extends _$SearchSuggestionController {
         final mangaProvider = catalogFor(SearchDomain.manga);
         final charactersProvider = catalogFor(SearchDomain.characters);
         const none = ProviderSearchFilters();
-        Future<List<MultimediaItem>> quiet(
+        Future<List<MultimediaItem>> media(
+          Future<List<MultimediaItem>> Function() request,
+        ) => singleMedia
+            ? _mediaWait.run(request)
+            : request().catchError((Object _) => const <MultimediaItem>[]);
+        Future<List<MultimediaItem>> mediaPage(
           Future<ProviderMediaPage> Function() request,
-        ) => request()
-            .then((page) => page.items)
-            .catchError((Object _) => const <MultimediaItem>[]);
+        ) => media(() => request().then((page) => page.items));
         // Each category its own catalogue; "all" asks them all at once, as
         // the full search does, and a category that fails is left out.
         final animationFuture = animationProvider != null
-            ? quiet(
+            ? mediaPage(
                 () => animationProvider.searchAnimationPage(
                   query,
                   none,
@@ -902,7 +976,7 @@ class SearchSuggestionController extends _$SearchSuggestionController {
               )
             : null;
         final mangaFuture = mangaProvider != null
-            ? quiet(
+            ? mediaPage(
                 () => mangaProvider.searchMangaPage(
                   query,
                   none,
@@ -921,9 +995,7 @@ class SearchSuggestionController extends _$SearchSuggestionController {
         final animeFuture =
             animeProvider != null &&
                 (everything || domain == SearchDomain.anime)
-            ? animeProvider
-                  .search(query, cancelToken: token)
-                  .catchError((Object _) => const <MultimediaItem>[])
+            ? media(() => animeProvider.search(query, cancelToken: token))
             : null;
         // Unavailable categories have no async work to await. Start all
         // applicable transports above, then join only the active futures.
@@ -977,16 +1049,12 @@ class SearchSuggestionController extends _$SearchSuggestionController {
             isLoading: false,
           );
         }
-      } catch (_) {
+      } catch (error) {
         if (ref.mounted && generation == _generation && state.query == query) {
-          state = state.copyWith(
-            suggestions: const [],
-            items: const [],
-            animation: const [],
-            manga: const [],
-            characters: const [],
-            isLoading: false,
-          );
+          // Signal only this draft's request. An adapter may ignore it; the
+          // bounded UI wait never lets that late response replace a retry.
+          if (singleMedia && error is TimeoutException) token.cancel();
+          state = SearchSuggestionState(query: query, mediaFailed: singleMedia);
         }
       } finally {
         if (identical(_inFlight, token)) _inFlight = null;

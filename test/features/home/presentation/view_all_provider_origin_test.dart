@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/extensions/base_provider.dart';
 import 'package:animewitcher/features/home/presentation/view_all_screen.dart';
@@ -20,6 +22,7 @@ void main() {
       const nativeKey = 'animewitcher:watch:fixture';
       const nested =
           'https://witanime.site/https://animewitcher.com/watch/fixture';
+      const userInfo = 'https://witanime.site@ANIMEWITCHER.com/watch/%66ixture';
       final rows = [
         _item('Witanime first', '  $wit  '),
         _item('Anime3rb first', arab),
@@ -34,6 +37,7 @@ void main() {
           'https://witanime.site.evil/watch/fixture',
         ),
       ];
+      final page = Completer<ProviderMediaPage>();
       final offsets = <int>[];
       final opened = <MultimediaItem>[];
       await tester.pumpWidget(
@@ -47,39 +51,56 @@ void main() {
             onTap: opened.add,
             loadPage: (offset) async {
               offsets.add(offset);
-              return ProviderMediaPage(
-                items: [
-                  _item('Duplicate Witanime', wit),
-                  _item('Duplicate Anime3rb', arab),
-                  _item(
-                    'Native alias using user info',
-                    'https://witanime.site@ANIMEWITCHER.com/watch/%66ixture',
-                  ),
-                  ...distinctRows,
-                ],
-                nextOffset: 10,
-                hasMore: false,
-              );
+              return page.future;
             },
           ),
         ),
       );
-      await tester.pumpAndSettle();
+      await tester.pump();
       expect(offsets, [3]);
-      expect(tester.takeException(), isNull);
-      final cards = tester.widgetList<MultimediaCard>(
-        find.byType(MultimediaCard),
+      final cards = find.byType(MultimediaCard);
+      Finder cardNamed(String title) => find.byWidgetPredicate(
+        (widget) => widget is MultimediaCard && widget.title == title,
       );
-      expect(cards.map((card) => card.key), [
-        const ValueKey<String>(wit),
-        const ValueKey<String>(arab),
-        const ValueKey<String>(nativeKey),
-        for (final item in distinctRows) ValueKey<String>(item.url),
-      ]);
+      List<Key?> cardKeys() => tester
+          .widgetList<MultimediaCard>(cards)
+          .map((card) => card.key)
+          .toList();
+      final initialKeys = cardKeys();
+      expect(initialKeys, hasLength(rows.length));
+      expect(initialKeys.last, const ValueKey<String>(nativeKey));
+
+      page.complete(
+        ProviderMediaPage(
+          items: [
+            _item('Duplicate Witanime', wit),
+            _item('Duplicate Anime3rb', arab),
+            _item(
+              'Canonical native alias',
+              'https://ANIMEWITCHER.com/watch/%66ixture',
+            ),
+            _item('Noncanonical user-info URL', userInfo),
+            ...distinctRows,
+          ],
+          nextOffset: 10,
+          hasMore: false,
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      final appendedKeys = cardKeys();
+      expect(appendedKeys.take(rows.length), initialKeys);
+      expect(appendedKeys, hasLength(rows.length + distinctRows.length + 1));
+      expect(appendedKeys.toSet(), hasLength(appendedKeys.length));
+      expect(
+        appendedKeys.where((key) => key == const ValueKey(nativeKey)),
+        hasLength(1),
+      );
       expect(find.text('Duplicate Witanime'), findsNothing);
       expect(find.text('Duplicate Anime3rb'), findsNothing);
-      expect(find.text('Native alias using user info'), findsNothing);
-      await tester.tap(find.byKey(const ValueKey<String>(nested)));
+      expect(find.text('Canonical native alias'), findsNothing);
+      expect(cardNamed('Noncanonical user-info URL'), findsOneWidget);
+      await tester.tap(cardNamed('Nested native-looking path').hitTestable());
       expect(opened.single, same(distinctRows[2]));
       // No additional request or key change after settling.
       await tester.pumpAndSettle();

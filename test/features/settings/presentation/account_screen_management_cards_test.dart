@@ -100,8 +100,12 @@ void main() {
 
         final tile = tester.widget<ListTile>(card);
         expect(tile.subtitle, isNotNull);
-        expect(tile.trailing, isA<Icon>());
-        expect((tile.trailing! as Icon).icon, Icons.chevron_left_rounded);
+        if (AnimeWitcherAccountConfig.firebaseConfigured) {
+          expect((tile.trailing! as Icon).icon, Icons.chevron_right_rounded);
+        } else {
+          expect(tile.onTap, isNull);
+          expect(tile.trailing, isNull);
+        }
 
         final description = find.descendant(
           of: card,
@@ -127,17 +131,19 @@ void main() {
               .dx,
           greaterThan(tester.getRect(title).right),
         );
-        expect(
-          tester
-              .getCenter(
-                find.descendant(
-                  of: card,
-                  matching: find.byIcon(Icons.chevron_left_rounded),
-                ),
-              )
-              .dx,
-          lessThan(tester.getRect(title).left),
-        );
+        if (AnimeWitcherAccountConfig.firebaseConfigured) {
+          expect(
+            tester
+                .getCenter(
+                  find.descendant(
+                    of: card,
+                    matching: find.byIcon(Icons.chevron_right_rounded),
+                  ),
+                )
+                .dx,
+            lessThan(tester.getRect(title).left),
+          );
+        }
         expect(tester.takeException(), isNull);
 
         // Account actions are disabled when Firebase is not configured.

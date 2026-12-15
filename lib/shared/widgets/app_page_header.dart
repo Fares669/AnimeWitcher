@@ -1,12 +1,15 @@
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/rendering.dart';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show SystemUiOverlayStyle;
 
 import '../../core/utils/window_controls_inset.dart';
 import 'app_back_button.dart';
 import 'apple_liquid_glass.dart';
+import 'interface_effects_scope.dart';
 
 /// The back button stays above the artwork; page actions scroll with the title.
 PreferredSizeWidget buildDesktopArtworkBackBar(BuildContext context) {
@@ -15,26 +18,42 @@ PreferredSizeWidget buildDesktopArtworkBackBar(BuildContext context) {
 
   return PreferredSize(
     preferredSize: const Size.fromHeight(kToolbarHeight),
-    child: Directionality(
-      textDirection: TextDirection.ltr,
-      child: AppBar(
-        backgroundColor: Colors.transparent,
-        elevation: 0,
-        scrolledUnderElevation: 0,
-        automaticallyImplyLeading: false,
-        leadingWidth: 64 + windowControlsLeadingInset,
-        leading: appleUsesPersistentLiquidGlassHeader
-            ? const SizedBox.shrink()
-            : Padding(
-                padding: EdgeInsets.only(left: 8 + windowControlsLeadingInset),
-                child: AppleLiquidGlassBackButton(
-                  size: 46,
-                  foregroundColor: theme.colorScheme.onSurface,
-                  fallbackColor: isDark ? Colors.black45 : Colors.white54,
-                  onPressed: () => Navigator.of(context).maybePop(),
-                ),
-              ),
-        actions: const <Widget>[],
+    child: AnnotatedRegion<SystemUiOverlayStyle>(
+      value: isDark ? SystemUiOverlayStyle.light : SystemUiOverlayStyle.dark,
+      child: Directionality(
+        textDirection: TextDirection.ltr,
+        child: SafeArea(
+          bottom: false,
+          child: SizedBox(
+            height: kToolbarHeight,
+            // Only the back button captures pointer hits so scrolling hero
+            // controls in the top-right corner remain directly tappable.
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: appleUsesPersistentLiquidGlassHeader
+                  ? const SizedBox.shrink()
+                  : Padding(
+                      padding: EdgeInsets.only(
+                        left:
+                            AppBackButton.artworkInset +
+                            windowControlsLeadingInset,
+                      ),
+                      // Keep the Back ripple from repainting the entire
+                      // artwork scaffold during the card's return.
+                      child: RepaintBoundary(
+                        child: AppleLiquidGlassBackButton(
+                          size: AppBackButton.defaultSize,
+                          foregroundColor: theme.colorScheme.onSurface,
+                          fallbackColor: isDark
+                              ? Colors.black45
+                              : Colors.white54,
+                          onPressed: () => Navigator.of(context).maybePop(),
+                        ),
+                      ),
+                    ),
+            ),
+          ),
+        ),
       ),
     ),
   );
@@ -53,6 +72,7 @@ class AppProgressiveHeaderBackdrop extends StatefulWidget {
     super.key,
     this.maxSigma = _defaultSigma,
     this.falloff = 1.2,
+    this.blurEnabled,
     this.foregroundColor,
   });
 
@@ -60,6 +80,10 @@ class AppProgressiveHeaderBackdrop extends StatefulWidget {
 
   final double maxSigma;
   final double falloff;
+
+  /// Skip the filter, not the contrast tint, over a known empty backdrop.
+  /// Defaults to always filtering.
+  final ValueListenable<bool>? blurEnabled;
 
   /// The header text or control color used to choose the opposite tint.
   final Color? foregroundColor;
@@ -150,6 +174,17 @@ class _AppProgressiveHeaderBackdropState
 
   @override
   Widget build(BuildContext context) {
+    // When the effects are off, keep the same opaque background as the
+    // page. This covers the full existing header (including the status bar)
+    // without filtering or drawing a gradient over the scrolling artwork.
+    if (!InterfaceEffectsScope.blurEnabledOf(context)) {
+      return IgnorePointer(
+        child: ColoredBox(
+          color: Theme.of(context).scaffoldBackgroundColor,
+          child: const SizedBox.expand(),
+        ),
+      );
+    }
     if (widget.maxSigma <= 0) return const SizedBox.expand();
 
     final foreground =
@@ -181,12 +216,67 @@ class _AppProgressiveHeaderBackdropState
         child: Stack(
           fit: StackFit.expand,
           children: [
-            blur,
+            if (widget.blurEnabled case final enabled?)
+              _HeaderBlurGate(enabled: enabled, child: blur)
+            else
+              blur,
             DecoratedBox(decoration: BoxDecoration(gradient: tint)),
           ],
         ),
       ),
     );
+  }
+}
+
+// A scroll position may be restored while the viewport is being built.
+// Read its signal at paint time, without scheduling a build during layout,
+// adding a layer, or recreating shader state as we cross the top edge.
+class _HeaderBlurGate extends SingleChildRenderObjectWidget {
+  const _HeaderBlurGate({required this.enabled, required super.child});
+
+  final ValueListenable<bool> enabled;
+
+  @override
+  _RenderHeaderBlurGate createRenderObject(BuildContext context) =>
+      _RenderHeaderBlurGate(enabled);
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    _RenderHeaderBlurGate renderObject,
+  ) {
+    renderObject.enabled = enabled;
+  }
+}
+
+class _RenderHeaderBlurGate extends RenderProxyBox {
+  _RenderHeaderBlurGate(this._enabled);
+
+  ValueListenable<bool> _enabled;
+
+  set enabled(ValueListenable<bool> value) {
+    if (identical(value, _enabled)) return;
+    if (attached) _enabled.removeListener(markNeedsPaint);
+    _enabled = value;
+    if (attached) _enabled.addListener(markNeedsPaint);
+    markNeedsPaint();
+  }
+
+  @override
+  void attach(PipelineOwner owner) {
+    super.attach(owner);
+    _enabled.addListener(markNeedsPaint);
+  }
+
+  @override
+  void detach() {
+    _enabled.removeListener(markNeedsPaint);
+    super.detach();
+  }
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    if (_enabled.value) super.paint(context, offset);
   }
 }
 
@@ -373,6 +463,46 @@ class _RenderProgressiveHeaderBlur extends RenderProxyBox {
 double appPageHeaderContentTopInset(BuildContext context) =>
     MediaQuery.paddingOf(context).top + kToolbarHeight;
 
+/// Use with [AppPageAppBar.adaptive] in a scaffold that extends its body
+/// behind the toolbar. Both use the same height at accessibility text sizes.
+double appPageAdaptiveHeaderContentTopInset(BuildContext context) =>
+    MediaQuery.paddingOf(context).top + _adaptiveToolbarHeight(context);
+
+TextStyle _pageTitleStyle(ThemeData theme) =>
+    (theme.appBarTheme.titleTextStyle ??
+            theme.textTheme.titleLarge ??
+            const TextStyle())
+        .copyWith(
+          color:
+              theme.appBarTheme.foregroundColor ?? theme.colorScheme.onSurface,
+          fontWeight: FontWeight.bold,
+        );
+
+double _adaptiveToolbarHeight(BuildContext context) {
+  final style = _pageTitleStyle(Theme.of(context));
+  final scaler = MediaQuery.textScalerOf(context);
+  // Keep the normal toolbar geometry and avoid text layout in the usual case.
+  if (scaler.scale(style.fontSize ?? 22) <= 32) return kToolbarHeight;
+
+  final line = TextPainter(
+    text: TextSpan(text: 'عنوان الصفحة', style: style),
+    textDirection: TextDirection.rtl,
+    textScaler: scaler,
+    maxLines: 1,
+  )..layout();
+  final height = (line.height + 12).ceilToDouble();
+  line.dispose();
+  return height.clamp(kToolbarHeight, double.infinity);
+}
+
+double _pageTitleClearance(
+  bool canPop,
+  bool hasActions,
+  double? actionClearance,
+) =>
+    windowControlsSymmetricInset +
+    (hasActions ? (actionClearance ?? 120.0) : (canPop ? 56.0 : 16.0));
+
 /// Standard conventional page chrome.
 ///
 /// The title is physically centred in the viewport rather than centred in the
@@ -385,7 +515,107 @@ class AppPageAppBar extends StatelessWidget implements PreferredSizeWidget {
     this.onBack,
     this.actions = const <Widget>[],
     this.titleKey,
-  });
+    this.titleActionClearance,
+    this.toolbarHeight = kToolbarHeight,
+  }) : _titleDirection = TextDirection.rtl,
+       _titleMaxLines = 1,
+       _titleBelowToolbar = false;
+
+  AppPageAppBar.adaptive(
+    BuildContext context, {
+    super.key,
+    required this.title,
+    this.canPop = true,
+    this.onBack,
+    this.actions = const <Widget>[],
+    this.titleKey,
+    this.titleActionClearance,
+  }) : toolbarHeight = _adaptiveToolbarHeight(context),
+       _titleDirection = TextDirection.rtl,
+       _titleMaxLines = 1,
+       _titleBelowToolbar = false;
+
+  /// Measure the actual title in its pane. Keep the usual centered title and
+  /// physical Back. When two full lines cannot fit alongside the controls,
+  /// give the heading a separate row as the compact Settings page does.
+  factory AppPageAppBar.fittingTitle(
+    BuildContext context, {
+    required String title,
+    required double paneWidth,
+    required bool canPop,
+    VoidCallback? onBack,
+    List<Widget> actions = const [],
+    double? titleActionClearance,
+    TextDirection? titleDirection,
+  }) {
+    final direction = titleDirection ?? Directionality.of(context);
+    final usableWidth = paneWidth - MediaQuery.paddingOf(context).horizontal;
+    final clearance = _pageTitleClearance(
+      canPop,
+      actions.isNotEmpty,
+      titleActionClearance,
+    );
+    final theme = Theme.of(context);
+    final titleStyle = _pageTitleStyle(theme);
+    // Scaffold's Material supplies bodyMedium to the overlay's Text. The
+    // painter must inherit the same line height/spacing or the larger glyphs
+    // can extend underneath the toolbar even when their measured box fits.
+    final measuredStyle =
+        (theme.textTheme.bodyMedium?.merge(titleStyle) ?? titleStyle).copyWith(
+          height: MediaQuery.maybeLineHeightScaleFactorOverrideOf(context),
+          letterSpacing: MediaQuery.maybeLetterSpacingOverrideOf(context),
+          wordSpacing: MediaQuery.maybeWordSpacingOverrideOf(context),
+        );
+    final painter =
+        TextPainter(
+          text: TextSpan(text: title, style: measuredStyle),
+          textAlign: TextAlign.center,
+          textDirection: direction,
+          locale: Localizations.maybeLocaleOf(context),
+          textScaler: MediaQuery.textScalerOf(context),
+          textHeightBehavior: DefaultTextHeightBehavior.maybeOf(context),
+          maxLines: 2,
+          ellipsis: '…',
+        )..layout(
+          maxWidth: (usableWidth - 2 * clearance).clamp(1.0, double.infinity),
+        );
+
+    final belowToolbar = painter.didExceedMaxLines;
+    if (belowToolbar) {
+      painter
+        ..maxLines = null
+        ..ellipsis = null
+        ..layout(maxWidth: (usableWidth - 32).clamp(1.0, double.infinity));
+    }
+    final titleHeight = (painter.height + 12).ceilToDouble();
+    final lineCount = painter.computeLineMetrics().length;
+    painter.dispose();
+    return AppPageAppBar._fitted(
+      direction,
+      lineCount == 0 ? 1 : lineCount,
+      belowToolbar,
+      title: title,
+      canPop: canPop,
+      onBack: onBack,
+      actions: actions,
+      titleActionClearance: titleActionClearance,
+      toolbarHeight: belowToolbar
+          ? kToolbarHeight + titleHeight
+          : titleHeight.clamp(kToolbarHeight, double.infinity),
+    );
+  }
+
+  const AppPageAppBar._fitted(
+    this._titleDirection,
+    this._titleMaxLines,
+    this._titleBelowToolbar, {
+    required this.title,
+    required this.canPop,
+    required this.onBack,
+    required this.actions,
+    required this.titleActionClearance,
+    required this.toolbarHeight,
+  }) : titleKey = null;
 
   final String title;
   final bool canPop;
@@ -393,23 +623,30 @@ class AppPageAppBar extends StatelessWidget implements PreferredSizeWidget {
   final List<Widget> actions;
   final Key? titleKey;
 
+  /// A route with a known, narrower action can reserve only what it needs.
+  /// Unknown/variable toolbar actions retain the standard broad clearance.
+  final double? titleActionClearance;
+  final double toolbarHeight;
+  final TextDirection _titleDirection;
+  final int _titleMaxLines;
+  final bool _titleBelowToolbar;
+
   @override
-  Size get preferredSize => const Size.fromHeight(kToolbarHeight);
+  Size get preferredSize => Size.fromHeight(toolbarHeight);
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final titleColor =
-        theme.appBarTheme.foregroundColor ?? theme.colorScheme.onSurface;
-    final appBarTitleStyle =
-        (theme.appBarTheme.titleTextStyle ??
-                theme.textTheme.titleLarge ??
-                const TextStyle())
-            .copyWith(color: titleColor, fontWeight: FontWeight.bold);
+    final appBarTitleStyle = _pageTitleStyle(theme);
+    final titleColor = appBarTitleStyle.color!;
     final pop = onBack ?? () => Navigator.of(context).maybePop();
     final leadingInset = windowControlsLeadingInset;
-    final titleClearance =
-        windowControlsSymmetricInset + (actions.isEmpty ? 72.0 : 120.0);
+    final titleClearance = _titleBelowToolbar
+        ? 16.0
+        : _pageTitleClearance(canPop, actions.isNotEmpty, titleActionClearance);
+    final titleRowHeight = _titleBelowToolbar
+        ? toolbarHeight - kToolbarHeight
+        : 0.0;
     final hasWindowControlsGap = actions.any(
       (action) => action is WindowControlsGap,
     );
@@ -420,6 +657,13 @@ class AppPageAppBar extends StatelessWidget implements PreferredSizeWidget {
         fit: StackFit.passthrough,
         children: [
           AppBar(
+            toolbarHeight: _titleBelowToolbar ? kToolbarHeight : toolbarHeight,
+            bottom: _titleBelowToolbar
+                ? PreferredSize(
+                    preferredSize: Size.fromHeight(titleRowHeight),
+                    child: SizedBox(height: titleRowHeight),
+                  )
+                : null,
             automaticallyImplyLeading: false,
             backgroundColor: Colors.transparent,
             surfaceTintColor: Colors.transparent,
@@ -448,20 +692,28 @@ class AppPageAppBar extends StatelessWidget implements PreferredSizeWidget {
               bottom: false,
               child: IgnorePointer(
                 child: Padding(
-                  padding: EdgeInsets.symmetric(horizontal: titleClearance),
+                  padding: EdgeInsets.fromLTRB(
+                    titleClearance,
+                    _titleBelowToolbar ? kToolbarHeight : 0,
+                    titleClearance,
+                    0,
+                  ),
                   child: Center(
                     child: ApplePersistentGlassHeaderScope(
                       enabled: canPop,
                       onBack: pop,
                       child: Directionality(
-                        textDirection: TextDirection.rtl,
-                        child: Text(
-                          title,
-                          key: titleKey,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          textAlign: TextAlign.center,
-                          style: appBarTitleStyle,
+                        textDirection: _titleDirection,
+                        child: Semantics(
+                          header: true,
+                          child: Text(
+                            title,
+                            key: titleKey,
+                            maxLines: _titleMaxLines,
+                            overflow: TextOverflow.ellipsis,
+                            textAlign: TextAlign.center,
+                            style: appBarTitleStyle,
+                          ),
                         ),
                       ),
                     ),

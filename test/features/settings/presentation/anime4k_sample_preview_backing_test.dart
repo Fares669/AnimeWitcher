@@ -362,7 +362,7 @@ Future<void> _openByTitle(WidgetTester tester) async {
 Future<void> _close(WidgetTester tester) async {
   final done = find.descendant(
     of: _dialog,
-    matching: find.widgetWithText(TextButton, 'تم'),
+    matching: find.widgetWithText(TextButton, 'Done'),
   );
   expect(done.hitTestable(), findsOneWidget);
   await tester.tap(done);

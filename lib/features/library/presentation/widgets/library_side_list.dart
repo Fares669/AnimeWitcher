@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../../../core/storage/library_category.dart';
+import '../../../../core/utils/localized_text.dart';
 import '../../../../shared/widgets/desktop_sidebar_row.dart';
 import '../library_lists.dart';
 import '../library_media_kind.dart';
@@ -18,12 +19,16 @@ class LibrarySideList extends StatelessWidget {
     required this.counts,
     required this.recentCount,
     required this.onRecent,
+    this.mangaRecentSelected = false,
+    this.mangaRecentCount = 0,
+    this.onMangaRecent,
     this.charactersSelected = false,
     this.onCharacters,
     required this.onSelect,
     required this.prefs,
     required this.onFilter,
     this.witanimeAnime = false,
+    this.onCustomLists,
   });
 
   final LibraryMediaKind kind;
@@ -32,6 +37,9 @@ class LibrarySideList extends StatelessWidget {
   final Map<LibraryMediaKind, Map<LibraryCategory, int?>> counts;
   final int recentCount;
   final VoidCallback onRecent;
+  final bool mangaRecentSelected;
+  final int mangaRecentCount;
+  final VoidCallback? onMangaRecent;
 
   /// The favourite characters, which moved here from the More page, are
   /// showing rather than a list.
@@ -47,6 +55,7 @@ class LibrarySideList extends StatelessWidget {
 
   /// Opens the filter, from the button beside the first heading.
   final VoidCallback onFilter;
+  final VoidCallback? onCustomLists;
 
   /// When true, anime shelves show only Witanime-supported lists.
   final bool witanimeAnime;
@@ -64,12 +73,15 @@ class LibrarySideList extends StatelessWidget {
       child: Row(
         children: [
           Expanded(
-            child: Text(
-              text,
-              style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                color: colors.onSurfaceVariant.withValues(alpha: 0.7),
-                fontWeight: FontWeight.w700,
-                letterSpacing: 0.8,
+            child: Semantics(
+              header: true,
+              child: Text(
+                text,
+                style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                  color: colors.onSurfaceVariant,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: 0.8,
+                ),
               ),
             ),
           ),
@@ -77,14 +89,24 @@ class LibrarySideList extends StatelessWidget {
         ],
       ),
     );
-    final special = recentSelected || charactersSelected;
+    final special = recentSelected || mangaRecentSelected || charactersSelected;
     bool shown(bool listShown, int? count, bool selected) =>
         selected || (listShown && (count != 0 || !prefs.hideEmpty));
 
     return ListView(
       key: const ValueKey<String>('library-side-list'),
-      padding: const EdgeInsets.fromLTRB(12, 8, 12, 100),
+      padding: const EdgeInsets.fromLTRB(12, 8, 12, 24),
       children: [
+        if (onCustomLists != null) ...[
+          LibrarySideRow(
+            key: const ValueKey<String>('open-custom-lists'),
+            icon: Icons.collections_bookmark_outlined,
+            label: appText(context, english: 'My lists', arabic: 'قوائمي'),
+            selected: false,
+            onTap: onCustomLists!,
+          ),
+          const SizedBox(height: 8),
+        ],
         for (final listKind in LibraryMediaKind.values) ...[
           heading(
             libraryKindLabel(context, listKind),
@@ -92,24 +114,43 @@ class LibrarySideList extends StatelessWidget {
                 ? IconButton(
                     key: const ValueKey<String>('library-side-filter'),
                     tooltip: 'تصفية',
-                    icon: Icon(Icons.tune_rounded, color: colors.primary),
+                    icon: Icon(
+                      Icons.tune_rounded,
+                      color: libraryForegroundAccent(colors),
+                    ),
                     onPressed: onFilter,
                   )
                 : null,
           ),
-          if (libraryKindHasRecent(listKind) &&
+          if (listKind == LibraryMediaKind.anime &&
+              libraryKindHasRecent(listKind) &&
               shown(prefs.showsRecent(), recentCount, recentSelected))
             LibrarySideRow(
               key: const ValueKey<String>('library-side-recent'),
               icon: libraryRecentIcon,
-              label: libraryRecentLabel(context),
+              label: libraryRecentLabel(context, LibraryMediaKind.anime),
               count: recentCount,
               selected: recentSelected,
               onTap: onRecent,
             ),
+          if (listKind == LibraryMediaKind.manga &&
+              onMangaRecent != null &&
+              libraryKindHasRecent(listKind) &&
+              shown(
+                prefs.showsRecent(),
+                mangaRecentCount,
+                mangaRecentSelected,
+              ))
+            LibrarySideRow(
+              key: const ValueKey<String>('library-side-manga-recent'),
+              icon: libraryRecentIcon,
+              label: libraryRecentLabel(context, LibraryMediaKind.manga),
+              count: mangaRecentCount,
+              selected: mangaRecentSelected,
+              onTap: onMangaRecent!,
+            ),
           for (final listCategory in LibraryCategory.valuesForCatalog(
-            witanimeAnime:
-                witanimeAnime && listKind == LibraryMediaKind.anime,
+            witanimeAnime: witanimeAnime && listKind == LibraryMediaKind.anime,
           ))
             if (shown(
               prefs.shows(listCategory),
@@ -173,25 +214,28 @@ class _LibrarySideRowState extends DesktopSidebarRowState<LibrarySideRow> {
     final count = widget.count;
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
+    final accent = libraryForegroundAccent(colors);
     return buildRow(
+      accessibleSizing: true,
       icon: widget.icon,
       label: widget.label,
       selected: widget.selected,
       onTap: widget.onTap,
       verticalPadding: 10,
-      accent: colors.primary,
+      accent: accent,
       onSurface: colors.onSurface,
       onSurfaceVariant: colors.onSurfaceVariant,
       labelStyle: theme.textTheme.titleSmall,
       trailing: count == null
           ? null
-          : Text(
-              '$count',
-              style: theme.textTheme.labelMedium?.copyWith(
-                color: widget.selected
-                    ? colors.primary
-                    : colors.onSurfaceVariant,
-                fontWeight: FontWeight.w600,
+          : Padding(
+              padding: const EdgeInsetsDirectional.only(start: 8),
+              child: Text(
+                '$count',
+                style: theme.textTheme.labelMedium?.copyWith(
+                  color: widget.selected ? accent : colors.onSurfaceVariant,
+                  fontWeight: FontWeight.w600,
+                ),
               ),
             ),
     );

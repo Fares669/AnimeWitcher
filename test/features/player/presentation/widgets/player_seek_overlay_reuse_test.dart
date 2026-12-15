@@ -5,6 +5,7 @@ import 'package:animewitcher/features/player/presentation/player_controller.dart
 import 'package:animewitcher/features/player/presentation/player_platform_service.dart';
 import 'package:animewitcher/features/player/presentation/widgets/animewitcher_player_controls.dart';
 import 'package:animewitcher/features/player/presentation/widgets/player_ltr.dart';
+import 'package:animewitcher/features/player/presentation/widgets/player_stream_widgets.dart';
 import 'package:animewitcher/features/settings/presentation/player_settings_provider.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:flutter/material.dart';
@@ -138,7 +139,9 @@ void main() {
         ),
       );
       final durations = allocations.map((d) => d.inMilliseconds).toList();
-      debugPrint('PLAYBACK0919_SEEK_FEEDBACK_TIMERS ${allocations.length} $durations');
+      debugPrint(
+        'PLAYBACK0919_SEEK_FEEDBACK_TIMERS ${allocations.length} $durations',
+      );
       expect(seeks, List.filled(10, const Duration(seconds: 10)));
       expect(player.state.position, const Duration(minutes: 4, seconds: 40));
       controls.currentState!.triggerSeek(true);
@@ -243,12 +246,17 @@ void main() {
         await tester.pumpAndSettle();
         await open();
 
+        // The live progress stream updates the clock itself. Restarting or
+        // clearing the kick must not reconfigure the rest of the chrome.
+        final track = find.byType(PlayerProgressBar);
+        final originalTrack = tester.widget<PlayerProgressBar>(track);
         var cumulative = 0;
         const moves = [false, false, true, true, true, false, false, false];
         for (final left in moves) {
           cumulative += left ? -10 : 10;
           final label = cumulative > 0 ? '+$cumulative' : '$cumulative';
           await tapSeek(left);
+          expect(tester.widget<PlayerProgressBar>(track), same(originalTrack));
           Row? firstRow;
           for (var frame = 0; frame <= 12; frame++) {
             if (frame != 0) {
@@ -288,6 +296,7 @@ void main() {
 
         await tester.pump(const Duration(seconds: 1));
         expect(_kick('+20'), findsNothing);
+        expect(tester.widget<PlayerProgressBar>(track), same(originalTrack));
         await tapSeek(true);
         expect(_kick('-10'), findsOneWidget);
         await tester.pump(const Duration(milliseconds: 48));

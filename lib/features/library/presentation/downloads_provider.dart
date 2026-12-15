@@ -52,10 +52,18 @@ class DownloadItem {
     if (cached != null && identical(cached.snapshot, snapshot)) {
       return cached.data;
     }
-    final progress = (snapshot?.progress ?? this.progress).clamp(0.0, 1.0);
+    final snapshotFraction = snapshot?.progress;
+    final rawProgress = snapshotFraction?.isFinite == true
+        ? snapshotFraction!
+        : progress;
+    // Transport may not yet have a finite sample. Dart's clamp would turn
+    // NaN into 100%; keep the last valid fraction or a stable unknown value.
+    final fraction = rawProgress.isFinite && rawProgress >= 0
+        ? rawProgress.clamp(0.0, 1.0).toDouble()
+        : -1.0;
     final data = DownloadProgressData(
       taskId: id,
-      progress: progress.toDouble(),
+      progress: fraction,
       totalSize: snapshot?.totalBytes ?? totalBytes ?? -1,
       completedPages: mediaKind == DownloadMediaKind.mangaChapter
           ? (snapshot?.completedPages ?? completedPages ?? 0)
@@ -399,8 +407,29 @@ CollapsedDownloads collapseDuplicateDownloads(List<DownloadItem> items) {
   );
 }
 
+int? _storedTimestamp(Map<String, dynamic> metadata) {
+  final timestamp = metadata['timestamp'];
+  return timestamp is int ? timestamp : null;
+}
+
 // A presentation tick changes transport values, not the stored media JSON.
 final class _DownloadProjectionMetadata {
+  // Only isolate decoding of a single cached JSON row. A failed storage read,
+  // a manager error or a projection bug must not look like an empty library.
+  static _DownloadProjectionMetadata? tryParse(Map<String, dynamic> metadata) {
+    try {
+      return _DownloadProjectionMetadata(metadata);
+    } on TypeError {
+      return null; // Wrong scalar types or non-string keys in a nested map.
+    } on RangeError {
+      return null; // A publication date outside the supported range.
+    } on UnsupportedError {
+      return null; // A non-finite date cannot be converted to milliseconds.
+    } on FormatException {
+      return null;
+    }
+  }
+
   _DownloadProjectionMetadata(Map<String, dynamic> metadata)
     : item = MultimediaItem.fromJson(
         Map<String, dynamic>.from(metadata['item'] as Map),
@@ -458,7 +487,7 @@ final class _DownloadProjectionMetadata {
           downloadArtworkMetadataMatchesRecordV2(metadata, record),
       timestamp:
           previous?.timestamp ??
-          (metadata['timestamp'] as int?) ??
+          _storedTimestamp(metadata) ??
           record.updatedAtMillis,
       trackingUrl: trackingUrl,
       destinationPath: record.destinationPath,
@@ -644,8 +673,10 @@ class DownloadsNotifier extends _$DownloadsNotifier {
   Map<String, Map<String, dynamic>> _metadataByTaskId =
       const <String, Map<String, dynamic>>{};
   Map<String, Map<String, dynamic>>? _metadataByLogicalId;
+  // A null entry remembers an unreadable row until the next durable refresh;
+  // do not attempt the same failing decode on every progress notification.
   final _parsedMetadata =
-      Map<Map<String, dynamic>, _DownloadProjectionMetadata>.identity();
+      Map<Map<String, dynamic>, _DownloadProjectionMetadata?>.identity();
   StreamSubscription<List<LogicalDownloadRecordV2>>? _recordsSubscription;
   StreamSubscription<void>? _presentationSubscription;
   _DurableRefreshCadence? _durableCadence;
@@ -781,7 +812,8 @@ class DownloadsNotifier extends _$DownloadsNotifier {
           manager.activeConnectionsFor(
                 DownloadLogicalId(logicalId),
                 expectedTaskId: row.id,
-              ) != row.activeConnections;
+              ) !=
+              row.activeConnections;
     }
 
     if (!identical(visible, _lastConnectionProjection)) {
@@ -795,13 +827,16 @@ class DownloadsNotifier extends _$DownloadsNotifier {
     // writer can affect the list only if its exact task is visible.
     for (final task in manager.measuredConnectionTasks) {
       final key = task.logicalId.value;
-      if (previous.any((row) => row.logicalId == key && row.id == task.taskId)) {
+      if (previous.any(
+        (row) => row.logicalId == key && row.id == task.taskId,
+      )) {
         continue;
       }
       if (manager.activeConnectionsFor(
-            task.logicalId,
-            expectedTaskId: task.taskId,
-          ) != 0 &&
+                task.logicalId,
+                expectedTaskId: task.taskId,
+              ) !=
+              0 &&
           visible.any((row) => row.logicalId == key && row.id == task.taskId)) {
         return true;
       }
@@ -866,12 +901,19 @@ class DownloadsNotifier extends _$DownloadsNotifier {
     final metadataByLogicalId = <String, Map<String, dynamic>>{};
 
     for (final metadata in _metadataByTaskId.values) {
-      final logicalId = (metadata['logicalId'] as String?)?.trim();
-      if (logicalId == null || logicalId.isEmpty) continue;
+      final declared = metadata['logicalId'];
+      if (declared is! String) continue;
+      final logicalId = declared.trim();
+      if (logicalId.isEmpty) continue;
       final previous = metadataByLogicalId[logicalId];
-      final previousTimestamp = (previous?['timestamp'] as int?) ?? -1;
-      final timestamp = (metadata['timestamp'] as int?) ?? 0;
-      if (previous == null || timestamp >= previousTimestamp) {
+      final previousTimestamp = previous == null
+          ? null
+          : _storedTimestamp(previous);
+      final timestamp = _storedTimestamp(metadata);
+      // Missing is not epoch zero. A valid date always outranks an undated
+      // legacy alias, and equal dates keep the existing last-entry tie break.
+      if (previousTimestamp == null ||
+          (timestamp != null && timestamp >= previousTimestamp)) {
         metadataByLogicalId[logicalId] = metadata;
       }
     }
@@ -925,11 +967,11 @@ class DownloadsNotifier extends _$DownloadsNotifier {
     }
 
     return field(metadata, 'item', 'posterUrl') ==
-            field(offeredMetadata, 'item', 'posterUrl') &&
-        field(metadata, 'item', 'bannerUrl') ==
-            field(offeredMetadata, 'item', 'bannerUrl') &&
-        field(metadata, 'episode', 'posterUrl') ==
-            field(offeredMetadata, 'episode', 'posterUrl')
+                field(offeredMetadata, 'item', 'posterUrl') &&
+            field(metadata, 'item', 'bannerUrl') ==
+                field(offeredMetadata, 'item', 'bannerUrl') &&
+            field(metadata, 'episode', 'posterUrl') ==
+                field(offeredMetadata, 'episode', 'posterUrl')
         ? DownloadProjectedArtworkAccessV2.allowed
         : DownloadProjectedArtworkAccessV2.stale;
   }
@@ -968,9 +1010,20 @@ class DownloadsNotifier extends _$DownloadsNotifier {
           metadataByTaskId[record.taskId];
       if (metadata == null || metadata['item'] is! Map) continue;
 
-      final parsed = _parsedMetadata[metadata] ??= _DownloadProjectionMetadata(
-        metadata,
-      );
+      // A legacy key may have no owner field. An explicit conflicting owner
+      // must never be displayed under this writer or replaced by an old alias.
+      final owner = metadata['logicalId'];
+      if (owner != null &&
+          (owner is! String || owner.trim() != record.logicalId.value)) {
+        continue;
+      }
+      var parsed = _parsedMetadata[metadata];
+      if (parsed == null) {
+        if (_parsedMetadata.containsKey(metadata)) continue;
+        parsed = _parsedMetadata[metadata] =
+            _DownloadProjectionMetadata.tryParse(metadata);
+        if (parsed == null) continue;
+      }
       final projected = parsed.project(metadata, record, snapshot);
       if (_isRemovalPending(projected)) continue;
       items.add(projected);
@@ -1297,8 +1350,11 @@ String _trackingUrlFor(
   Episode? episode,
   MangaChapter? chapter,
 ) {
-  final stored = (metadata['trackingUrl'] as String?)?.trim();
-  if (stored != null && stored.isNotEmpty) return stored;
+  final raw = metadata['trackingUrl'];
+  if (raw is String) {
+    final stored = raw.trim();
+    if (stored.isNotEmpty) return stored;
+  }
   final chapterUrl = chapter?.url.trim();
   if (chapterUrl != null && chapterUrl.isNotEmpty) return chapterUrl;
   final episodeUrl = episode?.url.trim();

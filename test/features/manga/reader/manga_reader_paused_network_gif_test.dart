@@ -13,6 +13,61 @@ final class _FrameSource extends ImageStreamCompleter {
 }
 
 void main() {
+  testWidgets(
+    'image C774: changing source headers on the same address never paints another variant',
+    (t) async {
+      const url = 'https://example.test/reader-authenticated.gif';
+      final first = MangaPage(
+        index: 0,
+        imageUrl: url,
+        headers: const {'Referer': 'fixture:first'},
+      );
+      final second = MangaPage(
+        index: 0,
+        imageUrl: url,
+        headers: const {'Referer': 'fixture:second'},
+      );
+      final keyA = mangaPageImageProvider(first);
+      final keyB = mangaPageImageProvider(second);
+      final cache = PaintingBinding.instance.imageCache;
+      final old = _FrameSource();
+      final fresh = _FrameSource();
+      cache.putIfAbsent(keyA, () => old);
+      cache.putIfAbsent(keyB, () => fresh);
+      addTearDown(() {
+        cache.evict(keyA, includeLive: true);
+        cache.evict(keyB, includeLive: true);
+      });
+      final oldFrame = (await t.runAsync(
+        () => createTestImage(width: 11, height: 19, cache: false),
+      ))!;
+      final freshFrame = (await t.runAsync(
+        () => createTestImage(width: 17, height: 29, cache: false),
+      ))!;
+      addTearDown(oldFrame.dispose);
+      addTearDown(freshFrame.dispose);
+      final sizes = <Size>[];
+      Widget show(MangaPage page) => MaterialApp(
+        home: MangaPageImage(page: page, onImageSize: sizes.add),
+      );
+
+      await t.pumpWidget(show(first));
+      old.emit(oldFrame);
+      await t.pump(const Duration(milliseconds: 250));
+      expect(sizes, [const Size(11, 19)]);
+      await t.pumpWidget(show(second));
+      fresh.emit(freshFrame);
+      await t.pump(const Duration(milliseconds: 500));
+      expect(sizes.last, const Size(17, 29));
+      expect(
+        t.widgetList<RawImage>(find.byType(RawImage)).last.image?.width,
+        17,
+      );
+      expect(t.takeException(), isNull);
+      await t.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
   testWidgets('hidden network GIF resumes with refreshed dimensions', (
     tester,
   ) async {

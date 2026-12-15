@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 
 import '../../core/navigation/app_layout_style.dart';
@@ -11,6 +13,7 @@ class FilterStyleTab extends StatelessWidget {
     this.leading,
     this.showDot = false,
     this.maxWidth,
+    this.fitLabelHeight = false,
   });
 
   final String label;
@@ -22,9 +25,21 @@ class FilterStyleTab extends StatelessWidget {
   /// and ellipsizes instead of overflowing.
   final double? maxWidth;
 
+  /// Grow the tab only when an enlarged label needs more vertical room.
+  final bool fitLabelHeight;
+
+  static double _labelHeight(BuildContext context) {
+    final style = DefaultTextStyle.of(context).style;
+    final size = MediaQuery.textScalerOf(context).scale(style.fontSize ?? 14);
+    // Keep the 46dp Material tab at normal sizes and leave room for the
+    // complete scaled line, including the Arabic ascenders and descenders.
+    return math.max(46.0, size * (style.height ?? 1.5) + 8);
+  }
+
   @override
   Widget build(BuildContext context) {
     return Tab(
+      height: fitLabelHeight ? _labelHeight(context) : null,
       child: LayoutBuilder(
         builder: (context, constraints) {
           final cap =
@@ -90,18 +105,27 @@ class FilterStyleTabBar extends StatelessWidget implements PreferredSizeWidget {
     required this.controller,
     required this.tabs,
     this.isScrollable = true,
+    this.isolateFixedStrip = false,
     this.padding,
     this.labelPadding,
     this.indicatorSize,
+    this.selectedColor,
     this.onTap,
   });
 
   final TabController controller;
   final List<Widget> tabs;
   final bool isScrollable;
+
+  /// Opt in for a stretched strip of fixed-height text tabs. Custom,
+  /// scrollable and content-sized tabs keep their intrinsic layout.
+  final bool isolateFixedStrip;
   final EdgeInsetsGeometry? padding;
   final EdgeInsetsGeometry? labelPadding;
   final TabBarIndicatorSize? indicatorSize;
+
+  /// Overrides both the active label and underline for a local surface.
+  final Color? selectedColor;
   final ValueChanged<int>? onTap;
 
   @override
@@ -110,7 +134,7 @@ class FilterStyleTabBar extends StatelessWidget implements PreferredSizeWidget {
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    return TabBar(
+    final bar = TabBar(
       controller: controller,
       isScrollable: isScrollable,
       tabAlignment: !isScrollable
@@ -121,11 +145,36 @@ class FilterStyleTabBar extends StatelessWidget implements PreferredSizeWidget {
       padding: padding,
       labelPadding: labelPadding,
       indicatorSize: indicatorSize,
-      indicatorColor: colors.primary,
-      labelColor: colors.primary,
+      indicatorColor: selectedColor ?? colors.primary,
+      labelColor: selectedColor ?? colors.primary,
       unselectedLabelColor: colors.onSurfaceVariant,
       onTap: onTap,
       tabs: tabs,
+    );
+    if (!isolateFixedStrip ||
+        isScrollable ||
+        tabs.isEmpty ||
+        tabs.any(
+          (tab) =>
+              tab is! FilterStyleTab ||
+              tab.fitLabelHeight ||
+              tab.leading != null ||
+              tab.icon != null,
+        )) {
+      return bar;
+    }
+
+    // Use the Material bar's own height (including its indicator) and
+    // padding. Give animated labels a local build scope and paint boundary
+    // so a swipe does not invalidate the surrounding responsive column.
+    final insets =
+        labelPadding ??
+        TabBarTheme.of(context).labelPadding ??
+        kTabLabelPadding;
+    return SizedBox(
+      height:
+          bar.preferredSize.height + insets.vertical + (padding?.vertical ?? 0),
+      child: RepaintBoundary(child: LayoutBuilder(builder: (_, _) => bar)),
     );
   }
 }

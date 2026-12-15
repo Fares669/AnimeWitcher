@@ -152,7 +152,14 @@ void main() {
       );
       final initialGeneral = tester.widget<SettingsGroup>(general);
       final initialNativeSwitch = latestSwitch(nativeSwitch);
-      await tester.tap(
+      Future<void> tapVisible(Finder target) async {
+        await Scrollable.ensureVisible(tester.element(target), alignment: 0.5);
+        await tester.pumpAndSettle();
+        expect(target.hitTestable(), findsOneWidget);
+        await tester.tap(target);
+      }
+
+      await tapVisible(
         find.descendant(of: witSwitch, matching: find.byType(Switch)),
       );
       await tester.pumpAndSettle();
@@ -182,7 +189,7 @@ void main() {
         of: providerTile,
         matching: find.widgetWithText(ChoiceChip, 'Witanime'),
       );
-      await tester.tap(witChip);
+      await tapVisible(witChip);
       await tester.pumpAndSettle();
 
       expect(container.read(activeProviderProvider), isA<WitanimeProvider>());
@@ -192,7 +199,7 @@ void main() {
       expect(latestSwitch(nativeSwitch).value, isFalse);
       expect(latestSwitch(nativeSwitch).onChanged, isNotNull);
 
-      await tester.tap(
+      await tapVisible(
         find.descendant(
           of: providerTile,
           matching: find.widgetWithText(ChoiceChip, 'AnimeWitcher'),

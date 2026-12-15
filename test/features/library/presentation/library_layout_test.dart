@@ -1,3 +1,14 @@
+import 'package:flutter/services.dart';
+
+import 'dart:io';
+import 'dart:ui' as ui;
+
+import 'package:flutter/rendering.dart';
+import 'package:animewitcher/core/theme/app_theme.dart';
+
+import '../../../support/test_fonts.dart';
+import '../../../support/debug_shots.dart';
+
 import 'dart:collection';
 
 import 'package:animewitcher/core/providers/device_info_provider.dart';
@@ -179,6 +190,59 @@ class _ProjectionLibrary extends Library {
   ) => category == LibraryCategory.watching ? snapshot.rows : const [];
 }
 
+class _EntryCountingLibrary extends Library {
+  int entryReads = 0;
+  int countReads = 0;
+  final List<(LibraryMediaKind?, LibraryCategory?)> entryScope = [];
+
+  @override
+  Map<LibraryMediaKind, Map<LibraryCategory, int?>> categoryCounts({
+    required bool witanimeAnime,
+  }) {
+    countReads++;
+    return super.categoryCounts(witanimeAnime: witanimeAnime);
+  }
+
+  @override
+  Future<void> refreshVisibleFromServer({
+    LibraryCategory? category,
+    LibraryMediaKind? mediaKind,
+  }) async {
+    entryReads++;
+    entryScope.add((mediaKind, category));
+  }
+}
+
+class _ShelfCountProbe extends _EntryCountingLibrary {
+  int? pinnedCount;
+  @override
+  Map<LibraryCategory, int?> categoryCountsFor(
+    LibraryMediaKind kind,
+    Iterable<LibraryCategory> categories,
+  ) => {
+    for (final category in categories)
+      category: category == LibraryCategory.planToWatch ? pinnedCount : 1,
+  };
+}
+
+class _TitleReadCounter extends MultimediaItem {
+  _TitleReadCounter()
+    : super(
+        title: 'Galaxy catalogue sample distant',
+        url: 'https://example.test/galaxy-distant',
+        posterUrl: '',
+        contentType: MultimediaContentType.anime,
+      );
+
+  int reads = 0;
+
+  @override
+  String get title {
+    reads++;
+    return super.title;
+  }
+}
+
 Future<_LibraryStorage> _pump(
   WidgetTester tester, {
   required Size size,
@@ -186,10 +250,12 @@ Future<_LibraryStorage> _pump(
   List<HistoryItem> history = const <HistoryItem>[],
   Map<String, String> strings = const <String, String>{},
   bool? showPageMenuButtons,
+  bool visualAudit = false,
   int extraAnime = 0,
   Map<String, List<MultimediaItem>> extraLists = const {},
   Library Function()? libraryOverride,
   Future<DeviceProfile> Function(Ref)? loadDeviceProfile,
+  ValueNotifier<bool>? routeVisibility,
 }) async {
   final storage =
       _LibraryStorage({
@@ -214,6 +280,42 @@ Future<_LibraryStorage> _pump(
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.resetPhysicalSize);
   addTearDown(tester.view.resetDevicePixelRatio);
+  final theme = visualAudit ? AppTheme.createDarkTheme(null) : null;
+  // Flutter tester forces Ahem on partially specified Material chip labels.
+  // Supply the bundled Arabic typeface for optional screenshots on both arms.
+  final captureTheme = theme != null && debugShotDirectory() != null
+      ? theme.copyWith(
+          chipTheme: theme.chipTheme.copyWith(
+            labelStyle: theme.chipTheme.labelStyle?.copyWith(
+              fontFamily: AppTheme.appFontFamily,
+            ),
+            secondaryLabelStyle: theme.chipTheme.secondaryLabelStyle?.copyWith(
+              fontFamily: AppTheme.appFontFamily,
+            ),
+          ),
+        )
+      : theme;
+  final app = MaterialApp(
+    theme: captureTheme,
+    debugShowCheckedModeBanner: !visualAudit,
+    locale: const Locale('ar'),
+    localizationsDelegates: AppLocalizations.localizationsDelegates,
+    supportedLocales: AppLocalizations.supportedLocales,
+    home: routeVisibility != null
+        ? ValueListenableBuilder<bool>(
+            valueListenable: routeVisibility,
+            builder: (_, visible, child) =>
+                TickerMode(enabled: visible, child: child!),
+            child: const LibraryScreen(),
+          )
+        : showPageMenuButtons == null
+        ? const LibraryScreen()
+        : AppSideMenuScope(
+            open: () {},
+            showPageButtons: showPageMenuButtons,
+            child: const LibraryScreen(),
+          ),
+  );
   await tester.pumpWidget(
     ProviderScope(
       overrides: [
@@ -225,18 +327,12 @@ Future<_LibraryStorage> _pump(
         if (loadDeviceProfile != null)
           deviceProfileProvider.overrideWith(loadDeviceProfile),
       ],
-      child: MaterialApp(
-        locale: const Locale('ar'),
-        localizationsDelegates: AppLocalizations.localizationsDelegates,
-        supportedLocales: AppLocalizations.supportedLocales,
-        home: showPageMenuButtons == null
-            ? const LibraryScreen()
-            : AppSideMenuScope(
-                open: () {},
-                showPageButtons: showPageMenuButtons,
-                child: const LibraryScreen(),
-              ),
-      ),
+      child: visualAudit
+          ? RepaintBoundary(
+              key: const ValueKey('library-visual-root'),
+              child: app,
+            )
+          : app,
     ),
   );
   await tester.pump();
@@ -255,9 +351,1246 @@ final _libraryFixtureDevice =
       _LibraryFixtureDevice.new,
     );
 
+Future<void> captureLibrary(String name, WidgetTester tester) async {
+  final dir = debugShotDirectory();
+  if (dir == null) return;
+  await tester.runAsync(() async {
+    final boundary = tester.renderObject<RenderRepaintBoundary>(
+      find.byKey(const ValueKey('library-visual-root')),
+    );
+    final image = await boundary.toImage(pixelRatio: 2);
+    try {
+      final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
+      File('${dir.path}/$name.png').writeAsBytesSync(
+        bytes!.buffer.asUint8List(bytes.offsetInBytes, bytes.lengthInBytes),
+      );
+    } finally {
+      image.dispose();
+    }
+  });
+}
+
 void main() {
+  setUpAll(() async {
+    if (debugShotDirectory() != null) {
+      final faces = [
+        for (final weight in ['Regular', 'Medium', 'SemiBold', 'Bold'])
+          'assets/fonts/readex_pro/ReadexPro-$weight.ttf',
+      ];
+      await TestFonts.loadFamily(AppTheme.appFontFamily, faces);
+      await TestFonts.loadFamily('MaterialIcons', [
+        TestFonts.materialFont('MaterialIcons-Regular.otf'),
+      ]);
+    }
+  });
+  Future<void> searchFor(WidgetTester tester, String query) async {
+    await tester.enterText(find.byKey(const ValueKey('library-search')), query);
+    await tester.pump(const Duration(milliseconds: 510));
+    await tester.pump();
+  }
+
   testWidgets(
-    'phone Library reads saved shelf sort once per preferences snapshot',
+    'UI629 keyboard clear returns focus to the library search field',
+    (t) async {
+      await _pump(t, size: const Size(320, 720));
+      final field = find.byKey(const ValueKey('library-search'));
+      await searchFor(t, 'berserk');
+      expect(find.text('Berserk').hitTestable(), findsWidgets);
+      final clear = find.byTooltip('مسح').hitTestable();
+      bool inside(Finder parent) {
+        final target = t.element(parent);
+        var contained = false;
+        FocusManager.instance.primaryFocus?.context?.visitAncestorElements((e) {
+          if (e == target) contained = true;
+          return !contained;
+        });
+        return contained;
+      }
+
+      for (var i = 0; i < 12 && !inside(clear); i++) {
+        await t.sendKeyEvent(LogicalKeyboardKey.tab);
+        await t.pump();
+      }
+      expect(inside(clear), isTrue, reason: 'reach the clear control by Tab');
+      await t.sendKeyEvent(LogicalKeyboardKey.enter);
+      await t.pumpAndSettle();
+      expect(t.widget<TextField>(field).controller!.text, isEmpty);
+      expect(
+        inside(field),
+        isTrue,
+        reason: 'the removed button leaves focus at the editor',
+      );
+      await t.testTextInput.receiveAction(TextInputAction.search);
+      await t.pump();
+      expect(find.byKey(const ValueKey('library-search-empty')), findsNothing);
+    },
+  );
+
+  testWidgets('UI630 clearing a no-match screen dismisses the iOS keyboard', (
+    t,
+  ) async {
+    await _pump(t, size: const Size(320, 700));
+    final field = find.byKey(const ValueKey('library-search'));
+    await searchFor(t, 'لا يوجد هذا العنوان');
+    expect(t.testTextInput.isVisible, isTrue);
+    final empty = find.byKey(const ValueKey('library-search-empty'));
+    expect(empty.hitTestable(), findsOneWidget);
+    await t.tap(find.text('مسح البحث').hitTestable());
+    await t.pumpAndSettle();
+    expect(t.widget<TextField>(field).controller!.text, isEmpty);
+    expect(t.testTextInput.isVisible, isFalse);
+    expect(find.text('Berserk').hitTestable(), findsWidgets);
+  }, variant: const TargetPlatformVariant({TargetPlatform.iOS}));
+
+  testWidgets('UI631 selecting a shelf still dismisses the search keyboard', (
+    t,
+  ) async {
+    await _pump(t, size: const Size(390, 820));
+    await searchFor(t, 'berserk');
+    expect(t.testTextInput.isVisible, isTrue);
+    final pinned = find.byKey(const ValueKey('library-list-tab-pinned'));
+    await t.ensureVisible(pinned);
+    await t.pumpAndSettle();
+    await t.tap(pinned.hitTestable());
+    await t.pumpAndSettle();
+    expect(t.testTextInput.isVisible, isFalse);
+    expect(find.text('Dandadan').hitTestable(), findsWidgets);
+    expect(
+      find.byKey(const ValueKey('library-grid-manga-search')),
+      findsNothing,
+    );
+  });
+
+  testWidgets('UI658 a pending Library search does not hydrate a hidden page', (
+    t,
+  ) async {
+    final visible = ValueNotifier(true);
+    addTearDown(visible.dispose);
+    final distant = _TitleReadCounter();
+    await _pump(
+      t,
+      size: const Size(390, 844),
+      kind: 'anime',
+      routeVisibility: visible,
+      extraLists: {
+        'favorite': [distant],
+      },
+    );
+    final input = find.byKey(const ValueKey('library-search'));
+    await t.enterText(input, 'galaxy catalogue');
+    await t.pump();
+    visible.value = false;
+    await t.pump();
+    distant.reads = 0;
+    await t.pump(const Duration(milliseconds: 600));
+    await t.pump();
+    expect(
+      distant.reads,
+      0,
+      reason: 'normalized titles should not be read while hidden',
+    );
+    visible.value = true;
+    await t.pumpAndSettle();
+    expect(find.text(distant.title).hitTestable(), findsWidgets);
+  });
+
+  testWidgets('UI659 native Search submits before the debounce expires', (
+    t,
+  ) async {
+    await _pump(t, size: const Size(390, 820));
+    final field = find.byKey(const ValueKey('library-search'));
+    await t.enterText(field, 'berserk');
+    await t.pump(const Duration(milliseconds: 45));
+    final search = find.byKey(const ValueKey('library-grid-manga-search'));
+    expect(search, findsNothing);
+    await t.testTextInput.receiveAction(TextInputAction.search);
+    await t.pump();
+    expect(search.hitTestable(), findsOneWidget);
+    expect(find.text('Berserk').hitTestable(), findsWidgets);
+    expect(t.testTextInput.isVisible, isFalse);
+  });
+
+  testWidgets(
+    'UI660 changing sort while typing applies the final preference to the first result',
+    (t) async {
+      final older = _item('Orbit before', year: 1991);
+      final newer = _item('Orbit after', year: 2020);
+      await _pump(
+        t,
+        size: const Size(390, 844),
+        kind: 'anime',
+        extraLists: {
+          'favorite': [older, newer],
+        },
+      );
+      final field = find.byKey(const ValueKey('library-search'));
+      await t.enterText(field, 'orbit');
+      await t.pump();
+      await t.tap(find.byKey(const ValueKey('library-filter')));
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 220));
+      await t.tap(find.widgetWithText(ChoiceChip, 'السنة').hitTestable());
+      await t.pumpAndSettle();
+      await t.tapAt(const Offset(194, 16));
+      await t.pumpAndSettle();
+      final grid = find.byKey(const ValueKey('library-grid-anime-search'));
+      expect(t.widget<LibraryItemsGrid>(grid).items, [newer, older]);
+      expect(t.widget<TextField>(field).controller!.text, 'orbit');
+    },
+  );
+
+  testWidgets(
+    'UI674 a desktop shelf explicitly hidden while active remains reachable until leaving it',
+    (t) async {
+      await _pump(t, size: const Size(1400, 900), kind: 'manga');
+      final current = find.byKey(const ValueKey('library-side-manga-watching'));
+      final alternative = find.byKey(
+        const ValueKey('library-side-manga-pinned'),
+      );
+      expect(t.widget<LibrarySideRow>(current).selected, isTrue);
+      await t.tap(
+        find.byKey(const ValueKey('library-side-filter')).hitTestable(),
+      );
+      await t.pumpAndSettle();
+      await t.tap(
+        find.byKey(const ValueKey('library-filter-watching')).hitTestable(),
+      );
+      await t.pumpAndSettle();
+      await t.sendKeyEvent(LogicalKeyboardKey.escape);
+      await t.pumpAndSettle();
+      expect(current.hitTestable(), findsOneWidget);
+      await t.ensureVisible(alternative);
+      await t.tap(alternative.hitTestable());
+      await t.pumpAndSettle();
+      expect(current, findsNothing);
+      expect(find.text('Dandadan').hitTestable(), findsWidgets);
+    },
+  );
+
+  testWidgets(
+    'UI675 a chosen phone shelf remains the active desktop shelf after resize',
+    (t) async {
+      await _pump(t, size: const Size(390, 844));
+      final pinned = find.byKey(const ValueKey('library-list-tab-pinned'));
+      await t.ensureVisible(pinned);
+      await t.pumpAndSettle();
+      await t.tap(pinned.hitTestable());
+      await t.pumpAndSettle();
+      expect(find.text('Dandadan').hitTestable(), findsWidgets);
+      t.view.physicalSize = const Size(1400, 900);
+      await t.pumpAndSettle();
+      final row = find.byKey(const ValueKey('library-side-manga-pinned'));
+      expect(t.widget<LibrarySideRow>(row).selected, isTrue);
+      expect(find.text('Dandadan').hitTestable(), findsWidgets);
+    },
+  );
+
+  testWidgets(
+    'UI676 hide-empty keeps an unknown shelf and removes it once a zero is confirmed',
+    (t) async {
+      final lib = _ShelfCountProbe();
+      await _pump(
+        t,
+        size: const Size(390, 844),
+        libraryOverride: () => lib,
+        strings: const {'library_shelves_hide_empty': 'true'},
+      );
+      final shelf = find.byKey(const ValueKey('library-list-tab-pinned'));
+      await t.ensureVisible(shelf);
+      await t.pumpAndSettle();
+      expect(shelf.hitTestable(), findsOneWidget);
+      expect(
+        find.descendant(of: shelf, matching: find.textContaining(' 0')),
+        findsNothing,
+      );
+      lib.pinnedCount = 0;
+      lib.refresh();
+      await t.pumpAndSettle();
+      expect(shelf, findsNothing);
+      expect(find.text('Berserk').hitTestable(), findsWidgets);
+    },
+  );
+
+  testWidgets(
+    'UI677 a desktop filter keyboard dismissal restores its exact opener',
+    (t) async {
+      final storage = await _pump(t, size: const Size(1400, 900));
+      final button = find.byKey(const ValueKey('library-side-filter'));
+      final target = t.element(button);
+      bool insideButton() {
+        var contained = false;
+        FocusManager.instance.primaryFocus?.context?.visitAncestorElements((e) {
+          if (e == target) contained = true;
+          return !contained;
+        });
+        return contained;
+      }
+
+      for (var i = 0; i < 20 && !insideButton(); i++) {
+        await t.sendKeyEvent(LogicalKeyboardKey.tab);
+        await t.pump();
+      }
+      expect(insideButton(), isTrue);
+      final before = FocusManager.instance.primaryFocus;
+      await t.sendKeyEvent(LogicalKeyboardKey.enter);
+      await t.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('library-filter-sheet')),
+        findsOneWidget,
+      );
+      await t.sendKeyEvent(LogicalKeyboardKey.escape);
+      await t.pumpAndSettle();
+      expect(find.byKey(const ValueKey('library-filter-sheet')), findsNothing);
+      expect(FocusManager.instance.primaryFocus, same(before));
+      expect(storage.strings['library_shelves_hidden'], isNull);
+    },
+  );
+
+  testWidgets(
+    'UI678 changing desktop filter display preferences does not reread catalogue counts',
+    (t) async {
+      final storage = await _pump(t, size: const Size(1400, 900));
+      await t.tap(
+        find.byKey(const ValueKey('library-side-filter')).hitTestable(),
+      );
+      await t.pumpAndSettle();
+      final previous = storage.countReads;
+      await t.tap(
+        find.byKey(const ValueKey('library-filter-hide-empty')).hitTestable(),
+      );
+      await t.pumpAndSettle();
+      expect(storage.strings['library_shelves_hide_empty'], 'true');
+      expect(storage.countReads, previous);
+      await t.tap(find.widgetWithText(ChoiceChip, 'السنة').hitTestable());
+      await t.pumpAndSettle();
+      expect(storage.strings['library_shelves_sort'], 'year');
+      expect(storage.countReads, previous);
+      await t.sendKeyEvent(LogicalKeyboardKey.escape);
+      await t.pumpAndSettle();
+      expect(find.text('Vagabond').hitTestable(), findsWidgets);
+    },
+  );
+
+  testWidgets(
+    'UI699 Library switches between two separately retained shelf scroll positions',
+    (t) async {
+      await _pump(
+        t,
+        size: const Size(390, 844),
+        kind: 'anime',
+        extraAnime: 75,
+        extraLists: {
+          'pinned': [
+            for (var index = 0; index < 70; index++)
+              _item('Pinned fixture $index'),
+          ],
+        },
+      );
+      final watching = find.byKey(const ValueKey('library-list-tab-watching'));
+      final pinned = find.byKey(const ValueKey('library-list-tab-pinned'));
+      Finder grid(String shelf) =>
+          find.byKey(ValueKey('library-grid-anime-$shelf'));
+      ScrollPosition position(String shelf) => t
+          .state<ScrollableState>(
+            find.descendant(of: grid(shelf), matching: find.byType(Scrollable)),
+          )
+          .position;
+      await t.drag(grid('watching').hitTestable(), const Offset(0, -420));
+      await t.pumpAndSettle();
+      final first = position('watching').pixels;
+      expect(first, greaterThan(250));
+      await t.ensureVisible(pinned);
+      await t.tap(pinned.hitTestable());
+      await t.pumpAndSettle();
+      expect(position('pinned').pixels, 0);
+      await t.drag(grid('pinned').hitTestable(), const Offset(0, -650));
+      await t.pumpAndSettle();
+      final second = position('pinned').pixels;
+      expect(second, greaterThan(first));
+      await t.ensureVisible(watching);
+      await t.tap(watching.hitTestable());
+      await t.pumpAndSettle();
+      expect(position('watching').pixels, closeTo(first, 1));
+      await t.ensureVisible(pinned);
+      await t.tap(pinned.hitTestable());
+      await t.pumpAndSettle();
+      expect(position('pinned').pixels, closeTo(second, 1));
+    },
+  );
+
+  testWidgets('UI595 first activation loads a prebuilt hidden Library once', (
+    t,
+  ) async {
+    final visible = ValueNotifier(false);
+    addTearDown(visible.dispose);
+    final library = _EntryCountingLibrary();
+    await _pump(
+      t,
+      size: const Size(390, 844),
+      kind: 'anime',
+      libraryOverride: () => library,
+      routeVisibility: visible,
+    );
+    final container = ProviderScope.containerOf(
+      t.element(find.byType(LibraryScreen)),
+    );
+    final recent = container.read(watchHistoryProvider.notifier) as _History;
+    expect(library.entryReads, 0);
+    expect(recent.serverRefreshes, 0);
+    visible.value = true;
+    await t.pumpAndSettle();
+    expect(library.entryScope, [
+      (LibraryMediaKind.anime, LibraryCategory.watching),
+    ]);
+    expect(recent.serverRefreshes, 1);
+    visible.value = false;
+    await t.pumpAndSettle();
+    visible.value = true;
+    await t.pumpAndSettle();
+    expect(library.entryReads, 1);
+  });
+
+  testWidgets('a warm wide Library does not recount on visibility alone', (
+    t,
+  ) async {
+    final visible = ValueNotifier(false);
+    addTearDown(visible.dispose);
+    final library = _EntryCountingLibrary();
+    await _pump(
+      t,
+      size: const Size(1280, 860),
+      kind: 'anime',
+      libraryOverride: () => library,
+      routeVisibility: visible,
+    );
+    expect(library.entryReads, 0);
+    visible.value = true;
+    await t.pumpAndSettle();
+    expect(library.entryReads, 1);
+    final reads = library.countReads;
+    expect(reads, greaterThan(0));
+    visible.value = false;
+    await t.pumpAndSettle();
+    visible.value = true;
+    await t.pumpAndSettle();
+    expect(library.entryReads, 1);
+    expect(library.countReads, reads);
+  });
+
+  testWidgets(
+    'UI596 wide-to-phone transition does not refetch the already open shelf',
+    (t) async {
+      final library = _EntryCountingLibrary();
+      await _pump(
+        t,
+        size: const Size(1200, 900),
+        libraryOverride: () => library,
+      );
+      await t.pumpAndSettle();
+      expect(library.entryReads, 1);
+      t.view.physicalSize = const Size(390, 844);
+      await t.pumpAndSettle();
+      expect(find.byType(LibraryPhoneShelves), findsOneWidget);
+      expect(library.entryReads, 1);
+    },
+  );
+
+  testWidgets(
+    'UI597 narrowing Library closes the obsolete desktop dialog only',
+    (t) async {
+      await _pump(t, size: const Size(1200, 900));
+      await t.tap(
+        find.byKey(const ValueKey('library-side-filter')).hitTestable(),
+      );
+      await t.pumpAndSettle();
+      expect(find.byType(Dialog), findsOneWidget);
+      t.view.physicalSize = const Size(390, 844);
+      await t.pumpAndSettle();
+      expect(find.byType(Dialog), findsNothing);
+      final handsetFilter = find
+          .byKey(const ValueKey('library-filter'))
+          .hitTestable();
+      expect(handsetFilter, findsOneWidget);
+      await t.tap(handsetFilter);
+      await t.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('library-filter-sheet')),
+        findsOneWidget,
+      );
+      expect(t.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'UI598 a different query starts at the top of a large Library result',
+    (t) async {
+      await _pump(
+        t,
+        size: const Size(390, 720),
+        kind: 'anime',
+        extraLists: {
+          'favorite': [
+            for (var i = 0; i < 24; i++) _item('Atlas result $i'),
+            for (var i = 0; i < 24; i++) _item('Nebula result $i'),
+          ],
+        },
+      );
+      final results = find.byKey(const ValueKey('library-grid-anime-search'));
+      final scroll = find.descendant(
+        of: results,
+        matching: find.byType(Scrollable),
+      );
+      await searchFor(t, 'Atlas');
+      final first = t.state<ScrollableState>(scroll).position;
+      expect(first.maxScrollExtent, greaterThan(800));
+      first.jumpTo(650);
+      await t.pump();
+      // Case variants normalize to the same words and keep the current view.
+      await searchFor(t, 'ATLAS');
+      expect(t.state<ScrollableState>(scroll).position.pixels, 650);
+      await searchFor(t, 'Nebula');
+      expect(t.state<ScrollableState>(scroll).position.pixels, 0);
+      expect(find.text('Nebula result 0').hitTestable(), findsWidgets);
+    },
+  );
+
+  testWidgets(
+    'UI599 tapping a shelf intentionally leaves search and shows its contents',
+    (t) async {
+      final shows = _item('The Pilgrim');
+      await _pump(
+        t,
+        size: const Size(390, 844),
+        kind: 'anime',
+        extraLists: {
+          'pinned': [shows],
+        },
+      );
+      await searchFor(t, 'Frieren');
+      expect(
+        find.byKey(const ValueKey('library-grid-anime-search')),
+        findsOneWidget,
+      );
+      final pinned = find.byKey(const ValueKey('library-list-tab-pinned'));
+      await t.ensureVisible(pinned);
+      await t.tap(pinned.hitTestable());
+      await t.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('library-grid-anime-search')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('library-grid-anime-pinned')),
+        findsOneWidget,
+      );
+      expect(find.text(shows.title).hitTestable(), findsWidgets);
+      expect(
+        t.widget<EditableText>(find.byType(EditableText)).controller.text,
+        isEmpty,
+      );
+    },
+  );
+
+  testWidgets(
+    'UI600 partial library search does not claim to cover unloaded titles',
+    (t) async {
+      await _pump(t, size: const Size(390, 844), kind: 'anime', extraAnime: 62);
+      await searchFor(t, 'title not in the fixture');
+      expect(find.text('لا توجد نتائج في العناصر المحمّلة'), findsOneWidget);
+      expect(find.text('لا توجد نتائج'), findsNothing);
+      final coverage = find.text(
+        'قد تجد عناوين أخرى بعد فتح إحدى القوائم وتحميل المزيد.',
+      );
+      expect(coverage, findsOneWidget);
+      await searchFor(t, 'Frieren');
+      expect(find.text('Frieren').hitTestable(), findsWidgets);
+      expect(coverage, findsOneWidget);
+    },
+  );
+
+  testWidgets('UI605 more results show both an action and the loaded count', (
+    t,
+  ) async {
+    t.view.physicalSize = const Size(390, 400);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    var requests = 0;
+    await t.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: LibraryItemsGrid(
+            items: [for (var i = 0; i < 6; i++) _item('Known poster $i')],
+            totalCount: 9,
+            hasMore: true,
+            onLoadMore: () async {
+              requests++;
+            },
+          ),
+        ),
+      ),
+    );
+    final footer = find.byKey(const ValueKey('library-lazy-loading-0'));
+    await t.scrollUntilVisible(footer, 150);
+    final action = find.descendant(
+      of: footer,
+      matching: find.byType(TextButton),
+    );
+    await Scrollable.ensureVisible(t.element(action), alignment: .5);
+    await t.pumpAndSettle();
+    expect(action, findsOneWidget);
+    expect(
+      find.descendant(of: action, matching: find.text('تحميل المزيد')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: action, matching: find.text('6 / 9')),
+      findsOneWidget,
+    );
+    final before = requests;
+    await t.tap(action);
+    await t.pump();
+    expect(requests, before + 1);
+  });
+
+  testWidgets(
+    'UI606 typed dashes and slashes do not require the exact title punctuation',
+    (t) async {
+      await _pump(
+        t,
+        size: const Size(390, 844),
+        kind: 'anime',
+        extraLists: {
+          'favorite': [_item('One Punch Man')],
+        },
+      );
+      await searchFor(t, 'one–punch / man');
+      final actual = t.widget<LibraryItemsGrid>(
+        find.byKey(const ValueKey('library-grid-anime-search')),
+      );
+      expect(actual.items.single.title, 'One Punch Man');
+    },
+  );
+
+  testWidgets(
+    'UI607 bidi display controls do not interrupt Arabic title lookup',
+    (t) async {
+      const displayed = 'المغ\u200fامرة الكبرى';
+      await _pump(
+        t,
+        size: const Size(390, 844),
+        kind: 'anime',
+        extraLists: {
+          'favorite': [_item(displayed)],
+        },
+      );
+      await searchFor(t, 'المغامرة الكبرى');
+      final actual = t.widget<LibraryItemsGrid>(
+        find.byKey(const ValueKey('library-grid-anime-search')),
+      );
+      expect(actual.items.single.title, displayed);
+    },
+  );
+
+  testWidgets(
+    'UI608 refinements do not renormalize an already indexed offscreen title',
+    (t) async {
+      final distant = _TitleReadCounter();
+      await _pump(
+        t,
+        size: const Size(390, 560),
+        kind: 'anime',
+        extraLists: {
+          'favorite': [
+            _item('Galaxy focused match'),
+            for (var i = 0; i < 24; i++) _item('Galaxy filler $i'),
+            distant,
+          ],
+        },
+      );
+      distant.reads = 0;
+      await searchFor(t, 'galaxy');
+      final finder = find.byKey(const ValueKey('library-grid-anime-search'));
+      expect(t.widget<LibraryItemsGrid>(finder).items, contains(distant));
+      expect(
+        find.text('Galaxy catalogue sample distant').hitTestable(),
+        findsNothing,
+      );
+      expect(distant.reads, greaterThan(0));
+      distant.reads = 0;
+      await searchFor(t, 'galaxy focused');
+      expect(
+        t.widget<LibraryItemsGrid>(finder).items.single.title,
+        'Galaxy focused match',
+      );
+      expect(distant.reads, 0);
+    },
+  );
+
+  testWidgets(
+    'UI551 Arabic title search finds vocalized alif and yeh variants without changing the displayed name',
+    (tester) async {
+      const title = 'أُسْطُورَةُ الهُدَى';
+      await _pump(
+        tester,
+        size: const Size(390, 844),
+        kind: 'anime',
+        extraLists: {
+          'watching': [_item(title)],
+        },
+      );
+      await searchFor(tester, 'اسطورة الهدي');
+      expect(find.text(title).hitTestable(), findsWidgets);
+      expect(find.text('Frieren'), findsNothing);
+      expect(find.byKey(const ValueKey('library-search-empty')), findsNothing);
+    },
+  );
+
+  testWidgets('UI552 Arabic keyboard numbers find a title with Latin digits', (
+    tester,
+  ) async {
+    const title = 'الموسم 12';
+    await _pump(
+      tester,
+      size: const Size(390, 844),
+      kind: 'anime',
+      extraLists: {
+        'watching': [_item(title), _item('الموسم 11')],
+      },
+    );
+    await searchFor(tester, 'الموسم ١٢');
+    expect(find.text(title).hitTestable(), findsWidgets);
+    expect(find.text('الموسم 11'), findsNothing);
+  });
+
+  testWidgets(
+    'UI553 pasted Persian keyboard numbers match Android title data but preserve title glyphs',
+    (tester) async {
+      const title = 'موسم ۱۲';
+      await _pump(
+        tester,
+        size: const Size(390, 844),
+        kind: 'anime',
+        extraLists: {
+          'watching': [_item(title), _item('موسم ۱۲۳')],
+        },
+      );
+      await searchFor(tester, 'موسم 12');
+      expect(find.text(title).hitTestable(), findsWidgets);
+      expect(find.byKey(const ValueKey('library-search-empty')), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'UI554 typing decoration only does not replace the current shelf with a global result grid',
+    (tester) async {
+      await _pump(
+        tester,
+        size: const Size(390, 844),
+        kind: 'anime',
+        extraLists: {
+          'pinned': [_item('Only in favorites')],
+        },
+      );
+      await searchFor(tester, '  ـــَ ْ ');
+      expect(
+        find.byKey(const ValueKey('library-grid-anime-search')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('library-grid-anime-watching')),
+        findsOneWidget,
+      );
+      expect(find.text('Frieren').hitTestable(), findsWidgets);
+      expect(find.text('Only in favorites'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'UI555 clearing from the result body returns to the selected shelf without a settings detour',
+    (tester) async {
+      await _pump(tester, size: const Size(360, 780), visualAudit: true);
+      await searchFor(tester, 'no matching title');
+      await captureLibrary('ui555-library-search-no-results', tester);
+      final clear = find.text('مسح البحث').hitTestable();
+      expect(clear, findsOneWidget);
+      await tester.tap(clear);
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('library-grid-manga-watching')),
+        findsOneWidget,
+      );
+      expect(find.text('Berserk').hitTestable(), findsWidgets);
+      expect(find.byKey(const ValueKey('library-filter-sheet')), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'UI556 rapid activation of the filter does not stack a second sheet',
+    (tester) async {
+      await _pump(tester, size: const Size(390, 844));
+      final filter = tester.widget<IconButton>(
+        find.byKey(const ValueKey('library-filter')),
+      );
+      filter.onPressed!();
+      filter.onPressed!();
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('library-filter-sheet')),
+        findsOneWidget,
+      );
+      final route = tester.element(
+        find.byKey(const ValueKey('library-filter-sheet')),
+      );
+      Navigator.of(route).pop();
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('library-filter-sheet')), findsNothing);
+      expect(find.text('Vagabond').hitTestable(), findsWidgets);
+    },
+  );
+
+  testWidgets(
+    'UI557 no-match search message is discoverable with the accessible action and a live region',
+    (tester) async {
+      await _pump(tester, size: const Size(320, 680));
+      final handle = tester.ensureSemantics();
+      try {
+        await searchFor(tester, 'nothing');
+        final empty = find.byKey(const ValueKey('library-search-empty'));
+        expect(tester.getSemantics(empty).flagsCollection.isLiveRegion, isTrue);
+        expect(find.text('مسح البحث').hitTestable(), findsOneWidget);
+      } finally {
+        handle.dispose();
+      }
+    },
+  );
+
+  testWidgets(
+    'UI558 search input containing actual zero is not mistaken for an empty query',
+    (tester) async {
+      await _pump(
+        tester,
+        size: const Size(390, 844),
+        kind: 'anime',
+        extraLists: {
+          'watching': [_item('الحلقة 0'), _item('الحلقة 1')],
+        },
+      );
+      await searchFor(tester, '٠');
+      expect(
+        find.byKey(const ValueKey('library-grid-anime-search')),
+        findsOneWidget,
+      );
+      expect(find.text('الحلقة 0').hitTestable(), findsWidgets);
+      expect(find.text('الحلقة 1'), findsNothing);
+    },
+  );
+
+  testWidgets('UI568 tablet shelf menu clears asymmetric safe edges', (
+    tester,
+  ) async {
+    tester.view.padding = const FakeViewPadding(top: 28, left: 47, right: 33);
+    addTearDown(tester.view.resetPadding);
+    await _pump(
+      tester,
+      size: const Size(1024, 768),
+      kind: 'manga',
+      showPageMenuButtons: true,
+    );
+    final menu = find
+        .byKey(const ValueKey('app-side-menu-button'))
+        .hitTestable();
+    final list = find.byKey(const ValueKey('library-side-list'));
+    final title = find.byKey(const ValueKey('library-pane-title'));
+    expect(menu, findsOneWidget);
+    expect(tester.getTopLeft(menu).dx, greaterThanOrEqualTo(47));
+    expect(tester.getTopLeft(menu).dy, greaterThanOrEqualTo(28));
+    expect(tester.getTopLeft(list).dy, greaterThanOrEqualTo(28));
+    expect(tester.getTopRight(title).dx, lessThanOrEqualTo(1024 - 33));
+    expect(find.text('Berserk').hitTestable(), findsWidgets);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
+  testWidgets(
+    'UI569 a second desktop filter activation cannot leave another dialog behind',
+    (tester) async {
+      await _pump(tester, size: const Size(1400, 900));
+      final filter = tester.widget<IconButton>(
+        find.byKey(const ValueKey('library-side-filter')),
+      );
+      filter.onPressed!();
+      filter.onPressed!();
+      await tester.pumpAndSettle();
+      final panel = find
+          .byKey(const ValueKey('library-filter-sheet'))
+          .hitTestable();
+      expect(panel, findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(find.byType(Dialog), findsNothing);
+      expect(find.text('Berserk').hitTestable(), findsWidgets);
+    },
+  );
+
+  testWidgets(
+    'UI571 desktop library keeps a sort that was changed in its narrow layout',
+    (tester) async {
+      await _pump(tester, size: const Size(390, 844));
+      await tester.tap(find.byKey(const ValueKey('library-filter')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('السنة'));
+      await tester.pumpAndSettle();
+      Navigator.of(
+        tester.element(find.byKey(const ValueKey('library-filter-sheet'))),
+      ).pop();
+      await tester.pumpAndSettle();
+      tester.view.physicalSize = const Size(1200, 900);
+      await tester.pumpAndSettle();
+      final grid = tester.widget<LibraryItemsGrid>(
+        find.byType(LibraryItemsGrid),
+      );
+      expect(
+        grid.items.map((item) => item.title),
+        orderedEquals(['Vagabond', 'Berserk']),
+      );
+    },
+  );
+
+  testWidgets(
+    'UI572 tablet library applies hide-empty without reopening after resize',
+    (tester) async {
+      await _pump(tester, size: const Size(390, 844));
+      await tester.tap(find.byKey(const ValueKey('library-filter')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('library-filter-hide-empty')));
+      await tester.pumpAndSettle();
+      Navigator.of(
+        tester.element(find.byKey(const ValueKey('library-filter-sheet'))),
+      ).pop();
+      await tester.pumpAndSettle();
+      tester.view.physicalSize = const Size(1200, 900);
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('library-side-manga-completed')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('library-side-manga-watching')).hitTestable(),
+        findsOneWidget,
+      );
+    },
+  );
+
+  testWidgets(
+    'UI573 resizing with the old mobile filter open restores usable wide shelf controls',
+    (tester) async {
+      await _pump(tester, size: const Size(390, 844));
+      await tester.tap(find.byKey(const ValueKey('library-filter')));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('library-filter-sheet')),
+        findsOneWidget,
+      );
+      tester.view.physicalSize = const Size(1200, 900);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('library-filter-sheet')), findsNothing);
+      final filter = find
+          .byKey(const ValueKey('library-side-filter'))
+          .hitTestable();
+      expect(filter, findsOneWidget);
+      await tester.tap(filter);
+      await tester.pumpAndSettle();
+      expect(find.byType(Dialog), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'UI579 a hidden Recent shelf skips the handset history startup read',
+    (tester) async {
+      await _pump(
+        tester,
+        size: const Size(390, 844),
+        kind: 'anime',
+        strings: const {'library_shelves_hidden': 'recent'},
+      );
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(LibraryPhoneShelves)),
+      );
+      final history = container.read(watchHistoryProvider.notifier) as _History;
+      expect(history.serverRefreshes, 0);
+      expect(
+        find.byKey(const ValueKey('library-list-tab-recent')),
+        findsNothing,
+      );
+      expect(find.text('Frieren').hitTestable(), findsWidgets);
+    },
+  );
+
+  testWidgets(
+    'UI580 opting back into Recent starts one deferred refresh and subsequent filter choices do not restart it',
+    (tester) async {
+      await _pump(
+        tester,
+        size: const Size(390, 844),
+        kind: 'anime',
+        strings: const {'library_shelves_hidden': 'recent'},
+      );
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(LibraryPhoneShelves)),
+      );
+      final history = container.read(watchHistoryProvider.notifier) as _History;
+      final initial = history.serverRefreshes;
+      await tester.tap(find.byKey(const ValueKey('library-filter')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('library-filter-recent')));
+      await tester.pumpAndSettle();
+      expect(history.serverRefreshes - initial, 1);
+      await tester.tap(find.text('السنة'));
+      await tester.pumpAndSettle();
+      expect(history.serverRefreshes - initial, 1);
+      expect(
+        find.byKey(
+          const ValueKey('library-list-tab-recent'),
+          skipOffstage: false,
+        ),
+        findsOneWidget,
+      );
+    },
+  );
+
+  testWidgets(
+    'UI581 desktop Library does not scan progress snapshots for a hidden Recent shelf',
+    (tester) async {
+      await _pump(
+        tester,
+        size: const Size(1400, 900),
+        kind: 'anime',
+        strings: const {'library_shelves_hidden': 'recent'},
+      );
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(LibraryScreen)),
+      );
+      final recent = container.read(watchHistoryProvider.notifier) as _History;
+      final updated = _CountedHistorySnapshot([
+        for (var i = 0; i < 32; i++)
+          HistoryItem(
+            item: _item('History $i'),
+            timestamp: i,
+            position: 100,
+            duration: 200,
+          ),
+      ]);
+      recent.publishReadOnlySnapshot(updated);
+      await tester.pump();
+      expect(updated.reads, 0);
+      expect(find.byKey(const ValueKey('library-side-recent')), findsNothing);
+      expect(
+        find.byKey(const ValueKey('library-side-anime-watching')).hitTestable(),
+        findsOneWidget,
+      );
+    },
+  );
+
+  // Drive the real phone Library controls; storage and account are local fixtures.
+  testWidgets('UI035 a pending search cannot bleed into a different section', (
+    tester,
+  ) async {
+    await _pump(tester, size: const Size(390, 844), kind: 'anime');
+    await tester.enterText(
+      find.byKey(const ValueKey('library-search')),
+      'not-a-manga',
+    );
+    await tester.tap(find.byKey(const ValueKey('library-filter')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 280));
+    await tester.tap(find.byKey(const ValueKey('library-section-manga')));
+    await tester.pumpAndSettle();
+    await tester.tapAt(const Offset(194, 16));
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 550));
+    expect(
+      tester
+          .widget<TextField>(find.byKey(const ValueKey('library-search')))
+          .controller!
+          .text,
+      '',
+    );
+    expect(find.text('Berserk'), findsWidgets);
+    expect(find.byKey(const ValueKey('library-search-empty')), findsNothing);
+  });
+  testWidgets('UI036 a typed query can be cleared before its debounce fires', (
+    tester,
+  ) async {
+    await _pump(tester, size: const Size(390, 844));
+    await tester.enterText(
+      find.byKey(const ValueKey('library-search')),
+      'wrong',
+    );
+    await tester.pump();
+    await tester.tap(find.byTooltip('مسح'));
+    await tester.pump(const Duration(milliseconds: 550));
+    expect(find.text('Berserk'), findsWidgets);
+    expect(find.byKey(const ValueKey('library-search-empty')), findsNothing);
+    expect(find.byTooltip('مسح'), findsNothing);
+  });
+  testWidgets(
+    'UI150 desktop library media groups have independent semantic headings',
+    (t) async {
+      await _pump(t, size: const Size(1400, 900), kind: 'anime');
+      final side = find.byKey(const ValueKey('library-side-list'));
+      for (final label in ['أنمي', 'مانجا', 'الشخصيات']) {
+        final title = find.descendant(of: side, matching: find.text(label));
+        await t.ensureVisible(title);
+        await t.pumpAndSettle();
+        expect(
+          t.getSemantics(title).flagsCollection.isHeader,
+          isTrue,
+          reason: label,
+        );
+      }
+    },
+  );
+  testWidgets(
+    'UI151 Tab and Enter open a different library shelf without a pointer',
+    (t) async {
+      await _pump(t, size: const Size(1400, 900), kind: 'anime');
+      expect(find.text('Frieren'), findsWidgets);
+      const desired = ValueKey('library-side-manga-pinned');
+      bool focused() =>
+          FocusManager.instance.primaryFocus?.context
+              ?.findAncestorWidgetOfExactType<LibrarySideRow>()
+              ?.key ==
+          desired;
+      for (var i = 0; i < 60 && !focused(); i++) {
+        await t.sendKeyEvent(LogicalKeyboardKey.tab);
+        await t.pump();
+      }
+      expect(
+        focused(),
+        isTrue,
+        reason: 'The Manga favorites shelf must be reachable by keyboard.',
+      );
+      await t.sendKeyEvent(LogicalKeyboardKey.enter);
+      await t.pumpAndSettle();
+      expect(find.text('Dandadan'), findsWidgets);
+      expect(find.text('Frieren'), findsNothing);
+    },
+  );
+  testWidgets(
+    'UI037 favorite characters never display an ineffective shelves search',
+    (tester) async {
+      await _pump(tester, size: const Size(390, 844));
+      await tester.tap(find.byKey(const ValueKey('library-filter')));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey('library-section-characters')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tapAt(const Offset(194, 12));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('library-characters')), findsOneWidget);
+      expect(find.byKey(const ValueKey('library-search')), findsNothing);
+      expect(
+        find.byKey(const ValueKey('library-list-tab-characters')),
+        findsOneWidget,
+      );
+    },
+  );
+  testWidgets(
+    'UI038 hidden shelves explain their absence and can be restored in place',
+    (tester) async {
+      final hidden = [
+        'recent',
+        ...LibraryCategory.values.map((c) => c.storageKey),
+      ].join(',');
+      await _pump(
+        tester,
+        size: const Size(390, 844),
+        visualAudit: true,
+        strings: {'library_shelves_hidden': hidden},
+      );
+      await tester.pumpAndSettle();
+      await captureLibrary('library-hidden-shelves', tester);
+      await tester.tap(find.widgetWithText(OutlinedButton, 'تعديل التصفية'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('library-filter-watching')));
+      await tester.pumpAndSettle();
+      await tester.tapAt(const Offset(194, 12));
+      await tester.pumpAndSettle();
+      expect(find.text('Berserk'), findsWidgets);
+    },
+  );
+  testWidgets(
+    'UI039 characters do not offer a hide-empty control that affects other shelves',
+    (tester) async {
+      await _pump(tester, size: const Size(390, 844));
+      await tester.tap(find.byKey(const ValueKey('library-filter')));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey('library-section-characters')),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('library-filter-hide-empty')),
+        findsNothing,
+      );
+      await tester.tap(find.byKey(const ValueKey('library-section-manga')));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('library-filter-hide-empty')),
+        findsOneWidget,
+      );
+    },
+  );
+  testWidgets(
+    'UI040 readers can navigate the section, lists and sort headings',
+    (tester) async {
+      await _pump(tester, size: const Size(390, 844));
+      await tester.tap(find.byKey(const ValueKey('library-filter')));
+      await tester.pumpAndSettle();
+      for (final label in ['القسم', 'القوائم الظاهرة', 'الترتيب']) {
+        expect(
+          tester.getSemantics(find.text(label)).flagsCollection.isHeader,
+          isTrue,
+          reason: label,
+        );
+      }
+    },
+  );
+  testWidgets(
+    'UI041 list visibility is conveyed by a checkmark as well as color',
+    (tester) async {
+      await _pump(tester, size: const Size(390, 844), visualAudit: true);
+      await tester.tap(find.byKey(const ValueKey('library-filter')));
+      await tester.pumpAndSettle();
+      await captureLibrary('library-filter', tester);
+      final chip = find.byKey(const ValueKey('library-filter-watching'));
+      expect(tester.widget<FilterChip>(chip).showCheckmark, isTrue);
+      expect(tester.widget<FilterChip>(chip).selected, isTrue);
+      await tester.tap(chip);
+      await tester.pumpAndSettle();
+      expect(tester.widget<FilterChip>(chip).selected, isFalse);
+    },
+  );
+  testWidgets(
+    'UI042 a short Library viewport keeps the signed-out action reachable',
+    (tester) async {
+      await _pump(tester, size: const Size(390, 844), kind: 'anime');
+      await tester.tap(find.byKey(const ValueKey('library-list-tab-favorite')));
+      await tester.pumpAndSettle();
+      tester.platformDispatcher.textScaleFactorTestValue = 2;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      tester.view.physicalSize = const Size(390, 310);
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      final login = find.widgetWithText(FilledButton, 'تسجيل الدخول');
+      await tester.ensureVisible(login);
+      await tester.pumpAndSettle();
+      expect(login.hitTestable(), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'UI574 handset and wide library share one persistent preferences read',
     (tester) async {
       final storage = await _pump(
         tester,
@@ -274,7 +1607,7 @@ void main() {
         orderedEquals(['Vagabond', 'Berserk']),
       );
       debugPrint('NAV0736 phone_prefs_sort_reads=${storage.sortReads}');
-      expect(storage.sortReads, 2);
+      expect(storage.sortReads, 1);
     },
   );
 
@@ -1066,6 +2399,10 @@ void main() {
       greaterThan(tester.getBottomLeft(find.text('الشخصيات')).dy),
     );
 
+    await tester.ensureVisible(
+      find.byKey(const ValueKey('library-side-characters')),
+    );
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('library-side-characters')));
     await tester.pump();
     await tester.pump();
@@ -1080,18 +2417,93 @@ void main() {
     await tester.pump(const Duration(milliseconds: 100));
   });
 
-  testWidgets('phone: manga bar has the six reading lists and no recent', (
+  testWidgets('phone: manga bar has recent reading and the six reading lists', (
     tester,
   ) async {
-    await _pump(tester, size: const Size(400, 860), kind: 'manga');
+    await _pump(
+      tester,
+      size: const Size(400, 860),
+      kind: 'manga',
+      history: [
+        HistoryItem(
+          item: _item('Kingdom', type: MultimediaContentType.manga),
+          position: 0,
+          duration: 0,
+          timestamp: 20,
+        ),
+        HistoryItem(
+          item: _item('One Piece', type: MultimediaContentType.anime),
+          position: 0,
+          duration: 0,
+          timestamp: 30,
+        ),
+      ],
+    );
 
-    expect(find.byKey(const ValueKey('library-list-tab-recent')), findsNothing);
+    expect(
+      find.byKey(const ValueKey('library-list-tab-recent')),
+      findsOneWidget,
+    );
+    expect(find.text('آخر القراءة 1'), findsOneWidget);
     expect(find.text('المفضلة 0'), findsOneWidget);
     expect(find.text('أقرأها حاليًا 2'), findsOneWidget);
     expect(find.text('أكملها لاحقًا 0'), findsOneWidget);
     expect(find.text('أرغب بقراءتها 1'), findsOneWidget);
     expect(find.text('تمت قراءتها 0'), findsOneWidget);
     expect(find.text('لا أرغب بقراءتها 0'), findsOneWidget);
+
+    await tester.drag(find.byType(TabBar), const Offset(-260, 0));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('library-list-tab-recent')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('library-manga-recent')), findsOneWidget);
+    expect(find.text('Kingdom'), findsWidgets);
+    expect(find.text('One Piece'), findsNothing);
+    await tester.pump(const Duration(milliseconds: 100));
+  });
+
+  testWidgets('PC: manga sidebar has آخر القراءة separate from anime آخر المشاهدات', (
+    tester,
+  ) async {
+    await _pump(
+      tester,
+      size: const Size(1400, 900),
+      kind: 'manga',
+      history: [
+        HistoryItem(
+          item: _item('Kingdom', type: MultimediaContentType.manga),
+          position: 0,
+          duration: 0,
+          timestamp: 20,
+        ),
+        HistoryItem(
+          item: _item('One Piece', type: MultimediaContentType.anime),
+          position: 0,
+          duration: 0,
+          timestamp: 30,
+        ),
+      ],
+    );
+
+    expect(find.byKey(const ValueKey('library-side-recent')), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('library-side-manga-recent')),
+      findsOneWidget,
+    );
+    expect(find.text('آخر القراءة'), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('library-side-manga-recent')));
+    await tester.pump();
+    await tester.pump();
+    expect(find.byKey(const ValueKey('library-manga-recent')), findsOneWidget);
+    expect(
+      tester
+          .widget<Text>(find.byKey(const ValueKey('library-pane-title')))
+          .data,
+      'آخر القراءة',
+    );
+    expect(find.text('Kingdom'), findsWidgets);
+    expect(find.text('One Piece'), findsNothing);
     await tester.pump(const Duration(milliseconds: 100));
   });
 

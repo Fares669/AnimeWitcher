@@ -74,6 +74,10 @@ void main() {
       ],
     );
     expect(
+      entries.any((entry) => entry.id == 'alphabetical-anime-catalog'),
+      isFalse,
+    );
+    expect(
       entries.where((entry) => entry.dividerBefore).map((entry) => entry.id),
       <String>[
         'global-statistics',

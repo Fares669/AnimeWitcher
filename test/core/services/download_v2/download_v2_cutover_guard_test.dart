@@ -62,16 +62,16 @@ void main() {
       );
     });
 
-    test('download support UI uses V2 diagnostics and lifecycle', () {
-      final logDialog = _read(
-        'lib/features/settings/presentation/widgets/download_log_dialog.dart',
-      );
+    test('download management keeps its V2 lifecycle without log UI', () {
       final managementDialog = _read(
         'lib/features/details/presentation/widgets/download_management_dialog.dart',
       );
-
-      expect(logDialog, contains('downloadDiagnosticsFileV2Provider'));
       expect(managementDialog, contains('deleteLegacyDownloadedVideo(file)'));
+      expect(
+        File('lib/features/settings/presentation/widgets/download_log_dialog.dart')
+            .existsSync(),
+        isFalse,
+      );
     });
 
     test('presentation metadata is durable before a V2 writer can start', () {

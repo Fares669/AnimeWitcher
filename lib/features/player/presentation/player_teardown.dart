@@ -1,7 +1,34 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart' show Route;
 import 'package:media_kit/media_kit.dart';
+
+/// Normally the window already needs no transition when the player leaves.
+/// Preserve the presentation settle only if we actually leave fullscreen.
+Future<void> restoreDesktopPlayerWindow({
+  required Future<bool> Function() isFullScreen,
+  required Future<void> Function() leaveFullScreen,
+  required bool Function() ownsWindow,
+}) async {
+  try {
+    if (!ownsWindow() || !await isFullScreen() || !ownsWindow()) return;
+    await leaveFullScreen();
+    await Future<void>.delayed(const Duration(seconds: 1));
+  } catch (error) {
+    if (kDebugMode) debugPrint('PlayerScreen._handleBack: $error');
+  }
+}
+
+/// Don't pop a newly covering route after an asynchronous player exit.
+bool dismissPlayerExitRoute(
+  Route<dynamic>? route, {
+  required VoidCallback popCurrent,
+}) {
+  if (route?.isCurrent != true) return false;
+  popCurrent();
+  return true;
+}
 
 Future<void> stopPlayerBeforeExit(Player player) async {
   Future<void> stop() async {

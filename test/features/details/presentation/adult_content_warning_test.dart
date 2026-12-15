@@ -113,6 +113,39 @@ Future<void> _pumpStack(
 }
 
 void main() {
+  testWidgets(
+    'C452 Arabic-Indic seventeen age still paints the exact warning',
+    (t) async {
+      await _pumpStack(
+        t,
+        item: _item(contentRating: '+١٧'),
+        showCountdown: false,
+      );
+      expect(find.text(kAdultContentWarningText), findsOneWidget);
+    },
+  );
+
+  test('C453 catalogue directional marks do not hide the warning', () {
+    expect(
+      shouldShowAdultContentWarning(
+        _item(syncData: const {'awAge': '\u200f+17\u200e'}),
+      ),
+      isTrue,
+    );
+  });
+
+  test('C454 stretched Arabic category does not conceal the warning', () {
+    expect(
+      shouldShowAdultContentWarning(_item(tags: const ['ايتـشي'])),
+      isTrue,
+    );
+  });
+
+  test('C455 normalizing the key does not turn other title ages into +17', () {
+    expect(shouldShowAdultContentWarning(_item(contentRating: '+١٣')), isFalse);
+    expect(shouldShowAdultContentWarning(_item(contentRating: '117')), isFalse);
+  });
+
   group('shouldShowAdultContentWarning', () {
     test('shows when tags contain the Arabic genre ايتشي', () {
       expect(
@@ -288,9 +321,8 @@ void main() {
         );
         final image = await boundary.toImage(pixelRatio: 2);
         final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
-        File(
-          '${artifacts.path}/$name.png',
-        ).writeAsBytesSync(bytes!.buffer.asUint8List());
+        File('${artifacts.path}/$name.png')
+            .writeAsBytesSync(bytes!.buffer.asUint8List());
       });
     }
 

@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:animewitcher/features/home/presentation/widgets/home_section_header.dart';
 import 'package:animewitcher/shared/widgets/app_side_menu.dart';
@@ -18,6 +21,7 @@ import '../../characters/presentation/character_card.dart';
 import '../../characters/presentation/character_details_screen.dart';
 import 'search_domain.dart';
 import 'search_provider.dart';
+import 'search_query_keyboard.dart';
 import 'search_text_direction.dart';
 import '../../../l10n/generated/app_localizations.dart';
 import 'widgets/search_action_buttons.dart';
@@ -25,6 +29,7 @@ import 'widgets/search_glass_surface.dart';
 import 'widgets/search_result_section.dart';
 import 'widgets/search_header_bar.dart';
 import 'widgets/search_sort_dialog.dart';
+import '../../../shared/widgets/card_flight.dart';
 import '../../../shared/widgets/catalog_direction.dart';
 import '../../../shared/widgets/loading_indicator.dart';
 import '../../../shared/widgets/anime_catalog_shimmer.dart';
@@ -81,7 +86,12 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
   final FocusNode _clearButtonFocusNode = FocusNode();
   final FocusNode _firstSuggestionFocusNode = FocusNode();
   final FocusNode _firstResultFocusNode = FocusNode();
-  final ScrollController _resultsScrollController = ScrollController();
+  final _recentHistory = GlobalKey<SearchStartPageState>();
+  final _resultsUnderHeader = ValueNotifier(false);
+  late final _resultsScrollController = ScrollController(
+    onAttach: _updateResultsUnderHeader,
+    onDetach: (_) => _resultsUnderHeader.value = false,
+  );
   ProviderSubscription<int>? _clearRequestSub;
   ProviderSubscription<int>? _focusRequestSub;
   final _filterLoading = ValueNotifier<bool>(false);
@@ -114,70 +124,59 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     });
     _controller.addListener(_onTextChanged);
     _resultsScrollController.addListener(_onResultsScroll);
-    _focusNode.onKeyEvent = (node, event) {
-      if (event is KeyDownEvent) {
-        // Esc closes the results panel, as in Harbor.
-        if (event.logicalKey == LogicalKeyboardKey.escape &&
-            _controller.text.isNotEmpty) {
+    _focusNode.onKeyEvent = (_, event) => handleSearchQueryKey(
+      event,
+      value: _controller.value,
+      fallbackDirection: Directionality.of(context),
+      clearButton: _clearButtonFocusNode,
+      onEscape: () {
+        // Cancel edits before closing a committed search. Escape with no
+        // outstanding draft retains the established clear-and-refocus action.
+        if (_hasUncommittedDraft(_controller.text)) {
+          _dismissDraftSuggestions();
+        } else {
           _closeResultsPanel();
-          return KeyEventResult.handled;
         }
-        if (event.logicalKey == LogicalKeyboardKey.arrowRight) {
-          if (_controller.text.isNotEmpty &&
-              _controller.selection.extentOffset == _controller.text.length) {
-            _clearButtonFocusNode.requestFocus();
-            return KeyEventResult.handled;
-          }
-        }
-        if (event.logicalKey == LogicalKeyboardKey.arrowDown) {
-          final suggestionState = ref.read(searchSuggestionControllerProvider);
-          final hasSuggestions =
-              suggestionState.query.trim().length >= 2 &&
-              (suggestionState.isLoading ||
-                  suggestionState.suggestions.isNotEmpty);
-          if (hasSuggestions) {
-            _firstSuggestionFocusNode.requestFocus();
-          } else {
-            _firstResultFocusNode.requestFocus();
-          }
-          return KeyEventResult.handled;
-        }
-      }
-      return KeyEventResult.ignored;
-    };
+      },
+      focusResults: _requestFirstResultFocus,
+    );
 
     _clearButtonFocusNode.onKeyEvent = (node, event) {
       if (event is KeyDownEvent) {
-        if (event.logicalKey == LogicalKeyboardKey.arrowLeft) {
+        if (event.logicalKey == _queryStartArrow) {
           _requestSearchFocus();
           return KeyEventResult.handled;
         }
-        if (event.logicalKey == LogicalKeyboardKey.arrowDown) {
-          final suggestionState = ref.read(searchSuggestionControllerProvider);
-          final hasSuggestions =
-              suggestionState.query.trim().length >= 2 &&
-              (suggestionState.isLoading ||
-                  suggestionState.suggestions.isNotEmpty);
-          if (hasSuggestions) {
-            _firstSuggestionFocusNode.requestFocus();
-          } else {
-            _firstResultFocusNode.requestFocus();
-          }
+        if (event.logicalKey == LogicalKeyboardKey.arrowDown &&
+            _requestFirstResultFocus()) {
           return KeyEventResult.handled;
         }
       }
       return KeyEventResult.ignored;
     };
 
-    _firstResultFocusNode.onKeyEvent = (node, event) {
+    KeyEventResult moveUpToSearch(FocusNode _, KeyEvent event) {
       if (event is KeyDownEvent &&
           event.logicalKey == LogicalKeyboardKey.arrowUp) {
         _requestSearchFocus();
         return KeyEventResult.handled;
       }
       return KeyEventResult.ignored;
-    };
+    }
+
+    _firstResultFocusNode.onKeyEvent = moveUpToSearch;
+    _firstSuggestionFocusNode.onKeyEvent = moveUpToSearch;
   }
+
+  bool get _rtlQuery =>
+      searchTextDirection(
+        _controller.text,
+        fallback: Directionality.of(context),
+      ) ==
+      TextDirection.rtl;
+
+  LogicalKeyboardKey get _queryStartArrow =>
+      _rtlQuery ? LogicalKeyboardKey.arrowRight : LogicalKeyboardKey.arrowLeft;
 
   void _onTextChanged() {
     final text = _controller.text;
@@ -187,13 +186,46 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     _fieldText.value = text;
   }
 
+  bool _requestFirstResultFocus() {
+    // Don't swallow arrow input for a hidden or not-yet-mounted row.
+    final suggestion = _firstSuggestionFocusNode;
+    if (suggestion.context != null && suggestion.canRequestFocus) {
+      suggestion.requestFocus();
+      return true;
+    }
+    // A desktop suggestions panel dims and blocks the underlying cards.
+    // While its rows are pending, keep the focus out of that backdrop.
+    if (!_isPhone(context)) {
+      final draft = ref.read(searchSuggestionControllerProvider).query.trim();
+      if (draft.length >= 2 && draft != ref.read(searchQueryProvider).trim()) {
+        return false;
+      }
+    }
+    if (_controller.text.trim().isEmpty &&
+        (_recentHistory.currentState?.focusFirstChip() ?? false)) {
+      return true;
+    }
+    final result = _firstResultFocusNode;
+    if (result.context == null || !result.canRequestFocus) return false;
+    result.requestFocus();
+    return true;
+  }
+
   void _requestSearchFocus() {
     _focusNode.requestFocus();
   }
 
+  void _updateResultsUnderHeader(ScrollPosition position) {
+    // All result slivers start with an empty header inset. A restored offset
+    // can already be nonzero on attach, before the first scroll notification.
+    _resultsUnderHeader.value = !position.hasPixels || position.pixels > 0;
+  }
+
   void _onResultsScroll() {
     if (!_resultsScrollController.hasClients) return;
-    if (_resultsScrollController.position.extentAfter < 600) {
+    final position = _resultsScrollController.position;
+    _updateResultsUnderHeader(position);
+    if (position.extentAfter < 600) {
       ref.read(searchPagedResultsProvider.notifier).loadMore();
     }
   }
@@ -205,6 +237,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     _controller.removeListener(_onTextChanged);
     _resultsScrollController.removeListener(_onResultsScroll);
     _resultsScrollController.dispose();
+    _resultsUnderHeader.dispose();
     _controller.dispose();
     _fieldText.dispose();
     _filterLoading.dispose();
@@ -237,15 +270,44 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
             searchCatalogProvider(domain, providers),
           );
 
-      final options = await optionsFor(initialDomain);
-      if (!mounted ||
+      // Search stays mounted underneath another page and in parked tabs.
+      // Reading the notifier here avoids rebuilding the search results when a
+      // dialog is shown. Neither stale options nor their errors own the screen.
+      bool staleSource() =>
+          !TickerMode.getValuesNotifier(context).value.enabled ||
+          ref.read(searchDomainProvider) != initialDomain ||
           searchFilterRequestIsStale(
             initialDomain,
             animeProvider?.packageName,
             ref.read(activeProviderProvider)?.packageName,
-          )) {
+          );
+      late final ProviderSearchFilterOptions options;
+      try {
+        options = await optionsFor(initialDomain);
+      } catch (_) {
+        // The first request precedes the dialog. Keep the existing results and
+        // offer the same recovery as a failed category switch inside the sheet.
+        if (!mounted || staleSource()) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              appText(
+                context,
+                english: 'Could not load filters',
+                arabic: 'تعذر تحميل الفلاتر',
+              ),
+            ),
+            action: SnackBarAction(
+              label: AppLocalizations.of(context)!.retry,
+              onPressed: () {
+                if (mounted) unawaited(_showSearchFilters());
+              },
+            ),
+          ),
+        );
         return;
       }
+      if (!mounted || staleSource()) return;
 
       // Use the exact same filter surface as the Home page so both entry
       // points have identical tabs, spacing, selection behavior, and glass.
@@ -343,17 +405,48 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
       'ageRatings' => current.copyWith(
         ageRatings: {...current.ageRatings}..remove(value),
       ),
-      'years' => current.copyWith(years: {...current.years}..remove(value)),
+      'years' => current.copyWith(
+        years: {...current.years}..remove(value),
+        // The year/season pair is required in the filter sheet as well.
+        seasons: current.years.length == 1 && current.years.contains(value)
+            ? const <String>{}
+            : current.seasons,
+      ),
       'seasons' => current.copyWith(
         seasons: {...current.seasons}..remove(value),
       ),
       'genres' => current.copyWith(genres: {...current.genres}..remove(value)),
       'tags' => current.copyWith(tags: {...current.tags}..remove(value)),
+      'studios' => current.copyWith(
+        studios: {...current.studios}..remove(value),
+      ),
+      'sources' => current.copyWith(
+        sources: {...current.sources}..remove(value),
+      ),
+      'versions' => current.copyWith(
+        versions: {...current.versions}..remove(value),
+      ),
       _ => current,
     };
 
     if (identical(updated, current)) return;
     ref.read(searchProviderFiltersProvider.notifier).set(updated);
+  }
+
+  void _clearSearchFilters() {
+    if (!mounted) return;
+    final query = ref.read(searchQueryProvider).trim();
+    if (query.isEmpty ||
+        _controller.text.trim() != query ||
+        !ref.read(searchDomainProvider).capabilities.showFilter) {
+      return;
+    }
+    final current = ref.read(searchProviderFiltersProvider);
+    if (current.isEmpty) return;
+    _resetResultsScrollPosition();
+    ref
+        .read(searchProviderFiltersProvider.notifier)
+        .set(ProviderSearchFilters(sort: current.sort));
   }
 
   void _setSearchSort(String value) {
@@ -422,12 +515,41 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     }
   }
 
-  /// Closes the floating results: the typed text goes, the page returns.
+  bool _hasUncommittedDraft(String text) {
+    final draft = text.trim();
+    return draft.isNotEmpty && draft != ref.read(searchQueryProvider).trim();
+  }
+
+  /// Discard only the temporary preview. An existing committed catalogue
+  /// retains its query, page cursor and card widgets.
+  void _dismissDraftSuggestions({bool keepFocus = true}) {
+    final committed = ref.read(searchQueryProvider);
+    _controller.value = TextEditingValue(
+      text: committed,
+      selection: TextSelection.collapsed(offset: committed.length),
+    );
+    ref.read(searchSuggestionControllerProvider.notifier).clear();
+    if (keepFocus) {
+      _focusNode.requestFocus();
+    } else {
+      _focusNode.unfocus();
+    }
+  }
+
+  /// Closes the committed results: the typed text goes, the page returns.
   void _closeResultsPanel() {
     _controller.clear();
     ref.read(searchSuggestionControllerProvider.notifier).clear();
     ref.read(searchQueryProvider.notifier).set('');
     _focusNode.requestFocus();
+  }
+
+  void _stepBackSearchPage() {
+    if (_hasUncommittedDraft(_controller.text)) {
+      _dismissDraftSuggestions(keepFocus: false);
+    } else {
+      _backToSearchPage();
+    }
   }
 
   /// From a search's results back to the search page, keyboard down.
@@ -468,10 +590,12 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     final isWidescreen = isTv || context.isTabletOrLarger;
 
     final theme = Theme.of(context);
+    final fieldExtent = AppSearchField.accessibleExtentOf(context);
     final domain = ref.watch(searchDomainProvider);
     final domainCapabilities = domain.capabilities;
 
     if (isWidescreen) {
+      final headerExtent = SearchHeaderBar.extentForField(fieldExtent);
       return Scaffold(
         backgroundColor: theme.scaffoldBackgroundColor,
         body: Stack(
@@ -482,7 +606,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
             Positioned.fill(
               child: _searchBody(
                 withFilterChips: true,
-                topInset: _floatingHeaderExtent + 16,
+                topInset: headerExtent + 16,
               ),
             ),
 
@@ -491,8 +615,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
               left: 0,
               right: 0,
               child: SizedBox(
-                height:
-                    _floatingHeaderExtent + MediaQuery.paddingOf(context).top,
+                height: headerExtent + MediaQuery.paddingOf(context).top,
                 child: Stack(
                   fit: StackFit.expand,
                   children: [
@@ -551,7 +674,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     }
 
     // Mobile layout: existing AppBar
-    return _buildMobileLayout(context);
+    return _buildMobileLayout(context, fieldExtent);
   }
 
   Widget _buildMobileSearchActionGroup(
@@ -569,6 +692,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     );
 
     return SearchActionButtons(
+      isolateSortInk: true,
       showSort: capabilities.showSort,
       // The sheet also picks the category, so it is always there.
       showFilter: true,
@@ -593,6 +717,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     BuildContext context,
     WidgetRef fieldRef,
     TextDirection fieldDirection,
+    double fieldExtent,
   ) {
     final theme = Theme.of(context);
     final searchPlaceholder = searchDomainHint(
@@ -609,7 +734,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
       valueListenable: _fieldText,
       builder: (context, text, child) {
         Widget? suffix;
-        if (searching) {
+        if (text.isEmpty && searching) {
           suffix = Padding(
             padding: const EdgeInsets.all(12),
             child: AppLoadingIndicator(
@@ -618,9 +743,9 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
             ),
           );
         } else if (text.isNotEmpty) {
-          suffix = IconButton(
-            tooltip: appText(context, english: 'Clear', arabic: 'مسح'),
-            icon: const Icon(Icons.close_rounded, size: 18),
+          suffix = SearchFieldClearButton(
+            focusNode: _clearButtonFocusNode,
+            searching: searching,
             onPressed: () {
               _controller.clear();
               ref.read(searchSuggestionControllerProvider.notifier).clear();
@@ -632,6 +757,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
 
         final field = AppSearchField(
           controller: _controller,
+          fieldExtent: fieldExtent,
           focusNode: _focusNode,
           hintText: searchPlaceholder,
           textDirection: searchTextDirection(text, fallback: fieldDirection),
@@ -653,7 +779,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
       !ResponsiveBreakpoints.isDesktopPlatform() &&
       MediaQuery.sizeOf(context).shortestSide < 600;
 
-  Widget _buildMobileLayout(BuildContext context) {
+  Widget _buildMobileLayout(BuildContext context, double fieldExtent) {
     final fieldDirection = Directionality.of(context);
     final usePersistentGlass = appleUsesPersistentLiquidGlassHeader;
     // Results of a search are on screen: back returns to the search page.
@@ -669,10 +795,17 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
         ref.watch(
           searchProviderFiltersProvider.select((filters) => filters.count > 0),
         );
-    const chipsHeight = 44.0;
+    final chipsHeight =
+        8.0 + math.max(44.0, MediaQuery.textScalerOf(context).scale(14) * 1.6);
+    final toolbarHeight =
+        (Theme.of(context).appBarTheme.toolbarHeight ?? kToolbarHeight) +
+        fieldExtent -
+        AppSearchField.height;
+    // Only the top safe area positions the toolbar. Bottom keyboard padding
+    // still reaches Scaffold and the suggestion panel, not the whole grid.
     final barExtent =
-        MediaQuery.paddingOf(context).top +
-        kToolbarHeight +
+        MediaQuery.viewPaddingOf(context).top +
+        toolbarHeight +
         (hasFilterChips ? chipsHeight : 0);
 
     final scaffold = Scaffold(
@@ -680,16 +813,30 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
       // they scroll past, the way the desktop one behaves.
       extendBodyBehindAppBar: true,
       appBar: AppBar(
+        toolbarHeight: toolbarHeight,
         backgroundColor: Colors.transparent,
         surfaceTintColor: Colors.transparent,
         shadowColor: Colors.transparent,
         elevation: 0,
         scrolledUnderElevation: 0,
-        flexibleSpace: const AppProgressiveHeaderBackdrop(),
+        flexibleSpace: Consumer(
+          builder: (_, headerRef, _) {
+            // The raised phone preview can cast a shadow under the bar even
+            // when the catalogue itself is at the top.
+            final preview = headerRef.watch(
+              searchSuggestionControllerProvider.select(
+                (state) => state.query.trim().length >= 2,
+              ),
+            );
+            return AppProgressiveHeaderBackdrop(
+              blurEnabled: preview ? null : _resultsUnderHeader,
+            );
+          },
+        ),
         bottom: !hasFilterChips
             ? null
             : PreferredSize(
-                preferredSize: const Size.fromHeight(chipsHeight),
+                preferredSize: Size.fromHeight(chipsHeight),
                 child: Consumer(
                   builder: (context, chipRef, _) => _ActiveSearchFilterChips(
                     filters: chipRef.watch(searchProviderFiltersProvider),
@@ -711,7 +858,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                   key: const ValueKey<String>('search-results-back'),
                   tooltip: appText(context, english: 'Back', arabic: 'رجوع'),
                   icon: const Icon(Icons.arrow_back_rounded),
-                  onPressed: _backToSearchPage,
+                  onPressed: _stepBackSearchPage,
                 )
               else
                 const AppSideMenuButton(padding: EdgeInsets.only(right: 8)),
@@ -723,6 +870,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                     context,
                     fieldRef,
                     fieldDirection,
+                    fieldExtent,
                   ),
                 ),
               ),
@@ -742,14 +890,18 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
       body: _searchBody(topInset: barExtent + 8),
     );
 
-    // The system back gesture leaves a search's results for the search page
-    // before it leaves the tab.
-    final withBack = PopScope(
-      canPop: !searched,
-      onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) _backToSearchPage();
-      },
+    // The system Back action dismisses a draft before clearing submitted
+    // results or popping Search. Keep the toolbar/body stable as text changes.
+    final withBack = ValueListenableBuilder<String>(
+      valueListenable: _fieldText,
       child: scaffold,
+      builder: (context, text, base) => PopScope(
+        canPop: !searched && !_hasUncommittedDraft(text),
+        onPopInvokedWithResult: (didPop, _) {
+          if (!didPop) _stepBackSearchPage();
+        },
+        child: base!,
+      ),
     );
 
     // These glass controls belong to this row, not the persistent overlay.
@@ -760,10 +912,6 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
       child: withBack,
     );
   }
-
-  /// How far the floating search controls reach down the window. Content
-  /// starts below this and scrolls up under it.
-  static const double _floatingHeaderExtent = 56;
 
   // The committed catalogue and the typing overlay have separate inputs.
   // Reuse the catalogue child even when the overlay opens or dismisses, so
@@ -821,35 +969,54 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
         visible = suggestionQuery != committedQuery;
       }
     }
-    // Keep the first child mounted in the same slot when adding/removing
-    // the overlay. The base has the same full-screen constraints as before.
+    final hasModalPreview = visible && !phone;
+    // Keep the gallery mounted behind the desktop pointer barrier, but
+    // don't offer its masked actions to a keyboard or a screen reader.
+    // The inline phone preview does not make the gallery modal.
     return Stack(
       fit: StackFit.expand,
       children: [
-        base,
+        ExcludeFocus(
+          excluding: hasModalPreview,
+          child: ExcludeSemantics(excluding: hasModalPreview, child: base),
+        ),
         if (visible && phone)
           Positioned(
             top: topInset - 4,
             left: 12,
             right: 12,
-            child: PhoneSuggestionBox(
-              query: suggestionQuery,
-              items: suggestions.items,
-              animation: suggestions.animation,
-              manga: suggestions.manga,
-              loading: suggestions.isLoading,
-              onOpen: (item) => item.contentType == MultimediaContentType.manga
-                  ? MangaDetailsRoute(
-                      $extra: MangaDetailsRouteExtra(item: item),
-                    ).push<void>(context)
-                  : item.openDetails(context),
-              onSeeAll: () => _submitSearch(_controller.text),
+            bottom: 4 + MediaQuery.paddingOf(context).bottom,
+            // Scaffold has already subtracted the keyboard. Align loosens
+            // only the panel's constraints so a short result list still leaves
+            // the rest of the catalogue visible and interactive.
+            child: Align(
+              alignment: Alignment.topCenter,
+              // Row ink paints on the panel's Material. Keep those frames
+              // from repainting the search field and its header backdrop.
+              child: RepaintBoundary(
+                child: PhoneSuggestionBox(
+                  query: suggestionQuery,
+                  items: suggestions.items,
+                  animation: suggestions.animation,
+                  manga: suggestions.manga,
+                  firstItemFocusNode: _firstSuggestionFocusNode,
+                  loading: suggestions.isLoading,
+                  failure: _mediaFailure(suggestions),
+                  onOpen: (item) =>
+                      item.contentType == MultimediaContentType.manga
+                      ? MangaDetailsRoute(
+                          $extra: MangaDetailsRouteExtra(item: item),
+                        ).push<void>(context)
+                      : item.openDetails(context),
+                  onSeeAll: () => _submitPreview(suggestions),
+                ),
+              ),
             ),
           ),
-        if (visible && !phone) ...[
+        if (hasModalPreview) ...[
           GestureDetector(
             key: const ValueKey<String>('search-results-barrier'),
-            onTap: _closeResultsPanel,
+            onTap: _dismissDraftSuggestions,
             child: const ColoredBox(color: Color(0x8C000000)),
           ),
           Padding(
@@ -864,7 +1031,9 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                 ),
                 child: TweenAnimationBuilder<double>(
                   tween: Tween<double>(begin: 0, end: 1),
-                  duration: const Duration(milliseconds: 160),
+                  duration: MediaQuery.disableAnimationsOf(context)
+                      ? Duration.zero
+                      : const Duration(milliseconds: 160),
                   curve: Curves.easeOutCubic,
                   builder: (context, t, child) => Opacity(
                     opacity: t,
@@ -907,15 +1076,13 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
         : const SizedBox.shrink();
 
     // Only the results scroll; hold other states below the controls.
-    Widget belowHeader(Widget child) => Padding(
-      padding: EdgeInsets.only(top: topInset),
-      child: Column(
-        children: [
-          if (withFilterChips) chips,
-          _buildRecentSearches(context, bodyRef),
-          Expanded(child: child),
-        ],
-      ),
+    Widget belowHeader(Widget child) => _buildSearchStatusLayout(
+      topInset: topInset,
+      leading: [
+        if (withFilterChips) chips,
+        _buildRecentSearches(context, bodyRef),
+      ],
+      status: child,
     );
 
     if (domain == SearchDomain.characters) {
@@ -928,7 +1095,11 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
         return belowHeader(_buildSearchError(context));
       }
       if (state.characters.isEmpty) {
-        return belowHeader(_buildEmptyState(context, bodyRef));
+        return belowHeader(
+          state.hasMore
+              ? _buildSparseSearchPage(state)
+              : _buildEmptyState(context, bodyRef),
+        );
       }
 
       return _buildResultsScroll([
@@ -938,7 +1109,12 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
           context,
           state.characters,
           loadingMore: state.isLoadingMore,
+          bottomPadding: state.hasMore ? 10 : 100,
         ),
+        if (state.hasMore) ...[
+          _buildResultsContinuation(state),
+          const SliverToBoxAdapter(child: SizedBox(height: 100)),
+        ],
       ]);
     }
 
@@ -954,13 +1130,25 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
       return belowHeader(_buildSearchError(context));
     }
     if (!hasResults) {
-      return belowHeader(_buildEmptyState(context, bodyRef));
+      return belowHeader(
+        state.hasMore
+            ? _buildSparseSearchPage(state)
+            : _buildEmptyState(
+                context,
+                bodyRef,
+                allowClearFilters: domain.capabilities.showFilter,
+              ),
+      );
     }
 
     return _buildResultsScroll([
       SliverToBoxAdapter(child: SizedBox(height: topInset)),
       SliverToBoxAdapter(child: _buildRecentSearches(context, bodyRef)),
       if (withFilterChips) SliverToBoxAdapter(child: chips),
+      if (state.visibleReloadFailed)
+        SliverToBoxAdapter(
+          child: _buildVisibleReloadNotice(context, loading: state.isLoading),
+        ),
       for (var index = 0; index < state.results.length; index++)
         SearchResultSection(
           key: ValueKey(state.results[index].providerId),
@@ -971,9 +1159,180 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
               state.isLoadingMore && index == state.results.length - 1,
           firstCardFocusNode: index == 0 ? _firstResultFocusNode : null,
         ),
+      if (state.hasMore) _buildResultsContinuation(state),
       const SliverToBoxAdapter(child: SizedBox(height: 100)),
     ]);
   }
+
+  Widget _buildVisibleReloadNotice(
+    BuildContext context, {
+    required bool loading,
+  }) {
+    final theme = Theme.of(context);
+    return Directionality(
+      textDirection: Directionality.of(context),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+        child: Material(
+          color: theme.colorScheme.surfaceContainerHighest,
+          borderRadius: BorderRadius.circular(14),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(12, 12, 12, 4),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Semantics(
+                  liveRegion: true,
+                  child: Text(
+                    appText(
+                      context,
+                      english:
+                          'Could not refresh search. Showing previous results.',
+                      arabic: 'تعذّر تحديث البحث. هذه هي النتائج السابقة.',
+                    ),
+                    style: theme.textTheme.bodyMedium,
+                  ),
+                ),
+                TextButton(
+                  onPressed: loading
+                      ? null
+                      : ref
+                            .read(searchPagedResultsProvider.notifier)
+                            .retryVisibleResults,
+                  child: Text(
+                    loading
+                        ? appText(
+                            context,
+                            english: 'Refreshing search…',
+                            arabic: 'جارٍ تحديث البحث…',
+                          )
+                        : appText(
+                            context,
+                            english: 'Retry search refresh',
+                            arabic: 'إعادة محاولة تحديث البحث',
+                          ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildResultsContinuation(SearchAggregateState state) =>
+      SliverToBoxAdapter(
+        // Skeleton cards inside the grid already signal active pagination.
+        child: state.isLoadingMore && !state.loadMoreFailed
+            ? const SizedBox.shrink()
+            : Center(
+                // Short nonempty pages may not scroll far enough to trigger the
+                // listener. Keep an explicit action without adding any requests.
+                child: state.loadMoreFailed
+                    ? _buildAppendRetryAction()
+                    : _buildNextPageAction(loading: false),
+              ),
+      );
+
+  Widget _buildNextPageAction({required bool loading, bool primary = false}) {
+    final label = Text(
+      loading
+          ? appText(
+              context,
+              english: 'Loading results…',
+              arabic: 'جارٍ تحميل النتائج…',
+            )
+          : appText(
+              context,
+              english: 'Load more results',
+              arabic: 'تحميل نتائج أكثر',
+            ),
+    );
+    final onPressed = loading
+        ? null
+        : ref.read(searchPagedResultsProvider.notifier).loadMore;
+    final icon = loading
+        ? const SizedBox.square(
+            dimension: 18,
+            child: CircularProgressIndicator(strokeWidth: 2),
+          )
+        : const Icon(Icons.expand_more_rounded);
+    return Directionality(
+      textDirection: Directionality.of(context),
+      child: primary
+          ? FilledButton.icon(onPressed: onPressed, icon: icon, label: label)
+          : TextButton.icon(onPressed: onPressed, icon: icon, label: label),
+    );
+  }
+
+  Widget _buildAppendRetryAction() => Semantics(
+    liveRegion: true,
+    // Posters retain their LTR grid; the Arabic recovery control does not.
+    child: Directionality(
+      textDirection: TextDirection.rtl,
+      child: Center(
+        child: TextButton.icon(
+          onPressed: () => ref
+              .read(searchPagedResultsProvider.notifier)
+              .loadMore(retry: true),
+          icon: const Icon(Icons.refresh_rounded),
+          label: const Text('إعادة محاولة تحميل المزيد'),
+        ),
+      ),
+    ),
+  );
+
+  Widget _buildSearchStatusLayout({
+    required double topInset,
+    required List<Widget> leading,
+    required Widget status,
+  }) => Padding(
+    padding: EdgeInsets.only(top: topInset),
+    // Measure the real header, including wrapped history and filter chips.
+    // Only a short viewport needs to scroll these rows out of the way. Keep
+    // the status bounded so its shimmer or retry panel can lay itself out.
+    child: CustomScrollView(
+      primary: false,
+      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.manual,
+      slivers: [
+        for (final row in leading) SliverToBoxAdapter(child: row),
+        SliverLayoutBuilder(
+          builder: (context, slot) => SliverToBoxAdapter(
+            child: SizedBox(
+              height: math.max(
+                180.0,
+                slot.viewportMainAxisExtent - slot.precedingScrollExtent,
+              ),
+              child: status,
+            ),
+          ),
+        ),
+      ],
+    ),
+  );
+
+  Widget _buildSparseSearchPage(SearchAggregateState state) => Center(
+    child: SingleChildScrollView(
+      primary: false,
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            'لم تظهر نتائج في هذه الصفحة.',
+            textAlign: TextAlign.center,
+            style: Theme.of(context).textTheme.bodyLarge,
+          ),
+          const SizedBox(height: 12),
+          if (state.loadMoreFailed)
+            _buildAppendRetryAction()
+          else
+            _buildNextPageAction(loading: state.isLoadingMore, primary: true),
+        ],
+      ),
+    ),
+  );
 
   Widget _buildSearchError(BuildContext context) => RecoverableNetworkState(
     onRetry: _retrySearch,
@@ -1022,14 +1381,10 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     final hasAny =
         state.characters.isNotEmpty ||
         state.results.any((entry) => entry.results.isNotEmpty);
-    Widget clearOfHeader(Widget child) => Padding(
-      padding: EdgeInsets.only(top: topInset),
-      child: Column(
-        children: [
-          _buildRecentSearches(context, bodyRef),
-          Expanded(child: child),
-        ],
-      ),
+    Widget clearOfHeader(Widget child) => _buildSearchStatusLayout(
+      topInset: topInset,
+      leading: [_buildRecentSearches(context, bodyRef)],
+      status: child,
     );
     if (!hasAny && state.isLoading) {
       return clearOfHeader(_buildLoadingIndicator(context));
@@ -1037,7 +1392,22 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     if (!hasAny && state.errorMessage != null) {
       return clearOfHeader(_buildSearchError(context));
     }
-    if (!hasAny) return clearOfHeader(_buildEmptyState(context, bodyRef));
+    final partial = state.failedAllDomains.isEmpty
+        ? null
+        : _buildPartialSearchNotice(
+            context,
+            state.failedAllDomains,
+            hasAny: hasAny,
+          );
+    if (!hasAny) {
+      return clearOfHeader(
+        partial == null
+            ? _buildEmptyState(context, bodyRef)
+            : Center(
+                child: SingleChildScrollView(primary: false, child: partial),
+              ),
+      );
+    }
 
     final limit = _allSectionLimit(context);
     // The results are laid out left to right, the way posters read; the
@@ -1058,6 +1428,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     return _buildResultsScroll([
       SliverToBoxAdapter(child: SizedBox(height: topInset)),
       SliverToBoxAdapter(child: _buildRecentSearches(context, bodyRef)),
+      if (partial != null) SliverToBoxAdapter(child: partial),
       for (var index = 0; index < state.results.length; index++) ...[
         heading(SearchDomain.values.byName(state.results[index].providerId)),
         SearchResultSection(
@@ -1083,11 +1454,77 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     ]);
   }
 
+  Widget _buildPartialSearchNotice(
+    BuildContext context,
+    Set<SearchDomain> failed, {
+    required bool hasAny,
+  }) {
+    final theme = Theme.of(context);
+    return Directionality(
+      textDirection: Directionality.of(context),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+        child: Material(
+          color: theme.colorScheme.surfaceContainerHighest,
+          borderRadius: BorderRadius.circular(14),
+          child: Padding(
+            padding: const EdgeInsets.all(12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Semantics(
+                  liveRegion: true,
+                  child: Text(
+                    appText(
+                      context,
+                      english: 'Some search categories could not load.',
+                      arabic: 'تعذّر تحميل بعض أقسام البحث.',
+                    ),
+                  ),
+                ),
+                if (!hasAny)
+                  Text(
+                    appText(
+                      context,
+                      english: 'There were no results in the categories that did load.',
+                      arabic: 'لم تظهر نتائج في الأقسام التي اكتمل البحث فيها.',
+                    ),
+                  ),
+                const SizedBox(height: 8),
+                Text(
+                  appText(
+                    context,
+                    english: 'Retry a category:',
+                    arabic: 'أعد المحاولة في:',
+                  ),
+                ),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 4,
+                  children: [
+                    for (final domain in SearchDomain.values)
+                      if (failed.contains(domain))
+                        TextButton(
+                          onPressed: () => _selectSearchDomain(domain),
+                          child: Text(searchDomainLabel(context, domain)),
+                        ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _characterGrid(
     BuildContext context,
     List<Actor> characters, {
     required bool loadingMore,
     int? maxResults,
+    double bottomPadding = 100,
   }) {
     final length = characters.length;
     final itemCount = maxResults == null || maxResults >= length
@@ -1098,7 +1535,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
         MultimediaCardLayout.catalogGridHorizontalPadding(context),
         10,
         MultimediaCardLayout.catalogGridHorizontalPadding(context),
-        100,
+        bottomPadding,
       ),
       sliver: SliverGrid(
         gridDelegate: ResponsiveBreakpoints.animeGridDelegate(
@@ -1138,7 +1575,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                   ? () {}
                   : () {
                       Navigator.of(context).push(
-                        MaterialPageRoute<void>(
+                        CardFlight.route<void>(
                           builder: (_) => CharacterDetailsScreen(
                             characterId: characterId,
                             initialName: character.name,
@@ -1163,6 +1600,56 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     return const AnimeCatalogShimmer();
   }
 
+  bool _hasCurrentPreview(SearchSuggestionState preview) =>
+      mounted &&
+      _controller.text.trim() == preview.query.trim() &&
+      ModalRoute.isCurrentOf(context) != false &&
+      ref.read(searchSuggestionControllerProvider).query == preview.query;
+
+  void _submitPreview(SearchSuggestionState preview) {
+    if (_hasCurrentPreview(preview)) _submitSearch(preview.query);
+  }
+
+  Widget? _mediaFailure(SearchSuggestionState preview) {
+    if (!preview.mediaFailed) return null;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Semantics(
+            liveRegion: true,
+            child: Text(
+              appText(
+                context,
+                english: 'Could not load suggestions.',
+                arabic: 'تعذر تحميل الاقتراحات',
+              ),
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                color: Theme.of(context).colorScheme.onSurfaceVariant,
+              ),
+            ),
+          ),
+          TextButton.icon(
+            key: const ValueKey('search-media-suggestions-retry'),
+            focusNode: _firstSuggestionFocusNode,
+            onPressed: () {
+              if (!_hasCurrentPreview(preview)) return;
+              ref
+                  .read(searchSuggestionControllerProvider.notifier)
+                  .retryMedia(preview);
+            },
+            icon: const Icon(Icons.refresh_rounded),
+            label: Text(
+              AppLocalizations.of(context)?.retry ?? 'إعادة المحاولة',
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildSuggestionsView(
     BuildContext context,
     SearchSuggestionState suggestionState,
@@ -1183,17 +1670,45 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     }
 
     if (!suggestionState.hasResults) {
-      return SizedBox(
-        height: 160,
+      final failure = _mediaFailure(suggestionState);
+      return ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 160),
         child: Center(
-          child: Text(
-            appText(
-              context,
-              english: 'No results found',
-              arabic: 'لم يتم العثور على نتائج',
-            ),
-            style: TextStyle(
-              color: Theme.of(context).colorScheme.onSurfaceVariant,
+          // Keep the normal panel size, but fit enlarged labels and actions
+          // before scrolling when the window genuinely runs out of space.
+          heightFactor: 1,
+          child: SingleChildScrollView(
+            primary: false,
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                failure ??
+                    Text(
+                      appText(
+                        context,
+                        english: 'No suggestions found',
+                        arabic: 'لم يتم العثور على اقتراحات',
+                      ),
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        color: Theme.of(context).colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                const SizedBox(height: 12),
+                FilledButton(
+                  key: const ValueKey<String>('search-empty-preview-see-all'),
+                  focusNode: failure == null ? _firstSuggestionFocusNode : null,
+                  onPressed: () => _submitPreview(suggestionState),
+                  child: Text(
+                    appText(
+                      context,
+                      english: 'View all results',
+                      arabic: 'عرض كل النتائج',
+                    ),
+                  ),
+                ),
+              ],
             ),
           ),
         ),
@@ -1210,7 +1725,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
       manga: mangaOnly ? items : suggestionState.manga,
       characters: suggestionState.characters,
       onOpenCharacter: (character) => Navigator.of(context).push(
-        MaterialPageRoute<void>(
+        CardFlight.route<void>(
           builder: (_) => CharacterDetailsScreen(
             characterId: character.id?.trim() ?? '',
             initialName: character.name,
@@ -1225,13 +1740,22 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                 .push<void>(context)
           : item.openDetails(context),
       onSeeAll: () => _submitSearch(_controller.text),
-      onClose: _closeResultsPanel,
+      onClose: _dismissDraftSuggestions,
     );
   }
 
-  Widget _buildEmptyState(BuildContext context, WidgetRef bodyRef) {
+  Widget _buildEmptyState(
+    BuildContext context,
+    WidgetRef bodyRef, {
+    bool allowClearFilters = false,
+  }) {
     final query = bodyRef.watch(searchQueryProvider);
     if (query.isEmpty) return _buildSearchInvitation(context);
+    final filtered =
+        allowClearFilters &&
+        bodyRef.watch(
+          searchProviderFiltersProvider.select((filters) => filters.isNotEmpty),
+        );
     return ValueListenableBuilder<String>(
       valueListenable: _fieldText,
       child: Center(
@@ -1245,9 +1769,169 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
               ?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
         ),
       ),
-      builder: (context, text, noResults) =>
-          text.trim().isEmpty ? _buildSearchInvitation(context) : noResults!,
+      builder: (context, text, noResults) {
+        final draft = text.trim();
+        if (draft.isEmpty) return _buildSearchInvitation(context);
+        return filtered && draft == query.trim()
+            ? _buildFilteredEmptyState(context)
+            : noResults!;
+      },
     );
+  }
+
+  Widget _buildFilteredEmptyState(BuildContext context) => Center(
+    child: SingleChildScrollView(
+      primary: false,
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Semantics(
+            liveRegion: true,
+            child: Text(
+              appText(
+                context,
+                english: 'No results match the current filters',
+                arabic: 'لا توجد نتائج تطابق الفلاتر الحالية',
+              ),
+              textAlign: TextAlign.center,
+              style: Theme.of(context).textTheme.bodyLarge?.copyWith(
+                color: Theme.of(context).colorScheme.onSurfaceVariant,
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+          FilledButton(
+            onPressed: _clearSearchFilters,
+            child: Text(
+              appText(context, english: 'Clear filters', arabic: 'مسح الفلاتر'),
+              textAlign: TextAlign.center,
+            ),
+          ),
+        ],
+      ),
+    ),
+  );
+
+  bool _ownsHistory(List<String> snapshot) =>
+      TickerMode.getValuesNotifier(context).value.enabled &&
+      identical(snapshot, ref.read(recentSearchesProvider));
+
+  Future<void> _checkHistoryWrite(Future<bool> write) async {
+    final snapshot = ref.read(recentSearchesProvider);
+    if (await write || !mounted || !_ownsHistory(snapshot)) return;
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          appText(
+            context,
+            english: 'Could not save the change to your search history.',
+            arabic: 'تعذّر حفظ التغيير في سجل البحث',
+          ),
+        ),
+        action: SnackBarAction(
+          label: AppLocalizations.of(context)!.retry,
+          onPressed: () {
+            if (!mounted || !_ownsHistory(snapshot)) return;
+            unawaited(
+              _checkHistoryWrite(
+                ref.read(recentSearchesProvider.notifier).retrySave(),
+              ),
+            );
+          },
+        ),
+      ),
+    );
+  }
+
+  void _toggleRecentPin(String query) {
+    final save = ref.read(recentSearchesProvider.notifier).togglePin(query);
+    if (save == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            appText(
+              context,
+              english: 'You can pin up to 3 searches. Unpin one first.',
+              arabic: 'يمكن تثبيت ٣ عمليات بحث فقط. ألغِ تثبيت واحدة أولًا.',
+            ),
+          ),
+        ),
+      );
+      return;
+    }
+    unawaited(_checkHistoryWrite(save));
+  }
+
+  Future<void> _confirmClearRecents() async {
+    final snapshot = ref.read(recentSearchesProvider);
+    final hasPins = ref.read(recentSearchPinsProvider).isNotEmpty;
+    final l10n = AppLocalizations.of(context)!;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(
+          appText(
+            context,
+            english: hasPins
+                ? 'Clear unpinned searches?'
+                : 'Clear recent searches?',
+            arabic: hasPins
+                ? 'مسح عمليات البحث غير المثبّتة؟'
+                : 'مسح عمليات البحث الأخيرة؟',
+          ),
+        ),
+        content: Text(
+          appText(
+            context,
+            english: hasPins
+                ? 'Pinned searches will stay on this device.'
+                : 'Search history will be removed from this device.',
+            arabic: hasPins
+                ? 'ستبقى عمليات البحث المثبّتة محفوظةً على هذا الجهاز.'
+                : 'سيُمسح سجل البحث من هذا الجهاز.',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: Text(l10n.cancel),
+          ),
+          TextButton(
+            style: TextButton.styleFrom(
+              foregroundColor: Theme.of(context).colorScheme.error,
+            ),
+            onPressed: () => Navigator.pop(context, true),
+            child: Text(
+              hasPins
+                  ? appText(
+                      context,
+                      english: 'Clear unpinned',
+                      arabic: 'مسح غير المثبّت',
+                    )
+                  : l10n.clearAll,
+            ),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    if (!identical(snapshot, ref.read(recentSearchesProvider))) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            appText(
+              context,
+              english: 'Search history changed. Review it before clearing.',
+              arabic: 'تغيّر سجل البحث. راجعه قبل المسح.',
+            ),
+          ),
+        ),
+      );
+      return;
+    }
+    await _checkHistoryWrite(ref.read(recentSearchesProvider.notifier).clear());
   }
 
   Widget _buildRecentSearches(BuildContext context, WidgetRef bodyRef) {
@@ -1257,11 +1941,18 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     return Directionality(
       textDirection: Directionality.of(context),
       child: SearchStartPage(
+        key: _recentHistory,
         recents: bodyRef.watch(recentSearchesProvider),
+        pinned: bodyRef.watch(recentSearchPinsProvider),
+        onTogglePin: _toggleRecentPin,
         onRecent: _submitSearch,
-        onRemoveRecent: (value) =>
+        onRemoveRecent: (value) => unawaited(
+          _checkHistoryWrite(
             ref.read(recentSearchesProvider.notifier).remove(value),
-        onClearRecents: () => ref.read(recentSearchesProvider.notifier).clear(),
+          ),
+        ),
+        onClearRecents: _confirmClearRecents,
+        onRequestSearchFocus: _requestSearchFocus,
       ),
     );
   }
@@ -1269,28 +1960,35 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
   Widget _buildSearchInvitation(BuildContext context) {
     final l10n = AppLocalizations.of(context)!;
     return Center(
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Icon(
-            Icons.movie_filter_rounded,
-            size: 64,
-            color: Theme.of(context).colorScheme.onSurfaceVariant
-                .withValues(alpha: 0.65),
-          ),
-          const SizedBox(height: LayoutConstants.spacingMd),
-          Text(
-            l10n.searchFavoriteContent,
-            style: Theme.of(context).textTheme.bodyLarge,
-          ),
-          const SizedBox(height: 8),
-          Text(
-            l10n.pressSearchOrEnter,
-            style: Theme.of(context).textTheme.bodySmall?.copyWith(
-              color: Theme.of(context).colorScheme.onSurfaceVariant,
+      child: SingleChildScrollView(
+        primary: false,
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.manual,
+        padding: const EdgeInsets.symmetric(horizontal: 16),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              Icons.movie_filter_rounded,
+              size: 64,
+              color: Theme.of(context).colorScheme.onSurfaceVariant
+                  .withValues(alpha: 0.65),
             ),
-          ),
-        ],
+            const SizedBox(height: LayoutConstants.spacingMd),
+            Text(
+              l10n.searchFavoriteContent,
+              textAlign: TextAlign.center,
+              style: Theme.of(context).textTheme.bodyLarge,
+            ),
+            const SizedBox(height: 8),
+            Text(
+              l10n.pressSearchOrEnter,
+              textAlign: TextAlign.center,
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                color: Theme.of(context).colorScheme.onSurfaceVariant,
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -1305,21 +2003,51 @@ class _ActiveSearchFilterChips extends StatelessWidget {
     required this.onRemove,
   });
 
-  List<(String, String)> get _items => [
-    ...filters.genres.map((value) => ('genres', value)),
-    ...filters.tags.map((value) => ('tags', value)),
-    ...filters.years.map((value) => ('years', value)),
-    ...filters.seasons.map((value) => ('seasons', value)),
-    ...filters.ageRatings.map((value) => ('ageRatings', value)),
-    ...filters.countries.map((value) => ('countries', value)),
-    ...filters.types.map((value) => ('types', value)),
-    ...filters.statuses.map((value) => ('statuses', value)),
-  ];
+  List<(String, String, String)> _displayItems(BuildContext context) {
+    final groups = [
+      ('genres', 'Genres', 'التصنيفات', filters.genres),
+      ('tags', 'Tags', 'الوسوم', filters.tags),
+      ('years', 'Release year', 'سنة الإصدار', filters.years),
+      ('seasons', 'Season', 'الموسم', filters.seasons),
+      ('ageRatings', 'Age rating', 'التصنيف العمري', filters.ageRatings),
+      ('countries', 'Country of origin', 'بلد المنشأ', filters.countries),
+      ('types', 'Type', 'النوع', filters.types),
+      ('statuses', 'Status', 'الحالة', filters.statuses),
+      ('studios', 'Studio', 'الاستوديو', filters.studios),
+      ('sources', 'Source', 'المصدر', filters.sources),
+      ('versions', 'Version', 'النسخة', filters.versions),
+    ];
+    // Keep unique chips short; distinguish shared names in both the visible
+    // chip and its removal action without changing the underlying selection.
+    final seenValues = <String>{};
+    final duplicates = <String>{};
+    for (final (_, _, _, choices) in groups) {
+      for (final value in choices) {
+        if (!seenValues.add(value)) duplicates.add(value);
+      }
+    }
+
+    return [
+      for (final (group, english, arabic, choices) in groups)
+        for (final value in choices)
+          (
+            group,
+            value,
+            duplicates.contains(value)
+                ? appText(
+                    context,
+                    english: '$english: $value',
+                    arabic: '$arabic: $value',
+                  )
+                : value,
+          ),
+    ];
+  }
 
   @override
   Widget build(BuildContext context) {
-    final items = _items;
-    if (items.isEmpty) return const SizedBox.shrink();
+    if (filters.isEmpty) return const SizedBox.shrink();
+    final items = _displayItems(context);
 
     final colors = Theme.of(context).colorScheme;
     return Padding(
@@ -1332,7 +2060,7 @@ class _ActiveSearchFilterChips extends StatelessWidget {
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              for (final item in items)
+              for (final (group, value, label) in items)
                 Padding(
                   padding: const EdgeInsetsDirectional.only(end: 8),
                   child: DecoratedBox(
@@ -1350,36 +2078,40 @@ class _ActiveSearchFilterChips extends StatelessWidget {
                         children: [
                           ConstrainedBox(
                             constraints: const BoxConstraints(maxWidth: 180),
-                            child: Text(
-                              item.$2,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                color: colors.onPrimary,
-                                fontSize: 14,
-                                fontWeight: FontWeight.w600,
+                            child: Tooltip(
+                              message: label,
+                              excludeFromSemantics: true,
+                              child: Text(
+                                label,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: colors.onPrimary,
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w600,
+                                ),
                               ),
                             ),
                           ),
                           IconButton(
-                            visualDensity: VisualDensity.compact,
+                            visualDensity: VisualDensity.standard,
                             constraints: const BoxConstraints(
-                              minWidth: 30,
-                              minHeight: 30,
+                              minWidth: 44,
+                              minHeight: 44,
                             ),
                             padding: EdgeInsets.zero,
-                            splashRadius: 15,
+                            splashRadius: 22,
                             tooltip: appText(
                               context,
-                              english: 'Remove filter',
-                              arabic: 'إزالة الفلتر',
+                              english: 'Remove filter: $label',
+                              arabic: 'إزالة الفلتر: $label',
                             ),
                             icon: Icon(
                               Icons.close_rounded,
                               size: 18,
                               color: colors.onPrimary,
                             ),
-                            onPressed: () => onRemove(item.$1, item.$2),
+                            onPressed: () => onRemove(group, value),
                           ),
                         ],
                       ),

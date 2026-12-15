@@ -6,6 +6,31 @@ import '../../../shared/widgets/app_page_header.dart';
 import 'manga_reader_settings.dart';
 import 'manga_reader_settings_provider.dart';
 
+Future<void> _confirmReaderReset(BuildContext context, WidgetRef ref) async {
+  final confirmed = await showDialog<bool>(
+    context: context,
+    builder: (context) => AlertDialog(
+      title: const Text('إعادة ضبط إعدادات القارئ؟'),
+      content: const Text(
+        'ستُستعاد الإعدادات الافتراضية، بما فيها تفضيلات القراءة لكل مانجا. لن يتغير تقدّم القراءة.',
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context, false),
+          child: const Text('إلغاء'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.pop(context, true),
+          child: const Text('إعادة ضبط'),
+        ),
+      ],
+    ),
+  );
+  if (confirmed == true && context.mounted) {
+    await ref.read(mangaReaderSettingsProvider.notifier).reset();
+  }
+}
+
 /// The manga reader's own screen: the options below under a bar with a
 /// reset button, for a phone, where the settings list links here.
 class MangaReaderSettingsScreen extends ConsumerWidget {
@@ -15,7 +40,6 @@ class MangaReaderSettingsScreen extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final notifier = ref.read(mangaReaderSettingsProvider.notifier);
     final headerTop = appPageHeaderContentTopInset(context);
     return Scaffold(
       extendBodyBehindAppBar: true,
@@ -25,7 +49,7 @@ class MangaReaderSettingsScreen extends ConsumerWidget {
         actions: <Widget>[
           IconButton(
             tooltip: _t(context, 'Reset', 'إعادة ضبط'),
-            onPressed: notifier.reset,
+            onPressed: () => _confirmReaderReset(context, ref),
             icon: const Icon(Icons.restart_alt_rounded),
           ),
         ],
@@ -380,24 +404,47 @@ class MangaReaderSettingsOptions extends ConsumerWidget {
           onChanged: (value) =>
               update((s) => s.copyWith(usePageTapZones: value)),
         ),
-        _sliderTile(
-          _t(context, 'Navigation layout', 'تخطيط مناطق التنقل'),
-          max: 5,
-          divisions: 5,
-          value: settings.navigationLayout.toDouble(),
-          label: settings.navigationLayout.toString(),
-          onChanged: (value) =>
-              update((s) => s.copyWith(navigationLayout: value.toInt())),
-        ),
-        _sliderTile(
-          _t(context, 'Tap inversion', 'عكس النقر'),
-          max: 3,
-          divisions: 3,
-          value: settings.tappingInversion.toDouble(),
-          label: settings.tappingInversion.toString(),
-          onChanged: (value) =>
-              update((s) => s.copyWith(tappingInversion: value.toInt())),
-        ),
+        if (settings.usePageTapZones) ...<Widget>[
+          ListTile(
+            title: Text(_t(context, 'Navigation layout', 'تخطيط مناطق التنقل')),
+            subtitle: Text(
+              mangaReaderNavigationLayoutName(settings.navigationLayout),
+            ),
+            trailing: const Icon(Icons.arrow_drop_down),
+            onTap: () async {
+              final value = await _choose<int>(
+                context: context,
+                title: _t(context, 'Navigation layout', 'تخطيط مناطق التنقل'),
+                value: settings.navigationLayout,
+                values: const [0, 1, 2, 3, 4, 5],
+                label: mangaReaderNavigationLayoutName,
+              );
+              if (value != null && context.mounted) {
+                await update((s) => s.copyWith(navigationLayout: value));
+              }
+            },
+          ),
+          if (settings.navigationLayout != 5)
+            ListTile(
+              title: Text(_t(context, 'Tap inversion', 'عكس النقر')),
+              subtitle: Text(
+                mangaReaderTapInversionName(settings.tappingInversion),
+              ),
+              trailing: const Icon(Icons.arrow_drop_down),
+              onTap: () async {
+                final value = await _choose<int>(
+                  context: context,
+                  title: _t(context, 'Tap inversion', 'عكس النقر'),
+                  value: settings.tappingInversion,
+                  values: const [0, 1, 2, 3],
+                  label: mangaReaderTapInversionName,
+                );
+                if (value != null && context.mounted) {
+                  await update((s) => s.copyWith(tappingInversion: value));
+                }
+              },
+            ),
+        ],
         SwitchListTile(
           title: Text(
             _t(context, 'Navigate while zoomed', 'التنقل أثناء التكبير'),
@@ -405,14 +452,30 @@ class MangaReaderSettingsOptions extends ConsumerWidget {
           value: settings.navigateToPan,
           onChanged: (value) => update((s) => s.copyWith(navigateToPan: value)),
         ),
-        _sliderTile(
-          _t(context, 'Reader hide threshold', 'عتبة إخفاء أدوات القارئ'),
-          max: 3,
-          divisions: 3,
-          value: settings.readerHideThreshold.toDouble(),
-          label: settings.readerHideThreshold.toString(),
-          onChanged: (value) =>
-              update((s) => s.copyWith(readerHideThreshold: value.toInt())),
+        ListTile(
+          title: Text(
+            _t(context, 'Reader hide threshold', 'عتبة إخفاء أدوات القارئ'),
+          ),
+          subtitle: Text(
+            mangaReaderHideSensitivityName(settings.readerHideThreshold),
+          ),
+          trailing: const Icon(Icons.arrow_drop_down),
+          onTap: () async {
+            final value = await _choose<int>(
+              context: context,
+              title: _t(
+                context,
+                'Reader hide threshold',
+                'عتبة إخفاء أدوات القارئ',
+              ),
+              value: settings.readerHideThreshold,
+              values: const [0, 1, 2, 3],
+              label: mangaReaderHideSensitivityName,
+            );
+            if (value != null && context.mounted) {
+              await update((s) => s.copyWith(readerHideThreshold: value));
+            }
+          },
         ),
         SwitchListTile(
           title: Text(_t(context, 'Landscape zoom', 'تكبير الوضع الأفقي')),
@@ -420,13 +483,26 @@ class MangaReaderSettingsOptions extends ConsumerWidget {
           onChanged: (value) => update((s) => s.copyWith(landscapeZoom: value)),
         ),
         if (settings.landscapeZoom)
-          _sliderTile(
-            _t(context, 'Zoom start position', 'بداية موضع التكبير'),
-            max: 2,
-            divisions: 2,
-            value: settings.zoomStartPosition.toDouble(),
-            onChanged: (value) =>
-                update((s) => s.copyWith(zoomStartPosition: value.toInt())),
+          ListTile(
+            title: Text(
+              _t(context, 'Zoom start position', 'بداية موضع التكبير'),
+            ),
+            subtitle: Text(
+              mangaReaderZoomStartName(settings.zoomStartPosition),
+            ),
+            trailing: const Icon(Icons.arrow_drop_down),
+            onTap: () async {
+              final value = await _choose<int>(
+                context: context,
+                title: _t(context, 'Zoom start position', 'بداية موضع التكبير'),
+                value: settings.zoomStartPosition,
+                values: const [0, 1, 2],
+                label: mangaReaderZoomStartName,
+              );
+              if (value != null && context.mounted) {
+                await update((s) => s.copyWith(zoomStartPosition: value));
+              }
+            },
           ),
         SwitchListTile(
           title: Text(
@@ -454,8 +530,12 @@ class MangaReaderSettingsOptions extends ConsumerWidget {
           onChanged: (value) =>
               update((s) => s.copyWith(webtoonDoubleTapZoomEnabled: value)),
         ),
+        _section(context, 'التمرير التلقائي'),
         SwitchListTile(
-          title: Text(_t(context, 'Auto scroll', 'تمرير تلقائي')),
+          title: const Text('التمرير التلقائي افتراضيًا'),
+          subtitle: const Text(
+            'يُطبّق على السلاسل التي لا تملك إعداد تمرير خاصًا.',
+          ),
           value: settings.autoScrollEnabled,
           onChanged: (value) =>
               update((s) => s.copyWith(autoScrollEnabled: value)),
@@ -530,7 +610,7 @@ class MangaReaderSettingsOptions extends ConsumerWidget {
               alignment: AlignmentDirectional.centerStart,
               child: TextButton.icon(
                 key: const ValueKey<String>('manga-reader-settings-reset'),
-                onPressed: notifier.reset,
+                onPressed: () => _confirmReaderReset(context, ref),
                 icon: const Icon(Icons.restart_alt_rounded),
                 label: Text(_t(context, 'Reset', 'إعادة ضبط')),
               ),

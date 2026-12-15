@@ -148,7 +148,46 @@ void main() {
         );
         await tester.pumpAndSettle();
         final initialRequests = [...anime.requests];
-        await tester.tap(find.byTooltip('الفلاتر'));
+        // The Search entry point awaits the provider before opening. The
+        // motion must not rebuild the same cards to deliver that same value.
+        final statusCard = find.byKey(
+          const ValueKey<String>('filterCard-status'),
+        );
+        final builds = <Element, int>{};
+        final previousBuild = debugOnRebuildDirtyWidget;
+        try {
+          debugOnRebuildDirtyWidget = (element, builtOnce) {
+            if (element.widget.key == const ValueKey('filterCard-status')) {
+              builds.update(element, (count) => count + 1, ifAbsent: () => 1);
+            }
+            previousBuild?.call(element, builtOnce);
+          };
+          await tester.tap(find.byTooltip('الفلاتر'));
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 16));
+          await tester.pump(const Duration(milliseconds: 16));
+        } finally {
+          debugOnRebuildDirtyWidget = previousBuild;
+        }
+        expect(builds, {tester.element(statusCard): 1});
+        if (size.shortestSide < 600) {
+          final title = find.text('فلاتر البحث');
+          final paragraph = tester.renderObject<RenderParagraph>(title);
+          final top = tester.getTopLeft(title).dy;
+          final previousPaint = debugOnProfilePaint;
+          var titlePaints = 0;
+          try {
+            debugOnProfilePaint = (object) {
+              if (identical(object, paragraph)) titlePaints++;
+              previousPaint?.call(object);
+            };
+            await tester.pump(const Duration(milliseconds: 16));
+          } finally {
+            debugOnProfilePaint = previousPaint;
+          }
+          expect(tester.getTopLeft(title).dy, lessThan(top));
+          expect(titlePaints, 0, reason: 'Moving the sheet reuses its paint.');
+        }
         await _finishDialogFrame(tester);
         expect(anime.optionsReads, 1);
 

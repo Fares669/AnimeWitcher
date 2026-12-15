@@ -5,12 +5,17 @@ import 'dart:ui' as ui;
 
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/providers/device_info_provider.dart';
+import 'package:animewitcher/core/services/notification_service.dart';
+import 'package:animewitcher/features/details/presentation/playback_launcher.dart';
 import 'package:animewitcher/features/player/data/anime4k.dart';
 import 'package:animewitcher/features/player/data/adaptive_line_source.dart';
+import 'package:animewitcher/features/player/presentation/episode_navigation.dart';
 import 'package:animewitcher/features/player/presentation/player_controller.dart';
 import 'package:animewitcher/features/player/presentation/player_gesture_handler.dart';
 import 'package:animewitcher/features/player/presentation/player_platform_service.dart';
 import 'package:animewitcher/features/player/presentation/widgets/animewitcher_player_controls.dart';
+import 'package:animewitcher/features/player/presentation/widgets/hotstar_player_style.dart';
+import 'package:animewitcher/features/player/presentation/widgets/next_episode_overlay.dart';
 import 'package:animewitcher/features/player/presentation/widgets/player_control_components.dart';
 import 'package:animewitcher/features/player/presentation/widgets/player_ltr.dart';
 import 'package:animewitcher/features/player/presentation/widgets/player_metadata_scrim.dart';
@@ -21,6 +26,7 @@ import 'package:animewitcher/features/settings/presentation/player_settings_prov
 import 'package:animewitcher/features/skip/data/skip_service.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/l10n/generated/app_localizations_ar.dart';
+import 'package:animewitcher/shared/widgets/app_back_button.dart';
 import 'package:animewitcher/shared/widgets/custom_widgets.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart' show ValueListenable, debugPrintSynchronously;
@@ -29,8 +35,20 @@ import 'package:flutter/services.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:lucide_icons_flutter/lucide_icons_200.dart';
 import 'package:media_kit/media_kit.dart' as mk;
 import 'package:video_view/video_view.dart' as vv;
+
+part 'player_controls_touch_cases.dart';
+part 'player_controls_loading_cases.dart';
+part 'player_episode_handoff_cases.dart';
+part 'player_episode_identity_cases.dart';
+part 'player_backend_handoff_cases.dart';
+part 'player_enhancement_write_cases.dart';
+part 'player_paused_metadata_cases.dart';
+part 'player_speed_entry_cases.dart';
+part 'player_chrome_accessibility_cases.dart';
+part 'player_relative_button_readout_cases.dart';
 
 class _Settings extends PlayerSettingsNotifier {
   @override
@@ -149,6 +167,8 @@ class _Controller extends PlayerController {
     state = state.copyWith(externalSubtitles: subtitles);
   }
 
+  void publishSeekability(bool value) => state = state.copyWith(isSeekable: value);
+
   void useVideoView(bool value) {
     state = state.copyWith(useExoPlayer: value, isSeekable: value);
   }
@@ -160,6 +180,83 @@ class _Controller extends PlayerController {
   Future<void> seekTo(Duration position, {bool fast = false}) async {
     seeks.add(position);
     await performSeek?.call(position);
+  }
+}
+
+final _sampleEpisodes = [
+  for (var n = 1; n <= 6; n++)
+    Episode(
+      url: 'local:nav:$n',
+      name: 'Journey $n',
+      serverName: 'Journey $n',
+      episode: n,
+      season: 1,
+      isFiller: n == 4,
+    ),
+];
+
+class _NavigationController extends _Controller {
+  _NavigationController()
+      : super(
+          multimediaItem: MultimediaItem(
+            title: 'Source choice journey',
+            url: 'offline:choice-fixture',
+            posterUrl: '',
+            contentType: MultimediaContentType.anime,
+            episodes: _sampleEpisodes,
+          ),
+          currentEpisode: _sampleEpisodes[2],
+        );
+
+  final opened = <(String, String?)>[];
+  int get _index => _sampleEpisodes.indexOf(currentEpisode!);
+
+  @override
+  bool get hasEpisodePicker => false;
+
+  @override
+  Episode? get previousEpisode => _index > 0 ? _sampleEpisodes[_index - 1] : null;
+
+  @override
+  Episode? get nextEpisode =>
+      _index < _sampleEpisodes.length - 1 ? _sampleEpisodes[_index + 1] : null;
+
+  @override
+  Episode? get nextStoryEpisodeOrNull =>
+      _sampleEpisodes.skip(_index + 1).firstWhere((episode) => !episode.isFiller);
+
+  void renewSource() =>
+      state = state.copyWith(sourceSessionId: state.sourceSessionId + 1);
+
+  @override
+  Future<void> loadEpisode(Episode ep, {StreamResult? selectedSource}) async {
+    opened.add((ep.url, selectedSource?.url));
+  }
+
+  @override
+  Future<void> playNextEpisode({StreamResult? selectedSource}) async {
+    final episode = nextEpisode!;
+    opened.add((episode.url, selectedSource?.url));
+  }
+}
+
+class _ChoiceLauncher extends PlaybackLauncher {
+  _ChoiceLauncher(Ref ref) : super(ref);
+
+  final episodes = <String>[];
+  final returns = <Completer<StreamResult?>>[];
+
+  @override
+  Future<StreamResult?> chooseSourceForItem(
+    BuildContext context,
+    MultimediaItem item,
+    String episodeDataUrl, {
+    Episode? episode,
+  }) {
+    episodes.add(episodeDataUrl);
+    final completion = Completer<StreamResult?>();
+    returns.add(completion);
+    return completion.future;
   }
 }
 
@@ -236,6 +333,9 @@ class _FixtureMediaKit extends mk.PlatformPlayer {
     duration: durationEvents.deliveries,
     buffer: bufferEvents.deliveries,
   );
+
+  void failDuration() =>
+      durationController.addError(StateError('Missing duration'));
 
   void setPlaying(bool playing) {
     state = state.copyWith(playing: playing);
@@ -418,6 +518,8 @@ Future<void> _mount(
   PlayerPlatformService? platformService,
   LocalizationsDelegate<AppLocalizations>? translations,
   ValueNotifier<Color>? previewAccent,
+  PlaybackLauncher Function(Ref)? routeLauncher,
+  _Settings? settings,
 }) async {
   _mockVolume(tester);
   final controls = PlayerLtr(
@@ -453,13 +555,18 @@ Future<void> _mount(
     ProviderScope(
       overrides: [
         playerControllerProvider.overrideWith(() => controller),
-        playerSettingsProvider.overrideWith(_Settings.new),
+        playerSettingsProvider.overrideWith(() => settings ?? _Settings()),
+        if (routeLauncher != null)
+          playbackLauncherProvider.overrideWith(routeLauncher),
         if (tv)
           deviceProfileProvider.overrideWithValue(
             const AsyncData(DeviceProfile(isTv: true)),
           ),
       ],
       child: MaterialApp(
+        // These journeys exercise Arabic chrome and custom Arabic strings,
+        // independently of the test runner's device locale.
+        locale: const Locale('ar'),
         theme: ThemeData(splashFactory: InkRipple.splashFactory),
         localizationsDelegates: [
           ?translations,
@@ -479,6 +586,16 @@ Future<void> _mount(
 
 Finder get _seekBar =>
     find.byWidgetPredicate((w) => w.runtimeType.toString() == '_SeekBar');
+
+Finder get _seekLayerSlots => find.descendant(
+  of: _seekBar,
+  matching: find.byWidgetPredicate(
+    (w) =>
+        w is ParentDataWidget &&
+        w.child is Align &&
+        (w.child as Align).child is AnimatedContainer,
+  ),
+);
 
 Finder get _seekTrack => find.descendant(
   of: find.byType(PlayerProgressBar),
@@ -521,6 +638,159 @@ Future<({int scheduled, int seekBuilds})> _clockWork(
 }
 
 void main() {
+  group('touch journey', _registerTouchJourneys);
+  group('loading journey', _registerLoadingJourneys);
+  group('loading journey / episode picker', _registerEpisodeHandoffs);
+  group('backend journey', _registerBackendHandoffs);
+  group('identity handoff', _registerIdentityHandoffs);
+  group('enhancement writes', _registerEnhancementWrites);
+  group('pause ownership', _registerPauseOwnership);
+  group('rate entry', _registerSpeedEntries);
+  group('chrome accessibility', _registerChromeAccessibility);
+  group('relative button readout', _registerRelativeButtonReadout);
+
+  for (final (caseId, action, change) in [
+    (949, 'previous', 'episode'),
+    (950, 'next', 'episode'),
+    (951, 'story', 'episode'),
+    (952, 'next', 'source'),
+    (953, 'next', 'cosmetic'),
+    (954, 'next', 'autoplay'),
+    (955, 'next', 'duplicate tap'),
+    (956, 'previous', 'canceled pick retry'),
+  ]) {
+    testWidgets('$caseId $action choice respects $change events', (tester) async {
+      final source = _FixtureMediaKit()..setPlaying(true);
+      final player = mk.Player(platformPlayer: source);
+      final controller = _NavigationController();
+      late _ChoiceLauncher launcher;
+      const selection = StreamResult(url: 'picked:original', source: 'fixture');
+      try {
+        await _mount(
+          tester,
+          player,
+          controller,
+          tv: true,
+          routeLauncher: (ref) => launcher = _ChoiceLauncher(ref),
+        );
+        tester.state<AnimeWitcherPlayerControlsState>(
+          find.byType(AnimeWitcherPlayerControls),
+        ).showControls();
+        await tester.pumpAndSettle();
+        if (action == 'story' || change == 'autoplay') {
+          controller.publishNextEpisode(true, 4);
+          await tester.pumpAndSettle();
+        }
+        final l10n = AppLocalizations.of(
+          tester.element(find.byType(AnimeWitcherPlayerControls)),
+        )!;
+        final button = switch (action) {
+          'previous' => find.byTooltip('السابق'),
+          'next' => find.byTooltip(l10n.next),
+          _ => find.descendant(
+              of: find.byType(NextEpisodeOverlay),
+              matching: find.textContaining('Journey 5'),
+            ),
+        };
+        expect(button.hitTestable(), findsOneWidget);
+        await tester.tap(button);
+        await tester.pump();
+        final requested = switch (action) {
+          'previous' => _sampleEpisodes[1].url,
+          'next' => _sampleEpisodes[3].url,
+          _ => _sampleEpisodes[4].url,
+        };
+        expect(launcher.episodes, [requested]);
+        switch (change) {
+          case 'episode':
+            controller.changeEpisode(_sampleEpisodes[4]);
+          case 'source':
+            controller.renewSource();
+          case 'cosmetic':
+            controller.publishTitle('Fresh heading only');
+          case 'autoplay':
+            await tester.pump(const Duration(seconds: 16));
+            expect(launcher.episodes, [requested]);
+          case 'duplicate tap':
+            await tester.tap(button);
+            expect(launcher.episodes, [requested]);
+          case 'canceled pick retry':
+            launcher.returns.first.complete(null);
+            await tester.pumpAndSettle();
+            expect(controller.opened, isEmpty);
+            await tester.tap(button);
+            expect(launcher.episodes, [requested, requested]);
+            launcher.returns.last.complete(selection);
+            await tester.pumpAndSettle();
+            expect(controller.opened, [(requested, selection.url)]);
+            return;
+        }
+        launcher.returns.first.complete(
+          change == 'autoplay' || change == 'duplicate tap' ? null : selection,
+        );
+        await tester.pumpAndSettle();
+        if (change == 'cosmetic') {
+          expect(controller.opened, [(requested, selection.url)]);
+        } else {
+          expect(controller.opened, isEmpty);
+        }
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await player.dispose();
+      }
+    });
+  }
+
+
+  for (final (caseId, playing, cancel, behavior) in [
+    (936, true, false, 'release restores auto-hide while playing'),
+    (937, true, true, 'pointer cancel restores auto-hide without a seek'),
+    (938, false, false, 'release keeps paused controls open'),
+  ]) {
+    testWidgets('$caseId scrub $behavior', (tester) async {
+      final source = _FixtureMediaKit()..setPlaying(playing);
+      final player = mk.Player(platformPlayer: source);
+      final controller = _Controller();
+      final visibility = <bool>[];
+      try {
+        await _mount(
+          tester,
+          player,
+          controller,
+          onVisibilityChanged: visibility.add,
+        );
+        await tester.tapAt(_showPoint);
+        await tester.pumpAndSettle();
+        expect(visibility, [true]);
+
+        final track = tester.getRect(_seekTrack);
+        final gesture = await tester.startGesture(
+          Offset(track.left + track.width * .35, track.center.dy),
+          kind: ui.PointerDeviceKind.touch,
+        );
+        await gesture.moveBy(Offset(track.width * .18, 0));
+        await tester.pump();
+        await tester.pump(const Duration(seconds: 4));
+        expect(visibility, [true], reason: 'Chrome stays while scrubbing.');
+        expect(controller.seeks, isEmpty);
+
+        if (cancel) {
+          await gesture.cancel();
+        } else {
+          await gesture.up();
+        }
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 2800));
+        expect(visibility, [true], reason: 'Start a fresh idle deadline.');
+        await tester.pump(const Duration(milliseconds: 400));
+        expect(visibility, playing ? [true, false] : [true]);
+        expect(controller.seeks, hasLength(cancel ? 0 : 1));
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await player.dispose();
+      }
+    });
+  }
   testWidgets('TV scrub repeat commits its last target at the same deadline', (
     tester,
   ) async {
@@ -1529,6 +1799,76 @@ void main() {
     }
   });
 
+  testWidgets(
+    'changing seek width retains chapter layers and projects live clips',
+    (tester) async {
+      final source = _FixtureMediaKit()
+        ..tick(3000, durationMs: 120000, bufferMs: 42000);
+      final player = mk.Player(platformPlayer: source);
+      final segments = [
+        SkipSegment(startTime: 90, endTime: 120, type: SkipType.outro),
+        SkipSegment(startTime: 15, endTime: 30, type: SkipType.intro),
+      ];
+      final timeline = find.descendant(
+        of: _seekBar,
+        matching: find.byWidgetPredicate(
+          (w) =>
+              w is ClipRRect &&
+              w.clipper.runtimeType.toString() == '_TimelineClipper',
+        ),
+      );
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      try {
+        await _mount(tester, player, _Controller(segments: segments));
+        await tester.tapAt(_showPoint);
+        await tester.pumpAndSettle();
+        final original = tester.widgetList<ClipRRect>(timeline).toList();
+        expect(original, hasLength(8));
+        final slots = tester.widgetList<Widget>(_seekLayerSlots).toList();
+        expect(slots, hasLength(12));
+        final widths = <double>{};
+        for (final (width, position, buffer) in [
+          (720.0, 17000, 34000),
+          (862.0, 32000, 108000),
+          (790.0, 99000, 120000),
+          (800.0, 8000, 20000),
+        ]) {
+          await tester.binding.setSurfaceSize(Size(width, 600));
+          source.tick(position, bufferMs: buffer);
+          await tester.pump(const Duration(milliseconds: 17));
+          final track = tester.getRect(_seekTrack);
+          widths.add(track.width);
+          expect(timeline, findsNWidgets(8));
+          expect(tester.widgetList<Widget>(_seekLayerSlots), orderedEquals(slots));
+          for (var i = 0; i < original.length; i++) {
+            final clip = timeline.at(i);
+            final widget = tester.widget<ClipRRect>(clip);
+            expect(widget, same(original[i]));
+            final box = tester.getRect(clip);
+            final buffered =
+                (widget.child! as ColoredBox).color ==
+                Colors.white.withValues(alpha: .25);
+            final time = buffered ? buffer : position;
+            final expected =
+                (track.left + track.width * time / 120000 - box.left).clamp(
+                  0.0,
+                  box.width,
+                );
+            expect(
+              widget.clipper!.getClip(box.size).width,
+              closeTo(expected, .001),
+            );
+          }
+        }
+        expect(widths, hasLength(4));
+        expect(tester.takeException(), isNull);
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await player.dispose();
+      }
+    },
+  );
+
   testWidgets('scrubber hover reuses unchanged segment geometry', (tester) async {
     final source = _FixtureMediaKit()..tick(3000, durationMs: 120000);
     final player = mk.Player(platformPlayer: source);
@@ -1594,13 +1934,8 @@ void main() {
       final key = GlobalKey();
       final accent = ValueNotifier(Colors.indigo);
       final hashes = <String>[];
-      List<Widget> trackLayers() => tester
-          .widget<Stack>(
-            find.descendant(of: _seekBar, matching: find.byType(Stack)),
-          )
-          .children
-          .where((layer) => layer is Positioned && layer.width != null)
-          .toList();
+      List<Widget> trackLayers() =>
+          tester.widgetList<Widget>(_seekLayerSlots).toList();
       int replacements(List<Widget> previous, List<Widget> next) {
         expect(next.length, previous.length);
         return [
@@ -1779,7 +2114,11 @@ void main() {
       controller.useVideoView(false);
       await tester.pumpAndSettle();
       expect(videoView.position.listeners, isEmpty);
-      expect(videoView.mediaInfo.listeners.length, 1);
+      // Hidden but *active* native playback needs one metadata listener.
+      // An inactive backend needs none, and must still resume correctly.
+      expect(videoView.mediaInfo.listeners, isEmpty);
+      expect(videoView.videoSize.listeners, isEmpty);
+      videoView.tick(7600, durationMs: 69000);
       await tester.tapAt(_showPoint);
       await tester.pumpAndSettle();
       expect(find.text('0:07 / 0:23'), findsOneWidget);
@@ -1795,6 +2134,10 @@ void main() {
       await tester.idle(); // Deliver broadcasts before the UI frame.
       await tester.pump();
       expect(find.text('0:09 / 0:23'), findsOneWidget);
+      controller.useVideoView(true);
+      await tester.pumpAndSettle();
+      expect(find.text('0:07 / 1:09'), findsOneWidget);
+      expect(videoView.mediaInfo.listeners.length, 2);
       expect(work, (
         scheduled: 0,
         seekBuilds: 0,

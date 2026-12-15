@@ -4,35 +4,19 @@ import '../account/animewitcher_account_models.dart';
 
 import 'dart:ui' show FrameTiming;
 
-import 'package:flutter/widgets.dart';
-import 'package:package_info_plus/package_info_plus.dart';
-
-import 'application_log_directory.dart';
 import 'download_v2/download_v2_diagnostics.dart';
 
-/// Bounded, always-on application telemetry written locally, never uploaded.
-/// Reuses the download logger's field allowlist: no exceptions, URLs, headers,
-/// account IDs or arbitrary text can enter app.jsonl.
+/// Inert in production. Explicitly injected sinks remain available to tests
+/// and internal diagnostics harnesses, without enabling a runtime log writer.
 class AppDiagnostics {
   AppDiagnostics({DownloadDiagnosticsV2? sink, int Function()? clockMillis})
-    : _sink =
-          sink ??
-          FileDownloadDiagnosticsV2(
-            enabled: () => true,
-            fileName: 'app.jsonl',
-            maxBytes: 2 * 1024 * 1024,
-            maxFiles: 3,
-            directoryProvider: applicationLogDirectory,
-            buildIdentityProvider: () async {
-              final info = await PackageInfo.fromPlatform();
-              return (version: info.version, buildNumber: info.buildNumber);
-            },
-          ),
+    : _sink = sink ?? const NoopDownloadDiagnosticsV2(),
       _clockMillis =
           clockMillis ?? (() => DateTime.now().millisecondsSinceEpoch);
 
   final DownloadDiagnosticsV2 _sink;
   final int Function() _clockMillis;
+  bool get _enabled => _sink.isTransportRecordingEnabled;
   int? _lastJankAt;
   String _frameScreen = 'other';
   int _suppressedJankCount = 0;
@@ -70,6 +54,7 @@ class AppDiagnostics {
 
   /// Flush diagnostics before the user exports the common log folder.
   Future<void> flush() {
+    if (!_enabled) return Future<void>.value();
     _flushSuppressedJank();
     return switch (_sink) {
       FileDownloadDiagnosticsV2 file => file.flush(),
@@ -81,6 +66,7 @@ class AppDiagnostics {
   /// Record only the exception type and a small allowlist of account error
   /// codes so a deferred nativeSync can be diagnosed without those secrets.
   void recordException(String source, Object error) {
+    if (!_enabled) return;
     const safeAccountCodes = {
       'invalid-session',
       'account-not-found',
@@ -104,7 +90,7 @@ class AppDiagnostics {
 
   /// Record only a known screen category, never route arguments or IDs.
   void setCurrentScreen(String route) {
-    _frameScreen = safeScreen(route);
+    if (_enabled) _frameScreen = safeScreen(route);
   }
 
   static String _frameCause(int buildMs, int rasterMs) {
@@ -143,6 +129,7 @@ class AppDiagnostics {
     Duration? rasterDuration,
     Duration? vsyncOverhead,
   }) {
+    if (!_enabled) return;
     final millis = duration.inMilliseconds;
     if (millis < 50) return;
     final now = _clockMillis();
@@ -178,6 +165,7 @@ class AppDiagnostics {
   }
 
   void recordFrameTimings(List<FrameTiming> timings) {
+    if (!_enabled) return;
     for (final frame in timings) {
       recordFrameDuration(
         frame.totalSpan,
@@ -190,27 +178,3 @@ class AppDiagnostics {
 }
 
 final appDiagnostics = AppDiagnostics();
-
-/// Route names are normalized before logging: no IDs or query parameters.
-class AppNavigationDiagnosticsObserver extends NavigatorObserver {
-  @override
-  void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) {
-    appDiagnostics.setCurrentScreen(route.settings.name ?? '');
-    appDiagnostics.record('app.navigation.push', {
-      'status': AppDiagnostics.safeScreen(route.settings.name ?? ''),
-    });
-  }
-
-  @override
-  void didPop(Route<dynamic> route, Route<dynamic>? previousRoute) {
-    appDiagnostics.setCurrentScreen(previousRoute?.settings.name ?? '');
-    appDiagnostics.record('app.navigation.pop', {
-      'status': AppDiagnostics.safeScreen(route.settings.name ?? ''),
-    });
-  }
-
-  @override
-  void didReplace({Route<dynamic>? newRoute, Route<dynamic>? oldRoute}) {
-    appDiagnostics.setCurrentScreen(newRoute?.settings.name ?? '');
-  }
-}

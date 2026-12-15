@@ -19,6 +19,8 @@ class CatalogPage extends StatelessWidget {
     required this.builder,
     this.onBack,
     this.canPop = true,
+    this.adaptiveHeader = false,
+    this.fitHeaderTitle = false,
     this.background,
   });
 
@@ -26,17 +28,50 @@ class CatalogPage extends StatelessWidget {
   final Widget Function(BuildContext context, double topInset) builder;
   final VoidCallback? onBack;
   final bool canPop;
+  final bool adaptiveHeader;
+
+  /// Opt in when a page title should reflow without getting smaller.
+  final bool fitHeaderTitle;
 
   /// Painted behind the body, edge to edge (a page gradient, say).
   final Widget? background;
 
   @override
   Widget build(BuildContext context) {
-    final topInset = appPageHeaderContentTopInset(context);
+    if (fitHeaderTitle) {
+      return LayoutBuilder(
+        builder: (context, pane) => _buildPage(
+          context,
+          AppPageAppBar.fittingTitle(
+            context,
+            title: title,
+            paneWidth: pane.maxWidth,
+            canPop: canPop,
+            onBack: onBack,
+          ),
+        ),
+      );
+    }
+    final appBar = adaptiveHeader
+        ? AppPageAppBar.adaptive(
+            context,
+            title: title,
+            canPop: canPop,
+            onBack: onBack,
+          )
+        : AppPageAppBar(title: title, canPop: canPop, onBack: onBack);
+    return _buildPage(context, appBar);
+  }
+
+  Widget _buildPage(BuildContext context, AppPageAppBar appBar) {
+    // Use the preferred height already measured by the bar, so it and the
+    // feed always agree without laying out the accessibility title twice.
+    final topInset =
+        MediaQuery.paddingOf(context).top + appBar.preferredSize.height;
     final body = builder(context, topInset);
     return Scaffold(
       extendBodyBehindAppBar: true,
-      appBar: AppPageAppBar(title: title, canPop: canPop, onBack: onBack),
+      appBar: appBar,
       body: background == null
           ? body
           : Stack(fit: StackFit.expand, children: [background!, body]),
@@ -45,7 +80,7 @@ class CatalogPage extends StatelessWidget {
 }
 
 /// The trailing cells a catalogue grid can grow while paging.
-enum CatalogFooter { none, loading, retry }
+enum CatalogFooter { none, loading, retry, continuation }
 
 /// The body of a catalogue page: first-load shimmer, an error with a
 /// retry, an empty note, and the poster grid — every state placed
@@ -202,7 +237,8 @@ class CatalogBody extends StatelessWidget {
               CatalogFooter.none => 0,
               CatalogFooter.loading =>
                 footerCount ?? AnimeCatalogShimmer.loadMoreCount,
-              CatalogFooter.retry => footerCount ?? 1,
+              CatalogFooter.retry ||
+              CatalogFooter.continuation => footerCount ?? 1,
             },
         itemBuilder: (context, index) {
           if (index < itemCount) return itemBuilder(context, index);
@@ -219,7 +255,8 @@ class CatalogBody extends StatelessWidget {
                   onPressed: onRetry == null ? null : () => onRetry!(),
                   icon: const Icon(Icons.refresh_rounded),
                 ),
-                CatalogFooter.none => const SizedBox.shrink(),
+                CatalogFooter.none ||
+                CatalogFooter.continuation => const SizedBox.shrink(),
               };
           return itemsHaveRepaintBoundaries
               ? RepaintBoundary(child: child)
@@ -267,23 +304,26 @@ class _CatalogError extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(24),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Icon(Icons.cloud_off_rounded, size: 42),
-            const SizedBox(height: 12),
-            Text(message, textAlign: TextAlign.center),
-            if (onRetry != null) ...[
+      child: SingleChildScrollView(
+        primary: false,
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(Icons.cloud_off_rounded, size: 42),
               const SizedBox(height: 12),
-              FilledButton.tonalIcon(
-                onPressed: () => onRetry!(),
-                icon: const Icon(Icons.refresh_rounded),
-                label: const Text('إعادة المحاولة'),
-              ),
+              Text(message, textAlign: TextAlign.center),
+              if (onRetry != null) ...[
+                const SizedBox(height: 12),
+                FilledButton.tonalIcon(
+                  onPressed: () => onRetry!(),
+                  icon: const Icon(Icons.refresh_rounded),
+                  label: const Text('إعادة المحاولة'),
+                ),
+              ],
             ],
-          ],
+          ),
         ),
       ),
     );

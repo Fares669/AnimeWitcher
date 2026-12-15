@@ -1,4 +1,5 @@
 import 'dart:ui';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:animewitcher/core/providers/device_info_provider.dart';
@@ -49,8 +50,10 @@ class _M3ToastOverlayState extends ConsumerState<M3ToastOverlay> {
                 return const SizedBox.shrink();
               }
 
-              return IgnorePointer(
-                ignoring: false,
+              // One layer for the visible stack only. Keep the screen-space
+              // origin so the slide, glow and backdrop use the same subpixels
+              // without walking the Navigator on every animation tick.
+              return RepaintBoundary(
                 child: SafeArea(
                   child: Align(
                     alignment: isDesktopOrTv

@@ -149,7 +149,22 @@ void main() {
       await tester.pump(const Duration(milliseconds: 56));
       expect(find.text(_title2), findsWidgets);
       hashes.add(await _pixels(tester));
+      final secondDot = find.byKey(const ValueKey('hcd_1'));
+      final width = tester.getSize(secondDot).width;
+      final fill = find.descendant(
+        of: secondDot,
+        matching: find.byType(CustomPaint),
+      );
+      final clip = find.descendant(
+        of: secondDot,
+        matching: find.byType(ClipRRect),
+      );
+      final painter = tester.widget<CustomPaint>(fill).painter;
+      final mask = tester.widget<ClipRRect>(clip);
       await tester.pump(const Duration(milliseconds: 177));
+      expect(tester.getSize(secondDot).width, greaterThan(width));
+      expect(tester.widget<CustomPaint>(fill).painter, same(painter));
+      expect(tester.widget<ClipRRect>(clip), same(mask));
       hashes.add(await _pixels(tester));
       await tester.pump(const Duration(milliseconds: 250));
       await tester.pump();

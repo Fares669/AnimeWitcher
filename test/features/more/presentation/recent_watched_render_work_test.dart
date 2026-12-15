@@ -3,8 +3,10 @@ import 'dart:async';
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/extensions/extension_manager.dart';
 import 'package:animewitcher/core/router/app_router.dart';
+import 'package:animewitcher/core/services/artwork_fallback_service.dart';
 import 'package:animewitcher/core/services/notification_service.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
+import 'package:animewitcher/core/theme/app_theme.dart';
 import 'package:animewitcher/features/library/presentation/history_provider.dart';
 import 'package:animewitcher/features/more/presentation/recent_watched_screen.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
@@ -22,16 +24,27 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../../support/arabic_surface_capture.dart';
 import '../../../support/memory_storage_service.dart';
+
+part 'recent_watched_ownership_cases.dart';
 
 const _screenshot = ValueKey('recent-watched-render-work');
 const _emptyLabel = 'لا توجد مشاهدات حتى الآن';
 const _font = 'C21RecentReadex';
 
+// Blank legacy manga posters are a known miss, not a remote lookup.
+class _NoArtwork extends Fake implements ArtworkFallbackService {
+  @override
+  ({String? cover, String? banner}) cachedManga(int? malId, String title) =>
+      (cover: null, banner: null);
+}
+
 class _OfflineHistory extends WatchHistory {
-  _OfflineHistory(this.initial);
+  _OfflineHistory(this.initial, {this.removeAction});
 
   final List<HistoryItem> initial;
+  final Future<void> Function()? removeAction;
   final List<Completer<void>> requests = [];
   final List<MultimediaItem> removed = [];
 
@@ -52,12 +65,24 @@ class _OfflineHistory extends WatchHistory {
   @override
   Future<void> removeForItem(MultimediaItem item) async {
     removed.add(item);
+    await removeAction?.call();
     publish(state.where((row) => row.item.url != item.url).toList());
   }
 }
 
 class _Notifications extends NotificationService {
   final List<String> messages = [];
+  final List<String> errors = [];
+
+  @override
+  void showError(
+    String message, {
+    String? title,
+    IconData? icon,
+    Duration duration = NotificationService.defaultDuration,
+  }) {
+    errors.add(message);
+  }
 
   @override
   void showSuccess(
@@ -93,6 +118,8 @@ Future<void> _open(
   required Size size,
   required _Notifications notifications,
   required List<MultimediaItem> visited,
+  ValueNotifier<bool>? active,
+  bool light = false,
 }) async {
   tester.view.devicePixelRatio = 1;
   tester.view.physicalSize = size;
@@ -104,7 +131,16 @@ Future<void> _open(
           body: Center(
             child: TextButton(
               onPressed: () => Navigator.of(context).push<void>(
-                MaterialPageRoute(builder: (_) => const RecentWatchedScreen()),
+                MaterialPageRoute(
+                  builder: (_) => active == null
+                      ? const RecentWatchedScreen()
+                      : ValueListenableBuilder<bool>(
+                          valueListenable: active,
+                          builder: (_, visible, child) =>
+                              TickerMode(enabled: visible, child: child!),
+                          child: const RecentWatchedScreen(),
+                        ),
+                ),
               ),
               child: const Text('افتح قائمة المشاهدات'),
             ),
@@ -112,11 +148,19 @@ Future<void> _open(
         ),
       ),
       GoRoute(
+        path: '/manga-details',
+        builder: (_, state) {
+          final item = (state.extra! as MangaDetailsRouteExtra).item;
+          return Scaffold(body: Text('مانجا: ${item.title}'));
+        },
+      ),
+      GoRoute(
         path: '/details',
         builder: (context, state) {
           final item = (state.extra! as DetailsRouteExtra).item;
-          if (visited.isEmpty || !identical(visited.last, item))
+          if (visited.isEmpty || !identical(visited.last, item)) {
             visited.add(item);
+          }
           return Scaffold(
             body: Center(
               child: TextButton(
@@ -134,6 +178,7 @@ Future<void> _open(
     ProviderScope(
       overrides: [
         watchHistoryProvider.overrideWith(() => offline),
+        artworkFallbackServiceProvider.overrideWith((_) => _NoArtwork()),
         notificationServiceProvider.overrideWithValue(notifications),
         storageServiceProvider.overrideWithValue(MemoryStorageService()),
         activeProviderProvider.overrideWithValue(null),
@@ -141,7 +186,9 @@ Future<void> _open(
       child: RepaintBoundary(
         key: _screenshot,
         child: MaterialApp.router(
-          theme: ThemeData(fontFamily: _font),
+          theme: light
+              ? AppTheme.createLightTheme(null)
+              : ThemeData(fontFamily: _font),
           locale: const Locale('ar'),
           supportedLocales: AppLocalizations.supportedLocales,
           localizationsDelegates: AppLocalizations.localizationsDelegates,
@@ -155,7 +202,7 @@ Future<void> _open(
   // Use bounded pumps: the empty initial pull has a running shimmer.
   await tester.pump(const Duration(milliseconds: 350));
   expect(find.byType(RecentWatchedScreen), findsOneWidget);
-  expect(offline.requests, hasLength(1));
+  if (active?.value != false) expect(offline.requests, hasLength(1));
   expect(
     Directionality.of(tester.element(find.byType(RecentWatchedBody))),
     TextDirection.rtl,
@@ -203,6 +250,7 @@ int _outerPaintBoundaries(WidgetTester tester, Key key) {
 }
 
 void main() {
+  _recentOwnershipCases();
   setUpAll(() async {
     final loader = FontLoader(_font)
       ..addFont(
@@ -353,39 +401,298 @@ void main() {
     );
   }
 
-  testWidgets('empty Recent Watched exits initial shimmer and can retry', (
-    tester,
-  ) async {
-    addTearDown(tester.view.reset);
-    final offline = _OfflineHistory(const []);
-    final notifications = _Notifications();
-    addTearDown(notifications.dispose);
-    await _open(
-      tester,
-      offline,
-      size: const Size(390, 844),
-      notifications: notifications,
-      visited: [],
-    );
-    expect(find.byType(AnimeCatalogShimmer), findsOneWidget);
-    expect(find.text(_emptyLabel), findsNothing);
-    offline.requests.single.completeError(StateError('offline'));
-    await tester.pumpAndSettle();
-    expect(find.byType(AnimeCatalogShimmer), findsNothing);
-    expect(find.text(_emptyLabel), findsOneWidget);
+  testWidgets(
+    'UI544 empty Recent Watched distinguishes a failed refresh from an empty history',
+    (tester) async {
+      addTearDown(tester.view.reset);
+      final offline = _OfflineHistory(const []);
+      final notifications = _Notifications();
+      addTearDown(notifications.dispose);
+      await _open(
+        tester,
+        offline,
+        size: const Size(390, 844),
+        notifications: notifications,
+        visited: [],
+      );
+      expect(find.byType(AnimeCatalogShimmer), findsOneWidget);
+      expect(find.text(_emptyLabel), findsNothing);
+      offline.requests.single.completeError(StateError('offline'));
+      await tester.pumpAndSettle();
+      expect(find.byType(AnimeCatalogShimmer), findsNothing);
+      expect(find.text(_emptyLabel), findsNothing);
+      expect(find.text('تعذّر تحميل آخر المشاهدات'), findsOneWidget);
 
-    final refresh = tester.state<RefreshIndicatorState>(
-      find.byType(RefreshIndicator),
-    );
-    unawaited(refresh.show());
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 250));
-    expect(offline.requests, hasLength(2));
-    offline.publish(_rows(4));
-    offline.requests.last.complete();
-    await tester.pumpAndSettle();
-    expect(find.text(_emptyLabel), findsNothing);
-    expect(find.byType(MultimediaCard), findsNWidgets(4));
-    await tester.pumpWidget(const SizedBox.shrink());
-  });
+      final retry = find.text('إعادة المحاولة').hitTestable();
+      expect(retry, findsOneWidget);
+      await tester.tap(retry);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(offline.requests, hasLength(2));
+      offline.publish(_rows(4));
+      offline.requests.last.complete();
+      await tester.pumpAndSettle();
+      expect(find.text(_emptyLabel), findsNothing);
+      expect(find.byType(MultimediaCard), findsNWidgets(4));
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'UI545 successful empty history is kept distinct from a network failure',
+    (tester) async {
+      addTearDown(tester.view.reset);
+      final offline = _OfflineHistory([]);
+      final notifications = _Notifications();
+      addTearDown(notifications.dispose);
+      await _open(
+        tester,
+        offline,
+        size: const Size(390, 844),
+        notifications: notifications,
+        visited: [],
+      );
+      offline.requests.single.complete();
+      await tester.pumpAndSettle();
+      expect(find.text(_emptyLabel), findsOneWidget);
+      expect(find.text('إعادة المحاولة'), findsNothing);
+      expect(notifications.errors, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'UI546 manual pull during first refresh joins the request instead of issuing another',
+    (tester) async {
+      addTearDown(tester.view.reset);
+      final offline = _OfflineHistory(_rows(3));
+      final notifications = _Notifications();
+      addTearDown(notifications.dispose);
+      await _open(
+        tester,
+        offline,
+        size: const Size(390, 844),
+        notifications: notifications,
+        visited: [],
+      );
+      final refresh = tester.state<RefreshIndicatorState>(
+        find.byType(RefreshIndicator),
+      );
+      unawaited(refresh.show());
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(offline.requests, hasLength(1));
+      expect(find.byType(MultimediaCard), findsNWidgets(3));
+      offline.requests.single.complete();
+      await tester.pumpAndSettle();
+      unawaited(refresh.show());
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(offline.requests, hasLength(2));
+      offline.requests.last.complete();
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'UI582 manual pull joined to a failing entry refresh still acknowledges the failed request once',
+    (tester) async {
+      addTearDown(tester.view.reset);
+      final offline = _OfflineHistory(_rows(3));
+      final notifications = _Notifications();
+      addTearDown(notifications.dispose);
+      await _open(
+        tester,
+        offline,
+        size: const Size(390, 844),
+        notifications: notifications,
+        visited: [],
+      );
+      final refresh = tester.state<RefreshIndicatorState>(
+        find.byType(RefreshIndicator),
+      );
+      unawaited(refresh.show());
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(offline.requests, hasLength(1));
+      offline.requests.single.completeError(StateError('rehearsal'));
+      await tester.pumpAndSettle();
+      expect(
+        notifications.errors.single,
+        contains('السجل المحفوظ لا يزال متاحًا'),
+      );
+      expect(find.byType(MultimediaCard), findsNWidgets(3));
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'UI547 failed deliberate refresh preserves cached history but explains what failed',
+    (tester) async {
+      addTearDown(tester.view.reset);
+      final offline = _OfflineHistory(_rows(3));
+      final notifications = _Notifications();
+      addTearDown(notifications.dispose);
+      await _open(
+        tester,
+        offline,
+        size: const Size(390, 844),
+        notifications: notifications,
+        visited: [],
+      );
+      offline.requests.single.complete();
+      await tester.pumpAndSettle();
+      final refresh = tester.state<RefreshIndicatorState>(
+        find.byType(RefreshIndicator),
+      );
+      unawaited(refresh.show());
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 250));
+      offline.requests.last.completeError(
+        StateError('private-history-endpoint'),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(MultimediaCard), findsNWidgets(3));
+      expect(
+        notifications.errors.single,
+        contains('السجل المحفوظ لا يزال متاحًا'),
+      );
+      expect(
+        notifications.errors.single,
+        isNot(contains('private-history-endpoint')),
+      );
+    },
+  );
+
+  testWidgets(
+    'UI548 rejected long-press removal does not escape asynchronously and can be retried',
+    (tester) async {
+      addTearDown(tester.view.reset);
+      var attempts = 0;
+      final offline = _OfflineHistory(
+        _rows(3),
+        removeAction: () async {
+          if (++attempts == 1) throw StateError('private-history-id');
+        },
+      );
+      final notifications = _Notifications();
+      addTearDown(notifications.dispose);
+      await _open(
+        tester,
+        offline,
+        size: const Size(390, 844),
+        notifications: notifications,
+        visited: [],
+      );
+      offline.requests.single.complete();
+      await tester.pumpAndSettle();
+      final card = find.byType(MultimediaCard).first;
+      await tester.longPress(card);
+      await tester.pumpAndSettle();
+      expect(notifications.messages, isEmpty);
+      expect(
+        notifications.errors.single,
+        'تعذّر الحذف من آخر المشاهدات. حاول مجددًا.',
+      );
+      expect(find.byType(MultimediaCard), findsNWidgets(3));
+      await tester.longPress(card);
+      await tester.pumpAndSettle();
+      expect(notifications.messages.single, contains('حكاية 1'));
+      expect(attempts, 2);
+      expect(find.byType(MultimediaCard), findsNWidgets(2));
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'UI549 multiple long presses of the same item are coalesced during removal',
+    (tester) async {
+      addTearDown(tester.view.reset);
+      final hold = Completer<void>();
+      final offline = _OfflineHistory(
+        _rows(3),
+        removeAction: () => hold.future,
+      );
+      final notifications = _Notifications();
+      addTearDown(notifications.dispose);
+      await _open(
+        tester,
+        offline,
+        size: const Size(390, 844),
+        notifications: notifications,
+        visited: [],
+      );
+      offline.requests.single.complete();
+      await tester.pumpAndSettle();
+      final card = find.byType(MultimediaCard).first;
+      await tester.longPress(card);
+      await tester.pump();
+      await tester.longPress(card);
+      await tester.pump();
+      expect(offline.removed, hasLength(1));
+      hold.complete();
+      await tester.pumpAndSettle();
+      expect(notifications.messages, hasLength(1));
+      expect(find.byType(MultimediaCard), findsNWidgets(2));
+    },
+  );
+
+  testWidgets(
+    'UI570 failed watch history has a reachable retry in a short high-text-scale pane',
+    (tester) async {
+      addTearDown(tester.view.reset);
+      tester.platformDispatcher.textScaleFactorTestValue = 2;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      final offline = _OfflineHistory([]);
+      final notifications = _Notifications();
+      addTearDown(notifications.dispose);
+      await _open(
+        tester,
+        offline,
+        size: const Size(610, 190),
+        notifications: notifications,
+        visited: [],
+      );
+      offline.requests.single.completeError(StateError('disconnected'));
+      await tester.pumpAndSettle();
+      final retry = find.text('إعادة المحاولة');
+      expect(retry, findsOneWidget);
+      await tester.ensureVisible(retry);
+      await tester.pumpAndSettle();
+      expect(retry.hitTestable(), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'UI550 a removal finishing after navigation does not toast on the prior route',
+    (tester) async {
+      addTearDown(tester.view.reset);
+      final hold = Completer<void>();
+      final offline = _OfflineHistory(
+        _rows(3),
+        removeAction: () => hold.future,
+      );
+      final notifications = _Notifications();
+      addTearDown(notifications.dispose);
+      await _open(
+        tester,
+        offline,
+        size: const Size(390, 844),
+        notifications: notifications,
+        visited: [],
+      );
+      offline.requests.single.complete();
+      await tester.pumpAndSettle();
+      await tester.longPress(find.byType(MultimediaCard).first);
+      await tester.pump();
+      await tester.tap(find.byType(AppBackButton).hitTestable().last);
+      await tester.pumpAndSettle();
+      hold.complete();
+      await tester.pumpAndSettle();
+      expect(notifications.messages, isEmpty);
+      expect(notifications.errors, isEmpty);
+      expect(tester.takeException(), isNull);
+    },
+  );
 }

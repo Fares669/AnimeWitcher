@@ -5,13 +5,14 @@ import 'package:flutter_test/flutter_test.dart';
 void main() {
   test('episode card reads V2 download presentation instead of V1 state', () {
     final source = File(
-      'lib/features/details/presentation/widgets/episode_card.dart',
+      'lib/features/details/presentation/widgets/episode_actions.dart',
     ).readAsStringSync();
 
     expect(
       source,
       isNot(contains('core/services/download_service.dart')),
-      reason: 'V2 downloads never publish into the legacy active/progress maps.',
+      reason:
+          'V2 downloads never publish into the legacy active/progress maps.',
     );
     expect(source, isNot(contains('activeDownloadsProvider')));
     expect(
@@ -19,9 +20,10 @@ void main() {
       contains('library/presentation/download_progress_v2_provider.dart'),
     );
     expect(source, contains('library/presentation/downloads_provider.dart'));
-  });  test('completed episode action uses the Downloads delete path', () {
+  });
+  test('completed episode action uses the Downloads delete path', () {
     final source = File(
-      'lib/features/details/presentation/widgets/episode_card.dart',
+      'lib/features/details/presentation/widgets/episode_actions.dart',
     ).readAsStringSync();
 
     expect(source, contains('episodeDownloadsForDetailsProvider'));
@@ -29,6 +31,4 @@ void main() {
     expect(source, contains('confirmAndRemoveDownload'));
     expect(source, isNot(contains('icon: Icons.download_done_rounded')));
   });
-
-
 }

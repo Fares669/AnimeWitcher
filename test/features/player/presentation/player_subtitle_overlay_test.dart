@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:animewitcher/core/storage/settings_repository.dart';
@@ -17,6 +18,9 @@ import 'package:media_kit/media_kit.dart' as media;
 import 'package:media_kit_video/media_kit_video.dart';
 
 import '../../../support/memory_storage_service.dart';
+
+part 'player_caption_fit_cases.dart';
+part 'player_caption_direction_cases.dart';
 
 class _MemorySettings extends MemoryStorageService {
   @override
@@ -46,8 +50,13 @@ class _MediaPlayer extends Fake implements media.Player {
 
   @override
   media.PlayerState get state => _state;
+  int streamReads = 0;
+
   @override
-  media.PlayerStream get stream => _MediaStreams(cues.stream);
+  media.PlayerStream get stream {
+    streamReads++;
+    return _MediaStreams(cues.stream);
+  }
 
   void emit(List<String> lines) {
     _state = _state.copyWith(subtitle: lines);
@@ -70,6 +79,276 @@ class _VideoController extends Fake implements VideoController {
 }
 
 void main() {
+  group('caption fit', _registerCaptionFit);
+  group('caption direction', _registerCaptionDirection);
+
+  for (final (caseId, condition) in [
+    (974, 'opacity clips to its valid endpoints'),
+    (975, 'nonfinite opacity falls back without hiding the cue'),
+    (976, 'invalid size returns to a readable caption'),
+    (977, 'valid style updates keep the selected color and same cue'),
+    (978, 'caption lettering never intercepts transport gestures'),
+  ]) {
+    testWidgets('$caseId subtitle $condition', (tester) async {
+      final player = _MediaPlayer(['ترجمة حالية']);
+      final visible = ValueNotifier(false);
+      addTearDown(visible.dispose);
+      addTearDown(player.cues.close);
+      const ink = 0xffd0c040;
+      const background = 0xff003344;
+      int taps = 0;
+      final overlay = PlayerSubtitleOverlay(
+        controller: _VideoController(player),
+        controlsVisible: visible,
+      );
+      await tester.pumpWidget(_captionShell(
+        _MemorySettings(),
+        overlay,
+        onBehindTap: () => taps++,
+      ));
+      await tester.pumpAndSettle();
+      final subtitle = find.bySubtype<SubtitleView>();
+      final label = find.text('ترجمة حالية');
+      final state = tester.state<SubtitleViewState>(subtitle);
+      final container = ProviderScope.containerOf(tester.element(subtitle));
+      final settings = container.read(playerSettingsProvider.notifier);
+      TextStyle style() => tester.widget<SubtitleView>(subtitle).configuration.style;
+      switch (caseId) {
+        case 974:
+          await settings.setSubtitleSettings(22, ink, background, 2.4);
+          await tester.pump();
+          expect(style().backgroundColor?.a, 1);
+          await settings.setSubtitleSettings(22, ink, background, -0.5);
+          await tester.pump();
+          expect(style().backgroundColor?.a, 0);
+        case 975:
+          await settings.setSubtitleSettings(27, ink, background, double.nan);
+          await tester.pump();
+          expect(style().backgroundColor?.a, 0.5);
+          expect(style().fontSize, 27);
+        case 976:
+          await settings.setSubtitleSettings(-4, ink, background, 0.7);
+          await tester.pump();
+          expect(style().fontSize, 22);
+          await settings.setSubtitleSettings(double.infinity, ink, background, 0.7);
+          await tester.pump();
+          expect(style().fontSize, 22);
+        case 977:
+          await settings.setSubtitleSettings(30, ink, background, 0.24);
+          await tester.pump();
+          expect(style().fontSize, 30);
+          expect(style().color, const Color(ink));
+          expect(
+            style().backgroundColor,
+            const Color(background).withValues(alpha: 0.24),
+          );
+        case 978:
+          await tester.tapAt(tester.getCenter(label));
+          expect(taps, 1);
+      }
+      expect(tester.state(subtitle), same(state));
+      expect(label, findsOneWidget);
+      expect(player.cues.hasListener, isTrue);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
+  testWidgets('901 subtitle source replacement detaches the old cue stream', (
+    tester,
+  ) async {
+    final old = _MediaPlayer(['قديمة']);
+    final next = _MediaPlayer(['جديدة']);
+    final controller = ValueNotifier<VideoController>(_VideoController(old));
+    final controls = ValueNotifier(false);
+    addTearDown(controller.dispose);
+    addTearDown(controls.dispose);
+    addTearDown(old.cues.close);
+    addTearDown(next.cues.close);
+    await tester.pumpWidget(
+      _captionShell(
+        _MemorySettings(),
+        ValueListenableBuilder<VideoController>(
+          valueListenable: controller,
+          builder: (_, video, _) => PlayerSubtitleOverlay(
+            controller: video,
+            controlsVisible: controls,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('قديمة'), findsOneWidget);
+    final oldState = tester.state(find.bySubtype<SubtitleView>());
+    // Replacing a controller wrapper for the same player is not a new
+    // stream and must not drop the current caption or remount the renderer.
+    controller.value = _VideoController(old);
+    await tester.pumpAndSettle();
+    expect(tester.state(find.bySubtype<SubtitleView>()), same(oldState));
+
+    controller.value = _VideoController(next);
+    await tester.pumpAndSettle();
+    expect(old.cues.hasListener, isFalse);
+    expect(next.cues.hasListener, isTrue);
+    expect(find.text('قديمة'), findsNothing);
+    expect(find.text('جديدة'), findsOneWidget);
+    old.emit(['قديمة متأخرة']);
+    await tester.pumpAndSettle();
+    expect(find.text('قديمة متأخرة'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets(
+    '902 elevated multiline cue cannot move above landscape safe area',
+    (tester) async {
+      tester.view.physicalSize = const Size(780, 280);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      const lines = ['سطر أول للترجمة', 'سطر ثاني للترجمة', 'سطر ثالث'];
+      final player = _MediaPlayer(lines);
+      final controls = ValueNotifier(true);
+      addTearDown(controls.dispose);
+      addTearDown(player.cues.close);
+
+      final storage = _MemorySettings();
+      await storage.setPlayerSetting('player_sub_pos', 25.0);
+      await storage.setPlayerSetting('player_sub_size', 28.0);
+      await tester.pumpWidget(
+        _captionShell(
+          storage,
+          PlayerSubtitleOverlay(
+            controller: _VideoController(player),
+            controlsVisible: controls,
+          ),
+          padding: const EdgeInsets.fromLTRB(48, 14, 48, 20),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final rect = tester.getRect(find.text(lines.join('\n')));
+      expect(rect.top, greaterThanOrEqualTo(14));
+      expect(rect.bottom, lessThanOrEqualTo(280 - 132));
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets('903 malformed stored position keeps live cue inside viewport', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(740, 330);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    final player = _MediaPlayer(['ترجمة حالية']);
+    final controls = ValueNotifier(false);
+    addTearDown(controls.dispose);
+    addTearDown(player.cues.close);
+    final storage = _MemorySettings();
+    await storage.setPlayerSetting('player_sub_pos', 300.0);
+    await tester.pumpWidget(
+      _captionShell(
+        storage,
+        PlayerSubtitleOverlay(
+          controller: _VideoController(player),
+          controlsVisible: controls,
+        ),
+        padding: const EdgeInsets.only(bottom: 34),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final rect = tester.getRect(find.text('ترجمة حالية'));
+    expect(rect.bottom, closeTo(296, 0.1));
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  for (final horizontal in [true, false]) {
+    testWidgets(
+      horizontal
+          ? '170 subtitle line bounds clear either landscape cutout after rotation'
+          : '171 captions clear the home indicator without adding its height twice to shown controls',
+      (tester) async {
+        const size = Size(760, 360);
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = size;
+        addTearDown(tester.view.resetDevicePixelRatio);
+        addTearDown(tester.view.resetPhysicalSize);
+        final player = _MediaPlayer(['ترجمة هذه الحلقة']);
+        final controls = ValueNotifier(false);
+        addTearDown(controls.dispose);
+        addTearDown(player.cues.close);
+        final inset = ValueNotifier(
+          const EdgeInsets.only(left: 64, bottom: 34),
+        );
+        addTearDown(inset.dispose);
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              playerControllerProvider.overrideWith(_AppPlayer.new),
+              settingsRepositoryProvider.overrideWithValue(
+                SettingsRepository(_MemorySettings()),
+              ),
+            ],
+            child: MaterialApp(
+              locale: const Locale('ar'),
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              home: Scaffold(
+                body: ValueListenableBuilder<EdgeInsets>(
+                  valueListenable: inset,
+                  builder: (context, padding, child) => MediaQuery(
+                    data: MediaQuery.of(context)
+                        .copyWith(viewPadding: padding, padding: padding),
+                    child: child!,
+                  ),
+                  child: PlayerLtr(
+                    child: Stack(
+                      children: [
+                        PlayerSubtitleOverlay(
+                          controller: _VideoController(player),
+                          controlsVisible: controls,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final sub = find.bySubtype<SubtitleView>();
+        final old = tester.state(sub);
+        Rect rect() => tester.getRect(sub);
+        if (horizontal) {
+          debugPrint('ROUND170 first bounds=${rect()}');
+          expect(rect().left, greaterThanOrEqualTo(64));
+          expect(rect().right, size.width - 20);
+          inset.value = const EdgeInsets.only(right: 64);
+          await tester.pump();
+          expect(rect().right, lessThanOrEqualTo(size.width - 64));
+          expect(rect().left, 20);
+        } else {
+          debugPrint(
+            'ROUND171 hidden bottom margin=${size.height - rect().bottom}',
+          );
+          expect(size.height - rect().bottom, 34);
+          controls.value = true;
+          await tester.pump();
+          expect(size.height - rect().bottom, 132);
+          controls.value = false;
+          inset.value = EdgeInsets.zero;
+          await tester.pump();
+          expect(size.height - rect().bottom, 20);
+        }
+        expect(tester.state(sub), same(old));
+        expect(find.text('ترجمة هذه الحلقة'), findsOneWidget);
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+  }
+
   for (final locale in const [Locale('ar'), Locale('en')]) {
     testWidgets(
       'mounted subtitle layer updates only its changed inputs ($locale)',
@@ -156,7 +435,7 @@ void main() {
         final settings = container.read(playerSettingsProvider.notifier);
         final appPlayer =
             container.read(playerControllerProvider.notifier) as _AppPlayer;
-        final subtitle = find.byType(SubtitleView);
+        final subtitle = find.bySubtype<SubtitleView>();
         final caption = find.text(first);
         final frames = <String>[];
         Future<void> capture() async {
@@ -323,3 +602,41 @@ void main() {
     );
   }
 }
+
+Widget _captionShell(
+  _MemorySettings storage,
+  Widget overlay, {
+  EdgeInsets padding = EdgeInsets.zero,
+  VoidCallback? onBehindTap,
+}) => ProviderScope(
+  overrides: [
+    playerControllerProvider.overrideWith(_AppPlayer.new),
+    settingsRepositoryProvider.overrideWithValue(SettingsRepository(storage)),
+  ],
+  child: MaterialApp(
+    locale: const Locale('ar'),
+    localizationsDelegates: AppLocalizations.localizationsDelegates,
+    supportedLocales: AppLocalizations.supportedLocales,
+    theme: ThemeData(platform: TargetPlatform.iOS),
+    home: Scaffold(
+      body: Builder(
+        builder: (context) => MediaQuery(
+          data: MediaQuery.of(context).copyWith(viewPadding: padding),
+          child: PlayerLtr(
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                if (onBehindTap != null)
+                  GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: onBehindTap,
+                  ),
+                overlay,
+              ],
+            ),
+          ),
+        ),
+      ),
+    ),
+  ),
+);

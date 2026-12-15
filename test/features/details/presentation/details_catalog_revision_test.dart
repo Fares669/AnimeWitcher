@@ -128,6 +128,33 @@ final class _Native extends AnimeWitcherNativeProvider {
   }
 }
 
+final class _DeferredSections extends _Native {
+  _DeferredSections(super.dio, super.storage, super.catalog);
+
+  final basic = Completer<void>();
+  var trailers = Completer<List<Trailer>>();
+  var similar = Completer<SimilarAnimePage>();
+  int similarReads = 0;
+
+  @override
+  Future<MultimediaItem> getDetails(String url) async {
+    await basic.future;
+    return super.getDetails(url);
+  }
+
+  @override
+  Future<List<Trailer>> getTrailers(String url) => trailers.future;
+
+  @override
+  Future<SimilarAnimePage> getRecommendationsPage(
+    String url, {
+    bool includeAll = false,
+  }) {
+    similarReads++;
+    return similar.future;
+  }
+}
+
 Map<String, dynamic> _hit(
   String id,
   String title, {
@@ -567,6 +594,125 @@ void main() {
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
   });
+
+  testWidgets(
+    'Empty Details responses settle without replacing the visible hero',
+    (tester) async {
+      tester.view.physicalSize = const Size(428, 926);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final storage = _Storage();
+      final catalog = _Catalog();
+      final dio = catalog.createDio();
+      final provider = _DeferredSections(dio, storage, catalog);
+      final container = ProviderContainer(
+        overrides: [
+          storageServiceProvider.overrideWithValue(storage),
+          dioClientProvider.overrideWithValue(dio),
+          animeWitcherAccountServiceProvider.overrideWithValue(
+            _GuestAccount(storage),
+          ),
+          extensionManagerProvider.overrideWith(() => _Manager(provider)),
+          activeProviderProvider.overrideWithValue(provider),
+          downloadsProvider.overrideWith(_EmptyDownloads.new),
+          watchHistoryProvider.overrideWith(_EmptyHistory.new),
+          libraryProvider.overrideWith(_EmptyLibrary.new),
+          logicalDownloadStoreV2Provider.overrideWithValue(
+            InMemoryLogicalDownloadStoreV2(),
+          ),
+        ],
+      );
+      addTearDown(() {
+        container.dispose();
+        dio.close(force: true);
+      });
+      final item = MultimediaItem(
+        title: 'Initial fallback title',
+        url: _url,
+        posterUrl: '',
+        provider: provider.packageName,
+        contentType: MultimediaContentType.anime,
+      );
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            locale: const Locale('ar'),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: DetailsScreen(item: item),
+          ),
+        ),
+      );
+      const frame = Duration(milliseconds: 16);
+      // The first post-frame item publication must not rebuild the same
+      // loading shell. Keep the spinner running until basic metadata arrives.
+      final shell = tester.widget<Scaffold>(find.byType(Scaffold));
+      final spinner = tester.element(find.byType(CircularProgressIndicator));
+      await tester.pump(frame);
+      expect(tester.widget<Scaffold>(find.byType(Scaffold)), same(shell));
+      expect(
+        tester.element(find.byType(CircularProgressIndicator)),
+        same(spinner),
+      );
+      provider.basic.complete();
+      for (var i = 0; i < 8; i++) {
+        await tester.pump(frame);
+      }
+      expect(spinner.mounted, isFalse);
+      DetailsDesktopHero hero() =>
+          tester.widget(find.byType(DetailsDesktopHero));
+      DetailsExtraTabs tabs() => tester.widget(find.byType(DetailsExtraTabs));
+      DetailsState snapshot() =>
+          container.read(detailsControllerProvider(_url));
+      final before = hero();
+      expect(before.displayItem.title, _sourceTitle);
+      expect(provider.similarReads, 1);
+      expect(tabs().similar.isLoading, isTrue);
+      expect(snapshot().trailers.isLoading, isTrue);
+      provider.trailers.complete(const []);
+      await tester.pump(frame);
+      expect(snapshot().trailers.requireValue, isEmpty);
+      expect(snapshot().item!.trailers, isEmpty);
+      expect(find.byTooltip('العرض الدعائي'), findsNothing);
+      final afterTrailer = hero();
+
+      provider.similar.complete(const SimilarAnimePage(items: []));
+      await tester.pump(frame);
+      expect(snapshot().details.requireValue!.recommendations, isEmpty);
+      expect(tabs().similar.requireValue, isEmpty);
+      expect(afterTrailer, same(before));
+      expect(hero(), same(before));
+
+      // A refresh must still reveal real controls and results, then remove them.
+      for (final populated in [true, false]) {
+        provider.trailers = Completer();
+        provider.similar = Completer();
+        final refresh = hero().onRefresh();
+        provider.trailers.complete([
+          if (populated) Trailer(url: 'https://example.test/trailer'),
+        ]);
+        provider.similar.complete(
+          SimilarAnimePage(
+            items: [
+              if (populated) _extraItem('شبيه', 'https://example.test/other'),
+            ],
+          ),
+        );
+        await _completeWithinFrames(tester, refresh);
+        await _settle(tester);
+        expect(
+          find.byTooltip('العرض الدعائي'),
+          populated ? findsOneWidget : findsNothing,
+        );
+        expect(tabs().similar.requireValue, hasLength(populated ? 1 : 0));
+      }
+      expect(provider.similarReads, 3);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
 
   testWidgets('Details catalog ignores unrelated account revisions', (
     tester,

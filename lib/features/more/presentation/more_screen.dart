@@ -15,8 +15,10 @@ import '../../details/presentation/widgets/details_seasons_bar.dart';
 import '../../manga/reader/manga_reader_settings_screen.dart';
 import '../../../core/account/animewitcher_account_models.dart';
 import '../../settings/presentation/account_screen.dart';
+import '../../settings/presentation/account_ui_helpers.dart';
 import '../../settings/presentation/settings_screen.dart';
 import '../../settings/presentation/widgets/settings_widgets.dart';
+import 'alphabetical_anime_catalog.dart';
 import 'broadcast_schedule_screen.dart';
 import 'coming_soon_screen.dart';
 import 'global_statistics_screen.dart';
@@ -66,17 +68,24 @@ class MoreScreen extends ConsumerWidget {
     // width, and a short window is better served by the single list.
     const twoPaneMinimumShortestSide = 640.0;
     final size = MediaQuery.sizeOf(context);
+    final usableWidth = size.width - MediaQuery.paddingOf(context).horizontal;
     final twoPane =
-        size.width >= twoPaneMinimumWidth &&
-        size.shortestSide >= twoPaneMinimumShortestSide;
-    final headerTop = appPageHeaderContentTopInset(context);
+        usableWidth >= twoPaneMinimumWidth &&
+        size.height >= twoPaneMinimumShortestSide;
+    final headerTop = appPageAdaptiveHeaderContentTopInset(context);
     final pageTitle = 'المزيد';
     if (twoPane) {
       return Scaffold(
         extendBodyBehindAppBar: true,
-        appBar: AppPageAppBar(title: pageTitle, canPop: false),
-        body: Padding(
-          padding: EdgeInsets.only(top: headerTop),
+        appBar: AppPageAppBar.adaptive(
+          context,
+          title: pageTitle,
+          canPop: false,
+        ),
+        body: SafeArea(
+          top: false,
+          bottom: false,
+          minimum: EdgeInsets.only(top: headerTop),
           child: MoreSidebarShell(
             header: const _MoreSidebarAccountHeader(),
             groups: <MoreDestinationGroup>[
@@ -94,6 +103,11 @@ class MoreScreen extends ConsumerWidget {
                 heading: moreHeadingBrowse(context),
                 items: <MoreDestination>[
                   MoreDestination(
+                    icon: Icons.sort_by_alpha_rounded,
+                    label: alphabeticalAnimeCatalogTitle(context),
+                    builder: (_) => const AlphabeticalAnimeCatalog(),
+                  ),
+                  MoreDestination(
                     icon: Icons.upcoming_rounded,
                     label: 'القادم قريبًا',
                     builder: (_) => const ComingSoonScreen(),
@@ -110,7 +124,7 @@ class MoreScreen extends ConsumerWidget {
                   ),
                   MoreDestination(
                     icon: Icons.calendar_month_rounded,
-                    label: 'جدول البث',
+                    label: broadcastScheduleTitle(context),
                     builder: (_) => const BroadcastScheduleScreen(),
                   ),
                 ],
@@ -145,10 +159,12 @@ class MoreScreen extends ConsumerWidget {
       animeWitcherAccountControllerProvider.select((state) {
         final profile = state.asData?.value.profile;
         final loading = state.isLoading;
+        final name = profile == null ? null : accountPublicName(profile);
+        final email = profile?.email?.trim() ?? '';
         return (
-          name: profile == null ? null : _accountDisplayName(profile),
+          name: name == '' ? 'AnimeWitcher' : name,
           photoUrl: profile?.photoUrl?.trim() ?? '',
-          email: loading ? null : profile?.email,
+          email: loading || email.isEmpty ? null : maskedAccountEmail(email),
           loading: loading,
         );
       }),
@@ -164,15 +180,22 @@ class MoreScreen extends ConsumerWidget {
     final bottomPadding = MediaQuery.viewPaddingOf(context).bottom + 88;
     return Scaffold(
       extendBodyBehindAppBar: true,
-      appBar: AppPageAppBar(
+      appBar: AppPageAppBar.adaptive(
+        context,
         title: pageTitle,
         canPop: false,
+        titleActionClearance: AppSideMenuButton.size + 20,
         actions: <Widget>[
           AppSideMenuButton(padding: EdgeInsetsDirectional.only(end: 12)),
         ],
       ),
       body: ListView(
-        padding: EdgeInsets.fromLTRB(16, headerTop + 12, 16, bottomPadding),
+        padding: EdgeInsets.fromLTRB(
+          16 + MediaQuery.paddingOf(context).left,
+          headerTop + 12,
+          16 + MediaQuery.paddingOf(context).right,
+          bottomPadding,
+        ),
         children: [
           _MorePanel(
             children: [
@@ -201,6 +224,9 @@ class MoreScreen extends ConsumerWidget {
                     ? 'مزامنة القوائم والحلقات المشاهدة '
                           'وتقدم التشغيل'
                     : account.email ?? 'المزامنة مفعلة',
+                subtitleDirection: account.email == null
+                    ? null
+                    : TextDirection.ltr,
                 trailing: account.loading
                     ? const SizedBox.square(
                         dimension: 20,
@@ -210,6 +236,20 @@ class MoreScreen extends ConsumerWidget {
                 onTap: () => Navigator.of(context, rootNavigator: true).push(
                   MaterialPageRoute<void>(
                     builder: (_) => const AnimeWitcherAccountScreen(),
+                  ),
+                ),
+              ),
+              _MoreTile(
+                icon: Icons.sort_by_alpha_rounded,
+                title: alphabeticalAnimeCatalogTitle(context),
+                subtitle: appText(
+                  context,
+                  english: 'Browse all AnimeWitcher titles alphabetically',
+                  arabic: 'تصفّح كل أعمال AnimeWitcher بالترتيب الأبجدي',
+                ),
+                onTap: () => Navigator.of(context, rootNavigator: true).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => const AlphabeticalAnimeCatalog(),
                   ),
                 ),
               ),
@@ -245,8 +285,12 @@ class MoreScreen extends ConsumerWidget {
               ),
               _MoreTile(
                 icon: Icons.calendar_month_rounded,
-                title: 'جدول البث',
-                subtitle: 'الأنميات موزعة على أيام الأسبوع السبعة',
+                title: broadcastScheduleTitle(context),
+                subtitle: appText(
+                  context,
+                  english: 'Anime organized by weekday',
+                  arabic: 'الأنميات موزعة على أيام الأسبوع السبعة',
+                ),
                 onTap: () => Navigator.of(context, rootNavigator: true).push(
                   MaterialPageRoute<void>(
                     builder: (_) => const BroadcastScheduleScreen(),
@@ -306,7 +350,7 @@ class _MoreSidebarAccountHeader extends ConsumerWidget {
       name:
           account.name ??
           appText(context, english: 'Sign in', arabic: 'تسجيل الدخول'),
-      // The email address belongs to the account pane, behind its eye button.
+      // Only Account can reveal the complete address.
       subtitle: account.name == null
           ? appText(
               context,
@@ -319,12 +363,12 @@ class _MoreSidebarAccountHeader extends ConsumerWidget {
   }
 }
 
-/// The name to show for a signed-in account, falling back to the address.
+/// Distinguish unnamed accounts without exposing the full address.
 String _accountDisplayName(AnimeWitcherProfile profile) {
-  final userName = profile.userName?.trim() ?? '';
+  final userName = accountPublicName(profile);
   if (userName.isNotEmpty) return userName;
   final email = profile.email?.trim() ?? '';
-  return email.isEmpty ? 'AnimeWitcher' : email;
+  return email.isEmpty ? 'AnimeWitcher' : maskedAccountEmail(email);
 }
 
 /// The destinations, in one panel.
@@ -378,6 +422,7 @@ class _MoreTile extends StatelessWidget {
   final Widget? leading;
   final String title;
   final String subtitle;
+  final TextDirection? subtitleDirection;
   final Widget? trailing;
   final VoidCallback onTap;
 
@@ -386,6 +431,7 @@ class _MoreTile extends StatelessWidget {
     this.leading,
     required this.title,
     required this.subtitle,
+    this.subtitleDirection,
     this.trailing,
     required this.onTap,
   });
@@ -393,50 +439,59 @@ class _MoreTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
+    final largeText = MediaQuery.textScalerOf(context).scale(14) >= 20;
 
     return Material(
       color: Colors.transparent,
-      child: InkWell(
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-          child: Row(
-            children: [
-              // The glyph on its own, as the settings rows draw theirs: one
-              // list style across the app rather than a second one here.
-              leading ??
-                  SizedBox.square(
-                    dimension: 26,
-                    child: Icon(icon, size: 22, color: colors.primary),
-                  ),
-              const SizedBox(width: 14),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.titleSmall
-                          ?.copyWith(fontWeight: FontWeight.w700),
+      child: Semantics(
+        button: true,
+        child: InkWell(
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+            child: Row(
+              children: [
+                // The glyph on its own, as the settings rows draw theirs: one
+                // list style across the app rather than a second one here.
+                leading ??
+                    SizedBox.square(
+                      dimension: 26,
+                      child: Icon(icon, size: 22, color: colors.primary),
                     ),
-                    const SizedBox(height: 2),
-                    Text(
-                      subtitle,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                        color: colors.onSurfaceVariant,
-                        height: 1.3,
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        title,
+                        maxLines: largeText ? null : 2,
+                        overflow: largeText
+                            ? TextOverflow.clip
+                            : TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.titleSmall
+                            ?.copyWith(fontWeight: FontWeight.w700),
                       ),
-                    ),
-                  ],
+                      const SizedBox(height: 2),
+                      Text(
+                        subtitle,
+                        textDirection: subtitleDirection,
+                        maxLines: largeText ? null : 2,
+                        overflow: largeText
+                            ? TextOverflow.clip
+                            : TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          color: colors.onSurfaceVariant,
+                          height: 1.3,
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
-              ),
-              const SizedBox(width: 10),
-              trailing ?? const Icon(Icons.chevron_right_rounded, size: 20),
-            ],
+                const SizedBox(width: 10),
+                trailing ?? const Icon(Icons.chevron_right_rounded, size: 20),
+              ],
+            ),
           ),
         ),
       ),
@@ -507,29 +562,33 @@ class _SettingsGroupPane extends ConsumerWidget {
     if (section != SettingsSection.general) return Center(child: list);
     return LayoutBuilder(
       builder: (context, constraints) {
-        // The preview sits beside the settings only where both fit; a
-        // narrower pane keeps the list alone rather than squeezing it.
-        if (constraints.maxWidth < 900) {
-          return Center(child: list);
-        }
+        final showPreviews = constraints.maxWidth >= 900;
+        // Keep the list and its focused row mounted when a resize shows or
+        // hides the previews. Only the neighboring column is replaced.
         return Row(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Expanded(
-              child: Align(alignment: Alignment.topCenter, child: list),
-            ),
-            SizedBox(
-              width: (constraints.maxWidth * 0.36).clamp(320.0, 520.0),
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(16, 20, 24, 24),
-                child: const Column(
-                  children: [
-                    Expanded(child: _HomeSettingsPreview()),
-                    Expanded(child: _AnimeSettingsPreview()),
-                  ],
-                ),
+              child: Align(
+                alignment: showPreviews
+                    ? Alignment.topCenter
+                    : Alignment.center,
+                child: list,
               ),
             ),
+            if (showPreviews)
+              SizedBox(
+                width: (constraints.maxWidth * 0.36).clamp(320.0, 520.0),
+                child: const Padding(
+                  padding: EdgeInsets.fromLTRB(16, 20, 24, 24),
+                  child: Column(
+                    children: [
+                      Expanded(child: _HomeSettingsPreview()),
+                      Expanded(child: _AnimeSettingsPreview()),
+                    ],
+                  ),
+                ),
+              ),
           ],
         );
       },

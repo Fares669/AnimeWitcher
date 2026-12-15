@@ -1,41 +1,75 @@
+import 'dart:async';
 
-import 'package:flutter/material.dart';
-import '../../../../shared/widgets/custom_widgets.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
+import 'package:flutter/material.dart';
+
+import '../../../../shared/widgets/custom_widgets.dart';
+import '../player_shortcuts.dart' show minPlaybackSpeed, playbackSpeedLabel;
 import 'hotstar_player_style.dart';
 import 'player_ltr.dart';
 
-
 class PlayerBottomSheets {
-  static void showSpeedSelection({
+  static Future<void> showSpeedSelection({
     required BuildContext context,
     required double currentSpeed,
     required double maxSpeed,
     required void Function(double) onSpeedSelected,
-  }) {
+    double minSpeed = minPlaybackSpeed,
+    Future<void>? invalidated,
+  }) async {
+    if (!minSpeed.isFinite ||
+        !maxSpeed.isFinite ||
+        minSpeed < minPlaybackSpeed ||
+        minSpeed >= 3 ||
+        maxSpeed <= minSpeed) {
+      return;
+    }
     final l10n = AppLocalizations.of(context)!;
     final sliderMax = maxSpeed < 3.0 ? maxSpeed : 3.0;
     final speeds = [
-      0.25,
+      minSpeed,
       1.0,
       1.25,
       1.5,
       2.0,
-    ].where((speed) => speed <= sliderMax + 0.001).toList();
-    final sliderDivisions = ((sliderMax - 0.25) / 0.05).round();
-    double selectedSpeed = currentSpeed.clamp(0.25, sliderMax).toDouble();
+    ].where((speed) => speed <= sliderMax).toList();
+    final sliderDivisions = ((sliderMax - minSpeed) / 0.05).round();
+    var selectedSpeed = (currentSpeed.isFinite ? currentSpeed : 1.0)
+        .clamp(minSpeed, sliderMax)
+        .toDouble();
 
-    showPlayerDialog<void>(
+    bool trackingRoute = false;
+    await showPlayerDialog<void>(
       context: context,
       builder: (ctx) {
+        final rateRoute = ModalRoute.of(ctx);
+        if (invalidated != null && !trackingRoute) {
+          trackingRoute = true;
+          unawaited(
+            invalidated.then((_) {
+              // Remove only this dialog, even if another route is above it.
+              if (rateRoute != null && rateRoute.isActive) {
+                rateRoute.navigator?.removeRoute(rateRoute);
+              }
+            }),
+          );
+        }
         return StatefulBuilder(
           builder: (context, setState) {
+            bool active() => context.mounted && rateRoute?.isCurrent == true;
+
             void setSpeed(double value) {
-              final next = value.clamp(0.25, sliderMax).toDouble();
+              if (!active() || !value.isFinite) return;
+              final bounded = value.clamp(minSpeed, sliderMax).toDouble();
+              // Canonicalize tenth-step drift, but don't round off a decoder's exact cap.
+              final clean = (bounded * 100).round() / 100;
+              final next = (bounded - clean).abs() < 1e-10 ? clean : bounded;
+              if ((next - selectedSpeed).abs() < 0.00001) return;
               setState(() => selectedSpeed = next);
               onSpeedSelected(next);
             }
 
+            final displayedSpeed = _formatSpeed(selectedSpeed);
             final size = MediaQuery.sizeOf(context);
             final isCompact = size.shortestSide < 600;
             final compactWidth = (size.width - 32)
@@ -48,14 +82,11 @@ class PlayerBottomSheets {
             final availableHeight = (size.height - verticalInsets)
                 .clamp(120.0, isCompact ? 340.0 : 420.0)
                 .toDouble();
-            final compactHeight = (size.height * (isCompact ? 0.58 : 0.68))
-                .clamp(120.0, availableHeight)
-                .toDouble();
 
             return HotstarPlayerStyle.dialogFrame(
               compact: isCompact,
               radius: isCompact ? 14 : 20,
-              size: Size(maxWidth, compactHeight),
+              size: Size(maxWidth, availableHeight),
               body: Theme(
                 data: Theme.of(context).copyWith(
                   brightness: Brightness.dark,
@@ -94,104 +125,152 @@ class PlayerBottomSheets {
                       Row(
                         children: [
                           Expanded(
-                            child: Text(
-                              l10n.playbackSpeed,
-                              style: TextStyle(
-                                color: HotstarPlayerStyle.primaryText,
-                                fontSize: isCompact ? 15 : 18,
-                                fontWeight: FontWeight.w800,
+                            child: Semantics(
+                              header: true,
+                              container: true,
+                              child: ConstrainedBox(
+                                constraints: const BoxConstraints(
+                                  maxHeight: 48,
+                                ),
+                                child: LayoutBuilder(
+                                  builder: (context, bounds) {
+                                    // Keep Arabic reading direction independent from the LTR transport.
+                                    final fontSize = isCompact ? 15.0 : 18.0;
+                                    final minTitleWidth =
+                                        MediaQuery.textScalerOf(context)
+                                            .scale(fontSize) *
+                                        4.6;
+                                    return FittedBox(
+                                      fit: BoxFit.scaleDown,
+                                      alignment: Alignment.centerRight,
+                                      child: SizedBox(
+                                        width: bounds.maxWidth < minTitleWidth
+                                            ? minTitleWidth
+                                            : bounds.maxWidth,
+                                        child: Text(
+                                          l10n.playbackSpeed,
+                                          textDirection: TextDirection.rtl,
+                                          maxLines: 2,
+                                          style: TextStyle(
+                                            color:
+                                                HotstarPlayerStyle.primaryText,
+                                            fontSize: fontSize,
+                                            fontWeight: FontWeight.w800,
+                                          ),
+                                        ),
+                                      ),
+                                    );
+                                  },
+                                ),
                               ),
                             ),
                           ),
                           IconButton(
-                            onPressed: () => Navigator.pop(ctx),
+                            onPressed: () {
+                              if (active()) Navigator.pop(ctx);
+                            },
+                            tooltip: MaterialLocalizations.of(context)
+                                .closeButtonTooltip,
                             icon: const Icon(Icons.close),
                             color: HotstarPlayerStyle.secondaryText,
                             autofocus: true,
                           ),
                         ],
                       ),
-                      SizedBox(height: isCompact ? 10 : 20),
-                      Text(
-                        _formatSpeed(selectedSpeed),
-                        style: TextStyle(
-                          color: HotstarPlayerStyle.primaryText,
-                          fontSize: isCompact ? 23 : 28,
-                          fontWeight: FontWeight.w500,
-                        ),
-                      ),
-                      SizedBox(height: isCompact ? 14 : 24),
-                      Row(
-                        children: [
-                          _speedStepButton(
-                            icon: Icons.remove,
-                            onPressed: () => setSpeed(selectedSpeed - 0.1),
-                            compact: isCompact,
-                          ),
-                          SizedBox(width: isCompact ? 10 : 18),
-                          Expanded(
-                            child: SliderTheme(
-                              data: SliderThemeData(
-                                trackHeight: isCompact ? 10 : 18,
-                                activeTrackColor: Theme.of(context)
-                                    .colorScheme
-                                    .primary,
-                                inactiveTrackColor: Theme.of(context)
-                                    .colorScheme
-                                    .primary
-                                    .withValues(alpha: 0.20),
-                                thumbColor: Theme.of(context)
-                                    .colorScheme
-                                    .primary,
-                                overlayColor: Theme.of(context)
-                                    .colorScheme
-                                    .primary
-                                    .withValues(alpha: 0.12),
-                                thumbShape: const RoundSliderThumbShape(
-                                  enabledThumbRadius: 4,
+                      Flexible(
+                        child: SingleChildScrollView(
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              SizedBox(height: isCompact ? 10 : 20),
+                              ExcludeSemantics(
+                                child: FittedBox(
+                                  fit: BoxFit.scaleDown,
+                                  child: Text(
+                                    displayedSpeed,
+                                    maxLines: 1,
+                                    softWrap: false,
+                                    style: TextStyle(
+                                      color: HotstarPlayerStyle.primaryText,
+                                      fontSize: isCompact ? 23 : 28,
+                                      fontWeight: FontWeight.w500,
+                                    ),
+                                  ),
                                 ),
-                                trackShape: const RoundedRectSliderTrackShape(),
                               ),
-                              child: CustomSlider(
-                                value: selectedSpeed,
-                                min: 0.25,
-                                max: sliderMax,
-                                step: 0.05,
-                                divisions: sliderDivisions > 0
-                                    ? sliderDivisions
-                                    : null,
-                                // Pure visual indicator on TV — the −/+
-                                // buttons adjust it. Keeping it out of focus
-                                // traversal means D-pad Up/Down isn't trapped
-                                // and moves between the buttons and presets.
-                                focusable: false,
-                                onChanged: setSpeed,
+                              SizedBox(height: isCompact ? 14 : 24),
+                              _speedRail(
+                                compact: isCompact,
+                                decrease: selectedSpeed <= minSpeed + 0.00001
+                                    ? null
+                                    : () => setSpeed(selectedSpeed - 0.1),
+                                increase: selectedSpeed >= sliderMax - 0.00001
+                                    ? null
+                                    : () => setSpeed(selectedSpeed + 0.1),
+                                sliderLabel: l10n.playbackSpeed,
+                                sliderValue: displayedSpeed,
+                                slider: SliderTheme(
+                                  data: SliderThemeData(
+                                    trackHeight: isCompact ? 10 : 18,
+                                    activeTrackColor: Theme.of(context)
+                                        .colorScheme
+                                        .primary,
+                                    inactiveTrackColor: Theme.of(context)
+                                        .colorScheme
+                                        .primary
+                                        .withValues(alpha: 0.20),
+                                    thumbColor: Theme.of(context)
+                                        .colorScheme
+                                        .primary,
+                                    overlayColor: Theme.of(context)
+                                        .colorScheme
+                                        .primary
+                                        .withValues(alpha: 0.12),
+                                    thumbShape: const RoundSliderThumbShape(
+                                      enabledThumbRadius: 4,
+                                    ),
+                                    trackShape:
+                                        const RoundedRectSliderTrackShape(),
+                                  ),
+                                  child: CustomSlider(
+                                    value: selectedSpeed,
+                                    min: minSpeed,
+                                    max: sliderMax,
+                                    step: 0.05,
+                                    divisions: sliderDivisions > 0
+                                        ? sliderDivisions
+                                        : null,
+                                    // Pure visual indicator on TV — the −/+
+                                    // buttons adjust it. Keeping it out of focus
+                                    // traversal means D-pad Up/Down isn't trapped
+                                    // and moves between the buttons and presets.
+                                    focusable: false,
+                                    semanticFormatterCallback:
+                                        playbackSpeedLabel,
+                                    onChanged: setSpeed,
+                                  ),
+                                ),
                               ),
-                            ),
+                              SizedBox(height: isCompact ? 14 : 24),
+                              Wrap(
+                                alignment: WrapAlignment.center,
+                                spacing: isCompact ? 7 : 10,
+                                runSpacing: isCompact ? 7 : 10,
+                                children: speeds.map((speed) {
+                                  final isSelected =
+                                      selectedSpeed.toStringAsFixed(2) ==
+                                      speed.toStringAsFixed(2);
+                                  return _SpeedPresetChip(
+                                    speed: speed,
+                                    isSelected: isSelected,
+                                    isCompact: isCompact,
+                                    onTap: () => setSpeed(speed),
+                                  );
+                                }).toList(),
+                              ),
+                            ],
                           ),
-                          SizedBox(width: isCompact ? 10 : 18),
-                          _speedStepButton(
-                            icon: Icons.add,
-                            onPressed: () => setSpeed(selectedSpeed + 0.1),
-                            compact: isCompact,
-                          ),
-                        ],
-                      ),
-                      SizedBox(height: isCompact ? 14 : 24),
-                      Wrap(
-                        alignment: WrapAlignment.center,
-                        spacing: isCompact ? 7 : 10,
-                        runSpacing: isCompact ? 7 : 10,
-                        children: speeds.map((speed) {
-                          final isSelected =
-                              (selectedSpeed - speed).abs() < 0.01;
-                          return _SpeedPresetChip(
-                            speed: speed,
-                            isSelected: isSelected,
-                            isCompact: isCompact,
-                            onTap: () => setSpeed(speed),
-                          );
-                        }).toList(),
+                        ),
                       ),
                     ],
                   ),
@@ -204,18 +283,61 @@ class PlayerBottomSheets {
     );
   }
 
-  static String _formatSpeed(double speed) {
-    return '${speed.toStringAsFixed(2).replaceAll(RegExp(r'\.00$'), '')}x';
-  }
+  static String _formatSpeed(double speed) => playbackSpeedLabel(speed);
 
-  static Widget _speedStepButton({
-    required IconData icon,
-    required VoidCallback? onPressed,
-    bool compact = false,
+  static Widget _speedRail({
+    required bool compact,
+    required VoidCallback? decrease,
+    required VoidCallback? increase,
+    required String sliderLabel,
+    required String sliderValue,
+    required Widget slider,
   }) {
-    return _SpeedStepButton(icon: icon, onPressed: onPressed, compact: compact);
+    // A discrete Slider rounds its semantic value to the nearest tick. Speak
+    // the same selected rate as the readout without replacing the slider's
+    // native accessibility increase/decrease actions or its keyboard policy.
+    final namedSlider = MergeSemantics(
+      child: Semantics(label: sliderLabel, value: sliderValue, child: slider),
+    );
+    final minus = _SpeedStepButton(
+      icon: Icons.remove,
+      onPressed: decrease,
+      compact: compact,
+    );
+    final plus = _SpeedStepButton(
+      icon: Icons.add,
+      onPressed: increase,
+      compact: compact,
+    );
+    return LayoutBuilder(
+      builder: (_, bounds) {
+        // Narrow split windows must keep a real drag surface and two full-size buttons.
+        if (bounds.maxWidth < 248) {
+          return Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              namedSlider,
+              Wrap(
+                alignment: WrapAlignment.center,
+                spacing: 8,
+                children: [minus, plus],
+              ),
+            ],
+          );
+        }
+        final gap = SizedBox(width: compact ? 10 : 18);
+        return Row(
+          children: [
+            minus,
+            gap,
+            Expanded(child: namedSlider),
+            gap,
+            plus,
+          ],
+        );
+      },
+    );
   }
-
 }
 
 class _SpeedPresetChip extends StatefulWidget {
@@ -242,24 +364,38 @@ class _SpeedPresetChipState extends State<_SpeedPresetChip> {
   @override
   Widget build(BuildContext context) {
     final showHighlight = _isHovered || _isFocused;
-    return FocusableActionDetector(
-      onShowFocusHighlight: (v) => setState(() => _isFocused = v),
-      onShowHoverHighlight: (v) => setState(() => _isHovered = v),
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    return Semantics(
+      button: true,
+      selected: widget.isSelected,
+      inMutuallyExclusiveGroup: true,
       child: InkWell(
+        onFocusChange: (v) => setState(() => _isFocused = v),
+        onHover: (v) => setState(() => _isHovered = v),
         onTap: widget.onTap,
         borderRadius: BorderRadius.circular(6),
         child: AnimatedScale(
-          scale: _isFocused ? 1.05 : 1.0,
-          duration: const Duration(milliseconds: 150),
+          scale: !reduceMotion && _isFocused ? 1.05 : 1.0,
+          duration: reduceMotion
+              ? Duration.zero
+              : const Duration(milliseconds: 150),
           curve: Curves.easeOut,
           child: AnimatedContainer(
-            duration: HotstarPlayerStyle.fastMotionDuration,
-            width: widget.isCompact ? 76 : 104,
-            padding: EdgeInsets.symmetric(vertical: widget.isCompact ? 10 : 14),
-            alignment: Alignment.center,
+            duration: reduceMotion
+                ? Duration.zero
+                : HotstarPlayerStyle.fastMotionDuration,
+            constraints: BoxConstraints(
+              minWidth: widget.isCompact ? 76 : 104,
+              minHeight: 48,
+            ),
+            padding: EdgeInsets.symmetric(
+              horizontal: 10,
+              vertical: widget.isCompact ? 10 : 14,
+            ),
             decoration: BoxDecoration(
               color: widget.isSelected
-                  ? Theme.of(context).colorScheme.primary.withValues(alpha: 0.22)
+                  ? Theme.of(context).colorScheme.primary
+                        .withValues(alpha: 0.22)
                   : (showHighlight
                         ? Colors.white.withValues(alpha: 0.12)
                         : Colors.white.withValues(alpha: 0.06)),
@@ -273,25 +409,31 @@ class _SpeedPresetChipState extends State<_SpeedPresetChip> {
               boxShadow: _isFocused
                   ? [
                       BoxShadow(
-                        color: Theme.of(context).colorScheme.primary.withValues(
-                          alpha: 0.25,
-                        ),
+                        color: Theme.of(context).colorScheme.primary
+                            .withValues(alpha: 0.25),
                         blurRadius: 8,
                         spreadRadius: 1,
                       ),
                     ]
                   : null,
             ),
-            child: Text(
-              PlayerBottomSheets._formatSpeed(widget.speed),
-              textAlign: TextAlign.center,
-              maxLines: 1,
-              style: TextStyle(
-                color: widget.isSelected
-                    ? HotstarPlayerStyle.primaryText
-                    : HotstarPlayerStyle.secondaryText,
-                fontSize: widget.isCompact ? 13 : 15,
-                fontWeight: FontWeight.w800,
+            child: Center(
+              widthFactor: 1,
+              heightFactor: 1,
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  PlayerBottomSheets._formatSpeed(widget.speed),
+                  textAlign: TextAlign.center,
+                  maxLines: 1,
+                  style: TextStyle(
+                    color: widget.isSelected
+                        ? HotstarPlayerStyle.primaryText
+                        : HotstarPlayerStyle.secondaryText,
+                    fontSize: widget.isCompact ? 13 : 15,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
               ),
             ),
           ),
@@ -321,13 +463,21 @@ class _SpeedStepButtonState extends State<_SpeedStepButton> {
 
   @override
   Widget build(BuildContext context) {
-    return FocusableActionDetector(
-      onShowFocusHighlight: (v) => setState(() => _isFocused = v),
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    return Focus(
+      canRequestFocus: false,
+      skipTraversal: true,
+      onFocusChange: (v) => setState(() => _isFocused = v),
       child: AnimatedScale(
-        scale: _isFocused ? 1.08 : 1.0,
-        duration: const Duration(milliseconds: 150),
+        scale: !reduceMotion && _isFocused ? 1.08 : 1.0,
+        duration: reduceMotion
+            ? Duration.zero
+            : const Duration(milliseconds: 150),
         curve: Curves.easeOut,
         child: IconButton(
+          tooltip: widget.icon == Icons.add
+              ? 'زيادة سرعة التشغيل'
+              : 'تقليل سرعة التشغيل',
           onPressed: widget.onPressed,
           icon: Icon(widget.icon, size: widget.compact ? 20 : 24),
           color: HotstarPlayerStyle.primaryText,

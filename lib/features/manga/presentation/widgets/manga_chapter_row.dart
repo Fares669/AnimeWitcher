@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../../../core/domain/entity/manga.dart';
 import '../../../../core/storage/manga_reading_repository.dart';
+import '../../../../shared/widgets/card_flight.dart';
 
 class MangaChapterRow extends StatelessWidget {
   const MangaChapterRow({
@@ -41,6 +42,7 @@ class MangaChapterRow extends StatelessWidget {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
 
+    final largeType = MediaQuery.textScalerOf(context).scale(16) > 22;
     final isRead = progress?.isRead == true;
     final accent = colors.primary;
     final foreground = colors.onSurface.withValues(alpha: isRead ? 0.52 : 1);
@@ -53,8 +55,9 @@ class MangaChapterRow extends StatelessWidget {
         ? 0
         : state.pagesRead;
     final label = _progressLabel(pagesRead, pageCount);
+    final open = onTap;
 
-    return Directionality(
+    final surface = Directionality(
       textDirection: TextDirection.rtl,
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 140),
@@ -62,101 +65,128 @@ class MangaChapterRow extends StatelessWidget {
           color: selected ? accent.withValues(alpha: 0.15) : Colors.transparent,
           borderRadius: BorderRadius.circular(10),
         ),
-        child: InkWell(
-          borderRadius: BorderRadius.circular(10),
-          onTap: onTap,
-          onLongPress: onLongPress,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-            child: Row(
-              children: <Widget>[
-                // The name already carries the number, so the leading place
-                // is the book: a second number beside it read as a repeat.
-                Icon(Icons.menu_book_rounded, color: foreground),
-                const SizedBox(width: 14),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: <Widget>[
-                      Text.rich(
-                        TextSpan(
-                          children: <InlineSpan>[
-                            TextSpan(
-                              text: chapter.displayName,
-                              style: TextStyle(color: foreground),
-                            ),
-                            if (label != null)
-                              TextSpan(
-                                text: ' • $label',
-                                style: TextStyle(color: secondary),
-                              ),
-                          ],
-                        ),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.titleMedium?.copyWith(
-                          fontWeight: isRead
-                              ? FontWeight.w500
-                              : FontWeight.w600,
-                        ),
-                      ),
-                      if (publishedLabel != null) ...<Widget>[
-                        const SizedBox(height: 3),
-                        Text(
-                          publishedLabel!,
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: secondary,
-                          ),
-                        ),
-                      ],
-                      if (pagesRead > 0) ...<Widget>[
-                        const SizedBox(height: 6),
-                        SizedBox(
-                          width: 140,
-                          child: ClipRRect(
-                            borderRadius: BorderRadius.circular(2),
-                            child: LinearProgressIndicator(
-                              key: const ValueKey<String>(
-                                'manga-chapter-current-progress',
-                              ),
-                              value: pagesRead / pageCount,
-                              minHeight: 3,
-                              color: accent,
-                              backgroundColor: colors.onSurface.withValues(
-                                alpha: 0.12,
-                              ),
-                            ),
-                          ),
-                        ),
-                      ],
-                    ],
+        child: Semantics(
+          selected: selecting || selected ? selected : null,
+          child: InkWell(
+            borderRadius: BorderRadius.circular(10),
+            onTap: selecting || open == null
+                ? open
+                : () => CardFlight.run(
+                    context,
+                    open,
+                    identity: (chapter.mangaId, chapter.id),
                   ),
-                ),
-                if (action != null || selecting || selected) ...<Widget>[
-                  const SizedBox(width: 10),
-                  if (selecting || selected)
-                    SizedBox.square(
-                      dimension: 34,
-                      child: InkWell(
-                        customBorder: const CircleBorder(),
-                        onTap: onTap,
-                        child: Icon(
-                          selected
-                              ? Icons.check_circle_rounded
-                              : Icons.radio_button_unchecked_rounded,
-                          color: accent,
+            onLongPress: onLongPress,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+              child: Row(
+                children: <Widget>[
+                  // The name already carries the number, so the leading place
+                  // is the book: a second number beside it read as a repeat.
+                  Icon(
+                    isRead
+                        ? Icons.check_circle_outline_rounded
+                        : Icons.menu_book_rounded,
+                    color: foreground,
+                    semanticLabel: isRead ? 'تمت قراءته' : null,
+                  ),
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        Text.rich(
+                          TextSpan(
+                            children: <InlineSpan>[
+                              TextSpan(
+                                text: chapter.displayName,
+                                style: TextStyle(color: foreground),
+                              ),
+                              if (label != null)
+                                TextSpan(
+                                  text: ' • $label',
+                                  semanticsLabel:
+                                      '، الصفحة $pagesRead من $pageCount',
+                                  style: TextStyle(color: secondary),
+                                ),
+                            ],
+                          ),
+                          maxLines: largeType ? null : 1,
+                          overflow: largeType
+                              ? TextOverflow.clip
+                              : TextOverflow.ellipsis,
+                          style: theme.textTheme.titleMedium?.copyWith(
+                            fontWeight: isRead
+                                ? FontWeight.w500
+                                : FontWeight.w600,
+                          ),
                         ),
-                      ),
-                    )
-                  else
-                    action!,
+                        if (publishedLabel != null) ...<Widget>[
+                          const SizedBox(height: 3),
+                          Text(
+                            publishedLabel!,
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: secondary,
+                            ),
+                          ),
+                        ],
+                        if (pagesRead > 0) ...<Widget>[
+                          const SizedBox(height: 6),
+                          SizedBox(
+                            width: 140,
+                            child: Semantics(
+                              // A progress-bar role requires a numeric value.
+                              // Keep its paint, but announce this sentence as
+                              // a plain label when the fraction is hidden.
+                              excludeSemantics: true,
+                              label: label == null
+                                  ? 'الصفحة $pagesRead من $pageCount'
+                                  : null,
+                              child: ClipRRect(
+                                borderRadius: BorderRadius.circular(2),
+                                child: LinearProgressIndicator(
+                                  key: const ValueKey<String>(
+                                    'manga-chapter-current-progress',
+                                  ),
+                                  value: pagesRead / pageCount,
+                                  minHeight: 3,
+                                  color: accent,
+                                  backgroundColor: colors.onSurface.withValues(
+                                    alpha: 0.12,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                  if (action != null || selecting || selected) ...<Widget>[
+                    const SizedBox(width: 10),
+                    if (selecting || selected)
+                      SizedBox.square(
+                        dimension: 34,
+                        child: Center(
+                          child: Icon(
+                            selected
+                                ? Icons.check_circle_rounded
+                                : Icons.radio_button_unchecked_rounded,
+                            color: accent,
+                          ),
+                        ),
+                      )
+                    else
+                      action!,
+                  ],
                 ],
-              ],
+              ),
             ),
           ),
         ),
       ),
     );
+    return CardFlightSource(child: surface);
   }
 }

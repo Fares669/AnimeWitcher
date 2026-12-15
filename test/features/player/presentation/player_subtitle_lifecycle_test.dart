@@ -11,6 +11,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_volume_controller/flutter_volume_controller.dart';
 import 'package:media_kit/media_kit.dart' as media;
+import 'package:video_view/video_view.dart' as vv;
+
+part 'player_rate_lifecycle_cases.dart';
 
 class _ReadCountSubtitle extends SubtitleFile {
   _ReadCountSubtitle(String url) : super(url: url, label: 'Arabic', lang: 'ar');
@@ -185,6 +188,24 @@ class _Settings extends PlayerSettingsNotifier {
 class _History extends Fake implements HistoryRepository {
   @override
   int getPosition(String url) => 0;
+
+  @override
+  List<HistoryItem> getContinueWatching() => const [];
+
+  @override
+  Future<void> saveContinueWatchingProgress(
+    MultimediaItem item,
+    int position,
+    int duration, {
+    String? lastStreamUrl,
+    String? lastEpisodeUrl,
+    int? season,
+    int? episode,
+    String? episodeTitle,
+    String? episodeServerName,
+    String? episodeServerNumber,
+    String? episodePosterUrl,
+  }) async {}
 }
 
 void main() {
@@ -206,7 +227,8 @@ void main() {
     );
     container = ProviderContainer(
       overrides: [
-        playerSettingsProvider.overrideWith(_Settings.new),
+        playerControllerProvider.overrideWith(_RateController.new),
+        playerSettingsProvider.overrideWith(_RateSettings.new),
         historyRepositoryProvider.overrideWithValue(_History()),
       ],
     );
@@ -218,6 +240,10 @@ void main() {
       await player.close();
     }
     players.clear();
+  });
+
+  group('rate ownership', () {
+    _registerRateCases(() => container, () => controller, players);
   });
 
   Future<_Player> start({

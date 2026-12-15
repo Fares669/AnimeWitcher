@@ -9,6 +9,17 @@ import '../manga_reader_settings.dart';
 class MangaZoomNavigationController extends ChangeNotifier {
   _MangaZoomablePageState? _state;
 
+  /// A retained picture must not carry a pending zoom or wheel gesture
+  /// back into view when the user immediately turns the other way.
+  bool get canLeaveAtRest {
+    final state = _state;
+    return state != null &&
+        state._controller.value.isIdentity() &&
+        state._animationController?.isAnimating != true &&
+        state._lastWheelTurn == null &&
+        state._doubleTapDetails == null;
+  }
+
   bool tryPan({required bool forward, required bool rtl}) {
     final state = _state;
     if (state == null) return false;
@@ -71,7 +82,8 @@ class _MangaZoomablePageState extends State<MangaZoomablePage>
     with SingleTickerProviderStateMixin {
   late final TransformationController _controller;
   late final bool _ownsController;
-  late final AnimationController _animationController;
+  AnimationController? _animationController;
+  late final Animation<double> _zoomProgress;
   Animation<Matrix4>? _animation;
   TapDownDetails? _doubleTapDetails;
   bool _panEnabled = false;
@@ -84,12 +96,6 @@ class _MangaZoomablePageState extends State<MangaZoomablePage>
     super.initState();
     _ownsController = widget.transformationController == null;
     _controller = widget.transformationController ?? TransformationController();
-    _animationController =
-        AnimationController(vsync: this, duration: _animationDuration)
-          ..addListener(() {
-            final animation = _animation;
-            if (animation != null) _controller.value = animation.value;
-          });
     _controller.addListener(_onTransformChanged);
     widget.navigationController?._attach(this);
     _onTransformChanged();
@@ -169,7 +175,7 @@ class _MangaZoomablePageState extends State<MangaZoomablePage>
   void dispose() {
     widget.navigationController?._detach(this);
     _controller.removeListener(_onTransformChanged);
-    _animationController.dispose();
+    _animationController?.dispose();
     if (_ownsController) _controller.dispose();
     super.dispose();
   }
@@ -180,24 +186,36 @@ class _MangaZoomablePageState extends State<MangaZoomablePage>
     setState(() => _panEnabled = enabled);
   }
 
+  // PageView also mounts neighbors that may never be zoomed. Keep the
+  // transformation available for pinch, pan and instantaneous zoom without
+  // registering a ticker until the first timed transition.
+  AnimationController _createZoomController() {
+    final controller = AnimationController(vsync: this)
+      ..addListener(() {
+        final animation = _animation;
+        if (animation != null) _controller.value = animation.value;
+      });
+    _zoomProgress = controller.drive(CurveTween(curve: Curves.easeOutCubic));
+    return controller;
+  }
+
   void _animate(Matrix4 target) {
-    _animationController.stop();
-    _animationController.duration = _animationDuration;
-    if (_animationDuration == Duration.zero) {
+    _animationController?.stop();
+    // Honor Apple Reduce Motion without removing the explicit zoom action.
+    final transition = MediaQuery.maybeReduceMotionOf(context) == true
+        ? Duration.zero
+        : _animationDuration;
+    if (transition == Duration.zero) {
       _controller.value = target;
       return;
     }
-    _animation =
-        Matrix4Tween(
-          begin: Matrix4.copy(_controller.value),
-          end: target,
-        ).animate(
-          CurvedAnimation(
-            parent: _animationController,
-            curve: Curves.easeOutCubic,
-          ),
-        );
-    _animationController.forward(from: 0);
+    final controller = _animationController ??= _createZoomController();
+    controller.duration = transition;
+    _animation = _PageZoomTween(
+      begin: Matrix4.copy(_controller.value),
+      end: target,
+    ).animate(_zoomProgress);
+    controller.forward(from: 0);
   }
 
   void _handleDoubleTap() {
@@ -341,5 +359,33 @@ class _MangaZoomablePageState extends State<MangaZoomablePage>
               ),
       ),
     );
+  }
+}
+
+/// Double-tap and fit-height animations normally change only a scale and
+/// a 2D translation. Keep Matrix4Tween for pinches with depth or external
+/// controllers that also supply rotation, perspective or other transforms.
+class _PageZoomTween extends Matrix4Tween {
+  _PageZoomTween({required Matrix4 begin, required Matrix4 end})
+    : super(begin: begin, end: end);
+
+  static bool _isZoom(Matrix4 m) => switch (m.storage) {
+    [var sx, 0, 0, 0, 0, var sy, 0, 0, 0, 0, 1, 0, var dx, var dy, 0, 1] =>
+      sx == sy && sx > 0 && sx.isFinite && dx.isFinite && dy.isFinite,
+    _ => false,
+  };
+
+  @override
+  Matrix4 lerp(double t) {
+    final from = begin!;
+    final to = end!;
+    if (!_isZoom(from) || !_isZoom(to)) return super.lerp(t);
+
+    final a = from.storage;
+    final b = to.storage;
+    final u = 1 - t;
+    final scale = a[0] * u + b[0] * t;
+    return Matrix4.diagonal3Values(scale, scale, 1)
+      ..setTranslationRaw(a[12] * u + b[12] * t, a[13] * u + b[13] * t, 0);
   }
 }

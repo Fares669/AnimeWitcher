@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' show SemanticsAction;
 
 import 'package:animewitcher/features/player/presentation/player_controller.dart';
 import 'package:animewitcher/features/player/presentation/player_gesture_handler.dart';
@@ -7,6 +8,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+part 'player_volume_track_cases.dart';
 
 class _DeviceVolume extends PlayerController {
   double device = 0.2;
@@ -60,6 +63,8 @@ void main() {
     await tester.pump();
     await tester.pump();
   }
+
+  group('level journey', () => _registerVolumeTrackJourneys(mount, tapLevel));
 
   testWidgets('playback state does not redraw the unchanged device volume', (
     tester,
@@ -214,5 +219,40 @@ void main() {
     expect(controller.writes.last, closeTo(0.6, 0.001));
     expect(find.byTooltip('60%'), findsOneWidget);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('99 a muted speaker explains how to turn audio back on', (
+    tester,
+  ) async {
+    final controller = _DeviceVolume();
+    await mount(tester, controller);
+    await tester.tap(find.byTooltip('كتم الصوت'));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('0%'), findsOneWidget);
+    await tester.tap(find.byTooltip('إلغاء كتم الصوت'));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('20%'), findsOneWidget);
+    expect(controller.writes, [0.0, 0.2]);
+  });
+
+  testWidgets('100 an older level read cannot undo a hardware key change', (
+    tester,
+  ) async {
+    final pending = Completer<double>();
+    final controller = _DeviceVolume()..readGate = pending;
+    await mount(tester, controller);
+    final handler = ProviderScope.containerOf(
+      tester.element(find.byType(PlayerVolumeControl)),
+    ).read(playerGestureHandlerProvider.notifier);
+    handler.syncDeviceVolume(.67);
+    await tester.pump();
+    expect(find.byTooltip('67%'), findsOneWidget);
+    pending.complete(.2);
+    await tester.idle();
+    await tester.pump();
+    expect(find.byTooltip('67%'), findsOneWidget);
+    expect(controller.writes, isEmpty);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 1));
   });
 }

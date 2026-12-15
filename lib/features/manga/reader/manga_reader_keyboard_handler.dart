@@ -74,12 +74,10 @@ class MangaReaderKeyboardHandler {
         return true;
       case LogicalKeyboardKey.keyN:
       case LogicalKeyboardKey.pageDown:
-      case LogicalKeyboardKey.shiftRight:
         onNextChapter?.call();
         return true;
       case LogicalKeyboardKey.keyP:
       case LogicalKeyboardKey.pageUp:
-      case LogicalKeyboardKey.shiftLeft:
         onPreviousChapter?.call();
         return true;
       default:
@@ -93,21 +91,37 @@ class MangaReaderKeyboardHandler {
     bool volumeKeys = false,
     bool volumeKeysInverted = false,
     required FocusNode focusNode,
+    bool readingShortcutsEnabled = true,
   }) {
     // A handled key stops here, so the system does not also act on it:
     // the volume keys turn the page without changing the volume.
     return Focus(
       autofocus: true,
       focusNode: focusNode,
-      onKeyEvent: (_, event) =>
-          handleKeyEvent(
-            event,
-            isReverseHorizontal: isReverseHorizontal,
-            volumeKeys: volumeKeys,
-            volumeKeysInverted: volumeKeysInverted,
-          )
-          ? KeyEventResult.handled
-          : KeyEventResult.ignored,
+      onKeyEvent: (_, event) {
+        // Leave platform and assistive-technology commands (e.g. Ctrl+Arrow)
+        // alone. The paging shortcuts below are unmodified keys.
+        final keyboard = HardwareKeyboard.instance;
+        if (keyboard.isControlPressed ||
+            keyboard.isAltPressed ||
+            keyboard.isMetaPressed ||
+            keyboard.isShiftPressed) {
+          return KeyEventResult.ignored;
+        }
+        if (!readingShortcutsEnabled &&
+            event.logicalKey != LogicalKeyboardKey.escape &&
+            event.logicalKey != LogicalKeyboardKey.backspace) {
+          return KeyEventResult.ignored;
+        }
+        return handleKeyEvent(
+              event,
+              isReverseHorizontal: isReverseHorizontal,
+              volumeKeys: volumeKeys,
+              volumeKeysInverted: volumeKeysInverted,
+            )
+            ? KeyEventResult.handled
+            : KeyEventResult.ignored;
+      },
       child: child,
     );
   }

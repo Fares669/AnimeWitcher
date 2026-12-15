@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -15,8 +14,6 @@ import '../../../core/services/download_v2/download_v2_models.dart';
 import '../../../core/services/notification_service.dart';
 import '../../../core/storage/library_category.dart';
 import '../../../core/theme/app_theme.dart';
-import '../../../core/utils/image_fallbacks.dart';
-import '../../../core/storage/manga_reading_repository.dart';
 import '../../../core/utils/localized_text.dart';
 import '../../../core/utils/responsive_breakpoints.dart';
 import '../../../l10n/generated/app_localizations.dart';
@@ -27,6 +24,7 @@ import '../../../shared/widgets/loading_indicator.dart';
 import '../../comments/presentation/animewitcher_comments_screen.dart';
 import '../../details/presentation/details_library_membership.dart';
 import '../../details/presentation/widgets/details_desktop_hero.dart';
+import '../../details/presentation/widgets/details_artwork_viewer.dart';
 import '../../details/presentation/widgets/animewitcher_report_dialog.dart';
 import '../../details/presentation/widgets/details_hero_actions.dart';
 import '../../details/presentation/widgets/details_hero_library_actions.dart';
@@ -34,13 +32,13 @@ import '../../details/presentation/widgets/details_rating_actions.dart';
 import '../../details/presentation/widgets/details_rotating_arrow.dart';
 import '../../library/presentation/download_delete_confirmation.dart';
 import '../../library/presentation/downloads_provider.dart';
+import '../../library/presentation/history_provider.dart';
 import '../../library/presentation/library_auth.dart';
 import '../../library/presentation/library_provider.dart';
 import '../../settings/presentation/account_screen.dart';
 import '../reader/manga_reader_cover_provider.dart';
 import 'manga_details_controller.dart';
 import 'manga_details_state.dart';
-import 'manga_resume_chapter.dart';
 import 'widgets/manga_chapter_list.dart';
 import 'widgets/manga_genre_chips.dart';
 import 'widgets/manga_information_section.dart';
@@ -81,31 +79,6 @@ final _chapterDownloadsProvider = Provider.autoDispose<List<DownloadItem>>((
   final projection = ref.watch(_chapterDownloadProjectionProvider);
   return ref.watch(downloadsProvider.select(projection.resolve));
 });
-
-/// Keep the same reading-order plan while the published catalog is current.
-final _mangaDetailsResumeOrderProvider = Provider.autoDispose
-    .family<MangaResumeChapterPlan?, String>((ref, itemUrl) {
-      final chapters = ref.watch(
-        mangaDetailsControllerProvider(itemUrl)
-            .select((state) => state.chapters.asData?.value),
-      );
-      return chapters == null || chapters.isEmpty
-          ? null
-          : MangaResumeChapterPlan(chapters);
-    });
-
-/// The Read button should still react immediately to current saved progress.
-final _mangaDetailsResumeTargetProvider = Provider.autoDispose
-    .family<MangaResumeTarget?, String>((ref, itemUrl) {
-      final order = ref.watch(_mangaDetailsResumeOrderProvider(itemUrl));
-      if (order == null) return null;
-
-      ref.watch(mangaReadingRevisionProvider);
-      final repository = ref.watch(mangaReadingRepositoryProvider);
-      return order.resolveState(
-        (chapter) => repository.resumeState(chapter.mangaId, chapter.id),
-      );
-    });
 
 @visibleForTesting
 MultimediaItem mangaDetailsItemWithCustomCover(
@@ -149,6 +122,7 @@ class _MangaDetailsScreenState extends ConsumerState<MangaDetailsScreen>
   String? _loadedUserRatingMangaId;
   ({MultimediaItem base, String url, MultimediaItem item})? _coverProjection;
   final _chapterSelectionBar = ValueNotifier<Widget?>(null);
+  bool _openingChapter = false;
   bool _chaptersExpanded = false;
   bool _chaptersVisible = false;
   late final AnimationController _chaptersRevealController;
@@ -432,109 +406,57 @@ class _MangaDetailsScreenState extends ConsumerState<MangaDetailsScreen>
     MangaChapter chapter,
     List<MangaChapter> chapters,
   ) async {
-    List<DownloadItem> downloads;
+    if (_openingChapter || ModalRoute.of(context)?.isCurrent == false) return;
+    _openingChapter = true;
+    final origin = widget.item;
     try {
-      downloads = await ref.read(downloadsProvider.future);
-    } catch (_) {
-      downloads = const <DownloadItem>[];
-    }
-    if (!mounted) return;
+      List<DownloadItem> downloads;
+      try {
+        downloads = await ref.read(downloadsProvider.future);
+      } catch (_) {
+        downloads = const <DownloadItem>[];
+      }
+      // A file lookup can outlive the current page or immediate second tap.
+      // Never use the completed lookup to push over a different screen.
+      if (!mounted ||
+          ModalRoute.of(context)?.isCurrent == false ||
+          origin.url != widget.item.url ||
+          origin.provider != widget.item.provider ||
+          origin.contentType != widget.item.contentType) {
+        return;
+      }
 
-    final completedDownload = completedMangaChapterDownload(downloads, chapter);
-    MangaReaderRoute(
-      $extra: MangaReaderRouteExtra(
-        manga: item,
-        chapter: chapter,
-        chapters: chapters,
-        localChapterDirectory: completedDownload?.destinationPath,
-      ),
-    ).push<void>(context);
-  }
-
-  Future<void> _showPoster(MultimediaItem item) async {
-    final url =
-        AppImageFallbacks.poster(item.fullPosterUrl ?? item.posterUrl) ?? '';
-    if (url.isEmpty) return;
-    await showDialog<void>(
-      context: context,
-      barrierColor: Colors.black,
-      builder: (dialogContext) => GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: () => Navigator.of(dialogContext).pop(),
-        child: Material(
-          color: Colors.black,
-          child: InteractiveViewer(
-            minScale: 1,
-            maxScale: 4,
-            child: Center(
-              child: CachedNetworkImage(
-                imageUrl: url,
-                fit: BoxFit.contain,
-                errorWidget: (_, _, _) =>
-                    const Icon(Icons.broken_image_outlined),
-              ),
-            ),
-          ),
+      final completedDownload = completedMangaChapterDownload(
+        downloads,
+        chapter,
+      );
+      try {
+        unawaited(
+          ref
+              .read(watchHistoryProvider.notifier)
+              .recordOpened(
+                item,
+                lastEpisodeUrl: chapter.url,
+                episodeTitle: chapter.name,
+              )
+              .catchError((Object _) {}),
+        );
+      } catch (_) {}
+      await MangaReaderRoute(
+        $extra: MangaReaderRouteExtra(
+          manga: item,
+          chapter: chapter,
+          chapters: chapters,
+          localChapterDirectory: completedDownload?.destinationPath,
         ),
-      ),
-    );
+      ).push<void>(context);
+    } finally {
+      _openingChapter = false;
+    }
   }
 
-  /// The white read pill: the chapter the reader is up to, named.
-  Widget _readPill(
-    BuildContext context,
-    MangaResumeTarget? target,
-    ValueChanged<MangaChapter> open,
-  ) {
-    final chapterName = target?.chapter.name ?? '';
-    final label = switch (target?.kind) {
-      null => appText(context, english: 'Read', arabic: 'اقرأ'),
-      MangaResumeKind.start => appText(
-        context,
-        english: 'Start reading',
-        arabic: 'ابدأ القراءة',
-      ),
-      MangaResumeKind.resume => appText(
-        context,
-        english: 'Continue · $chapterName',
-        arabic: 'تابع · $chapterName',
-      ),
-      MangaResumeKind.next => appText(
-        context,
-        english: 'Read · $chapterName',
-        arabic: 'اقرأ · $chapterName',
-      ),
-    };
-
-    final colors = Theme.of(context).colorScheme;
-    final foreground = colors.onPrimary;
-    return buildDetailsHeroPrimaryPill(
-      label: label,
-      background: colors.primary,
-      materialKey: const ValueKey<String>('manga-read-pill'),
-      onTap: target == null ? null : () => open(target.chapter),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: <Widget>[
-          Icon(Icons.menu_book_rounded, size: 22, color: foreground),
-          const SizedBox(width: 8),
-          ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 320),
-            child: Text(
-              label,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                color: foreground,
-                fontSize: 15,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
+  Future<void> _showPoster(MultimediaItem item) =>
+      showDetailsArtworkViewer(context, item, fade: false);
 
   Widget _heroActions(
     BuildContext context,
@@ -598,20 +520,38 @@ class _MangaDetailsScreenState extends ConsumerState<MangaDetailsScreen>
               ),
             ),
           ),
-        if (AnimeWitcherTitleReportTarget.fromItem(item) case final target?)
-          DetailsHeroIconButton(
-            icon: Icons.flag_outlined,
-            tooltip: animeWitcherReportLabel,
-            foregroundColor: colors.onSurface,
-            fallbackColor: fallback,
-            onPressed: () => showAnimeWitcherReportDialog(
-              context,
-              ref,
-              target: target,
-              title: item.title,
-            ),
-          ),
       ],
+    );
+  }
+
+  Widget? _topReportAction(BuildContext context, MultimediaItem item) {
+    final target = AnimeWitcherTitleReportTarget.fromItem(item);
+    if (target == null) return null;
+    final foregroundColor = Theme.of(context).colorScheme.onSurface;
+    return SizedBox.square(
+      dimension: 46,
+      child: IconButton(
+        tooltip: animeWitcherReportLabel,
+        onPressed: () => showAnimeWitcherReportDialog(
+          context,
+          ref,
+          target: target,
+          title: item.title,
+        ),
+        style: IconButton.styleFrom(
+          backgroundColor: Colors.transparent,
+          foregroundColor: foregroundColor,
+          padding: EdgeInsets.zero,
+        ),
+        icon: Icon(
+          Icons.flag_outlined,
+          size: 24,
+          color: foregroundColor,
+          shadows: const <Shadow>[
+            Shadow(color: Color(0x66000000), blurRadius: 6),
+          ],
+        ),
+      ),
     );
   }
 
@@ -748,6 +688,7 @@ class _MangaDetailsScreenState extends ConsumerState<MangaDetailsScreen>
         itemUrl: widget.item.url,
         onRefresh: controller.retry,
         onPosterTap: () => _showPoster(item),
+        topTrailingAction: _topReportAction(context, item),
         heroActions: _heroActions(
           context,
           item,
@@ -760,28 +701,33 @@ class _MangaDetailsScreenState extends ConsumerState<MangaDetailsScreen>
           key: const ValueKey<String>('manga-details-wide'),
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
-            Material(
-              color: Colors.transparent,
-              child: InkWell(
-                key: const ValueKey<String>('manga-chapters-toggle'),
-                onTap: _toggleChapters,
-                borderRadius: BorderRadius.circular(14),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 8),
-                  child: Row(
-                    children: <Widget>[
-                      Text(
-                        chapterTitle,
-                        style: Theme.of(context).textTheme.titleLarge
-                            ?.copyWith(fontWeight: FontWeight.bold),
-                      ),
-                      const SizedBox(width: 6),
-                      DetailsRotatingArrow(
-                        icon: Icons.keyboard_arrow_down_rounded,
-                        flipped: _chaptersExpanded,
-                      ),
-                      const Spacer(),
-                    ],
+            // Isolate this small control, including the Material that paints
+            // its ink. Neither it nor the arrow should repaint the manga hero.
+            RepaintBoundary(
+              child: Material(
+                color: Colors.transparent,
+                child: InkWell(
+                  key: const ValueKey<String>('manga-chapters-toggle'),
+                  onTap: _toggleChapters,
+                  borderRadius: BorderRadius.circular(14),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 8),
+                    child: Row(
+                      children: <Widget>[
+                        Flexible(
+                          child: Text(
+                            chapterTitle,
+                            style: Theme.of(context).textTheme.titleLarge
+                                ?.copyWith(fontWeight: FontWeight.bold),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        DetailsRotatingArrow(
+                          icon: Icons.keyboard_arrow_down_rounded,
+                          flipped: _chaptersExpanded,
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               ),
@@ -817,18 +763,6 @@ class _MangaDetailsScreenState extends ConsumerState<MangaDetailsScreen>
                   chapters: chapters,
                   transition: _chaptersReveal,
                   revealKey: const ValueKey<String>('manga-chapters-reveal'),
-                  topAction: Align(
-                    alignment: AlignmentDirectional.centerStart,
-                    child: Consumer(
-                      builder: (context, ref, child) => _readPill(
-                        context,
-                        ref.watch(
-                          _mangaDetailsResumeTargetProvider(widget.item.url),
-                        ),
-                        open,
-                      ),
-                    ),
-                  ),
                   onSelectionBarChanged: (bar) {
                     if (mounted) _chapterSelectionBar.value = bar;
                   },

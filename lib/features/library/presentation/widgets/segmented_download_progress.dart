@@ -35,17 +35,15 @@ class SegmentedDownloadProgress extends StatelessWidget {
   Widget build(BuildContext context) {
     final progress = value.clamp(0.0, 1.0).toDouble();
 
-    return Semantics(
-      label: 'Download progress',
-      value: '${(progress * 100).floor()}%',
-      child: ClipRRect(
-        borderRadius: borderRadius,
-        child: SizedBox(
-          height: height,
-          child: LinearProgressIndicator(
-            value: progress,
-            backgroundColor: backgroundColor,
-          ),
+    return ClipRRect(
+      borderRadius: borderRadius,
+      child: SizedBox(
+        height: height,
+        child: LinearProgressIndicator(
+          value: progress,
+          semanticsLabel: 'تقدم التنزيل',
+          semanticsValue: '${(progress * 100).floor()}%',
+          backgroundColor: backgroundColor,
         ),
       ),
     );

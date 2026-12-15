@@ -1,4 +1,7 @@
+import 'dart:ui' show SemanticsRole;
+
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderAbstractViewport;
 
 import '../manga_reader_settings.dart';
 
@@ -16,6 +19,7 @@ class MangaReaderSettingsPanel extends StatefulWidget {
     required this.doublePage,
     required this.onMode,
     required this.onDoublePage,
+    this.onUseDefaultDoublePage,
     required this.onUpdate,
     required this.onOpenAllSettings,
     this.initialTab = MangaReaderPanelTab.mode,
@@ -24,6 +28,9 @@ class MangaReaderSettingsPanel extends StatefulWidget {
     this.orientation,
     this.onOrientation,
     this.showVolumeKeys = false,
+    this.autoScroll,
+    this.onAutoScrollChanged,
+    this.onUseDefaultAutoScroll,
     this.touchDevice = true,
   });
 
@@ -37,6 +44,7 @@ class MangaReaderSettingsPanel extends StatefulWidget {
 
   final ValueChanged<MangaReaderMode> onMode;
   final ValueChanged<bool> onDoublePage;
+  final VoidCallback? onUseDefaultDoublePage;
   final void Function(MangaReaderSettings Function(MangaReaderSettings))
   onUpdate;
   final VoidCallback onOpenAllSettings;
@@ -55,6 +63,11 @@ class MangaReaderSettingsPanel extends StatefulWidget {
 
   /// Offered where there are volume keys to read with.
   final bool showVolumeKeys;
+
+  /// Auto-scroll is saved per manga, independently of the session pause.
+  final ({bool enabled, double speed})? autoScroll;
+  final void Function(bool enabled, double speed)? onAutoScrollChanged;
+  final VoidCallback? onUseDefaultAutoScroll;
 
   /// A phone or tablet. A computer has no system bars to hide, no screen to
   /// keep awake while reading, and a right click for the page's actions, so
@@ -97,6 +110,27 @@ String mangaReaderModeName(MangaReaderMode mode) => switch (mode) {
 
 class _MangaReaderSettingsPanelState extends State<MangaReaderSettingsPanel> {
   late MangaReaderPanelTab _tab = widget.initialTab;
+  // Retain offsets between tabs, but not when the panel is closed and reopened.
+  final _tabStorage = PageStorageBucket();
+  final _focus = FocusScopeNode(debugLabel: 'Manga reader settings');
+  final _tabAnchors = <MangaReaderPanelTab, GlobalKey>{
+    for (final tab in MangaReaderPanelTab.values) tab: GlobalKey(),
+  };
+  (double, double, TextDirection, MangaReaderPanelTab)? _tabStripLayout;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _focus.requestFocus();
+    });
+  }
+
+  @override
+  void dispose() {
+    _focus.dispose();
+    super.dispose();
+  }
 
   @override
   void didUpdateWidget(covariant MangaReaderSettingsPanel oldWidget) {
@@ -114,36 +148,83 @@ class _MangaReaderSettingsPanelState extends State<MangaReaderSettingsPanel> {
   @override
   Widget build(BuildContext context) {
     final maxHeight = MediaQuery.sizeOf(context).height * 0.75;
-    return Material(
-      key: const ValueKey<String>('manga-reader-settings-panel'),
-      color: _colors.surfaceContainerHigh,
-      elevation: 8,
-      shadowColor: Colors.black,
-      borderRadius: BorderRadius.circular(28),
-      clipBehavior: Clip.antiAlias,
-      child: ConstrainedBox(
-        constraints: BoxConstraints(maxWidth: 640, maxHeight: maxHeight),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: <Widget>[
-            _tabs(context),
-            Divider(height: 1, color: _colors.outlineVariant),
-            Flexible(
-              child: SingleChildScrollView(
-                key: ValueKey<MangaReaderPanelTab>(_tab),
-                padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
-                child: switch (_tab) {
-                  MangaReaderPanelTab.mode => _modeTab(),
-                  MangaReaderPanelTab.general => _generalTab(),
-                  MangaReaderPanelTab.filter => _filterTab(),
-                },
+    return FocusScope(
+      node: _focus,
+      includeSemantics: false,
+      child: Material(
+        key: const ValueKey<String>('manga-reader-settings-panel'),
+        color: _colors.surfaceContainerHigh,
+        elevation: 8,
+        shadowColor: Colors.black,
+        borderRadius: BorderRadius.circular(28),
+        clipBehavior: Clip.antiAlias,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxWidth: 640, maxHeight: maxHeight),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              // Keep tab ink from repainting the sheet and the reader. Include
+              // the divider so the ink surface doesn't clip the ripple at a
+              // fractional tab edge.
+              RepaintBoundary(
+                child: Material(
+                  type: MaterialType.transparency,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      _tabs(context),
+                      Divider(height: 1, color: _colors.outlineVariant),
+                    ],
+                  ),
+                ),
               ),
-            ),
-          ],
+              Flexible(
+                child: PageStorage(
+                  bucket: _tabStorage,
+                  child: SingleChildScrollView(
+                    key: PageStorageKey<MangaReaderPanelTab>(_tab),
+                    padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
+                    child: switch (_tab) {
+                      MangaReaderPanelTab.mode => _modeTab(),
+                      MangaReaderPanelTab.general => _generalTab(),
+                      MangaReaderPanelTab.filter => _filterTab(),
+                    },
+                  ),
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );
+  }
+
+  void _revealActiveTab() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final anchor = _tabAnchors[_tab]?.currentContext;
+      if (anchor == null) return;
+      final strip = Scrollable.maybeOf(anchor, axis: Axis.horizontal);
+      final target = anchor.findRenderObject();
+      final viewport = RenderAbstractViewport.maybeOf(target);
+      if (strip == null || target == null || viewport == null) return;
+
+      final position = strip.position;
+      if (!position.hasContentDimensions ||
+          position.isScrollingNotifier.value) {
+        return;
+      }
+      // Move only enough to reveal the active tab, without requesting focus
+      // or resetting the vertical position of the settings panel.
+      final start = viewport.getOffsetToReveal(target, 0).offset;
+      final end = viewport.getOffsetToReveal(target, 1).offset;
+      final offset = (end > start ? start : position.pixels.clamp(end, start))
+          .clamp(position.minScrollExtent, position.maxScrollExtent)
+          .toDouble();
+      if ((position.pixels - offset).abs() > 0.5) position.jumpTo(offset);
+    });
   }
 
   Widget _tabs(BuildContext context) {
@@ -152,74 +233,126 @@ class _MangaReaderSettingsPanelState extends State<MangaReaderSettingsPanel> {
       (MangaReaderPanelTab.general, _t('General', 'عام')),
       (MangaReaderPanelTab.filter, _t('Custom filter', 'فلتر مخصص')),
     ];
-    return Row(
-      children: <Widget>[
-        for (final (tab, label) in tabs)
-          Expanded(
-            child: InkWell(
-              key: ValueKey<String>('manga-reader-panel-tab-${tab.name}'),
-              onTap: () => setState(() => _tab = tab),
-              child: Padding(
-                padding: const EdgeInsets.only(top: 18),
-                child: Column(
-                  children: <Widget>[
-                    Text(
-                      label,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 15,
-                        fontWeight: FontWeight.w600,
-                        color: _tab == tab
-                            ? _colors.primary
-                            : _colors.onSurface,
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    AnimatedContainer(
-                      duration: const Duration(milliseconds: 150),
-                      height: 3,
-                      width: 64,
-                      decoration: BoxDecoration(
-                        color: _tab == tab
-                            ? _colors.primary
-                            : Colors.transparent,
-                        borderRadius: const BorderRadius.vertical(
-                          top: Radius.circular(3),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
+    return LayoutBuilder(
+      builder: (context, box) {
+        final em = MediaQuery.textScalerOf(context).scale(15);
+        // Give a long Arabic label enough room for a whole word instead of
+        // breaking its joined letters. At the largest system scales even this
+        // cannot fit: retain full words and allow horizontal tab traversal.
+        final scroll = box.maxWidth < em * 9.5;
+        final weighted = box.maxWidth < em * 13.5;
+        final layout = scroll
+            ? (box.maxWidth, em, Directionality.of(context), _tab)
+            : null;
+        // Don't undo manual browsing after an unrelated settings rebuild.
+        if (layout != null && layout != _tabStripLayout) _revealActiveTab();
+        _tabStripLayout = layout;
+        final bar = Semantics(
+          role: SemanticsRole.tabBar,
+          container: true,
+          explicitChildNodes: true,
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              for (final (tab, label) in tabs)
+                if (scroll)
+                  Padding(
+                    key: _tabAnchors[tab],
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    child: _tabButton(tab, label),
+                  )
+                else
+                  Expanded(
+                    flex: weighted
+                        ? switch (tab) {
+                            MangaReaderPanelTab.mode => 4,
+                            MangaReaderPanelTab.general => 2,
+                            MangaReaderPanelTab.filter => 5,
+                          }
+                        : 1,
+                    child: _tabButton(tab, label),
+                  ),
+            ],
           ),
-      ],
+        );
+        return scroll
+            ? SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: bar,
+              )
+            : bar;
+      },
     );
   }
+
+  Widget _tabButton(MangaReaderPanelTab tab, String label) => MergeSemantics(
+    key: ValueKey<String>('manga-reader-panel-tab-${tab.name}'),
+    child: InkWell(
+      onTap: () => setState(() => _tab = tab),
+      child: Semantics(
+        role: SemanticsRole.tab,
+        selected: _tab == tab,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(
+            minHeight: kMinInteractiveDimension,
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            mainAxisAlignment: MainAxisAlignment.end,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(2, 12, 2, 9),
+                child: Text(
+                  label,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    fontSize: 15,
+                    fontWeight: _tab == tab ? FontWeight.bold : FontWeight.w600,
+                    color: _colors.onSurface,
+                  ),
+                ),
+              ),
+              _TabUnderline(
+                color: _tab == tab ? _colors.primary : Colors.transparent,
+                duration: MediaQuery.disableAnimationsOf(context)
+                    ? Duration.zero
+                    : const Duration(milliseconds: 150),
+              ),
+            ],
+          ),
+        ),
+      ),
+    ),
+  );
 
   // ── Building blocks, as Mihon's sheet has them ─────────────────────────
 
   Widget _heading(String text) => Padding(
     padding: const EdgeInsets.only(top: 18, bottom: 10),
-    child: Text(
-      text,
-      style: TextStyle(
-        color: _colors.onSurface,
-        fontSize: 15,
-        fontWeight: FontWeight.w600,
+    child: Semantics(
+      header: true,
+      child: Text(
+        text,
+        style: TextStyle(
+          color: _colors.onSurface,
+          fontSize: 15,
+          fontWeight: FontWeight.w600,
+        ),
       ),
     ),
   );
 
   Widget _subheading(String text) => Padding(
     padding: const EdgeInsets.only(top: 16, bottom: 10),
-    child: Text(
-      text,
-      style: TextStyle(
-        color: _colors.onSurfaceVariant,
-        fontSize: 14,
-        fontWeight: FontWeight.w600,
+    child: Semantics(
+      header: true,
+      child: Text(
+        text,
+        style: TextStyle(
+          color: _colors.onSurfaceVariant,
+          fontSize: 14,
+          fontWeight: FontWeight.w600,
+        ),
       ),
     ),
   );
@@ -230,6 +363,7 @@ class _MangaReaderSettingsPanelState extends State<MangaReaderSettingsPanel> {
     required String keyPrefix,
     required String Function(T) keyOf,
     required ValueChanged<T> onSelected,
+    String? semanticsGroup,
   }) => Wrap(
     spacing: 8,
     runSpacing: 8,
@@ -237,9 +371,15 @@ class _MangaReaderSettingsPanelState extends State<MangaReaderSettingsPanel> {
       for (final (value, label) in options)
         FilterChip(
           key: ValueKey<String>('manga-reader-$keyPrefix-${keyOf(value)}'),
-          label: Text(label),
+          label: Text(
+            label,
+            semanticsLabel: semanticsGroup == null
+                ? null
+                : '$semanticsGroup: $label',
+          ),
           selected: isSelected(value),
-          showCheckmark: false,
+          showCheckmark: true,
+          checkmarkColor: _colors.onSurface,
           onSelected: (_) => onSelected(value),
         ),
     ],
@@ -260,6 +400,18 @@ class _MangaReaderSettingsPanelState extends State<MangaReaderSettingsPanel> {
     onChanged: (next) => onChanged(next ?? false),
   );
 
+  Widget _sliderCaption(String label) {
+    const style = TextStyle(fontSize: 15);
+    if (label.contains(' ')) return Text(label, style: style);
+    // Let longer captions wrap between words. If a single unbreakable word
+    // still cannot fit at large type sizes, keep its joined glyphs together.
+    return FittedBox(
+      fit: BoxFit.scaleDown,
+      alignment: AlignmentDirectional.centerStart,
+      child: Text(label, style: style, softWrap: false, maxLines: 1),
+    );
+  }
+
   /// Mihon's slider row: the name and the value above, the slider under.
   Widget _slider({
     required String keyName,
@@ -267,7 +419,7 @@ class _MangaReaderSettingsPanelState extends State<MangaReaderSettingsPanel> {
     required double value,
     required double min,
     required double max,
-    required String valueLabel,
+    String Function(int)? format,
     required ValueChanged<double> onChanged,
     int? divisions,
   }) => Padding(
@@ -275,17 +427,27 @@ class _MangaReaderSettingsPanelState extends State<MangaReaderSettingsPanel> {
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        Row(
-          children: <Widget>[
-            Expanded(child: Text(label, style: const TextStyle(fontSize: 15))),
-            Text(
-              valueLabel,
-              style: TextStyle(fontSize: 14, color: _colors.onSurfaceVariant),
-            ),
-          ],
+        ExcludeSemantics(
+          // The slider itself exposes the name and the exact value and units.
+          child: Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 8,
+            runSpacing: 4,
+            children: [
+              _sliderCaption(label),
+              Text(
+                format?.call(value.round()) ?? value.round().toString(),
+                style: TextStyle(fontSize: 14, color: _colors.onSurfaceVariant),
+              ),
+            ],
+          ),
         ),
         Slider(
           key: ValueKey<String>('manga-reader-slider-$keyName'),
+          label: label,
+          semanticFormatterCallback: (v) =>
+              format?.call(v.round()) ?? v.round().toString(),
           value: value.clamp(min, max),
           min: min,
           max: max,
@@ -317,6 +479,8 @@ class _MangaReaderSettingsPanelState extends State<MangaReaderSettingsPanel> {
     final settings = widget.settings;
     final mode = widget.mode;
     final strip = mode.isContinuous;
+    final auto = widget.autoScroll;
+    final setAuto = widget.onAutoScrollChanged;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
@@ -346,7 +510,11 @@ class _MangaReaderSettingsPanelState extends State<MangaReaderSettingsPanel> {
           _subheading(_t('Rotation', 'دوران الشاشة')),
           _chips<MangaReaderOrientation?>(
             options: <(MangaReaderOrientation?, String)>[
-              (null, _t('Default', 'الافتراضي')),
+              (
+                null,
+                '${_t('Default', 'الافتراضي')}: '
+                    '${_orientationLabel(settings.defaultOrientation)}',
+              ),
               for (final value in MangaReaderOrientation.values)
                 (value, _orientationLabel(value)),
             ],
@@ -363,37 +531,78 @@ class _MangaReaderSettingsPanelState extends State<MangaReaderSettingsPanel> {
         // the keys.
         if (widget.touchDevice) ...<Widget>[
           _subheading(_t('Tap zones', 'مناطق اللمس')),
-          _chips<int>(
-            options: <(int, String)>[
-              (0, _t('Default', 'الافتراضي')),
-              (1, _t('L shaped', 'حرف L')),
-              (2, _t('Kindle-ish', 'مثل كيندل')),
-              (3, _t('Edge', 'الحواف')),
-              (4, _t('Right and Left', 'يمين ويسار')),
-              (5, _t('Disabled', 'معطل')),
-            ],
-            isSelected: (value) => settings.navigationLayout == value,
-            keyPrefix: 'tap-zones',
-            keyOf: (value) => '$value',
-            onSelected: (value) =>
-                _update((s) => s.copyWith(navigationLayout: value)),
+          _check(
+            keyName: 'use-tap-zones',
+            label: _t('Use page tap zones', 'استخدام مناطق النقر'),
+            value: settings.usePageTapZones,
+            onChanged: (value) =>
+                _update((s) => s.copyWith(usePageTapZones: value)),
           ),
-          _subheading(_t('Invert tap zones', 'عكس مناطق اللمس')),
-          _chips<int>(
-            options: <(int, String)>[
-              (0, _t('None', 'بدون')),
-              (1, _t('Horizontal', 'أفقي')),
-              (2, _t('Vertical', 'عمودي')),
-              (3, _t('Both', 'كلاهما')),
-            ],
-            isSelected: (value) => settings.tappingInversion == value,
-            keyPrefix: 'invert-taps',
-            keyOf: (value) => '$value',
-            onSelected: (value) =>
-                _update((s) => s.copyWith(tappingInversion: value)),
-          ),
+          if (!settings.usePageTapZones)
+            Text(
+              'النقر يفتح أدوات القارئ أو يخفيها.',
+              style: Theme.of(context).textTheme.bodySmall
+                  ?.copyWith(color: _colors.onSurfaceVariant),
+            )
+          else ...<Widget>[
+            _chips<int>(
+              options: <(int, String)>[
+                for (var option = 0; option <= 5; option++)
+                  (option, mangaReaderNavigationLayoutName(option)),
+              ],
+              isSelected: (value) => settings.navigationLayout == value,
+              keyPrefix: 'tap-zones',
+              keyOf: (value) => '$value',
+              onSelected: (value) =>
+                  _update((s) => s.copyWith(navigationLayout: value)),
+            ),
+            _subheading(_t('Invert tap zones', 'عكس مناطق اللمس')),
+            _chips<int>(
+              options: <(int, String)>[
+                for (var option = 0; option <= 3; option++)
+                  (option, mangaReaderTapInversionName(option)),
+              ],
+              isSelected: (value) => settings.tappingInversion == value,
+              keyPrefix: 'invert-taps',
+              keyOf: (value) => '$value',
+              onSelected: (value) =>
+                  _update((s) => s.copyWith(tappingInversion: value)),
+            ),
+          ],
         ],
-        if (strip) ..._stripOptions(settings) else ..._pagerOptions(settings),
+        if (strip) ...<Widget>[
+          if (auto != null && setAuto != null) ...<Widget>[
+            _check(
+              keyName: 'auto-scroll',
+              label: 'التمرير التلقائي',
+              value: auto.enabled,
+              onChanged: (value) => setAuto(value, auto.speed),
+            ),
+            if (auto.enabled)
+              _slider(
+                keyName: 'auto-scroll-speed',
+                label: 'سرعة التمرير التلقائي',
+                value: auto.speed,
+                min: 2,
+                max: 30,
+                onChanged: (speed) => setAuto(true, speed),
+              ),
+            if (widget.onUseDefaultAutoScroll != null)
+              Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: TextButton(
+                  key: const ValueKey<String>(
+                    'manga-reader-auto-scroll-global',
+                  ),
+                  style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
+                  onPressed: widget.onUseDefaultAutoScroll,
+                  child: const Text('استخدام إعداد التمرير العام'),
+                ),
+              ),
+          ],
+          ..._stripOptions(settings),
+        ] else
+          ..._pagerOptions(settings),
       ],
     );
   }
@@ -404,9 +613,9 @@ class _MangaReaderSettingsPanelState extends State<MangaReaderSettingsPanel> {
       label: _t('Side padding', 'الهامش الجانبي'),
       value: settings.webtoonSidePadding.toDouble(),
       min: 0,
-      max: 25,
-      divisions: 5,
-      valueLabel: '${settings.webtoonSidePadding}%',
+      // Match the saved setting and full reader settings. Each step is 1%.
+      max: 50,
+      format: (v) => '$v%',
       onChanged: (value) =>
           _update((s) => s.copyWith(webtoonSidePadding: value.round())),
     ),
@@ -473,9 +682,8 @@ class _MangaReaderSettingsPanelState extends State<MangaReaderSettingsPanel> {
     _subheading(_t('Zoom start position', 'موضع بدء التكبير')),
     _chips<int>(
       options: <(int, String)>[
-        (0, _t('Left', 'اليسار')),
-        (1, _t('Right', 'اليمين')),
-        (2, _t('Center', 'الوسط')),
+        for (var option = 0; option <= 2; option++)
+          (option, mangaReaderZoomStartName(option)),
       ],
       isSelected: (value) => settings.zoomStartPosition == value,
       keyPrefix: 'zoom-start',
@@ -511,6 +719,16 @@ class _MangaReaderSettingsPanelState extends State<MangaReaderSettingsPanel> {
       value: widget.doublePage,
       onChanged: widget.onDoublePage,
     ),
+    if (widget.onUseDefaultDoublePage != null)
+      Align(
+        alignment: AlignmentDirectional.centerStart,
+        child: TextButton(
+          key: const ValueKey<String>('manga-reader-double-page-global'),
+          style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
+          onPressed: widget.onUseDefaultDoublePage,
+          child: const Text('استخدام إعداد الصفحتين العام'),
+        ),
+      ),
     _check(
       keyName: 'split-wide',
       label: _t('Split wide pages', 'تقسيم الصفحات العريضة'),
@@ -548,18 +766,25 @@ class _MangaReaderSettingsPanelState extends State<MangaReaderSettingsPanel> {
 
   Widget _generalTab() {
     final settings = widget.settings;
+    // The same colours can affect the background or the page-change flash.
+    // Keep the visual labels short, but identify each setting when spoken.
+    final backgroundHeading = _t('Background color', 'لون الخلفية');
+    final flashHeading = _t('Flash with', 'لون الوميض');
     const navigatorModes = <MangaReaderMode>[
       MangaReaderMode.pagedLtr,
       MangaReaderMode.pagedRtl,
       MangaReaderMode.vertical,
       MangaReaderMode.webtoon,
       MangaReaderMode.verticalContinuous,
+      MangaReaderMode.horizontalContinuous,
+      MangaReaderMode.horizontalContinuousRtl,
     ];
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        _heading(_t('Background color', 'لون الخلفية')),
+        _heading(backgroundHeading),
         _chips<MangaReaderBackground>(
+          semanticsGroup: backgroundHeading,
           options: <(MangaReaderBackground, String)>[
             (MangaReaderBackground.black, _t('Black', 'أسود')),
             (MangaReaderBackground.grey, _t('Gray', 'رمادي')),
@@ -614,7 +839,7 @@ class _MangaReaderSettingsPanelState extends State<MangaReaderSettingsPanel> {
           min: 50,
           max: 100,
           divisions: 10,
-          valueLabel: '${settings.verticalBarHeight}',
+          format: (v) => '$v%',
           onChanged: (value) =>
               _update((s) => s.copyWith(verticalBarHeight: value.round())),
         ),
@@ -670,7 +895,7 @@ class _MangaReaderSettingsPanelState extends State<MangaReaderSettingsPanel> {
             min: 50,
             max: 500,
             divisions: 9,
-            valueLabel: '${settings.flashDurationMs} ms',
+            format: (v) => '$v مللي ثانية',
             onChanged: (value) =>
                 _update((s) => s.copyWith(flashDurationMs: value.round())),
           ),
@@ -680,15 +905,13 @@ class _MangaReaderSettingsPanelState extends State<MangaReaderSettingsPanel> {
             value: settings.flashInterval.toDouble(),
             min: 1,
             max: 10,
-            valueLabel: _t(
-              '${settings.flashInterval} pages',
-              '${settings.flashInterval} صفحات',
-            ),
+            format: (v) => '$v صفحات',
             onChanged: (value) =>
                 _update((s) => s.copyWith(flashInterval: value.round())),
           ),
-          _subheading(_t('Flash with', 'لون الوميض')),
+          _subheading(flashHeading),
           _chips<int>(
+            semanticsGroup: flashHeading,
             options: <(int, String)>[
               (0, _t('Black', 'أسود')),
               (1, _t('White', 'أبيض')),
@@ -741,13 +964,27 @@ class _MangaReaderSettingsPanelState extends State<MangaReaderSettingsPanel> {
     int channel(int shift) => (argb >> shift) & 0xFF;
     int withChannel(int color, int shift, int value) =>
         (color & ~(0xFF << shift)) | ((value & 0xFF) << shift);
-    Widget channelSlider(String keyName, String label, int shift) => _slider(
+    String opacityPercent(int alpha) {
+      // Keep neighbouring 8-bit values distinct in the visual and spoken
+      // percentage, without changing any channel's stored precision.
+      final tenths = (alpha * 1000 / 255).round();
+      final whole = tenths ~/ 10;
+      final tenth = tenths % 10;
+      return tenth == 0 ? '$whole%' : '$whole.$tenth%';
+    }
+
+    Widget channelSlider(
+      String keyName,
+      String label,
+      int shift, {
+      String Function(int)? format,
+    }) => _slider(
       keyName: keyName,
       label: label,
+      format: format,
       value: channel(shift).toDouble(),
       min: 0,
       max: 255,
-      valueLabel: '${channel(shift)}',
       onChanged: (value) => _update(
         (s) => s.copyWith(
           colorFilterValue: withChannel(
@@ -784,7 +1021,6 @@ class _MangaReaderSettingsPanelState extends State<MangaReaderSettingsPanel> {
             value: settings.brightness.toDouble(),
             min: -75,
             max: 0,
-            valueLabel: '${settings.brightness}',
             onChanged: (value) =>
                 _update((s) => s.copyWith(brightness: value.round())),
           ),
@@ -798,7 +1034,12 @@ class _MangaReaderSettingsPanelState extends State<MangaReaderSettingsPanel> {
           channelSlider('tint-r', _t('Red', 'أحمر'), 16),
           channelSlider('tint-g', _t('Green', 'أخضر'), 8),
           channelSlider('tint-b', _t('Blue', 'أزرق'), 0),
-          channelSlider('tint-strength', _t('Alpha', 'الشفافية'), 24),
+          channelSlider(
+            'tint-strength',
+            _t('Tint opacity', 'عتامة الفلتر'),
+            24,
+            format: opacityPercent,
+          ),
           _subheading(_t('Color filter blend mode', 'طريقة مزج الفلتر')),
           _chips<MangaReaderColorBlend>(
             options: <(MangaReaderColorBlend, String)>[
@@ -829,4 +1070,61 @@ class _MangaReaderSettingsPanelState extends State<MangaReaderSettingsPanel> {
       ],
     );
   }
+}
+
+// Only the color changes. Rebuilding a Container on each tick also lays
+// out the enclosing tab strip and the sheet underneath it.
+class _TabUnderline extends ImplicitlyAnimatedWidget {
+  const _TabUnderline({required this.color, required super.duration});
+
+  final Color color;
+
+  @override
+  _TabUnderlineState createState() => _TabUnderlineState();
+}
+
+class _TabUnderlineState extends ImplicitlyAnimatedWidgetState<_TabUnderline> {
+  ColorTween? _color;
+
+  @override
+  void forEachTween(TweenVisitor<dynamic> visitor) {
+    _color = visitor(
+      _color,
+      widget.color,
+      (dynamic value) => ColorTween(begin: value as Color),
+    ) as ColorTween?;
+  }
+
+  late final _underline = CustomPaint(
+    size: const Size(64, 3),
+    painter: _UnderlinePainter(_color!.animate(animation)),
+  );
+
+  @override
+  Widget build(BuildContext context) => _underline;
+}
+
+class _UnderlinePainter extends CustomPainter {
+  _UnderlinePainter(this.color) : super(repaint: color);
+
+  final Animation<Color?> color;
+  final Paint _ink = Paint();
+  RRect _shape = RRect.zero;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (_shape.width != size.width || _shape.height != size.height) {
+      _shape = const BorderRadius.vertical(top: Radius.circular(3))
+          .toRRect(Offset.zero & size);
+    }
+    final value = color.value!;
+    if (value.a != 0) canvas.drawRRect(_shape, _ink..color = value);
+  }
+
+  @override
+  bool hitTest(Offset position) => _shape.contains(position);
+
+  @override
+  bool shouldRepaint(_UnderlinePainter oldDelegate) =>
+      color != oldDelegate.color;
 }

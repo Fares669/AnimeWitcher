@@ -12,9 +12,10 @@ This guide will help you get started with setting up the project on your local m
 
 To build AnimeWitcher from source, you need the following installed on your machine:
 
-1.  **Flutter SDK**: Version `3.10.4` or higher is required.
+1.  **Flutter SDK**: Version `3.50.1` or newer is required. CI uses `3.50.1`.
     - [Download Flutter](https://docs.flutter.dev/get-started/install)
-2.  **Dart SDK**: Included with Flutter.
+2.  **Dart SDK**: Use the Dart SDK bundled with Flutter. This project requires the `^3.14.0` range (`>=3.14.0 <4.0.0`).
+    - See [pubspec.yaml](../pubspec.yaml) for the current SDK constraints.
 3.  **Git**: For version control.
 4.  **IDE**: We recommend [VS Code](https://code.visualstudio.com/) or [Android Studio](https://developer.android.com/studio) with the Flutter and Dart plugins.
 
@@ -23,7 +24,7 @@ To build AnimeWitcher from source, you need the following installed on your mach
 1.  **Clone the repository**:
     ```bash
     git clone https://github.com/Fares669/AnimeWitcher.git
-    cd animewitcher
+    cd AnimeWitcher
     ```
 
 2.  **Install dependencies**:
@@ -38,10 +39,13 @@ To build AnimeWitcher from source, you need the following installed on your mach
     ```
 
 4.  **Generate Code**:
-    AnimeWitcher uses Riverpod and other code generators. Since generated files are not tracked in Git, you must run this command after cloning or pulling changes:
+    AnimeWitcher uses Riverpod and other code generators. Run this command during initial setup and whenever generator inputs change:
     ```bash
     dart run build_runner build --delete-conflicting-outputs
     ```
+
+    Some generated files are tracked in Git, including `lib/features/details/presentation/details_controller.g.dart` and the localization files under `lib/l10n/generated/`. After regenerating, review `git diff` and commit only generated updates that belong to your changes.
+
     *Tip: Use `dart run build_runner watch` to automatically regenerate code when you save changes.*
 
 5.  **Run the app**:

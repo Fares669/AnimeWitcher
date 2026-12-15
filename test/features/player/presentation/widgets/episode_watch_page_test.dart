@@ -1,0 +1,975 @@
+import 'dart:io';
+
+import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
+import 'package:animewitcher/core/storage/storage_service.dart';
+import 'package:animewitcher/core/theme/app_theme.dart';
+import 'package:animewitcher/core/utils/artwork_quality.dart';
+import 'package:animewitcher/features/comments/presentation/animewitcher_comments_screen.dart';
+import 'package:animewitcher/features/details/presentation/details_controller.dart';
+import 'package:animewitcher/features/details/presentation/download_launcher.dart';
+import 'package:animewitcher/features/details/presentation/downloaded_file_provider.dart';
+import 'package:animewitcher/features/details/presentation/widgets/episode_card.dart';
+import 'package:animewitcher/features/library/presentation/downloads_provider.dart';
+import 'package:animewitcher/features/library/presentation/history_provider.dart';
+import 'package:animewitcher/features/player/presentation/widgets/episode_startup_artwork.dart';
+import 'package:animewitcher/features/player/presentation/widgets/episode_watch_page.dart';
+import 'package:animewitcher/l10n/generated/app_localizations.dart';
+import 'package:animewitcher/shared/widgets/card_flight.dart';
+import 'package:cached_network_image/cached_network_image.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderOpacity;
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+import '../../../../support/arabic_surface_capture.dart';
+import '../../../../support/card_flight_samples.dart';
+import '../../../../support/memory_storage_service.dart';
+
+class _Storage extends MemoryStorageService {
+  @override
+  T? getPlayerSetting<T>(String key, {T? defaultValue}) =>
+      settings[key] as T? ?? defaultValue;
+
+  @override
+  Future<void> setPlayerSetting(String key, dynamic value) async {
+    settings[key] = value;
+  }
+
+  @override
+  List<Map<String, dynamic>> getWatchHistory() => const [];
+
+  @override
+  int getEpisodePosition(
+    String url, {
+    String? mainUrl,
+    int? season,
+    int? episode,
+  }) => 0;
+
+  @override
+  int getEpisodeDuration(
+    String url, {
+    String? mainUrl,
+    int? season,
+    int? episode,
+  }) => 0;
+}
+
+class _Downloads extends DownloadsNotifier {
+  @override
+  Future<List<DownloadItem>> build() async => [];
+}
+
+class _Files extends DownloadedFiles {
+  @override
+  Map<String, File?> build() => {};
+
+  @override
+  Future<void> checkFile(MultimediaItem item, {Episode? episode}) async {}
+}
+
+class _History extends WatchHistory {
+  @override
+  List<HistoryItem> build() => [];
+}
+
+class _DownloadLauncher extends DownloadLauncher {
+  _DownloadLauncher(super.ref);
+
+  Episode? single;
+  List<Episode>? batch;
+
+  @override
+  Future<void> launch(
+    BuildContext context,
+    MultimediaItem item, {
+    String? episodeUrl,
+    Episode? episode,
+  }) async {
+    single = episode;
+  }
+
+  @override
+  Future<void> launchBatch(
+    BuildContext context,
+    MultimediaItem item,
+    List<Episode> selectedEpisodes,
+  ) async {
+    batch = selectedEpisodes;
+  }
+}
+
+class _RouteObserver extends NavigatorObserver {
+  Route<dynamic>? lastPushed;
+
+  @override
+  void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    lastPushed = route;
+  }
+}
+
+/// Real episode cards and catalogue, but no network or renderer.
+class _MotionDetails extends DetailsController {
+  @override
+  DetailsState build(String itemUrl) => const DetailsState();
+
+  int opens = 0;
+  Object? inPlaceOrigin;
+
+  @override
+  Future<void> handlePlayPress(
+    BuildContext context,
+    MultimediaItem details, {
+    Episode? specificEpisode,
+    String? overrideUrl,
+  }) async {
+    opens++;
+    // A real source may resolve asynchronously after tapping the row.
+    await Future<void>.value();
+    if (!context.mounted) return;
+    final page = CardFlight.route<void>(
+      builder: (_) => EpisodeWatchPage(
+        item: details,
+        episodes: details.episodes!,
+        current: specificEpisode!,
+        expanded: false,
+        player: const ColoredBox(
+          key: ValueKey('motion-video'),
+          color: Color(0xff171625),
+          child: Center(
+            child: Icon(
+              Icons.play_arrow_rounded,
+              size: 50,
+              color: Colors.white,
+            ),
+          ),
+        ),
+        onPlay: (_) => inPlaceOrigin = CardFlight.take() ?? 'in-place',
+      ),
+    );
+    await Navigator.of(context).push(page);
+  }
+}
+
+void main() {
+  testWidgets(
+    'startup image uses only the target width throughout fullscreen motion',
+    (tester) async {
+      const cutout = FakeViewPadding(left: 44, right: 44);
+      tester.view
+        ..physicalSize = const Size(844, 390)
+        ..devicePixelRatio = 1
+        ..padding = cutout
+        ..viewPadding = cutout;
+      addTearDown(tester.view.reset);
+      final old = highQualityArtwork.value;
+      highQualityArtwork.value = true;
+      addTearDown(() => highQualityArtwork.value = old);
+      const url = 'https://example.test/episode-still.jpg';
+      final image = (await tester.runAsync(
+        () => createTestImage(cache: false),
+      ))!;
+      for (final width in [960, 1024, 1088, 756]) {
+        final key = await ResizeImage.resizeIfNeeded(
+          width,
+          null,
+          const CachedNetworkImageProvider(url),
+        ).obtainKey(ImageConfiguration.empty);
+        imageCache.putIfAbsent(
+          key,
+          () => OneFrameImageStreamCompleter(
+            SynchronousFuture(ImageInfo(image: image.clone())),
+          ),
+        );
+        addTearDown(() => imageCache.evict(key));
+      }
+      image.dispose();
+      final expanded = ValueNotifier(false);
+      addTearDown(expanded.dispose);
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [storageServiceProvider.overrideWithValue(_Storage())],
+          child: MaterialApp(
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            home: ValueListenableBuilder<bool>(
+              valueListenable: expanded,
+              builder: (_, full, _) => EpisodeWatchPage(
+                item: MultimediaItem(
+                  title: 'Fixture',
+                  url: 'fixture',
+                  posterUrl: '',
+                ),
+                episodes: const [],
+                current: null,
+                expanded: full,
+                player: const EpisodeStartupArtwork(still: url, fallback: null),
+                onPlay: (_) {},
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final art = find.byType(CachedNetworkImage);
+      for (final full in [true, false]) {
+        expanded.value = full;
+        await tester.pump();
+        final first = tester.widget<CachedNetworkImage>(art);
+        expect(first.memCacheWidth, full ? 1088 : 960);
+        for (var i = 0; i < 6; i++) {
+          await tester.pump(const Duration(milliseconds: 35));
+          expect(tester.widget(art), same(first));
+        }
+        await tester.pumpAndSettle();
+      }
+      highQualityArtwork.value = false;
+      await tester.pump();
+      expect(tester.widget<CachedNetworkImage>(art).memCacheWidth, 756);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets('episode fullscreen opens and closes around one live surface', (
+    tester,
+  ) async {
+    const phone = Size(390, 844);
+    tester.view.physicalSize = phone;
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.runAsync(loadArabicSurfaceFonts);
+    final expanded = ValueNotifier(false);
+    final progress = ValueNotifier(86);
+    addTearDown(expanded.dispose);
+    addTearDown(progress.dispose);
+    const screen = ValueKey('episode-transition-frame');
+    const surface = ValueKey('episode-transition-video');
+    const picture = ValueKey('episode-transition-picture');
+    const toggle = ValueKey('episode-transition-toggle');
+    final episodes = [
+      for (var i = 1; i <= 26; i++)
+        Episode(
+          episode: i,
+          name: i == 1 ? 'البداية' : 'الرحلة',
+          url: 'show|$i',
+        ),
+    ];
+    final item = MultimediaItem(
+      title: 'مدينة النجوم',
+      url: 'show',
+      posterUrl: '',
+      episodes: episodes,
+    );
+    var builds = 0;
+    final player = Builder(
+      key: surface,
+      builder: (context) {
+        builds++;
+        return ColoredBox(
+          color: Colors.black,
+          child: Stack(
+            children: [
+              Center(
+                child: AspectRatio(
+                  key: picture,
+                  aspectRatio: 16 / 9,
+                  child: DecoratedBox(
+                    decoration: const BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topLeft,
+                        end: Alignment.bottomRight,
+                        colors: [Color(0xff3265cd), Color(0xff122144)],
+                      ),
+                    ),
+                    child: Center(
+                      child: ValueListenableBuilder(
+                        valueListenable: progress,
+                        builder: (_, value, _) => Text(
+                          '1:${value - 60} / 23:40',
+                          textDirection: TextDirection.ltr,
+                          style: const TextStyle(color: Colors.white),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              Positioned(
+                bottom: 4,
+                right: 4,
+                child: IconButton(
+                  key: toggle,
+                  icon: const Icon(Icons.fullscreen, color: Colors.white),
+                  onPressed: () => expanded.value = !expanded.value,
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          storageServiceProvider.overrideWithValue(_Storage()),
+          downloadsProvider.overrideWith(_Downloads.new),
+          downloadedFilesProvider.overrideWith(_Files.new),
+          watchHistoryProvider.overrideWith(_History.new),
+        ],
+        child: RepaintBoundary(
+          key: screen,
+          child: MaterialApp(
+            debugShowCheckedModeBanner: false,
+            theme: AppTheme.createPaletteTheme(AppTheme.oceanPalette),
+            locale: const Locale('ar'),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: ValueListenableBuilder(
+              valueListenable: expanded,
+              builder: (context, full, _) => MediaQuery(
+                data: MediaQuery.of(context)
+                    .copyWith(viewPadding: const EdgeInsets.only(top: 47)),
+                child: EpisodeWatchPage(
+                  item: item,
+                  episodes: episodes,
+                  current: episodes.first,
+                  expanded: full,
+                  onPlay: (_) {},
+                  player: player,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final video = find.byKey(surface);
+    final original = tester.element(video);
+    final baselineBuilds = builds;
+    final inline = tester.getRect(video);
+    expect(inline, const Rect.fromLTWH(0, 47, 390, 219.375));
+    final full = Offset.zero & phone;
+    Future<Rect> frame(String name, int step) async {
+      await tester.pump(Duration(milliseconds: step));
+      expect(tester.element(video), same(original));
+      final rect = tester.getRect(video);
+      await captureArabicSurface(tester, screen, 'stage-$name');
+      return rect;
+    }
+
+    await frame('inline', 0);
+    await tester.tap(find.byKey(toggle));
+    final start = await frame('open-start', 0);
+    final slot = find.byKey(const ValueKey('episode-live-frame'));
+    final expanding = tester.widget(slot);
+    final early = await frame('open-early', 40);
+    // Geometry belongs to layout; the stage should not rebuild to move it.
+    expect(tester.widget(slot), same(expanding));
+    progress.value++;
+    final middle = await frame('open-half', 110);
+    expect(find.text('1:27 / 23:40'), findsOneWidget);
+    await tester.pumpAndSettle();
+    final opened = await frame('full', 0);
+    // Display metrics can change well after the expansion has finished.
+    // Rotating the same episode upright must not restart that animation,
+    // reinsert the catalogue, or center the picture in only the safe area.
+    const wide = Size(844, 390);
+    tester.view.physicalSize = wide;
+    expect(await frame('wide', 0), Offset.zero & wide);
+    expect(find.byType(CustomScrollView), findsNothing);
+    progress.value++;
+    tester.view
+      ..physicalSize = phone
+      ..padding = const FakeViewPadding(top: 47, bottom: 34)
+      ..viewPadding = const FakeViewPadding(top: 47, bottom: 34);
+    expect(await frame('upright', 0), full);
+    expect(
+      tester.getRect(find.byKey(picture)),
+      Rect.fromCenter(center: full.center, width: 390, height: 219.375),
+    );
+    expect(find.byType(CustomScrollView), findsNothing);
+    expect(
+      find.byKey(const ValueKey('watch-player-status-band')),
+      findsNothing,
+    );
+    expect(find.text('1:28 / 23:40'), findsOneWidget);
+    expect(await frame('upright-settled', 320), full);
+    await tester.tap(find.byKey(toggle));
+    final exit = await frame('close-start', 0);
+    final shrinking = tester.widget(slot);
+    final closing = await frame('close-half', 125);
+    expect(tester.widget(slot), same(shrinking));
+    await tester.pumpAndSettle();
+    final closed = await frame('closed', 0);
+    expect(start, inline);
+    expect(early.height, inExclusiveRange(inline.height, middle.height));
+    expect(middle.height, inExclusiveRange(early.height, full.height));
+    expect(middle.top, inExclusiveRange(full.top, inline.top));
+    expect(opened, full);
+    expect(exit, full);
+    expect(closing.height, closeTo(middle.height, .01));
+    expect(closed, inline);
+    expect(builds, baselineBuilds);
+    expect(tester.takeException(), isNull);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
+  for (final rotate in [false, true]) {
+    testWidgets(
+      'episode fullscreen reverses in place and retains scroll (rotation=$rotate)',
+      (tester) async {
+        const phone = Size(390, 844);
+        const wide = Size(844, 390);
+        tester.view.physicalSize = phone;
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        final wideMode = ValueNotifier(false);
+        final pip = ValueNotifier(false);
+        final reduced = ValueNotifier(false);
+        for (final setting in [wideMode, pip, reduced]) {
+          addTearDown(setting.dispose);
+        }
+        const surface = ValueKey('retained-surface');
+        const measure = ValueKey('display-probe');
+        final item = MultimediaItem(
+          title: 'Fixture',
+          url: 'show',
+          posterUrl: '',
+        );
+        final list = [
+          for (var i = 1; i < 30; i++)
+            Episode(episode: i, name: 'Title', url: 'show|$i'),
+        ];
+        final targets = <Size>[];
+        final target = LayoutBuilder(
+          key: measure,
+          builder: (context, bounds) {
+            targets.add(bounds.biggest);
+            return const SizedBox.expand();
+          },
+        );
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              storageServiceProvider.overrideWithValue(_Storage()),
+              downloadsProvider.overrideWith(_Downloads.new),
+              downloadedFilesProvider.overrideWith(_Files.new),
+              watchHistoryProvider.overrideWith(_History.new),
+            ],
+            child: MaterialApp(
+              theme: AppTheme.createLightTheme(null),
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              home: ListenableBuilder(
+                listenable: Listenable.merge([wideMode, pip, reduced]),
+                builder: (context, _) => MediaQuery(
+                  data: MediaQuery.of(context).copyWith(
+                    // iOS reports Reduce Motion separately.
+                    disableAnimations: !rotate && reduced.value,
+                    reduceMotion: rotate && reduced.value,
+                  ),
+                  child: EpisodeWatchPage(
+                    item: item,
+                    episodes: list,
+                    current: null,
+                    expanded: wideMode.value || pip.value,
+                    inPip: pip.value,
+                    onPlay: (_) {},
+                    displayTarget: target,
+                    player: const ColoredBox(key: surface, color: Colors.teal),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final video = find.byKey(surface);
+        final original = tester.element(video);
+        final inline = tester.getRect(video);
+        final catalog = find.byType(CustomScrollView);
+        await tester.drag(catalog, const Offset(0, -328));
+        await tester.pumpAndSettle();
+        double scrollOffset() => tester
+            .state<ScrollableState>(
+              find
+                  .descendant(of: catalog, matching: find.byType(Scrollable))
+                  .first,
+            )
+            .position
+            .pixels;
+        final scroll = scrollOffset();
+        expect(scroll, greaterThan(0));
+        Future<Rect> step(int ms) async {
+          await tester.pump(Duration(milliseconds: ms));
+          expect(tester.element(video), same(original));
+          expect(tester.takeException(), isNull);
+          return tester.getRect(video);
+        }
+
+        // Reverse before opening finishes. There must not be a restart
+        // from full or inline, even after a second change of direction.
+        targets.clear();
+        wideMode.value = true;
+        expect(await step(0), inline);
+        final midway = await step(112);
+        expect(midway.height, inExclusiveRange(inline.height, phone.height));
+        expect(targets, [phone]);
+        wideMode.value = false;
+        expect(await step(0), midway);
+        final closing = await step(52);
+        expect(closing.height, inExclusiveRange(inline.height, midway.height));
+        wideMode.value = true;
+        expect(await step(0), closing);
+        targets.clear();
+        if (rotate) tester.view.physicalSize = wide;
+        final size = rotate ? wide : phone;
+        final first = await step(0);
+        expect(first.height, lessThan(size.height));
+        expect(first.left, greaterThanOrEqualTo(0));
+        expect(first.right, lessThanOrEqualTo(size.width));
+        var previous = first;
+        for (var i = 0; i < 20; i++) {
+          final rect = await step(16);
+          expect(rect.height, greaterThanOrEqualTo(previous.height));
+          previous = rect;
+        }
+        expect(previous, Offset.zero & size);
+        expect(targets, rotate ? [wide] : isEmpty);
+        expect(catalog, findsNothing);
+
+        wideMode.value = false;
+        expect(await step(0), Offset.zero & size);
+        await step(68);
+        tester.view.physicalSize = phone;
+        final shrinking = await step(0);
+        expect(shrinking.height, inExclusiveRange(inline.height, phone.height));
+        expect(await step(260), inline);
+        expect(scrollOffset(), closeTo(scroll, .01));
+
+        // A changed accessibility setting finishes immediately. PiP owns its
+        // own system transition and must never start a second animation.
+        wideMode.value = true;
+        await step(0);
+        await step(70);
+        reduced.value = true;
+        expect(await step(0), Offset.zero & phone);
+        wideMode.value = false;
+        expect(await step(0), inline);
+        reduced.value = false;
+        pip.value = true;
+        expect(await step(0), Offset.zero & phone);
+        pip.value = false;
+        expect(await step(0), inline);
+        wideMode.value = true;
+        await step(0);
+        await step(60);
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+    );
+  }
+
+  testWidgets('episode motion: only the tapped card grows and returns in RTL', (
+    tester,
+  ) async {
+    await tester.runAsync(loadArabicSurfaceFonts);
+    tester.view.physicalSize = const Size(402, 874);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final list = [
+      for (final (number, name) in [
+        (1, 'البداية'),
+        (2, 'الرحلة'),
+        (3, 'العودة'),
+      ])
+        Episode(episode: number, name: name, url: 'series|ep-$number'),
+    ];
+    final item = MultimediaItem(
+      title: 'مدينة النجوم',
+      url: 'show://series',
+      posterUrl: '',
+      episodes: list,
+    );
+    late _MotionDetails launcher;
+    const capture = ValueKey('card-motion-screen');
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          storageServiceProvider.overrideWithValue(_Storage()),
+          downloadsProvider.overrideWith(_Downloads.new),
+          downloadedFilesProvider.overrideWith(_Files.new),
+          watchHistoryProvider.overrideWith(_History.new),
+          detailsControllerProvider.overrideWith2(
+            (_) => launcher = _MotionDetails(),
+          ),
+        ],
+        child: RepaintBoundary(
+          key: capture,
+          child: MaterialApp(
+            debugShowCheckedModeBanner: false,
+            theme: AppTheme.createPaletteTheme(AppTheme.oceanPalette)
+                .copyWith(platform: TargetPlatform.iOS),
+            locale: const Locale('ar'),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              appBar: AppBar(title: Text(item.title)),
+              body: ListView(
+                padding: const EdgeInsets.all(16),
+                children: [
+                  for (final ep in list)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 12),
+                      child: EpisodeCard(
+                        key: ValueKey(ep.url),
+                        episode: ep,
+                        parentItem: item,
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final selected = find.byKey(ValueKey(list[1].url));
+    final origin = tester.getRect(selected);
+    final clipFinder = find.byKey(const ValueKey('card-flight-clip'));
+    Rect flightRect() {
+      final clip = tester.widget<ClipRRect>(clipFinder);
+      return clip.clipper!.getClip(tester.getSize(clipFinder)).outerRect;
+    }
+
+    double sourceOpacity(Episode episode) {
+      final anchor = find.descendant(
+        of: find.byKey(ValueKey(episode.url)),
+        matching: find.byType(CardFlightSource),
+      );
+      return tester.renderObject<RenderOpacity>(anchor).opacity;
+    }
+
+    expect(sourceOpacity(list[1]), 1);
+    await captureArabicSurface(tester, capture, '01-episode-list');
+    await tester.tap(selected);
+    await tester.idle();
+    await tester.pump();
+    expect(launcher.opens, 1);
+    // Flutter measures the new route offstage before the first painted tick.
+    await tester.pump();
+    expect(clipFinder, findsOneWidget);
+    expect(flightRect(), origin);
+    const videoKey = ValueKey('motion-video');
+    final video = tester.element(find.byKey(videoKey));
+    await tester.pump(FlightSamples.openBlend);
+    final blend = flightRect();
+    final lift = find.byKey(const ValueKey('card-flight-lift'));
+    expect(lift, findsOneWidget);
+    expect(tester.element(find.byKey(videoKey)), same(video));
+    await tester.pump(FlightSamples.openHalf - FlightSamples.openBlend);
+    final opening = flightRect();
+    expect(lift, findsNothing);
+    expect(sourceOpacity(list[1]), 0);
+    expect(sourceOpacity(list.first), 1);
+    expect(sourceOpacity(list.last), 1);
+    expect(opening.width, greaterThan(origin.width));
+    expect(opening.height, greaterThan(origin.height));
+    expect(opening.height, lessThan(874));
+    await captureArabicSurface(tester, capture, '02-episode-enter');
+    await tester.pumpAndSettle();
+    expect(tester.element(find.byKey(videoKey)), same(video));
+    await captureArabicSurface(tester, capture, '03-episode-open');
+    await tester.tap(find.byKey(ValueKey(episodeSelectionKey(list.first))));
+    await tester.pump();
+    await tester.pumpAndSettle();
+    expect(launcher.inPlaceOrigin, 'in-place');
+    expect(launcher.opens, 1);
+    Navigator.of(video).pop();
+    await tester.pump();
+    await tester.pump(FlightSamples.backHalf);
+    expect(flightRect().left, closeTo(opening.left, .02));
+    expect(flightRect().bottom, closeTo(opening.bottom, .02));
+    expect(sourceOpacity(list[1]), 0);
+    expect(lift, findsNothing);
+    expect(sourceOpacity(list.first), 1);
+    await captureArabicSurface(tester, capture, '04-episode-return');
+    await tester.pump(FlightSamples.backBlend - FlightSamples.backHalf);
+    expect(flightRect(), rectMoreOrLessEquals(blend, epsilon: .01));
+    expect(lift, findsOneWidget);
+    expect(tester.element(find.byKey(videoKey)), same(video));
+    await tester.pumpAndSettle();
+    expect(tester.getRect(selected), origin);
+    expect(sourceOpacity(list[1]), 1);
+    expect(clipFinder, findsNothing);
+    expect(lift, findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('the status band follows the raw inset on portrait phones only', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+
+    const statuses = [
+      (TargetPlatform.iOS, Size(402, 874), false, true),
+      (TargetPlatform.android, Size(402, 874), false, true),
+      (TargetPlatform.iOS, Size(874, 402), false, false),
+      (TargetPlatform.iOS, Size(768, 1024), false, false),
+      (TargetPlatform.linux, Size(402, 874), false, false),
+      (TargetPlatform.iOS, Size(402, 874), true, false),
+    ];
+    const band = ValueKey('watch-player-status-band');
+    const video = ValueKey('watch-player-test-video');
+    final theme = AppTheme.createPaletteTheme(AppTheme.oceanPalette);
+    final item = MultimediaItem(title: 'Anime', url: 'anime', posterUrl: '');
+
+    try {
+      for (final (platform, size, expanded, hasBand) in statuses) {
+        debugDefaultTargetPlatformOverride = platform;
+        tester.view.physicalSize = size;
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [storageServiceProvider.overrideWithValue(_Storage())],
+            child: MaterialApp(
+              theme: theme,
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              home: MediaQuery(
+                data: MediaQueryData(
+                  size: size,
+                  viewPadding: const EdgeInsets.only(top: 47),
+                ),
+                child: EpisodeWatchPage(
+                  item: item,
+                  episodes: const [],
+                  current: null,
+                  expanded: expanded,
+                  player: const ColoredBox(key: video, color: Colors.white),
+                  onPlay: (_) {},
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final status = find.byKey(band);
+        expect(status, hasBand ? findsOneWidget : findsNothing);
+        expect(tester.getTopLeft(find.byKey(video)).dy, hasBand ? 47 : 0);
+        if (hasBand) {
+          expect(tester.getSize(status), Size(size.width, 47));
+          final color = tester.widget<ColoredBox>(
+            find.descendant(of: status, matching: find.byType(ColoredBox)),
+          );
+          expect(color.color, theme.scaffoldBackgroundColor);
+        }
+      }
+    } finally {
+      debugDefaultTargetPlatformOverride = null;
+    }
+  });
+
+  testWidgets('the watch page keeps its player while selecting and expanding', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(402, 874);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    // Two variants can use the same watch URL and must still have distinct
+    // selection targets and a single current row.
+    final first = Episode(
+      episode: 1,
+      name: 'بداية',
+      url: 'anime|episode-1',
+      dubStatus: DubStatus.subbed,
+    );
+    final dubbed = first.copyWith(
+      name: 'بداية مدبلجة',
+      dubStatus: DubStatus.dubbed,
+    );
+    final next = Episode(
+      episode: 2,
+      season: 2,
+      name: 'الرحلة',
+      url: 'anime|episode-2',
+    );
+    final episodes = [first, dubbed, next];
+    final item = MultimediaItem(
+      title: 'مدينة النجوم',
+      url: 'https://animewitcher.com/watch/anime',
+      provider: 'AnimeWitcher',
+      posterUrl: '',
+      episodes: episodes,
+    );
+    late _DownloadLauncher download;
+    final observer = _RouteObserver();
+    final expanded = ValueNotifier(false);
+    final active = ValueNotifier((first, first.dubStatus));
+    addTearDown(expanded.dispose);
+    addTearDown(active.dispose);
+    const playerKey = ValueKey('player-surface');
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          storageServiceProvider.overrideWithValue(_Storage()),
+          downloadsProvider.overrideWith(_Downloads.new),
+          downloadedFilesProvider.overrideWith(_Files.new),
+          watchHistoryProvider.overrideWith(_History.new),
+          downloadLauncherProvider.overrideWith(
+            (ref) => download = _DownloadLauncher(ref),
+          ),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.createPaletteTheme(AppTheme.oceanPalette),
+          navigatorObservers: [observer],
+          locale: const Locale('ar'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: ListenableBuilder(
+            listenable: Listenable.merge([expanded, active]),
+            builder: (_, _) => EpisodeWatchPage(
+              item: item,
+              episodes: episodes,
+              current: active.value.$1,
+              expanded: expanded.value,
+              onPlay: (episode) => active.value = (episode, episode.dubStatus),
+              player: const ColoredBox(key: playerKey, color: Colors.black),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    Finder row(Episode episode) =>
+        find.byKey(ValueKey(episodeSelectionKey(episode)));
+
+    expect(find.text('مدينة النجوم'), findsOneWidget);
+    expect(find.text('حلقة 1: بداية'), findsOneWidget);
+    expect(tester.widget<EpisodeCard>(row(first)).isCurrent, isTrue);
+    expect(tester.widget<EpisodeCard>(row(dubbed)).isCurrent, isFalse);
+
+    final sort = find.byKey(const ValueKey('watch-episode-sort-toggle'));
+    final episodesHeading = find.text('الحلقات');
+    expect(
+      tester.getCenter(sort).dx,
+      lessThan(tester.getCenter(episodesHeading).dx),
+    );
+    final surfaceBeforeSort = tester.element(find.byKey(playerKey));
+    final ref = ProviderScope.containerOf(tester.element(sort));
+    final details = detailsControllerProvider(detailsControllerKey(item));
+    expect(ref.read(details).isAscending, isTrue);
+    expect(
+      tester.widgetList<EpisodeCard>(find.byType(EpisodeCard)).first.episode,
+      same(first),
+    );
+    await tester.tap(sort);
+    await tester.pumpAndSettle();
+    expect(
+      tester.widgetList<EpisodeCard>(find.byType(EpisodeCard)).first.episode,
+      same(next),
+    );
+    expect(tester.widget<EpisodeCard>(row(first)).isCurrent, isTrue);
+    expect(tester.element(find.byKey(playerKey)), same(surfaceBeforeSort));
+    expect(ref.read(details).isAscending, isFalse);
+    await tester.tap(sort);
+    await tester.pumpAndSettle();
+    expect(ref.read(details).isAscending, isTrue);
+
+    final heading = find.byKey(const ValueKey('watch-episode-heading'));
+    final downloadButton = find.descendant(
+      of: heading,
+      matching: find.byTooltip('تنزيل الحلقة'),
+    );
+    final commentsButton = find.descendant(
+      of: heading,
+      matching: find.byTooltip('تعليقات الحلقة'),
+    );
+    final animeName = tester.getRect(find.text('مدينة النجوم'));
+    final downloadRect = tester.getRect(downloadButton);
+    final commentsRect = tester.getRect(commentsButton);
+    expect(downloadRect.center.dy, closeTo(animeName.center.dy, 0.5));
+    expect(downloadRect.right, lessThan(animeName.right));
+    expect(commentsRect.center.dx, closeTo(downloadRect.center.dx, 0.5));
+    expect(commentsRect.top, greaterThanOrEqualTo(downloadRect.bottom));
+    expect(
+      find.descendant(of: heading, matching: find.text('تنزيل')),
+      findsNothing,
+    );
+    expect(
+      find.descendant(of: heading, matching: find.text('تعليقات الحلقة')),
+      findsNothing,
+    );
+    await tester.tap(downloadButton);
+    expect(download.single, same(first));
+
+    await tester.tap(commentsButton);
+    final commentsRoute = observer.lastPushed! as MaterialPageRoute<void>;
+    final comments = commentsRoute.builder(
+      tester.element(commentsButton),
+    ) as AnimeWitcherCommentsScreen;
+    expect(
+      comments.target.collectionPath,
+      'anime_list/anime/episodes/episode-1/comments',
+    );
+    commentsRoute.navigator!.removeRoute(commentsRoute);
+    await tester.pumpAndSettle();
+
+    await tester.tapAt(tester.getRect(row(dubbed)).center);
+    await tester.pumpAndSettle();
+    expect(find.text('حلقة 1: بداية مدبلجة'), findsOneWidget);
+    expect(tester.widget<EpisodeCard>(row(first)).isCurrent, isFalse);
+    expect(tester.widget<EpisodeCard>(row(dubbed)).isCurrent, isTrue);
+
+    final surface = tester.element(find.byKey(playerKey));
+    final inlineHeight = tester.getSize(find.byKey(playerKey)).height;
+    await tester.longPress(row(first));
+    await tester.pumpAndSettle();
+    Finder episodeScroll() => find
+        .descendant(
+          of: find.byType(CustomScrollView),
+          matching: find.byType(Scrollable),
+        )
+        .first;
+    await tester.scrollUntilVisible(
+      row(next),
+      120,
+      scrollable: episodeScroll(),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(row(next));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('batch-download-episodes')));
+    expect(download.batch, [first, next]);
+    expect(active.value.$1, same(dubbed));
+
+    expanded.value = true;
+    await tester.pumpAndSettle();
+    expect(find.byType(EpisodeCard), findsNothing);
+    expect(tester.element(find.byKey(playerKey)), same(surface));
+    expect(
+      tester.getSize(find.byKey(playerKey)).height,
+      greaterThan(inlineHeight),
+    );
+    expanded.value = false;
+    await tester.pumpAndSettle();
+    expect(tester.element(find.byKey(playerKey)), same(surface));
+    await tester.scrollUntilVisible(
+      row(next),
+      120,
+      scrollable: episodeScroll(),
+    );
+    expect(tester.widget<EpisodeCard>(row(next)).selection?.selected, isTrue);
+    await tester.scrollUntilVisible(
+      row(first),
+      -120,
+      scrollable: episodeScroll(),
+    );
+    expect(tester.widget<EpisodeCard>(row(first)).selection?.selected, isTrue);
+    expect(tester.takeException(), isNull);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+}

@@ -6,6 +6,7 @@ import 'dart:ui' as ui;
 
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/network/poster_cache.dart';
+import 'package:animewitcher/core/network/queued_poster_image_provider.dart';
 import 'package:animewitcher/core/services/download_v2/download_v2_provider.dart';
 import 'package:animewitcher/core/services/download_v2/logical_download_store_v2.dart';
 import 'package:animewitcher/core/services/artwork_fallback_service.dart';
@@ -459,6 +460,26 @@ void main() {
         expect(await _decodedColor(tester, _cover), 0xb75c27ff);
         final banner = tester.widget<FallbackPosterImage>(_art(_banner));
         final cover = tester.widget<FallbackPosterImage>(_art(_cover));
+        for (final url in [_banner, _cover]) {
+          final image = tester.widget<OctoImage>(
+            find.descendant(of: _art(url), matching: find.byType(OctoImage)),
+          );
+          final resized = image.image as ResizeImage;
+          final source = resized.imageProvider as CachedNetworkImageProvider;
+          expect(source, CachedNetworkImageProvider(url));
+          expect(source.cacheManager, same(posterCacheManager));
+          expect(source.headers, isNull);
+          expect(
+            source is QueuedPosterImageProvider,
+            defaultTargetPlatform != TargetPlatform.windows,
+          );
+          if (source is QueuedPosterImageProvider) {
+            expect(source.reportProgress, isFalse);
+          }
+          expect(image.fadeInDuration, const Duration(milliseconds: 120));
+          expect(image.fadeOutDuration, Duration.zero);
+          expect(image.gaplessPlayback, isTrue);
+        }
         final bannerWidth = banner.memCacheWidth;
         final coverWidth = cover.memCacheWidth;
         final before = await _frameHash(tester);
@@ -528,6 +549,30 @@ void main() {
         await tester.pump(const Duration(milliseconds: 700));
         await tester.pumpAndSettle();
         expect(await _frameHash(tester), before);
+
+        if (compact) {
+          // Crossing 1,920 physical pixels opts out of resizing. The raw
+          // provider must still support progress, without dropping this frame.
+          final image = _logoWidget(_banner);
+          final state = tester.state(image);
+          final prior = tester.widget<RawImage>(_raw(_banner)).image!.clone();
+          addTearDown(prior.dispose);
+          tester.view.devicePixelRatio = 5;
+          tester.view.physicalSize = size * 5;
+          await tester.pump();
+          final raw = tester.widget<OctoImage>(image).image;
+          expect(raw, isA<CachedNetworkImageProvider>());
+          expect(raw, isNot(isA<QueuedPosterImageProvider>()));
+          expect(tester.state(image), same(state));
+          expect(
+            tester.widget<RawImage>(_raw(_banner)).image!.isCloneOf(prior),
+            isTrue,
+          );
+          tester.view.devicePixelRatio = 1;
+          tester.view.physicalSize = size;
+          await tester.pump();
+          expect(tester.state(image), same(state));
+        }
 
         highQualityArtwork.value = false;
         await tester.pump();
@@ -631,9 +676,11 @@ void main() {
         expect(tester.takeException(), isNull);
         await tester.pumpWidget(const SizedBox.shrink());
       },
-      variant: TargetPlatformVariant({
-        size.width == 390 ? TargetPlatform.android : TargetPlatform.windows,
-      }),
+      variant: TargetPlatformVariant(
+        size.width == 390
+            ? {TargetPlatform.android, TargetPlatform.iOS}
+            : {TargetPlatform.windows},
+      ),
     );
   }
   testWidgets(
@@ -746,13 +793,28 @@ void main() {
       await _pumpDecoded(tester, [_cover, _banner]);
       expect(tester.state(coverLeaf), same(coverOwner));
 
-      CachedNetworkImage imageWidget(String url) =>
-          tester.widget<CachedNetworkImage>(
-            find.descendant(
-              of: _art(url),
-              matching: find.byType(CachedNetworkImage),
-            ),
-          );
+      ({String imageUrl, Key key}) imageWidget(String url) {
+        final image = tester.widget<OctoImage>(
+          find.descendant(of: _art(url), matching: find.byType(OctoImage)),
+        );
+        final source =
+            (image.image as ResizeImage).imageProvider
+                as CachedNetworkImageProvider;
+        // The URL/retry key lives on the package wrapper in the stock path
+        // and directly on OctoImage in the native disk path.
+        final key =
+            image.key ??
+            tester
+                .widget<CachedNetworkImage>(
+                  find.descendant(
+                    of: _art(url),
+                    matching: find.byType(CachedNetworkImage),
+                  ),
+                )
+                .key!;
+        return (imageUrl: source.url, key: key);
+      }
+
       final posterKeys = HashSet<Key>.identity();
       final bannerKeys = HashSet<Key>.identity();
       final qualityFrames = <String>[];
@@ -787,8 +849,8 @@ void main() {
         ];
         expect(sizes, i.isEven ? [192, 512] : [160, 390]);
         dimensions.add(sizes);
-        posterKeys.add(imageWidget(_cover).key!);
-        bannerKeys.add(imageWidget(_banner).key!);
+        posterKeys.add(imageWidget(_cover).key);
+        bannerKeys.add(imageWidget(_banner).key);
         qualityFrames.add(await _frameHash(tester));
       }
       expect(posterKeys.length, _stockArtwork ? 7 : 1);

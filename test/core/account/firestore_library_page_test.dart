@@ -48,6 +48,41 @@ void main() {
     expect(query.containsKey('orderBy'), isFalse);
   });
 
+  test(
+    'anime favorite lookup queries only anime_doc_id like AnimeWitcher APK',
+    () async {
+      final queries = <String>[];
+      final dio = Dio();
+      dio.interceptors.add(
+        InterceptorsWrapper(
+          onRequest: (request, handler) {
+            if (request.path.endsWith(':runQuery')) {
+              final query = request.data['structuredQuery'] as Map;
+              final filter = query['where']['fieldFilter'] as Map;
+              queries.add(filter['field']['fieldPath'] as String);
+            }
+            handler.resolve(
+              Response<dynamic>(
+                requestOptions: request,
+                statusCode: 200,
+                data: const <Map<String, dynamic>>[],
+              ),
+            );
+          },
+        ),
+      );
+      final document = await FirestoreRestClient(dio: dio).findLibraryDocument(
+        'users/test/fav_anime',
+        'show',
+        'fixture',
+        favorite: true,
+        canonicalKnownMissing: true,
+      );
+      expect(document, isNull);
+      expect(queries, const <String>['anime_doc_id']);
+    },
+  );
+
   test('malformed server results do not report unlisted membership', () async {
     final dio = Dio();
     dio.interceptors.add(

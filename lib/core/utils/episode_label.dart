@@ -14,6 +14,7 @@ final _englishEpisodePlaceholder = RegExp(
   caseSensitive: false,
 );
 final _unsignedEpisodeNumber = RegExp(r'^\d+(?:[.,٫]\d+)?$');
+final _numberInEpisodeLabel = RegExp(r'\d+(?:[.,٫]\d+)?');
 final _arabicFinalSuffix = RegExp(r'(?:والأخيرة|والاخيرة)\s*$');
 final _englishFinalSuffix = RegExp(
   r'(?:\(\s*)?(?:final|last)(?:\s*\))?\s*$',
@@ -47,6 +48,22 @@ bool _isGenericTitle(String title) =>
     _arabicEpisodePlaceholder.hasMatch(title) ||
     _englishEpisodePlaceholder.hasMatch(title) ||
     _unsignedEpisodeNumber.hasMatch(title);
+
+/// Reads only a numbered episode label, not a number in an anime title,
+/// date, or creative caption.
+num? episodeNumberFromGenericLabel(String? value) {
+  final label = _normalizeEpisodeLabel(value ?? '');
+  if (label == 'الحلقة الأولى' ||
+      label == 'الحلقة الاولى' ||
+      label == 'حلقة أولى') {
+    return 1;
+  }
+  if (!_isGenericTitle(label)) return null;
+  final raw = _numberInEpisodeLabel.firstMatch(label)?.group(0);
+  return raw == null
+      ? null
+      : num.tryParse(raw.replaceAll(',', '.').replaceAll('٫', '.'));
+}
 
 /// True when [value] ends with a final-episode suffix such as "والأخيرة".
 bool hasFinalEpisodeSuffix(String? value) =>

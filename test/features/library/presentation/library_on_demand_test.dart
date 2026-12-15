@@ -73,6 +73,7 @@ class _NativeAccount extends AnimeWitcherAccountService {
 
 class _History extends WatchHistory {
   int requests = 0;
+  int mangaRequests = 0;
 
   @override
   List<HistoryItem> build() => [];
@@ -80,6 +81,11 @@ class _History extends WatchHistory {
   @override
   Future<void> refreshFromServer() async {
     requests++;
+  }
+
+  @override
+  Future<void> refreshMangaFromServer() async {
+    mangaRequests++;
   }
 }
 
@@ -129,10 +135,13 @@ void main() {
       tester,
       manga: true,
     );
+    final recent = find.byKey(const ValueKey<String>('library-list-tab-recent'));
+    expect(recent, findsOneWidget);
     expect(
-      find.byKey(const ValueKey<String>('library-list-tab-recent')),
-      findsNothing,
+      find.descendant(of: recent, matching: find.text('آخر القراءة 0')),
+      findsOneWidget,
     );
+    expect(history.mangaRequests, 1);
     final beforeAnime = history.requests;
     await _openFilters(tester);
     await tester.tap(
@@ -141,8 +150,9 @@ void main() {
     await tester.pumpAndSettle();
     expect(storage.values['library_media_kind'], 'anime');
     expect(history.requests, 1);
+    expect(recent, findsOneWidget);
     expect(
-      find.byKey(const ValueKey<String>('library-list-tab-recent')),
+      find.descendant(of: recent, matching: find.text('آخر المشاهدات 0')),
       findsOneWidget,
     );
     for (final section in ['manga', 'anime']) {
@@ -157,6 +167,7 @@ void main() {
     const stock = bool.fromEnvironment('NAV_BATCH21_STOCK');
     expect(beforeAnime, stock ? 1 : 0);
     expect(history.requests, 1);
+    expect(history.mangaRequests, 1);
     expect(tester.takeException(), isNull);
   });
 

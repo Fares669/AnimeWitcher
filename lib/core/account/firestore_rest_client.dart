@@ -333,12 +333,35 @@ class FirestoreRestClient {
     List<String> paths,
     String token, {
     CancelToken? cancelToken,
+  }) => _batchGetExactDocuments(paths, token, cancelToken: cancelToken);
+
+  /// Read only category metadata for the exact canonical user_anime documents
+  /// needed by Home; favorites, titles, and other private fields stay out.
+  Future<Map<String, Map<String, dynamic>?>> batchGetAnimeLibraryCategories(
+    List<String> paths,
+    String token, {
+    CancelToken? cancelToken,
+  }) => _batchGetExactDocuments(
+    paths,
+    token,
+    cancelToken: cancelToken,
+    fieldMask: const ['type'],
+  );
+
+  Future<Map<String, Map<String, dynamic>?>> _batchGetExactDocuments(
+    List<String> paths,
+    String token, {
+    CancelToken? cancelToken,
+    List<String> fieldMask = const [],
   }) async {
     final expected = {for (final path in paths) _documentResource(path): path};
     try {
       final response = await _dio.post<dynamic>(
         '$_documentsBase:batchGet',
-        data: {'documents': expected.keys.toList(growable: false)},
+        data: {
+          'documents': expected.keys.toList(growable: false),
+          if (fieldMask.isNotEmpty) 'mask': {'fieldPaths': fieldMask},
+        },
         cancelToken: cancelToken,
         options: _options(token)..responseType = ResponseType.plain,
       );
@@ -362,7 +385,9 @@ class FirestoreRestClient {
         if (path == null || result.containsKey(path)) {
           throw const FormatException('Unexpected anime page document');
         }
-        if (found.isNotEmpty && found['fields'] is! Map) {
+        if (found.isNotEmpty &&
+            (fieldMask.isEmpty || found.containsKey('fields')) &&
+            found['fields'] is! Map) {
           throw const FormatException('Invalid anime page document');
         }
         result[path] = found.isEmpty ? null : _map(found['fields']);
@@ -688,7 +713,8 @@ class FirestoreRestClient {
     ]);
     for (final field in [
       if (favorite) '${media}_doc_id',
-      'doc_ref',
+      // Android APK fav_anime documents store anime_doc_id only, never doc_ref.
+      if (!favorite || manga) 'doc_ref',
       if (manga && !favorite) 'manga_doc_id',
       if (manga) 'manga_id',
     ]) {

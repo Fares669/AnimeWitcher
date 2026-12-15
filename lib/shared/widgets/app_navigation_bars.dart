@@ -365,6 +365,9 @@ class _TopBarItem extends StatelessWidget {
           borderRadius: BorderRadius.circular(99),
           onTap: onTap,
           child: Container(
+            constraints: large
+                ? const BoxConstraints(minHeight: kMinInteractiveDimension)
+                : null,
             padding: large
                 ? const EdgeInsets.symmetric(horizontal: 16, vertical: 10)
                 : const EdgeInsets.symmetric(horizontal: 12, vertical: 7),

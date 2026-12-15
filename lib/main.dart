@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:ui' as ui;
 
 import 'package:flutter_displaymode/flutter_displaymode.dart';
 import 'package:flutter/gestures.dart' show kDoubleTapSlop, kDoubleTapTimeout;
@@ -36,6 +35,7 @@ import 'package:animewitcher/l10n/generated/app_localizations.dart';
 
 import 'core/providers/locale_provider.dart';
 import 'core/providers/device_info_provider.dart';
+import 'shared/widgets/interface_effects_scope.dart';
 import 'shared/widgets/loading_indicator.dart';
 import 'features/settings/presentation/general_settings_provider.dart';
 import 'core/account/account_providers.dart';
@@ -47,7 +47,11 @@ Future<void> runNativeForegroundSync(
   Future<void> Function() sync, {
   AppDiagnostics? diagnostics,
 }) async {
-  final log = diagnostics ?? appDiagnostics;
+  if (diagnostics == null) {
+    await sync();
+    return;
+  }
+  final log = diagnostics;
   final elapsed = Stopwatch()..start();
   var succeeded = false;
   log.record('native.sync.start', {'status': 'foreground'});
@@ -68,19 +72,6 @@ Future<void> runNativeForegroundSync(
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  // No exception strings, stacks or user identifiers are written to disk.
-  final previousFlutterError = FlutterError.onError;
-  FlutterError.onError = (details) {
-    appDiagnostics.recordException('flutter', details.exception);
-    previousFlutterError?.call(details);
-  };
-  final previousPlatformError = ui.PlatformDispatcher.instance.onError;
-  ui.PlatformDispatcher.instance.onError = (error, stack) {
-    appDiagnostics.recordException('platform', error);
-    return previousPlatformError?.call(error, stack) ?? false;
-  };
-  WidgetsBinding.instance.addTimingsCallback(appDiagnostics.recordFrameTimings);
-  appDiagnostics.record('app.start');
   await AppProgressiveHeaderBackdrop.preload();
   MediaKit.ensureInitialized();
 
@@ -234,8 +225,6 @@ class _AppRootState extends State<AppRoot> {
 
   Future<void> _init() async {
     _storageService = widget._storage ?? StorageService();
-    final started = Stopwatch()..start();
-    appDiagnostics.record('app.storage.init.start');
     try {
       final storageReady = _storageService.init();
       final setupDisplay =
@@ -291,9 +280,7 @@ class _AppRootState extends State<AppRoot> {
         unawaited(
           Future<void>.sync(
             () => setupAlwaysOnTop(_storageService.isAlwaysOnTop()),
-          ).catchError((Object error) {
-            appDiagnostics.recordException('desktopStartupWindowMode', error);
-          }),
+          ).catchError((Object _) {}),
         );
       }
 
@@ -302,11 +289,7 @@ class _AppRootState extends State<AppRoot> {
           _initialized = true;
         });
       }
-      appDiagnostics.record('app.storage.init.complete', {
-        'durationMs': started.elapsedMilliseconds,
-      });
     } catch (e, stack) {
-      appDiagnostics.recordException('startup', e);
       if (mounted) {
         setState(() {
           _error = e;
@@ -347,9 +330,8 @@ class _AppRootState extends State<AppRoot> {
             .setMalArtworkUnreachable(unreachable)
             .catchError((Object _) {}),
       );
-    } catch (error) {
+    } catch (_) {
       // This optional probe must not fail app startup.
-      appDiagnostics.recordException('artworkProbe', error);
     }
   }
 
@@ -411,7 +393,6 @@ class _MyAppState extends ConsumerState<MyApp>
         ref.read(downloadManagerV2Provider).initialize().catchError((
           Object error,
         ) {
-          appDiagnostics.recordException('downloadStartup', error);
           if (kDebugMode) {
             debugPrint(
               '[DownloadManagerV2] Startup initialization deferred: $error',
@@ -437,17 +418,12 @@ class _MyAppState extends ConsumerState<MyApp>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    appDiagnostics.record('app.lifecycle', {
-      'status': state.name,
-      'memoryBytes': ProcessInfo.currentRss,
-    });
     if (state != AppLifecycleState.resumed) return;
     final account = ref
         .read(animeWitcherAccountControllerProvider)
         .asData
         ?.value;
     if (account?.isSignedIn != true) {
-      appDiagnostics.record('native.sync.skipped', {'reason': 'signedOut'});
       return;
     }
 
@@ -455,7 +431,6 @@ class _MyAppState extends ConsumerState<MyApp>
     final previous = _lastForegroundAccountSyncAt;
     if (previous != null &&
         now.difference(previous) < const Duration(minutes: 1)) {
-      appDiagnostics.record('native.sync.skipped', {'reason': 'throttled'});
       return;
     }
     _lastForegroundAccountSyncAt = now;
@@ -469,6 +444,18 @@ class _MyAppState extends ConsumerState<MyApp>
         }
       }),
     );
+  }
+
+  @override
+  void didChangeLocales(List<Locale>? locales) {
+    // MaterialApp handles device changes itself. Only the macOS native menu
+    // lives outside its localization context and needs its own redraw.
+    if (!kIsWeb &&
+        Platform.isMacOS &&
+        mounted &&
+        ref.read(localeProvider) == AppLanguage.system) {
+      setState(() {});
+    }
   }
 
   KeyEventResult _handleEarlyKeyEvent(KeyEvent event) {
@@ -555,7 +542,7 @@ class _MyAppState extends ConsumerState<MyApp>
     ref.watch(animeWitcherAccountControllerProvider.notifier);
     final themeStyle = ref.watch(appThemeStyleProvider);
     final appRouter = ref.watch(appRouterProvider);
-    final locale = ref.watch(localeProvider);
+    final locale = ref.watch(localeProvider).localeOverride;
     final isTv = ref.watch(
       deviceProfileProvider.select(
         (profile) => profile.asData?.value.isTv == true,
@@ -611,6 +598,7 @@ class _MyAppState extends ConsumerState<MyApp>
       darkTheme: _darkTheme,
       routerConfig: appRouter,
       locale: locale,
+      localeListResolutionCallback: resolveAppLocale,
       localizationsDelegates: const [
         AppLocalizations.delegate,
         GlobalMaterialLocalizations.delegate,
@@ -656,7 +644,9 @@ class _MyAppState extends ConsumerState<MyApp>
         if (!kIsWeb && Platform.isIOS) {
           result = _IosKeyboardEdgeSwipeDismiss(child: result);
         }
-        return M3ToastOverlay(child: result);
+        return InterfaceEffectsScope(
+          child: M3ToastOverlay(child: result),
+        );
       },
     );
 
@@ -677,6 +667,14 @@ class _MyAppState extends ConsumerState<MyApp>
       final alwaysOnTop = ref.watch(
         generalSettingsProvider.select((s) => s.alwaysOnTop),
       );
+      final menuLocale =
+          locale ??
+          resolveAppLocale(
+            WidgetsBinding.instance.platformDispatcher.locales,
+            AppLocalizations.supportedLocales,
+          );
+      String menuLabel(String arabic, String english) =>
+          menuLocale.languageCode == 'en' ? english : arabic;
       rootWidget = PlatformMenuBar(
         menus: <PlatformMenuItem>[
           PlatformMenu(
@@ -694,10 +692,10 @@ class _MyAppState extends ConsumerState<MyApp>
             ],
           ),
           PlatformMenu(
-            label: 'تحرير',
+            label: menuLabel('تحرير', 'Edit'),
             menus: <PlatformMenuItem>[
               PlatformMenuItem(
-                label: 'تراجع',
+                label: menuLabel('تراجع', 'Undo'),
                 shortcut: const SingleActivator(
                   LogicalKeyboardKey.keyZ,
                   meta: true,
@@ -705,7 +703,7 @@ class _MyAppState extends ConsumerState<MyApp>
                 onSelected: () {},
               ),
               PlatformMenuItem(
-                label: 'إعادة',
+                label: menuLabel('إعادة', 'Redo'),
                 shortcut: const SingleActivator(
                   LogicalKeyboardKey.keyZ,
                   meta: true,
@@ -716,32 +714,32 @@ class _MyAppState extends ConsumerState<MyApp>
               PlatformMenuItemGroup(
                 members: <PlatformMenuItem>[
                   PlatformMenuItem(
-                    label: 'قص',
-                    shortcut: SingleActivator(
+                    label: menuLabel('قص', 'Cut'),
+                    shortcut: const SingleActivator(
                       LogicalKeyboardKey.keyX,
                       meta: true,
                     ),
                     onSelected: null,
                   ),
                   PlatformMenuItem(
-                    label: 'نسخ',
-                    shortcut: SingleActivator(
+                    label: menuLabel('نسخ', 'Copy'),
+                    shortcut: const SingleActivator(
                       LogicalKeyboardKey.keyC,
                       meta: true,
                     ),
                     onSelected: null,
                   ),
                   PlatformMenuItem(
-                    label: 'لصق',
-                    shortcut: SingleActivator(
+                    label: menuLabel('لصق', 'Paste'),
+                    shortcut: const SingleActivator(
                       LogicalKeyboardKey.keyV,
                       meta: true,
                     ),
                     onSelected: null,
                   ),
                   PlatformMenuItem(
-                    label: 'تحديد الكل',
-                    shortcut: SingleActivator(
+                    label: menuLabel('تحديد الكل', 'Select all'),
+                    shortcut: const SingleActivator(
                       LogicalKeyboardKey.keyA,
                       meta: true,
                     ),
@@ -752,7 +750,7 @@ class _MyAppState extends ConsumerState<MyApp>
             ],
           ),
           PlatformMenu(
-            label: 'نافذة',
+            label: menuLabel('نافذة', 'Window'),
             menus: <PlatformMenuItem>[
               const PlatformProvidedMenuItem(
                 type: PlatformProvidedMenuItemType.minimizeWindow,
@@ -762,8 +760,11 @@ class _MyAppState extends ConsumerState<MyApp>
               ),
               PlatformMenuItem(
                 label: alwaysOnTop
-                    ? 'إلغاء البقاء في المقدمة'
-                    : 'البقاء في المقدمة',
+                    ? menuLabel(
+                        'إلغاء البقاء في المقدمة',
+                        'Turn off Always on Top',
+                      )
+                    : menuLabel('البقاء في المقدمة', 'Always on Top'),
                 shortcut: const SingleActivator(
                   LogicalKeyboardKey.keyT,
                   meta: true,
@@ -806,7 +807,8 @@ class LaunchErrorApp extends StatelessWidget {
       scrollBehavior: const MaterialScrollBehavior().copyWith(
         keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
       ),
-      locale: const Locale('ar'),
+      locale: readAppLanguage(storageService.getLanguage).localeOverride,
+      localeListResolutionCallback: resolveAppLocale,
       localizationsDelegates: const [
         AppLocalizations.delegate,
         GlobalMaterialLocalizations.delegate,

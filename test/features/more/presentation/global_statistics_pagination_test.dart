@@ -143,16 +143,28 @@ Future<void> _choose(
 Future<void> _mount(
   WidgetTester tester,
   Size size,
-  _RankingProvider provider,
-) async {
+  _RankingProvider provider, {
+  _RankSelection? selection,
+  double scale = 1,
+}) async {
   tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
   final screen = const GlobalStatisticsScreen();
   await tester.pumpWidget(
     ProviderScope(
-      overrides: [activeProviderProvider.overrideWithValue(provider)],
+      overrides: [
+        if (selection == null)
+          activeProviderProvider.overrideWithValue(provider)
+        else
+          activeProviderProvider.overrideWith(() => selection),
+      ],
       child: MaterialApp(
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context)
+              .copyWith(textScaler: TextScaler.linear(scale)),
+          child: child!,
+        ),
         locale: const Locale('ar'),
         localizationsDelegates: AppLocalizations.localizationsDelegates,
         supportedLocales: AppLocalizations.supportedLocales,
@@ -203,7 +215,431 @@ final class _CountedRankingItem extends MultimediaItem {
   }
 }
 
+const _phone = Size(390, 844);
+const _other = AnimeWitcherGlobalRanking.continuing;
+const _noResults = 'لا توجد نتائج في هذا التصنيف حاليًا';
+final _rankLabel = AnimeWitcherGlobalRanking.all.arabicTitle;
+
+Finder get _more => find
+    .byWidgetPredicate(
+      (widget) =>
+          widget is IconButton && widget.tooltip == 'تحميل المزيد' ||
+          widget is Text && widget.data == 'تحميل المزيد',
+    )
+    .hitTestable();
+Finder get _again => find
+    .byWidgetPredicate(
+      (widget) =>
+          widget is IconButton && widget.tooltip == 'إعادة المحاولة' ||
+          widget is Text && widget.data == 'إعادة المحاولة',
+    )
+    .hitTestable();
+
+List<MultimediaItem> _many([int n = 24]) => [
+  for (int i = 0; i < n; i++) _row('Work $i'),
+];
+Iterable<int> _offsets(_RankingProvider api) =>
+    api.requests.map((r) => r.offset);
+
+class _RankSelection extends ActiveProvider {
+  _RankSelection(this.initial);
+  final _RankingProvider initial;
+  @override
+  AnimeWitcherProvider? build() => initial;
+  void choose(_RankingProvider source) => state = source;
+}
+
+Future<void> _pull(WidgetTester t) async {
+  final indicator = find.byType(RefreshIndicator).hitTestable().first;
+  unawaited(t.state<RefreshIndicatorState>(indicator).show());
+  await _frames(t, 9);
+}
+
+Future<void> _bottom(WidgetTester t, {double before = 0}) async {
+  final pos = _position(t);
+  pos.jumpTo(pos.maxScrollExtent - before);
+  await _frames(t, 3);
+}
+
+Future<void> _appendFailure(WidgetTester t, _RankingProvider api) async {
+  await _mount(t, _phone, api);
+  _finish(api.requests.single, _many(), more: true);
+  await _frames(t);
+  await _bottom(t);
+  expect(_offsets(api), [0, 24]);
+  api.requests.last.response.completeError(StateError('append failed'));
+  await _frames(t);
+}
+
 void main() {
+  testWidgets(
+    'Ranking guard: A filtered first window can advance without pretending the list ended',
+    (t) async {
+      final api = _RankingProvider();
+      await _mount(t, _phone, api);
+      _finish(api.requests.single, [], more: true, nextOffset: 13);
+      await _frames(t);
+      expect(find.text(_noResults), findsNothing);
+      expect(_more, findsOneWidget);
+      await t.tap(_more);
+      await _frames(t, 2);
+      expect(_offsets(api), [0, 13]);
+      _finish(api.requests.last, [_row('Recovered')], more: false);
+      await _frames(t);
+      expect(_visibleCard('Recovered'), findsOneWidget);
+    },
+  );
+  testWidgets(
+    'Ranking guard: A stalled page zero needs explicit retry not a fake end',
+    (t) async {
+      final api = _RankingProvider();
+      await _mount(t, _phone, api);
+      _finish(api.requests.single, [], more: true, nextOffset: 0);
+      await _frames(t);
+      expect(find.text(_noResults), findsNothing);
+      await t.tap(_again);
+      await _frames(t);
+      expect(_offsets(api), [0, 0]);
+      _finish(api.requests.last, [], more: false, nextOffset: 0);
+      await _frames(t);
+      expect(find.text(_noResults), findsOneWidget);
+    },
+  );
+  testWidgets(
+    'Ranking guard: A duplicate-only auto page pauses until the viewer asks to continue',
+    (t) async {
+      final api = _RankingProvider();
+      await _mount(t, _phone, api);
+      _finish(api.requests.single, [_row('Original', url: 'a')], more: true);
+      await _frames(t);
+      _finish(api.requests.last, [_row('Duplicate', url: ' a ')], more: true);
+      await _frames(t, 8);
+      expect(_offsets(api), [0, 24]);
+      expect(_visibleCard('Original'), findsOneWidget);
+      expect(find.text('Duplicate'), findsNothing);
+      await t.tap(_more);
+      await _frames(t);
+      expect(_offsets(api), [0, 24, 48]);
+      _finish(api.requests.last, [_row('Another')], more: false);
+      await _frames(t);
+      expect(_visibleCard('Another'), findsOneWidget);
+    },
+  );
+  testWidgets(
+    'Ranking guard: A sparse empty continuation cannot drive an automatic request loop',
+    (t) async {
+      final api = _RankingProvider();
+      await _mount(t, _phone, api);
+      _finish(api.requests.single, [_row('First')], more: true, nextOffset: 13);
+      await _frames(t);
+      _finish(api.requests.last, [], more: true, nextOffset: 42);
+      await _frames(t, 12);
+      expect(_offsets(api), [0, 13]);
+      await t.tap(_more);
+      await t.tap(_more);
+      await _frames(t);
+      expect(_offsets(api), [0, 13, 42]);
+      _finish(api.requests.last, [], more: false);
+      await _frames(t);
+      expect(_more, findsNothing);
+      expect(_visibleCard('First'), findsOneWidget);
+    },
+  );
+  testWidgets(
+    'Ranking guard: A backwards append cannot inject rows or retire the correct cursor',
+    (t) async {
+      final api = _RankingProvider();
+      await _mount(t, _phone, api);
+      _finish(api.requests.single, _many(22), more: true);
+      await _frames(t);
+      await _bottom(t);
+      _finish(api.requests.last, [_row('Stale')], more: true, nextOffset: 6);
+      await _frames(t);
+      expect(_visibleCard('Stale'), findsNothing);
+      expect(_again, findsOneWidget);
+      await t.tap(_again);
+      await _frames(t);
+      expect(_offsets(api), [0, 24, 24]);
+      _finish(api.requests.last, [_row('Added')], more: false);
+      await _frames(t);
+      expect(_title(t, 22), 'Added');
+    },
+  );
+  testWidgets(
+    'Ranking guard: Scrolling around a failed page cannot silently retry it',
+    (t) async {
+      final api = _RankingProvider();
+      await _appendFailure(t, api);
+      await _bottom(t, before: 12);
+      await _bottom(t, before: 3);
+      expect(_offsets(api), [0, 24]);
+      await t.tap(_again);
+      await _frames(t);
+      expect(_offsets(api), [0, 24, 24]);
+      _finish(api.requests.last, [], more: false);
+      await _frames(t);
+    },
+  );
+  testWidgets(
+    'Ranking guard: A burst of first page retries makes only one recovery read',
+    (t) async {
+      final api = _RankingProvider();
+      await _mount(t, _phone, api);
+      api.requests.single.response.completeError(StateError('offline'));
+      await _frames(t);
+      await t.tap(_again);
+      await t.tap(_again);
+      await _frames(t);
+      expect(_offsets(api), [0, 0]);
+      _finish(api.requests.last, [_row('Recovered')], more: false);
+      await _frames(t);
+      expect(_visibleCard('Recovered'), findsOneWidget);
+    },
+  );
+  testWidgets(
+    'Ranking guard: The last ranking stays visible and labelled stale after a failed pull',
+    (t) async {
+      final api = _RankingProvider();
+      await _mount(t, _phone, api);
+      _finish(api.requests.single, [_row('Before')], more: false);
+      await _frames(t);
+      await _pull(t);
+      api.requests.last.response.completeError(StateError('offline'));
+      await _frames(t);
+      expect(_visibleCard('Before'), findsOneWidget);
+      expect(find.textContaining('النتائج السابقة'), findsOneWidget);
+      await t.tap(_again);
+      await _frames(t);
+      expect(_offsets(api), [0, 0, 0]);
+      _finish(api.requests.last, [_row('After')], more: false);
+      await _frames(t);
+      expect(_visibleCard('After'), findsOneWidget);
+      expect(_visibleCard('Before'), findsNothing);
+      expect(find.textContaining('النتائج السابقة'), findsNothing);
+    },
+  );
+  testWidgets(
+    'Ranking guard: A failed refresh cannot append from its retired ranking',
+    (t) async {
+      final api = _RankingProvider();
+      await _mount(t, _phone, api);
+      _finish(api.requests.single, _many(), more: true);
+      await _frames(t);
+      await _pull(t);
+      api.requests.last.response.completeError(StateError('offline'));
+      await _frames(t);
+      await _bottom(t);
+      expect(_offsets(api), [0, 0]);
+      expect(_again, findsOneWidget);
+    },
+  );
+  testWidgets(
+    'Ranking guard: An offstage short page defers filling until its tab returns',
+    (t) async {
+      final api = _RankingProvider();
+      await _mount(t, _phone, api);
+      final first = api.requests.single;
+      await _choose(t, _other);
+      _finish(api.requests.last, [_row('Selected')], more: false);
+      _finish(first, [_row('Hidden')], more: true);
+      await _frames(t, 12);
+      expect(_visibleCard('Selected'), findsOneWidget);
+      expect(_offsets(api), [0, 0]);
+      await _choose(t, AnimeWitcherGlobalRanking.all);
+      await _frames(t);
+      expect(_offsets(api), [0, 0, 24]);
+      _finish(api.requests.last, [_row('Added')], more: false);
+      await _frames(t);
+      expect(_visibleCard('Added'), findsOneWidget);
+    },
+  );
+  testWidgets(
+    'Ranking guard: A retryable failure after an empty first page keeps the advanced offset',
+    (t) async {
+      final api = _RankingProvider();
+      await _mount(t, _phone, api);
+      _finish(api.requests.single, [], more: true, nextOffset: 15);
+      await _frames(t);
+      await t.tap(_more);
+      await _frames(t);
+      api.requests.last.response.completeError(
+        StateError('failed sparse page'),
+      );
+      await _frames(t);
+      expect(_again, findsOneWidget);
+      await t.tap(_again);
+      await _frames(t);
+      expect(_offsets(api), [0, 15, 15]);
+      _finish(api.requests.last, [_row('Visible')], more: false);
+      await _frames(t);
+      expect(_visibleCard('Visible'), findsOneWidget);
+    },
+  );
+  testWidgets(
+    'Ranking guard: Setup errors scroll into reach at 200 percent in a 240dp pane',
+    (t) async {
+      final api = _RankingProvider();
+      await _mount(t, const Size(640, 240), api, scale: 2);
+      api.requests.single.response.completeError(StateError('offline'));
+      await _frames(t);
+      expect(t.takeException(), isNull);
+      await t.ensureVisible(find.text('إعادة المحاولة'));
+      await _frames(t);
+      await t.tap(_again);
+      await _frames(t);
+      expect(_offsets(api), [0, 0]);
+      _finish(api.requests.last, [], more: false);
+      await _frames(t);
+    },
+  );
+  testWidgets(
+    'Ranking guard: A public chart from an old native source does not survive replacement',
+    (t) async {
+      final old = _RankingProvider();
+      final live = _RankingProvider();
+      final selection = _RankSelection(old);
+      await _mount(t, _phone, old, selection: selection);
+      _finish(old.requests.single, [_row('Old')], more: false);
+      await _frames(t);
+      selection.choose(live);
+      await _frames(t);
+      expect(_visibleCard('Old'), findsNothing);
+      expect(live.requests, hasLength(1));
+      _finish(live.requests.single, [_row('Fresh')], more: false);
+      await _frames(t);
+      expect(_visibleCard('Fresh'), findsOneWidget);
+    },
+  );
+  testWidgets(
+    'Ranking guard: Unrelated source completion never reads response rows after replacement',
+    (t) async {
+      final old = _RankingProvider();
+      final live = _RankingProvider();
+      final selection = _RankSelection(old);
+      await _mount(t, _phone, old, selection: selection);
+      selection.choose(live);
+      await _frames(t);
+      final stale = _CountedRankingRows([_row('Superseded')]);
+      _finish(old.requests.single, stale, more: false);
+      await _frames(t);
+      expect(stale.reads, 0);
+      expect(live.requests, hasLength(1));
+      _finish(live.requests.single, [], more: false);
+      await _frames(t);
+    },
+  );
+  testWidgets(
+    'Ranking guard: The first page announces the selected Arabic ranking',
+    (t) async {
+      final api = _RankingProvider();
+      await _mount(t, _phone, api);
+      final loading = find.bySemanticsLabel('جارٍ تحميل $_rankLabel');
+      expect(loading, findsOneWidget);
+      _finish(api.requests.single, [_row('Ready')], more: false);
+      await _frames(t);
+      expect(loading, findsNothing);
+    },
+  );
+  testWidgets(
+    'Ranking guard: A pending append announces one progress update for its chart',
+    (t) async {
+      final api = _RankingProvider();
+      await _mount(t, _phone, api);
+      _finish(api.requests.single, [_row('First')], more: true);
+      await _frames(t);
+      final loading = find.bySemanticsLabel('جارٍ تحميل المزيد من $_rankLabel');
+      expect(loading, findsOneWidget);
+      _finish(api.requests.last, [], more: false);
+      await _frames(t);
+      expect(loading, findsNothing);
+    },
+  );
+  testWidgets(
+    'Ranking guard: Card paint isolation is not doubled by the grid',
+    (t) async {
+      final api = _RankingProvider();
+      await _mount(t, _phone, api);
+      _finish(api.requests.single, [_row('First')], more: false);
+      await _frames(t);
+      final card = _visibleCard('First');
+      expect(
+        find.descendant(of: card, matching: find.byType(RepaintBoundary)),
+        findsWidgets,
+      );
+      expect(_delegate(t).addRepaintBoundaries, isFalse);
+    },
+  );
+  testWidgets(
+    'Ranking guard: A ranking revision starts at the top even after a deep scroll',
+    (t) async {
+      final api = _RankingProvider();
+      await _mount(t, _phone, api);
+      _finish(api.requests.single, _many(43), more: false);
+      await _frames(t);
+      await _bottom(t);
+      expect(_position(t).pixels, greaterThan(100));
+      final scope = ProviderScope.containerOf(
+        t.element(find.byType(GlobalStatisticsScreen)),
+        listen: false,
+      );
+      scope.read(accountDataRevisionProvider.notifier).bump();
+      await _frames(t);
+      expect(api.requests, hasLength(2));
+      _finish(api.requests.last, [_row('Newest'), ..._many(43)], more: false);
+      await _frames(t);
+      expect(_position(t).pixels, 0);
+      expect(_visibleCard('Newest'), findsOneWidget);
+    },
+  );
+  testWidgets(
+    'Ranking guard: Missing URLs use independent card identities without collapsing the order',
+    (t) async {
+      final api = _RankingProvider();
+      await _mount(t, _phone, api);
+      _finish(api.requests.single, [
+        _row('One', url: '', id: 23),
+        _row('Two', url: '', id: 17),
+      ], more: false);
+      await _frames(t);
+      expect(_delegate(t).estimatedChildCount, 2);
+      final card1 = t.widget<MultimediaCard>(_visibleCard('One'));
+      final card2 = t.widget<MultimediaCard>(_visibleCard('Two'));
+      expect(card1.heroTag, isNot(card2.heroTag));
+      expect(card1.key, isNot(card2.key));
+    },
+  );
+  testWidgets(
+    'Ranking guard: An exact duplicate link in the provider order has independent row identity',
+    (t) async {
+      final api = _RankingProvider();
+      await _mount(t, _phone, api);
+      _finish(api.requests.single, [
+        _row('One', url: 'same'),
+        _row('Two', url: 'same'),
+      ], more: false);
+      await _frames(t);
+      expect(_title(t, 0), 'One');
+      expect(_title(t, 1), 'Two');
+      final card1 = t.widget<MultimediaCard>(_visibleCard('One'));
+      final card2 = t.widget<MultimediaCard>(_visibleCard('Two'));
+      expect(card1.heroTag, isNot(card2.heroTag));
+      expect(card1.key, isNot(card2.key));
+    },
+  );
+  testWidgets(
+    'Ranking guard: An explicit final empty result has neither retry nor continuation',
+    (t) async {
+      final api = _RankingProvider();
+      await _mount(t, _phone, api);
+      _finish(api.requests.single, [], more: false, nextOffset: 0);
+      await _frames(t);
+      expect(find.text(_noResults).hitTestable(), findsOneWidget);
+      expect(_again, findsNothing);
+      expect(_more, findsNothing);
+      expect(_offsets(api), [0]);
+    },
+  );
+
   testWidgets('an empty final ranking page does not rescan visible identities', (
     tester,
   ) async {

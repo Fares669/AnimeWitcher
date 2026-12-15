@@ -16,6 +16,7 @@ import 'package:animewitcher/features/details/presentation/widgets/episode_actio
 import 'package:animewitcher/features/library/presentation/history_provider.dart'
     show watchHistoryProvider;
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
+import 'package:animewitcher/shared/widgets/card_flight.dart';
 import 'package:animewitcher/shared/widgets/episode_filler_badge.dart';
 import 'package:animewitcher/shared/widgets/episode_watch_presentation.dart';
 import 'package:animewitcher/shared/widgets/thumbnail_error_placeholder.dart';
@@ -220,10 +221,16 @@ class _CompletedDownloadEpisodeCardState
           : theme.colorScheme.onSurface,
     );
 
-    return Directionality(
+    final surface = Directionality(
       textDirection: TextDirection.rtl,
       child: InkWell(
-        onTap: widget.onPlay,
+        onTap: widget.selecting
+            ? widget.onPlay
+            : () => CardFlight.run(
+                context,
+                widget.onPlay,
+                identity: widget.item.id,
+              ),
         borderRadius: BorderRadius.circular(12),
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 150),
@@ -264,21 +271,22 @@ class _CompletedDownloadEpisodeCardState
                       crossAxisAlignment: CrossAxisAlignment.start,
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        Row(
-                          mainAxisSize: MainAxisSize.min,
-                          textDirection: TextDirection.rtl,
+                        // Wrap the identifier and filler badge within the
+                        // space between the thumbnail and the delete target.
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 4,
+                          crossAxisAlignment: WrapCrossAlignment.center,
                           children: [
                             if (episodeNumberLabel.isNotEmpty)
                               Text(
                                 episodeNumberLabel,
                                 style: episodeNumberStyle,
-                                maxLines: 1,
+                                maxLines: 3,
                                 overflow: TextOverflow.ellipsis,
                               ),
-                            if (episode?.isFiller == true) ...[
-                              const SizedBox(width: 8),
+                            if (episode?.isFiller == true)
                               buildEpisodeFillerBadge(),
-                            ],
                           ],
                         ),
                         if (episodeTitle.isNotEmpty) ...[
@@ -301,12 +309,10 @@ class _CompletedDownloadEpisodeCardState
                     ),
                   ),
                   const SizedBox(width: LayoutConstants.spacingXs),
-                  // EpisodeCard normally stacks two 34px actions with an 8px
-                  // gap (34 + 8 + 34 = 76). Center the one delete action in
-                  // that exact vertical footprint so it sits between the old
-                  // download and comments positions.
+                  // Preserve the vertical rhythm of the two-action stock row,
+                  // but give the independent delete action a full touch target.
                   SizedBox(
-                    width: 34,
+                    width: kMinInteractiveDimension,
                     height: 76,
                     child: Center(
                       child: widget.selecting
@@ -318,6 +324,7 @@ class _CompletedDownloadEpisodeCardState
                               size: 30,
                             )
                           : EpisodeActionChip(
+                              size: kMinInteractiveDimension,
                               tooltip: 'حذف الحلقة',
                               icon: Icons.delete_outline_rounded,
                               color: theme.colorScheme.error,
@@ -349,6 +356,7 @@ class _CompletedDownloadEpisodeCardState
         ),
       ),
     );
+    return CardFlightSource(child: surface);
   }
 
   Widget _buildThumbnail(

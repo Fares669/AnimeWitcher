@@ -9,9 +9,11 @@ library;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../../../../core/utils/catalog_text_direction.dart';
 import '../../../../core/utils/localized_text.dart';
 import '../../../../shared/widgets/apple_liquid_glass.dart';
 import 'details_hero_actions.dart';
+import 'episode_search_query.dart';
 
 export 'episode_search_query.dart';
 
@@ -24,9 +26,12 @@ final ValueNotifier<String> episodeSearchQuery = ValueNotifier<String>('');
 
 /// A glyph that opens into a field, and closes again when left empty.
 class EpisodeSearchButton extends StatefulWidget {
-  const EpisodeSearchButton({super.key, this.height = 38});
+  const EpisodeSearchButton({super.key, this.height = 38, this.query});
 
   final double height;
+
+  /// The search belongs to one details route, not every route on the stack.
+  final ValueNotifier<String>? query;
 
   @override
   State<EpisodeSearchButton> createState() => _EpisodeSearchButtonState();
@@ -35,20 +40,47 @@ class EpisodeSearchButton extends StatefulWidget {
 class _EpisodeSearchButtonState extends State<EpisodeSearchButton> {
   final _controller = TextEditingController();
   final _focusNode = FocusNode();
+  final _launcherFocus = FocusNode(debugLabel: 'Episode search launcher');
   bool _open = false;
+
+  ValueNotifier<String> get _query => widget.query ?? episodeSearchQuery;
 
   @override
   void initState() {
     super.initState();
-    _controller.text = episodeSearchQuery.value;
+    _controller.text = _query.value;
     _open = _controller.text.isNotEmpty;
     _focusNode.addListener(_onFocusChanged);
+    _query.addListener(_onQueryChanged);
+  }
+
+  @override
+  void didUpdateWidget(covariant EpisodeSearchButton oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.query != widget.query) {
+      (oldWidget.query ?? episodeSearchQuery).removeListener(_onQueryChanged);
+      _query.addListener(_onQueryChanged);
+      _onQueryChanged();
+    }
+  }
+
+  void _onQueryChanged() {
+    final text = _query.value;
+    if (_controller.text == text) return;
+    _controller.value = TextEditingValue(
+      text: text,
+      selection: TextSelection.collapsed(offset: text.length),
+    );
+    final open = text.isNotEmpty || _focusNode.hasFocus;
+    if (_open != open) setState(() => _open = open);
   }
 
   @override
   void dispose() {
+    _query.removeListener(_onQueryChanged);
     _focusNode.removeListener(_onFocusChanged);
     _focusNode.dispose();
+    _launcherFocus.dispose();
     _controller.dispose();
     super.dispose();
   }
@@ -56,15 +88,19 @@ class _EpisodeSearchButtonState extends State<EpisodeSearchButton> {
   /// An empty field that has been left alone folds back into its glyph, so
   /// the toolbar does not keep a box nobody is using.
   void _onFocusChanged() {
-    if (!_focusNode.hasFocus && _controller.text.isEmpty && _open) {
-      setState(() => _open = false);
+    if (!_focusNode.hasFocus &&
+        _open &&
+        EpisodeSearchQuery(_controller.text).isEmpty) {
+      _close();
     }
   }
 
-  void _close() {
+  void _close({bool restoreLauncherFocus = false}) {
     _controller.clear();
-    episodeSearchQuery.value = '';
+    _query.value = '';
     setState(() => _open = false);
+    // FocusNode defers the request until the collapsed button is mounted.
+    if (restoreLauncherFocus) _launcherFocus.requestFocus();
   }
 
   @override
@@ -76,20 +112,38 @@ class _EpisodeSearchButtonState extends State<EpisodeSearchButton> {
       arabic: 'ابحث عن حلقة',
     );
 
+    final height = widget.height < 44 ? 44.0 : widget.height;
     return AppleLiquidGlassSurface(
-      borderRadius: BorderRadius.circular(widget.height / 2),
+      borderRadius: BorderRadius.circular(height / 2),
       // No blur: this control sits below the artwork, on the page's own flat
       // background, where a blur costs a per-frame layer and returns a
       // blurred copy of one colour. The chips over the hero keep theirs.
       fallbackBlur: false,
-      fallbackColor: kDetailsHeroGlassFallback,
+      // Match the adjacent episode-view controls: the light palette's
+      // muted ink needs a light surface, not the hero's dark artwork glass.
+      fallbackColor: colors.brightness == Brightness.light
+          ? colors.surfaceContainerHigh
+          : kDetailsHeroGlassFallback,
       fallbackBorder: BorderSide(
         color: colors.onSurfaceVariant.withValues(alpha: 0.12),
       ),
-      child: SizedBox(
-        height: widget.height,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(minHeight: height),
         child: _open
-            ? _buildField(context, colors, label)
+            ? Focus(
+                canRequestFocus: false,
+                skipTraversal: true,
+                includeSemantics: false,
+                onKeyEvent: (_, event) {
+                  if (event is KeyDownEvent &&
+                      event.logicalKey == LogicalKeyboardKey.escape) {
+                    _close(restoreLauncherFocus: true);
+                    return KeyEventResult.handled;
+                  }
+                  return KeyEventResult.ignored;
+                },
+                child: _buildField(context, colors, label, height),
+              )
             : Tooltip(
                 message: label,
                 child: Semantics(
@@ -100,12 +154,13 @@ class _EpisodeSearchButtonState extends State<EpisodeSearchButton> {
                     shape: const CircleBorder(),
                     clipBehavior: Clip.antiAlias,
                     child: InkWell(
+                      focusNode: _launcherFocus,
                       onTap: () {
                         setState(() => _open = true);
                         _focusNode.requestFocus();
                       },
                       child: SizedBox.square(
-                        dimension: widget.height,
+                        dimension: height,
                         child: Icon(
                           Icons.search_rounded,
                           size: 18,
@@ -120,38 +175,54 @@ class _EpisodeSearchButtonState extends State<EpisodeSearchButton> {
     );
   }
 
-  Widget _buildField(BuildContext context, ColorScheme colors, String label) {
+  Widget _buildField(
+    BuildContext context,
+    ColorScheme colors,
+    String label,
+    double height,
+  ) {
+    final textScaler = MediaQuery.textScalerOf(context);
+    final largeText = textScaler.scale(14) > 18;
     return SizedBox(
-      width: 168,
+      width: largeText ? 210 : 168,
+      height: largeText ? null : height,
       child: Row(
         children: [
           const SizedBox(width: 12),
           Icon(Icons.search_rounded, size: 17, color: colors.onSurfaceVariant),
           const SizedBox(width: 8),
           Expanded(
-            child: TextField(
-              controller: _controller,
-              focusNode: _focusNode,
-              autofocus: true,
-              // A number pad on a phone: the field is for episode numbers
-              // first, and reaching one should not start with a keyboard of
-              // letters.
-              keyboardType: TextInputType.number,
-              textInputAction: TextInputAction.search,
-              inputFormatters: <TextInputFormatter>[
-                LengthLimitingTextInputFormatter(24),
-              ],
-              style: Theme.of(context).textTheme.bodyMedium,
-              decoration: InputDecoration(
-                isDense: true,
-                border: InputBorder.none,
-                hintText: label,
-                hintStyle: Theme.of(context).textTheme.bodySmall?.copyWith(
-                  color: colors.onSurfaceVariant.withValues(alpha: 0.7),
+            child: ValueListenableBuilder<String>(
+              valueListenable: _query,
+              builder: (context, query, _) => TextField(
+                textDirection: catalogTextDirection(
+                  query,
+                  fallback: Directionality.of(context),
                 ),
+                controller: _controller,
+                focusNode: _focusNode,
+                autofocus: true,
+                // This control also matches a title. On iOS the number pad
+                // hides both the Arabic letters and the Search action.
+                keyboardType: TextInputType.text,
+                textInputAction: TextInputAction.search,
+                inputFormatters: <TextInputFormatter>[
+                  LengthLimitingTextInputFormatter(24),
+                ],
+                style: Theme.of(context).textTheme.bodyMedium,
+                decoration: InputDecoration(
+                  isDense: true,
+                  border: InputBorder.none,
+                  hintText: label,
+                  hintStyle: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: colors.brightness == Brightness.light
+                        ? colors.onSurfaceVariant
+                        : colors.onSurfaceVariant.withValues(alpha: 0.7),
+                  ),
+                ),
+                onChanged: (value) => _query.value = value,
+                onSubmitted: (_) => _focusNode.unfocus(),
               ),
-              onChanged: (value) => episodeSearchQuery.value = value,
-              onSubmitted: (_) => _focusNode.unfocus(),
             ),
           ),
           Tooltip(
@@ -159,9 +230,9 @@ class _EpisodeSearchButtonState extends State<EpisodeSearchButton> {
             child: IconButton(
               onPressed: _close,
               iconSize: 17,
-              visualDensity: VisualDensity.compact,
+              visualDensity: VisualDensity.standard,
               padding: EdgeInsets.zero,
-              constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+              constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
               icon: Icon(Icons.close_rounded, color: colors.onSurfaceVariant),
             ),
           ),

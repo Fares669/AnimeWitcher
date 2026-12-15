@@ -1,20 +1,16 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:package_info_plus/package_info_plus.dart';
 
 import '../../domain/entity/manga.dart';
 import '../../account/animewitcher_comment_models.dart'
     show animeWitcherNativeProviderId;
-import '../application_log_directory.dart';
 import '../../extensions/base_provider.dart';
 import '../../extensions/extension_manager.dart';
 import '../../storage/settings_repository.dart';
 import '../../storage/storage_service.dart';
-import '../download_continued_processing_service.dart';
 import '../download_url_refresh.dart';
 import 'background_downloader_gateway.dart';
 import 'download_continued_processing_v2.dart';
@@ -64,29 +60,10 @@ final mangaChapterPageResolverV2Provider = Provider<MangaChapterPageResolverV2>(
   },
 );
 
-/// Safe append-only V2 diagnostics. The user-facing download diagnostic switch
-/// remains the authority for whether anything is written at all. The sink only
-/// accepts the allowlisted V2 event DTO and writes inside the dedicated `log`
-/// directory, so signed URLs/headers/provider payloads never reach this file.
-final downloadDiagnosticsFileV2Provider = Provider<FileDownloadDiagnosticsV2>((
-  ref,
-) {
-  final settings = ref.read(settingsRepositoryProvider);
-  unawaited(
-    configureNativeDownloadDiagnosticLog(settings.getDownloadDiagnosticLog()),
-  );
-  return FileDownloadDiagnosticsV2(
-    enabled: settings.getDownloadDiagnosticLog,
-    buildIdentityProvider: () async {
-      final info = await PackageInfo.fromPlatform();
-      return (version: info.version, buildNumber: info.buildNumber);
-    },
-    directoryProvider: applicationLogDirectory,
-  );
-});
-
+/// Diagnostics are no longer recorded in the app. Preserve the injectable
+/// sink boundary so download transport and recovery tests need no rewiring.
 final downloadDiagnosticsV2Provider = Provider<DownloadDiagnosticsV2>(
-  (ref) => ref.watch(downloadDiagnosticsFileV2Provider),
+  (_) => const NoopDownloadDiagnosticsV2(),
 );
 
 final downloadIntegrityVerifierV2Provider =
@@ -101,29 +78,6 @@ final downloadManagerV2Provider = Provider<DownloadManagerV2>((ref) {
   late final DownloadManagerV2 manager;
   final diagnostics = ref.read(downloadDiagnosticsV2Provider);
   final extensions = ref.read(extensionManagerProvider.notifier);
-  final connectivity = Connectivity();
-  String? lastNetworkType;
-
-  void recordNetworkPath(List<ConnectivityResult> results) {
-    final names = results.map((result) => result.name).toSet().toList()..sort();
-    final networkType = names.isEmpty ? 'none' : names.join('+');
-    if (lastNetworkType == networkType) return;
-    lastNetworkType = networkType;
-    diagnostics.recordTransport('network.path', <String, Object?>{
-      'networkType': networkType,
-    });
-  }
-
-  unawaited(
-    connectivity
-        .checkConnectivity()
-        .then(recordNetworkPath)
-        .catchError((Object _, StackTrace __) {}),
-  );
-  final networkSubscription = connectivity.onConnectivityChanged.listen(
-    recordNetworkPath,
-    onError: (Object _, StackTrace __) {},
-  );
   final pauseReadiness = Platform.isIOS
       ? NativeParallelPauseReadinessV2()
       : null;
@@ -209,7 +163,6 @@ final downloadManagerV2Provider = Provider<DownloadManagerV2>((ref) {
       : null;
   ref.onDispose(() {
     lifecycleListener?.dispose();
-    unawaited(networkSubscription.cancel());
     unawaited(manager.dispose());
   });
   return manager;

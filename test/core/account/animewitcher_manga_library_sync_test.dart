@@ -8,7 +8,9 @@ import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/services/app_diagnostics.dart';
 import 'package:animewitcher/core/services/download_v2/download_v2_diagnostics.dart';
 import 'package:animewitcher/core/storage/library_category.dart';
+import 'package:animewitcher/core/storage/library_repository.dart';
 import 'package:animewitcher/core/storage/secure_token_storage.dart';
+import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../../support/memory_storage_service.dart';
@@ -154,6 +156,9 @@ final class _Write {
 }
 
 final class _Firestore extends FirestoreRestClient {
+  _Firestore({this.wireEncoder});
+
+  final FirestoreRestClient? wireEncoder;
   final List<_Write> writes = <_Write>[];
   final List<String> queries = <String>[];
   bool offline = false;
@@ -223,6 +228,32 @@ final class _Firestore extends FirestoreRestClient {
         Map<String, dynamic>.from(fields),
         Set<String>.from(serverTimestampFields),
       ),
+    );
+    await wireEncoder?.setDocumentWithServerTimestamps(
+      path,
+      fields,
+      idToken,
+      serverTimestampFields: serverTimestampFields,
+      merge: merge,
+    );
+  }
+
+  @override
+  Future<void> patchDocument(
+    String path,
+    Map<String, dynamic> fields,
+    String idToken, {
+    Set<String> deleteFields = const <String>{},
+    bool requireExisting = false,
+  }) async {
+    final encoder = wireEncoder;
+    if (encoder == null) throw StateError('No synthetic PATCH encoder');
+    await encoder.patchDocument(
+      path,
+      fields,
+      idToken,
+      deleteFields: deleteFields,
+      requireExisting: requireExisting,
     );
   }
 
@@ -490,7 +521,13 @@ void main() {
 
     firestore.writes.clear();
     await service.saveLibraryField(show, membership, changeFavorite: false);
-    expect(firestore.writes.single.path, 'users/profile-1/user_anime/show-1');
+    final anime = firestore.writes.single;
+    expect(anime.path, 'users/profile-1/user_anime/show-1');
+    expect(
+      FirestoreValueCodec.encode(anime.fields['doc_ref']),
+      {'stringValue': 'anime_list/show-1'},
+    );
+    expect(anime.fields.containsKey('manga_id'), isFalse);
     expect(firestore.deletes, isEmpty);
   });
 
@@ -1071,7 +1108,7 @@ void main() {
     },
   );
   test(
-    'manga list write uses user_manga and official reference fields',
+    'manga list writes the legacy ID and string path without changing the status',
     () async {
       final firestore = _Firestore();
       final service = await _signedInService(firestore);
@@ -1087,15 +1124,133 @@ void main() {
       );
       expect(listWrite.fields['type'], 'watching');
       expect(listWrite.fields['views'], 0);
-      expect(listWrite.fields.containsKey('manga_id'), isFalse);
-      final reference = listWrite.fields['doc_ref'];
-      expect(reference, isA<FirestoreReference>());
-      expect((reference as FirestoreReference).path, 'manga_list/m1');
+      expect(listWrite.fields['manga_id'], 'm1');
+      expect(listWrite.fields['doc_ref'], 'manga_list/m1');
       expect(listWrite.serverTimestampFields, <String>{'date'});
       expect(
         firestore.writes.any((write) => write.path.contains('user_anime')),
         isFalse,
       );
+    },
+  );
+
+  test(
+    'same-category manga repair patches only legacy identity fields and never recreates a row',
+    () async {
+      const row = 'users/profile-1/user_manga/m1';
+      final originalDate = DateTime.utc(2025, 6, 15);
+      final old = <String, dynamic>{
+        'doc_ref': const FirestoreReference('manga_list/m1'),
+        'type': 'watching',
+        'date': originalDate,
+        'views': 87,
+        'retained': 'unrelated metadata',
+      };
+      final merged = FirestoreValueCodec.encodeFields(old);
+      expect(merged['doc_ref'], contains('referenceValue'));
+
+      final requests = <RequestOptions>[];
+      final dio = Dio()
+        ..interceptors.add(
+          InterceptorsWrapper(
+            onRequest: (options, handler) {
+              // No request continues to any socket. Accept either shape so
+              // the stock full write can fail the narrow repair assertion.
+              final path = options.uri.path;
+              final isPatch =
+                  options.method == 'PATCH' && path.endsWith('/documents/$row');
+              final isCommit =
+                  options.method == 'POST' && path.endsWith('/documents:commit');
+              if (!isPatch && !isCommit) {
+                handler.reject(
+                  DioException(
+                    requestOptions: options,
+                    message: 'Unexpected request in the synthetic repair fixture',
+                  ),
+                );
+                return;
+              }
+              requests.add(options);
+              handler.resolve(
+                Response(
+                  requestOptions: options,
+                  statusCode: 200,
+                  data: <String, dynamic>{},
+                ),
+              );
+            },
+          ),
+        );
+      final firestore = _Firestore(
+        wireEncoder: FirestoreRestClient(dio: dio),
+      );
+      firestore.documents[row] = _remote(path: row, fields: old);
+      firestore.collections['users/profile-1/user_manga'] = [
+        firestore.documents[row]!,
+      ];
+      final storage = _Storage();
+      final item = _manga();
+      await storage.addToLibrary(
+        item,
+        category: 'watching',
+        favorite: true,
+        updatedAt: 1234,
+        syncedAt: 2345,
+      );
+      final service = await _signedInService(firestore, storage: storage);
+      final repository = LibraryRepository(storage, service);
+
+      // Manga Details passes the selected category and existing membership.
+      Future<void> saveSameCategory() async {
+        await repository.addToLibrary(
+          item,
+          category: LibraryCategory.watching,
+          membership: (category: LibraryCategory.watching, favorite: true),
+        );
+        // Wait for a queued writer from the stock implementation as well.
+        await service.fetchMangaLibraryMembership(item);
+      }
+
+      await saveSameCategory();
+      final request = requests.single;
+      expect(request.method, 'PATCH');
+      expect(request.uri.path, endsWith('/documents/$row'));
+      expect(request.queryParameters['currentDocument.exists'], isTrue);
+      final mask = request.queryParameters['updateMask.fieldPaths'] as List;
+      expect(mask, ['doc_ref', 'manga_id']);
+      final fields = (request.data as Map)['fields'] as Map;
+      expect(fields.keys, unorderedEquals(mask));
+
+      // Simulate that one merge against an already incompatible record.
+      for (final field in mask.cast<String>()) {
+        merged[field] = fields[field];
+      }
+      expect(merged['doc_ref'], {'stringValue': 'manga_list/m1'});
+      expect(merged['manga_id'], {'stringValue': 'm1'});
+      for (final key in ['type', 'date', 'views', 'retained']) {
+        expect(merged[key], FirestoreValueCodec.encode(old[key]));
+      }
+      expect(storage.getLibraryItemUpdatedAt(item.url), 1234);
+      expect(storage.getLibraryItemSyncedAt(item.url), 2345);
+      expect(storage.isLibraryItemFavorite(item.url), isTrue);
+      expect(storage.getLibraryItemCategory(item.url), 'watching');
+      expect(firestore.deletes, isEmpty);
+      expect(firestore.writes, isEmpty);
+
+      // A stale sheet must not update a row moved to a different list,
+      // or recreate one removed by another session.
+      requests.clear();
+      firestore.documents[row] = _remote(
+        path: row,
+        fields: {...old, 'type': 'pin'},
+      );
+      await saveSameCategory();
+      expect(requests, isEmpty);
+      firestore.documents.remove(row);
+      await saveSameCategory();
+      expect(requests, isEmpty);
+      expect(firestore.deletes, isEmpty);
+      expect(firestore.writes, isEmpty);
     },
   );
 
@@ -1119,6 +1274,7 @@ void main() {
       final reference = favorite.fields['manga_doc_id'];
       expect(reference, isA<FirestoreReference>());
       expect((reference as FirestoreReference).path, 'manga_list/m1');
+      expect(FirestoreValueCodec.encode(reference), contains('referenceValue'));
       expect(favorite.serverTimestampFields, <String>{'date'});
       expect(
         firestore.writes.any((write) => write.path.contains('fav_anime')),

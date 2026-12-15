@@ -294,7 +294,19 @@ void main() {
       expect(find.byType(DropdownButton<String>), findsNothing);
       expect(find.byKey(const ValueKey('filterCard-studio')), findsOneWidget);
       expect(find.byKey(const ValueKey('filterCard-source')), findsOneWidget);
-      expect(find.byKey(const ValueKey('filterCard-version')), findsOneWidget);
+      final scroller = find
+          .descendant(
+            of: find.byKey(const ValueKey('filterCards')),
+            matching: find.byType(Scrollable),
+          )
+          .first;
+      Future<void> reveal(Finder target) async {
+        if (target.evaluate().isEmpty) {
+          await tester.scrollUntilVisible(target, 160, scrollable: scroller);
+        }
+        await tester.ensureVisible(target);
+        await tester.pumpAndSettle();
+      }
 
       // Selected value stays visible while the rest stay behind "عرض الكل".
       expect(
@@ -305,7 +317,7 @@ void main() {
       expect(find.byKey(const ValueKey('filterChip-Source 11')), findsNothing);
 
       final moreStudios = find.byKey(const ValueKey('filter-studio-more'));
-      await tester.ensureVisible(moreStudios);
+      await reveal(moreStudios);
       expect(
         find.descendant(of: moreStudios, matching: find.text('عرض الكل')),
         findsOneWidget,
@@ -318,7 +330,7 @@ void main() {
       );
 
       final moreSources = find.byKey(const ValueKey('filter-source-more'));
-      await tester.ensureVisible(moreSources);
+      await reveal(moreSources);
       await tester.tap(moreSources);
       await tester.pumpAndSettle();
       expect(
@@ -326,14 +338,13 @@ void main() {
         findsOneWidget,
       );
 
-      await tester.ensureVisible(
-        find.byKey(const ValueKey('filterChip-Source 11')),
-      );
+      await reveal(find.byKey(const ValueKey('filterChip-Source 11')));
       await tester.tap(find.byKey(const ValueKey('filterChip-Source 11')));
-      await tester.ensureVisible(
-        find.byKey(const ValueKey('filterChip-مدبلج')),
+      await reveal(find.byKey(const ValueKey('filterChip-مدبلج')));
+      expect(find.byKey(const ValueKey('filterCard-version')), findsOneWidget);
+      await tester.tap(
+        find.byKey(const ValueKey('filterChip-مدبلج')).hitTestable(),
       );
-      await tester.tap(find.byKey(const ValueKey('filterChip-مدبلج')));
       await tester.tap(find.byKey(const ValueKey('filterApply')));
       await tester.pumpAndSettle();
 
