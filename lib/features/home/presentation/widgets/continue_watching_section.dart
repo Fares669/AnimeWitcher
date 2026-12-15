@@ -3,9 +3,13 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import 'package:animewitcher/core/account/account_providers.dart'
+    show accountDataRevisionProvider;
 import 'package:animewitcher/core/account/animewitcher_comment_models.dart'
     show animeWitcherNativeProviderId;
 import 'package:animewitcher/core/account/animewitcher_sync_ids.dart';
+import 'package:animewitcher/core/domain/entity/multimedia_item.dart'
+    show MultimediaContentType;
 import 'package:animewitcher/core/utils/responsive_breakpoints.dart';
 import 'package:animewitcher/core/extensions/extension_manager.dart';
 import 'package:animewitcher/core/utils/layout_constants.dart';
@@ -13,6 +17,8 @@ import 'package:animewitcher/core/utils/layout_constants.dart';
 import 'package:animewitcher/features/home/presentation/widgets/continue_watching_card.dart';
 import 'package:animewitcher/features/home/presentation/widgets/home_section_header.dart';
 import 'package:animewitcher/features/library/presentation/history_provider.dart';
+import 'package:animewitcher/shared/widgets/card_flight.dart'
+    show CardFlightSourceRegistry;
 import 'package:animewitcher/shared/widgets/confirm_dialog.dart';
 import 'package:animewitcher/shared/widgets/desktop_scroll_wrapper.dart';
 import 'package:animewitcher/shared/widgets/paged_rail.dart';
@@ -42,8 +48,28 @@ class _ContinueWatchingSectionState
     extends ConsumerState<ContinueWatchingSection> {
   final ScrollController _scrollController = ScrollController();
   late _ResumeSlots _slots = _ResumeSlots(widget.items);
+  CardFlightSourceRegistry? _flightSources;
+  int? _sourceRevision;
   bool _clearing = false;
   bool _saving = false;
+
+  int get _catalogRevision =>
+      ref.read(accountDataRevisionProvider.notifier).catalogRevision;
+
+  // The sliver can discard an episode while playback covers the shelf.
+  // Recover only its uninterrupted, unambiguous slot in this same catalog.
+  CardFlightSourceRegistry _currentSources() {
+    final revision = _catalogRevision;
+    if (_sourceRevision != revision) {
+      _flightSources?.dispose();
+      _sourceRevision = revision;
+      _flightSources = CardFlightSourceRegistry(
+        (id) => id is _ResumeKey && _slots.indexOf(id) != null,
+        isCurrentScope: () => _catalogRevision == revision,
+      );
+    }
+    return _flightSources!;
+  }
 
   static Object _identity(HistoryItem history) {
     final work = history.item;
@@ -134,6 +160,7 @@ class _ContinueWatchingSectionState
 
   @override
   void dispose() {
+    _flightSources?.dispose();
     _scrollController.dispose();
     super.dispose();
   }
@@ -142,6 +169,7 @@ class _ContinueWatchingSectionState
   Widget build(BuildContext context) {
     if (widget.items.isEmpty) return const SizedBox.shrink();
 
+    final sources = _currentSources();
     final isLarge = context.isTabletOrLarger;
 
     final preferredWidth = isLarge ? 360.0 : 280.0;
@@ -220,15 +248,20 @@ class _ContinueWatchingSectionState
                     findItemIndexCallback: _slots.indexOf,
                     itemBuilder: (context, index) {
                       final historyItem = widget.items[index];
+                      final slot = _slots.keys[index];
                       // itemExtent hands children TIGHT width constraints, so
                       // the SizedBox(width:) would be overridden and the card
                       // would stretch across the whole stride (losing the
                       // 16px gap). Padding deflates the constraints instead.
                       return Padding(
-                        key: _slots.keys[index],
+                        key: slot,
                         padding: const EdgeInsetsDirectional.only(end: spacing),
                         child: ContinueWatchingCard(
                           historyItem: historyItem,
+                          flightSourceRegistry: sources,
+                          flightSourceIdentity: slot is _ResumeKey
+                              ? slot.flightIdentity(historyItem)
+                              : null,
                           width: width,
                           isLarge: isLarge,
                         ),
@@ -250,6 +283,19 @@ class _ContinueWatchingSectionState
 final class _ResumeKey extends LocalKey {
   _ResumeKey(this.id);
   final Object id;
+
+  Object flightIdentity(HistoryItem history) {
+    // With no episode URL, the chooser may resolve a different episode.
+    // Keep the mounted card scoped, but never lend this work-only identity
+    // to a replacement render box. Only a slot key permits recovery.
+    final kind = history.item.contentType;
+    if ((kind == MultimediaContentType.anime ||
+            kind == MultimediaContentType.series) &&
+        history.lastEpisodeUrl?.trim().isNotEmpty != true) {
+      return id;
+    }
+    return this;
+  }
 }
 
 final class _ResumeSlots {
@@ -280,19 +326,20 @@ final class _ResumeSlots {
       // Synced bookmarks may acquire the missing season/number on playback.
       // Keep known coordinates across enrichment; some providers reuse URLs.
       final old = previous?._positions[id];
-      final season = row.season ?? 0;
-      final number = row.episode ?? 0;
-      bool matches(int a, int b) =>
-          a == b || (tracking.isNotEmpty && (a == 0 || b == 0));
+      // Null is missing history, but zero can be a genuine special.
+      final season = row.season;
+      final number = row.episode;
+      bool matches(int? a, int? b) =>
+          a == b || (tracking.isNotEmpty && (a == null || b == null));
       final reuse =
           old != null &&
           matches(season, old.season) &&
           matches(number, old.number) &&
           (tracking == old.tracking ||
               ((tracking.isEmpty || old.tracking.isEmpty) &&
-                  number > 0 &&
+                  (number ?? 0) > 0 &&
                   number == old.number &&
-                  season > 0 &&
+                  (season ?? 0) > 0 &&
                   season == old.season));
       final key = reuse ? old.key : _ResumeKey(id);
       keys.add(key);
@@ -300,8 +347,8 @@ final class _ResumeSlots {
         index: index,
         key: key,
         tracking: reuse && tracking.isEmpty ? old.tracking : tracking,
-        season: reuse && season == 0 ? old.season : season,
-        number: reuse && number == 0 ? old.number : number,
+        season: reuse ? season ?? old.season : season,
+        number: reuse ? number ?? old.number : number,
       );
     }
   }
@@ -310,7 +357,13 @@ final class _ResumeSlots {
   final _positions =
       <
         Object,
-        ({int index, _ResumeKey key, String tracking, int season, int number})?
+        ({
+          int index,
+          _ResumeKey key,
+          String tracking,
+          int? season,
+          int? number,
+        })?
       >{};
 
   bool overlaps(_ResumeSlots old) =>

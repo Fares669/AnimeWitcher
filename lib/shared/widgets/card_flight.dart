@@ -10,9 +10,10 @@ import 'package:flutter/rendering.dart';
 /// registry; only running flights register, never an inventory of idle cards.
 class CardFlightSourceRegistry {
   /// Check the whole current shelf, including entries that are not mounted.
-  CardFlightSourceRegistry(this._hasUniqueSource);
+  CardFlightSourceRegistry(this._hasUniqueSource, {this._isCurrentScope});
 
   final bool Function(Object) _hasUniqueSource;
+  final bool Function()? _isCurrentScope;
   Set<_SourceWatch>? _watches;
   bool _disposed = false;
 
@@ -83,13 +84,18 @@ class _SourceWatch {
   WeakReference<_OriginOpacity>? _candidate;
 
   void resolve() {
-    if (!canRecover || flight._source?.attached == true) return;
     final registry = _registry.target;
+    if (registry == null || registry._disposed) return;
+    // The list may be identical across accounts. A canceled swipe may
+    // already have adopted its source, so check before the attached fast path.
+    if (registry._isCurrentScope?.call() == false) {
+      registry.dispose();
+      return;
+    }
+    if (!canRecover || flight._source?.attached == true) return;
     final candidateRef = _candidate;
     final candidate = candidateRef?.target;
-    if (registry != null &&
-        !registry._disposed &&
-        candidate != null &&
+    if (candidate != null &&
         candidate.attached &&
         identical(candidate._registry, registry) &&
         candidate._identity == identity &&
@@ -1509,6 +1515,15 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
         // or return. A disappearing target still uses the existing fallback.
         _sourceWatch!.resolve();
         source = flight._source;
+        // The covered sliver may rebuild at the same instant Back starts.
+        // Retry before the first moving pose, never after leaving fullscreen.
+        if (source?.attached != true &&
+            _sourceWatch!.canRecover &&
+            animation.status == AnimationStatus.reverse &&
+            animation.value == 1 &&
+            !popGestureInProgress) {
+          _checked = false;
+        }
       }
       _origin = CardFlight._bounds(overlay, source, tracking: _owner.returning);
     } else if (animation.status == AnimationStatus.reverse &&

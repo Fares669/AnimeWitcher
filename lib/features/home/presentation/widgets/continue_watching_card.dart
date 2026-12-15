@@ -17,6 +17,8 @@ import 'package:animewitcher/core/utils/image_fallbacks.dart';
 import 'package:animewitcher/core/utils/layout_constants.dart';
 
 import '../../../../core/extensions/extension_manager.dart';
+import '../../../../shared/widgets/card_flight.dart'
+    show CardFlightSourceRegistry;
 import '../../../../shared/widgets/cards_wrapper.dart';
 import '../../../../shared/widgets/loading_dialog.dart';
 
@@ -34,10 +36,14 @@ class ContinueWatchingCard extends ConsumerStatefulWidget {
   final HistoryItem historyItem;
   final double width;
   final bool isLarge;
+  final CardFlightSourceRegistry? flightSourceRegistry;
+  final Object? flightSourceIdentity;
 
   const ContinueWatchingCard({
     super.key,
     required this.historyItem,
+    this.flightSourceRegistry,
+    this.flightSourceIdentity,
     this.width = 280,
     this.isLarge = false,
   });
@@ -307,6 +313,8 @@ class _ContinueWatchingCardState extends ConsumerState<ContinueWatchingCard> {
         secondaryTitle.trim().isNotEmpty && secondaryTitle.trim() != title;
     final hasEpisodeLabel = hasPrimaryLabel || hasSecondaryTitle;
     final card = CardsWrapper(
+      flightSourceRegistry: widget.flightSourceRegistry,
+      flightSourceIdentity: widget.flightSourceIdentity,
       onTap: () async {
         if (_isOpening || _showingActions) return;
         final route = ModalRoute.of(context);

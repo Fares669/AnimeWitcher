@@ -1,6 +1,8 @@
 import 'dart:io';
 import 'dart:ui' as ui;
 
+import 'package:animewitcher/core/account/account_providers.dart'
+    show accountDataRevisionProvider;
 import 'package:animewitcher/core/account/animewitcher_comment_models.dart'
     show animeWitcherNativeProviderId;
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
@@ -337,6 +339,242 @@ enum _SlotChange {
 }
 
 void main() {
+  // The feed can move the tapped episode beyond the live sliver before a
+  // covered Home page pauses its provider. Reconciliation then takes place in
+  // the first frame of Back, not necessarily before Navigator starts popping.
+  for (final interrupted in [false, true]) {
+    testWidgets('Home resume: remounted slot on Back, removed=$interrupted', (
+      t,
+    ) async {
+      final other = List.generate(22, (i) => _entry('قصة $i'));
+      final j = _Journey([_neighbor, _target, ...other]);
+      await j.mount(t);
+      final selected = _face(_title);
+      final original = t.renderObject<RenderOpacity>(selected);
+      await j.open(t);
+      await t.pump(const Duration(milliseconds: 60));
+      j.feed.publish([_neighbor, ...other, if (!interrupted) _target]);
+      await t.pump();
+      await t.pumpAndSettle();
+      expect(original.attached, isFalse);
+      expect(selected, findsNothing);
+
+      j.feed.publish([_updated, _neighbor, ...other]);
+      await t.binding.handlePopRoute();
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 8));
+      final live = t.renderObject<RenderOpacity>(selected);
+      expect(live, isNot(same(original)));
+      expect(live.opacity, interrupted ? 1 : 0);
+      expect(_clip(t), interrupted ? isNull : isNotNull);
+      await t.pump(const Duration(milliseconds: 240));
+      if (interrupted) {
+        expect(_clip(t), isNull);
+      } else {
+        final slot = t.getRect(selected);
+        expect((_clip(t)!.center - slot.center).distance, lessThan(0.2));
+        await _expectLanding(t, slot);
+      }
+      await t.pumpAndSettle();
+      expect(live.opacity, 1);
+      expect(find.byType(EpisodeWatchPage), findsNothing);
+    }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+  }
+
+  for (final missingAtTap in [true, false]) {
+    testWidgets('an evicted episode needs a tracking URL on both sides, '
+        'missingAtTap=$missingAtTap', (t) async {
+      final untracked = _entry(_title, tracking: '  ');
+      final other = List.generate(22, (i) => _entry('قصة $i'));
+      final j = _Journey([
+        _neighbor,
+        missingAtTap ? untracked : _target,
+        ...other,
+      ]);
+      await j.mount(t);
+      final selected = _face(_title);
+      final source = t.element(selected);
+      final old = t.renderObject<RenderOpacity>(selected);
+      // Isolate the real shelf's source binding from the network chooser
+      // that resolves playback when this bookmark has no tracking URL.
+      CardFlight.run(source, () {
+        Navigator.of(source)
+            .push(CardFlight.route<void>(builder: (_) => const Scaffold()));
+      });
+      await t.pumpAndSettle();
+      j.scroll.jumpTo(j.scroll.position.maxScrollExtent);
+      await t.pumpAndSettle();
+      expect(old.attached, isFalse);
+      j.feed.publish([
+        missingAtTap ? _updated : untracked,
+        _neighbor,
+        ...other,
+      ]);
+      j.scroll.jumpTo(0);
+      await t.pumpAndSettle();
+      await t.binding.handlePopRoute();
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 36));
+      expect(_clip(t), isNull);
+      expect(t.renderObject<RenderOpacity>(selected).opacity, 1);
+      await t.pumpAndSettle();
+    });
+  }
+
+  for (final progressOnly in [false, true]) {
+    testWidgets(
+      'Home resume: covered scroll eviction, progressOnly=$progressOnly',
+      (t) async {
+        final j = _Journey([
+          _neighbor,
+          _target,
+          for (var i = 0; i < 22; i++) _entry('قصة $i'),
+        ]);
+        await j.mount(t);
+        final scope = ProviderScope.containerOf(
+          t.element(find.byType(PagedRail)),
+          listen: false,
+        );
+        final selected = _face(_title);
+        final original = t.renderObject<RenderOpacity>(selected);
+        await j.open(t);
+        await t.pumpAndSettle();
+        j.scroll.jumpTo(j.scroll.position.maxScrollExtent);
+        await t.pumpAndSettle();
+        expect(original.attached, isFalse);
+        scope
+            .read(accountDataRevisionProvider.notifier)
+            .bump(progressOnly: progressOnly);
+        j.scroll.jumpTo(0);
+        await t.pumpAndSettle();
+        final live = t.renderObject<RenderOpacity>(selected);
+        expect(live, isNot(same(original)));
+        await t.binding.handlePopRoute();
+        await t.pump();
+        await t.pump(const Duration(milliseconds: 24));
+        expect(_clip(t), progressOnly ? isNotNull : isNull);
+        expect(live.opacity, progressOnly ? 0 : 1);
+        await t.pumpAndSettle();
+        expect(live.opacity, 1);
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+    );
+  }
+
+  for (final (name, initial, canRecover) in [
+    ('missing season', _entry(_title, season: null), true),
+    ('special season', _entry(_title, season: 0), false),
+    (
+      'special episode',
+      _entry(_title, episode: 0, tracking: _target.lastEpisodeUrl),
+      false,
+    ),
+  ]) {
+    testWidgets('Home resume: shared tracking URL, $name', (t) async {
+      final other = List.generate(22, (i) => _entry('قصة $i'));
+      final j = _Journey([_neighbor, initial, ...other]);
+      await j.mount(t);
+      final selected = _face(_title);
+      final original = t.renderObject<RenderOpacity>(selected);
+      await j.open(t);
+      await t.pump(const Duration(milliseconds: 60));
+      j.feed.publish([_neighbor, ...other, initial]);
+      await t.pump();
+      await t.pumpAndSettle();
+      expect(original.attached, isFalse);
+      j.feed.publish([_updated, _neighbor, ...other]);
+      await t.binding.handlePopRoute();
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 16));
+      final live = t.renderObject<RenderOpacity>(selected);
+      expect(live.opacity, canRecover ? 0 : 1);
+      expect(_clip(t), canRecover ? isNotNull : isNull);
+      await t.pumpAndSettle();
+      expect(live.opacity, 1);
+    }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+  }
+
+  for (final progressOnly in [false, true]) {
+    testWidgets(
+      'Home resume: revision after canceled rebind, progressOnly=$progressOnly',
+      (t) async {
+        final j = _Journey([
+          _neighbor,
+          _target,
+          for (var i = 0; i < 22; i++) _entry('قصة $i'),
+        ]);
+        await j.mount(t);
+        final scope = ProviderScope.containerOf(
+          t.element(find.byType(PagedRail)),
+          listen: false,
+        );
+        final selected = _face(_title);
+        final original = t.renderObject<RenderOpacity>(selected);
+        await j.open(t);
+        await t.pumpAndSettle();
+        j.scroll.jumpTo(j.scroll.position.maxScrollExtent);
+        await t.pumpAndSettle();
+        expect(original.attached, isFalse);
+        j.scroll.jumpTo(0);
+        await t.pumpAndSettle();
+        final live = t.renderObject<RenderOpacity>(selected);
+        final finger = await t.startGesture(const Offset(1, 370));
+        for (var i = 1; i <= 6; i++) {
+          await finger.moveBy(
+            const Offset(7, 0),
+            timeStamp: Duration(milliseconds: i * 20),
+          );
+          await t.pump(const Duration(milliseconds: 20));
+        }
+        expect(live.opacity, 0);
+        expect(_clip(t), isNotNull);
+        await finger.cancel(timeStamp: const Duration(milliseconds: 121));
+        await t.pumpAndSettle();
+        expect(live.opacity, 1);
+        scope
+            .read(accountDataRevisionProvider.notifier)
+            .bump(progressOnly: progressOnly);
+        await t.binding.handlePopRoute();
+        await t.pump();
+        await t.pump(const Duration(milliseconds: 24));
+        expect(live.opacity, progressOnly ? 0 : 1);
+        expect(_clip(t), progressOnly ? isNotNull : isNull);
+        await t.pumpAndSettle();
+        expect(live.opacity, 1);
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+    );
+  }
+
+  testWidgets('Home resume: do not pick up a slot halfway through Back', (
+    t,
+  ) async {
+    final j = _Journey([
+      _neighbor,
+      _target,
+      for (var i = 0; i < 22; i++) _entry('قصة $i'),
+    ]);
+    await j.mount(t);
+    final selected = _face(_title);
+    await j.open(t);
+    await t.pumpAndSettle();
+    j.scroll.jumpTo(j.scroll.position.maxScrollExtent);
+    await t.pumpAndSettle();
+    expect(selected, findsNothing);
+    await t.binding.handlePopRoute();
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 40));
+    expect(_clip(t), isNull);
+    j.scroll.jumpTo(0);
+    for (var i = 0; i < 10; ++i) {
+      await t.pump(const Duration(milliseconds: 16));
+      expect(_clip(t), isNull);
+      expect(t.renderObject<RenderOpacity>(selected).opacity, 1);
+    }
+    await t.pumpAndSettle();
+    expect(find.byType(EpisodeWatchPage), findsNothing);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
   for (final move in _SlotChange.values) {
     testWidgets('Home resume: track the same RTL slot during Back ($move)', (
       t,
