@@ -16,6 +16,7 @@ import 'package:animewitcher/core/services/notification_service.dart';
 import 'package:animewitcher/features/details/presentation/downloaded_file_provider.dart';
 import 'package:animewitcher/features/details/presentation/details_controller.dart';
 import 'package:animewitcher/features/details/presentation/playback_launcher.dart';
+import 'package:animewitcher/features/details/presentation/widgets/episode_action_chip.dart';
 import 'package:animewitcher/features/library/presentation/history_provider.dart';
 import 'package:animewitcher/features/home/presentation/widgets/continue_watching_card.dart';
 import 'package:animewitcher/core/services/download_v2/download_v2_models.dart';
@@ -419,6 +420,20 @@ class _WitanimeTestTransport implements WitanimeTransport {
   }
 }
 
+// Verify the user can tap the actual playback surface, not the callback's
+// identity: CardFlight intentionally wraps playback before it opens a route.
+Finder _downloadPlaybackSurface(String id) => find
+    .descendant(
+      of: find.byKey(ValueKey(id)),
+      matching: find.byElementPredicate((element) {
+        final widget = element.widget;
+        return widget is InkWell &&
+            widget.onTap != null &&
+            element.findAncestorWidgetOfExactType<EpisodeActionChip>() == null;
+      }),
+    )
+    .hitTestable();
+
 void main() {
   testWidgets(
     'Witanime reports unavailable playback without opening the site',
@@ -686,28 +701,12 @@ void main() {
           await pumpUntilFuture(tester, widget.future!, 'saved artwork lookup');
         }
       }
-      Finder playSurface(DownloadItem row) {
-        final card = find.byKey(ValueKey(row.id));
-        final onPlay = tester.widget<CompletedDownloadEpisodeCard>(card).onPlay;
-        final target = find
-            .descendant(
-              of: card,
-              matching: find.byWidgetPredicate(
-                (widget) =>
-                    widget is InkWell && identical(widget.onTap, onPlay),
-              ),
-            )
-            .hitTestable();
-        expect(target, findsOneWidget);
-        return target;
-      }
-
       final before = catalogues.map((catalogue) => catalogue.reads).toList();
-      await tester.tap(playSurface(rows.first));
+      await tester.tap(_downloadPlaybackSurface(rows.first.id));
       await tester.pump();
       expect(catalogues.first.reads - before.first, 1);
       expect(app.files.calls, 1);
-      await tester.tap(playSurface(rows.last));
+      await tester.tap(_downloadPlaybackSurface(rows.last.id));
       await tester.pump();
       expect(catalogues.last.reads, before.last);
       expect(app.files.calls, 1);
@@ -725,7 +724,7 @@ void main() {
 
       app.router.pop();
       await tester.pumpAndSettle();
-      await tester.tap(playSurface(rows.last));
+      await tester.tap(_downloadPlaybackSurface(rows.last.id));
       await tester.pumpAndSettle();
       expect(catalogues.last.reads - before.last, 1);
       expect(app.files.calls, 2);
@@ -1371,24 +1370,11 @@ void main() {
     return app;
   }
 
-  Finder archivePlayableItem(WidgetTester t, String id) {
-    final card = find.byKey(ValueKey(id));
-    final play = t.widget<CompletedDownloadEpisodeCard>(card).onPlay;
-    return find
-        .descendant(
-          of: card,
-          matching: find.byWidgetPredicate(
-            (w) => w is InkWell && identical(w.onTap, play),
-          ),
-        )
-        .hitTestable();
-  }
-
   testWidgets(
     'UI679 choosing a missing archived file explains and removes only its fake record',
     (t) async {
       final app = await mountArchiveFiles(t, Future.value(null));
-      await t.tap(archivePlayableItem(t, 'missing-saved-item'));
+      await t.tap(_downloadPlaybackSurface('missing-saved-item'));
       await t.pumpAndSettle();
       final downloads =
           app.container.read(downloadsProvider.notifier) as _Downloads;
@@ -1399,7 +1385,7 @@ void main() {
         app.notifications.messages.single,
         'الملف غير موجود على القرص. جارٍ إزالة السجل.',
       );
-      expect(archivePlayableItem(t, 'separate-saved-item'), findsOneWidget);
+      expect(_downloadPlaybackSurface('separate-saved-item'), findsOneWidget);
       await app.dispose(t);
     },
   );
@@ -1409,7 +1395,7 @@ void main() {
     (t) async {
       final pending = Completer<File?>();
       final app = await mountArchiveFiles(t, pending.future);
-      await t.tap(archivePlayableItem(t, 'missing-saved-item'));
+      await t.tap(_downloadPlaybackSurface('missing-saved-item'));
       await t.pump();
       expect(app.files.calls, 1);
       unawaited(app.router.push('/other'));
@@ -1503,7 +1489,7 @@ void main() {
     (t) async {
       final pending = Completer<File?>();
       final app = await mountArchiveFiles(t, pending.future);
-      await t.tap(archivePlayableItem(t, 'missing-saved-item'));
+      await t.tap(_downloadPlaybackSurface('missing-saved-item'));
       await t.pump();
       expect(app.files.calls, 1);
       pending.completeError(
@@ -1520,7 +1506,7 @@ void main() {
       );
       expect(downloads.removedIds, isEmpty);
       expect(app.pushes.count, 0);
-      expect(archivePlayableItem(t, 'missing-saved-item'), findsOneWidget);
+      expect(_downloadPlaybackSurface('missing-saved-item'), findsOneWidget);
       await app.dispose(t);
     },
   );
@@ -1530,7 +1516,7 @@ void main() {
     (t) async {
       final pending = Completer<File?>();
       final app = await mountArchiveFiles(t, pending.future);
-      await t.tap(archivePlayableItem(t, 'missing-saved-item'));
+      await t.tap(_downloadPlaybackSurface('missing-saved-item'));
       await t.pump();
       unawaited(app.router.push('/other'));
       await t.pumpAndSettle();
@@ -1583,7 +1569,7 @@ void main() {
           ),
         ],
       );
-      await t.tap(archivePlayableItem(t, 'archive-key-not-persisted'));
+      await t.tap(_downloadPlaybackSurface('archive-key-not-persisted'));
       await t.pumpAndSettle();
       final downloads =
           app.container.read(downloadsProvider.notifier) as _Downloads;
@@ -1595,7 +1581,7 @@ void main() {
         'تعذّر فتح الملف المحفوظ. حاول مجددًا.',
       );
       expect(
-        archivePlayableItem(t, 'archive-key-not-persisted'),
+        _downloadPlaybackSurface('archive-key-not-persisted'),
         findsOneWidget,
       );
       await app.dispose(t);
@@ -1612,7 +1598,7 @@ void main() {
         rows: [archiveIdentityRow('archive-no-episode-info', null, tracking)],
         requireArchiveLookup: tracking,
       );
-      await t.tap(archivePlayableItem(t, 'archive-no-episode-info'));
+      await t.tap(_downloadPlaybackSurface('archive-no-episode-info'));
       await t.pumpAndSettle();
       expect(app.files.archiveLookupUrls, [tracking]);
       expect(
@@ -1642,7 +1628,7 @@ void main() {
         ],
         requireArchiveLookup: tracking,
       );
-      await t.tap(archivePlayableItem(t, 'archive-migrated-key'));
+      await t.tap(_downloadPlaybackSurface('archive-migrated-key'));
       await t.pumpAndSettle();
       expect(app.files.archiveLookupUrls, [tracking]);
       expect(app.opened?.episode?.name, actualEpisode.name);

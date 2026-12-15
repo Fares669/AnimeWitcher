@@ -199,14 +199,20 @@ Future<void> _flush() async {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  for (final scenario in ['canonical', 'legacy', 'rejected']) {
+  for (final scenario in [
+    'canonical',
+    'missing canonical category',
+    'legacy favorite',
+    'rejected',
+  ]) {
     test('native details and membership page request ($scenario)', () async {
-      final legacy = scenario == 'legacy';
+      final missingCategory = scenario == 'missing canonical category';
+      final legacyFavorite = scenario == 'legacy favorite';
       final rejected = scenario == 'rejected';
       final storage = _Storage();
       final requests = <RequestOptions>[];
-      final legacyReply = Completer<void>();
-      final legacyStarted = Completer<void>();
+      final favoriteReply = Completer<void>();
+      final favoriteStarted = Completer<RequestOptions>();
       final firestoreDio = Dio();
       firestoreDio.interceptors.add(
         InterceptorsWrapper(
@@ -247,7 +253,7 @@ void main() {
                         },
                       },
                     },
-                    if (legacy)
+                    if (missingCategory)
                       {'missing': names[1]}
                     else
                       {
@@ -258,14 +264,17 @@ void main() {
                           },
                         },
                       },
-                    {
-                      'found': {
-                        'name': names[2],
-                        'fields': {
-                          'anime_doc_id': {'stringValue': 'show'},
+                    if (legacyFavorite)
+                      {'missing': names[2]}
+                    else
+                      {
+                        'found': {
+                          'name': names[2],
+                          'fields': {
+                            'anime_doc_id': {'stringValue': 'show'},
+                          },
                         },
                       },
-                    },
                   ].reversed.map(jsonEncode).join('\n'),
                 ),
               );
@@ -283,8 +292,17 @@ void main() {
                 ),
               );
             } else {
-              legacyStarted.complete();
-              await legacyReply.future;
+              if (!legacyFavorite || !request.path.endsWith(':runQuery')) {
+                handler.reject(
+                  DioException(
+                    requestOptions: request,
+                    error: StateError('Unexpected membership lookup'),
+                  ),
+                );
+                return;
+              }
+              favoriteStarted.complete(request);
+              await favoriteReply.future;
               handler.resolve(
                 Response<dynamic>(
                   requestOptions: request,
@@ -292,9 +310,9 @@ void main() {
                   data: [
                     {
                       'document': {
-                        'name': 'projects/animewitcher-1c66d/databases/(default)/documents/users/profile/user_anime/legacy',
+                        'name': 'projects/animewitcher-1c66d/databases/(default)/documents/users/profile/fav_anime/legacy',
                         'fields': {
-                          'type': {'stringValue': 'completed'},
+                          'anime_doc_id': {'stringValue': 'anime_list/show'},
                         },
                       },
                     },
@@ -366,8 +384,9 @@ void main() {
       });
       addTearDown(subscription.close);
       final controller = container.read(details.notifier);
-      final membership = controller.prepareAnimePageRead(item);
-      expect(membership, isNotNull);
+      final read = controller.prepareAnimePageRead(item);
+      expect(read, isNotNull);
+      final membership = read!.membership;
       await controller.loadDetails(item);
       final state = await rendered.future.timeout(const Duration(seconds: 2));
       expect(
@@ -375,10 +394,37 @@ void main() {
         'Server title',
         reason: '${state.details}',
       );
-      if (legacy) {
-        await legacyStarted.future.timeout(const Duration(seconds: 2));
-      } else {
-        await membership;
+      final expectedCategory = missingCategory
+          ? null
+          : LibraryCategory.completed;
+      try {
+        expect(await read.category.timeout(const Duration(seconds: 2)), (
+          category: expectedCategory,
+        ));
+        if (legacyFavorite) {
+          final queryRequest = await favoriteStarted.future.timeout(
+            const Duration(seconds: 2),
+          );
+          var membershipResolved = false;
+          unawaited(membership.then((_) => membershipResolved = true));
+          await _flush();
+          expect(
+            membershipResolved,
+            isFalse,
+            reason: 'Category is available while the favorite query is held.',
+          );
+          expect(queryRequest.path, endsWith('/users/profile:runQuery'));
+          final query = (queryRequest.data as Map)['structuredQuery'] as Map;
+          expect(query['from'], [
+            {'collectionId': 'fav_anime'},
+          ]);
+          final filter = (query['where'] as Map)['fieldFilter'] as Map;
+          expect(filter['field'], {'fieldPath': 'anime_doc_id'});
+        } else {
+          await membership.timeout(const Duration(seconds: 2));
+        }
+      } finally {
+        favoriteReply.complete();
       }
       if (rejected) {
         expect(
@@ -400,13 +446,9 @@ void main() {
         endsWith('/users/profile/user_anime/show'),
         endsWith('/users/profile/fav_anime/show'),
       ]);
-      expect(requests, hasLength(rejected ? 3 : (legacy ? 2 : 1)));
-      if (legacy) {
-        expect(requests.last.path, endsWith('/users/profile:runQuery'));
-        legacyReply.complete();
-      }
-      expect(await membership, (
-        category: LibraryCategory.completed,
+      expect(requests, hasLength(rejected ? 3 : (legacyFavorite ? 2 : 1)));
+      expect(await membership.timeout(const Duration(seconds: 2)), (
+        category: expectedCategory,
         favorite: true,
       ));
     });
