@@ -20,6 +20,7 @@ import '../../../core/utils/layout_constants.dart';
 import '../../../core/utils/window_controls_inset.dart';
 import '../../../core/providers/anime_data_source_settings_provider.dart';
 import '../../../core/providers/display_fps_provider.dart';
+import '../../../core/providers/interface_effects_provider.dart';
 import '../../../core/theme/theme_provider.dart';
 
 import 'widgets/settings_widgets.dart';
@@ -329,6 +330,46 @@ class _SettingsSectionView extends ConsumerWidget {
               value: rowRef.watch(displayFpsProvider),
               onChanged: (enabled) =>
                   rowRef.read(displayFpsProvider.notifier).setEnabled(enabled),
+            ),
+          ),
+          Consumer(
+            builder: (context, rowRef, _) => SettingsToggleTile(
+              key: const ValueKey('settings-interface-blur'),
+              icon: Icons.blur_on_rounded,
+              title: appText(
+                context,
+                english: 'Interface blur',
+                arabic: 'تمويه الواجهة',
+              ),
+              subtitle: appText(
+                context,
+                english: 'Progressive header blur and tint, and bottom bar blur.',
+                arabic: 'التمويه المتدرج والتعتيم العلوي وتمويه الشريط السفلي.',
+              ),
+              value: rowRef.watch(interfaceBlurProvider),
+              onChanged: (enabled) => rowRef
+                  .read(interfaceBlurProvider.notifier)
+                  .setEnabled(enabled),
+            ),
+          ),
+          Consumer(
+            builder: (context, rowRef, _) => SettingsToggleTile(
+              key: const ValueKey('settings-card-flight-animations'),
+              icon: Icons.animation_rounded,
+              title: appText(
+                context,
+                english: 'Card opening and closing animations',
+                arabic: 'حركة فتح وإغلاق البطاقات',
+              ),
+              subtitle: appText(
+                context,
+                english: 'Animate CardFlight navigation to and from cards.',
+                arabic: 'تشغيل حركة الانتقال عند فتح البطاقات والرجوع منها.',
+              ),
+              value: rowRef.watch(cardFlightAnimationsProvider),
+              onChanged: (enabled) => rowRef
+                  .read(cardFlightAnimationsProvider.notifier)
+                  .setEnabled(enabled),
             ),
           ),
           SettingsTile(

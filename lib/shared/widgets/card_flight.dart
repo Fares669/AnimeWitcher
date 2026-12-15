@@ -7,6 +7,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart';
 import 'package:flutter/rendering.dart';
 
+import 'interface_effects_scope.dart';
+
 /// Opt-in source recovery for one surviving shelf. The shelf owns this
 /// registry; only running flights register, never an inventory of idle cards.
 class CardFlightSourceRegistry {
@@ -648,11 +650,12 @@ class CardFlight {
     final box = context.mounted ? context.findRenderObject() : null;
     if (box is! RenderBox || !box.attached || !box.hasSize) return action();
     final reduced =
-        context
-            .getInheritedWidgetOfExactType<MediaQuery>()
-            ?.data
-            .disableAnimations ??
-        false;
+        !InterfaceEffectsScope.cardFlightEnabledOf(context) ||
+        (context
+                .getInheritedWidgetOfExactType<MediaQuery>()
+                ?.data
+                .disableAnimations ??
+            false);
     final launch = _Launch(CardFlight._(_originOf(box), identity, reduced));
     return runZoned(action, zoneValues: {CardFlight: launch});
   }

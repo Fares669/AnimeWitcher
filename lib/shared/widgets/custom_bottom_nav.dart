@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:animewitcher/core/navigation/taskbar_destination.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/shared/widgets/app_side_menu.dart';
+import 'interface_effects_scope.dart';
 
 class CustomBottomNavBar extends StatelessWidget {
   final int currentBranchIndex;
@@ -56,6 +57,7 @@ class CustomBottomNavBar extends StatelessWidget {
         ),
       );
     }
+    final blurEnabled = InterfaceEffectsScope.blurEnabledOf(context);
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
     final isDark = theme.brightness == Brightness.dark;
@@ -158,15 +160,15 @@ class CustomBottomNavBar extends StatelessWidget {
               child: ClipRRect(
                 borderRadius: BorderRadius.circular(height / 2),
                 child: BackdropFilter(
+                  enabled: blurEnabled,
                   filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
                   child: _DrawerDock(
                     slide: AppSideMenuScope.maybeOf(context)?.slide,
                     child: ColoredBox(
-                      // Matches the home search bar's fill. It sits over
-                      // artwork, so it leans on the blur behind it rather
-                      // than on being opaque.
+                      // Keep the original glass fill when enabled; use the
+                      // same theme color, opaque, for readable unblurred tabs.
                       color: colorScheme.surfaceContainerHighest.withValues(
-                        alpha: 0.5,
+                        alpha: blurEnabled ? 0.5 : 1,
                       ),
                       child: Stack(
                         fit: StackFit.expand,

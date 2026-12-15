@@ -9,6 +9,7 @@ import 'package:flutter/services.dart' show SystemUiOverlayStyle;
 import '../../core/utils/window_controls_inset.dart';
 import 'app_back_button.dart';
 import 'apple_liquid_glass.dart';
+import 'interface_effects_scope.dart';
 
 /// The back button stays above the artwork; page actions scroll with the title.
 PreferredSizeWidget buildDesktopArtworkBackBar(BuildContext context) {
@@ -173,7 +174,11 @@ class _AppProgressiveHeaderBackdropState
 
   @override
   Widget build(BuildContext context) {
-    if (widget.maxSigma <= 0) return const SizedBox.expand();
+    // The master switch removes both the backdrop filter and its tint.
+    // Do not just hide the output of a live filter.
+    if (!InterfaceEffectsScope.blurEnabledOf(context) || widget.maxSigma <= 0) {
+      return const SizedBox.expand();
+    }
 
     final foreground =
         widget.foregroundColor ?? Theme.of(context).colorScheme.onSurface;
