@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:ffi' show Abi;
 import 'dart:io';
 
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
@@ -111,6 +112,7 @@ Future<(_Player, _PendingFiles, List<Episode>)> _openOfflineDrawerRoute(
   WidgetTester t, {
   Size size = const Size(760, 420),
   double scale = 1.4,
+  Locale locale = const Locale('ar'),
 }) async {
   t.view.devicePixelRatio = 1;
   t.view.physicalSize = size;
@@ -162,7 +164,7 @@ Future<(_Player, _PendingFiles, List<Episode>)> _openOfflineDrawerRoute(
     UncontrolledProviderScope(
       container: container,
       child: MaterialApp(
-        locale: const Locale('ar'),
+        locale: locale,
         supportedLocales: AppLocalizations.supportedLocales,
         localizationsDelegates: AppLocalizations.localizationsDelegates,
         theme: ThemeData(fontFamily: font, brightness: Brightness.dark),
@@ -314,11 +316,71 @@ void registerOfflineDrawerLayoutTests() {
       expect((files.requests.length, player.startedEpisodes.length), (0, 0));
     },
   );
+  for (final (locale, title) in const [
+    (Locale('ar'), 'الحلقات'),
+    (Locale('en'), 'Episodes'),
+  ]) {
+    testWidgets('${locale.languageCode} 175% drawer stays legible and usable', (
+      t,
+    ) async {
+      final (player, files, episodes) = await _openOfflineDrawerRoute(
+        t,
+        size: const Size(375, 620),
+        scale: 1.75,
+        locale: locale,
+      );
+      final panel = find.byType(PlayerEpisodesPanel);
+      final panelBounds = t.getRect(panel);
+      final heading = find.text(title).hitTestable();
+      final episodeName = find.text(episodes.first.name).hitTestable();
+      final close = find
+          .byTooltip(
+            MaterialLocalizations.of(t.element(panel)).closeButtonTooltip,
+          )
+          .hitTestable();
+
+      expect(panelBounds, const Rect.fromLTRB(48, 0, 375, 620));
+      expect(heading, findsOneWidget);
+      expect(episodeName, findsOneWidget);
+      for (final label in [heading, episodeName]) {
+        expect(
+          t.renderObject<RenderParagraph>(label).didExceedMaxLines,
+          isFalse,
+        );
+        final labelBounds = t.getRect(label);
+        expect(labelBounds.left, greaterThanOrEqualTo(panelBounds.left));
+        expect(labelBounds.right, lessThanOrEqualTo(panelBounds.right));
+      }
+      expect(close, findsOneWidget);
+      expect(t.getSize(close).shortestSide, greaterThanOrEqualTo(48));
+      expect(
+        t.getRect(close).right,
+        lessThanOrEqualTo(t.getRect(heading).left),
+      );
+      expect(t.getRect(heading).bottom, lessThan(t.getRect(episodeName).top));
+
+      await t.tap(close);
+      await t.pumpAndSettle();
+      expect(
+        find.byKey(const Key('open-local-list')).hitTestable(),
+        findsOneWidget,
+      );
+      expect(files.requests, isEmpty);
+      expect(player.startedEpisodes, isEmpty);
+      expect(t.takeException(), isNull);
+    });
+  }
   testWidgets('Arabic large-type offline episode drawer golden', (t) async {
     await _openOfflineDrawerRoute(t, size: const Size(375, 620), scale: 1.75);
+    // Flutter's Linux x64 and arm64 rasterizers differ by up to 2 RGB levels
+    // in the two outermost columns of the decorative right border. The rest
+    // of the frame is identical. Keep a strict full-frame reference for each.
+    final golden = Abi.current() == Abi.linuxX64
+        ? 'goldens/offline_drawer_ar_175_linux_x64.png'
+        : 'goldens/offline_drawer_ar_175.png';
     await expectLater(
       find.byKey(const Key('player-route-frame')),
-      matchesGoldenFile('goldens/offline_drawer_ar_175.png'),
+      matchesGoldenFile(golden),
     );
     expect(t.takeException(), isNull);
   }, skip: !Platform.isLinux);
