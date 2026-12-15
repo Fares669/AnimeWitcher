@@ -363,8 +363,8 @@ class _SettingsSectionView extends ConsumerWidget {
               ),
               subtitle: appText(
                 context,
-                english: 'Animate CardFlight navigation to and from cards.',
-                arabic: 'تشغيل حركة الانتقال عند فتح البطاقات والرجوع منها.',
+                english: 'Use CardFlight instead of the standard page transition.',
+                arabic: 'استخدام حركة البطاقات بدل حركة انتقال الصفحات العادية.',
               ),
               value: rowRef.watch(cardFlightAnimationsProvider),
               onChanged: (enabled) => rowRef

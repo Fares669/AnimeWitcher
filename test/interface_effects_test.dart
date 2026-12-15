@@ -1,6 +1,7 @@
 import 'package:animewitcher/core/navigation/taskbar_destination.dart';
 import 'package:animewitcher/core/providers/interface_effects_provider.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
+import 'package:animewitcher/core/theme/app_theme.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/shared/widgets/app_page_header.dart';
 import 'package:animewitcher/shared/widgets/card_flight.dart';
@@ -39,7 +40,7 @@ void main() {
     expect(reopened.read(cardFlightAnimationsProvider), isFalse);
   });
 
-  testWidgets('blur switch removes header tint and filtering and bypasses dock', (
+  testWidgets('blur switch uses an opaque theme header and bypasses dock blur', (
     tester,
   ) async {
     final container = ProviderContainer(
@@ -53,6 +54,7 @@ void main() {
         container: container,
         child: MaterialApp(
           locale: const Locale('en'),
+          theme: ThemeData(scaffoldBackgroundColor: const Color(0xFF102030)),
           localizationsDelegates: AppLocalizations.localizationsDelegates,
           supportedLocales: AppLocalizations.supportedLocales,
           builder: (_, child) => InterfaceEffectsScope(child: child!),
@@ -94,6 +96,15 @@ void main() {
     await container.read(interfaceBlurProvider.notifier).setEnabled(false);
     await tester.pumpAndSettle();
     expect(tint, findsNothing);
+    final background = find.descendant(
+      of: header,
+      matching: find.byWidgetPredicate(
+        (widget) =>
+            widget is ColoredBox && widget.color == const Color(0xFF102030),
+      ),
+    );
+    expect(background, findsOneWidget);
+    expect(tester.getRect(background), tester.getRect(header));
     expect(
       find.descendant(of: header, matching: find.byType(BackdropFilter)),
       findsNothing,
@@ -109,7 +120,7 @@ void main() {
     expect(tester.widget<BackdropFilter>(dock).enabled, isTrue);
   });
 
-  testWidgets('CardFlight opens and closes without animation when disabled', (
+  testWidgets('disabled CardFlight uses the original iOS page slide', (
     tester,
   ) async {
     final container = ProviderContainer(
@@ -129,6 +140,10 @@ void main() {
       UncontrolledProviderScope(
         container: container,
         child: MaterialApp(
+          theme: AppTheme.createDarkTheme(null),
+          locale: const Locale('ar'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
           builder: (_, child) => InterfaceEffectsScope(child: child!),
           home: Scaffold(
             body: Center(
@@ -158,12 +173,21 @@ void main() {
     );
     await tester.tap(find.byKey(source));
     await tester.pump();
-    expect(route.transitionDuration, Duration.zero);
-    expect(route.reverseTransitionDuration, Duration.zero);
-    expect(route.animation!.isCompleted, isTrue);
+    expect(CardFlight.isFlightRoute(route), isFalse);
+    expect(route.transitionDuration, isNot(Duration.zero));
+    expect(route.reverseTransitionDuration, isNot(Duration.zero));
     expect(CardFlight.isAnimating.value, isFalse);
-    expect(find.byKey(page), findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 80));
+    final movingLeft = tester.getTopLeft(find.byKey(page)).dx;
+    expect(movingLeft, greaterThan(0));
+    await tester.pumpAndSettle();
+    expect(tester.getTopLeft(find.byKey(page)).dx, closeTo(0, 0.1));
+
     await tester.binding.handlePopRoute();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 80));
+    expect(tester.getTopLeft(find.byKey(page)).dx, greaterThan(0));
+    expect(CardFlight.isAnimating.value, isFalse);
     await tester.pumpAndSettle();
     expect(find.byKey(page), findsNothing);
     expect(find.byKey(source), findsOneWidget);
@@ -175,6 +199,7 @@ void main() {
     await tester.pump();
     await tester.tap(find.byKey(source));
     await tester.pump();
+    expect(CardFlight.isFlightRoute(route), isTrue);
     expect(route.transitionDuration, isNot(Duration.zero));
     expect(route.reverseTransitionDuration, isNot(Duration.zero));
     expect(CardFlight.isAnimating.value, isTrue);
@@ -182,5 +207,5 @@ void main() {
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
     expect(CardFlight.isAnimating.value, isFalse);
-  });
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 }

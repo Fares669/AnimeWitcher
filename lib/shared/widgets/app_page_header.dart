@@ -174,11 +174,18 @@ class _AppProgressiveHeaderBackdropState
 
   @override
   Widget build(BuildContext context) {
-    // The master switch removes both the backdrop filter and its tint.
-    // Do not just hide the output of a live filter.
-    if (!InterfaceEffectsScope.blurEnabledOf(context) || widget.maxSigma <= 0) {
-      return const SizedBox.expand();
+    // When the effects are off, keep the same opaque background as the
+    // page. This covers the full existing header (including the status bar)
+    // without filtering or drawing a gradient over the scrolling artwork.
+    if (!InterfaceEffectsScope.blurEnabledOf(context)) {
+      return IgnorePointer(
+        child: ColoredBox(
+          color: Theme.of(context).scaffoldBackgroundColor,
+          child: const SizedBox.expand(),
+        ),
+      );
     }
+    if (widget.maxSigma <= 0) return const SizedBox.expand();
 
     final foreground =
         widget.foregroundColor ?? Theme.of(context).colorScheme.onSurface;

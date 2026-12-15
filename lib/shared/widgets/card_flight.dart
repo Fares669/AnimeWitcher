@@ -647,15 +647,20 @@ class CardFlight {
     T Function() action, {
     Object? identity,
   }) {
+    // With CardFlight disabled, use the app's original themed page route
+    // (the fixed-LTR Cupertino slide on iOS). Do not carry a card origin
+    // into the push or confuse this preference with system reduced motion.
+    if (context.mounted && !InterfaceEffectsScope.cardFlightEnabledOf(context)) {
+      return runZoned(action, zoneValues: {CardFlight: null});
+    }
     final box = context.mounted ? context.findRenderObject() : null;
     if (box is! RenderBox || !box.attached || !box.hasSize) return action();
     final reduced =
-        !InterfaceEffectsScope.cardFlightEnabledOf(context) ||
-        (context
-                .getInheritedWidgetOfExactType<MediaQuery>()
-                ?.data
-                .disableAnimations ??
-            false);
+        context
+            .getInheritedWidgetOfExactType<MediaQuery>()
+            ?.data
+            .disableAnimations ??
+        false;
     final launch = _Launch(CardFlight._(_originOf(box), identity, reduced));
     return runZoned(action, zoneValues: {CardFlight: launch});
   }
