@@ -422,6 +422,9 @@ void main() {
     'reader chapter transition reference image: Arabic 320 x 680 at 200 percent',
     (t) async {
       await scene(t, completion(onContinue: () {}));
+      final heading = find.text('نهاية الفصل');
+      final ink = t.renderObject<RenderParagraph>(heading).text.style?.color;
+      expect(ink, Theme.of(t.element(heading)).colorScheme.onSurface);
       await expectLater(
         find.byKey(shotKey),
         matchesGoldenFile('goldens/chapter_transition_ar_320_200.png'),

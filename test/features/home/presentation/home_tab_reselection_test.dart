@@ -309,7 +309,7 @@ void main() {
         history.pending!.complete();
         await failedPull;
         await tester.pump();
-        expect(find.text('تعذر تحديث الصفحة. حاول مرة أخرى.'), findsOneWidget);
+        expect(find.text('Unable to refresh. Try again.'), findsOneWidget);
         expect(data.calls, 3);
         data.pending = Completer<void>();
         history.pending = Completer<void>();

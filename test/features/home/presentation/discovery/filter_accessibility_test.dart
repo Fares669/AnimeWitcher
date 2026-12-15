@@ -287,6 +287,9 @@ void main() {
     t,
   ) async {
     await surface(t, scale: 2, categories: true, shippingDomains: true);
+    final heading = find.text('فلاتر البحث');
+    final ink = t.renderObject<RenderParagraph>(heading).text.style?.color;
+    expect(ink, Theme.of(t.element(heading)).colorScheme.onSurface);
     await expectLater(
       find.byKey(cap),
       matchesGoldenFile('goldens/filters_ar_large.png'),

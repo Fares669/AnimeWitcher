@@ -264,8 +264,8 @@ void main() {
           ('عربي', TextDirection.rtl, true),
           ('  ', TextDirection.rtl, false),
           ('', TextDirection.rtl, false),
-          ('新', TextDirection.rtl, false),
-          ('日本', TextDirection.rtl, true),
+          ('新', TextDirection.ltr, false),
+          ('日本', TextDirection.ltr, true),
         ]) {
           await tester.enterText(field, query);
           await tester.pump();
@@ -312,7 +312,7 @@ void main() {
         );
         expect(previewPixels, isNot(initialPixels));
 
-        // A locale change still propagates, including neutral field input.
+        // A locale change still propagates, while Japanese keeps its LTR script.
         appearance.value = (
           locale: const Locale('ar', 'JO'),
           brightness: Brightness.dark,
@@ -327,7 +327,7 @@ void main() {
         expect(Theme.of(tester.element(search)).brightness, Brightness.dark);
         expect(
           tester.widget<TextField>(field).textDirection,
-          TextDirection.rtl,
+          TextDirection.ltr,
         );
         expect(preview, findsOneWidget);
 
@@ -348,12 +348,29 @@ void main() {
         expect(position.pixels, 66);
         expect(provider.committed, [(_commit, 0)]);
 
-        if (phone) {
-          await tester.tap(find.byKey(_committedBackKey));
-        } else {
-          await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        Future<void> goBack() async {
+          if (phone) {
+            await tester.tap(find.byKey(_committedBackKey));
+          } else {
+            await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+          }
+          await tester.pump(const Duration(milliseconds: 200));
         }
-        await tester.pump(const Duration(milliseconds: 200));
+
+        // First Back/Escape dismisses the draft, not the committed results.
+        await goBack();
+        expect(tester.widget<TextField>(field).controller!.text, _commit);
+        expect(container.read(searchQueryProvider), _commit);
+        expect(preview, findsNothing);
+        expect(
+          tester.widget<SearchResultSection>(section).results,
+          same(committedItems),
+        );
+        expect(position.pixels, 66);
+        expect(provider.committed, [(_commit, 0)]);
+
+        // A second Back with no draft returns to the Search start page.
+        await goBack();
         expect(tester.widget<TextField>(field).controller!.text, isEmpty);
         expect(container.read(searchQueryProvider), isEmpty);
         expect(preview, findsNothing);

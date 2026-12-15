@@ -52,12 +52,7 @@ void main() {
     for (final (index, chip) in chips.indexed) {
       expect((chip.label as Text).data, recents[index]);
       expect(chip.backgroundColor, color);
-      expect(
-        chip.shape,
-        const RoundedRectangleBorder(
-          borderRadius: BorderRadius.all(Radius.circular(99)),
-        ),
-      );
+      expect(chip.shape, const StadiumBorder());
     }
     await tester.tap(find.text(recents.first).hitTestable());
     expect(ran, recents.first);

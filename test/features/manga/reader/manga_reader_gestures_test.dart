@@ -10,6 +10,7 @@ import 'package:animewitcher/core/extensions/extension_manager.dart';
 import 'package:animewitcher/core/storage/manga_reading_repository.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/core/theme/app_theme.dart';
+import 'package:animewitcher/features/library/presentation/downloads_provider.dart';
 import 'package:animewitcher/features/manga/reader/manga_reader_screen.dart';
 import 'package:animewitcher/features/manga/reader/manga_reader_settings.dart';
 import 'package:animewitcher/features/manga/reader/manga_reader_settings_provider.dart';
@@ -31,6 +32,11 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:visibility_detector/visibility_detector.dart';
+
+final class _NoOtherDownloadedChapters extends DownloadsNotifier {
+  @override
+  Future<List<DownloadItem>> build() async => const [];
+}
 
 final class _Provider extends AnimeWitcherProvider {
   _Provider({this.id = 'test.reader.gestures', this.onRequest});
@@ -241,6 +247,7 @@ Future<ProviderContainer> _pumpReader(
   await tester.pumpWidget(
     ProviderScope(
       overrides: [
+        downloadsProvider.overrideWith(_NoOtherDownloadedChapters.new),
         extensionManagerProvider.overrideWith(() => _Manager(providers)),
         mangaReadingRepositoryProvider.overrideWithValue(
           MangaReadingRepository(progressStorage ?? _Storage()),

@@ -180,13 +180,16 @@ void main() {
       }
     }
 
-    // One ordinary body interval with backend samples every 200ms. Include
-    // the initial lookup in the work count; the first tick establishes it.
-    for (var i = 0; i < 1200; i++) {
+    // Binding may inspect the cached initial position. The first incoming
+    // sample crosses a boundary, so establish the body interval separately.
+    final beforeFirst = segments.reads;
+    await move(100000, null);
+    expect(segments.reads - beforeFirst, segments.length);
+    final bodyReads = segments.reads;
+    for (var i = 1; i < 1200; i++) {
       positions.add(Duration(milliseconds: 100000 + 200 * i));
     }
-    debugPrint('PLAYBACK0835_SEGMENT_READS ${segments.reads}');
-    expect(segments.reads, 3);
+    expect(segments.reads, bodyReads, reason: 'Stable ticks must not scan');
 
     await move(10000, SkipType.recap);
     await move(19999, SkipType.recap);

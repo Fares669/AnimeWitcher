@@ -19,6 +19,7 @@ import 'package:animewitcher/features/characters/presentation/character_details_
 import 'package:animewitcher/features/characters/presentation/character_portrait_image.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/shared/widgets/apple_liquid_glass.dart';
+import 'package:animewitcher/shared/widgets/card_flight.dart';
 import 'package:animewitcher/shared/widgets/thumbnail_error_placeholder.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:crypto/crypto.dart';
@@ -498,22 +499,23 @@ void main() {
       expect(renamed.portrait, isNot(same(replacement.portrait)));
       expect(photos.requests, hasLength(afterReplacement));
 
-      // The production route owns its Hero controller. Mid-pop, an unparented
-      // portrait in the navigator overlay is the shuttle rather than either Hero.
+      // The tapped cast card now owns the route's CardFlight, rather
+      // than launching a separate portrait Hero shuttle over the handoff.
       final activeState = tester.state<State>(_screen);
       final nav = tester.state<NavigatorState>(find.byType(Navigator));
+      expect(
+        CardFlight.isFlightRoute(ModalRoute.of(activeState.context)),
+        isTrue,
+      );
+      final flightClip = find.byKey(const ValueKey('card-flight-clip'));
       nav.pop();
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 100));
-      expect(
-        find
-            .byType(CharacterPortraitImage)
-            .evaluate()
-            .where((e) => e.findAncestorWidgetOfExactType<Hero>() == null),
-        isNotEmpty,
-      );
+      expect(flightClip, findsOneWidget);
+      expect(castCard.hitTestable(), findsNothing);
       await _pulse(tester, 34);
       expect(activeState.mounted, isFalse);
+      expect(flightClip, findsNothing);
       expect(castCard.hitTestable(), findsOneWidget);
 
       // No character hero is retained across a route pop. A fresh route with a

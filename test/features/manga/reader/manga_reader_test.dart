@@ -1278,6 +1278,7 @@ void main() {
       await tester.pumpWidget(
         ProviderScope(
           overrides: [
+            downloadsProvider.overrideWith(_NoOtherDownloadedChapters.new),
             extensionManagerProvider.overrideWith(
               () => _ReaderManager(provider),
             ),
