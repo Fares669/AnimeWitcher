@@ -1184,12 +1184,22 @@ class PlayerController extends Notifier<PlayerState> {
         final progressUrl = _currentProgressUrl;
         _episode = updated.firstWhereOrNull((row) => row.url == progressUrl);
       } else {
-        _episode =
-            updated.firstWhereOrNull((row) => samePlaybackEpisode(row, active)) ??
-            (active.dubStatus == DubStatus.none
-                ? updated.firstWhereOrNull((row) => row == active)
-                : null) ??
-            active;
+        final activeUrl = active.url;
+        Episode? replacement;
+        for (final row in updated) {
+          if (row.runtimeType != active.runtimeType ||
+              row.season != active.season ||
+              row.episode != active.episode ||
+              row.url != activeUrl) {
+            continue;
+          }
+          if (row.dubStatus == active.dubStatus) {
+            replacement = row;
+            break;
+          }
+          if (active.dubStatus == DubStatus.none) replacement ??= row;
+        }
+        _episode = replacement ?? active;
       }
       // Item/episode equality omits artwork; an actual new list notifies
       // the drawer, but an unchanged metadata response has nothing to publish.
@@ -1203,8 +1213,11 @@ class PlayerController extends Notifier<PlayerState> {
         final fetched = await provider.getEpisodes(url);
         if (!isCurrent() || fetched.isEmpty) return;
         Map<String, Episode>? saved;
-        final merged = <(Episode, DubStatus), Episode>{};
+        // Keep Episode equality and the edition dimension, but cache the
+        // fields so repeated hash lookups do not reread each URL.
+        final merged = <(Type, String, int, int, DubStatus), Episode>{};
         for (final episode in fetched) {
+          final episodeUrl = episode.url;
           String? fallback;
           if (episode.posterUrl == null) {
             // A complete artwork response does not need a second map of the
@@ -1212,20 +1225,33 @@ class PlayerController extends Notifier<PlayerState> {
             final savedByUrl = saved ??= {
               for (final previous in episodes) previous.url: previous,
             };
-            fallback = savedByUrl[episode.url]?.posterUrl;
+            fallback = savedByUrl[episodeUrl]?.posterUrl;
           }
           // The provider already supplies an immutable episode object.
           // Only a missing poster needs a replacement.
-          merged[(episode, episode.dubStatus)] = fallback == null
+          merged[(
+            episode.runtimeType,
+            episodeUrl,
+            episode.season,
+            episode.episode,
+            episode.dubStatus,
+          )] = fallback == null
               ? episode
               : episode.copyWith(posterUrl: fallback);
         }
         // Keep saved editions that the server no longer lists. An untagged
         // history hint for a fetched episode is replaced by its catalog entry.
-        Set<Episode>? fetchedIdentities;
+        Set<(Type, String, int, int)>? fetchedIdentities;
         Episode? resolvedHint;
         for (final episode in episodes) {
-          final key = (episode, episode.dubStatus);
+          final episodeUrl = episode.url;
+          final key = (
+            episode.runtimeType,
+            episodeUrl,
+            episode.season,
+            episode.episode,
+            episode.dubStatus,
+          );
           if (episode.isResumeHint) {
             final row = resolvePlaybackHint(fetched, episode);
             if (row != null) {
@@ -1239,7 +1265,15 @@ class PlayerController extends Notifier<PlayerState> {
           }
           if (episode.dubStatus == DubStatus.none &&
               !merged.containsKey(key) &&
-              (fetchedIdentities ??= fetched.toSet()).contains(episode)) {
+              (fetchedIdentities ??= {
+                for (final row in fetched)
+                  (row.runtimeType, row.url, row.season, row.episode),
+              }).contains((
+                episode.runtimeType,
+                episodeUrl,
+                episode.season,
+                episode.episode,
+              ))) {
             continue;
           }
           merged.putIfAbsent(key, () => episode);

@@ -41,15 +41,10 @@ class _ReadCountEpisode extends Episode {
   _ReadCountEpisode(
     String url, {
     String? poster,
-    int episode = 0,
-    int season = 0,
-  }) : super(
-         name: 'Local active episode',
-         url: url,
-         posterUrl: poster,
-         episode: episode,
-         season: season,
-       );
+    super.name = 'Local active episode',
+    super.episode = 0,
+    super.season = 0,
+  }) : super(url: url, posterUrl: poster);
   int urlReads = 0;
 
   @override
@@ -905,10 +900,10 @@ void main() {
       ];
       final fetched = [
         for (var i = 0; i < 999; i++)
-          Episode(
+          _ReadCountEpisode(
+            'catalogue:$i',
             name: 'Provider episode $i',
-            url: 'catalogue:$i',
-            posterUrl: incomplete && i == 0 ? null : newPoster,
+            poster: incomplete && i == 0 ? null : newPoster,
           ),
       ];
       const url = 'https://video.test/local-fixture.mp4';
@@ -916,7 +911,9 @@ void main() {
         player: player,
         item: _item(saved),
         videoUrl: url,
-        episode: Episode(name: 'Current episode', url: 'catalogue:0'),
+        // Keep the active row distinct from the poster-fallback probe.
+        // copyWith returns a plain Episode, unlike the read-count fixture.
+        episode: _ReadCountEpisode('catalogue:1', name: 'Current episode'),
         selectedSource: const StreamResult(url: url, source: 'Fixture'),
       );
       catalog.artwork.single.complete(const []);
@@ -952,8 +949,8 @@ void main() {
     await flush();
     final remote = [
       for (var i = 0; i < 1199; i++)
-        Episode(name: 'Counter fixture $i', url: 'catalogue:$i'),
-      Episode(name: 'Refreshed active episode', url: activeUrl),
+        _ReadCountEpisode('catalogue:$i', name: 'Counter fixture $i'),
+      _ReadCountEpisode(activeUrl, name: 'Refreshed active episode'),
     ];
     active.urlReads = 0;
     catalog.episodes.single.complete(remote);
@@ -963,6 +960,53 @@ void main() {
     expect(active.urlReads, lessThanOrEqualTo(4));
     expect(controller.currentState.episodes, hasLength(1200));
   });
+
+  test(
+    'catalogue reconciliation keeps different editions sharing a link',
+    () async {
+      const activeUrl = 'catalogue:shared-link';
+      final active = Episode(
+        name: 'Saved dubbed episode',
+        url: activeUrl,
+        season: 2,
+        episode: 3,
+        dubStatus: DubStatus.dubbed,
+      );
+      await controller.init(
+        player: player,
+        item: _item([active]),
+        videoUrl: 'https://video.test/local-fixture.mp4',
+        episode: active,
+        selectedSource: const StreamResult(
+          url: 'https://video.test/local-fixture.mp4',
+          source: 'Local fixture',
+        ),
+      );
+      catalog.artwork.single.complete(const []);
+      await flush();
+      final differentSeason = active.copyWith(
+        name: 'Season zero special',
+        season: 0,
+      );
+      final differentEdition = active.copyWith(
+        name: 'Subtitles',
+        dubStatus: DubStatus.subbed,
+      );
+      final matching = active.copyWith(name: 'Refreshed dubbed episode');
+      catalog.episodes.single.complete([
+        differentSeason,
+        differentEdition,
+        matching,
+      ]);
+      await flush();
+      expect(controller.currentState.episodes, [
+        same(differentSeason),
+        same(differentEdition),
+        same(matching),
+      ]);
+      expect(controller.currentEpisode, same(matching));
+    },
+  );
 
   testWidgets('repeated buffering indications publish one visible phase', (
     tester,
