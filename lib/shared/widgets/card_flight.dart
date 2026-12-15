@@ -151,6 +151,7 @@ class _FlightOpacity extends RenderOpacity {
 class _FlightOwner {
   WeakReference<_RenderLiftedCard>? face;
   bool returning = false;
+  Rect? projectedFace;
 
   void refresh() {
     if (returning) face?.target?.markNeedsPaint();
@@ -257,9 +258,42 @@ class _RenderLiftedCard extends RenderBox {
       return;
     }
     final face = box.child;
-    if (face != null && face.attached && face.hasSize) {
+    if (face == null || !face.attached || !face.hasSize) return;
+    final live = face.size;
+    if (live == size) {
       context.paintChild(face, offset);
+      return;
     }
+    // Layout updated the artwork after this pose was sampled. The outer
+    // projection already covers the target using the previous size. Replace
+    // that scale, rather than multiplying two covers across aspect changes.
+    final target = token.projectedFace;
+    if (target == null || target.isEmpty || live.isEmpty || size.isEmpty) {
+      return;
+    }
+    final prior = math.max(
+      target.width / size.width,
+      target.height / size.height,
+    );
+    final current = math.max(
+      target.width / live.width,
+      target.height / live.height,
+    );
+    final scale = current / prior;
+    final transform = Matrix4.identity()
+      ..translateByDouble(
+        (size.width - live.width * scale) / 2,
+        (size.height - live.height * scale) / 2,
+        0,
+        1,
+      )
+      ..scaleByDouble(scale, scale, 1, 1);
+    context.pushTransform(
+      face.needsCompositing,
+      offset,
+      transform,
+      (context, offset) => context.paintChild(face, offset),
+    );
   }
 }
 
@@ -992,7 +1026,6 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
   late final _liftedCard = _LiftedCard(flight, _owner);
   _SourceWatch? _sourceWatch;
   Rect? _lastClip;
-  Rect? _lastFace;
   double _lastProgress = 1;
   ({Rect clip, Rect face, double at, int? changedAt, _PageSpring? slot})?
   _redirect;
@@ -1113,7 +1146,6 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
     if (!released &&
         next != null &&
         _lastReturnUs > 0 &&
-        next.card.size == anchor.card.size &&
         overlay.size.width == anchor.viewportWidth &&
         overlay.size.height == anchor.viewportHeight) {
       final prior = _slide;
@@ -1141,7 +1173,7 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
     _redirect = previous != null && _lastProgress > 0 && _lastProgress < 1
         ? (
             clip: turning ? anchor.visible : previous,
-            face: turning ? anchor.card : _lastFace ?? previous,
+            face: turning ? anchor.card : _owner.projectedFace ?? previous,
             at: _lastProgress,
             slot: turning
                 ? _PageSpring(1, 0, 0, reverseTransitionDuration)
@@ -1467,7 +1499,7 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
       _origin = null;
       _lastDrag = 1;
       _returnShift = null;
-      _lastClip = _lastFace = null;
+      _lastClip = _owner.projectedFace = null;
       _redirect = null;
       _slide = null;
     } else if (!_checked) {
@@ -1575,7 +1607,7 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
           : expand(origin.visible, redirect?.clip, slide?.clip);
       final shown = origin == null ? redirect!.at : progress;
       _lastClip = rect;
-      _lastFace = null;
+      _owner.projectedFace = null;
       _lastProgress = shown;
       final scale = math.max(
         rect.width / size.width,
@@ -1618,7 +1650,7 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
           final face = expand(origin.card, redirect?.face, slide?.face);
           // On a clipped card the artwork extends past the visible slot.
           // A release rebase needs both rectangles, even outside a sliver.
-          _lastFace = face;
+          _owner.projectedFace = face;
           final card = source.size;
           final factor = math.max(
             face.width / card.width,

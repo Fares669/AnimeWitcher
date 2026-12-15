@@ -81,6 +81,7 @@ class _Deck {
     bool gradient = false,
     bool rightAligned = false,
     Widget? pageBody,
+    Widget? cardBody,
   }) async {
     tester.view.physicalSize = _viewport;
     tester.view.devicePixelRatio = 1;
@@ -165,11 +166,13 @@ class _Deck {
                                         color: second
                                             ? const Color(0xffff0000)
                                             : const Color(0xff00ff00),
-                                        child: const SizedBox(
-                                          width: 118,
-                                          height: 190,
-                                          child: Text('نفس العمل'),
-                                        ),
+                                        child:
+                                            (second ? cardBody : null) ??
+                                            const SizedBox(
+                                              width: 118,
+                                              height: 190,
+                                              child: Text('نفس العمل'),
+                                            ),
                                       ),
                                     ),
                                   ),
@@ -1402,6 +1405,77 @@ void main() {
     },
     variant: TargetPlatformVariant.only(TargetPlatform.iOS),
   );
+
+  for (final shrink in [false, true]) {
+    testWidgets(
+      shrink
+          ? 'source reflow covers the old pose until the next route tick'
+          : 'source reflow keeps the other dimension of the zoom moving',
+      (tester) async {
+        final size = ValueNotifier(const Size(118, 190));
+        addTearDown(size.dispose);
+        final deck = _Deck();
+        await deck.mount(
+          tester,
+          cardBody: ValueListenableBuilder<Size>(
+            valueListenable: size,
+            builder: (_, value, child) =>
+                SizedBox.fromSize(size: value, child: child),
+            child: const Center(
+              child: SizedBox.square(
+                dimension: 36,
+                child: ColoredBox(color: Color(0xff00ffff)),
+              ),
+            ),
+          ),
+        );
+        final slot = tester.getRect(find.byKey(_source));
+        await deck.enter(tester);
+        await tester.pumpAndSettle();
+        final route = ModalRoute.of(tester.element(find.byKey(_page)))!;
+        await tester.binding.handlePopRoute();
+        await tester.pump();
+        await tester.pump(Duration(milliseconds: shrink ? 136 : 34));
+
+        // The tapped card lays out after the route has sampled this tick.
+        size.value = shrink ? const Size(118, 140) : const Size(118, 191);
+        await tester.pump(const Duration(milliseconds: 8));
+        if (shrink) {
+          expect(_pageOpacity(tester).opacity, 0);
+          final clip = _geometry(tester)!.outerRect;
+          final edge = Offset(clip.center.dx, clip.bottom - 7);
+          expect(await _pixel(tester, edge), [255, 0, 0, 255]);
+          // Restoring the height on the next frame must not apply the
+          // old cover scale a second time to the centered cyan square.
+          size.value = slot.size;
+          await tester.pump(const Duration(milliseconds: 8));
+          final center = _geometry(tester)!.outerRect.center;
+          expect(await _pixel(tester, center), [0, 255, 255, 255]);
+          expect(await _pixel(tester, center + const Offset(21, 0)), [
+            255,
+            0,
+            0,
+            255,
+          ]);
+        } else {
+          await tester.pump(const Duration(milliseconds: 16));
+          final zoom = Rect.lerp(
+            slot,
+            Offset.zero & _viewport,
+            route.animation!.value,
+          )!;
+          final clip = _geometry(tester)!.outerRect;
+          expect(clip.width, closeTo(zoom.width, .001));
+          expect(clip.height, inInclusiveRange(zoom.height, zoom.height + 1));
+        }
+        await tester.pumpAndSettle();
+        final target = tester.getRect(find.byKey(_source));
+        expect(target.size, size.value);
+        expect(await _pixel(tester, target.center), [0, 255, 255, 255]);
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+    );
+  }
 
   testWidgets(
     'retargets stay smooth when Cupertino commits a canceled pointer',
