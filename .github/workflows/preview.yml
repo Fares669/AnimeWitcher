@@ -42,11 +42,6 @@ jobs:
     name: Android Build
     if: ${{ github.event.inputs.build_android == 'true' }}
     runs-on: ubuntu-latest
-    env:
-      ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-      ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-      ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-      ANDROID_STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -77,15 +72,7 @@ jobs:
           flutter gen-l10n
           dart run build_runner build
 
-      - name: Decode Keystore
-        if: env.ANDROID_KEYSTORE_BASE64 != ''
-        run: |
-          echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > android/app/release.jks
-          echo "storePassword=$ANDROID_STORE_PASSWORD" > android/key.properties
-          echo "keyPassword=$ANDROID_KEY_PASSWORD" >> android/key.properties
-          echo "keyAlias=$ANDROID_KEY_ALIAS" >> android/key.properties
-          echo "storeFile=release.jks" >> android/key.properties
-
+      # Preview can build arbitrary refs; never grant it the production key.
       - name: Generate dart-defines file
         env:
           MAL_CLIENT_ID: ${{ secrets.MAL_CLIENT_ID }}

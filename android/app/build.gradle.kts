@@ -33,7 +33,7 @@ android {
     val keystoreProperties = Properties()
     val keystorePropertiesFile = rootProject.file("key.properties")
     if (keystorePropertiesFile.exists()) {
-        keystoreProperties.load(FileInputStream(keystorePropertiesFile))
+        FileInputStream(keystorePropertiesFile).use(keystoreProperties::load)
     }
 
     signingConfigs {
@@ -47,13 +47,12 @@ android {
 
     buildTypes {
         release {
-            // Require a real signing keystore for release. Falling back to
-            // the debug key would silently ship an unsigned-for-Play APK
-            // (audit H13). For CI/local debug-without-keystore use
-            // `flutter run --debug` or `flutter build apk --debug`.
             if (keystorePropertiesFile.exists()) {
                 signingConfig = signingConfigs.getByName("release")
             } else {
+                check(System.getenv("ANIMEWITCHER_REQUIRE_ANDROID_RELEASE_SIGNING") != "1") {
+                    "Public Android release builds require key.properties; debug signing is forbidden."
+                }
                 // Build still runs (so `flutter build apk --release` works
                 // during local exploration without a key.properties) but the
                 // resulting APK is debug-signed — never publish it.
