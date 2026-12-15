@@ -1,6 +1,7 @@
 import 'package:animewitcher/core/extensions/base_provider.dart';
 import 'package:animewitcher/core/extensions/extension_manager.dart';
 import 'package:animewitcher/core/providers/anime_data_source_settings_provider.dart';
+import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/core/theme/app_theme.dart';
 import 'package:animewitcher/core/theme/theme_provider.dart';
 import 'package:animewitcher/core/utils/window_controls_inset.dart';
@@ -18,6 +19,8 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import '../../../support/memory_storage_service.dart';
 
 class _General extends GeneralSettingsNotifier {
   @override
@@ -66,6 +69,7 @@ Future<void> _open(WidgetTester tester, Size size, double scale) async {
   await tester.pumpWidget(
     ProviderScope(
       overrides: [
+        storageServiceProvider.overrideWithValue(MemoryStorageService()),
         generalSettingsProvider.overrideWith(_General.new),
         appThemeStyleProvider.overrideWith(_Appearance.new),
         seasonsBarStyleProvider.overrideWith(_Seasons.new),

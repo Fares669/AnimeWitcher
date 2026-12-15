@@ -8,6 +8,7 @@ import 'package:animewitcher/core/extensions/base_provider.dart';
 import 'package:animewitcher/core/extensions/extension_manager.dart';
 import 'package:animewitcher/core/navigation/app_layout_style.dart';
 import 'package:animewitcher/core/network/dio_client_provider.dart';
+import 'package:animewitcher/core/providers/interface_effects_provider.dart';
 import 'package:animewitcher/core/providers/locale_provider.dart';
 import 'package:animewitcher/core/storage/secure_token_storage.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
@@ -65,6 +66,15 @@ class _General extends GeneralSettingsNotifier {
 class _LayoutLocale extends LocaleNotifier {
   @override
   AppLanguage build() => AppLanguage.arabic;
+}
+
+// General shows the real toggles. This layout-only fixture keeps them on
+// without relaxing its no-storage guard.
+class _LayoutEffect extends InterfaceEffectPreference {
+  _LayoutEffect() : super('layout-fixture-only');
+
+  @override
+  bool build() => true;
 }
 
 class _Theme extends AppThemeStyleNotifier {
@@ -144,6 +154,8 @@ Future<List<String>> _showGeneral(WidgetTester t) async {
         extensionManagerProvider.overrideWith(_NoCatalogs.new),
         generalSettingsProvider.overrideWith(_General.new),
         localeProvider.overrideWith(_LayoutLocale.new),
+        interfaceBlurProvider.overrideWith(_LayoutEffect.new),
+        cardFlightAnimationsProvider.overrideWith(_LayoutEffect.new),
         appThemeStyleProvider.overrideWith(_Theme.new),
         seasonsBarStyleProvider.overrideWith(_Seasons.new),
         appLayoutStyleProvider.overrideWith(_Layout.new),

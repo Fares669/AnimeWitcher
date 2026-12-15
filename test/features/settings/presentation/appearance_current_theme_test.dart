@@ -1,5 +1,6 @@
 import 'package:animewitcher/core/extensions/base_provider.dart';
 import 'package:animewitcher/core/extensions/extension_manager.dart';
+import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/core/theme/app_theme.dart';
 import 'package:animewitcher/core/theme/theme_provider.dart';
 import 'package:animewitcher/features/details/presentation/widgets/details_seasons_bar.dart';
@@ -11,6 +12,8 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import '../../../support/memory_storage_service.dart';
 
 const _initialStyle = AppThemeStyle.crimson;
 
@@ -52,6 +55,7 @@ Future<void> _open(WidgetTester tester, Size size, double scale) async {
   await tester.pumpWidget(
     ProviderScope(
       overrides: [
+        storageServiceProvider.overrideWithValue(MemoryStorageService()),
         appThemeStyleProvider.overrideWith(_Appearance.new),
         generalSettingsProvider.overrideWith(_General.new),
         seasonsBarStyleProvider.overrideWith(_Seasons.new),

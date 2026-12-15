@@ -327,6 +327,8 @@ void main() {
       expect(find.text('Settings'), findsOneWidget);
       expect(find.text('Language'), findsOneWidget);
       final provider = find.text('AnimeWitcher (0 providers)');
+      await Scrollable.ensureVisible(tester.element(provider), alignment: 0.5);
+      await tester.pumpAndSettle();
       expect(provider.hitTestable(), findsOneWidget);
       expect(
         tester.renderObject<RenderParagraph>(provider).didExceedMaxLines,

@@ -13,6 +13,8 @@ import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import '../../../support/memory_storage_service.dart';
+
 const _priority = ['720p', '2160p', '1080p', '480p', '360p', 'متعدد'];
 final _rawSummary = _priority.join(' ← ');
 final _row = find.byKey(const ValueKey<String>('settings-quality-priority'));
@@ -64,9 +66,7 @@ Future<_Preferences> _mount(WidgetTester t, TextDirection direction) async {
   await t.pumpWidget(
     ProviderScope(
       overrides: [
-        storageServiceProvider.overrideWith(
-          (_) => throw StateError('The fixture must not open real storage.'),
-        ),
+        storageServiceProvider.overrideWithValue(MemoryStorageService()),
         extensionManagerProvider.overrideWith(_NoCatalogs.new),
         generalSettingsProvider.overrideWith(() => prefs),
         appThemeStyleProvider.overrideWith(_Theme.new),
