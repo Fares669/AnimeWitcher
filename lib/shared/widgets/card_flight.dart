@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart';
@@ -376,8 +377,39 @@ class _RenderPageProjection extends RenderTransform with _ObserveFlight {
   final _FlightSignal signal;
   final bool lift;
 
+  bool _moving = false;
+  // Double-buffer matrices so TransformLayer.transform sees a distinct value
+  // on every tick (mutating a single matrix in place would trip
+  // `value == _transform` and skip markNeedsAddToScene) without heap
+  // allocations per frame.
+  final Matrix4 _matrixA = Matrix4.identity();
+  final Matrix4 _matrixB = Matrix4.identity();
+  bool _useA = true;
+  Matrix4 get _activeMatrix => _useA ? _matrixA : _matrixB;
+
+  @override
+  bool get isRepaintBoundary => _moving;
+
+  @override
+  bool get alwaysNeedsCompositing => _moving;
+
+  @override
+  TransformLayer updateCompositedLayer({
+    required covariant TransformLayer? oldLayer,
+  }) {
+    final layer = oldLayer ?? TransformLayer();
+    layer.transform = _activeMatrix;
+    return layer;
+  }
+
   @override
   void readFrame() {
+    final nextMoving = signal.clip.value != null;
+    if (_moving != nextMoving) {
+      _moving = nextMoving;
+      markNeedsCompositingBitsUpdate();
+      markNeedsPaint();
+    }
     if (lift) {
       project(signal.liftX, signal.liftY, signal.liftScale);
     } else {
@@ -395,10 +427,51 @@ class _RenderPageProjection extends RenderTransform with _ObserveFlight {
     _y = y;
     _scale = factor;
     // Reset each time: composing deltas would drift across an interrupted
-    // gesture. These methods update paint, hit testing and semantics together.
-    setIdentity();
-    if (x != 0 || y != 0) translate(x, y);
-    if (factor != 1) scale(factor, factor, 1);
+    // gesture. Write into the alternate buffer so the previous TransformLayer
+    // matrix stays intact until composited.
+    _useA = !_useA;
+    final matrix = _activeMatrix..setIdentity();
+    if (x != 0 || y != 0) matrix.translateByDouble(x, y, 0, 1);
+    if (factor != 1) matrix.scaleByDouble(factor, factor, 1, 1);
+    if (_moving) {
+      markNeedsCompositedLayerUpdate();
+    } else {
+      markNeedsPaint();
+    }
+    markNeedsSemanticsUpdate();
+  }
+
+  @override
+  void applyPaintTransform(RenderBox child, Matrix4 transform) {
+    transform.multiply(_activeMatrix);
+  }
+
+  @override
+  bool hitTestChildren(BoxHitTestResult result, {required Offset position}) {
+    return result.addWithPaintTransform(
+      transform: transformHitTests ? _activeMatrix : null,
+      position: position,
+      hitTest: (BoxHitTestResult result, Offset position) {
+        return child?.hitTest(result, position: position) ?? false;
+      },
+    );
+  }
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    final child = this.child;
+    if (child == null) return;
+    if (_moving) {
+      final det = _activeMatrix.determinant();
+      if (det == 0 || !det.isFinite) return;
+      context.paintChild(child, offset);
+      return;
+    }
+    if (_x == 0 && _y == 0 && _scale == 1) {
+      context.paintChild(child, offset);
+      return;
+    }
+    super.paint(context, offset);
   }
 }
 
@@ -538,6 +611,26 @@ class CardFlight {
   CardFlight._(RenderBox box, this.identity, this._reduced)
     : _box = WeakReference(box),
       _binding = box is _OriginOpacity ? box._binding : 0;
+
+  static final ValueNotifier<bool> _animating = ValueNotifier<bool>(false);
+  static int _activeFlightCount = 0;
+
+  /// Whether any CardFlight transition is currently animating.
+  /// Covered screens can pause decorative tickers while a card flight is active.
+  static ValueListenable<bool> get isAnimating => _animating;
+
+  /// Whether [route] is driven by a [CardFlight] transition.
+  static bool isFlightRoute(Route<dynamic>? route) => route is _CardRoute;
+
+  static void _setFlightActive(bool active) {
+    if (active) {
+      _activeFlightCount++;
+    } else if (_activeFlightCount > 0) {
+      _activeFlightCount--;
+    }
+    final next = _activeFlightCount > 0;
+    if (_animating.value != next) _animating.value = next;
+  }
 
   WeakReference<RenderBox>? _box;
   RenderBox? get _source => _box?.target;
@@ -888,27 +981,158 @@ class _LandingSpring extends Curve {
 typedef _Landing = ({double speed, double remaining, double extent});
 
 // Flutter's closed-form, critically damped solution keeps the exact signed
-// tangent through a reversal. Bound the imperceptible tail by the route's
-// existing budget; snapToEnd must return a literal endpoint on the last tick.
+// tangent through a reversal. Settle by displacement and velocity tolerances
+// rather than truncating the spring at a fixed wall-clock duration, and expose
+// the solved settle duration so geometry-retargeting clocks match the spring.
 class _PageSpring extends SpringSimulation {
-  _PageSpring(double from, double to, double velocity, Duration budget)
-    : _seconds = from == to
-          ? 0
-          : budget.inMicroseconds / Duration.microsecondsPerSecond,
-      super(_description(budget), from, to, velocity, snapToEnd: true);
-
-  final double _seconds;
-
-  static double rate(Duration budget) =>
-      11.5 * Duration.microsecondsPerSecond / budget.inMicroseconds;
-
-  static SpringDescription _description(Duration budget) {
-    final omega = rate(budget);
-    return SpringDescription(
+  factory _PageSpring(
+    double from,
+    double to,
+    double velocity, {
+    required double omega,
+    double distanceTolerance = defaultDistanceTolerance,
+    double velocityTolerance = defaultVelocityTolerance,
+  }) {
+    final description = SpringDescription(
       mass: 1,
       stiffness: omega * omega,
       damping: 2 * omega,
     );
+    final settleSeconds = _solveSettleSeconds(
+      from: from,
+      to: to,
+      velocity: velocity,
+      omega: omega,
+      distanceTolerance: distanceTolerance,
+      velocityTolerance: velocityTolerance,
+    );
+    return _PageSpring._(
+      description,
+      from,
+      to,
+      velocity,
+      settleSeconds,
+      Tolerance(distance: distanceTolerance, velocity: velocityTolerance),
+    );
+  }
+
+  _PageSpring._(
+    super.description,
+    super.from,
+    super.to,
+    super.velocity,
+    this._seconds,
+    Tolerance tolerance,
+  ) : super(
+        tolerance: tolerance,
+        snapToEnd: true,
+      );
+
+  // Critically damped angular frequencies (omega = sqrt(stiffness / mass)):
+  // - Open:   mass 1, stiffness 625, damping 50 (omega = 25 rad/s, 7.5 / 300ms)
+  // - Close:  mass 1, stiffness 784, damping 56 (omega = 28 rad/s)
+  // - Cancel: mass 1, stiffness 841, damping 58 (omega = 29 rad/s)
+  static const double openRate = 25.0;
+  static const double closeRate = 28.0;
+  static const double cancelRate = 29.0;
+
+  // Normalized settle tolerances (~0.17pt & ~4.2pt/s on an 844pt viewport),
+  // keeping endpoint snap sub-pixel even on 3x displays without truncating.
+  static const double defaultDistanceTolerance = 0.0002;
+  static const double defaultVelocityTolerance = 0.005;
+  static const double _maxSettleSeconds = 1.5;
+
+  final double _seconds;
+
+  Duration get settleDuration =>
+      Duration(microseconds: (_seconds * Duration.microsecondsPerSecond).round());
+
+  static double _solveSettleSeconds({
+    required double from,
+    required double to,
+    required double velocity,
+    required double omega,
+    required double distanceTolerance,
+    required double velocityTolerance,
+  }) {
+    final c1 = from - to;
+    if (c1.abs() <= distanceTolerance && velocity.abs() <= velocityTolerance) {
+      return 0;
+    }
+    final c2 = velocity + omega * c1;
+    bool settledAt(double t) {
+      final decay = math.exp(-omega * t);
+      final disp = (c1 + c2 * t) * decay;
+      final vel = (velocity - omega * c2 * t) * decay;
+      return disp.abs() <= distanceTolerance && vel.abs() <= velocityTolerance;
+    }
+
+    // After both extrema of |disp(t)| (where vel == 0) and |vel(t)| (where
+    // accel == 0), both magnitudes decay strictly monotonically to zero.
+    var tFloor = 0.0;
+    var tDispPeak = -1.0;
+    var tVelPeak = -1.0;
+    if (c2 != 0) {
+      final tE = velocity / (omega * c2);
+      if (tE.isFinite && tE > 0) {
+        tDispPeak = tE;
+        if (tE > tFloor) tFloor = tE;
+      }
+      final tV = (c2 + velocity) / (omega * c2);
+      if (tV.isFinite && tV > 0) {
+        tVelPeak = tV;
+        if (tV > tFloor) tFloor = tV;
+      }
+    }
+    tFloor = math.min(tFloor, _maxSettleSeconds);
+
+    if (settledAt(tFloor)) {
+      // Check whether the trajectory already entered and stayed inside
+      // tolerance before tFloor (only possible if any remaining extremum is
+      // also within tolerance).
+      bool settledForeverFrom(double t) {
+        if (!settledAt(t)) return false;
+        if (tDispPeak > t) {
+          final d = (c1 + c2 * tDispPeak) * math.exp(-omega * tDispPeak);
+          if (d.abs() > distanceTolerance) return false;
+        }
+        if (tVelPeak > t) {
+          final v = (velocity - omega * c2 * tVelPeak) *
+              math.exp(-omega * tVelPeak);
+          if (v.abs() > velocityTolerance) return false;
+        }
+        return true;
+      }
+
+      var lo = 0.0;
+      var hi = tFloor;
+      for (var i = 0; i < 24; i++) {
+        final mid = (lo + hi) * 0.5;
+        if (settledForeverFrom(mid)) {
+          hi = mid;
+        } else {
+          lo = mid;
+        }
+      }
+      return hi;
+    }
+
+    var lo = tFloor;
+    var hi = math.min(_maxSettleSeconds, tFloor + 0.1);
+    while (hi < _maxSettleSeconds && !settledAt(hi)) {
+      lo = hi;
+      hi = math.min(_maxSettleSeconds, hi * 2);
+    }
+    if (!settledAt(hi)) return _maxSettleSeconds;
+    for (var i = 0; i < 24; i++) {
+      final mid = (lo + hi) * 0.5;
+      if (settledAt(mid)) {
+        hi = mid;
+      } else {
+        lo = mid;
+      }
+    }
+    return hi;
   }
 
   @override
@@ -927,6 +1151,26 @@ class _FlightController extends AnimationController {
   final _PageSpring? Function({required bool cancel}) gestureSpring;
   _Landing? landing;
   Duration? landingDuration;
+  Duration? springDuration;
+
+  Duration get activeReturnDuration =>
+      landingDuration ?? springDuration ?? reverseDuration!;
+
+  @override
+  TickerFuture animateWith(Simulation simulation) {
+    landingDuration = null;
+    springDuration =
+        simulation is _PageSpring ? simulation.settleDuration : null;
+    return super.animateWith(simulation);
+  }
+
+  @override
+  TickerFuture animateBackWith(Simulation simulation) {
+    landingDuration = null;
+    springDuration =
+        simulation is _PageSpring ? simulation.settleDuration : null;
+    return super.animateBackWith(simulation);
+  }
 
   // Gesture ownership, the choice of endpoint and the final status callback
   // still belong to Cupertino (animateTo) or predictive Back (forward).
@@ -939,17 +1183,19 @@ class _FlightController extends AnimationController {
     final spring = target == upperBound && duration != Duration.zero
         ? gestureSpring(cancel: true)
         : null;
-    return spring == null
-        ? super.animateTo(target, duration: duration, curve: curve)
-        : super.animateWith(spring);
+    if (spring != null) return animateWith(spring);
+    landingDuration = null;
+    springDuration = null;
+    return super.animateTo(target, duration: duration, curve: curve);
   }
 
   @override
   TickerFuture forward({double? from}) {
     final spring = from == null ? gestureSpring(cancel: true) : null;
-    return spring == null
-        ? super.forward(from: from)
-        : super.animateWith(spring);
+    if (spring != null) return animateWith(spring);
+    landingDuration = null;
+    springDuration = null;
+    return super.forward(from: from);
   }
 
   @override
@@ -958,9 +1204,10 @@ class _FlightController extends AnimationController {
     // Our page already followed the finger, so keep its presented pose
     // and start settling immediately rather than waiting at that pose.
     final spring = from == upperBound ? gestureSpring(cancel: false) : null;
-    return spring == null
-        ? super.reverse(from: from)
-        : super.animateBackWith(spring);
+    if (spring != null) return animateBackWith(spring);
+    landingDuration = null;
+    springDuration = null;
+    return super.reverse(from: from);
   }
 
   // Cupertino calls animateBack immediately AFTER Navigator.pop has
@@ -973,6 +1220,7 @@ class _FlightController extends AnimationController {
   }) {
     final release = landing;
     landing = null;
+    springDuration = null;
     if (release != null &&
         target == lowerBound &&
         duration != null &&
@@ -1028,6 +1276,7 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
   VelocityTracker? _samples;
   _CardBounds? _origin;
   bool _checked = false;
+  bool _flightActive = false;
   final _owner = _FlightOwner();
   late final _liftedCard = _LiftedCard(flight, _owner);
   _SourceWatch? _sourceWatch;
@@ -1102,8 +1351,7 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
   // left while the target can still move across the whole shelf.
   double _timeLeft(int at, int? now) {
     final clock = controller! as _FlightController;
-    final end =
-        (clock.landingDuration ?? reverseTransitionDuration).inMicroseconds;
+    final end = clock.activeReturnDuration.inMicroseconds;
     return ((end - (now ?? end)) / math.max(1, end - at)).clamp(0.0, 1.0);
   }
 
@@ -1182,7 +1430,7 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
             face: turning ? anchor.card : _owner.projectedFace ?? previous,
             at: _lastProgress,
             slot: turning
-                ? _PageSpring(1, 0, 0, reverseTransitionDuration)
+                ? _PageSpring(1, 0, 0, omega: _PageSpring.closeRate)
                 : null,
             // Layout publishes a new slot *after* the preceding build.
             // Include the elapsed time since that presented frame when
@@ -1273,7 +1521,7 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
         _dragShift(value),
         0,
         current.velocity * _dragShiftSlope(value),
-        reverseTransitionDuration,
+        omega: _PageSpring.closeRate,
       );
     }
     // Read both before Navigator replaces the current simulation.
@@ -1281,7 +1529,7 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
       current.value,
       target,
       current.velocity,
-      forward ? transitionDuration : reverseTransitionDuration,
+      omega: forward ? _PageSpring.openRate : _PageSpring.closeRate,
     );
   }
 
@@ -1292,13 +1540,17 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
       // Navigator still owns the pop, direction and stop callback.
       return _releasedAt == null
           ? null
-          : _PageSpring(controller!.value, 0, 0, reverseTransitionDuration);
+          : _PageSpring(
+              controller!.value,
+              0,
+              0,
+              omega: _PageSpring.closeRate,
+            );
     }
     if (!isCurrent) return null;
     // The final move and release can arrive between frames. Start at the
     // last presented pose, not the unseen last controller update.
     final from = _lastDrag;
-    final duration = reverseTransitionDuration;
     final samples = _samples;
     _samples = null;
     var speed = 0.0;
@@ -1308,16 +1560,27 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
         speed = -samples.getVelocity().pixelsPerSecond.dx / overlay.size.width;
       }
     }
-    final limit = _PageSpring.rate(duration) * (1 - from);
+    final limit = _PageSpring.cancelRate * (1 - from);
     return _PageSpring(
       from,
       1,
       speed.isFinite ? speed.clamp(0.0, limit) : 0,
-      duration,
+      omega: _PageSpring.cancelRate,
     );
   }
 
+  void _syncFlightActive(bool active) {
+    if (_flightActive == active) return;
+    _flightActive = active;
+    CardFlight._setFlightActive(active);
+  }
+
   void _onFlightStatus(AnimationStatus status) {
+    _syncFlightActive(
+      !flight._reduced &&
+          (status == AnimationStatus.forward ||
+              status == AnimationStatus.reverse),
+    );
     if (status == AnimationStatus.dismissed) _restoreCard();
     if (status == AnimationStatus.completed) {
       _owner.returning = true;
@@ -1337,6 +1600,7 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
 
   @override
   void dispose() {
+    _syncFlightActive(false);
     _sourceWatch?.close();
     controller?.removeStatusListener(_onFlightStatus);
     _signal.dispose();
@@ -1568,7 +1832,7 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
         final displacement = interrupted == null
             ? _dragShift(_lastDrag) * remaining
             : interrupted.x(
-                (controller!.lastElapsedDuration ?? reverseTransitionDuration)
+                (controller!.lastElapsedDuration ?? interrupted.settleDuration)
                         .inMicroseconds /
                     Duration.microsecondsPerSecond,
               );

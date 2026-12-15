@@ -49,6 +49,7 @@ mixin DetailsLibraryMembership<T extends ConsumerStatefulWidget>
   _DetailsLibraryOwner? _libraryOwner;
 
   _DetailsLibraryOwner? get _activeLibraryOwner {
+    final providerId = libraryItem.provider;
     String? aw;
     Object? session;
     String? wt;
@@ -58,12 +59,16 @@ mixin DetailsLibraryMembership<T extends ConsumerStatefulWidget>
       aw = account.accountUid;
       session = account.animeLibrarySessionIdentity;
     } catch (_) {}
-    try {
-      wt = ref.read(witanimeAccountServiceProvider).accountId;
-    } catch (_) {}
-    try {
-      a3 = ref.read(anime3rbAccountServiceProvider).accountId;
-    } catch (_) {}
+    if (providerId == WitanimeProvider.id) {
+      try {
+        wt = ref.read(witanimeAccountServiceProvider).accountId;
+      } catch (_) {}
+    }
+    if (providerId == Anime3rbProvider.id) {
+      try {
+        a3 = ref.read(anime3rbAccountServiceProvider).accountId;
+      } catch (_) {}
+    }
     if (aw == null && wt == null && a3 == null) return null;
     return (
       nativeUid: aw,
@@ -280,20 +285,25 @@ mixin DetailsLibraryMembership<T extends ConsumerStatefulWidget>
   }
 
   void listenToLibraryAccount() {
+    final providerId = libraryItem.provider;
     ref.listen(accountDataRevisionProvider, (_, _) {
       if (_libraryOwner != _activeLibraryOwner) {
         setState(scheduleLibraryRead);
       }
     });
-    ref.listen(witanimeAccountRevisionProvider, (_, _) {
-      if (_libraryOwner != _activeLibraryOwner) {
-        setState(scheduleLibraryRead);
-      }
-    });
-    ref.listen(anime3rbAccountRevisionProvider, (_, _) {
-      if (_libraryOwner != _activeLibraryOwner) {
-        setState(scheduleLibraryRead);
-      }
-    });
+    if (providerId == WitanimeProvider.id) {
+      ref.listen(witanimeAccountRevisionProvider, (_, _) {
+        if (_libraryOwner != _activeLibraryOwner) {
+          setState(scheduleLibraryRead);
+        }
+      });
+    }
+    if (providerId == Anime3rbProvider.id) {
+      ref.listen(anime3rbAccountRevisionProvider, (_, _) {
+        if (_libraryOwner != _activeLibraryOwner) {
+          setState(scheduleLibraryRead);
+        }
+      });
+    }
   }
 }

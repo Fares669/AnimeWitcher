@@ -41,25 +41,46 @@ const _membershipWidthWithoutTrailing =
 const _membershipTrailingSpace =
     kDetailsHeroPillTrailingSize + _membershipIconGap;
 
+final Map<Object, double> _membershipLabelWidthCache = <Object, double>{};
+final RegExp _membershipWhitespace = RegExp(r'\s+');
+
 double _membershipLabelWidth(BuildContext context, String text) {
+  final style = DefaultTextStyle.of(context).style.merge(_membershipLabelStyle);
+  final locale = Localizations.maybeLocaleOf(context);
+  final direction = Directionality.of(context);
+  final scaler = MediaQuery.textScalerOf(context);
+  final cacheKey = (
+    text,
+    locale,
+    direction,
+    scaler,
+    style.fontFamily,
+    style.fontSize,
+    style.fontWeight,
+    style.letterSpacing,
+    style.height,
+  );
+  final cached = _membershipLabelWidthCache[cacheKey];
+  if (cached != null) return cached;
   final painter = TextPainter(
-    text: TextSpan(
-      text: text,
-      style: DefaultTextStyle.of(context).style.merge(_membershipLabelStyle),
-    ),
-    locale: Localizations.maybeLocaleOf(context),
-    textDirection: Directionality.of(context),
-    textScaler: MediaQuery.textScalerOf(context),
+    text: TextSpan(text: text, style: style),
+    locale: locale,
+    textDirection: direction,
+    textScaler: scaler,
   )..layout();
   final width = painter.maxIntrinsicWidth.ceilToDouble();
   painter.dispose();
+  if (_membershipLabelWidthCache.length >= 64) {
+    _membershipLabelWidthCache.remove(_membershipLabelWidthCache.keys.first);
+  }
+  _membershipLabelWidthCache[cacheKey] = width;
   return width;
 }
 
 double _longestMembershipWordWidth(BuildContext context, List<String> labels) {
   final words = <String>{
     for (final label in labels)
-      for (final word in label.split(RegExp(r'\s+')))
+      for (final word in label.split(_membershipWhitespace))
         if (word.isNotEmpty) word,
   };
   if (words.isEmpty) return 0;

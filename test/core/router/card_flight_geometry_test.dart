@@ -80,7 +80,7 @@ void main() {
       extent.value = width;
       await t.pump();
       expect(t.getRect(source), original);
-      await t.pump(const Duration(milliseconds: 152));
+      await t.pump(const Duration(milliseconds: 294));
       if (width == original.left) {
         expect(marker.opacity, 1);
       } else {
@@ -181,7 +181,7 @@ void main() {
         await t.binding.handlePopRoute();
         await t.pump();
         final frames = <Rect>[];
-        for (var i = 1; i <= 31; i++) {
+        for (var i = 1; i <= 49; i++) {
           if (i == 6) vertical.jumpTo(40);
           if (i == 12) left.value = 44;
           if (i == 18 && moveHeader) header.value = 116;

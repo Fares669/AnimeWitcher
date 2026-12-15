@@ -367,7 +367,7 @@ void main() {
       expect(live, isNot(same(original)));
       expect(live.opacity, interrupted ? 1 : 0);
       expect(_clip(t), interrupted ? isNull : isNotNull);
-      await t.pump(const Duration(milliseconds: 240));
+      await t.pump(const Duration(milliseconds: 382));
       if (interrupted) {
         expect(_clip(t), isNull);
       } else {
@@ -611,10 +611,10 @@ void main() {
       // episode can move while its face is borrowed, after the finger is up.
       final lift = find.byKey(const ValueKey('card-flight-lift'));
       Rect? last;
-      for (var frame = 1; frame <= 31; frame++) {
+      for (var frame = 1; frame <= 49; frame++) {
         switch (move) {
           case _SlotChange.lateScroll:
-            if (frame == 24) {
+            if (frame == 30) {
               expect(lift, findsOneWidget);
               j.scroll.jumpTo(76);
             }
@@ -623,7 +623,7 @@ void main() {
           case _SlotChange.offscreen:
             if (frame == 5) j.scroll.jumpTo(720);
           case _SlotChange.offscreenAfterHandoff:
-            if (frame == 12) {
+            if (frame == 16) {
               expect(lift, findsOneWidget);
               j.scroll.jumpTo(720);
               // Let the sliver publish its new bounds without spending
@@ -642,7 +642,7 @@ void main() {
         last = clip;
         expect(peer.opacity, 1);
         if ((move == _SlotChange.offscreen && frame >= 5) ||
-            (move == _SlotChange.offscreenAfterHandoff && frame >= 12)) {
+            (move == _SlotChange.offscreenAfterHandoff && frame >= 16)) {
           expect(lift, findsNothing);
         }
       }
@@ -686,7 +686,7 @@ void main() {
     await t.pumpAndSettle();
     await t.binding.handlePopRoute();
     await t.pump();
-    await t.pump(const Duration(milliseconds: 196));
+    await t.pump(const Duration(milliseconds: 326));
     final lift = find.byKey(const ValueKey('card-flight-lift'));
     expect(lift, findsOneWidget);
 
@@ -694,7 +694,7 @@ void main() {
     // not just the hidden indicator's value. The bar crosses its midpoint.
     j.feed.publish([_updated, _neighbor]);
     await t.pump(const Duration(milliseconds: 13));
-    await t.pump(const Duration(milliseconds: 38));
+    await t.pump(const Duration(milliseconds: 49));
     expect(lift, findsOneWidget);
     final bar = progress(_title);
     expect(t.widget<LinearProgressIndicator>(bar).value, .72);
@@ -737,7 +737,7 @@ void main() {
         if (finishOpening) {
           await t.pump(const Duration(milliseconds: 76));
           expect(layer.attached, isFalse);
-          await t.pump(const Duration(milliseconds: 220));
+          await t.pump(const Duration(milliseconds: 356));
           expect(t.element(page), same(player));
           expect(_clip(t), isNull);
         }
@@ -747,7 +747,7 @@ void main() {
         // Back now preserves the incoming spring’s velocity and gives the
         // retarget its ordinary bounded return phase. Cross the dismissal
         // on the next irregular frame in either case.
-        await t.pump(const Duration(milliseconds: 244));
+        await t.pump(Duration(milliseconds: finishOpening ? 386 : 336));
         expect(t.element(page), same(player));
         final returning = t.renderObject<RenderBox>(lift).debugLayer!;
         if (!finishOpening) expect(returning, same(layer));
@@ -823,7 +823,7 @@ void main() {
       await t.binding.handlePopRoute();
       await t.pump();
       final samples = <Rect>[];
-      for (var frame = 1; frame <= 31; frame++) {
+      for (var frame = 1; frame <= 49; frame++) {
         await t.pump(const Duration(milliseconds: 8));
         final clip = _clip(t);
         if (clip == null) break;
@@ -955,7 +955,7 @@ void main() {
           expect(newNode.opacity, 1);
           expect(oldNode.attached, isFalse);
         }
-        for (var i = 0; i < 15 - swapAt; i++) {
+        for (var i = 0; i < 24 - swapAt; i++) {
           await t.pump(const Duration(milliseconds: 16));
           final clip = _clip(t)!;
           expect(clip.width, lessThanOrEqualTo(before.width));
@@ -971,7 +971,7 @@ void main() {
           t,
           t.getRect(_face(_title)),
           step: 16,
-        ); // 240 → 256 → 272 ms
+        ); // 384 → 400 → 416 ms
         await t.pumpAndSettle();
         expect(find.text('الحلقة 10'), findsOneWidget);
       },

@@ -413,7 +413,7 @@ void main() {
       }
       await tester.pump();
       final points = <Rect>[];
-      for (var i = 0; i < 20; i++) {
+      for (var i = 0; i < 30; i++) {
         if (clip.evaluate().isEmpty) break;
         final shape = tester.widget<ClipRRect>(clip).clipper;
         expect(shape, isNotNull);

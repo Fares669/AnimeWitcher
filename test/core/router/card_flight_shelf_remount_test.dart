@@ -579,7 +579,7 @@ void main() {
     expect(moving.top, closeTo(halfway.top, .2));
     expect(replacement.opacity, 0);
     expect(duplicate.opacity, 1);
-    // Also retain the original 125 ms check and final 242 ms sample.
+    // Also retain the mid-flight check and pre-landing sample.
     await t.pump(const Duration(milliseconds: 125) - FlightSamples.backHalf);
     expect(
       (_clipNow(t)!.outerRect.center - target.center).distance,
@@ -587,7 +587,7 @@ void main() {
     );
     expect(replacement.opacity, 0);
     expect(duplicate.opacity, 1);
-    await t.pump(const Duration(milliseconds: 117));
+    await t.pump(const Duration(milliseconds: 261));
     expect(_lift, findsOneWidget);
     final spot = target.center + const Offset(0, -30);
     final beforeLanding = await _pixel(t, spot);

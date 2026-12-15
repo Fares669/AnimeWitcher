@@ -77,6 +77,35 @@ import 'widgets/details_rating_actions.dart';
 
 import 'package:url_launcher/url_launcher.dart';
 
+class _SliverStageGate extends StatelessWidget {
+  const _SliverStageGate({
+    required this.stage,
+    required this.minStage,
+    required this.builder,
+    this.placeholderHeight = 0,
+  });
+
+  final ValueListenable<int> stage;
+  final int minStage;
+  final WidgetBuilder builder;
+  final double placeholderHeight;
+
+  @override
+  Widget build(BuildContext context) {
+    return ValueListenableBuilder<int>(
+      valueListenable: stage,
+      builder: (context, value, _) {
+        if (value >= minStage) return builder(context);
+        return SliverToBoxAdapter(
+          child: placeholderHeight > 0
+              ? SizedBox(height: placeholderHeight)
+              : const SizedBox.shrink(),
+        );
+      },
+    );
+  }
+}
+
 // Initial item, membership and rating updates can all precede the first
 // details response. Keep the shell stable, not the route's subscriptions.
 // Theme and safe-area changes still reach the loading UI through context.
@@ -194,12 +223,12 @@ class DetailsScreen extends ConsumerStatefulWidget {
 // Domain equality is for list membership and omits artwork. Watch exact
 // identities, except for the controller's confirmed empty-section copies.
 class _DetailsPageItem {
-  _DetailsPageItem(DetailsState state)
+  _DetailsPageItem(DetailsState state, {required MultimediaItem fallback})
     : details = state.beforeEmptySections?.details ?? state.details,
-      item = state.beforeEmptySections?.item ?? state.item;
+      item = state.beforeEmptySections?.item ?? state.item ?? fallback;
 
   final AsyncValue<MultimediaItem?> details;
-  final MultimediaItem? item;
+  final MultimediaItem item;
 
   @override
   bool operator ==(Object other) =>
@@ -218,6 +247,11 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
   bool _episodesExpanded = false;
   bool _episodesVisible = false;
   static const _episodeLoadingRowCount = 10;
+  static const int _maxBelowFoldStage = 3;
+  final ValueNotifier<int> _belowFoldStage = ValueNotifier<int>(
+    _maxBelowFoldStage,
+  );
+  Animation<double>? _routeAnimation;
   late final AnimationController _episodesRevealController;
   late final Animation<double> _episodesReveal;
   final GlobalKey _extraTabsKey = GlobalKey();
@@ -839,7 +873,87 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _syncRouteAnimation();
+  }
+
+  void _syncRouteAnimation() {
+    final route = ModalRoute.of(context);
+    final isFlight = CardFlight.isFlightRoute(route);
+    final animation = isFlight ? route?.animation : null;
+    final reduced =
+        MediaQuery.disableAnimationsOf(context) ||
+        (route != null && route.transitionDuration == Duration.zero);
+    final enteringOffstage =
+        isFlight && route != null && route.offstage && !reduced;
+    final enteringActive =
+        isFlight &&
+        !reduced &&
+        animation != null &&
+        !animation.isCompleted &&
+        (animation.status == AnimationStatus.dismissed ||
+            animation.status == AnimationStatus.forward);
+
+    if (!identical(animation, _routeAnimation)) {
+      _routeAnimation
+        ?..removeStatusListener(_onRouteAnimationStatus)
+        ..removeListener(_onRouteAnimationTick);
+      _routeAnimation = animation;
+      animation
+        ?..addStatusListener(_onRouteAnimationStatus)
+        ..addListener(_onRouteAnimationTick);
+    }
+
+    if (enteringOffstage || enteringActive) {
+      if (_belowFoldStage.value == _maxBelowFoldStage) {
+        _belowFoldStage.value = 0;
+      }
+      return;
+    }
+
+    if (_belowFoldStage.value < _maxBelowFoldStage) {
+      _belowFoldStage.value = _maxBelowFoldStage;
+    }
+  }
+
+  void _onRouteAnimationTick() {
+    final animation = _routeAnimation;
+    if (!mounted ||
+        animation == null ||
+        animation.status != AnimationStatus.forward) {
+      return;
+    }
+    final progress = animation.value;
+    // Stage below-the-fold sections across separate quiet tail frames once
+    // peak-velocity expansion is over, so frame 0 stays lean and all sections
+    // are ready by completion without a single post-animation spike.
+    if (progress >= 0.95 && _belowFoldStage.value < 2) {
+      _belowFoldStage.value = 2;
+    } else if (progress >= 0.85 && _belowFoldStage.value < 1) {
+      _belowFoldStage.value = 1;
+    }
+  }
+
+  void _onRouteAnimationStatus(AnimationStatus status) {
+    if (status == AnimationStatus.completed &&
+        _belowFoldStage.value < _maxBelowFoldStage) {
+      _belowFoldStage.value = _maxBelowFoldStage;
+    }
+  }
+
+  void _revealBelowFoldImmediately() {
+    if (_belowFoldStage.value < _maxBelowFoldStage) {
+      _belowFoldStage.value = _maxBelowFoldStage;
+    }
+  }
+
+  @override
   void dispose() {
+    _routeAnimation
+      ?..removeStatusListener(_onRouteAnimationStatus)
+      ..removeListener(_onRouteAnimationTick);
+    _belowFoldStage.dispose();
     applePersistentGlassHeaderController.hide(this);
     _episodesRevealController.dispose();
     _episodeSearch.dispose();
@@ -924,15 +1038,25 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
     final provider = detailsControllerProvider(
       detailsControllerKey(widget.item),
     );
-    ref.watch(provider.select(_DetailsPageItem.new));
+    ref.watch(
+      provider.select((s) => _DetailsPageItem(s, fallback: widget.item)),
+    );
     // Only the notification is filtered. A rebuild from the theme, account,
     // or any new metadata must still read the canonical item.
     final pageItem = ref.read(provider);
     final detailsAsync = pageItem.details;
     final details = detailsAsync.value;
-    final episodesAsync = ref.watch(provider.select((s) => s.episodes));
+    final episodesAsync = (_episodesVisible || isLarge)
+        ? ref.watch(provider.select((s) => s.episodes))
+        : pageItem.episodes;
     final currentItem = pageItem.item;
-    final initialPageReady = ref.watch(provider.select((s) => s.isShellReady));
+    final hasCardShell =
+        widget.item.posterUrl.trim().isNotEmpty ||
+        (widget.item.bannerUrl?.trim().isNotEmpty ?? false) ||
+        (widget.item.description?.trim().isNotEmpty ?? false);
+    final initialPageReady = hasCardShell
+        ? pageItem.isShellReady
+        : ref.watch(provider.select((s) => s.isShellReady));
     // Movies and one-episode anime share the exact same mobile layout, so
     // iPhone/iPad-small pages must not rebuild just because isMovie resolves.
     // Desktop still uses the flag for hero-specific playback presentation.
@@ -947,7 +1071,7 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
     _ensureUserRatingLoaded(item);
     final l10n = AppLocalizations.of(context)!;
 
-    if (!initialPageReady) {
+    if (!initialPageReady && !hasCardShell) {
       _syncPersistentGlassHeader(
         context: context,
         foregroundColor: Theme.of(context).colorScheme.onSurface,
@@ -1006,7 +1130,12 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
         ),
         story: detailsAsync.hasError
             ? null
-            : _buildHeroStory(context, item, l10n),
+            : _buildHeroStory(
+                context,
+                item,
+                l10n,
+                isLoadingDetails: !initialPageReady && detailsAsync.isLoading,
+              ),
         nextAiring: NextAiringChip.forSchedule(item.nextAiring),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -1018,20 +1147,51 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
           ],
         ),
         // Built as they scroll into view: a long anime has hundreds of
-        // episodes.
+        // episodes. Below-the-fold metadata sections mount progressively once
+        // the opening flight settles, avoiding frame-0 construction spikes.
         slivers: <Widget>[
           ..._buildPhoneEpisodeSlivers(context, item, episodesAsync),
-          SliverToBoxAdapter(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const SizedBox(height: 32),
-                _buildDesktopDetailsContentBelow(context, item, detailsAsync),
-                const SizedBox(height: 24),
-              ],
+          if (detailsAsync.hasError)
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.only(top: 32, bottom: 24),
+                child: _buildDetailsErrorPanel(context),
+              ),
+            )
+          else ...[
+            _SliverStageGate(
+              stage: _belowFoldStage,
+              minStage: 1,
+              placeholderHeight: 640,
+              builder: (_) => SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.only(top: 32),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      AnimeInformationSection(item: item),
+                      DetailsAnimeNews(item: item),
+                    ],
+                  ),
+                ),
+              ),
             ),
-          ),
-          DetailsCommentsPreview(item: item, sliver: true),
+            _SliverStageGate(
+              stage: _belowFoldStage,
+              minStage: 2,
+              builder: (_) => SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.only(top: 24, bottom: 24),
+                  child: _buildDetailsExtraTabs(item),
+                ),
+              ),
+            ),
+            _SliverStageGate(
+              stage: _belowFoldStage,
+              minStage: 3,
+              builder: (_) => DetailsCommentsPreview(item: item, sliver: true),
+            ),
+          ],
         ],
       ),
     );
@@ -1204,8 +1364,15 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
     final details = detailsControllerProvider(
       detailsControllerKey(widget.item),
     );
-    final scaffold = Consumer(
+    final interactiveBody = NotificationListener<ScrollStartNotification>(
+      onNotification: (_) {
+        _revealBelowFoldImmediately();
+        return false;
+      },
       child: body,
+    );
+    final scaffold = Consumer(
+      child: interactiveBody,
       builder: (context, ref, body) {
         final count = ref.watch(
           details.select((state) => state.selectedEpisodeKeys.length),
@@ -1482,7 +1649,14 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
           foregroundColor: textColor,
           fallbackColor: isDark ? Colors.black45 : Colors.white54,
         ),
-        story: _buildHeroStory(context, item, l10n),
+        story: detailsState.hasError
+            ? null
+            : _buildHeroStory(
+                context,
+                item,
+                l10n,
+                isLoadingDetails: detailsState.isLoading,
+              ),
         nextAiring: NextAiringChip.forSchedule(item.nextAiring),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -1500,9 +1674,32 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
             // have to go looking for a second screen to start it.
             _buildDesktopEpisodesContent(context, item, episodesState),
             const SizedBox(height: 44),
-            _buildDesktopDetailsContentBelow(context, item, detailsState),
-            const SizedBox(height: 32),
-            DetailsCommentsPreview(item: item),
+            ValueListenableBuilder<int>(
+              valueListenable: _belowFoldStage,
+              builder: (context, stage, _) {
+                if (detailsState.hasError) {
+                  return _buildDetailsErrorPanel(context);
+                }
+                if (stage == 0) {
+                  return const SizedBox(height: 640);
+                }
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    AnimeInformationSection(item: item),
+                    DetailsAnimeNews(item: item),
+                    if (stage >= 2) ...[
+                      const SizedBox(height: 24),
+                      _buildDetailsExtraTabs(item),
+                    ],
+                    if (stage >= 3) ...[
+                      const SizedBox(height: 32),
+                      DetailsCommentsPreview(item: item),
+                    ],
+                  ],
+                );
+              },
+            ),
           ],
         ),
       ),
@@ -1601,25 +1798,32 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
   Widget _buildHeroStory(
     BuildContext context,
     MultimediaItem item,
-    AppLocalizations l10n,
-  ) {
+    AppLocalizations l10n, {
+    bool isLoadingDetails = false,
+  }) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final genres = _normalizedGenres(item);
+    final description = item.description?.trim() ?? '';
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        ExpandableText(
-          text: item.description ?? l10n.noDescription,
-          maxLines: 4,
-          // Over artwork, among white words: the accent shouted.
-          toggleColor: colors.onSurface,
-          style: theme.textTheme.bodyLarge?.copyWith(
-            color: colors.onSurface.withValues(alpha: 0.86),
-            height: 1.6,
+        if (description.isEmpty && isLoadingDetails)
+          // Reserve stable synopsis height while card metadata is enriched so
+          // the hero neither shifts nor flashes "no description" mid-flight.
+          const SizedBox(height: 96)
+        else
+          ExpandableText(
+            text: item.description ?? l10n.noDescription,
+            maxLines: 4,
+            // Over artwork, among white words: the accent shouted.
+            toggleColor: colors.onSurface,
+            style: theme.textTheme.bodyLarge?.copyWith(
+              color: colors.onSurface.withValues(alpha: 0.86),
+              height: 1.6,
+            ),
           ),
-        ),
         if (genres.isNotEmpty) ...[
           const SizedBox(height: 16),
           Wrap(
@@ -1662,44 +1866,21 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
     );
   }
 
-  /// Details-only content rendered below the desktop hero. The poster, title,
-  /// metadata and every non-episode section stay inside the Details tab, just
-  /// like the handset layout.
-  Widget _buildDesktopDetailsContentBelow(
-    BuildContext context,
-    MultimediaItem item,
-    AsyncValue<MultimediaItem?> detailsState,
-  ) {
-    if (detailsState.hasError) {
-      return SizedBox(
-        height: 360,
-        width: double.infinity,
-        child: Center(
-          child: _DetailsLoadFailure(
-            onRetry: _refreshDetails,
-            title: appText(
-              context,
-              english: 'Unable to load this anime',
-              arabic: 'تعذر تحميل بيانات الأنمي',
-            ),
-            message: _detailsRecoveryMessage(context),
+  Widget _buildDetailsErrorPanel(BuildContext context) {
+    return SizedBox(
+      height: 360,
+      width: double.infinity,
+      child: Center(
+        child: _DetailsLoadFailure(
+          onRetry: _refreshDetails,
+          title: appText(
+            context,
+            english: 'Unable to load this anime',
+            arabic: 'تعذر تحميل بيانات الأنمي',
           ),
+          message: _detailsRecoveryMessage(context),
         ),
-      );
-    }
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        // The score panel, the synopsis and the countdown used to sit here.
-        // All three are up in the hero now — the scores beside the buttons,
-        // the story under them and the wait for the next episode on its own
-        // line — so what is left is the anime's own particulars.
-        AnimeInformationSection(item: item),
-        DetailsAnimeNews(item: item),
-        const SizedBox(height: 24),
-        _buildDetailsExtraTabs(item),
-      ],
+      ),
     );
   }
 

@@ -311,8 +311,10 @@ void main() {
       expect(source.opacity, 1);
       expect(await _pixel(tester, spot), [255, 0, 0, 255]);
 
-      // Sample the same near-card phase now reached by the spring by 8ms.
-      await tester.pump(const Duration(milliseconds: 8));
+      // Sample the same near-card phase (12.63% after the 4 x 2ms steps below).
+      await tester.pump(
+        FlightSamples.openBlend - const Duration(milliseconds: 8),
+      );
       final lifted = tester.renderObject<RenderBox>(_lift);
       expect(source.opacity, 0);
       expect(hit(source), isFalse);
@@ -609,13 +611,14 @@ void main() {
         lessThan(.02),
       );
       expectProjection(returning);
-      await tester.pump(const Duration(milliseconds: 248) - halfClose);
+      await tester.pump(const Duration(milliseconds: 390) - halfClose);
       expect(_lift, findsOneWidget);
       final face = await _pixel(tester, start.center);
       expect(face, [255, 0, 0, 255]);
 
-      // Cross 250 ms in one tick. Pumping at exactly 250 ms can build a
-      // zero-progress frame first, masking a blank on overlay removal.
+      // Cross the tolerance-settled Back endpoint in one tick. Pumping at the
+      // exact settle boundary can build a zero-progress frame first, masking a
+      // blank on overlay removal.
       await tester.pump(const Duration(milliseconds: 8));
       expect(_clip, findsNothing);
       expect(await _pixel(tester, start.center), face);
@@ -763,7 +766,7 @@ void main() {
       check((r) => r.topLeft);
       check((r) => r.bottomRight);
       if (moved) {
-        await tester.pump(const Duration(milliseconds: 248) - step * 2);
+        await tester.pump(const Duration(milliseconds: 380) - step * 2);
         expect(
           _geometry(tester)!.outerRect,
           rectMoreOrLessEquals(slot, epsilon: .15),
@@ -905,7 +908,7 @@ void main() {
           // Reacquire after Android inserts the previous route's transform.
           // The last visible frame must actually reach the original slot.
           await tester.pump(const Duration(milliseconds: 8));
-          await tester.pump(const Duration(milliseconds: 232));
+          await tester.pump(const Duration(milliseconds: 356));
           expect(
             _geometry(tester)!.outerRect,
             rectMoreOrLessEquals(slot, epsilon: .5),
@@ -1342,14 +1345,14 @@ void main() {
       }
       var blended = 0;
       var previous = opening ? 0.0 : 1.0;
-      for (var i = 0; i < (opening ? 30 : 25); i++) {
+      for (var i = 0; i < (opening ? 40 : 36); i++) {
         if (i > 0) await tester.pump(const Duration(milliseconds: 10));
         final rect = _geometry(tester)!.outerRect;
         final progress =
             (rect.height - origin.height) / (_viewport.height - origin.height);
         // Use the rendered geometry, not the controller, to catch a
         // second easing pass or accidental bounce in either direction.
-        final u = 11.5 * i / (opening ? 30 : 25);
+        final u = (opening ? 25.0 : 28.0) * i / 100;
         final residual = (1 + u) * math.exp(-u);
         expect(progress, closeTo(opening ? 1 - residual : residual, .000001));
         final alpha = page.opacity;
@@ -1365,9 +1368,9 @@ void main() {
           expect(page.debugLayer, isA<OpacityLayer>());
         }
       }
-      // The fast opening has a short dissolve; the spring settles more
+      // The opening has a shorter dissolve; the spring settles more
       // slowly on approach. Both blend only inside that same 2–20% span.
-      expect(blended, opening ? 2 : 6);
+      expect(blended, opening ? 3 : 10);
       await tester.pumpAndSettle();
     }
     expect(tester.getRect(find.byKey(_source)), origin);
@@ -1435,7 +1438,7 @@ void main() {
         final route = ModalRoute.of(tester.element(find.byKey(_page)))!;
         await tester.binding.handlePopRoute();
         await tester.pump();
-        await tester.pump(Duration(milliseconds: shrink ? 136 : 34));
+        await tester.pump(Duration(milliseconds: shrink ? 212 : 56));
 
         // The tapped card lays out after the route has sampled this tick.
         size.value = shrink ? const Size(118, 140) : const Size(118, 191);

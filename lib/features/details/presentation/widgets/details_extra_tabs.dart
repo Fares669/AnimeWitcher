@@ -62,9 +62,9 @@ class _DetailsExtraTabsState extends State<DetailsExtraTabs>
   late final TabController _tabController;
   final Set<int> _visited = <int>{};
   // The provider initially reports loading even while its first fetch
-  // is deliberately deferred. Keep the spinner mounted, but let a page
-  // resting above this section go idle.
-  final _similarTicker = ValueNotifier(true);
+  // is deliberately deferred. Start idle until visibility is confirmed so an
+  // offscreen section never spins a ticker on frame 0.
+  final _similarTicker = ValueNotifier(false);
   bool _similarCheckQueued = false;
   ScrollPosition? _scrollPosition;
   ({List<Actor> cast, bool main, bool supporting})? _characterRoles;

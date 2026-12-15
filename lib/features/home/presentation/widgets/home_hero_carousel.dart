@@ -159,6 +159,7 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
     _heroCarouselController.onPreviousPage = _goToPreviousSlide;
 
     WidgetsBinding.instance.addObserver(this);
+    CardFlight.isAnimating.addListener(_syncAutoplay);
     widget.scrollController?.addListener(_onParentScroll);
     if (widget.scrollController != null) _syncRestoredOffset();
     // Expose the internal controller to the parent so header arrows can
@@ -177,7 +178,9 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
     final disabled =
         MediaQuery.disableAnimationsOf(context) ||
         MediaQuery.accessibleNavigationOf(context);
-    final ticking = TickerMode.valuesOf(context).enabled;
+    final ticking =
+        TickerMode.valuesOf(context).enabled &&
+        (ModalRoute.isCurrentOf(context) ?? true);
     if (_reducedMotion != disabled || _tickerEnabled != ticking) {
       _tickerEnabled = ticking;
       _reducedMotion = disabled;
@@ -263,6 +266,7 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
     final lifecycle = WidgetsBinding.instance.lifecycleState;
     if ((lifecycle == null || lifecycle == AppLifecycleState.resumed) &&
         _tickerEnabled &&
+        !CardFlight.isAnimating.value &&
         _isVisibleOnScreen &&
         _pressedPointers.isEmpty &&
         !_carouselHasFocus &&
@@ -361,6 +365,7 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
 
   @override
   void dispose() {
+    CardFlight.isAnimating.removeListener(_syncAutoplay);
     WidgetsBinding.instance.removeObserver(this);
     _heroCarouselController.onPreviousPage = null;
     _heroCarouselController.onNextPage = null;

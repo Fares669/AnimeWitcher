@@ -230,6 +230,7 @@ class DetailsDesktopHero extends ConsumerWidget {
                 // Both hero images use static placeholders. Read cached files
                 // natively, without queuing the first visible frame.
                 quietNativeDisk: true,
+                reuseDecodedCache: true,
                 preferBanner: true,
                 manga: artworkIsManga,
                 malId: artworkMalId,
@@ -481,7 +482,7 @@ class DetailsDesktopHero extends ConsumerWidget {
                   key: const PageStorageKey<String>('desktop-details-info-tab'),
                   physics: const AlwaysScrollableScrollPhysics(),
                   slivers: <Widget>[
-                    SliverToBoxAdapter(child: page),
+                    SliverToBoxAdapter(child: RepaintBoundary(child: page)),
                     SliverPadding(
                       padding: EdgeInsets.fromLTRB(_side, 0, _side, _side),
                       sliver: SliverMainAxisGroup(slivers: lazy),
@@ -554,6 +555,7 @@ class DetailsDesktopHero extends ConsumerWidget {
                   FallbackPosterImage(
                     imageUrl: artworkUrl,
                     quietNativeDisk: true,
+                    reuseDecodedCache: true,
                     malId: artworkMalId,
                     title: artworkTitle,
                     manga: artworkIsManga,
