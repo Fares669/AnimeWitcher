@@ -65,8 +65,10 @@ class _Feed {
         ? int.parse(uri.pathSegments.last)
         : int.parse(uri.queryParameters['page'] ?? '1');
     if (page == failingPage) throw const FormatException('Unavailable body');
-    expect(uri.host, 'witanime.site');
-    expect(uri.queryParameters, {
+    // Later provider requests run inside a widget pump after awaiting
+    // earlier pages. Keep these assertions synchronous in that callback.
+    expectSync(uri.host, 'witanime.site');
+    expectSync(uri.queryParameters, {
       'status': 'upcoming',
       if (page == 3) 'page': '3',
     });
@@ -284,7 +286,7 @@ void main() {
       expect(feed.calls.map(page), [1, 1, 2, 1, 2]);
       expect(position.pixels, greaterThan(0));
       expect(body().itemCount, 60);
-      expect(body().footer, CatalogFooter.none);
+      expect(body().footer, CatalogFooter.continuation);
       final secondPixels = await _raster(tester);
 
       // Scroll through the loaded append, stopping outside the next-request
@@ -310,6 +312,24 @@ void main() {
       );
       expect(tester.takeException(), isNull);
       final thirdPixels = await _raster(tester);
+
+      // Moving into the threshold loads each remaining window without
+      // skipping an offset. Only the short final window removes the footer.
+      position.jumpTo(position.maxScrollExtent);
+      await tester.pumpAndSettle();
+      expect(feed.calls.map(page), [1, 1, 2, 1, 2, 1, 2, 3]);
+      expect(body().itemCount, 90);
+      expect(body().footer, CatalogFooter.continuation);
+
+      position.jumpTo(position.maxScrollExtent);
+      await tester.pumpAndSettle();
+      expect(feed.calls.map(page), [1, 1, 2, 1, 2, 1, 2, 3, 1, 2, 3]);
+      expect(body().itemCount, 95);
+      expect(body().footer, CatalogFooter.none);
+      position.jumpTo(position.maxScrollExtent);
+      await tester.pumpAndSettle();
+      expect(feed.calls, hasLength(11));
+      expect(tester.takeException(), isNull);
       debugPrint(
         'WITANIME_UPCOMING_ROUTE width=${width.toInt()} '
         'requests=${feed.calls.map(page).join(',')} '
