@@ -564,6 +564,9 @@ Future<void> _mount(
           ),
       ],
       child: MaterialApp(
+        // These journeys exercise Arabic chrome and custom Arabic strings,
+        // independently of the test runner's device locale.
+        locale: const Locale('ar'),
         theme: ThemeData(splashFactory: InkRipple.splashFactory),
         localizationsDelegates: [
           ?translations,

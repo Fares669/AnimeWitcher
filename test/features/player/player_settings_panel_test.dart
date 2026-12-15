@@ -101,11 +101,14 @@ void main() {
       ],
     );
     final label = find.text('الجودة');
-    expect(tester.getRect(label).width, greaterThan(0));
-    expect(
-      tester.getRect(find.text(current)).right,
-      lessThan(tester.getRect(label).left),
-    );
+    final titleRect = tester.getRect(label);
+    final valueRect = tester.getRect(find.text(current));
+    final panelRect = tester.getRect(find.byType(PlayerSettingsPanel));
+    expect(titleRect.width, greaterThan(0));
+    expect(valueRect.width, greaterThan(0));
+    expect(titleRect.overlaps(valueRect), isFalse);
+    expect(panelRect.contains(valueRect.topLeft), isTrue);
+    expect(panelRect.contains(valueRect.bottomRight), isTrue);
     expect(tester.takeException(), isNull);
     await tester.tap(label);
     await tester.pumpAndSettle();
