@@ -818,8 +818,13 @@ void main() {
         final beforeOpen = watched.reads;
         await tester.tap(find.byTooltip(l10n.episodes));
         await tester.pump();
-        expect(panel, findsOneWidget);
-        final openingElement = tester.element(panel);
+        final mountedPanel = find.byType(
+          PlayerEpisodesPanel,
+          skipOffstage: false,
+        );
+        expect(mountedPanel, findsOneWidget);
+        expect(panel, findsNothing, reason: 'zero-width drawer stays offstage');
+        final openingElement = tester.element(mountedPanel);
         expect(slideWidth(), 0);
         await tester.pump(const Duration(milliseconds: 80));
         expect(slideWidth(), inExclusiveRange(0, 437.5));
@@ -933,7 +938,8 @@ void main() {
             container.read(playerControllerProvider).showEpisodeList,
             isFalse,
           );
-          expect(tester.element(panel), same(openingElement));
+          expect(panel, findsNothing, reason: 'closed drawer stays offstage');
+          expect(tester.element(mountedPanel), same(openingElement));
           expect(files.selected, [next]);
           expect(controller.startedEpisodes, isEmpty);
           // The actual playback launcher finishes a local source only after

@@ -262,7 +262,7 @@ Future<void> exerciseLeavePendingOfflineEpisode(WidgetTester t) async {
   await t.binding.handlePopRoute();
   await t.pump(const Duration(milliseconds: 35));
   expect(
-    find.byType(PlayerEpisodesPanel),
+    find.byKey(const Key('open-local-list'), skipOffstage: false),
     findsOneWidget,
     reason: 'player is still mounted during its pop animation',
   );
