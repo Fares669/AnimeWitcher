@@ -587,7 +587,7 @@ void main() {
     );
     expect(replacement.opacity, 0);
     expect(duplicate.opacity, 1);
-    await t.pump(const Duration(milliseconds: 261));
+    await t.pump(const Duration(milliseconds: 269));
     expect(_lift, findsOneWidget);
     final spot = target.center + const Offset(0, -30);
     final beforeLanding = await _pixel(t, spot);

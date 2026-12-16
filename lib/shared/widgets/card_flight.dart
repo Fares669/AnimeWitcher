@@ -6,6 +6,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/scheduler.dart';
 
 import 'interface_effects_scope.dart';
 
@@ -129,15 +130,26 @@ class CardFlightSource extends SingleChildRenderObjectWidget {
   final CardFlightSourceRegistry? registry;
   final Object? identity;
 
+  void _configure(BuildContext context, _OriginOpacity origin) {
+    origin
+      ..bind(registry, identity)
+      ..pressEnabled =
+          InterfaceEffectsScope.watchCardFlightEnabled(context) &&
+          MediaQuery.maybeDisableAnimationsOf(context) != true;
+  }
+
   @override
-  RenderOpacity createRenderObject(BuildContext context) =>
-      _OriginOpacity()..bind(registry, identity);
+  RenderOpacity createRenderObject(BuildContext context) {
+    final origin = _OriginOpacity();
+    _configure(context, origin);
+    return origin;
+  }
 
   @override
   void updateRenderObject(
     BuildContext context,
     covariant RenderOpacity renderObject,
-  ) => (renderObject as _OriginOpacity).bind(registry, identity);
+  ) => _configure(context, renderObject as _OriginOpacity);
 }
 
 // RenderOpacity already skips paint and semantics at zero, and updates just
@@ -167,7 +179,167 @@ class _FlightOwner {
   }
 }
 
+// Only a finger-down card owns this short-lived pose. One frame callback
+// drives a retained transform; there is no controller, ticker or matrix pair
+// on idle cards. The route takes over on its first paintable frame.
+class _Press {
+  _Press(this.host, PointerDownEvent down)
+    : pointer = down.pointer,
+      position = down.position,
+      _downUs = down.timeStamp.inMicroseconds;
+
+  final _OriginOpacity host;
+  int? pointer;
+  Offset position;
+  int? frame;
+  int? _start;
+  int _downUs;
+  double _from = 1;
+  double scale = 1;
+  double speed = 0;
+  late final Matrix4 _a = Matrix4.identity();
+  late final Matrix4 _b = Matrix4.identity();
+  late final FrameCallback _callback = _tick;
+
+  void schedule() =>
+      frame ??= SchedulerBinding.instance.scheduleFrameCallback(_callback);
+
+  void start(int? id, PointerEvent event) {
+    pointer = id;
+    position = event.position;
+    _downUs = event.timeStamp.inMicroseconds;
+    _from = scale;
+    _start = null;
+    schedule();
+  }
+
+  void _tick(Duration now) {
+    frame = null;
+    if (!host.attached || SemanticsBinding.instance.disableAnimations) {
+      host._stopPress();
+      return;
+    }
+    if (_start == null) {
+      // Count the time to the first vsync, not an extra frame at 100%.
+      // Some embedders and synthetic events use unrelated clocks. In that
+      // case a missing/stale timestamp must not jump straight to 97%.
+      final first = SchedulerBinding.instance.currentSystemFrameTimeStamp;
+      final age = first.inMicroseconds - _downUs;
+      final timed = pointer != null && _downUs > 0 && age > 0 && age <= 80000;
+      _start = now.inMicroseconds - (timed ? age : 0);
+    }
+    final elapsed = now.inMicroseconds - _start!;
+    final t = (elapsed / 80000).clamp(0.0, 1.0);
+    if (t == 1 && pointer == null) {
+      host._stopPress();
+      return;
+    }
+    if (t > 0) {
+      final delta = (pointer == null ? 1.0 : .97) - _from;
+      final wasIdle = scale == 1;
+      scale = _from + delta * t * t * (3 - 2 * t);
+      speed = delta * 6 * t * (1 - t) / .08;
+      if (wasIdle) {
+        host._pressBoundaryChanged();
+      } else {
+        host.markNeedsCompositedLayerUpdate();
+        host.markNeedsSemanticsUpdate();
+      }
+    }
+    if (t < 1) schedule();
+  }
+
+  void transform(Matrix4 matrix) {
+    final size = host.size;
+    final shift = (1 - scale) * .5;
+    matrix
+      ..translateByDouble(size.width * shift, size.height * shift, 0, 1)
+      ..scaleByDouble(scale, scale, 1, 1);
+  }
+
+  void update(TransformLayer layer) {
+    final matrix = identical(layer.transform, _a) ? _b : _a;
+    transform(matrix..setIdentity());
+    layer.transform = matrix;
+  }
+}
+
 class _OriginOpacity extends _FlightOpacity {
+  _Press? _press;
+  bool _enabled = true;
+
+  set pressEnabled(bool enabled) {
+    _enabled = enabled;
+    if (!enabled) _stopPress();
+  }
+
+  void _pressBoundaryChanged() {
+    markNeedsCompositingBitsUpdate();
+    markNeedsPaint();
+    markNeedsSemanticsUpdate();
+  }
+
+  void _stopPress() {
+    final press = _press;
+    if (press == null) return;
+    _press = null;
+    final id = press.frame;
+    if (id != null) SchedulerBinding.instance.cancelFrameCallbackWithId(id);
+    if (press.scale != 1) _pressBoundaryChanged();
+  }
+
+  // Observe the existing hit path. Never join the gesture arena or prevent
+  // a child tap, scroll, long press, or platform gesture from winning it.
+  @override
+  void handleEvent(PointerEvent event, covariant BoxHitTestEntry entry) {
+    super.handleEvent(event, entry);
+    final press = _press;
+    if (event is PointerDownEvent) {
+      if (!_enabled ||
+          activeFlight != null ||
+          press?.pointer != null ||
+          event.buttons != kPrimaryButton ||
+          SemanticsBinding.instance.disableAnimations) {
+        return;
+      }
+      if (press == null) {
+        _press = _Press(this, event)..schedule();
+      } else {
+        press.start(event.pointer, event);
+      }
+    } else if (press != null &&
+        event.pointer == press.pointer &&
+        (event is PointerUpEvent ||
+            event is PointerCancelEvent ||
+            event is PointerMoveEvent &&
+                (event.position - press.position).distanceSquared >
+                    kTouchSlop * kTouchSlop)) {
+      if (press.scale == 1) {
+        _stopPress();
+      } else {
+        press.start(null, event);
+      }
+    }
+  }
+
+  @override
+  bool get alwaysNeedsCompositing =>
+      (_press?.scale ?? 1) != 1 || super.alwaysNeedsCompositing;
+
+  // The origin itself only ever switches between hidden and fully opaque.
+  // Its sole temporary composited layer is the touch-down transform.
+  @override
+  OffsetLayer updateCompositedLayer({required OffsetLayer? oldLayer}) {
+    final layer = oldLayer as TransformLayer? ?? TransformLayer();
+    _press!.update(layer);
+    return layer;
+  }
+
+  @override
+  void applyPaintTransform(RenderBox child, Matrix4 transform) {
+    _press?.transform(transform);
+  }
+
   _FlightOwner? activeFlight;
   CardFlightSourceRegistry? _registry;
   Object? _identity;
@@ -175,6 +347,7 @@ class _OriginOpacity extends _FlightOpacity {
 
   void bind(CardFlightSourceRegistry? registry, Object? identity) {
     if (identical(registry, _registry) && identity == _identity) return;
+    _stopPress();
     _registry?._unbind(this);
     _releaseBorrow();
     _binding++;
@@ -212,6 +385,7 @@ class _OriginOpacity extends _FlightOpacity {
   // If a keyed card moves while covered, never leave it faded on reattach.
   @override
   void detach() {
+    _stopPress();
     super.detach();
     activeFlight = null;
     opacity = 1;
@@ -650,7 +824,8 @@ class CardFlight {
     // With CardFlight disabled, use the app's original themed page route
     // (the fixed-LTR Cupertino slide on iOS). Do not carry a card origin
     // into the push or confuse this preference with system reduced motion.
-    if (context.mounted && !InterfaceEffectsScope.cardFlightEnabledOf(context)) {
+    if (context.mounted &&
+        !InterfaceEffectsScope.cardFlightEnabledOf(context)) {
       return runZoned(action, zoneValues: {CardFlight: null});
     }
     final box = context.mounted ? context.findRenderObject() : null;
@@ -1031,17 +1206,17 @@ class _PageSpring extends SpringSimulation {
     super.velocity,
     this._seconds,
     Tolerance tolerance,
-  ) : super(
-        tolerance: tolerance,
-        snapToEnd: true,
-      );
+  ) : super(tolerance: tolerance, snapToEnd: true);
 
-  // Critically damped angular frequencies (omega = sqrt(stiffness / mass)):
-  // - Open:   mass 1, stiffness 625, damping 50 (omega = 25 rad/s, 7.5 / 300ms)
-  // - Close:  mass 1, stiffness 784, damping 56 (omega = 28 rad/s)
-  // - Cancel: mass 1, stiffness 841, damping 58 (omega = 29 rad/s)
-  static const double openRate = 25.0;
-  static const double closeRate = 28.0;
+  static const openDuration = Duration(milliseconds: 450);
+  static const closeDuration = Duration(milliseconds: 400);
+
+  // Unit critical spring from rest at the requested settle time d:
+  // (1 + omega*d) * exp(-omega*d) <= .0002 and
+  // omega² * d * exp(-omega*d) <= .005. Distance limits Open; velocity
+  // limits Back. A reversal still solves from its actual signed velocity.
+  static const double openRate = 24.44954;
+  static const double closeRate = 27.53178;
   static const double cancelRate = 29.0;
 
   // Normalized settle tolerances (~0.17pt & ~4.2pt/s on an 844pt viewport),
@@ -1052,8 +1227,9 @@ class _PageSpring extends SpringSimulation {
 
   final double _seconds;
 
-  Duration get settleDuration =>
-      Duration(microseconds: (_seconds * Duration.microsecondsPerSecond).round());
+  Duration get settleDuration => Duration(
+    microseconds: (_seconds * Duration.microsecondsPerSecond).round(),
+  );
 
   static double _solveSettleSeconds({
     required double from,
@@ -1105,8 +1281,8 @@ class _PageSpring extends SpringSimulation {
           if (d.abs() > distanceTolerance) return false;
         }
         if (tVelPeak > t) {
-          final v = (velocity - omega * c2 * tVelPeak) *
-              math.exp(-omega * tVelPeak);
+          final v =
+              (velocity - omega * c2 * tVelPeak) * math.exp(-omega * tVelPeak);
           if (v.abs() > velocityTolerance) return false;
         }
         return true;
@@ -1167,16 +1343,18 @@ class _FlightController extends AnimationController {
   @override
   TickerFuture animateWith(Simulation simulation) {
     landingDuration = null;
-    springDuration =
-        simulation is _PageSpring ? simulation.settleDuration : null;
+    springDuration = simulation is _PageSpring
+        ? simulation.settleDuration
+        : null;
     return super.animateWith(simulation);
   }
 
   @override
   TickerFuture animateBackWith(Simulation simulation) {
     landingDuration = null;
-    springDuration =
-        simulation is _PageSpring ? simulation.settleDuration : null;
+    springDuration = simulation is _PageSpring
+        ? simulation.settleDuration
+        : null;
     return super.animateBackWith(simulation);
   }
 
@@ -1278,6 +1456,7 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
   final bool detailPage;
   double _lastDrag = 1;
   _PageSpring? _returnShift;
+  _PageSpring? _pressPose;
   int _lastReturnUs = 0;
   double? _releasedAt;
   int? _pointer;
@@ -1532,6 +1711,18 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
         omega: _PageSpring.closeRate,
       );
     }
+    // A quick Back may reverse a partially pressed opening. Sample the old
+    // clock before Navigator restarts it so the card cannot jump in size.
+    final press = _pressPose;
+    if (!forward && press != null) {
+      final t = (current.lastElapsedDuration?.inMicroseconds ?? 0) / 1e6;
+      _pressPose = _PageSpring(
+        press.x(t),
+        1,
+        press.dx(t),
+        omega: _PageSpring.closeRate,
+      );
+    }
     // Read both before Navigator replaces the current simulation.
     return _PageSpring(
       current.value,
@@ -1548,12 +1739,7 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
       // Navigator still owns the pop, direction and stop callback.
       return _releasedAt == null
           ? null
-          : _PageSpring(
-              controller!.value,
-              0,
-              0,
-              omega: _PageSpring.closeRate,
-            );
+          : _PageSpring(controller!.value, 0, 0, omega: _PageSpring.closeRate);
     }
     if (!isCurrent) return null;
     // The final move and release can arrive between frames. Start at the
@@ -1704,11 +1890,11 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
 
   @override
   Duration get transitionDuration =>
-      flight._reduced ? Duration.zero : const Duration(milliseconds: 300);
+      flight._reduced ? Duration.zero : _PageSpring.openDuration;
 
   @override
   Duration get reverseTransitionDuration =>
-      flight._reduced ? Duration.zero : const Duration(milliseconds: 250);
+      flight._reduced ? Duration.zero : _PageSpring.closeDuration;
 
   @override
   bool canTransitionFrom(TransitionRoute<dynamic> previousRoute) => false;
@@ -1777,6 +1963,7 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
       _origin = null;
       _lastDrag = 1;
       _returnShift = null;
+      _pressPose = null;
       _lastClip = _owner.projectedFace = null;
       _redirect = null;
       _slide = null;
@@ -1798,6 +1985,18 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
         }
       }
       _origin = CardFlight._bounds(overlay, source, tracking: _owner.returning);
+      if (source is _OriginOpacity) {
+        final press = source._press;
+        if (!_owner.returning && press != null && press.scale != 1) {
+          _pressPose = _PageSpring(
+            press.scale,
+            1,
+            press.speed,
+            omega: _PageSpring.openRate,
+          );
+        }
+        source._stopPress();
+      }
     } else if (animation.status == AnimationStatus.reverse &&
         (_releasedAt != null || !popGestureInProgress)) {
       _checkReturnTarget(overlay, source);
@@ -1879,11 +2078,38 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
         }
       }
       final left = slide == null ? 0.0 : _timeLeft(slide.at, _lastReturnUs);
+      final press = _pressPose;
+      var inset = 0.0;
+      if (press != null) {
+        final t = (controller!.lastElapsedDuration?.inMicroseconds ?? 0) / 1e6;
+        if (press.isDone(t)) {
+          _pressPose = null;
+        } else {
+          inset = (1 - press.x(t)) * .5;
+        }
+      }
       Rect expand(Rect start, Rect? previous, _SlidingRect? from) {
         if (from != null) start = from.at(start, left);
         if (oldSlot case final weight?) {
           start = Rect.lerp(start, previous, weight)!;
           previous = null;
+        }
+        // Shrink about the full card's centre before intersecting the rail,
+        // never about the centre of its visible fragment. Keep a single rect
+        // per result, as on the ordinary unpressed Rect.lerp path.
+        if (inset != 0 && previous == null && origin != null) {
+          final base = from == null && oldSlot == null ? origin.card : start;
+          final dx = base.width * inset;
+          final dy = base.height * inset;
+          final rest = 1 - fraction;
+          return Rect.fromLTRB(
+            math.max(start.left, base.left + dx) * rest,
+            math.max(start.top, base.top + dy) * rest,
+            math.min(start.right, base.right - dx) * rest +
+                screen.width * fraction,
+            math.min(start.bottom, base.bottom - dy) * rest +
+                screen.height * fraction,
+          );
         }
         final expanded = Rect.lerp(start, previous ?? screen, fraction)!;
         return shift == Offset.zero ? expanded : expanded.shift(shift);
@@ -1919,7 +2145,7 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
           1.0,
         );
         incoming = (incoming * (1 - fade) * 255).round() / 255;
-      } else if (progress > 0 &&
+      } else if ((progress > 0 || _pressPose != null) &&
           source is _OriginOpacity &&
           source.attached &&
           source.hasSize &&
@@ -1939,10 +2165,38 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
           // A release rebase needs both rectangles, even outside a sliver.
           _owner.projectedFace = face;
           final card = source.size;
-          final factor = math.max(
+          var factor = math.max(
             face.width / card.width,
             face.height / card.height,
           );
+          // Only the borrowed face gets the last 2% of give. Never scale the
+          // destination, the live slot, or a held/cancelled swipe.
+          if (incoming == 0 &&
+              _lastReturnUs > 0 &&
+              (controller!.isAnimating || _releasedAt != null)) {
+            final duration = (controller! as _FlightController)
+                .activeReturnDuration
+                .inMicroseconds;
+            // A live reflow can still be resizing the slot during the
+            // rebound. Remove the screen component from the *presented*
+            // face instead of snapping to the new slot's final size.
+            final rest = slide == null
+                ? math.max(
+                    origin.card.width / card.width,
+                    origin.card.height / card.height,
+                  )
+                : math.max(
+                    (face.width - size.width * progress) / card.width,
+                    (face.height - size.height * progress) / card.height,
+                  ) / (1 - progress);
+            factor = _landingScale(
+              factor,
+              rest,
+              progress,
+              _lastReturnUs,
+              duration,
+            );
+          }
           lift = card;
           _signal
             ..liftX = face.left + face.width / 2 - card.width / 2 * factor
@@ -1995,6 +2249,38 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
     }
     return _FlightFrame(scene: _surface(lift), gate: child, child: _shell!);
   }
+}
+
+// Snappy-inspired recovery: bounce .15 → damping ratio .85. Use only the
+// first half-cycle, normalized to end *at rest* at 1, not a second bounce.
+// The final 120ms of a 400ms return belongs to recovery, not an extra ticker.
+double _landingScale(
+  double projected,
+  double rest,
+  double progress,
+  int elapsed,
+  int duration,
+) {
+  if (duration <= 0) return projected;
+  final tail = math.min(120000.0, duration * .4);
+  final time = ((elapsed - duration + tail) / tail).clamp(0.0, 1.0);
+  // Begin only after the page is transparent. At 280ms the calibrated
+  // button Back spring has 0.391% of the journey left. Also ramp in by
+  // elapsed time when a finger releases already on top of the card.
+  final t = math
+      .min((.02 - progress) / .0160913, elapsed / 36000)
+      .clamp(0.0, 1.0);
+  final blend = t * t * (3 - 2 * t);
+  const ratio = 1.613568592779248; // .85 / sqrt(1 - .85²)
+  const normalizer = 1.0062876037849584;
+  final phase = time * math.pi;
+  final rebound = time == 0
+      ? 0.0
+      : (1 -
+                math.exp(-ratio * phase) *
+                    (math.cos(phase) + ratio * math.sin(phase))) /
+            normalizer;
+  return projected + (rest * (.98 + .02 * rebound) - projected) * blend;
 }
 
 class _RightEdgeFling extends HorizontalDragGestureRecognizer {

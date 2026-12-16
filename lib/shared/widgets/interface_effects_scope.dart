@@ -11,14 +11,24 @@ class InterfaceEffectsScope extends ConsumerWidget {
   final Widget child;
 
   static bool blurEnabledOf(BuildContext context) =>
-      context.dependOnInheritedWidgetOfExactType<_InterfaceEffects>()
+      context
+          .dependOnInheritedWidgetOfExactType<_InterfaceEffects>()
           ?.blurEnabled ??
+      true;
+
+  // Touch-down happens before a route is requested. Keep idle source
+  // eligibility in sync, without retaining its BuildContext in a render box.
+  static bool watchCardFlightEnabled(BuildContext context) =>
+      context
+          .dependOnInheritedWidgetOfExactType<_InterfaceEffects>()
+          ?.cardFlightEnabled ??
       true;
 
   // A flight reads its preference once at launch, so changing a setting
   // cannot retime an in-progress route or an interactive dismissal.
   static bool cardFlightEnabledOf(BuildContext context) =>
-      context.getInheritedWidgetOfExactType<_InterfaceEffects>()
+      context
+          .getInheritedWidgetOfExactType<_InterfaceEffects>()
           ?.cardFlightEnabled ??
       true;
 

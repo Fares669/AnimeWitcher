@@ -299,8 +299,8 @@ Future<List<int>> _pixels(WidgetTester t, Rect slot) async {
 
 // Inspect the layer actually presented, not the source's opacity: disposal can
 // restore the render object after painting a blank frame. The first pump must
-// cross 250 ms, not land exactly on it and give the route an extra build.
-Future<void> _expectLanding(WidgetTester t, Rect slot, {int step = 8}) async {
+// cross 400 ms, not land exactly on it and give the route an extra build.
+Future<void> _expectLanding(WidgetTester t, Rect slot, {int step = 10}) async {
   expect(_clip(t), isNotNull);
   await t.pump(Duration(milliseconds: step));
   expect(_clip(t), isNull);
@@ -367,7 +367,7 @@ void main() {
       expect(live, isNot(same(original)));
       expect(live.opacity, interrupted ? 1 : 0);
       expect(_clip(t), interrupted ? isNull : isNotNull);
-      await t.pump(const Duration(milliseconds: 382));
+      await t.pump(const Duration(milliseconds: 388));
       if (interrupted) {
         expect(_clip(t), isNull);
       } else {
@@ -686,7 +686,7 @@ void main() {
     await t.pumpAndSettle();
     await t.binding.handlePopRoute();
     await t.pump();
-    await t.pump(const Duration(milliseconds: 326));
+    await t.pump(const Duration(milliseconds: 332));
     final lift = find.byKey(const ValueKey('card-flight-lift'));
     expect(lift, findsOneWidget);
 
@@ -737,7 +737,7 @@ void main() {
         if (finishOpening) {
           await t.pump(const Duration(milliseconds: 76));
           expect(layer.attached, isFalse);
-          await t.pump(const Duration(milliseconds: 356));
+          await t.pump(const Duration(milliseconds: 366));
           expect(t.element(page), same(player));
           expect(_clip(t), isNull);
         }
@@ -747,7 +747,7 @@ void main() {
         // Back now preserves the incoming spring’s velocity and gives the
         // retarget its ordinary bounded return phase. Cross the dismissal
         // on the next irregular frame in either case.
-        await t.pump(Duration(milliseconds: finishOpening ? 386 : 336));
+        await t.pump(Duration(milliseconds: finishOpening ? 394 : 342));
         expect(t.element(page), same(player));
         final returning = t.renderObject<RenderBox>(lift).debugLayer!;
         if (!finishOpening) expect(returning, same(layer));
@@ -860,7 +860,7 @@ void main() {
       expect(samples.last.center.dx, closeTo(right.center.dx, 3));
       expect(samples.last.width, closeTo(right.width, 4));
       if (mode == _Reorder.covered || mode == _Reorder.partiallyVisible) {
-        await _expectLanding(t, right); // 248 → 256 → 264 ms
+        await _expectLanding(t, right); // 392 → 402 → 412 ms
       }
       await t.pumpAndSettle();
       expect(t.getRect(source).intersect(screen), right);
@@ -970,8 +970,8 @@ void main() {
         await _expectLanding(
           t,
           t.getRect(_face(_title)),
-          step: 16,
-        ); // 384 → 400 → 416 ms
+          step: 17,
+        ); // 384 → 401 → 418 ms
         await t.pumpAndSettle();
         expect(find.text('الحلقة 10'), findsOneWidget);
       },

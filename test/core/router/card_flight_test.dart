@@ -211,6 +211,240 @@ class _Deck {
 }
 
 void main() {
+  testWidgets('touch down counts the first vsync without an extra idle frame', (
+    tester,
+  ) async {
+    final deck = _Deck();
+    await deck.mount(tester);
+    final source = tester.renderObject<RenderOpacity>(find.byKey(_source));
+    final touch = await tester.createGesture();
+    tester.binding.scheduleFrame(); // advance the idle fixture's vsync clock
+    await tester.pump(const Duration(milliseconds: 100));
+    await touch.down(
+      tester.getCenter(find.byKey(_source)),
+      timeStamp: tester.binding.currentSystemFrameTimeStamp,
+    );
+    await tester.pump(const Duration(milliseconds: 16));
+    final layer = source.debugLayer! as TransformLayer;
+    expect(layer.transform!.storage[0], closeTo(.99688, .00001));
+    await tester.pump(const Duration(milliseconds: 64));
+    expect(layer.transform!.storage[0], closeTo(.97, .00001));
+    await touch.cancel();
+    await tester.pumpAndSettle();
+    expect(source.debugLayer, isNull);
+  });
+
+  for (final (ms, scale) in [(40, .985), (80, .97)]) {
+    testWidgets(
+      'a ${ms}ms touch hands its painted pose directly to the route',
+      (tester) async {
+        final deck = _Deck();
+        await deck.mount(tester);
+        final source = tester.renderObject<RenderOpacity>(find.byKey(_source));
+        final slot = tester.getRect(find.byKey(_source));
+        final finger = await tester.startGesture(slot.center);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 16));
+        final layer = source.debugLayer! as TransformLayer;
+        final initial = layer.transform!;
+        final previous = Matrix4.copy(initial);
+        final paints = deck.cardPaints;
+        await tester.pump(Duration(milliseconds: ms - 16));
+        expect(source.debugLayer, same(layer));
+        expect(layer.transform, isNot(same(initial)));
+        expect(initial, previous);
+        expect(deck.cardPaints, paints);
+        expect(layer.transform!.storage[0], closeTo(scale, .00001));
+        final pressed = MatrixUtils.transformRect(
+          source.child!.getTransformTo(null),
+          Offset.zero & source.size,
+        );
+        expect(pressed.center, slot.center);
+        expect(pressed.width, closeTo(slot.width * scale, .001));
+        expect(tester.getRect(find.byKey(_source)), slot);
+        await finger.up();
+        expect(deck.opens, 1, reason: 'touch-up must not wait for the squeeze');
+        await tester.pump();
+        await tester.pump();
+        expect(_geometry(tester)!.outerRect, rectMoreOrLessEquals(pressed));
+        expect(tester.getRect(_lift), rectMoreOrLessEquals(pressed));
+        expect(source.opacity, 0);
+        expect(source.debugLayer, isNull);
+        expect(_pageOpacity(tester).opacity, 0);
+        await tester.pump(const Duration(milliseconds: 8));
+        expect(_geometry(tester)!.width, greaterThan(pressed.width));
+        final moving = _geometry(tester)!;
+        await tester.binding.handlePopRoute();
+        await tester.pump();
+        expect(
+          _geometry(tester)!.outerRect,
+          rectMoreOrLessEquals(moving.outerRect),
+        );
+        await tester.pumpAndSettle();
+        expect(source.opacity, 1);
+        expect(source.isRepaintBoundary, isFalse);
+        expect(tester.getRect(find.byKey(_source)), slot);
+        expect(tester.binding.transientCallbackCount, 0);
+      },
+    );
+  }
+
+  testWidgets(
+    'a canceled press, scroll and rapid re-tap never strand the card',
+    (tester) async {
+      final deck = _Deck();
+      await deck.mount(tester);
+      final source = tester.renderObject<RenderOpacity>(find.byKey(_source));
+      final slot = tester.getRect(find.byKey(_source));
+      for (final scroll in [false, true]) {
+        final touch = await tester.startGesture(slot.center);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 80));
+        expect(source.isRepaintBoundary, isTrue);
+        if (scroll) await touch.moveBy(const Offset(0, -36));
+        await touch.cancel();
+        await tester.pumpAndSettle();
+        expect(source.debugLayer, isNull);
+        expect(deck.opens, 0);
+      }
+      final tap = await tester.startGesture(slot.center);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 56));
+      await tap.cancel();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 20));
+      await tester.tapAt(slot.center);
+      await tester.pumpAndSettle();
+      expect(deck.opens, 1);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(source.debugLayer, isNull);
+      expect(tester.binding.transientCallbackCount, 0);
+    },
+  );
+
+  testWidgets('reduced motion skips the press as well as both flight legs', (
+    tester,
+  ) async {
+    final deck = _Deck();
+    await deck.mount(tester, reduced: true);
+    final source = tester.renderObject<RenderOpacity>(find.byKey(_source));
+    final finger = await tester.startGesture(
+      tester.getCenter(find.byKey(_source)),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 80));
+    expect(source.debugLayer, isNull);
+    await finger.up();
+    await tester.pumpAndSettle();
+    expect(_lift, findsNothing);
+    expect(deck.opens, 1);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(source.debugLayer, isNull);
+  });
+
+  testWidgets(
+    'only the card compresses to 98% and settles inside the 400ms Back',
+    (tester) async {
+      final deck = _Deck();
+      await deck.mount(tester);
+      final slot = tester.getRect(find.byKey(_source));
+      await deck.enter(tester);
+      final route = ModalRoute.of(tester.element(find.byKey(_page)))!;
+      await tester.pump(const Duration(milliseconds: 449));
+      expect(route.animation!.isCompleted, isFalse);
+      await tester.pump(const Duration(milliseconds: 1));
+      expect(route.animation!.isCompleted, isTrue);
+      await tester.binding.handlePopRoute();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 214));
+      var previous = 2.0;
+      for (var ms = 216; ms <= 398; ms += 2) {
+        await tester.pump(const Duration(milliseconds: 2));
+        final width = tester.getRect(_lift).width / slot.width;
+        expect(_geometry(tester)!.width, greaterThanOrEqualTo(slot.width));
+        expect(_pageOpacity(tester).opacity, 0);
+        expect(width, greaterThanOrEqualTo(.97999));
+        if (ms == 280) expect(width, closeTo(.98, .0001));
+        if (ms > 280) {
+          expect(width, greaterThanOrEqualTo(previous));
+          expect(width, lessThanOrEqualTo(1));
+        } else {
+          expect(width, lessThanOrEqualTo(previous));
+        }
+        previous = width;
+      }
+      expect(previous, closeTo(1, .0001));
+      await tester.pump(const Duration(milliseconds: 2));
+      expect(_clip, findsNothing);
+      expect(tester.getRect(find.byKey(_source)), slot);
+      expect(tester.binding.transientCallbackCount, 0);
+    },
+  );
+
+  testWidgets('a resized source redirects the compressed face without a snap', (
+    tester,
+  ) async {
+    final deck = _Deck();
+    final extent = ValueNotifier<double>(100);
+    addTearDown(extent.dispose);
+    await deck.mount(
+      tester,
+      cardBody: ValueListenableBuilder<double>(
+        valueListenable: extent,
+        builder: (_, width, _) => SizedBox(width: width, height: width * 1.6),
+      ),
+    );
+    await deck.enter(tester);
+    await tester.pumpAndSettle();
+    await tester.binding.handlePopRoute();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 280));
+    var last = tester.getRect(_lift);
+    expect(last.width, closeTo(98, .01));
+    extent.value = 160;
+    await tester.pump();
+    for (var i = 1; i < 30; i++) {
+      await tester.pump(const Duration(milliseconds: 4));
+      final visible = tester.getRect(_lift);
+      expect((visible.width - last.width).abs(), lessThan(4));
+      expect((visible.center - last.center).distance, lessThan(5));
+      last = visible;
+    }
+    await tester.pump(const Duration(milliseconds: 4));
+    expect(_lift, findsNothing);
+    final target = tester.getRect(find.byKey(_source));
+    expect(target.width, 160);
+    expect(last.width, closeTo(target.width, .4));
+    expect((last.center - target.center).distance, lessThan(.5));
+  });
+
+  testWidgets('detaching during a press drops the frame callback and pose', (
+    tester,
+  ) async {
+    final deck = _Deck();
+    await deck.mount(tester);
+    final slot = tester.getRect(find.byKey(_source));
+    final finger = await tester.startGesture(slot.center);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 40));
+    final old = tester.renderObject<RenderOpacity>(find.byKey(_source));
+    expect(old.isRepaintBoundary, isTrue);
+    deck.present.value = false;
+    await tester.pump();
+    expect(old.attached, isFalse);
+    await finger.cancel();
+    deck.present.value = true;
+    await tester.pumpAndSettle();
+    final next = tester.renderObject<RenderOpacity>(find.byKey(_source));
+    expect(next, isNot(same(old)));
+    expect(next.debugLayer, isNull);
+    expect(next.opacity, 1);
+    expect(deck.opens, 0);
+    expect(tester.binding.transientCallbackCount, 0);
+  });
+
   testWidgets('card flight replaces the legacy character Hero, not the route', (
     tester,
   ) async {
@@ -450,7 +684,7 @@ void main() {
 
       Navigator.of(tester.element(find.byKey(_page))).pop();
       await tester.pump();
-      await tester.pump(const Duration(milliseconds: 200));
+      await tester.pump(FlightSamples.backBlend);
       expect(checkCover(), isNot(same(projection)));
       await tester.pumpAndSettle();
       expect(_lift, findsNothing);
@@ -538,10 +772,10 @@ void main() {
       final offset = deck.scroll.offset;
       await deck.enter(tester);
       final route = ModalRoute.of(tester.element(find.byKey(_page)))!;
-      expect(route.transitionDuration, const Duration(milliseconds: 300));
+      expect(route.transitionDuration, const Duration(milliseconds: 450));
       expect(
         route.reverseTransitionDuration,
-        const Duration(milliseconds: 250),
+        const Duration(milliseconds: 400),
       );
       expect(_geometry(tester)!.outerRect, start);
       expect(_geometry(tester)!.tlRadiusX, greaterThan(0));
@@ -611,7 +845,7 @@ void main() {
         lessThan(.02),
       );
       expectProjection(returning);
-      await tester.pump(const Duration(milliseconds: 390) - halfClose);
+      await tester.pump(const Duration(milliseconds: 396) - halfClose);
       expect(_lift, findsOneWidget);
       final face = await _pixel(tester, start.center);
       expect(face, [255, 0, 0, 255]);
@@ -766,7 +1000,7 @@ void main() {
       check((r) => r.topLeft);
       check((r) => r.bottomRight);
       if (moved) {
-        await tester.pump(const Duration(milliseconds: 380) - step * 2);
+        await tester.pump(const Duration(milliseconds: 386) - step * 2);
         expect(
           _geometry(tester)!.outerRect,
           rectMoreOrLessEquals(slot, epsilon: .15),
@@ -908,7 +1142,7 @@ void main() {
           // Reacquire after Android inserts the previous route's transform.
           // The last visible frame must actually reach the original slot.
           await tester.pump(const Duration(milliseconds: 8));
-          await tester.pump(const Duration(milliseconds: 356));
+          await tester.pump(const Duration(milliseconds: 360));
           expect(
             _geometry(tester)!.outerRect,
             rectMoreOrLessEquals(slot, epsilon: .5),
@@ -1345,14 +1579,14 @@ void main() {
       }
       var blended = 0;
       var previous = opening ? 0.0 : 1.0;
-      for (var i = 0; i < (opening ? 40 : 36); i++) {
+      for (var i = 0; i < (opening ? 45 : 40); i++) {
         if (i > 0) await tester.pump(const Duration(milliseconds: 10));
         final rect = _geometry(tester)!.outerRect;
         final progress =
             (rect.height - origin.height) / (_viewport.height - origin.height);
         // Use the rendered geometry, not the controller, to catch a
         // second easing pass or accidental bounce in either direction.
-        final u = (opening ? 25.0 : 28.0) * i / 100;
+        final u = (opening ? 24.44954 : 27.53178) * i / 100;
         final residual = (1 + u) * math.exp(-u);
         expect(progress, closeTo(opening ? 1 - residual : residual, .000001));
         final alpha = page.opacity;
@@ -1538,7 +1772,7 @@ void main() {
     await tester.pump(halfClose);
     final half = _geometry(tester)!.outerRect;
     expect(half.top, closeTo(moved.top / 2, .3));
-    await tester.pump(const Duration(milliseconds: 240) - halfClose);
+    await tester.pump(const Duration(milliseconds: 245) - halfClose);
     final landing = _geometry(tester)!.outerRect;
     expect(landing.top, closeTo(moved.top, 2));
     expect(_lift, findsOneWidget);

@@ -215,7 +215,7 @@ Future<ui.Image> _solidImage(int width, int height) async {
 
 void main() {
   testWidgets(
-    'gentler spring bounds per-frame spatial jumps with zero overshoot and sub-pixel settle',
+    'critical spring bounds spatial jumps with zero page overshoot and sub-pixel settle',
     (tester) async {
       tester.view.physicalSize = _viewport;
       tester.view.devicePixelRatio = 1;
@@ -259,11 +259,13 @@ void main() {
       final slot = tester.getRect(find.byKey(_sourceKey));
       final full = Offset.zero & _viewport;
 
-      for (final (hz, stepUs, maxOpenPt, maxClosePt) in [
-        (60, 16667, 75.0, 85.0),
-        (120, 8333, 38.0, 44.0),
-      ]) {
-        final step = Duration(microseconds: stepUs);
+      for (final hz in [60, 90, 120]) {
+        final step = Duration(microseconds: (1000000 / hz).round());
+        // The peak speed of a critical spring at rest is omega/e. Bound
+        // every corner's per-frame travel for the calibrated 450/400ms pair.
+        final distance = _rectDelta(slot, full);
+        final maxOpenPt = distance * 24.44954 / math.e * step.inMicroseconds / 1e6;
+        final maxClosePt = distance * 27.53178 / math.e * step.inMicroseconds / 1e6;
         await tester.tap(find.byKey(_sourceKey));
         await tester.pump();
         await tester.pump();
@@ -292,7 +294,7 @@ void main() {
         expect(
           maxJump,
           lessThan(maxOpenPt),
-          reason: '${hz}Hz open jump should stay well below aggressive spring',
+          reason: '${hz}Hz open jump exceeds the critical peak speed',
         );
         expect(maxOvershoot, 0.0, reason: '${hz}Hz open must not overshoot');
         expect(
@@ -328,7 +330,7 @@ void main() {
         expect(
           maxJump,
           lessThan(maxClosePt),
-          reason: '${hz}Hz close jump should stay well below aggressive spring',
+          reason: '${hz}Hz close jump exceeds the critical peak speed',
         );
         expect(maxOvershoot, 0.0, reason: '${hz}Hz close must not overshoot');
         expect(

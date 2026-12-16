@@ -80,7 +80,7 @@ void main() {
       extent.value = width;
       await t.pump();
       expect(t.getRect(source), original);
-      await t.pump(const Duration(milliseconds: 294));
+      await t.pump(const Duration(milliseconds: 300));
       if (width == original.left) {
         expect(marker.opacity, 1);
       } else {

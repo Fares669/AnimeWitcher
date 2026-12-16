@@ -171,7 +171,12 @@ void main() {
         ),
       ),
     );
-    await tester.tap(find.byKey(source));
+    final slot = tester.getRect(find.byKey(source));
+    final down = await tester.startGesture(slot.center);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 80));
+    expect(tester.getRect(find.byKey(source)), slot);
+    await down.up();
     await tester.pump();
     expect(CardFlight.isFlightRoute(route), isFalse);
     expect(route.transitionDuration, isNot(Duration.zero));
