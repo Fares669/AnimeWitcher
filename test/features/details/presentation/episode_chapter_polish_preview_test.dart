@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:ui' as ui;
 
@@ -20,6 +21,7 @@ import 'package:animewitcher/features/library/presentation/library_state.dart';
 import 'package:animewitcher/features/manga/presentation/manga_details_controller.dart';
 import 'package:animewitcher/features/manga/presentation/manga_details_screen.dart';
 import 'package:animewitcher/features/manga/presentation/manga_details_state.dart';
+import 'package:animewitcher/features/manga/presentation/widgets/manga_chapter_loading_row.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:dio/dio.dart';
@@ -68,30 +70,38 @@ class _OfflineArtwork extends ArtworkFallbackService {
 }
 
 class _MangaDetails extends MangaDetailsController {
-  _MangaDetails(this.item);
+  _MangaDetails(this.item, {this.pending});
   final MultimediaItem item;
+  final Future<void>? pending;
+
+  List<MangaChapter> get _chapters => [
+    for (var n = 1; n <= 81; n++)
+      MangaChapter(
+        id: '$n',
+        mangaId: 'fixture',
+        url: 'https://example.test/chapter/$n',
+        name: 'الفصل $n',
+        number: n.toDouble(),
+      ),
+  ];
 
   @override
   MangaDetailsState build(String itemUrl) => MangaDetailsState(
     item: item,
     details: AsyncData(item),
-    chapters: AsyncData([
-      for (var n = 1; n <= 81; n++)
-        MangaChapter(
-          id: '$n',
-          mangaId: 'fixture',
-          url: 'https://example.test/chapter/$n',
-          name: 'الفصل $n',
-          number: n.toDouble(),
-        ),
-    ]),
+    chapters: pending == null ? AsyncData(_chapters) : const AsyncLoading(),
   );
 
   @override
   Future<void> load(MultimediaItem item) async {}
 
   @override
-  Future<void> loadChaptersOnDemand({bool forceReload = false}) async {}
+  Future<void> loadChaptersOnDemand({bool forceReload = false}) async {
+    if (pending case final gate?) {
+      await gate;
+      if (ref.mounted) state = state.copyWith(chapters: AsyncData(_chapters));
+    }
+  }
 }
 
 class _WarningDetails extends DetailsController {
@@ -121,12 +131,17 @@ Future<void> _fixture(
   WidgetTester tester, {
   required Widget page,
   required List<Override> overrides,
+  Size size = const Size(428, 926),
+  TargetPlatform platform = TargetPlatform.iOS,
 }) async {
+  final safeArea = size.width < 600
+      ? const FakeViewPadding(top: 47, bottom: 34)
+      : const FakeViewPadding();
   tester.view
-    ..physicalSize = const Size(428, 926)
+    ..physicalSize = size
     ..devicePixelRatio = 1
-    ..viewPadding = const FakeViewPadding(top: 47, bottom: 34)
-    ..padding = const FakeViewPadding(top: 47, bottom: 34);
+    ..viewPadding = safeArea
+    ..padding = safeArea;
   addTearDown(tester.view.reset);
   final cache = Directory.systemTemp.createTempSync('episode-polish-capture-');
   const paths = MethodChannel('plugins.flutter.io/path_provider');
@@ -181,7 +196,7 @@ Future<void> _fixture(
         localizationsDelegates: AppLocalizations.localizationsDelegates,
         supportedLocales: AppLocalizations.supportedLocales,
         theme: AppTheme.createPaletteTheme(AppTheme.oceanPalette)
-            .copyWith(platform: TargetPlatform.iOS),
+            .copyWith(platform: platform),
         builder: (_, child) => RepaintBoundary(key: _surface, child: child!),
         home: page,
       ),
@@ -250,6 +265,101 @@ void main() {
     expect(find.byKey(const ValueKey('manga-chapter-row-13')), findsNothing);
     expect(tester.takeException(), isNull);
   });
+
+  for (final (label, size, platform) in [
+    ('phone', const Size(428, 926), TargetPlatform.iOS),
+    ('desktop', const Size(1280, 900), TargetPlatform.linux),
+  ]) {
+    testWidgets(
+      '$label manga renders chapter loading in the real Arabic route',
+      (tester) async {
+        final item = MultimediaItem(
+          title: 'رحلة إلى البحر',
+          url: 'https://example.test/manga-pending',
+          posterUrl: _artwork,
+          bannerUrl: _artwork,
+          description:
+              'تبدأ رحلة جديدة إلى البحر، ويكتشف الأصدقاء سر المدينة القديمة.',
+          tags: const ['خيال', 'مغامرات'],
+          contentType: MultimediaContentType.manga,
+          syncData: const {'mangaId': 'fixture'},
+        );
+        final response = Completer<void>();
+        await _fixture(
+          tester,
+          page: MangaDetailsScreen(item: item),
+          size: size,
+          platform: platform,
+          overrides: [
+            mangaDetailsControllerProvider(
+              item.url,
+            ).overrideWith(() => _MangaDetails(item, pending: response.future)),
+          ],
+        );
+        final toggle = find.byKey(const ValueKey('manga-chapters-toggle'));
+        final skeleton = find.byType(MangaChapterLoadingRow);
+        final search = find.byType(EpisodeSearchButton);
+        final field = find.byKey(const ValueKey('manga-chapter-go-to'));
+
+        await Scrollable.ensureVisible(tester.element(toggle), alignment: .20);
+        await tester.pumpAndSettle();
+        expect(skeleton, findsNothing);
+        await tester.tap(toggle.hitTestable());
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 260));
+        await Scrollable.ensureVisible(tester.element(toggle), alignment: .18);
+        await tester.pump(const Duration(milliseconds: 90));
+        expect(
+          skeleton.hitTestable(),
+          findsNothing,
+          reason: 'skeleton markings must never intercept input',
+        );
+        expect(skeleton, findsWidgets);
+        expect(search.hitTestable(), findsOneWidget);
+        expect(tester.getSize(search), const Size.square(44));
+        await captureArabicSurface(
+          tester,
+          _surface,
+          'manga-chapters-loading-$label-ar',
+        );
+
+        if (label == 'phone') {
+          await tester.tap(search.hitTestable());
+          await tester.pump(const Duration(milliseconds: 30));
+          await tester.pump(const Duration(milliseconds: 80));
+          expect(field.hitTestable(), findsOneWidget);
+          expect(tester.getSize(search).width, greaterThan(44));
+          await captureArabicSurface(
+            tester,
+            _surface,
+            'manga-chapters-loading-search-phone-ar',
+          );
+          await tester.enterText(field, '١٢');
+        }
+
+        response.complete();
+        await tester.pumpAndSettle();
+        expect(skeleton, findsNothing);
+        if (label == 'phone') {
+          expect(tester.widget<TextField>(field).controller!.text, '١٢');
+          expect(
+            find.byKey(const ValueKey('manga-chapter-row-12')),
+            findsOneWidget,
+          );
+          expect(
+            find.byKey(const ValueKey('manga-chapter-row-13')),
+            findsNothing,
+          );
+          await captureArabicSurface(
+            tester,
+            _surface,
+            'manga-chapters-ready-phone-ar',
+          );
+        }
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
 
   testWidgets('adult notice stays above the phone episode catalogue', (
     tester,

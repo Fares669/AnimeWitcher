@@ -20,7 +20,6 @@ import '../../../l10n/generated/app_localizations.dart';
 import '../../../shared/widgets/app_page_header.dart';
 import '../../../shared/widgets/apple_liquid_glass.dart';
 import '../../../shared/widgets/expandable_text.dart';
-import '../../../shared/widgets/loading_indicator.dart';
 import '../../comments/presentation/animewitcher_comments_screen.dart';
 import '../../details/presentation/details_library_membership.dart';
 import '../../details/presentation/widgets/details_desktop_hero.dart';
@@ -657,6 +656,47 @@ class _MangaDetailsScreenState extends ConsumerState<MangaDetailsScreen>
       }
     }
 
+    Widget chapterList(List<MangaChapter> chapters, {bool loading = false}) {
+      // Keep the search and filters mounted while the catalogue arrives.
+      // Download snapshots need not be observed before any rows exist.
+      return Consumer(
+        builder: (_, chapterRef, _) => MangaChapterList(
+          embedded: true,
+          chapters: chapters,
+          loading: loading,
+          transition: _chaptersReveal,
+          revealKey: const ValueKey<String>('manga-chapters-reveal'),
+          onSelectionBarChanged: (bar) {
+            if (mounted) _chapterSelectionBar.value = bar;
+          },
+          downloads: chapters.isEmpty
+              ? const <DownloadItem>[]
+              : chapterRef.watch(_chapterDownloadsProvider),
+          onDeleteDownload: (download) =>
+              unawaited(confirmAndRemoveDownload(context, ref, download)),
+          onOpen: open,
+          onDownload:
+              widget.onDownloadChapter ??
+              (chapter) => unawaited(controller.downloadChapter(chapter)),
+          onDownloadSelected: (selected) async {
+            final customDownload = widget.onDownloadChapter;
+            if (customDownload == null) {
+              return controller.downloadChapters(selected);
+            }
+            var failed = 0;
+            for (final chapter in selected) {
+              try {
+                customDownload(chapter);
+              } catch (_) {
+                failed++;
+              }
+            }
+            return failed;
+          },
+        ),
+      );
+    }
+
     final l10n = AppLocalizations.of(context);
     final chapterTitle = chapters == null || chapters.isEmpty
         ? l10n?.chapters ??
@@ -739,14 +779,7 @@ class _MangaDetailsScreenState extends ConsumerState<MangaDetailsScreen>
         slivers: <Widget>[
           if (_chaptersVisible)
             state.chapters.when(
-              loading: () => SliverToBoxAdapter(
-                child: _chapterReveal(
-                  const SizedBox(
-                    height: 200,
-                    child: Center(child: AppLoadingIndicator()),
-                  ),
-                ),
-              ),
+              loading: () => chapterList(const <MangaChapter>[], loading: true),
               error: (_, _) => SliverToBoxAdapter(
                 child: _chapterReveal(
                   SizedBox(
@@ -755,43 +788,7 @@ class _MangaDetailsScreenState extends ConsumerState<MangaDetailsScreen>
                   ),
                 ),
               ),
-              // Subscribe only once the chapter list is mounted. Download
-              // snapshots don't change the manga's hero or metadata.
-              data: (chapters) => Consumer(
-                builder: (_, chapterRef, _) => MangaChapterList(
-                  embedded: true,
-                  chapters: chapters,
-                  transition: _chaptersReveal,
-                  revealKey: const ValueKey<String>('manga-chapters-reveal'),
-                  onSelectionBarChanged: (bar) {
-                    if (mounted) _chapterSelectionBar.value = bar;
-                  },
-                  downloads: chapterRef.watch(_chapterDownloadsProvider),
-                  onDeleteDownload: (download) => unawaited(
-                    confirmAndRemoveDownload(context, ref, download),
-                  ),
-                  onOpen: open,
-                  onDownload:
-                      widget.onDownloadChapter ??
-                      (chapter) =>
-                          unawaited(controller.downloadChapter(chapter)),
-                  onDownloadSelected: (selected) async {
-                    final customDownload = widget.onDownloadChapter;
-                    if (customDownload == null) {
-                      return controller.downloadChapters(selected);
-                    }
-                    var failed = 0;
-                    for (final chapter in selected) {
-                      try {
-                        customDownload(chapter);
-                      } catch (_) {
-                        failed++;
-                      }
-                    }
-                    return failed;
-                  },
-                ),
-              ),
+              data: chapterList,
             ),
           SliverToBoxAdapter(
             child: Column(

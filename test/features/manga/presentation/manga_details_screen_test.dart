@@ -20,6 +20,7 @@ import 'package:animewitcher/features/library/presentation/library_provider.dart
 import 'package:animewitcher/features/library/presentation/library_state.dart';
 import 'package:animewitcher/features/details/presentation/widgets/details_desktop_hero.dart';
 import 'package:animewitcher/features/manga/presentation/widgets/manga_chapter_list.dart';
+import 'package:animewitcher/features/manga/presentation/widgets/manga_chapter_loading_row.dart';
 import 'package:animewitcher/features/manga/presentation/widgets/manga_information_section.dart';
 import 'package:animewitcher/features/manga/presentation/widgets/manga_chapter_row.dart';
 import 'package:animewitcher/core/domain/entity/manga.dart';
@@ -43,6 +44,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
+import 'package:shimmer/shimmer.dart';
 
 import '../../../support/retained_row_slide.dart';
 import '../../../support/details_hero_controls.dart';
@@ -80,6 +82,7 @@ final class _MangaProvider extends AnimeWitcherProvider {
   final String chapterName;
 
   List<MangaChapter>? _replacementChapters;
+  Future<List<MangaChapter>>? chaptersGate;
   int detailsCalls = 0;
   String description = 'Manga description';
   int chaptersCalls = 0;
@@ -149,6 +152,7 @@ final class _MangaProvider extends AnimeWitcherProvider {
   Future<List<MangaChapter>> getMangaChapters(String url) async {
     chaptersCalls += 1;
     chaptersStartedBeforeDetailsFinished = !detailsFinished;
+    if (chaptersGate case final pending?) return pending;
     final replacement = _replacementChapters;
     if (replacement != null) return replacement;
     final count = chapterCount;
@@ -552,6 +556,160 @@ final class _CoveringPage extends StatelessWidget {
 }
 
 void main() {
+  const toggleKey = ValueKey<String>('manga-chapters-toggle');
+  const searchKey = ValueKey<String>('manga-chapter-search');
+  const fieldKey = ValueKey<String>('manga-chapter-go-to');
+
+  for (final (label, size) in [
+    ('phone', const Size(428, 926)),
+    ('desktop', const Size(1280, 900)),
+  ]) {
+    testWidgets('pending $label chapter search keeps focus and query on load', (
+      tester,
+    ) async {
+      tester.view.physicalSize = size;
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+
+      final response = Completer<List<MangaChapter>>();
+      final source = _MangaProvider()..chaptersGate = response.future;
+      final skeleton = find.byType(MangaChapterLoadingRow);
+      final launcher = find.byKey(searchKey);
+      final field = find.byKey(fieldKey);
+      final controls = find.byKey(toggleKey);
+      final unread = find.byKey(const ValueKey('manga-chapter-filter-unread'));
+      final sort = find.byKey(const ValueKey('manga-chapter-sort-toggle'));
+
+      await tester.pumpWidget(_app(source));
+      await _pumpUntil(tester, () => source.detailsFinished);
+      await tester.ensureVisible(controls);
+      await tester.pumpAndSettle();
+      expect(source.chaptersCalls, 0);
+      expect(skeleton, findsNothing);
+
+      await tester.tap(controls.hitTestable());
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 260));
+      await Scrollable.ensureVisible(tester.element(launcher), alignment: .2);
+      await tester.pump();
+      expect(source.chaptersCalls, 1);
+      expect(skeleton, findsWidgets);
+      expect(find.byType(MangaChapterRow), findsNothing);
+      final loadingLabel = AppLocalizations.of(tester.element(launcher))!
+          .loading;
+      expect(find.bySemanticsLabel(loadingLabel), findsOneWidget);
+      expect(tester.getSize(launcher), const Size.square(44));
+      expect(field, findsNothing);
+      expect(sort.hitTestable(), findsOneWidget);
+      expect(
+        find
+            .byKey(const ValueKey('manga-chapter-filter-downloaded'))
+            .hitTestable(),
+        findsOneWidget,
+      );
+      await tester.tap(unread.hitTestable());
+      await tester.pump();
+      final retainedLauncher = tester.element(launcher);
+      await tester.tap(launcher.hitTestable());
+      await tester.pump();
+      expect(field.hitTestable(), findsOneWidget);
+      expect(tester.getSize(launcher).width, greaterThan(44));
+      await tester.enterText(field, '١٢');
+      await tester.pump();
+
+      final editing = tester.widget<TextField>(field);
+      expect(editing.focusNode!.hasFocus, isTrue);
+      final shimmer = find.descendant(
+        of: skeleton,
+        matching: find.byType(Shimmer),
+      );
+      await tester.pump(const Duration(seconds: 3, milliseconds: 50));
+      expect(shimmer, findsNothing, reason: 'Motion has a fixed budget');
+      expect(skeleton, findsWidgets, reason: 'Still waiting for the catalogue');
+
+      MangaChapter chapter(int n) => MangaChapter(
+        id: '$n',
+        mangaId: 'm1',
+        url: 'chapter://$n',
+        name: 'الفصل $n',
+        number: n.toDouble(),
+      );
+      response.complete([chapter(12), chapter(13)]);
+      await _pumpUntil(tester, () => skeleton.evaluate().isEmpty);
+      expect(tester.element(launcher), same(retainedLauncher));
+      final loaded = tester.widget<TextField>(field);
+      expect(loaded.focusNode, same(editing.focusNode));
+      expect(loaded.focusNode!.hasFocus, isTrue);
+      expect(loaded.controller!.text, '١٢');
+      expect(tester.widget<ChoiceChip>(unread).selected, isTrue);
+      expect(
+        find.byKey(const ValueKey('manga-chapter-row-12')),
+        findsOneWidget,
+      );
+      expect(find.byKey(const ValueKey('manga-chapter-row-13')), findsNothing);
+      expect(find.bySemanticsLabel(loadingLabel), findsNothing);
+
+      // Close and reopen without re-fetching or flashing a loading surface.
+      await tester.ensureVisible(controls);
+      await tester.pumpAndSettle();
+      await tester.tap(controls.hitTestable());
+      await tester.pumpAndSettle();
+      await tester.tap(controls.hitTestable());
+      await tester.pump();
+      expect(skeleton, findsNothing);
+      await tester.pumpAndSettle();
+      expect(source.chaptersCalls, 1);
+      expect(
+        find.byKey(const ValueKey('manga-chapter-row-12')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('manga-chapter-row-13')),
+        findsOneWidget,
+      );
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  testWidgets(
+    'chapter loading gives way to retry, then the actual empty state',
+    (tester) async {
+      _usePhoneWindow(tester);
+      final failed = Completer<List<MangaChapter>>();
+      final source = _MangaProvider()..chaptersGate = failed.future;
+      final toggle = find.byKey(toggleKey);
+      final skeleton = find.byType(MangaChapterLoadingRow);
+
+      await tester.pumpWidget(_app(source));
+      await _pumpUntil(tester, () => source.detailsFinished);
+      await tester.ensureVisible(toggle);
+      await tester.pumpAndSettle();
+      await tester.tap(toggle.hitTestable());
+      await _pumpUntil(tester, () => skeleton.evaluate().isNotEmpty);
+      failed.completeError(StateError('chapter service is offline'));
+      await tester.pumpAndSettle();
+      expect(skeleton, findsNothing);
+
+      final l10n = AppLocalizations.of(tester.element(toggle))!;
+      final retry = find.text(l10n.retry);
+      final empty = find.text(l10n.mangaNoChapters);
+      expect(retry, findsOneWidget);
+      expect(empty, findsNothing);
+      final response = Completer<List<MangaChapter>>();
+      source.chaptersGate = response.future;
+      await tester.ensureVisible(retry);
+      await tester.tap(retry.hitTestable());
+      await _pumpUntil(tester, () => skeleton.evaluate().isNotEmpty);
+      response.complete(const []);
+      await tester.pumpAndSettle();
+      expect(empty, findsOneWidget);
+      expect(retry, findsNothing);
+      expect(skeleton, findsNothing);
+      expect(source.chaptersCalls, 2);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets(
     'C518 the real manga hero opens its valid cover when the full-size field is blank',
     (tester) async {

@@ -21,6 +21,7 @@ import '../../../library/presentation/download_progress_v2_provider.dart';
 import '../../../library/presentation/downloads_provider.dart';
 import 'manga_chapter_browse.dart';
 import 'manga_chapter_download_index.dart';
+import 'manga_chapter_loading_row.dart';
 import 'manga_chapter_row.dart';
 
 /// Keep only membership for the list filter, not every live byte tick.
@@ -131,6 +132,7 @@ class MangaChapterList extends ConsumerStatefulWidget {
   const MangaChapterList({
     super.key,
     required this.chapters,
+    this.loading = false,
     this.onOpen,
     this.onDownload,
     this.onDownloadSelected,
@@ -144,6 +146,10 @@ class MangaChapterList extends ConsumerStatefulWidget {
 
   /// A published chapter snapshot. Supply a new list when it changes.
   final List<MangaChapter> chapters;
+
+  /// Active initial catalogue request, not an empty or filtered result.
+  final bool loading;
+
   final ValueChanged<MangaChapter>? onOpen;
   final ValueChanged<MangaChapter>? onDownload;
   final Future<int> Function(List<MangaChapter>)? onDownloadSelected;
@@ -905,8 +911,53 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
     );
   }
 
+  Widget _revealRow(Widget row) => widget.embedded
+      ? ListRowReveal.wrap(
+          animation: widget.transition,
+          begin: _revealStart,
+          child: row,
+        )
+      : row;
+
+  Widget _loadingRows(BuildContext context) {
+    final loadingLabel =
+        AppLocalizations.of(context)?.loading ?? 'جارٍ التحميل...';
+    return SliverList.separated(
+      itemCount: 8,
+      addAutomaticKeepAlives: false,
+      addSemanticIndexes: false,
+      separatorBuilder: (_, _) => const Divider(height: 1),
+      itemBuilder: (_, index) {
+        final row = _revealRow(
+          MangaChapterLoadingRow(
+            index: index,
+            showDownload: widget.onDownload != null,
+          ),
+        );
+        // Announce the initial fetch once, not eight fake chapter controls.
+        return index == 0
+            ? Semantics(
+                container: true,
+                liveRegion: true,
+                label: loadingLabel,
+                child: row,
+              )
+            : row;
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    if (widget.chapters.isEmpty) {
+      if (widget.loading) {
+        return _layoutList(context, rows: _loadingRows(context));
+      }
+      final l10n = AppLocalizations.of(context);
+      final note = Center(child: Text(l10n?.mangaNoChapters ?? 'لا توجد فصول'));
+      return widget.embedded ? SliverToBoxAdapter(child: note) : note;
+    }
+
     final readingRevision = ref.watch(mangaReadingRevisionProvider);
     final repository = ref.watch(mangaReadingRepositoryProvider);
     final downloadedProgress = _filter == MangaChapterFilter.downloaded
@@ -914,14 +965,7 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
             downloadProgressProvider.select(_ChapterProgressMembership.from),
           )
         : const _ChapterProgressMembership.empty();
-    final l10n = AppLocalizations.of(context);
-
     final ascending = ref.watch(episodeSortAscendingProvider);
-
-    if (widget.chapters.isEmpty) {
-      final note = Center(child: Text(l10n?.mangaNoChapters ?? 'لا توجد فصول'));
-      return widget.embedded ? SliverToBoxAdapter(child: note) : note;
-    }
 
     final narrowed = _chaptersForQuery();
     if (_filter != MangaChapterFilter.unread) _unread = null;
@@ -988,13 +1032,30 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
           : buildRow(readSelected());
     }
 
+    return _layoutList(
+      context,
+      emptyNote: chapters.isEmpty ? emptyNote() : null,
+      rows: SliverList.separated(
+        itemCount: chapters.length,
+        separatorBuilder: (_, _) => const Divider(height: 1),
+        itemBuilder: (_, index) => _revealRow(row(chapterAt(index))),
+      ),
+    );
+  }
+
+  // Pending and loaded rows change underneath the same toolbar element.
+  // Search focus, query and filter therefore survive catalogue completion.
+  Widget _layoutList(
+    BuildContext context, {
+    required Widget rows,
+    Widget? emptyNote,
+  }) {
     final toolbar = _toolbar(context);
+    final l10n = AppLocalizations.of(context);
 
     if (widget.embedded) {
-      // The page above already names this section, so the tools sit at its
-      // head; the selection actions take their place while choosing. The
-      // rows are built as they scroll into view: a long manga has well over
-      // a thousand of them.
+      // The page above already names this section. The actual chapter rows
+      // still build lazily as they scroll into view.
       return SliverMainAxisGroup(
         slivers: <Widget>[
           SliverToBoxAdapter(
@@ -1006,16 +1067,8 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
               key: widget.revealKey,
             ),
           ),
-          if (chapters.isEmpty) SliverToBoxAdapter(child: emptyNote()),
-          SliverList.separated(
-            itemCount: chapters.length,
-            separatorBuilder: (_, __) => const Divider(height: 1),
-            itemBuilder: (context, index) => ListRowReveal.wrap(
-              animation: widget.transition,
-              begin: _revealStart,
-              child: row(chapterAt(index)),
-            ),
-          ),
+          if (emptyNote != null) SliverToBoxAdapter(child: emptyNote),
+          rows,
         ],
       );
     }
@@ -1054,14 +1107,10 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
                 padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
                 sliver: SliverToBoxAdapter(child: toolbar),
               ),
-            if (chapters.isEmpty) SliverToBoxAdapter(child: emptyNote()),
+            if (emptyNote != null) SliverToBoxAdapter(child: emptyNote),
             SliverPadding(
               padding: const EdgeInsets.symmetric(horizontal: 12),
-              sliver: SliverList.separated(
-                itemCount: chapters.length,
-                separatorBuilder: (_, __) => const Divider(height: 1),
-                itemBuilder: (context, index) => row(chapterAt(index)),
-              ),
+              sliver: rows,
             ),
             SliverToBoxAdapter(child: SizedBox(height: _selecting ? 148 : 96)),
           ],
