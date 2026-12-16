@@ -20,6 +20,7 @@ import '../../../core/domain/entity/multimedia_item.dart';
 import '../../../core/router/app_router.dart';
 import 'animewitcher_replies_screen.dart';
 import 'widgets/animewitcher_comment_sort_control.dart';
+import 'widgets/comment_list_skeleton.dart';
 import 'widgets/comment_context_tag.dart';
 import '../../../core/utils/avatar_image.dart';
 
@@ -305,8 +306,9 @@ class _AnimeWitcherMyCommentsScreenState
   }
 
   Widget _buildBody() {
+    final topInset = appPageHeaderContentTopInset(context);
     if (_pager.loadingInitial) {
-      return const Center(child: CircularProgressIndicator());
+      return CommentListSkeleton(topInset: topInset, mine: true);
     }
     if (_pager.loadError != null && _pager.items.isEmpty) {
       return _MyCommentsError(
@@ -320,7 +322,7 @@ class _AnimeWitcherMyCommentsScreenState
         onRefresh: _loadInitial,
         child: ListView(
           physics: const AlwaysScrollableScrollPhysics(),
-          padding: EdgeInsets.only(top: appPageHeaderContentTopInset(context)),
+          padding: EdgeInsets.only(top: topInset),
           children: [
             SizedBox(height: MediaQuery.sizeOf(context).height * 0.26),
             const Icon(Icons.forum_outlined, size: 46),
@@ -341,27 +343,16 @@ class _AnimeWitcherMyCommentsScreenState
       child: ListView.separated(
         controller: _scrollController,
         physics: const AlwaysScrollableScrollPhysics(),
-        padding: EdgeInsets.fromLTRB(
-          12,
-          appPageHeaderContentTopInset(context) + 12,
-          12,
-          28,
-        ),
+        padding: EdgeInsets.fromLTRB(12, topInset + 12, 12, 28),
         itemCount:
             _pager.items.length +
             (_pager.hasMore || _pager.loadingMore ? 1 : 0),
         separatorBuilder: (_, __) => const SizedBox(height: 10),
         itemBuilder: (context, index) {
           if (index >= _pager.items.length) {
-            return const Padding(
-              padding: EdgeInsets.symmetric(vertical: 18),
-              child: Center(
-                child: SizedBox.square(
-                  dimension: 24,
-                  child: CircularProgressIndicator(strokeWidth: 2.2),
-                ),
-              ),
-            );
+            // Keep the prefetch sentinel small while no request is running.
+            if (!_pager.loadingMore) return const SizedBox(height: 60);
+            return const CommentListSkeleton.footer(mine: true);
           }
           final comment = _pager.items[index];
           return _buildCommentCard(

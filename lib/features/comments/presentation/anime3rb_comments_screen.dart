@@ -16,6 +16,7 @@ import '../../../shared/widgets/animated_sort_menu_button.dart';
 import '../../../shared/widgets/app_page_header.dart';
 import '../../../shared/widgets/apple_liquid_glass.dart';
 import 'widgets/animewitcher_comment_sort_control.dart';
+import 'widgets/comment_list_skeleton.dart';
 import '../../../shared/widgets/loading_indicator.dart';
 import '../../../shared/widgets/mouse_drag_refresh_indicator.dart';
 import '../../home/presentation/widgets/home_section_header.dart';
@@ -593,7 +594,7 @@ class _Anime3rbCommentsScreenState
   }) {
     final topInset = appPageHeaderContentTopInset(context);
     if (_loadingInitial) {
-      return const Center(child: AppLoadingIndicator());
+      return CommentListSkeleton(topInset: topInset, showDownvote: true);
     }
     if (_error != null && _comments.isEmpty) {
       return Center(
@@ -649,16 +650,9 @@ class _Anime3rbCommentsScreenState
         separatorBuilder: (_, _) => const SizedBox(height: 8),
         itemBuilder: (context, index) {
           if (index >= _comments.length) {
-            return const Padding(
-              padding: EdgeInsets.symmetric(vertical: 18),
-              child: Center(
-                child: SizedBox(
-                  width: 24,
-                  height: 24,
-                  child: CircularProgressIndicator(strokeWidth: 2.2),
-                ),
-              ),
-            );
+            // Keep the prefetch sentinel small while no request is running.
+            if (!_loadingMore) return const SizedBox(height: 60);
+            return const CommentListSkeleton.footer(showDownvote: true);
           }
           return _buildCommentTile(
             context,
