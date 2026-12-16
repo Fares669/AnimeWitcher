@@ -1577,12 +1577,11 @@ class _GroupedDownloadTileState extends ConsumerState<_GroupedDownloadTile> {
                       );
                 final saved = snapshot.data;
                 if (saved != null) {
-                  return Image.file(
-                    saved,
+                  return Image(
+                    image: downloadedArtworkImage(saved, decodeWidth),
                     width: 80,
                     height: 120,
                     fit: BoxFit.cover,
-                    cacheWidth: decodeWidth,
                     filterQuality: FilterQuality.medium,
                     errorBuilder: (_, _, _) => fallback(),
                   );

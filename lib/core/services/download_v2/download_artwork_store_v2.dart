@@ -7,9 +7,9 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 import 'package:path/path.dart' as p;
-import 'package:path_provider/path_provider.dart';
 
 import '../../network/poster_cache.dart';
+import '../../storage/application_support.dart';
 import '../../utils/download_artwork_http.dart';
 import '../../utils/image_fallbacks.dart';
 import '../../utils/local_file_io.dart';
@@ -28,7 +28,7 @@ final class DownloadArtworkStoreV2 {
     Future<File?> Function(String)? cachedFileForUrl,
     Future<List<int>?> Function(Uri)? fetchBytes,
     Future<void> Function(File temporary, String targetPath)? publishFile,
-  }) : _supportDirectory = supportDirectory ?? getApplicationSupportDirectory,
+  }) : _supportDirectory = supportDirectory ?? localApplicationSupport,
        _cachedFileForUrl = cachedFileForUrl ?? _cachedFile,
        _fetchBytes = fetchBytes,
        _publishFile =
@@ -140,7 +140,8 @@ final class DownloadArtworkStoreV2 {
   Future<File?> existingLegacy(String taskId) async {
     try {
       final file = await legacyFileFor(taskId);
-      return file != null && await _validImage(file) ? file : null;
+      if (file == null) return null;
+      return await runLocalFileIo(() => _verifiedImageSync(file));
     } catch (_) {
       return null;
     }
@@ -209,7 +210,10 @@ final class DownloadArtworkStoreV2 {
   ) {
     final directory = _ownedDirectorySync(support, logicalId, create: false);
     if (directory == null) return null;
-    final file = File(p.join(directory.path, '${kind.name}.img'));
+    return _verifiedImageSync(File(p.join(directory.path, '${kind.name}.img')));
+  }
+
+  static File? _verifiedImageSync(File file) {
     if (FileSystemEntity.typeSync(file.path, followLinks: false) !=
         FileSystemEntityType.file) {
       return null;

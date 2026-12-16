@@ -389,12 +389,11 @@ class _CompletedDownloadEpisodeCardState
                       // in-memory decode to the fixed episode tile.
                       paintedWidth: _thumbnailWidth,
                       sizeHighQualityToDisplay: true,
-                      builder: (context, decodeWidth) => Image.file(
-                        local,
+                      builder: (context, decodeWidth) => Image(
+                        image: downloadedArtworkImage(local, decodeWidth),
                         fit: BoxFit.cover,
                         width: double.infinity,
                         height: double.infinity,
-                        cacheWidth: decodeWidth,
                         filterQuality: FilterQuality.medium,
                         errorBuilder: (_, _, _) => _networkThumbnail(
                           fallbackUrl,

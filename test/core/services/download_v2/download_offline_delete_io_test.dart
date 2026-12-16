@@ -5,7 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   test(
-    'production offline deletion survives a saturated DNS pool',
+    'offline artwork, playback and deletion survive a saturated DNS pool',
     () async {
       final temp = Directory.systemTemp.createTempSync('offline-delete-dns-');
       try {
@@ -28,8 +28,10 @@ void main() {
             'test',
             '--no-pub',
             '--no-test-assets',
+            '--concurrency=1',
             '--dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key',
             'test/support/offline_download_delete_check.dart',
+            'test/support/offline_download_playback_check.dart',
           ],
           environment: {'LD_PRELOAD': library},
         );
@@ -37,7 +39,7 @@ void main() {
         final errors = process.stderr.transform(utf8.decoder).join();
         try {
           // Flutter builds native dependencies before the child runs its
-          // separate two-second deadlines for offline I/O.
+          // independent offline I/O checks in separate test processes.
           final code = await process.exitCode.timeout(
             const Duration(minutes: 6),
           );
@@ -45,6 +47,10 @@ void main() {
           expect(
             await output,
             contains('PASS: downloaded episode deletion bypasses stalled DNS'),
+          );
+          expect(
+            await output,
+            contains('PASS: offline downloaded playback and cached art'),
           );
         } finally {
           process.kill(ProcessSignal.sigkill);
