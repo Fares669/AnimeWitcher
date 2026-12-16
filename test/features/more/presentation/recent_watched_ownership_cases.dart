@@ -109,7 +109,7 @@ void _recentOwnershipCases() {
       },
     );
     testWidgets(
-      'An old long press cannot remove a title behind another route',
+      'An old long press cannot select a title behind another route',
       (t) async {
         final fake = await open(t);
         final press = t.widget<MultimediaCard>(first).onLongPress!;
@@ -120,8 +120,11 @@ void _recentOwnershipCases() {
         expect(notices.messages, isEmpty);
         nav.pop();
         await t.pumpAndSettle();
+        expect(_recentDelete, findsNothing);
         await t.longPress(first);
         await t.pumpAndSettle();
+        expect(fake.removed, isEmpty);
+        await _approveRecentRemoval(t);
         expect(fake.removed.single.title, 'حكاية 1');
       },
     );
@@ -131,7 +134,8 @@ void _recentOwnershipCases() {
         final gate = Completer<void>();
         final fake = await open(t, remove: () => gate.future);
         await t.longPress(first);
-        await t.pump();
+        await t.pumpAndSettle();
+        await _approveRecentRemoval(t);
         final nav = await cover(t);
         gate.complete();
         await t.pumpAndSettle();
@@ -149,6 +153,8 @@ void _recentOwnershipCases() {
         final gate = Completer<void>();
         await open(t, remove: () => gate.future);
         await t.longPress(first);
+        await t.pumpAndSettle();
+        await _approveRecentRemoval(t);
         active.value = false;
         await t.pump();
         gate.completeError(StateError('fixture-only'));
@@ -158,9 +164,8 @@ void _recentOwnershipCases() {
         active.value = true;
         await t.pumpAndSettle();
         expect(find.byType(MultimediaCard), findsNWidgets(3));
-        await t.longPress(first);
-        await t.pumpAndSettle();
-        expect(notices.errors.single, contains('تعذّر الحذف'));
+        await _approveRecentRemoval(t);
+        expect(notices.errors.single, contains('تعذّر حذف بعض العناوين'));
       },
     );
     testWidgets(
@@ -184,8 +189,10 @@ void _recentOwnershipCases() {
         await t.pumpAndSettle();
         expect(fake.removed, isEmpty);
         expect(t.widget<MultimediaCard>(first).title, 'نسخة جديدة');
+        expect(_recentDelete, findsNothing);
         await t.longPress(first);
         await t.pumpAndSettle();
+        await _approveRecentRemoval(t);
         expect(fake.removed.single, same(replacement.item));
       },
     );

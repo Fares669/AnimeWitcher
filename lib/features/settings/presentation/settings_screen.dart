@@ -24,6 +24,7 @@ import '../../../core/theme/theme_provider.dart';
 import 'widgets/settings_widgets.dart';
 import 'widgets/settings_dialogs.dart';
 import 'widgets/app_language_tile.dart';
+import 'widgets/home_section_customization_dialog.dart';
 import 'widgets/taskbar_customization_dialog.dart';
 import 'widgets/stream_source_priority_dialog.dart';
 import 'player_settings_provider.dart';
@@ -40,6 +41,7 @@ import 'package:animewitcher/core/utils/localized_text.dart';
 import '../../../core/navigation/app_layout_style.dart';
 import '../../details/presentation/widgets/details_seasons_bar.dart';
 import '../../details/presentation/widgets/seasons_bar_style_picker.dart';
+import '../../home/presentation/home_sections_provider.dart';
 import '../../home/presentation/latest_episodes_provider.dart';
 import '../../../shared/widgets/app_layout_picker.dart';
 import '../../player/data/anime4k.dart';
@@ -262,6 +264,7 @@ class _SettingsSectionView extends ConsumerWidget {
         ),
       );
       final activeCatalog = sectionRef.watch(activeProviderProvider);
+      final usesNativeHome = originalHomeSource(activeCatalog) != null;
       final installedProviders = sectionRef.watch(extensionManagerProvider);
       final seasonsBarStyle = sectionRef.watch(seasonsBarStyleProvider);
       final currentTheme = sectionRef.watch(appThemeStyleProvider);
@@ -412,7 +415,9 @@ class _SettingsSectionView extends ConsumerWidget {
           ),
           ...installedProviders
               .where(
-                (source) => source.supportedTypes.contains(ProviderType.anime),
+                (source) =>
+                    !usesNativeHome &&
+                    source.supportedTypes.contains(ProviderType.anime),
               )
               .map((source) {
                 final id = source.packageName;
@@ -550,8 +555,12 @@ class _SettingsSectionView extends ConsumerWidget {
             ),
             subtitle: appText(
               context,
-              english: 'Show manga in its own tab instead of on Home.',
-              arabic: 'المانجا في الشريط بقسم خاص بدل الصفحة الرئيسية',
+              english: usesNativeHome
+                  ? 'Give manga its own tab in the navigation.'
+                  : 'Show manga in its own tab instead of on Home.',
+              arabic: usesNativeHome
+                  ? 'إظهار المانجا في تبويب مستقل بشريط المهام.'
+                  : 'المانجا في الشريط بقسم خاص بدل الصفحة الرئيسية',
             ),
             value: !settings.hiddenTaskbarItems.contains(
               TaskbarDestination.manga.id,
@@ -577,8 +586,29 @@ class _SettingsSectionView extends ConsumerWidget {
               settings.taskbarOrder,
               settings.hiddenTaskbarItems,
             ),
-            isLast: !appLayoutsAvailable(context),
+            isLast: !usesNativeHome && !appLayoutsAvailable(context),
           ),
+          if (usesNativeHome)
+            SettingsTile(
+              key: const ValueKey<String>('settings-customize-home'),
+              icon: Icons.view_stream_rounded,
+              title: appText(
+                context,
+                english: 'Customize Home',
+                arabic: 'تخصيص الصفحة الرئيسية',
+              ),
+              subtitle: appText(
+                context,
+                english: 'Reorder, hide, or show sections',
+                arabic: 'ترتيب الأقسام وإخفاؤها أو إظهارها',
+              ),
+              subtitleIsDescription: true,
+              onTap: () => showHomeSectionCustomizationDialog(
+                routeContext,
+                ref.read(homeSectionDescriptorsProvider),
+              ),
+              isLast: !appLayoutsAvailable(context),
+            ),
           if (appLayoutsAvailable(context))
             SettingsTile(
               icon: Icons.view_quilt_rounded,

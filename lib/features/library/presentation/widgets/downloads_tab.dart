@@ -2,7 +2,7 @@ import 'dart:async';
 
 import '../../../../shared/widgets/card_flight.dart';
 import '../../../../shared/widgets/confirm_dialog.dart';
-import '../../../../shared/widgets/custom_widgets.dart';
+import '../../../../shared/widgets/batch_selection_dock.dart';
 
 import 'dart:io';
 
@@ -498,166 +498,66 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
     );
   }
 
-  // Read width and height only at the dock and its matching spacer. Window
-  // resizing should lay out the queue, not rebuild every visible transfer.
-  static bool _compactSelectionDock(BuildContext context) {
-    final size = MediaQuery.sizeOf(context);
-    return size.width >= 520 && size.height < 450;
-  }
-
   Widget _buildSelectionBar({
     required List<DownloadItem> selected,
     required List<DownloadItem> currentDownloads,
     required bool canPause,
     required bool canResume,
-    required AppLocalizations l10n,
     required bool compact,
-  }) {
-    final colors = Theme.of(context).colorScheme;
-    final summary = Row(
-      children: [
-        if (!compact) ...[
-          Icon(Icons.checklist_rounded, color: colors.primary, size: 22),
-          const SizedBox(width: 10),
-        ],
+  }) => BatchSelectionDock(
+    key: const ValueKey('downloads-selection-bar'),
+    keyPrefix: 'downloads',
+    count: selected.length,
+    allSelected: selected.length == currentDownloads.length,
+    compact: compact,
+    onClear: () {
+      if (_ownsSelection(selected)) setState(_selection.clear);
+    },
+    onSelectAll: () {
+      if (_ownsSelection(selected)) _toggleGroupSelection(currentDownloads);
+    },
+    onDelete: _bulkInFlight
+        ? null
+        : () => _bulkAction(selected, 'delete', selectedOnly: true),
+    middleActions: [
+      if (_tabIndex == 0) ...[
+        const SizedBox(width: 6),
         Expanded(
-          child: Semantics(
-            container: true,
-            liveRegion: true,
-            child: Text(
-              '${selected.length} ${appText(context, english: 'selected', arabic: 'محدد')}',
-              style: Theme.of(context).textTheme.titleSmall
-                  ?.copyWith(fontWeight: FontWeight.w700),
-              maxLines: compact ? 1 : null,
-              overflow: compact ? TextOverflow.ellipsis : null,
-            ),
-          ),
-        ),
-        IconButton(
-          key: const ValueKey('downloads-clear-selection'),
-          tooltip: appText(
-            context,
-            english: 'Clear selection',
-            arabic: 'إلغاء التحديد',
-          ),
-          onPressed: () {
-            if (_ownsSelection(selected)) setState(_selection.clear);
-          },
-          icon: const Icon(Icons.close_rounded),
-          constraints: compact
-              ? const BoxConstraints(minWidth: 48, minHeight: 48)
-              : null,
-        ),
-      ],
-    );
-    final commands = Row(
-      children: [
-        Expanded(
-          child: FilledButton.icon(
+          child: FilledButton.tonalIcon(
             style: FilledButton.styleFrom(
-              backgroundColor: Colors.red.shade700,
-              foregroundColor: Colors.white,
-              disabledBackgroundColor: Colors.red.shade700,
-              disabledForegroundColor: Colors.white70,
               padding: const EdgeInsets.symmetric(horizontal: 4),
               minimumSize: const Size(0, 48),
             ),
-            onPressed: _bulkInFlight
+            onPressed: _bulkInFlight || !canPause
                 ? null
-                : () => _bulkAction(selected, 'delete', selectedOnly: true),
-            icon: const Icon(Icons.delete_outline_rounded, size: 19),
-            label: FittedBox(fit: BoxFit.scaleDown, child: Text(l10n.delete)),
+                : () => _bulkAction(selected, 'pause', selectedOnly: true),
+            icon: const Icon(Icons.pause_rounded, size: 19),
+            label: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text(appText(context, english: 'Pause', arabic: 'إيقاف')),
+            ),
           ),
         ),
-        if (_tabIndex == 0) ...[
-          const SizedBox(width: 6),
-          Expanded(
-            child: FilledButton.tonalIcon(
-              style: FilledButton.styleFrom(
-                padding: const EdgeInsets.symmetric(horizontal: 4),
-                minimumSize: const Size(0, 48),
-              ),
-              onPressed: _bulkInFlight || !canPause
-                  ? null
-                  : () => _bulkAction(selected, 'pause', selectedOnly: true),
-              icon: const Icon(Icons.pause_rounded, size: 19),
-              label: FittedBox(
-                fit: BoxFit.scaleDown,
-                child: Text(
-                  appText(context, english: 'Pause', arabic: 'إيقاف'),
-                ),
-              ),
+        const SizedBox(width: 6),
+        Expanded(
+          child: FilledButton.tonalIcon(
+            style: FilledButton.styleFrom(
+              padding: const EdgeInsets.symmetric(horizontal: 4),
+              minimumSize: const Size(0, 48),
             ),
-          ),
-          const SizedBox(width: 6),
-          Expanded(
-            child: FilledButton.tonalIcon(
-              style: FilledButton.styleFrom(
-                padding: const EdgeInsets.symmetric(horizontal: 4),
-                minimumSize: const Size(0, 48),
-              ),
-              onPressed: _bulkInFlight || !canResume
-                  ? null
-                  : () => _bulkAction(selected, 'resume', selectedOnly: true),
-              icon: const Icon(Icons.play_arrow_rounded, size: 19),
-              label: FittedBox(
-                fit: BoxFit.scaleDown,
-                child: Text(
-                  appText(context, english: 'Resume', arabic: 'إكمال'),
-                ),
-              ),
+            onPressed: _bulkInFlight || !canResume
+                ? null
+                : () => _bulkAction(selected, 'resume', selectedOnly: true),
+            icon: const Icon(Icons.play_arrow_rounded, size: 19),
+            label: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text(appText(context, english: 'Resume', arabic: 'إكمال')),
             ),
-          ),
-        ],
-        const SizedBox(width: 8),
-        IconButton.filledTonal(
-          key: const ValueKey('downloads-select-all'),
-          tooltip: selected.length == currentDownloads.length
-              ? appText(
-                  context,
-                  english: 'Deselect all',
-                  arabic: 'إلغاء تحديد الكل',
-                )
-              : appText(context, english: 'Select all', arabic: 'تحديد الكل'),
-          onPressed: () {
-            if (_ownsSelection(selected)) {
-              _toggleGroupSelection(currentDownloads);
-            }
-          },
-          icon: const Icon(Icons.select_all_rounded),
-          style: IconButton.styleFrom(
-            minimumSize: const Size(48, 48),
-            maximumSize: const Size(48, 48),
           ),
         ),
       ],
-    );
-    return SafeArea(
-      key: const ValueKey('downloads-selection-bar'),
-      top: false,
-      child: Directionality(
-        textDirection: TextDirection.rtl,
-        child: buildBatchSelectionDockFrame(
-          colors: colors,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-            child: compact
-                ? Row(
-                    children: [
-                      SizedBox(width: 148, child: summary),
-                      const SizedBox(width: 8),
-                      Expanded(child: commands),
-                    ],
-                  )
-                : Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [summary, const SizedBox(height: 6), commands],
-                  ),
-          ),
-        ),
-      ),
-    );
-  }
+    ],
+  );
 
   Widget _buildQueueHeader({
     required List<DownloadItem> active,
@@ -767,7 +667,9 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
       :controllableActive,
       :allPaused,
       :hasUniqueTaskIds,
-    ) = _paneRowsFor(downloadsAsync);
+    ) = _paneRowsFor(
+      downloadsAsync,
+    );
     // Previous values can survive an error/refresh in Riverpod. The active
     // pane is then a recovery/loading state: do not target its hidden rows
     // with destructive controls. The completed archive remains usable.
@@ -858,8 +760,7 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
                   currentDownloads: currentDownloads,
                   canPause: canPause,
                   canResume: canResume,
-                  l10n: l10n,
-                  compact: _compactSelectionDock(context),
+                  compact: useCompactBatchSelectionDock(context),
                 ),
               ),
             ),
@@ -933,8 +834,9 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
           // Reserve room so the last download can scroll clear of the controls.
           if (selected.isNotEmpty)
             Builder(
-              builder: (context) =>
-                  SizedBox(height: _compactSelectionDock(context) ? 100 : 148),
+              builder: (context) => SizedBox(
+                height: useCompactBatchSelectionDock(context) ? 100 : 148,
+              ),
             ),
         ],
       ),

@@ -14,7 +14,8 @@ typedef ReorderSettingsRow<T> = Widget Function(
 );
 
 /// A staged ordering or visibility preference. No storage action is started
-/// by drag, keyboard reorder, toggle, or closing a draft.
+/// by drag, keyboard reorder, toggle, or closing a draft. If provided,
+/// [restoreDefaultOrder] restores the order and any staged values only.
 Future<void> showReorderSettingsDialog<T>({
   required BuildContext context,
   required String title,
@@ -25,6 +26,7 @@ Future<void> showReorderSettingsDialog<T>({
   required Future<void> Function(List<T>) onSave,
   required ReorderSettingsRow<T> rowBuilder,
   bool Function()? hasExtraChanges,
+  List<T> Function()? restoreDefaultOrder,
   bool scrollHeadingInCompactLayout = false,
 }) async {
   await showGlassDialog<void>(
@@ -38,6 +40,7 @@ Future<void> showReorderSettingsDialog<T>({
       onSave: onSave,
       rowBuilder: rowBuilder,
       hasExtraChanges: hasExtraChanges,
+      restoreDefaultOrder: restoreDefaultOrder,
       scrollHeadingInCompactLayout: scrollHeadingInCompactLayout,
     ),
   );
@@ -53,6 +56,7 @@ class _ReorderSettingsDialog<T> extends StatefulWidget {
     required this.onSave,
     required this.rowBuilder,
     required this.hasExtraChanges,
+    required this.restoreDefaultOrder,
     required this.scrollHeadingInCompactLayout,
   });
 
@@ -64,6 +68,7 @@ class _ReorderSettingsDialog<T> extends StatefulWidget {
   final Future<void> Function(List<T>) onSave;
   final ReorderSettingsRow<T> rowBuilder;
   final bool Function()? hasExtraChanges;
+  final List<T> Function()? restoreDefaultOrder;
   final bool scrollHeadingInCompactLayout;
 
   @override
@@ -160,10 +165,30 @@ class _ReorderSettingsDialogState<T> extends State<_ReorderSettingsDialog<T>> {
     final l10n = AppLocalizations.of(context);
     final english = l10n?.localeName == 'en';
     final saveLabel = l10n?.save ?? 'حفظ';
-    final instructions = Text(
+    final instructionText = Text(
       widget.instructions,
       style: theme.textTheme.bodyMedium,
     );
+    final restore = widget.restoreDefaultOrder;
+    final instructions = restore == null
+        ? instructionText
+        : Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              instructionText,
+              TextButton(
+                onPressed: _saving
+                    ? null
+                    : () => _edit(() {
+                        final defaults = restore();
+                        _order
+                          ..clear()
+                          ..addAll(defaults);
+                      }),
+                child: Text(l10n?.resetToDefault ?? 'إعادة الضبط للافتراضي'),
+              ),
+            ],
+          );
     final failure = _saveFailed
         ? Semantics(
             liveRegion: true,

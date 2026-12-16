@@ -3,6 +3,8 @@ import 'package:flutter/material.dart';
 
 import '../../../../core/extensions/base_provider.dart';
 import '../../../../core/navigation/app_layout_style.dart';
+import '../../../../core/utils/catalog_text_direction.dart';
+import '../../../../core/utils/localized_text.dart';
 import '../../../../shared/widgets/app_back_button.dart';
 
 /// One of the main categories the sheet can switch between, such as anime
@@ -598,8 +600,33 @@ class _ProviderSearchFilterDialogState
                 ),
               ),
             ],
+            if (options.studios.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              _buildExpandableChipCard(
+                cardKey: 'studio',
+                title: appText(
+                  context,
+                  english: 'Studios',
+                  arabic: 'الاستوديوهات',
+                ),
+                values: options.studios,
+                selected: draft.studios,
+                inferLabelDirection: true,
+                previewCount: 5,
+                single: true,
+                moreLabel: appText(
+                  context,
+                  english: 'Show more',
+                  arabic: 'عرض المزيد',
+                ),
+                lessLabel: appText(
+                  context,
+                  english: 'Show less',
+                  arabic: 'عرض أقل',
+                ),
+              ),
+            ],
             for (final (key, title, values, selected) in [
-              ('studio', 'الاستوديو', options.studios, draft.studios),
               ('source', 'المصدر', options.sources, draft.sources),
               ('version', 'النسخة', options.versions, draft.versions),
             ])
@@ -686,7 +713,9 @@ class _ProviderSearchFilterDialogState
     required Set<String> selected,
     required int previewCount,
     bool single = false,
+    bool inferLabelDirection = false,
     String? moreLabel,
+    String? lessLabel,
   }) {
     final expanded = _expanded(cardKey);
     final shown = _projectChipValues(
@@ -706,24 +735,28 @@ class _ProviderSearchFilterDialogState
             child: _ChipWrap(
               values: shown,
               selected: selected,
+              inferLabelDirection: inferLabelDirection,
               onToggle: (value) => _toggle(selected, value, single: single),
             ),
           ),
           if (values.length > previewCount)
             Align(
               alignment: AlignmentDirectional.centerStart,
-              child: TextButton(
-                key: ValueKey<String>('filter-$cardKey-more'),
-                style: TextButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(horizontal: 6),
-                  minimumSize: const Size(0, 34),
-                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                ),
-                onPressed: () => _toggleGroup(cardKey),
-                child: Text(
-                  expanded
-                      ? _t('Show less', 'عرض أقل')
-                      : (moreLabel ?? _t('Show more', 'عرض المزيد')),
+              child: Semantics(
+                expanded: expanded,
+                child: TextButton(
+                  key: ValueKey<String>('filter-$cardKey-more'),
+                  style: TextButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(horizontal: 6),
+                    minimumSize: const Size(0, 34),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  onPressed: () => _toggleGroup(cardKey),
+                  child: Text(
+                    expanded
+                        ? (lessLabel ?? _t('Show less', 'عرض أقل'))
+                        : (moreLabel ?? _t('Show more', 'عرض المزيد')),
+                  ),
                 ),
               ),
             ),
@@ -1060,11 +1093,13 @@ class _ChipWrap extends StatefulWidget {
     required this.selected,
     required this.onToggle,
     this.columns,
+    this.inferLabelDirection = false,
   });
 
   final List<String> values;
   final Set<String> selected;
   final ValueChanged<String> onToggle;
+  final bool inferLabelDirection;
 
   /// Equal-width rows of this many instead of wrapping by length.
   final int? columns;
@@ -1089,6 +1124,7 @@ class _ChipWrapState extends State<_ChipWrap> {
     StadiumBorder activeShape,
     ColorScheme colors,
     int? columns,
+    TextDirection? labelFallback,
   })?
   _previous;
 
@@ -1097,6 +1133,10 @@ class _ChipWrapState extends State<_ChipWrap> {
     final values = widget.values;
     final selected = widget.selected;
     final perRow = widget.columns;
+    // Keep RTL chip ordering while a Latin studio name retains its punctuation.
+    final labelFallback = widget.inferLabelDirection
+        ? Directionality.of(context)
+        : null;
     final colors = Theme.of(context).colorScheme;
     final cache = values.length >= _cacheThreshold;
     final previous = _previous;
@@ -1104,6 +1144,7 @@ class _ChipWrapState extends State<_ChipWrap> {
         cache &&
         previous != null &&
         perRow == previous.columns &&
+        labelFallback == previous.labelFallback &&
         colors == previous.colors &&
         listEquals(values, previous.values);
     if (reusable && setEquals(selected, previous.selected)) {
@@ -1146,6 +1187,9 @@ class _ChipWrapState extends State<_ChipWrap> {
         // distinguishing suffix visible even without hover or long press.
         maxLines: perRow == null ? null : 1,
         textAlign: TextAlign.center,
+        textDirection: labelFallback == null
+            ? null
+            : catalogTextDirection(value, fallback: labelFallback),
         overflow: perRow == null ? TextOverflow.visible : TextOverflow.ellipsis,
         style: on ? activeLabel : inactiveLabel,
       );
@@ -1223,6 +1267,7 @@ class _ChipWrapState extends State<_ChipWrap> {
       activeShape: activeShape,
       colors: colors,
       columns: perRow,
+      labelFallback: labelFallback,
     );
     return layout;
   }

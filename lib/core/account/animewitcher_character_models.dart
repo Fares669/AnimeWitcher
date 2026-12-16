@@ -1,3 +1,7 @@
+import 'dart:convert';
+
+import 'package:crypto/crypto.dart';
+
 import '../domain/entity/multimedia_item.dart';
 import 'animewitcher_account_payload.dart';
 import 'animewitcher_comment_models.dart';
@@ -189,6 +193,110 @@ class AnimeWitcherCharacterAnimeRef {
   String get roleLabel => animeWitcherCharacterRoleLabel(role);
 }
 
+typedef AnimeWitcherCharacterCredit = ({String name, String? detail});
+
+/// Optional information carried by the existing character document.
+class AnimeWitcherCharacterProfile {
+  const AnimeWitcherCharacterProfile({
+    this.biography,
+    this.arabicBiography,
+    this.japaneseName,
+    this.nicknames = const [],
+    this.malFavorites,
+    this.voiceCredits = const [],
+    this.mangaAppearances = const [],
+  });
+
+  final String? biography;
+  final String? arabicBiography;
+  final String? japaneseName;
+  final List<String> nicknames;
+  final int? malFavorites;
+  final List<AnimeWitcherCharacterCredit> voiceCredits;
+  final List<AnimeWitcherCharacterCredit> mangaAppearances;
+
+  bool get isEmpty =>
+      biography == null &&
+      japaneseName == null &&
+      nicknames.isEmpty &&
+      malFavorites == null &&
+      voiceCredits.isEmpty &&
+      mangaAppearances.isEmpty;
+
+  String? biographyFor(String languageCode) =>
+      languageCode == 'ar' ? arabicBiography ?? biography : biography;
+
+  factory AnimeWitcherCharacterProfile._fromFields(
+    Map<String, dynamic> data,
+    Object? translation,
+  ) {
+    final rawAbout = data['about'];
+    final biography = _profileText(rawAbout);
+    final translated = decode.stringMap(translation);
+    final arabic = _profileText(translated['ar']);
+    final digest = _profileText(translated['source_sha256']);
+    // The translation digest covers the untrimmed source. Don't substitute a
+    // stale translation after a biography has been updated.
+    final arabicIsCurrent =
+        rawAbout is String &&
+        biography != null &&
+        arabic != null &&
+        (digest == null ||
+            digest ==
+                base64Encode(sha256.convert(utf8.encode(rawAbout)).bytes));
+    final aliases = data['nicknames'];
+    final favorites = data['favorites'];
+    return AnimeWitcherCharacterProfile(
+      biography: biography,
+      arabicBiography: arabicIsCurrent ? arabic : null,
+      japaneseName: _profileText(data['name_kanji']),
+      nicknames: aliases is List<Object?>
+          ? List.unmodifiable(aliases.map(_profileText).whereType<String>())
+          : const [],
+      malFavorites: favorites is num && favorites.isFinite && favorites >= 0
+          ? favorites.toInt()
+          : null,
+      voiceCredits: _characterCredits(
+        data['voices'],
+        subjectKey: 'person',
+        nameKey: 'name',
+        detailKey: 'language',
+      ),
+      mangaAppearances: _characterCredits(
+        data['manga'],
+        subjectKey: 'manga',
+        nameKey: 'title',
+        detailKey: 'role',
+      ),
+    );
+  }
+}
+
+String? _profileText(Object? raw) {
+  if (raw is! String) return null;
+  final value = raw.trim();
+  return value.isEmpty ? null : value;
+}
+
+List<AnimeWitcherCharacterCredit> _characterCredits(
+  Object? raw, {
+  required String subjectKey,
+  required String nameKey,
+  required String detailKey,
+}) {
+  if (raw is! List<Object?> || raw.isEmpty) return const [];
+  final credits = <AnimeWitcherCharacterCredit>[];
+  for (final entry in raw) {
+    if (entry is! Map<Object?, Object?>) continue;
+    final subject = entry[subjectKey];
+    if (subject is! Map<Object?, Object?>) continue;
+    final name = _profileText(subject[nameKey]);
+    if (name == null) continue;
+    credits.add((name: name, detail: _profileText(entry[detailKey])));
+  }
+  return List.unmodifiable(credits);
+}
+
 class AnimeWitcherCharacterDocument {
   const AnimeWitcherCharacterDocument({
     required this.id,
@@ -197,6 +305,7 @@ class AnimeWitcherCharacterDocument {
     this.url,
     this.imageUrl,
     this.animes = const <AnimeWitcherCharacterAnimeRef>[],
+    this.profile = const AnimeWitcherCharacterProfile(),
   });
 
   final String id;
@@ -205,6 +314,7 @@ class AnimeWitcherCharacterDocument {
   final String? url;
   final String? imageUrl;
   final List<AnimeWitcherCharacterAnimeRef> animes;
+  final AnimeWitcherCharacterProfile profile;
 
   String get commentsCollectionPath =>
       '${animeWitcherCharactersListPath(id)}/comments';
@@ -232,6 +342,10 @@ class AnimeWitcherCharacterDocument {
       imageUrl: image,
       animes: parseAnimeWitcherCharacterAnimes(
         data['anime'] ?? fields['anime'],
+      ),
+      profile: AnimeWitcherCharacterProfile._fromFields(
+        data.isEmpty ? fields : data,
+        fields['about_translated'],
       ),
     );
   }

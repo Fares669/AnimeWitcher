@@ -71,6 +71,7 @@ Future<ProviderSearchFilterOptions> searchFilterOptionsFor(
       ageRatings: options.ageRatings,
       years: options.years,
       seasons: options.seasons,
+      studios: options.studios,
       genres: options.genres
           .where((genre) => genre != 'انميشن')
           .toList(growable: false),

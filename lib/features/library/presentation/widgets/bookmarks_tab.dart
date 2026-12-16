@@ -16,11 +16,13 @@ import '../../../../shared/widgets/multimedia_card.dart';
 import '../../../../shared/widgets/recoverable_network_state.dart';
 import '../../../settings/presentation/account_screen.dart';
 import '../library_auth.dart';
+import '../library_bulk_removal.dart';
 import '../library_lists.dart';
 import '../library_provider.dart';
 import '../library_media_kind.dart';
 
 import '../library_state.dart';
+import 'library_selection_pane.dart';
 
 class BookmarksTab extends ConsumerStatefulWidget {
   const BookmarksTab({super.key, this.sort});
@@ -77,6 +79,7 @@ class _BookmarksTabState extends ConsumerState<BookmarksTab>
             : sortLibraryItems(items, widget.sort!),
         heroPrefix:
             'lib_bookmark_${libraryState.mediaKind.storageKey}_${libraryState.category.storageKey}',
+        selectionTarget: (libraryState.mediaKind, libraryState.category),
         totalCount: page.total,
         hasMore: page.hasMore,
         loadingMore: page.loading,
@@ -143,6 +146,8 @@ class LibraryItemsGrid extends StatelessWidget {
     this.scrollHeader,
     this.heroPrefix = 'lib_bookmark',
     this.onLongPress,
+    this.selectionTarget,
+    this.selectionActive = true,
     this.totalCount,
     this.hasMore = false,
     this.loadingMore = false,
@@ -157,6 +162,8 @@ class LibraryItemsGrid extends StatelessWidget {
   final Widget? scrollHeader;
   final String heroPrefix;
   final void Function(MultimediaItem item)? onLongPress;
+  final (LibraryMediaKind, LibraryCategory)? selectionTarget;
+  final bool selectionActive;
   final int? totalCount;
   final bool hasMore;
   final bool loadingMore;
@@ -165,6 +172,28 @@ class LibraryItemsGrid extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final target = selectionTarget;
+    if (target == null) return _buildGrid(context, null);
+    final (kind, category) = target;
+    return LibrarySelectionPane<LibraryBulkRemovalOwner>(
+      key: ValueKey(target),
+      items: items,
+      scopeLabel: libraryCategoryLabel(context, category, kind),
+      hasUnloadedItems: hasMore,
+      isActive: selectionActive,
+      captureOwner: (bulk) => bulk.captureOwner(),
+      isCurrentOwner: (bulk, owner) => bulk.isCurrentOwner(owner),
+      onRemove: (bulk, owner, selected) => bulk.removeFromShelf(
+        owner,
+        kind: kind,
+        category: category,
+        items: selected,
+      ),
+      builder: (controls) => _buildGrid(context, controls),
+    );
+  }
+
+  Widget _buildGrid(BuildContext context, LibrarySelectionControls? controls) {
     final isDesktop = context.isDesktop;
     final gridHorizontalPadding =
         MultimediaCardLayout.catalogGridHorizontalPadding(context);
@@ -232,13 +261,19 @@ class LibraryItemsGrid extends StatelessWidget {
             final item = items[index];
             final key = ValueKey(item.url);
             final label = labels?[index];
+            final selection = controls?.stateFor(item);
             final card = MultimediaCard.fromItem(
               key: label == null ? key : null,
               item: item,
               heroTag: heroTagWithUrl(heroPrefix, item, index),
               focusNode: pager._focusForPoster(item.url),
-              onTap: () => openLibraryItem(context, item),
-              onLongPress: onLongPress == null
+              selection: selection,
+              onTap: selection == null
+                  ? () => openLibraryItem(context, item)
+                  : () => controls!.toggle(item),
+              onLongPress: controls != null
+                  ? () => controls.toggle(item)
+                  : onLongPress == null
                   ? null
                   : () => onLongPress!(item),
             );

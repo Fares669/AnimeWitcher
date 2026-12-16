@@ -1,0 +1,350 @@
+import 'package:animewitcher/core/account/account_providers.dart';
+import 'package:animewitcher/core/account/animewitcher_account_service.dart';
+import 'package:animewitcher/core/account/animewitcher_character_models.dart';
+import 'package:animewitcher/core/account/animewitcher_comment_models.dart';
+import 'package:animewitcher/core/account/firestore_rest_client.dart';
+import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
+import 'package:animewitcher/core/extensions/extension_manager.dart';
+import 'package:animewitcher/core/extensions/providers/animewitcher_native_provider.dart';
+import 'package:animewitcher/core/storage/secure_token_storage.dart';
+import 'package:animewitcher/core/storage/settings_repository.dart';
+import 'package:animewitcher/core/storage/storage_service.dart';
+import 'package:animewitcher/core/theme/app_theme.dart';
+import 'package:animewitcher/features/characters/presentation/anime_characters_screen.dart';
+import 'package:animewitcher/features/characters/presentation/character_card.dart';
+import 'package:animewitcher/features/characters/presentation/character_details_screen.dart';
+import 'package:animewitcher/features/characters/presentation/character_profile_panel.dart';
+import 'package:animewitcher/features/comments/presentation/animewitcher_comments_screen.dart';
+import 'package:animewitcher/l10n/generated/app_localizations.dart';
+import 'package:animewitcher/shared/widgets/app_page_header.dart';
+import 'package:dio/dio.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+// ignore: depend_on_referenced_packages
+import 'package:url_launcher_platform_interface/url_launcher_platform_interface.dart';
+
+import '../../../support/memory_storage_service.dart';
+
+const _characterId = 'luffy-test';
+const _name = 'Luffy Monkey D.';
+const _malUrl = 'https://myanimelist.net/character/40/Luffy_Monkey_D';
+final _bio = List.filled(
+  7,
+  'He sets out with his crew to explore the sea and find the One Piece.',
+).join(' ');
+final _arabicBio = List.filled(
+  7,
+  'ينطلق مع طاقمه لاستكشاف البحار والبحث عن كنز ون بيس.',
+).join(' ');
+
+class _Native extends AnimeWitcherNativeProvider {
+  _Native(MemoryStorageService storage, this.includeProfile)
+    : super(
+        Dio()
+          ..interceptors.add(
+            InterceptorsWrapper(
+              onRequest: (options, _) =>
+                  throw StateError('Unexpected HTTP: ${options.uri}'),
+            ),
+          ),
+        SettingsRepository(storage),
+      );
+
+  final bool includeProfile;
+  final calls = <String>[];
+
+  @override
+  Future<List<Actor>> getAnimeCharactersByRole(String id, String role) async {
+    calls.add('cast:$id:$role');
+    return [Actor(id: _characterId, name: _name, image: '')];
+  }
+
+  @override
+  Future<AnimeWitcherCharacterDocument?> getCharacterDocument(String id) async {
+    calls.add('profile:$id');
+    return AnimeWitcherCharacterDocument.fromFields(id, {
+      'likes': 125,
+      'data': {
+        'name': _name,
+        'url': _malUrl,
+        if (includeProfile) ...{
+          'about': _bio,
+          'name_kanji': 'モンキー・D・ルフィ',
+          'nicknames': ['Straw Hat'],
+          'favorites': 140000,
+          'voices': [
+            {
+              'person': {'name': 'Mayumi Tanaka'},
+              'language': 'Japanese',
+            },
+          ],
+          'manga': [
+            {
+              'manga': {'title': 'One Piece'},
+              'role': 'Main',
+            },
+          ],
+        },
+      },
+      if (includeProfile) 'about_translated': {'ar': _arabicBio},
+    });
+  }
+
+  @override
+  Future<List<AnimeWitcherCharacterShow>> getCharacterAnimes(
+    AnimeWitcherCharacterDocument character,
+  ) async {
+    calls.add('anime:${character.id}');
+    return [
+      AnimeWitcherCharacterShow(
+        item: MultimediaItem(
+          title: 'One Piece',
+          url: 'https://example.invalid/watch/one-piece',
+          posterUrl: '',
+          contentType: MultimediaContentType.anime,
+          year: 1999,
+        ),
+        role: 'Main',
+      ),
+    ];
+  }
+}
+
+class _Account extends AnimeWitcherAccountService {
+  _Account(MemoryStorageService storage)
+    : super(storage: storage, secureStorage: SecureTokenStorage(storage));
+
+  bool favorite = false;
+  final favoriteWrites = <String>[];
+  final openedComments = <AnimeWitcherCommentTarget>[];
+
+  @override
+  bool get isSignedIn => true;
+
+  @override
+  Future<bool> isFavoriteCharacter(String id) async => favorite;
+
+  @override
+  Future<bool> toggleFavoriteCharacter(String id) async {
+    favoriteWrites.add(id);
+    return favorite = !favorite;
+  }
+
+  @override
+  Future<AnimeWitcherCommentPage> loadComments(
+    AnimeWitcherCommentTarget target, {
+    AnimeWitcherCommentSort sort = AnimeWitcherCommentSort.newest,
+    FirestoreDocument? cursor,
+    int limit = 20,
+  }) async {
+    openedComments.add(target);
+    return const AnimeWitcherCommentPage(
+      items: [],
+      cursor: null,
+      hasMore: false,
+    );
+  }
+}
+
+class _Launcher extends UrlLauncherPlatform {
+  final launches = <(String, PreferredLaunchMode)>[];
+
+  @override
+  Null get linkDelegate => null;
+
+  @override
+  Future<bool> launchUrl(String url, LaunchOptions options) async {
+    launches.add((url, options.mode));
+    return true;
+  }
+}
+
+Future<(_Account, _Launcher)> _openFromCast(
+  WidgetTester tester, {
+  Size viewport = const Size(390, 844),
+  Locale locale = const Locale('ar'),
+  double textScale = 1,
+  bool includeProfile = true,
+  bool light = false,
+}) async {
+  tester.view.physicalSize = viewport;
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.reset);
+  final oldLauncher = UrlLauncherPlatform.instance;
+  final launcher = _Launcher();
+  UrlLauncherPlatform.instance = launcher;
+  addTearDown(() => UrlLauncherPlatform.instance = oldLauncher);
+  final storage = MemoryStorageService();
+  final native = _Native(storage, includeProfile);
+  final account = _Account(storage);
+  await tester.pumpWidget(
+    ProviderScope(
+      overrides: [
+        storageServiceProvider.overrideWithValue(storage),
+        activeProviderProvider.overrideWithValue(native),
+        animeWitcherAccountServiceProvider.overrideWithValue(account),
+      ],
+      child: MaterialApp(
+        locale: locale,
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        theme: light
+            ? AppTheme.createLightTheme(null)
+            : AppTheme.createPaletteTheme(AppTheme.oceanPalette),
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context)
+              .copyWith(textScaler: TextScaler.linear(textScale)),
+          child: child!,
+        ),
+        home: const AnimeCharactersScreen(
+          animeId: 'original-series',
+          characterType: 'Main',
+        ),
+      ),
+    ),
+  );
+  await tester.pumpAndSettle();
+  await tester.tap(find.byType(CharacterPosterCard).hitTestable());
+  await tester.pumpAndSettle();
+  expect(find.byType(CharacterDetailsScreen), findsOneWidget);
+  expect(native.calls, [
+    'cast:original-series:Main',
+    'profile:$_characterId',
+    'anime:$_characterId',
+  ]);
+  return (account, launcher);
+}
+
+Future<void> _tapVisible(WidgetTester tester, Finder target) async {
+  await Scrollable.ensureVisible(tester.element(target), alignment: 0.5);
+  await tester.pumpAndSettle();
+  expect(target.hitTestable(), findsOneWidget);
+  await tester.tap(target);
+  await tester.pumpAndSettle();
+}
+
+void main() {
+  testWidgets(
+    'Arabic iOS cast opens content shortcuts, real actions and profile',
+    (tester) async {
+      final (account, launcher) = await _openFromCast(tester);
+      final shortcuts = find.byType(CharacterShortcuts);
+      final profile = find.byType(CharacterProfilePanel);
+      final likes = find.text('125 أعجب بهذه الشخصية');
+      final comments = find.byTooltip('التعليقات');
+      final favorite = find.byTooltip('إضافة إلى المفضلة');
+      final more = find.byTooltip('المزيد');
+      expect(
+        tester.getTopLeft(shortcuts).dy,
+        greaterThan(tester.getBottomLeft(likes).dy),
+      );
+      expect(
+        tester.getTopLeft(profile).dy,
+        greaterThan(tester.getBottomLeft(shortcuts).dy),
+      );
+      expect(
+        tester.widget<AppPageAppBar>(find.byType(AppPageAppBar)).actions,
+        isEmpty,
+      );
+      expect(
+        tester.getCenter(comments).dx,
+        greaterThan(tester.getCenter(favorite).dx),
+      );
+      expect(
+        tester.getCenter(favorite).dx,
+        greaterThan(tester.getCenter(more).dx),
+      );
+
+      await _tapVisible(tester, favorite);
+      expect(account.favoriteWrites, [_characterId]);
+      expect(find.byTooltip('إزالة من المفضلة'), findsOneWidget);
+      await _tapVisible(tester, more);
+      expect(launcher.launches, [
+        (_malUrl, PreferredLaunchMode.externalApplication),
+      ]);
+      await _tapVisible(tester, comments);
+      expect(find.byType(AnimeWitcherCommentsScreen), findsOneWidget);
+      expect(
+        account.openedComments.single.collectionPath,
+        'characters_list/$_characterId/comments',
+      );
+      tester.state<NavigatorState>(find.byType(Navigator)).pop();
+      await tester.pumpAndSettle();
+      expect(find.byType(CharacterDetailsScreen), findsOneWidget);
+      expect(find.byTooltip('إزالة من المفضلة'), findsOneWidget);
+
+      final biography = find.text(_arabicBio);
+      expect(tester.widget<Text>(biography).maxLines, 4);
+      await _tapVisible(tester, find.text('عرض المزيد'));
+      expect(tester.widget<Text>(biography).maxLines, isNull);
+      await _tapVisible(tester, find.text('عرض أقل'));
+      expect(tester.widget<Text>(biography).maxLines, 4);
+      await _tapVisible(tester, find.text('مؤدو الأصوات (1)'));
+      expect(find.text('Mayumi Tanaka · Japanese'), findsOneWidget);
+      await _tapVisible(tester, find.text('أعمال المانجا (1)'));
+      expect(find.text('One Piece · شخصية رئيسية'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+  );
+
+  testWidgets('wide layout does not reserve space for missing profile fields', (
+    tester,
+  ) async {
+    await _openFromCast(
+      tester,
+      viewport: const Size(1200, 900),
+      includeProfile: false,
+    );
+    final group = find.byType(CharacterShortcuts);
+    expect(group.hitTestable(), findsOneWidget);
+    expect(find.byType(CharacterProfilePanel), findsNothing);
+    expect(
+      tester.getTopLeft(find.text('الأنميات')).dy,
+      greaterThan(tester.getBottomLeft(group).dy),
+    );
+    expect(
+      find.byKey(const ValueKey('character-animes-grid-0')),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('narrow light English at 200% keeps labelled actions reachable', (
+    tester,
+  ) async {
+    final (account, _) = await _openFromCast(
+      tester,
+      viewport: const Size(320, 844),
+      locale: const Locale('en'),
+      textScale: 2,
+      light: true,
+    );
+    final comments = find.byTooltip('Comments');
+    final favorite = find.byTooltip('Add to favorites');
+    final more = find.byTooltip('More');
+    expect(
+      tester.getCenter(favorite).dy,
+      greaterThan(tester.getCenter(comments).dy),
+    );
+    expect(
+      tester.getCenter(more).dy,
+      greaterThan(tester.getCenter(favorite).dy),
+    );
+    for (final finder in [comments, favorite, more]) {
+      expect(tester.getSize(finder).height, greaterThanOrEqualTo(48));
+    }
+    expect(find.bySemanticsLabel('Add to favorites'), findsOneWidget);
+    Focus.of(tester.element(find.text('Favorites'))).requestFocus();
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(account.favoriteWrites, [_characterId]);
+    expect(find.bySemanticsLabel('Remove from favorites'), findsOneWidget);
+    await _tapVisible(tester, find.text('Show more'));
+    expect(tester.widget<Text>(find.text(_bio)).maxLines, isNull);
+    expect(tester.takeException(), isNull);
+  });
+}

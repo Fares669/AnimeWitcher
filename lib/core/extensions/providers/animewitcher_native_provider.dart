@@ -22,6 +22,7 @@ import '../base_provider.dart';
 import '../home_section_titles.dart';
 import 'animewitcher_episode_intro.dart';
 import 'animewitcher_manga_mapping.dart';
+import 'animewitcher_studio_filter_values.dart';
 import 'mediafire_utils.dart';
 import 'server_extraction_utils.dart';
 
@@ -217,11 +218,11 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
       <int, Map<String, dynamic>>{};
   final Map<int, DateTime> _animeByMalIdExpiresAt = <int, DateTime>{};
   final Map<int, Future<void>> _malIdResolutionRequests = <int, Future<void>>{};
-  List<_OfficialHomeSection>? _officialHomeSectionsCache;
+  List<AnimeWitcherHomeSection>? _officialHomeSectionsCache;
   DateTime _officialHomeSectionsExpiresAt = DateTime.fromMillisecondsSinceEpoch(
     0,
   );
-  Future<List<_OfficialHomeSection>>? _officialHomeSectionsRequest;
+  Future<List<AnimeWitcherHomeSection>>? _officialHomeSectionsRequest;
   DateTime _remoteConstantsExpiresAt = DateTime.fromMillisecondsSinceEpoch(0);
   Future<void>? _remoteConstantsRequest;
   String _seasonPast = '';
@@ -1090,6 +1091,37 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
       throw cancellation;
     }
     return _characterPageFromAlgolia(payload, requestedPage: 0, isSearch: true);
+  }
+
+  Future<List<AnimeWitcherCharacterHit>> getPopularHomeCharacters() async {
+    final sections = await _fetchOfficialHomeSections();
+    final section = sections
+        .where((section) => section.id == 'popular_characters')
+        .firstOrNull;
+    if (section == null) return const <AnimeWitcherCharacterHit>[];
+    await _refreshRemoteConstants();
+    if (!_isSearchActive) {
+      throw const AnimeWitcherSearchDisabledException('لا يوجد بيانات');
+    }
+    final body = await _algoliaQuery(
+      section.indexName,
+      query: '',
+      hitsPerPage: section.hitsPerPage.clamp(1, _previewSize).toInt(),
+      attributes: animeWitcherCharacterAlgoliaAttributes,
+      throwOnFailure: true,
+    );
+    final seen = <String>{};
+    final result = _characterPageFromAlgolia(
+      body,
+      requestedPage: 0,
+    ).items.where((character) => seen.add(character.id)).indexed.toList();
+    result.sort((a, b) {
+      final byLikes = b.$2.likes.compareTo(a.$2.likes);
+      return byLikes == 0 ? a.$1.compareTo(b.$1) : byLikes;
+    });
+    return List<AnimeWitcherCharacterHit>.unmodifiable(
+      result.map((rank) => rank.$2),
+    );
   }
 
   @override
@@ -2265,6 +2297,7 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
       _filterGroup('details.age', filters.ageRatings, 'OR'),
       if (!hasSeason) _filterGroup('details.year', filters.years, 'OR'),
       _seasonFilter(filters),
+      _filterGroup('details.studio', filters.studios, 'OR'),
       _filterGroup('tags', filters.genres, 'AND'),
     ].where((value) => value.isNotEmpty).join(' AND ');
   }
@@ -2280,6 +2313,7 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
       ageRatings: const <String>['+17', '+13', 'لجميع الأعمار'],
       years: years,
       seasons: const <String>['شتاء', 'ربيع', 'صيف', 'خريف'],
+      studios: animeWitcherStudioFilterValues,
       genres: const <String>[
         'اكشن',
         'مغامرات',
@@ -3005,6 +3039,19 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
       throwOnFailure: true,
     );
     final rawHits = _list(payload['hits']);
+    final items = _dedupeMangaSearchHits(rawHits);
+    final nbPages = int.tryParse(_text(payload['nbPages'])) ?? 0;
+    final hasMore = nbPages > 0
+        ? pageNumber + 1 < nbPages
+        : rawHits.length >= safeLimit;
+    return ProviderMediaPage(
+      items: items,
+      nextOffset: (pageNumber + 1) * safeLimit,
+      hasMore: hasMore,
+    );
+  }
+
+  List<MultimediaItem> _dedupeMangaSearchHits(Iterable<dynamic> rawHits) {
     final items = <MultimediaItem>[];
     final seen = <String>{};
     for (final raw in rawHits) {
@@ -3015,15 +3062,7 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
       if (seen.add(item.url)) items.add(item);
     }
 
-    final nbPages = int.tryParse(_text(payload['nbPages'])) ?? 0;
-    final hasMore = nbPages > 0
-        ? pageNumber + 1 < nbPages
-        : rawHits.length >= safeLimit;
-    return ProviderMediaPage(
-      items: items,
-      nextOffset: (pageNumber + 1) * safeLimit,
-      hasMore: hasMore,
-    );
+    return items;
   }
 
   /// The manga filters the catalog's own fields support: genre, type,
@@ -3338,10 +3377,10 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     if (fields.isEmpty) {
       throw StateError('AnimeWitcher Manga was not found.');
     }
-    final item = mapAnimeWitcherMangaHit(
-      <String, Object?>{'objectID': id, ...fields},
-      includeReferenceDetails: true,
-    );
+    final item = mapAnimeWitcherMangaHit(<String, Object?>{
+      'objectID': id,
+      ...fields,
+    }, includeReferenceDetails: true);
     _mangaDetailsCache[id] = item;
     _mangaDetailsExpiresAt[id] = DateTime.now().add(_detailDataTtl);
     return item;
@@ -3908,7 +3947,7 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
         !_latestMangaExpiresAt.isAfter(now) ||
         cached.length < needed) {
       final sections = await _fetchOfficialHomeSections();
-      _OfficialHomeSection? recentMangaSection;
+      AnimeWitcherHomeSection? recentMangaSection;
       for (final section in sections) {
         final type = section.type.trim().toLowerCase();
         final text = '${section.title} ${section.type} ${section.indexName}'
@@ -3989,7 +4028,7 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     );
   }
 
-  _OfficialHomeSection _officialHomeSection(dynamic raw) {
+  AnimeWitcherHomeSection _officialHomeSection(dynamic raw) {
     final source = _map(raw);
     final rawHits =
         source['hits_per_page'] ?? source['hitsPerPage'] ?? source['limit'];
@@ -4000,9 +4039,10 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     final order = rawOrder is num
         ? rawOrder.toInt()
         : int.tryParse(_text(rawOrder)) ?? (1 << 30);
-    return _OfficialHomeSection(
+    return AnimeWitcherHomeSection(
       title: _text(source['title']),
-      type: _text(source['type']).toLowerCase(),
+      type: _text(source['type']).trim().toLowerCase(),
+      variant: _text(source['variant']).trim().toLowerCase(),
       indexName: _text(source['index_name'] ?? source['indexName']),
       searchText: _text(source['search_text'] ?? source['searchText']),
       hitsPerPage: hits > 0 ? hits : _previewSize,
@@ -4012,7 +4052,7 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     );
   }
 
-  Future<List<_OfficialHomeSection>> _fetchOfficialHomeSections() async {
+  Future<List<AnimeWitcherHomeSection>> _fetchOfficialHomeSections() async {
     final now = DateTime.now();
     final cached = _officialHomeSectionsCache;
     if (cached != null && _officialHomeSectionsExpiresAt.isAfter(now)) {
@@ -4022,28 +4062,32 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     if (inFlight != null) return inFlight;
 
     final request = () async {
-      final fields = await _firestoreDocumentFields('Settings/home_sections');
+      // The public 1.5.2 layout uses a second document in the same catalogue.
+      var fields = await _firestoreDocumentFields('Settings/home_sections2');
+      if (fields['sections'] is! List) {
+        fields = await _firestoreDocumentFields('Settings/home_sections');
+      }
       // `_firestoreDocumentFields` collapses HTTP/transport failures into an
       // empty map. Do not cache that result: retry and pull-to-refresh must
       // hit Firestore again as soon as connectivity is restored.
-      if (fields.isEmpty) {
+      if (fields['sections'] is! List) {
         throw StateError('AnimeWitcher home sections are unavailable.');
       }
       final sections = _list(fields['sections'])
-          .map<_OfficialHomeSection>(_officialHomeSection)
+          .map<AnimeWitcherHomeSection>(_officialHomeSection)
           .where(
             (section) =>
                 section.enabled &&
                 section.title.isNotEmpty &&
-                section.indexName.isNotEmpty,
+                (section.indexName.isNotEmpty ||
+                    section.id == 'continue_watching'),
           )
           .toList();
       sections.sort((a, b) => a.order.compareTo(b.order));
-      if (sections.isNotEmpty) {
-        _officialHomeSectionsCache = sections;
-        _officialHomeSectionsExpiresAt = now.add(_homeSectionsTtl);
-      }
-      return sections;
+      final result = List<AnimeWitcherHomeSection>.unmodifiable(sections);
+      _officialHomeSectionsCache = result;
+      _officialHomeSectionsExpiresAt = now.add(_homeSectionsTtl);
+      return result;
     }();
     _officialHomeSectionsRequest = request;
     try {
@@ -4055,17 +4099,15 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     }
   }
 
-  bool _isNewsHomeSection(_OfficialHomeSection section) {
-    final text = (section.title + ' ' + section.type + ' ' + section.indexName)
-        .toLowerCase();
-    return section.type == 'news' ||
-        section.indexName.toLowerCase() == 'news' ||
-        section.indexName.toLowerCase().contains('news') ||
-        RegExp(r'الأخبار|اخبار|news').hasMatch(text);
-  }
+  /// Read the configured order without loading its separate data sources.
+  Future<List<AnimeWitcherHomeSection>> getHomeLayoutSections() =>
+      _fetchOfficialHomeSections();
 
-  _OfficialHomeSection? _officialNewsSection(
-    List<_OfficialHomeSection> sections,
+  bool _isNewsHomeSection(AnimeWitcherHomeSection section) =>
+      section.id == 'news';
+
+  AnimeWitcherHomeSection? _officialNewsSection(
+    List<AnimeWitcherHomeSection> sections,
   ) {
     for (final section in sections) {
       if (_isNewsHomeSection(section)) return section;
@@ -4073,7 +4115,7 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     return null;
   }
 
-  bool _isLatestHomeSection(_OfficialHomeSection section) {
+  bool _isLatestHomeSection(AnimeWitcherHomeSection section) {
     final text = '${section.title} ${section.type} ${section.indexName}'
         .toLowerCase();
     return section.type == 'recent' ||
@@ -4082,7 +4124,7 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
             .hasMatch(text);
   }
 
-  _HomePlan _homePlanFromOfficial(_OfficialHomeSection section) {
+  _HomePlan _homePlanFromOfficial(AnimeWitcherHomeSection section) {
     return _HomePlan(
       index: section.indexName,
       query: _isLatestHomeSection(section) ? '' : section.searchText,
@@ -4098,7 +4140,7 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
   }) async {
     await _refreshRemoteConstants();
     final sections = await _fetchOfficialHomeSections();
-    _OfficialHomeSection? official;
+    AnimeWitcherHomeSection? official;
     for (final section in sections) {
       if (section.title == sectionName.trim()) {
         official = section;
@@ -4124,24 +4166,32 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     }
     final plan = _homePlanFromOfficial(official);
     final pageNumber = safeOffset ~/ safeLimit;
-    final attributes = official.type == 'carousel'
+    final isManga = official.id == 'most_viewed_manga';
+    final attributes = isManga
+        ? null
+        : official.type == 'carousel'
         ? _carouselAttributes
         : plan.recent
         ? _recentAttributes
         : _searchAttributes;
-    Future<Map<String, dynamic>> load(String index) => _algoliaQuery(
-      index,
+    // Exclude western animation only for the explicit ranked variant.
+    final isRankedAnime =
+        official.type == 'most_viewed_anime' ||
+        official.variant == 'most_viewed';
+    final payload = await _algoliaQuery(
+      plan.index,
       query: plan.query,
       page: pageNumber,
       hitsPerPage: safeLimit,
       maxHitsPerPage: _homeViewMoreHitsPerPage,
       attributes: attributes,
+      filters: isRankedAnime ? 'NOT tags:"$_animationTag"' : '',
       throwOnFailure: throwOnFailure,
     );
-
-    final payload = await load(plan.index);
     final rawHits = _list(payload['hits']);
-    final items = await _dedupeHits(rawHits, recent: plan.recent);
+    final items = isManga
+        ? _dedupeMangaSearchHits(rawHits)
+        : await _dedupeHits(rawHits, recent: plan.recent);
     final nbPages = int.tryParse(_text(payload['nbPages'])) ?? 0;
     final hasMore = nbPages > 0
         ? pageNumber + 1 < nbPages
@@ -4409,31 +4459,27 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
   }
 
   @override
-  Future<Map<String, List<MultimediaItem>>> getHome() async {
-    await _refreshRemoteConstants();
+  Future<Map<String, List<MultimediaItem>>> getHome() => getOfficialHomeMedia();
+
+  Future<Map<String, List<MultimediaItem>>> getOfficialHomeMedia({
+    bool Function(String id)? includeSection,
+  }) async {
     final configured = await _fetchOfficialHomeSections();
-    if (configured.isEmpty) {
-      throw StateError('AnimeWitcher home sections are unavailable.');
-    }
-    if (!_isSearchActive) {
-      return const <String, List<MultimediaItem>>{};
-    }
     final officialSections = configured
         .where(
           (section) =>
-              !_isNewsHomeSection(section) &&
-              section.type != 'continue_watching',
+              section.isMedia && (includeSection?.call(section.id) ?? true),
         )
         .toList(growable: false);
-    if (officialSections.isEmpty) {
-      return const <String, List<MultimediaItem>>{};
-    }
+    if (officialSections.isEmpty) return const <String, List<MultimediaItem>>{};
+    await _refreshRemoteConstants();
+    if (!_isSearchActive) return const <String, List<MultimediaItem>>{};
     var failedSections = 0;
     Object? firstError;
     StackTrace? firstStackTrace;
     final pages =
         await BoundedBatchScheduler.mapOrdered<
-          _OfficialHomeSection,
+          AnimeWitcherHomeSection,
           ProviderMediaPage
         >(
           officialSections,
@@ -4472,8 +4518,7 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
       // AnimeWitcher's backend marks the equivalent row as type=carousel.
       // Keep empty keys so a failed carousel does not promote another row into
       // the hero slot (home would then show that row twice).
-      final key = section.type == 'carousel' ? 'Trending' : section.title;
-      output[key] = pages[i].items;
+      output[section.dataKey] = pages[i].items;
     }
     return output;
   }
@@ -4484,8 +4529,7 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     await _refreshRemoteConstants();
     final sections = await _fetchOfficialHomeSections();
     final latest = sections.where((section) {
-      return section.type != 'carousel' &&
-          isLatestEpisodesSectionTitle(section.title);
+      return section.id == 'recent';
     }).firstOrNull;
     if (latest == null) return null;
     final page = await getHomeSectionPage(
@@ -6094,7 +6138,10 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     }
 
     final path = 'anime_list/${route.animeId}/episodes/${route.episodeId}';
-    final payload = await _getJson(_firestoreUrl(path), timeout: _serverTimeout);
+    final payload = await _getJson(
+      _firestoreUrl(path),
+      timeout: _serverTimeout,
+    );
     return readAnimeWitcherIntro(_map(payload?['fields'])['intro']);
   }
 
@@ -7070,10 +7117,12 @@ class _ServerWords {
   final String word4;
 }
 
-class _OfficialHomeSection {
-  const _OfficialHomeSection({
+@immutable
+class AnimeWitcherHomeSection {
+  const AnimeWitcherHomeSection({
     required this.title,
     required this.type,
+    this.variant = '',
     required this.indexName,
     required this.searchText,
     required this.hitsPerPage,
@@ -7084,12 +7133,48 @@ class _OfficialHomeSection {
 
   final String title;
   final String type;
+  final String variant;
   final String indexName;
   final String searchText;
   final int hitsPerPage;
   final int order;
   final bool enabled;
   final bool autoScroll;
+
+  String get id {
+    final index = indexName.trim().toLowerCase();
+    if (type == 'carousel') return 'featured';
+    if (type == 'continue_watching' || type == 'manga_recent') return type;
+    if (type == 'manga' || type == 'most_viewed_manga')
+      return 'most_viewed_manga';
+    if (type == 'characters' || type == 'popular_characters') {
+      return 'popular_characters';
+    }
+    if (type == 'recent' ||
+        type == 'anime_recent' ||
+        index == 'recent' ||
+        isLatestEpisodesSectionTitle(title))
+      return 'recent';
+    if (type == 'news' || index.contains('news')) return 'news';
+    if (index == 'series_date_created') return 'recently_added';
+    if (index == 'most_watched_animations') return 'most_watched_animation';
+    if (variant == 'most_viewed' ||
+        type == 'most_viewed_anime' ||
+        (type == 'anime' && index == 'series' && searchText.isEmpty)) {
+      return 'most_viewed_anime';
+    }
+    return 'catalog:$type:$index:$searchText';
+  }
+
+  bool get isMedia => switch (id) {
+    'continue_watching' ||
+    'manga_recent' ||
+    'popular_characters' ||
+    'news' => false,
+    _ => true,
+  };
+
+  String get dataKey => id == 'featured' ? 'Trending' : title;
 }
 
 class _HomePlan {

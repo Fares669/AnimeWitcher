@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../../core/domain/entity/multimedia_item.dart';
+import '../../../core/utils/localized_text.dart';
 import '../../../shared/widgets/embedded_poster_grid.dart';
 import '../../../shared/widgets/multimedia_card.dart';
 
@@ -8,12 +9,12 @@ import '../../../shared/widgets/multimedia_card.dart';
 class CharacterAnimesGrid extends StatelessWidget {
   const CharacterAnimesGrid({
     super.key,
-    required this.title,
+    this.title,
     required this.items,
     required this.onItemTap,
   });
 
-  final String title;
+  final String? title;
   final List<MultimediaItem> items;
   final void Function(MultimediaItem) onItemTap;
 
@@ -25,7 +26,7 @@ class CharacterAnimesGrid extends StatelessWidget {
         Padding(
           padding: const EdgeInsets.symmetric(vertical: 8),
           child: Text(
-            title,
+            title ?? appText(context, english: 'Anime', arabic: 'الأنميات'),
             textAlign: TextAlign.start,
             style: Theme.of(context).textTheme.titleLarge
                 ?.copyWith(fontWeight: FontWeight.w800),

@@ -215,6 +215,28 @@ class HistoryRepository {
           );
     final isManga = _isMangaHistoryUrl(url, contentType: storedType);
     await _storageService.removeFromHistory(url);
+    _syncHistoryRemoval(url, isManga: isManga);
+  }
+
+  Future<bool> removeSelectedFromHistory(
+    MultimediaItem item, {
+    required bool Function() isCurrent,
+  }) async {
+    if (!isCurrent()) return false;
+    final removed = await _storageService.removeSelectedHistory(
+      item,
+      ownerUid: _accountService.accountUid,
+    );
+    if (removed && isCurrent()) {
+      _syncHistoryRemoval(
+        item.url,
+        isManga: _isMangaHistoryUrl(item.url, contentType: item.contentType),
+      );
+    }
+    return removed;
+  }
+
+  void _syncHistoryRemoval(String url, {required bool isManga}) {
     reportBackgroundSyncFailure(
       isManga
           ? _accountService.removeLastWatchedManga(url)

@@ -112,11 +112,16 @@ class _CatalogFixture {
                 }),
               },
             },
-            String() when path.endsWith('/Settings/home_sections') => {
+            String() when path.endsWith('/Settings/home_sections2') => {
               'fields': {
                 'sections': {
                   'arrayValue': {
                     'values': [
+                      _map({
+                        'title': _string('أكمل المشاهدة'),
+                        'type': _string('continue_watching'),
+                        'order': {'integerValue': '0'},
+                      }),
                       for (final rail in _railTitles.entries)
                         _map({
                           'title': _string(rail.value),

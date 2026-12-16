@@ -825,7 +825,11 @@ class Anime3rbLibraryService extends ChangeNotifier {
       }
       rethrow;
     } on Anime3rbAuthRequiredException {
-      await _accountService.signOut(notifyRemote: false);
+      // A late rejection belongs to the cookie used for this write, not to
+      // a replacement account the user signed into while it was in flight.
+      if (identical(_accountService.session, session)) {
+        await _accountService.signOut(notifyRemote: false);
+      }
       rethrow;
     } catch (error) {
       if (_accountService.accountId == accountId) {

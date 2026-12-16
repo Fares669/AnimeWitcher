@@ -26,7 +26,6 @@ import 'package:animewitcher/features/library/presentation/library_media_kind.da
 import 'package:animewitcher/features/library/presentation/library_provider.dart';
 import 'package:animewitcher/features/library/presentation/library_state.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
-import 'package:animewitcher/shared/widgets/apple_liquid_glass.dart';
 import 'package:animewitcher/shared/widgets/multimedia_card.dart';
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
@@ -240,9 +239,7 @@ Future<void> _settle(WidgetTester tester) => tester.pumpAndSettle(
 
 Finder _card(int index) => find.byKey(ValueKey('character-animes-grid-$index'));
 
-Finder _profileButton(String tooltip) => find.byWidgetPredicate(
-  (w) => w is AppleLiquidGlassToolbarButton && w.tooltip == tooltip,
-);
+Finder _profileButton(String tooltip) => find.byTooltip(tooltip);
 
 int _mountedGridCards() => find
     .byWidgetPredicate((w) {

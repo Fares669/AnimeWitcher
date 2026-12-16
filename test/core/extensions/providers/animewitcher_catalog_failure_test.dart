@@ -25,12 +25,11 @@ class _TestStorageService extends StorageService {
   bool isEpisodeImagesFromAniZipEnabled() => false;
 }
 
-AnimeWitcherNativeProvider _provider(Dio dio) =>
-    AnimeWitcherNativeProvider(
-      dio,
-      SettingsRepository(_TestStorageService()),
-      algoliaSearchApiKey: 'synthetic-catalog-failure-fixture',
-    );
+AnimeWitcherNativeProvider _provider(Dio dio) => AnimeWitcherNativeProvider(
+  dio,
+  SettingsRepository(_TestStorageService()),
+  algoliaSearchApiKey: 'synthetic-catalog-failure-fixture',
+);
 
 Dio _catalogDio({
   required int Function() homeSectionStatus,
@@ -84,8 +83,7 @@ Dio _catalogDio({
 
 Map<String, dynamic> _homeSectionsDocument() {
   return <String, dynamic>{
-    'name':
-        'projects/animewitcher-1c66d/databases/(default)/documents/Settings/home_sections',
+    'name': 'projects/animewitcher-1c66d/databases/(default)/documents/Settings/home_sections',
     'fields': <String, dynamic>{
       'sections': <String, dynamic>{
         'arrayValue': <String, dynamic>{
@@ -152,7 +150,8 @@ void main() {
     });
     final dio = _catalogDio(
       client: createAnimeWitcherDio(receiveTimeout: const Duration(seconds: 8)),
-      homeSectionStatus: () => ++sectionRequests == 1 ? 503 : 200,
+      // Fail both the current layout and its older-document fallback.
+      homeSectionStatus: () => ++sectionRequests <= 2 ? 503 : 200,
       homeSections: _homeSectionsDocument(),
       algoliaPayload: _algoliaHits(),
     );
@@ -202,7 +201,7 @@ void main() {
       // This is the same controller method called by HomeScreen's visible
       // recoverable-error Retry, rather than a direct adapter test.
       await container.read(homeDataProvider.notifier).retry();
-      expect(sectionRequests, 2);
+      expect(sectionRequests, 3);
       final recovered = home.read() as HomeSuccess;
       expect(recovered.data['Latest']!.single.title, 'Retry Anime');
       releaseHealthy.complete();
@@ -227,9 +226,8 @@ void main() {
     'search page reports catalog transport failure instead of empty results',
     () async {
       await expectLater(
-        _provider(
-          _catalogDio(homeSectionStatus: () => 200),
-        ).searchPage('test', const ProviderSearchFilters()),
+        _provider(_catalogDio(homeSectionStatus: () => 200))
+            .searchPage('test', const ProviderSearchFilters()),
         throwsA(isA<StateError>()),
       );
     },
@@ -253,7 +251,7 @@ void main() {
         _catalogDio(
           homeSectionStatus: () {
             homeSectionRequests += 1;
-            return homeSectionRequests == 1 ? 503 : 200;
+            return homeSectionRequests <= 2 ? 503 : 200;
           },
           homeSections: _homeSectionsDocument(),
           algoliaPayload: _algoliaHits(),
@@ -263,7 +261,7 @@ void main() {
       await expectLater(provider.getHome(), throwsA(isA<StateError>()));
 
       final home = await provider.getHome();
-      expect(homeSectionRequests, 2);
+      expect(homeSectionRequests, 3);
       expect(home['Latest'], isNotNull);
       expect(home['Latest']!.first.title, 'Retry Anime');
     },

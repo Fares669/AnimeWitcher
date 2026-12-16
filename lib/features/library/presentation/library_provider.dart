@@ -1184,6 +1184,90 @@ class Library extends _$Library {
     refresh();
   }
 
+  /// Remove just the selected shelf membership, using that shelf's authority
+  /// rather than the provider attached to the poster (which can differ).
+  Future<bool> removeSelectedFromShelf(
+    MultimediaItem item, {
+    required LibraryMediaKind kind,
+    required LibraryCategory category,
+    required bool Function() isCurrent,
+  }) async {
+    if (!isCurrent() || !kind.accepts(item)) return false;
+    final favorite = category == LibraryCategory.favorite;
+    bool matches(LibraryMembership? membership) =>
+        membership != null &&
+        (favorite ? membership.favorite : membership.category == category);
+    void refreshExternal() {
+      if (!isCurrent()) return;
+      _countRevision++;
+      refresh();
+    }
+
+    if (_useWitanimeShelf(kind) && isWitanimeSyncedCategory(category)) {
+      final service = ref.read(witanimeLibraryServiceProvider);
+      final membership = service.cachedMembership(item.url);
+      if (!matches(membership)) return false;
+      if (favorite) {
+        await service.setFavorite(item, false, previousMembership: membership);
+      } else {
+        await service.setCategory(item, null, previousMembership: membership);
+      }
+      refreshExternal();
+      return true;
+    }
+    if (_useAnime3rbShelf(kind)) {
+      final service = ref.read(anime3rbLibraryServiceProvider);
+      final membership = service.cachedMembership(item.url);
+      if (!matches(membership)) return false;
+      if (favorite) {
+        await service.setFavorite(item, false, previousMembership: membership);
+      } else {
+        await service.setCategory(item, null, previousMembership: membership);
+      }
+      refreshExternal();
+      return true;
+    }
+
+    final storage = ref.read(storageServiceProvider);
+    final local = storage.getLibraryItemByExactUrl(item.url);
+    final localOwner = storage.getLibraryItemSyncedAccountUid(item.url);
+    if ((local != null && !kind.accepts(local)) ||
+        (localOwner != null && localOwner != _accountUid)) {
+      return false;
+    }
+    final repository = ref.read(libraryRepositoryProvider);
+    final currentCategory = local == null
+        ? _loadedNativeCategories(item.url, kind).firstOrNull
+        : repository.getItemCategory(item.url);
+    if (favorite) {
+      final page = _pages[_pageKey(kind, LibraryCategory.favorite)];
+      final marked = local != null
+          ? repository.isFavorite(item.url)
+          : page != null &&
+                _pageIdentityIndex.contains(
+                  page.items,
+                  _mediaIdentity(item.url),
+                  (row) => _mediaIdentity(row.url),
+                );
+      if (!marked) return false;
+      await _setNativeFavorite(
+        local ?? item,
+        false,
+        membership: (category: currentCategory, favorite: true),
+        isCurrent: isCurrent,
+      );
+    } else {
+      if (currentCategory != category) return false;
+      await _clearNativeCategory(
+        item.url,
+        manga: kind == LibraryMediaKind.manga,
+        previousCategory: category,
+        isCurrent: isCurrent,
+      );
+    }
+    return true;
+  }
+
   Future<void> clearItemCategory(
     String url, {
     bool manga = false,
@@ -1247,6 +1331,19 @@ class Library extends _$Library {
       refresh();
       return;
     }
+    await _clearNativeCategory(
+      url,
+      manga: manga,
+      previousCategory: previousCategory,
+    );
+  }
+
+  Future<void> _clearNativeCategory(
+    String url, {
+    required bool manga,
+    LibraryCategory? previousCategory,
+    bool Function()? isCurrent,
+  }) async {
     _requireSignedIn();
     final kind = manga ? LibraryMediaKind.manga : LibraryMediaKind.anime;
     var tracked = _trackedCategoryForMutation(url, kind) ?? previousCategory;
@@ -1276,11 +1373,13 @@ class Library extends _$Library {
         .clearCategory(
           url,
           manga: manga,
+          isCurrent: isCurrent,
           onLocalChanged: () {
             syncLocal();
             refresh();
           },
         );
+    if (isCurrent?.call() == false) return;
     syncLocal();
     refresh();
   }
@@ -1319,6 +1418,16 @@ class Library extends _$Library {
       refresh();
       return;
     }
+    await _setNativeFavorite(item, favorite, membership: membership);
+  }
+
+  Future<void> _setNativeFavorite(
+    MultimediaItem item,
+    bool favorite, {
+    LibraryMembership? membership,
+    bool Function()? isCurrent,
+  }) async {
+    final manga = item.contentType == MultimediaContentType.manga;
     _requireSignedIn();
     final kind = manga ? LibraryMediaKind.manga : LibraryMediaKind.anime;
     var trackedFavorite = membership?.favorite ?? isFavorite(item.url);
@@ -1343,11 +1452,13 @@ class Library extends _$Library {
           item,
           favorite,
           membership: membership,
+          isCurrent: isCurrent,
           onLocalChanged: () {
             syncLocal();
             refresh();
           },
         );
+    if (isCurrent?.call() == false) return;
     syncLocal();
     refresh();
   }

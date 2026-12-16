@@ -51,6 +51,17 @@ class WatchHistory extends _$WatchHistory {
     refresh();
   }
 
+  Future<bool> removeSelectedFromHistory(
+    MultimediaItem item, {
+    required bool Function() isCurrent,
+  }) async {
+    final removed = await ref
+        .read(historyRepositoryProvider)
+        .removeSelectedFromHistory(item, isCurrent: isCurrent);
+    if (removed && isCurrent()) refresh();
+    return removed;
+  }
+
   Future<void> removeForItem(MultimediaItem item) =>
       removeFromHistory(item.url);
 

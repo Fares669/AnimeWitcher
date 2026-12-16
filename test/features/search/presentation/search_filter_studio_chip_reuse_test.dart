@@ -199,7 +199,7 @@ void main() {
         await tester.scrollUntilVisible(expand, 240, scrollable: scroller);
         await _finishDialogFrame(tester);
         expect(
-          find.descendant(of: expand, matching: find.text('عرض الكل')),
+          find.descendant(of: expand, matching: find.text('عرض المزيد')),
           findsOneWidget,
         );
         await tester.tap(expand);

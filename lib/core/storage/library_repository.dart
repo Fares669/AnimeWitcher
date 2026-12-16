@@ -112,11 +112,16 @@ class LibraryRepository {
     String url, {
     bool manga = false,
     VoidCallback? onLocalChanged,
+    bool Function()? isCurrent,
   }) async {
+    if (isCurrent?.call() == false) return;
     final isManga =
         manga || _findItem(url)?.contentType == MultimediaContentType.manga;
     if (isManga) _requireMangaCloudSession();
     await _storageService.setLibraryItemCategory(url, null);
+    // A local write can yield while the account changes. Never send that
+    // removal to the replacement account.
+    if (isCurrent?.call() == false) return;
     _deleteNative(url, manga: isManga, keepFavorite: true);
     onLocalChanged?.call();
   }
@@ -126,7 +131,9 @@ class LibraryRepository {
     bool favorite, {
     LibraryMembership? membership,
     VoidCallback? onLocalChanged,
+    bool Function()? isCurrent,
   }) async {
+    if (isCurrent?.call() == false) return;
     final category = membership == null
         ? getItemCategory(item.url)
         : membership.category;
@@ -138,6 +145,7 @@ class LibraryRepository {
       replaceCategory: membership != null,
       favorite: favorite,
     );
+    if (isCurrent?.call() == false) return;
     if (membership == null && !favorite && category == null) {
       _deleteNative(item.url, manga: isManga);
     } else {

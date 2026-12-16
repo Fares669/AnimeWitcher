@@ -259,6 +259,10 @@ class MultimediaCard extends StatelessWidget {
   final String title;
   final VoidCallback onTap;
   final VoidCallback? onLongPress;
+
+  /// Non-null while selecting titles. Taps then toggle selection rather than
+  /// opening details, and semantics report selected and unselected states.
+  final bool? selection;
   final String heroTag;
   final bool isPortrait;
   final FocusNode? focusNode;
@@ -311,6 +315,7 @@ class MultimediaCard extends StatelessWidget {
     required this.title,
     required this.onTap,
     this.onLongPress,
+    this.selection,
     required this.heroTag,
     this.isPortrait = true,
     this.focusNode,
@@ -336,6 +341,7 @@ class MultimediaCard extends StatelessWidget {
     required this.heroTag,
     required this.onTap,
     this.onLongPress,
+    this.selection,
     this.focusNode,
     this.compact = false,
     this.isPortrait = true,
@@ -479,14 +485,24 @@ class MultimediaCard extends StatelessWidget {
       key: ValueKey(('poster', _flightIdentity ?? heroTag)),
       button: true,
       label: semanticLabel,
-      hint: AppLocalizations.of(context)?.viewDetails ?? 'عرض التفاصيل',
-      onTap: () => CardFlight.run(context, onTap, identity: heroTag),
+      hint: selection == null
+          ? AppLocalizations.of(context)?.viewDetails ?? 'عرض التفاصيل'
+          : appText(
+              context,
+              english: 'Toggle selection',
+              arabic: 'تبديل التحديد',
+            ),
+      selected: selection,
+      onTap: selection == null
+          ? () => CardFlight.run(context, onTap, identity: heroTag)
+          : onTap,
       onLongPress: onLongPress,
       child: ExcludeSemantics(
         child: RepaintBoundary(
           child: CardsWrapper(
             onTap: onTap,
             onLongPress: onLongPress,
+            openWithCardFlight: selection == null,
             focusNode: focusNode,
             scaleFactor: 1.05,
             retainChildOnScale: true,
@@ -701,6 +717,33 @@ class MultimediaCard extends StatelessWidget {
                 ),
               ),
             ),
+          if (selection case final selected?) ...[
+            if (selected)
+              Positioned.fill(
+                child: IgnorePointer(
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: Theme.of(context).colorScheme.primary
+                          .withValues(alpha: 0.16),
+                      borderRadius: BorderRadius.circular(
+                        MultimediaCardLayout.posterRadius,
+                      ),
+                      border: Border.all(
+                        color: Theme.of(context).colorScheme.primary,
+                        width: 2,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            Positioned(
+              top: 6,
+              left: 6,
+              child: IgnorePointer(
+                child: _PosterSelectionMark(selected: selected),
+              ),
+            ),
+          ],
         ],
       ),
     );
@@ -909,6 +952,31 @@ class MultimediaCard extends StatelessWidget {
               : TextDirection.ltr,
           constraints: constraints,
           scaler: MediaQuery.textScalerOf(context),
+        ),
+      ),
+    );
+  }
+}
+
+class _PosterSelectionMark extends StatelessWidget {
+  const _PosterSelectionMark({required this.selected});
+
+  final bool selected;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        color: selected ? colors.primary : colors.surfaceContainerHigh,
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(4),
+        child: Icon(
+          selected ? Icons.check_rounded : Icons.radio_button_unchecked_rounded,
+          size: 18,
+          color: selected ? colors.onPrimary : colors.onSurface,
         ),
       ),
     );

@@ -24,6 +24,7 @@ import 'scoped_cache_files.dart';
 import '../domain/entity/multimedia_item.dart';
 import '../services/download_concurrency.dart';
 import '../services/download_parallel.dart';
+import '../services/download_v2/download_v2_identity.dart';
 import '../utils/safe_uri.dart';
 
 part 'storage_service.g.dart';
@@ -1787,18 +1788,51 @@ class StorageService {
   }
 
   Future<void> removeFromHistory(String url) async {
+    await _removeHistory(url);
+  }
+
+  /// Bulk selection is an exact media/scope edit. Legacy aliases for the same
+  /// row can be removed together, but a conflicting owner or provider wins.
+  Future<bool> removeSelectedHistory(
+    MultimediaItem item, {
+    required String? ownerUid,
+  }) => _removeHistory(item.url, selected: item, ownerUid: ownerUid);
+
+  Future<bool> _removeHistory(
+    String url, {
+    MultimediaItem? selected,
+    String? ownerUid,
+  }) async {
     final canonicalUrl = _canonicalMediaUrl(url);
-    final keysToDelete = <dynamic>{_getKey(url), _getKey(canonicalUrl)};
+    final providerScope = downloadProviderScopeV2(selected?.provider);
+    final manga = selected?.contentType == MultimediaContentType.manga;
+    final keysToDelete = <dynamic>{
+      if (selected == null) ...{_getKey(url), _getKey(canonicalUrl)},
+    };
+    var foundVisibleRow = false;
     for (var i = 0; i < _historyBox.length; i++) {
       final key = _historyBox.keyAt(i);
       final raw = _historyBox.getAt(i);
-      if (raw is Map && _historyEntryMatchesUrl(raw, canonicalUrl)) {
-        keysToDelete.add(key);
+      if (raw is! Map || !_historyEntryMatchesUrl(raw, canonicalUrl)) continue;
+      if (selected != null) {
+        final owner = raw['animeWitcherSyncedUid']?.toString().trim();
+        final type = MultimediaItem.parseContentType(
+          (raw['type'] ?? raw['contentType'] ?? 'movie').toString(),
+        );
+        if ((owner != null && owner.isNotEmpty && owner != ownerUid) ||
+            (type == MultimediaContentType.manga) != manga ||
+            downloadProviderScopeV2(raw['provider']?.toString()) !=
+                providerScope) {
+          return false;
+        }
+        if (key is! String || !key.startsWith('EP_')) foundVisibleRow = true;
       }
+      keysToDelete.add(key);
     }
+    if (selected != null && !foundVisibleRow) return false;
     await _historyBox.deleteAll(keysToDelete);
-
     _historyCacheDirty = true;
+    return true;
   }
 
   Future<void> updateHistoryItemTimestampAndPosition(

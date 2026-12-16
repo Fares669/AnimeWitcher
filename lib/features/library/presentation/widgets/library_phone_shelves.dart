@@ -574,6 +574,8 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
         ),
         items: items,
         heroPrefix: 'lib_${kind.storageKey}_${category.storageKey}',
+        selectionTarget: (kind, category),
+        selectionActive: isActive,
         totalCount: page.total,
         hasMore: page.hasMore,
         loadingMore: page.loading,
@@ -1037,6 +1039,7 @@ class _PhoneShelfGridProjectionState extends State<_PhoneShelfGridProjection> {
     if (widget.snapshot == null ||
         !identical(widget.snapshot, oldWidget.snapshot) ||
         !identical(next.items, _grid.items) ||
+        next.selectionActive != _grid.selectionActive ||
         next.totalCount != _grid.totalCount) {
       _grid = next;
     }

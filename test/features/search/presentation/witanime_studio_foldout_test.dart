@@ -148,7 +148,7 @@ void main() {
     }
 
     expect(orderedKeys(), [
-      for (final studio in [...studios.take(8), studios.last])
+      for (final studio in [...studios.take(5), studios.last])
         ValueKey('filterChip-$studio'),
     ]);
     await tester.tap(more.hitTestable());
@@ -228,7 +228,7 @@ void main() {
     await tester.scrollUntilVisible(more, 160, scrollable: scrollable);
     await reveal(chip(endChoice));
     expect(orderedKeys(), [
-      for (final studio in [...studios.take(8), endChoice])
+      for (final studio in [...studios.take(5), endChoice])
         ValueKey('filterChip-$studio'),
     ]);
     await tester.tap(find.byKey(const ValueKey('filterApply')));

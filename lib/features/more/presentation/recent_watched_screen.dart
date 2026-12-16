@@ -3,21 +3,22 @@ import 'more_sidebar_shell.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/account/account_providers.dart';
-import '../../../core/domain/entity/multimedia_item.dart';
 import '../../../core/services/notification_service.dart';
+import '../../../core/utils/localized_text.dart';
 import '../../../core/storage/history_repository.dart'
     show WatchHistorySnapshot;
 import '../../../shared/widgets/catalog_page.dart';
 import '../../../shared/widgets/multimedia_card.dart';
 import '../../library/presentation/history_provider.dart';
+import '../../library/presentation/library_bulk_removal.dart';
 import '../../library/presentation/library_lists.dart';
 import '../../library/presentation/library_media_kind.dart';
 import '../../library/presentation/widgets/bookmarks_tab.dart'
     show openLibraryItem;
+import '../../library/presentation/widgets/library_selection_pane.dart';
 
 class RecentWatchedScreen extends StatelessWidget {
   const RecentWatchedScreen({super.key});
@@ -28,7 +29,7 @@ class RecentWatchedScreen extends StatelessWidget {
     return CatalogPage(
       title: 'آخر المشاهدات',
       canPop: !embedded && Navigator.of(context).canPop(),
-      onBack: () => Navigator.of(context).pop(),
+      onBack: () => Navigator.of(context).maybePop(),
       builder: (context, topInset) => RecentWatchedBody(topPadding: topInset),
     );
   }
@@ -90,7 +91,7 @@ class _RecentRefresh {
 }
 
 /// The watch/read history as a poster grid, latest first, synced from the
-/// account when it opens. Long press takes a title off it. The library's
+/// account when it opens. Long press starts selection. The library's
 /// "آخر المشاهدات" (anime), "آخر القراءة" (manga), and the full page all
 /// share this view.
 class RecentWatchedBody extends ConsumerStatefulWidget {
@@ -123,7 +124,6 @@ class _RecentWatchedBodyState extends ConsumerState<RecentWatchedBody> {
   bool _initialSyncRunning = false;
   _HistoryOwner? _failedOwner;
   _RecentRefresh? _pendingRefresh;
-  final _pendingRemovals = <String>{};
   List<HistoryItem>? _sortedSource;
   LibrarySort? _sortedOrder;
   LibraryMediaKind? _sortedKind;
@@ -235,25 +235,6 @@ class _RecentWatchedBodyState extends ConsumerState<RecentWatchedBody> {
     }
   }
 
-  Future<void> _remove(MultimediaItem item) async {
-    if (!_pendingRemovals.add(item.url)) return;
-    unawaited(HapticFeedback.mediumImpact());
-    try {
-      await ref.read(watchHistoryProvider.notifier).removeForItem(item);
-      if (!_foreground) return;
-      ref
-          .read(notificationServiceProvider)
-          .showSuccess('تم حذف ${item.title} من $_sectionTitle');
-    } catch (_) {
-      if (!_foreground) return;
-      ref
-          .read(notificationServiceProvider)
-          .showError('تعذّر الحذف من $_sectionTitle. حاول مجددًا.');
-    } finally {
-      _pendingRemovals.remove(item.url);
-    }
-  }
-
   // Storage normally publishes newest first. Keep the normal sort for
   // equal timestamps because List.sort does not promise stable tie order.
   // Restrict reuse to owned immutable snapshots; providers can be overridden.
@@ -307,41 +288,61 @@ class _RecentWatchedBodyState extends ConsumerState<RecentWatchedBody> {
         identical(history, _sortedHistory) &&
         identical(source, ref.read(watchHistoryProvider));
 
-    return CatalogBody(
-      topInset: widget.topPadding,
-      isLoading: history.isEmpty && _initialSyncRunning,
-      itemsHaveRepaintBoundaries: true,
-      emptyWidget: _EmptyRecentWatched(
-        active: widget.isActive,
-        isManga: _isManga,
-        retry: failure == null
-            ? null
-            : () {
-                if (!_foreground ||
-                    _failedOwner != failure ||
-                    _historyOwner(ref) != failure) {
-                  return Future<void>.value();
-                }
-                return _refreshFromServer(manual: true);
-              },
+    return LibrarySelectionPane<LibraryBulkRemovalOwner>(
+      key: ValueKey(widget.mediaKind),
+      items: history.map((entry) => entry.item),
+      scopeLabel: appText(
+        context,
+        english: _isManga ? 'Recently read' : 'Recently watched',
+        arabic: _sectionTitle,
       ),
-      onRefresh: () => _refreshFromServer(manual: true),
-      itemCount: history.length,
-      itemBuilder: (context, index) {
-        final historyItem = history[index];
-        final item = historyItem.item;
-        return MultimediaCard.fromItem(
-          key: ValueKey('recent-${item.url}'),
-          item: item,
-          heroTag: heroTagWithId('recent', item, index, dashed: true),
-          onTap: () {
-            if (ownsRow() && context.mounted) openLibraryItem(context, item);
-          },
-          onLongPress: () {
-            if (ownsRow() && context.mounted) unawaited(_remove(item));
-          },
-        );
-      },
+      isActive: widget.isActive,
+      captureOwner: (bulk) => bulk.captureOwner(),
+      isCurrentOwner: (bulk, owner) => bulk.isCurrentOwner(owner),
+      onRemove: (bulk, owner, selected) =>
+          bulk.removeFromRecent(owner, kind: widget.mediaKind, items: selected),
+      builder: (controls) => CatalogBody(
+        topInset: widget.topPadding,
+        isLoading: history.isEmpty && _initialSyncRunning,
+        itemsHaveRepaintBoundaries: true,
+        emptyWidget: _EmptyRecentWatched(
+          active: widget.isActive,
+          isManga: _isManga,
+          retry: failure == null
+              ? null
+              : () {
+                  if (!_foreground ||
+                      _failedOwner != failure ||
+                      _historyOwner(ref) != failure) {
+                    return Future<void>.value();
+                  }
+                  return _refreshFromServer(manual: true);
+                },
+        ),
+        onRefresh: () => _refreshFromServer(manual: true),
+        itemCount: history.length,
+        itemBuilder: (context, index) {
+          final historyItem = history[index];
+          final item = historyItem.item;
+          return MultimediaCard.fromItem(
+            key: ValueKey('recent-${item.url}'),
+            item: item,
+            heroTag: heroTagWithId('recent', item, index, dashed: true),
+            selection: controls.stateFor(item),
+            onTap: () {
+              if (!ownsRow() || !context.mounted) return;
+              if (controls.selecting) {
+                controls.toggle(item);
+              } else {
+                openLibraryItem(context, item);
+              }
+            },
+            onLongPress: () {
+              if (ownsRow() && context.mounted) controls.toggle(item);
+            },
+          );
+        },
+      ),
     );
   }
 }

@@ -63,11 +63,31 @@ class _OfflineHistory extends WatchHistory {
   }
 
   @override
-  Future<void> removeForItem(MultimediaItem item) async {
+  Future<bool> removeSelectedFromHistory(
+    MultimediaItem item, {
+    required bool Function() isCurrent,
+  }) async {
+    expect(isCurrent(), isTrue);
     removed.add(item);
     await removeAction?.call();
     publish(state.where((row) => row.item.url != item.url).toList());
+    return true;
   }
+}
+
+final _recentDelete = find.byKey(const ValueKey('library-delete-selection'));
+
+Future<void> _approveRecentRemoval(WidgetTester tester) async {
+  await tester.tap(_recentDelete.hitTestable());
+  await tester.pumpAndSettle();
+  expect(find.text('حذف العناوين المحددة؟'), findsOneWidget);
+  await tester.tap(
+    find.descendant(
+      of: find.byType(AlertDialog),
+      matching: find.widgetWithText(FilledButton, 'حذف'),
+    ),
+  );
+  await tester.pumpAndSettle();
 }
 
 class _Notifications extends NotificationService {
@@ -365,6 +385,8 @@ void main() {
 
         await tester.longPress(find.byKey(newestKey));
         await tester.pumpAndSettle();
+        expect(offline.removed, isEmpty);
+        await _approveRecentRemoval(tester);
         expect(offline.removed.single, same(newest.item));
         expect(notifications.messages.single, contains('عنوان محدّث'));
         expect(find.byKey(newestKey), findsNothing);
@@ -565,7 +587,7 @@ void main() {
   );
 
   testWidgets(
-    'UI548 rejected long-press removal does not escape asynchronously and can be retried',
+    'UI548 a rejected batch removal leaves its title selected for retry',
     (tester) async {
       addTearDown(tester.view.reset);
       var attempts = 0;
@@ -589,14 +611,19 @@ void main() {
       final card = find.byType(MultimediaCard).first;
       await tester.longPress(card);
       await tester.pumpAndSettle();
+      await _approveRecentRemoval(tester);
       expect(notifications.messages, isEmpty);
       expect(
         notifications.errors.single,
-        'تعذّر الحذف من آخر المشاهدات. حاول مجددًا.',
+        contains('تعذّر حذف بعض العناوين من آخر المشاهدات'),
+      );
+      expect(
+        notifications.errors.single,
+        isNot(contains('private-history-id')),
       );
       expect(find.byType(MultimediaCard), findsNWidgets(3));
-      await tester.longPress(card);
-      await tester.pumpAndSettle();
+      expect(find.text('1 محدد'), findsOneWidget);
+      await _approveRecentRemoval(tester);
       expect(notifications.messages.single, contains('حكاية 1'));
       expect(attempts, 2);
       expect(find.byType(MultimediaCard), findsNWidgets(2));
@@ -605,7 +632,7 @@ void main() {
   );
 
   testWidgets(
-    'UI549 multiple long presses of the same item are coalesced during removal',
+    'UI549 an in-flight batch cannot be submitted again or changed by a long press',
     (tester) async {
       addTearDown(tester.view.reset);
       final hold = Completer<void>();
@@ -626,7 +653,9 @@ void main() {
       await tester.pumpAndSettle();
       final card = find.byType(MultimediaCard).first;
       await tester.longPress(card);
-      await tester.pump();
+      await tester.pumpAndSettle();
+      await _approveRecentRemoval(tester);
+      expect(tester.widget<FilledButton>(_recentDelete).onPressed, isNull);
       await tester.longPress(card);
       await tester.pump();
       expect(offline.removed, hasLength(1));
@@ -685,9 +714,11 @@ void main() {
       offline.requests.single.complete();
       await tester.pumpAndSettle();
       await tester.longPress(find.byType(MultimediaCard).first);
-      await tester.pump();
+      await tester.pumpAndSettle();
+      await _approveRecentRemoval(tester);
       await tester.tap(find.byType(AppBackButton).hitTestable().last);
       await tester.pumpAndSettle();
+      expect(find.byType(RecentWatchedScreen), findsNothing);
       hold.complete();
       await tester.pumpAndSettle();
       expect(notifications.messages, isEmpty);

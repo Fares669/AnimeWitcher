@@ -13,9 +13,12 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:animewitcher/core/navigation/app_layout_style.dart';
 
 import 'home_provider.dart';
+import 'home_section_preferences.dart';
+import 'home_sections_provider.dart';
 import 'home_section_titles.dart';
 import 'home_state.dart';
 import 'latest_episodes_provider.dart';
+import '../../manga/presentation/manga_view_all_screen.dart';
 import '../../news/presentation/open_news.dart';
 
 import 'package:animewitcher/features/home/presentation/widgets/continue_watching_section.dart';
@@ -24,6 +27,8 @@ import 'package:animewitcher/features/library/presentation/history_provider.dart
 import 'widgets/home_hero_carousel.dart';
 import 'widgets/home_hero_layout.dart';
 import 'widgets/home_poster_rail_layout.dart';
+import 'widgets/home_popular_characters_section.dart';
+import 'widgets/home_section_header.dart';
 import 'widgets/home_watching_episodes.dart';
 import 'widgets/latest_manga_chapters_section.dart';
 import 'widgets/media_horizontal_list.dart';
@@ -35,6 +40,8 @@ import '../../../l10n/generated/app_localizations.dart';
 import 'package:animewitcher/core/account/animewitcher_comment_models.dart'
     show animeWitcherNativeProviderId;
 import 'package:animewitcher/core/extensions/extension_manager.dart';
+import 'package:animewitcher/core/extensions/home_section_titles.dart'
+    show isLatestEpisodesSectionTitle;
 import 'package:animewitcher/core/extensions/base_provider.dart';
 import 'package:animewitcher/core/extensions/providers/animewitcher_native_provider.dart';
 import 'package:animewitcher/core/router/app_router.dart';
@@ -176,7 +183,9 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     // active, without creating unused ranking work for external catalogues.
     ref.listenManual(
       activeProviderProvider.select(
-        (source) => source is AnimeWitcherNativeProvider,
+        (source) =>
+            source is AnimeWitcherNativeProvider &&
+            originalHomeSource(source) == null,
       ),
       (_, nativeActive) {
         if (!nativeActive) return;
@@ -224,8 +233,13 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     if (_refreshFuture != null) return _refreshFuture!;
     ref.invalidate(secondaryLatestEpisodesProvider);
     refreshHomeWatchingEpisodes(ref);
-    for (final (ranking, _, _) in _rankingRails) {
-      ref.invalidate(homeMalRankingPageProvider(ranking));
+    if (originalHomeSource(ref.read(activeProviderProvider)) != null) {
+      ref.invalidate(originalHomeConfigurationProvider);
+      ref.invalidate(originalHomeCharactersProvider);
+    } else {
+      for (final (ranking, _, _) in _rankingRails) {
+        ref.invalidate(homeMalRankingPageProvider(ranking));
+      }
     }
     return _refreshFuture =
         Future.wait<void>([
@@ -349,7 +363,12 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     ref.listen(homeTabReselectionProvider, (_, _) => _onHomeTabReselected());
     // On a desktop or tablet the shell has its own News button, which reads
     // the latest articles on tap. Only phones render the News rail here.
-    final showNewsOnHome = !appLayoutsAvailable(context);
+    final original = ref.watch(
+      activeProviderProvider.select(
+        (source) => originalHomeSource(source) != null,
+      ),
+    );
+    final showNewsOnHome = original || !appLayoutsAvailable(context);
     final homeDataAsync = _watchHomeLayout(showNewsOnHome: showNewsOnHome);
     // Keep history subscribed from startup, but only rearrange Home when
     // the shelf appears or disappears. Progress updates belong to its cards.
@@ -401,6 +420,36 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     );
   }
 
+  Widget _buildNewsRail(
+    BuildContext context,
+    AnimeWitcherProvider provider,
+    String title,
+  ) {
+    return Consumer(
+      key: const ValueKey<String>('home-news'),
+      builder: (_, ref, _) {
+        final news = ref.watch(
+          homeDataProvider.select(
+            (state) => switch (state) {
+              HomeSuccess(:final news) => news,
+              _ => const <NewsItem>[],
+            },
+          ),
+        );
+        return NewsSection(
+          title: title,
+          items: news,
+          onViewAll: () => _openNewsList(context, provider, news),
+          onOpen: _openNewsArticle,
+          canOpen: (item) => newsArticleUri(item) != null,
+          onAnimeTap: (item) {
+            openLinkedNewsAnime(context, provider, item);
+          },
+        );
+      },
+    );
+  }
+
   SliverChildBuilderDelegate _buildProviderSectionsWithNews(
     BuildContext context,
     Map<String, List<MultimediaItem>> data,
@@ -415,32 +464,6 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     final entries = layout.rails;
     final latestEpisodesIndex = layout.latestEpisodesIndex;
     final newsAfterIndex = layout.newsAfterIndex;
-
-    Widget buildNewsSection() {
-      return Consumer(
-        key: const ValueKey<String>('home-news'),
-        builder: (_, ref, _) {
-          final news = ref.watch(
-            homeDataProvider.select(
-              (state) => switch (state) {
-                HomeSuccess(:final news) => news,
-                _ => const <NewsItem>[],
-              },
-            ),
-          );
-          return NewsSection(
-            title: 'الأخبار',
-            items: news,
-            onViewAll: () => _openNewsList(context, provider, news),
-            onOpen: _openNewsArticle,
-            canOpen: (item) => newsArticleUri(item) != null,
-            onAnimeTap: (item) {
-              openLinkedNewsAnime(context, provider, item);
-            },
-          );
-        },
-      );
-    }
 
     // Preserve the catalog order and existing insertion priorities without
     // constructing rail widgets/callbacks for rows the sliver never mounts.
@@ -468,7 +491,9 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
       ]);
     }
     if (hasNews) {
-      insert(entries.isEmpty ? 0 : newsAfterIndex + 1, [buildNewsSection()]);
+      insert(entries.isEmpty ? 0 : newsAfterIndex + 1, [
+        _buildNewsRail(context, provider, 'الأخبار'),
+      ]);
     }
     // Keep observing all three ranking seeds from Home rather than starting
     // subscriptions from an individual lazy child.
@@ -533,6 +558,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     String? title,
     required bool forcePortrait,
     bool highlightWatching = false,
+    bool manga = false,
   }) {
     final key = ValueKey((provider.packageName, sectionTitle));
     Widget buildRail(
@@ -553,7 +579,13 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
         offset: offset,
         limit: provider.viewAllPageSize,
       ),
-      onTap: (item) => item.openDetails(context),
+      onTap: (item) {
+        if (manga) {
+          _openManga(context, item);
+        } else {
+          item.openDetails(context);
+        }
+      },
       heroTagPrefix: title == null ? 'home' : 'home_${provider.packageName}',
       forcePortrait: forcePortrait,
     );
@@ -628,6 +660,16 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     if (activeProvider == null) {
       return _buildNoProviderState(context, l10n, isWidescreen: isWidescreen);
     }
+    final original = originalHomeSource(activeProvider);
+    if (original != null) {
+      return _buildOriginalBody(
+        context,
+        state,
+        original,
+        hasContinueWatching: hasContinueWatching,
+        isWidescreen: isWidescreen,
+      );
+    }
     final secondaryEnabled = ref.watch(latestEpisodesSettingsProvider);
     final secondarySources = secondaryEnabled.isEmpty
         ? const <AnimeWitcherProvider>[]
@@ -664,17 +706,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     }
 
     return switch (state) {
-      HomeLoading() => _withGradientEdgeHint(
-        CustomScrollView(
-          controller: _scrollController,
-          slivers: [
-            SliverToBoxAdapter(child: _buildCarouselShimmer(context)),
-            SliverToBoxAdapter(child: _buildListShimmer(context)),
-            SliverToBoxAdapter(child: _buildListShimmer(context)),
-            SliverToBoxAdapter(child: _buildListShimmer(context)),
-          ],
-        ),
-      ),
+      HomeLoading() => _buildLoading(context),
       HomeNoProvider() => _buildNoProviderState(
         context,
         l10n,
@@ -693,6 +725,327 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
         isWidescreen: isWidescreen,
       ),
     };
+  }
+
+  Widget _buildOriginalBody(
+    BuildContext context,
+    HomeState state,
+    AnimeWitcherNativeProvider source, {
+    required bool hasContinueWatching,
+    required bool isWidescreen,
+  }) {
+    final slots = ref.watch(originalHomeSlotsProvider);
+    final preferences = ref.watch(homeSectionPreferencesProvider);
+    final visible = preferences.arrange(slots, (slot) => slot.id);
+    final locale = Localizations.localeOf(context);
+    final content = state is HomeSuccess ? state : null;
+    final builders = <(String, WidgetBuilder)>[];
+    for (final slot in visible) {
+      final id = slot.id;
+      final title = slot.descriptor.titleFor(locale);
+      if (slot.episodeSource case final external?) {
+        final provider = secondaryLatestEpisodesProvider(external);
+        final data = ref.watch(provider);
+        if (data.value case final entry? when entry.value.isNotEmpty) {
+          builders.add((
+            id,
+            (context) => _buildMediaSection(
+              context,
+              external,
+              entry.key,
+              entry.value,
+              title: title,
+              forcePortrait: false,
+            ),
+          ));
+        } else if (data.hasError && content != null) {
+          builders.add((
+            id,
+            (context) => _buildFailedRail(context, title, () {
+              external.prepareForNetworkRetry();
+              ref.invalidate(provider);
+            }),
+          ));
+        }
+        continue;
+      }
+
+      switch (id) {
+        case 'continue_watching':
+          if (hasContinueWatching) {
+            builders.add((
+              id,
+              (_) => Consumer(
+                builder: (context, ref, _) => ContinueWatchingSection(
+                  title: title,
+                  items: ref.watch(continueWatchingProvider),
+                  topPadding: isWidescreen ? 0 : null,
+                ),
+              ),
+            ));
+          }
+        case 'manga_recent':
+          if (content != null && content.latestManga.isNotEmpty) {
+            builders.add((
+              id,
+              (context) => LatestMangaChaptersSection(
+                title: title,
+                items: content.latestManga,
+                onTap: (latest) => _openManga(context, latest.manga),
+                onViewAll: () => _openNewChapters(context, title, source),
+              ),
+            ));
+          }
+        case 'popular_characters':
+          final characters = ref.watch(originalHomeCharactersProvider);
+          if (characters.value case final items? when items.isNotEmpty) {
+            builders.add((
+              id,
+              (_) =>
+                  HomePopularCharactersSection(title: title, characters: items),
+            ));
+          } else if (characters.hasError && content != null) {
+            builders.add((
+              id,
+              (context) => _buildFailedRail(
+                context,
+                title,
+                () => ref.invalidate(originalHomeCharactersProvider),
+              ),
+            ));
+          }
+        case 'news':
+          if (content != null && content.news.isNotEmpty) {
+            builders.add((
+              id,
+              (context) => _buildNewsRail(context, source, title),
+            ));
+          }
+        default:
+          if (content == null) continue;
+          final currentKey = slot.remote?.dataKey;
+          final key = content.data.containsKey(currentKey)
+              ? currentKey
+              : _keptSectionKey(id, content.data);
+          if (key == null) continue;
+          final items = content.data[key];
+          if (items == null || items.isEmpty) continue;
+          if (id == 'featured') {
+            final leading = builders.isEmpty;
+            builders.add((
+              id,
+              (context) => HomeHeroCarousel(
+                movies: items,
+                scrollController: leading ? _scrollController : null,
+                onTap: (item) => item.openDetails(context),
+                onPlay: (item) => item.openDetails(context, autoPlay: true),
+              ),
+            ));
+          } else {
+            builders.add((
+              id,
+              (context) => _buildMediaSection(
+                context,
+                source,
+                key,
+                items,
+                title: title,
+                forcePortrait: id != 'recent',
+                highlightWatching: id == 'recent',
+                manga: id == 'most_viewed_manga',
+              ),
+            ));
+          }
+      }
+    }
+    final allHidden = slots.isNotEmpty && visible.isEmpty;
+    if (builders.isEmpty && !allHidden) {
+      switch (state) {
+        case HomeLoading():
+          return _buildLoading(
+            context,
+            hasFeatured: !preferences.isHidden('featured'),
+          );
+        case HomeOffline():
+          return _buildErrorState(context, ref, isOffline: true);
+        case HomeError():
+          return _buildErrorState(context, ref);
+        case HomeNoProvider():
+          return _buildNoProviderState(
+            context,
+            AppLocalizations.of(context)!,
+            isWidescreen: isWidescreen,
+          );
+        case HomeSuccess():
+          break;
+      }
+    }
+    final indices = {
+      for (var index = 0; index < builders.length; index++)
+        builders[index].$1: index,
+    };
+    return _withGradientEdgeHint(
+      MouseDragRefreshIndicator(
+        indicatorKey: _refreshIndicatorKey,
+        onRefresh: _refresh,
+        child: CustomScrollView(
+          controller: _scrollController,
+          physics: builders.isEmpty
+              ? const AlwaysScrollableScrollPhysics()
+              : null,
+          slivers: [
+            if (!isWidescreen && builders.firstOrNull?.$1 != 'featured')
+              SliverPadding(
+                padding: EdgeInsets.only(
+                  top: MediaQuery.viewPaddingOf(context).top + 40,
+                ),
+              ),
+            if (!allHidden && (state is HomeError || state is HomeOffline))
+              SliverToBoxAdapter(
+                child: _buildFailedRail(
+                  context,
+                  'AnimeWitcher',
+                  () => ref.read(homeDataProvider.notifier).retry(),
+                ),
+              ),
+            SliverList(
+              delegate: SliverChildBuilderDelegate(
+                (context, index) {
+                  final (id, build) = builders[index];
+                  return KeyedSubtree(key: ValueKey(id), child: build(context));
+                },
+                childCount: builders.length,
+                findChildIndexCallback: (key) =>
+                    key is ValueKey<String> ? indices[key.value] : null,
+              ),
+            ),
+            if (builders.isEmpty)
+              SliverFillRemaining(
+                hasScrollBody: false,
+                child: allHidden
+                    ? _buildAllSectionsHidden(context)
+                    : _buildEmptyCatalogue(context),
+              ),
+            const SliverPadding(padding: EdgeInsets.only(bottom: 100)),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Legacy snapshots lack the wire's section metadata. Match only known
+  /// shelves while the live section list loads; never promote the wrong hero.
+  String? _keptSectionKey(String id, Map<String, List<MultimediaItem>> data) {
+    if (id == 'featured') return 'Trending';
+    for (final title in data.keys) {
+      final matched = switch (id) {
+        'recent' => isLatestEpisodesSectionTitle(title),
+        'recently_added' => isLatestAddedSectionTitle(title),
+        'most_watched_animation' => isMostWatchedAnimationSectionTitle(title),
+        'most_viewed_anime' => title == 'الأنميات الأكثر مشاهدة',
+        'most_viewed_manga' => title == 'المانجا الأكثر مشاهدة',
+        _ => false,
+      };
+      if (matched) return title;
+    }
+    return null;
+  }
+
+  Widget _buildAllSectionsHidden(BuildContext context) => Center(
+    child: Padding(
+      padding: const EdgeInsets.all(24),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            appText(
+              context,
+              english: 'All home sections are hidden',
+              arabic: 'جميع أقسام الرئيسية مخفية',
+            ),
+            key: const ValueKey('home-all-sections-hidden'),
+            textAlign: TextAlign.center,
+            style: Theme.of(context).textTheme.titleLarge,
+          ),
+          const SizedBox(height: 12),
+          TextButton(
+            onPressed: () => const SettingsRoute().go(context),
+            child: Text(AppLocalizations.of(context)!.settings),
+          ),
+        ],
+      ),
+    ),
+  );
+
+  Widget _buildFailedRail(
+    BuildContext context,
+    String title,
+    VoidCallback retry,
+  ) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      HomeSectionHeader(title: title),
+      Padding(
+        padding: const EdgeInsets.symmetric(
+          horizontal: LayoutConstants.spacingMd,
+        ),
+        child: Wrap(
+          spacing: 8,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Text(
+              appText(
+                context,
+                english: 'Could not load this section.',
+                arabic: 'تعذّر تحميل هذا القسم.',
+              ),
+            ),
+            TextButton.icon(
+              onPressed: retry,
+              icon: const Icon(Icons.refresh_rounded),
+              label: Text(AppLocalizations.of(context)!.retry),
+            ),
+          ],
+        ),
+      ),
+    ],
+  );
+
+  void _openManga(BuildContext context, MultimediaItem item) {
+    MangaDetailsRoute($extra: MangaDetailsRouteExtra(item: item))
+        .push<void>(context);
+  }
+
+  void _openNewChapters(
+    BuildContext context,
+    String title,
+    AnimeWitcherProvider source,
+  ) {
+    pushOverTaskbar<void>(
+      context,
+      MaterialPageRoute<void>(
+        builder: (_) => MangaViewAllScreen<MangaLatestChapter>(
+          title: title,
+          load: (offset) async {
+            final page = await source.getLatestMangaPage(
+              offset: offset,
+              limit: 30,
+            );
+            return (
+              items: page.items,
+              nextOffset: page.nextOffset,
+              hasMore: page.hasMore,
+            );
+          },
+          itemKey: (entry) => '${entry.manga.url}#${entry.chapter.id}',
+          itemBuilder: (context, entry, index) => LatestMangaChapterCard(
+            entry: entry,
+            heroTag: 'home_chapters_all_${entry.manga.url}_${entry.chapter.id}',
+            onTap: () => _openManga(context, entry.manga),
+          ),
+        ),
+      ),
+    );
   }
 
   Widget _buildSuccessBody(
@@ -924,6 +1277,19 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
       onOpenDownloads: () => const DownloadsRoute().go(context),
     );
   }
+
+  Widget _buildLoading(BuildContext context, {bool hasFeatured = true}) =>
+      _withGradientEdgeHint(
+        CustomScrollView(
+          controller: _scrollController,
+          slivers: [
+            if (hasFeatured)
+              SliverToBoxAdapter(child: _buildCarouselShimmer(context)),
+            for (var i = 0; i < 3; i++)
+              SliverToBoxAdapter(child: _buildListShimmer(context)),
+          ],
+        ),
+      );
 
   Widget _buildCarouselShimmer(BuildContext context) {
     return HomeHeroFrame(

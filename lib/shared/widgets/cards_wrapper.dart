@@ -9,6 +9,7 @@ class CardsWrapper extends StatefulWidget {
   final VoidCallback onTap;
   final VoidCallback? onLongPress;
   final double scaleFactor;
+  final bool openWithCardFlight;
 
   /// Keep an existing image and Hero mounted while scaling the card.
   /// Opt in by card type: some cards initialize separate hover effects
@@ -26,6 +27,7 @@ class CardsWrapper extends StatefulWidget {
     required this.onTap,
     this.onLongPress,
     this.scaleFactor = 1.03,
+    this.openWithCardFlight = true,
     this.retainChildOnScale = false,
     this.autoFocus = false,
     this.borderRadius,
@@ -179,8 +181,13 @@ class _CardsWrapperState extends State<CardsWrapper>
     }
   }
 
-  void _activate() =>
+  void _activate() {
+    if (widget.openWithCardFlight) {
       CardFlight.run(context, widget.onTap, identity: widget.key);
+    } else {
+      widget.onTap();
+    }
+  }
 
   void _onHover(bool isHovered) {
     // A fixed banner has no hover chrome; still refresh a focused card's

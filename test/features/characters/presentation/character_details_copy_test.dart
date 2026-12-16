@@ -3,14 +3,6 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
-  test('character details comments action uses التعليقات', () {
-    final source = File(
-      'lib/features/characters/presentation/character_details_screen.dart',
-    ).readAsStringSync();
-    expect(source, contains("tooltip: 'التعليقات'"));
-    expect(source.contains("tooltip: 'تعليقات'"), isFalse);
-  });
-
   test('character details uses the shared centered progressive header', () {
     final source = File(
       'lib/features/characters/presentation/character_details_screen.dart',
@@ -19,23 +11,6 @@ void main() {
     expect(source, contains('AppPageAppBar('));
     expect(source, contains('extendBodyBehindAppBar: true'));
     expect(source, contains('appPageHeaderContentTopInset(context)'));
-    expect(source, contains('AppleLiquidGlassActionGroup('));
-    expect(source, contains('icon: Icons.chat_bubble_outline_rounded'));
-    expect(source, contains('icon: Icons.more_horiz_rounded'));
-    expect(source.contains('class _CharacterActionButton'), isFalse);
-  });
-
-  test('character actions remain available outside the persistent header', () {
-    final source = File(
-      'lib/features/characters/presentation/character_details_screen.dart',
-    ).readAsStringSync();
-
-    expect(source, contains('final isLarge = context.isTabletOrLarger'));
-    expect(source, contains('appleUsesPersistentLiquidGlassHeader || isLarge'));
-    expect(
-      source,
-      contains('!appleUsesPersistentLiquidGlassHeader && isLarge'),
-    );
   });
 
   test('comments preserve the persistent-header morph behavior', () {

@@ -1,0 +1,470 @@
+import 'dart:ui' show Tristate;
+
+import 'package:animewitcher/core/account/account_providers.dart';
+import 'package:animewitcher/core/account/animewitcher_account_service.dart';
+import 'package:animewitcher/core/account/animewitcher_comment_models.dart'
+    show animeWitcherNativeProviderId;
+import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
+import 'package:animewitcher/core/extensions/extension_manager.dart';
+import 'package:animewitcher/core/providers/device_info_provider.dart';
+import 'package:animewitcher/core/services/artwork_fallback_service.dart';
+import 'package:animewitcher/core/services/notification_service.dart';
+import 'package:animewitcher/core/storage/library_category.dart';
+import 'package:animewitcher/core/storage/secure_token_storage.dart';
+import 'package:animewitcher/core/storage/storage_service.dart';
+import 'package:animewitcher/core/theme/app_theme.dart';
+import 'package:animewitcher/features/library/presentation/history_provider.dart';
+import 'package:animewitcher/features/library/presentation/library_media_kind.dart';
+import 'package:animewitcher/features/library/presentation/library_provider.dart';
+import 'package:animewitcher/features/library/presentation/library_screen.dart';
+import 'package:animewitcher/features/library/presentation/library_state.dart';
+import 'package:animewitcher/l10n/generated/app_localizations.dart';
+import 'package:animewitcher/shared/widgets/multimedia_card.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+import '../../../support/arabic_surface_capture.dart';
+import '../../../support/debug_shots.dart';
+import '../../../support/memory_storage_service.dart';
+
+const _ui = ValueKey('batch-library-fixture');
+const _bar = ValueKey('library-selection-bar');
+const _delete = ValueKey('library-delete-selection');
+const _all = ValueKey('library-select-all');
+const _clear = ValueKey('library-clear-selection');
+const _confirmTitle = 'حذف العناوين المحددة؟';
+const _watching = LibraryCategory.watching;
+const _favorite = LibraryCategory.favorite;
+const _anime = LibraryMediaKind.anime;
+const _manga = LibraryMediaKind.manga;
+const _ios = TargetPlatformVariant({TargetPlatform.iOS});
+
+MultimediaItem _item(String title, String key, LibraryMediaKind kind) =>
+    MultimediaItem(
+      title: title,
+      url: 'https://animewitcher.com/${kind.storageKey}/fixture-$key',
+      posterUrl: '',
+      provider: animeWitcherNativeProviderId,
+      contentType: kind == _anime
+          ? MultimediaContentType.anime
+          : MultimediaContentType.manga,
+      year: 2020,
+    );
+
+final _a = _item('مدينة الغيوم', 'sky', _anime);
+final _b = _item('رحلة إلى الجبال', 'mountain', _anime);
+final _c = _item('البحر الهادئ', 'ocean', _anime);
+final _m = _item('صدى الربيع', 'spring', _manga);
+final _n = _item('بلاد النجوم', 'star', _manga);
+
+// These are deliberately empty fixture posters, not unresolved live titles.
+class _NoArtwork extends Fake implements ArtworkFallbackService {
+  @override
+  ({String? cover, String? banner}) cachedManga(int? malId, String title) =>
+      (cover: null, banner: null);
+
+  @override
+  String cachedTitleResolution(String title) => '';
+}
+
+class _Account extends AnimeWitcherAccountService {
+  _Account(StorageService storage)
+    : super(storage: storage, secureStorage: SecureTokenStorage(storage));
+
+  @override
+  String? accountUid = 'fixture-a';
+
+  @override
+  Object? get animeLibrarySessionIdentity => accountUid;
+}
+
+class _Shelves extends Library {
+  _Shelves(this.kind, {this.hasMore = false});
+
+  LibraryMediaKind kind;
+  final bool hasMore;
+  var category = _watching;
+  final shelves = <(LibraryMediaKind, LibraryCategory), List<MultimediaItem>>{
+    (_anime, _watching): [_a, _b, _c],
+    (_anime, _favorite): [_a],
+    (_manga, _watching): [_m, _n],
+  };
+  final removed = <(LibraryMediaKind, LibraryCategory, String)>[];
+
+  @override
+  LibraryState build() =>
+      LibrarySuccess(itemsForCategory(kind, category), category, kind);
+
+  void publish() => state = build();
+
+  @override
+  List<MultimediaItem> itemsForCategory(
+    LibraryMediaKind kind,
+    LibraryCategory category,
+  ) => shelves[(kind, category)] ?? const [];
+
+  @override
+  LibraryShelfPageInfo pageInfo(
+    LibraryMediaKind kind,
+    LibraryCategory category, {
+    int? loadedLocalCount,
+  }) {
+    final count = itemsForCategory(kind, category).length;
+    return LibraryShelfPageInfo(
+      loaded: count,
+      total: count + (hasMore ? 3 : 0),
+      hasMore: hasMore,
+      loading: false,
+      // Stop automatic fill on this purposely partial fixture: retry is
+      // offered but still cannot expand a selection implicitly.
+      loadFailed: hasMore,
+    );
+  }
+
+  @override
+  Map<LibraryCategory, int?> categoryCountsFor(
+    LibraryMediaKind kind,
+    Iterable<LibraryCategory> categories,
+  ) => {
+    for (final category in categories)
+      category: itemsForCategory(kind, category).length,
+  };
+
+  @override
+  Map<LibraryMediaKind, Map<LibraryCategory, int?>> categoryCounts({
+    required bool witanimeAnime,
+  }) => {
+    for (final kind in LibraryMediaKind.values)
+      kind: categoryCountsFor(kind, LibraryCategory.values),
+  };
+
+  @override
+  Future<void> refreshVisibleFromServer({
+    LibraryCategory? category,
+    LibraryMediaKind? mediaKind,
+  }) async {}
+
+  @override
+  Future<void> select(
+    LibraryMediaKind mediaKind,
+    LibraryCategory category,
+  ) async {
+    kind = mediaKind;
+    this.category = category;
+    publish();
+  }
+
+  @override
+  Future<bool> removeSelectedFromShelf(
+    MultimediaItem item, {
+    required LibraryMediaKind kind,
+    required LibraryCategory category,
+    required bool Function() isCurrent,
+  }) async {
+    expect(isCurrent(), isTrue);
+    final rows = shelves[(kind, category)]!;
+    if (!rows.contains(item)) return false;
+    removed.add((kind, category, item.url));
+    shelves[(kind, category)] = rows.where((row) => row != item).toList();
+    publish();
+    return true;
+  }
+}
+
+class _Recent extends WatchHistory {
+  final removed = <String>[];
+
+  @override
+  List<HistoryItem> build() => [
+    for (final (i, item) in [_a, _c, _m, _n].indexed)
+      HistoryItem(item: item, position: 0, duration: 0, timestamp: 30 - i),
+  ];
+
+  @override
+  Future<void> refreshFromServer() async {}
+
+  @override
+  Future<void> refreshMangaFromServer() async {}
+
+  @override
+  Future<bool> removeSelectedFromHistory(
+    MultimediaItem item, {
+    required bool Function() isCurrent,
+  }) async {
+    expect(isCurrent(), isTrue);
+    removed.add(item.url);
+    state = state.where((entry) => entry.item != item).toList();
+    return true;
+  }
+}
+
+Future<
+  ({
+    _Shelves shelves,
+    _Recent recent,
+    _Account account,
+    ProviderContainer container,
+  })
+>
+_open(
+  WidgetTester tester, {
+  LibraryMediaKind kind = _anime,
+  Size viewport = const Size(390, 844),
+  double textScale = 1,
+  bool hasMore = false,
+}) async {
+  tester.view.physicalSize = viewport;
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.reset);
+  tester.platformDispatcher.textScaleFactorTestValue = textScale;
+  addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+  final prefs = MemoryStorageService();
+  final account = _Account(prefs);
+  final shelves = _Shelves(kind, hasMore: hasMore);
+  final recent = _Recent();
+  final container = ProviderContainer(
+    retry: (_, _) => null,
+    overrides: [
+      storageServiceProvider.overrideWithValue(prefs),
+      animeWitcherAccountServiceProvider.overrideWithValue(account),
+      activeProviderProvider.overrideWithValue(null),
+      artworkFallbackServiceProvider.overrideWith((_) => _NoArtwork()),
+      deviceProfileProvider.overrideWith((_) async => const DeviceProfile()),
+      libraryProvider.overrideWith(() => shelves),
+      watchHistoryProvider.overrideWith(() => recent),
+    ],
+  );
+  addTearDown(container.dispose);
+  await tester.pumpWidget(
+    UncontrolledProviderScope(
+      container: container,
+      child: RepaintBoundary(
+        key: _ui,
+        child: MaterialApp(
+          debugShowCheckedModeBanner: false,
+          locale: const Locale('ar'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          theme: AppTheme.createPaletteTheme(AppTheme.oceanPalette),
+          home: const LibraryScreen(),
+        ),
+      ),
+    ),
+  );
+  await tester.pumpAndSettle();
+  return (
+    shelves: shelves,
+    recent: recent,
+    account: account,
+    container: container,
+  );
+}
+
+Finder _card(MultimediaItem item) => find
+    .byWidgetPredicate(
+      (widget) => widget is MultimediaCard && widget.title == item.title,
+    )
+    .hitTestable();
+
+Future<void> _hold(WidgetTester tester, MultimediaItem item) async {
+  await tester.longPress(_card(item));
+  await tester.pumpAndSettle();
+}
+
+Future<void> _tap(WidgetTester tester, Finder target) async {
+  await tester.tap(target.hitTestable());
+  await tester.pumpAndSettle();
+}
+
+Future<void> _verifySuccessAndDismiss(
+  WidgetTester tester,
+  ProviderContainer container,
+) async {
+  final notices = container.read(notificationServiceProvider);
+  expect(notices.toasts.single.type, ToastType.success);
+  // pumpAndSettle only awaits frames; the notification's production
+  // expiration is a non-visual timer and must elapse before teardown.
+  await tester.pump(NotificationService.defaultDuration);
+  expect(notices.toasts, isEmpty);
+}
+
+Finder _tab(String key) => find.byKey(ValueKey('library-list-tab-$key'));
+Finder _control(Key key) => find.byKey(key);
+Finder _confirm() => find.descendant(
+  of: find.byType(AlertDialog),
+  matching: find.widgetWithText(FilledButton, 'حذف'),
+);
+
+void main() {
+  setUpAll(() async {
+    if (debugShotDirectory() != null) await loadArabicSurfaceFonts();
+  });
+
+  testWidgets(
+    'a phone long press selects without deleting, then scopes a batch',
+    (tester) async {
+      final fx = await _open(tester);
+      final semantics = tester.ensureSemantics();
+      try {
+        await _hold(tester, _a);
+        expect(_control(_bar).hitTestable(), findsOneWidget);
+        expect(
+          tester.getSemantics(_card(_a)).flagsCollection.isSelected,
+          Tristate.isTrue,
+        );
+        expect(
+          tester.getSemantics(_card(_b)).flagsCollection.isSelected,
+          Tristate.isFalse,
+        );
+      } finally {
+        semantics.dispose();
+      }
+      expect(fx.shelves.removed, isEmpty);
+
+      await _tap(tester, _card(_b));
+      expect(find.text('2 محدد'), findsOneWidget);
+      await captureArabicSurface(tester, _ui, 'library-anime-selection');
+      await _tap(tester, _control(_delete));
+      expect(find.text(_confirmTitle), findsOneWidget);
+      await captureArabicSurface(tester, _ui, 'library-selection-confirmation');
+      expect(fx.shelves.removed, isEmpty);
+      await _tap(tester, find.widgetWithText(TextButton, 'إلغاء'));
+      expect(find.text('2 محدد'), findsOneWidget);
+      expect(fx.shelves.removed, isEmpty);
+      await _tap(tester, _control(_delete));
+      await _tap(tester, _confirm());
+      expect(fx.shelves.removed, [
+        (_anime, _watching, _a.url),
+        (_anime, _watching, _b.url),
+      ]);
+      expect(fx.shelves.shelves[(_anime, _favorite)], [_a]);
+      expect(_card(_c), findsOneWidget);
+      expect(_control(_bar), findsNothing);
+      await _verifySuccessAndDismiss(tester, fx.container);
+      expect(tester.takeException(), isNull);
+    },
+    variant: _ios,
+  );
+
+  testWidgets(
+    'manga selection covers all loaded titles and Escape cancels it',
+    (tester) async {
+      final fx = await _open(tester, kind: _manga, hasMore: true);
+      await _hold(tester, _m);
+      expect(find.byTooltip('تحديد كل العناوين المعروضة'), findsOneWidget);
+      await _tap(tester, _control(_all));
+      expect(find.text('2 محدد'), findsOneWidget);
+      await captureArabicSurface(tester, _ui, 'library-manga-selection');
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(_control(_bar), findsNothing);
+      expect(fx.shelves.removed, isEmpty);
+      await _hold(tester, _n);
+      await _tap(tester, _control(_all));
+      await _tap(tester, _control(_delete));
+      await _tap(tester, _confirm());
+      expect(
+        fx.shelves.removed,
+        unorderedEquals([
+          (_manga, _watching, _m.url),
+          (_manga, _watching, _n.url),
+        ]),
+      );
+      expect(fx.shelves.shelves[(_anime, _watching)], [_a, _b, _c]);
+      await _verifySuccessAndDismiss(tester, fx.container);
+      expect(tester.takeException(), isNull);
+    },
+    variant: _ios,
+  );
+
+  testWidgets('Recent watch removes only the reviewed history entries', (
+    tester,
+  ) async {
+    final fx = await _open(tester);
+    await tester.ensureVisible(_tab('recent'));
+    await _tap(tester, _tab('recent'));
+    await _hold(tester, _a);
+    await _tap(tester, _control(_all));
+    expect(find.text('2 محدد'), findsOneWidget);
+    await captureArabicSurface(tester, _ui, 'library-recent-watch-selection');
+    await _tap(tester, _control(_delete));
+    await _tap(tester, _confirm());
+    expect(fx.recent.removed, [_a.url, _c.url]);
+    expect(fx.container.read(watchHistoryProvider).map((e) => e.item), [
+      _m,
+      _n,
+    ]);
+    expect(fx.shelves.shelves[(_anime, _watching)], [_a, _b, _c]);
+    await _verifySuccessAndDismiss(tester, fx.container);
+    expect(tester.takeException(), isNull);
+  }, variant: _ios);
+
+  testWidgets('desktop large type: switching shelves clears selection', (
+    tester,
+  ) async {
+    final fx = await _open(
+      tester,
+      viewport: const Size(1280, 770),
+      textScale: 1.65,
+    );
+    await _hold(tester, _a);
+    expect(find.text('1 محدد'), findsOneWidget);
+    final watching = find.byKey(const ValueKey('library-side-recent'));
+    await tester.ensureVisible(watching);
+    await _tap(tester, watching);
+    expect(_control(_bar), findsNothing);
+    expect(fx.shelves.removed, isEmpty);
+
+    final reading = find.byKey(const ValueKey('library-side-manga-recent'));
+    await tester.ensureVisible(reading);
+    await _tap(tester, reading);
+    await _hold(tester, _m);
+    expect(find.text('1 محدد'), findsOneWidget);
+    expect(_control(_clear).hitTestable(), findsOneWidget);
+    await captureArabicSurface(tester, _ui, 'library-desktop-recent-read');
+    final navigator = tester.state<NavigatorState>(find.byType(Navigator));
+    expect(await navigator.maybePop(), isTrue);
+    await tester.pumpAndSettle();
+    expect(_control(_bar), findsNothing);
+    expect(fx.recent.removed, isEmpty);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('confirmation cannot delete another account’s same title', (
+    tester,
+  ) async {
+    final fx = await _open(tester);
+    await _hold(tester, _a);
+    await _tap(tester, _control(_delete));
+    expect(find.text(_confirmTitle), findsOneWidget);
+    fx.account.accountUid = 'fixture-b';
+    fx.container.read(accountDataRevisionProvider.notifier).bump();
+    await tester.pumpAndSettle();
+    await _tap(tester, _confirm());
+    expect(fx.shelves.removed, isEmpty);
+    expect(_control(_bar), findsNothing);
+    expect(_card(_a), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('an arrival during confirmation is not added to a batch', (
+    tester,
+  ) async {
+    final fx = await _open(tester);
+    await _hold(tester, _a);
+    await _tap(tester, _control(_all));
+    await _tap(tester, _control(_delete));
+    final arrival = _item('نجمة جديدة', 'arrival', _anime);
+    fx.shelves.shelves[(_anime, _watching)] = [arrival, _a, _b, _c];
+    fx.shelves.publish();
+    await tester.pumpAndSettle();
+    await _tap(tester, _confirm());
+    expect(fx.shelves.shelves[(_anime, _watching)], [arrival]);
+    expect(fx.shelves.removed.map((row) => row.$3), [_a.url, _b.url, _c.url]);
+    expect(_card(arrival), findsOneWidget);
+    await _verifySuccessAndDismiss(tester, fx.container);
+    expect(tester.takeException(), isNull);
+  });
+}

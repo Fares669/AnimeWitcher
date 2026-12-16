@@ -4,7 +4,6 @@ import 'package:animewitcher/core/account/account_providers.dart';
 import 'package:animewitcher/core/account/animewitcher_account_models.dart';
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/extensions/extension_manager.dart';
-import 'package:animewitcher/core/extensions/base_provider.dart';
 import 'package:animewitcher/core/extensions/providers/animewitcher_native_provider.dart';
 import 'package:animewitcher/core/navigation/app_layout_style.dart';
 import 'package:animewitcher/core/navigation/taskbar_destination.dart';
@@ -13,12 +12,12 @@ import 'package:animewitcher/core/storage/settings_repository.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/features/home/presentation/home_provider.dart';
 import 'package:animewitcher/features/home/presentation/home_screen.dart';
+import 'package:animewitcher/features/home/presentation/home_sections_provider.dart';
 import 'package:animewitcher/features/home/presentation/home_state.dart';
 import 'package:animewitcher/features/home/presentation/widgets/home_hero_carousel.dart';
 import 'package:animewitcher/features/home/presentation/widgets/media_horizontal_list.dart';
 import 'package:animewitcher/features/library/presentation/history_provider.dart';
 import 'package:animewitcher/features/onboarding/first_run_setup_screen.dart';
-import 'package:animewitcher/features/search/data/mal_rankings.dart';
 import 'package:animewitcher/features/settings/presentation/general_settings_provider.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/shared/widgets/app_scaffold.dart';
@@ -48,6 +47,9 @@ class _HomeData extends HomeData {
 
   @override
   HomeState build() => HomeSuccess({
+    'Trending': [
+      MultimediaItem(title: '$showTitle feature', url: 'hero', posterUrl: ''),
+    ],
     for (var i = 0; i < 10; i++)
       'Section $i': [
         MultimediaItem(title: '$showTitle $i', url: 'show-$i', posterUrl: ''),
@@ -649,9 +651,24 @@ _pumpHome(
       continueWatchingProvider.overrideWith(() => history),
       animeWitcherAccountControllerProvider.overrideWith(_Account.new),
       deviceProfileProvider.overrideWith((ref) async => const DeviceProfile()),
-      homeMalRankingPageProvider.overrideWith(
-        (ref, ranking) async =>
-            const ProviderMediaPage(items: [], nextOffset: 0, hasMore: false),
+      originalHomeConfigurationProvider.overrideWith(
+        (_) async => [
+          for (final (order, (title, type, index)) in [
+            ('مميز هذا الموسم', 'carousel', 'featured'),
+            ('أكمل المشاهدة', 'continue_watching', ''),
+            for (var i = 0; i < 10; i++) ('Section $i', 'anime', 'fixture_$i'),
+          ].indexed)
+            AnimeWitcherHomeSection(
+              title: title,
+              type: type,
+              indexName: index,
+              searchText: '',
+              hitsPerPage: 10,
+              order: order,
+              enabled: true,
+              autoScroll: false,
+            ),
+        ],
       ),
     ],
   );

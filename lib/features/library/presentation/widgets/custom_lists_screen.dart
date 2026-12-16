@@ -6,11 +6,9 @@ import 'package:flutter/foundation.dart' show ValueListenable;
 // Match existing Material widgets until AnimeWitcher migrates its UI.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart' show HapticFeedback;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../core/domain/entity/multimedia_item.dart';
-import '../../../../core/services/notification_service.dart';
 import '../../../../core/utils/catalog_text_direction.dart';
 import '../../../../core/utils/localized_text.dart';
 import '../../../../shared/widgets/app_page_header.dart';
@@ -21,6 +19,7 @@ import '../custom_lists_provider.dart';
 import '../library_lists.dart' show libraryForegroundAccent;
 import 'bookmarks_tab.dart' show openLibraryItem;
 import 'custom_list_add_picker.dart';
+import 'library_selection_pane.dart';
 
 Future<void> openCustomLibraryLists(BuildContext context) async {
   await Navigator.of(context).push<void>(
@@ -291,7 +290,6 @@ class CustomListContentsScreen extends ConsumerStatefulWidget {
 class _CustomListContentsScreenState
     extends ConsumerState<CustomListContentsScreen> {
   bool _isShowingPicker = false;
-  final _pendingRemovals = <String>{};
 
   Future<void> _addTitles(CustomLibraryList list) async {
     final owner = widget.owner;
@@ -399,38 +397,6 @@ class _CustomListContentsScreenState
     }
   }
 
-  Future<void> _removeImmediately(
-    CustomLibraryList list,
-    MultimediaItem item,
-  ) async {
-    final owner = widget.owner;
-    if (!mounted ||
-        !_ownsScope(ref.read(customListScopeProvider), owner) ||
-        !_pendingRemovals.add(item.url)) {
-      return;
-    }
-    unawaited(HapticFeedback.mediumImpact());
-    try {
-      await ref
-          .read(customListsProvider.notifier)
-          .removeTitle(owner, list.id, item);
-      if (!mounted) return;
-      ref
-          .read(notificationServiceProvider)
-          .showSuccess(
-            appText(
-              context,
-              english: 'Removed ${item.title} from ${list.name}',
-              arabic: 'تم حذف ${item.title} من ${list.name}',
-            ),
-          );
-    } catch (error) {
-      if (mounted) _showListError(context, error);
-    } finally {
-      _pendingRemovals.remove(item.url);
-    }
-  }
-
   @override
   Widget build(BuildContext context) {
     final owner = widget.owner;
@@ -438,13 +404,44 @@ class _CustomListContentsScreenState
     final snapshot = ref.watch(customListsProvider);
     final rows = owned ? snapshot.asData?.value : null;
     final list = rows == null ? null : customListById(rows, widget.listId);
+    if (list == null) {
+      return _page(context, owned: owned, snapshot: snapshot, list: null);
+    }
+    return LibrarySelectionPane<CustomLibraryScope>(
+      key: ValueKey((owner, list.id)),
+      items: list.items,
+      scopeLabel: list.name,
+      captureOwner: (_) => owner,
+      isCurrentOwner: (_, captured) =>
+          _ownsScope(ref.read(customListScopeProvider), captured),
+      onRemove: (bulk, captured, selected) =>
+          bulk.removeFromCustomList(captured, listId: list.id, items: selected),
+      builder: (controls) => _page(
+        context,
+        owned: owned,
+        snapshot: snapshot,
+        list: list,
+        controls: controls,
+      ),
+    );
+  }
+
+  Widget _page(
+    BuildContext context, {
+    required bool owned,
+    required AsyncValue<List<CustomLibraryList>> snapshot,
+    required CustomLibraryList? list,
+    LibrarySelectionControls? controls,
+  }) {
+    final owner = widget.owner;
+    final selecting = controls?.selecting ?? false;
     final colors = Theme.of(context).colorScheme;
     final appBar = _listPageHeader(
       context,
       list?.name ??
           appText(context, english: 'Custom list', arabic: 'قائمة مخصصة'),
       actions: [
-        if (list != null)
+        if (list != null && !selecting)
           PopupMenuButton<_ListAction>(
             key: const ValueKey('custom-list-actions'),
             tooltip: appText(
@@ -481,7 +478,7 @@ class _CustomListContentsScreenState
     return Scaffold(
       extendBodyBehindAppBar: true,
       appBar: appBar,
-      floatingActionButton: list == null
+      floatingActionButton: list == null || selecting
           ? null
           : FloatingActionButton.extended(
               key: const ValueKey('custom-list-add-title'),
@@ -502,7 +499,7 @@ class _CustomListContentsScreenState
                 description: _scopeChangedHint(context),
               ),
             )
-          : rows == null
+          : snapshot.asData == null
           ? Padding(
               padding: EdgeInsets.only(top: topInset),
               child: _loadState(
@@ -559,22 +556,21 @@ class _CustomListContentsScreenState
                       index,
                       dashed: true,
                     ),
+                    selection: controls?.stateFor(item),
                     onTap: () {
-                      if (_ownsScope(
+                      if (!_ownsScope(
                         ref.read(customListScopeProvider),
                         owner,
                       )) {
+                        return;
+                      }
+                      if (selecting) {
+                        controls!.toggle(item);
+                      } else {
                         openLibraryItem(context, item);
                       }
                     },
-                    onLongPress: () {
-                      if (_ownsScope(
-                        ref.read(customListScopeProvider),
-                        owner,
-                      )) {
-                        unawaited(_removeImmediately(list, item));
-                      }
-                    },
+                    onLongPress: () => controls?.toggle(item),
                   );
                 },
               ),

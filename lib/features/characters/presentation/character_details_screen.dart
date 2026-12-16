@@ -12,8 +12,7 @@ import '../../../core/domain/entity/multimedia_item.dart';
 import '../../../core/extensions/native_provider_resolution.dart';
 import '../../../core/extensions/providers/animewitcher_native_provider.dart';
 import '../../../core/services/notification_service.dart';
-import '../../../core/utils/responsive_breakpoints.dart';
-import '../../../shared/widgets/apple_liquid_glass.dart';
+import '../../../core/utils/localized_text.dart';
 import '../../../shared/widgets/app_page_header.dart';
 import '../../../shared/widgets/loading_indicator.dart';
 import '../../comments/presentation/animewitcher_comments_screen.dart';
@@ -21,6 +20,7 @@ import '../../../core/router/app_router.dart';
 import '../../settings/presentation/account_screen.dart';
 import 'character_animes_grid.dart';
 import 'character_portrait_image.dart';
+import 'character_profile_panel.dart';
 
 class CharacterDetailsScreen extends ConsumerStatefulWidget {
   const CharacterDetailsScreen({
@@ -124,7 +124,6 @@ class _CharacterDetailsScreenState
       final grid = animes.isEmpty
           ? null
           : CharacterAnimesGrid(
-              title: 'الأنميات',
               items: [
                 for (final show in animes)
                   show.item.copyWith(relationLabel: show.roleLabel),
@@ -220,46 +219,22 @@ class _CharacterDetailsScreenState
   }
 
   Future<void> _openMal() async {
-    final url = _document?.url?.trim() ?? '';
-    if (url.isEmpty) {
-      ref.read(notificationServiceProvider).showInfo('لا يوجد رابط');
+    final uri = Uri.tryParse(_document?.url?.trim() ?? '');
+    if (uri == null ||
+        (uri.scheme != 'https' && uri.scheme != 'http') ||
+        uri.host.isEmpty) {
+      ref
+          .read(notificationServiceProvider)
+          .showInfo(
+            appText(
+              context,
+              english: 'No link available',
+              arabic: 'لا يوجد رابط',
+            ),
+          );
       return;
     }
-    final uri = Uri.tryParse(url);
-    if (uri == null) return;
     await launchUrl(uri, mode: LaunchMode.externalApplication);
-  }
-
-  List<AppleLiquidGlassToolbarButton> _buildHeaderButtons(
-    BuildContext context,
-  ) {
-    const favoriteRed = Color(0xFFFF3B30);
-    final colors = Theme.of(context).colorScheme;
-
-    final hasDocument = _document != null;
-
-    return <AppleLiquidGlassToolbarButton>[
-      AppleLiquidGlassToolbarButton(
-        tooltip: 'التعليقات',
-        icon: Icons.chat_bubble_outline_rounded,
-        color: colors.onSurface,
-        onPressed: hasDocument ? _openComments : null,
-      ),
-      AppleLiquidGlassToolbarButton(
-        tooltip: _favorite ? 'إزالة من المفضلة' : 'إضافة إلى المفضلة',
-        icon: _favorite
-            ? Icons.favorite_rounded
-            : Icons.favorite_border_rounded,
-        color: _favorite ? favoriteRed : colors.onSurface,
-        onPressed: _favoriteBusy ? null : _toggleFavorite,
-      ),
-      AppleLiquidGlassToolbarButton(
-        tooltip: 'المزيد',
-        icon: Icons.more_horiz_rounded,
-        color: colors.onSurface,
-        onPressed: hasDocument ? _openMal : null,
-      ),
-    ];
   }
 
   void _openAnime(MultimediaItem item) {
@@ -320,28 +295,18 @@ class _CharacterDetailsScreenState
         : (widget.initialName ?? '');
     final imageUrl = document?.imageUrl ?? widget.initialImageUrl;
     final likes = document?.likes ?? 0;
-    final colors = Theme.of(context).colorScheme;
-    final headerButtons = _buildHeaderButtons(context);
-    final isLarge = context.isTabletOrLarger;
+    final profile = document?.profile;
+    final english = appUsesEnglish(context);
+    final works = english ? 'Anime' : 'الأنميات';
+    final noData = english ? 'No data available' : 'لا يوجد بيانات';
+    final retry = english ? 'Try again' : 'إعادة المحاولة';
 
     final headerTop = appPageHeaderContentTopInset(context);
     return Scaffold(
       extendBodyBehindAppBar: true,
       appBar: AppPageAppBar(
-        title: name.isEmpty ? 'الشخصية' : name,
+        title: name.isEmpty ? (english ? 'Character' : 'الشخصية') : name,
         onBack: () => Navigator.of(context).maybePop(),
-        actions: appleUsesPersistentLiquidGlassHeader || isLarge
-            ? const <Widget>[]
-            : <Widget>[
-                Padding(
-                  padding: const EdgeInsets.only(right: 8),
-                  child: AppleLiquidGlassActionGroup(
-                    height: 46,
-                    fallbackColor: colors.surfaceContainerHigh,
-                    children: headerButtons,
-                  ),
-                ),
-              ],
       ),
       body: _loading && document == null
           ? Padding(
@@ -357,12 +322,12 @@ class _CharacterDetailsScreenState
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Text('لا يوجد بيانات', textAlign: TextAlign.center),
+                      Text(noData, textAlign: TextAlign.center),
                       const SizedBox(height: 12),
                       FilledButton.tonalIcon(
                         onPressed: _load,
                         icon: const Icon(Icons.refresh_rounded),
-                        label: Text('إعادة المحاولة'),
+                        label: Text(retry),
                       ),
                     ],
                   ),
@@ -385,23 +350,24 @@ class _CharacterDetailsScreenState
                   ),
                   const SizedBox(height: 8),
                   Text(
-                    '$likes أعجب بهذه الشخصية',
+                    english ? '$likes likes' : '$likes أعجب بهذه الشخصية',
                     textAlign: TextAlign.center,
                     style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                       color: Theme.of(context).colorScheme.onSurfaceVariant,
                     ),
                   ),
-                  if (!appleUsesPersistentLiquidGlassHeader && isLarge) ...[
-                    const SizedBox(height: 20),
-                    Center(
-                      child: AppleLiquidGlassActionGroup(
-                        height: 46,
-                        fallbackColor: colors.surfaceContainerHigh,
-                        children: headerButtons,
-                      ),
-                    ),
+                  const SizedBox(height: 16),
+                  CharacterShortcuts(
+                    onComments: document != null ? _openComments : null,
+                    onFavorite: _favoriteBusy ? null : _toggleFavorite,
+                    onMore: document != null ? _openMal : null,
+                    isFavorite: _favorite,
+                  ),
+                  if (profile != null && !profile.isEmpty) ...[
+                    const SizedBox(height: 12),
+                    CharacterProfilePanel(profile: profile),
                   ],
-                  const SizedBox(height: 28),
+                  const SizedBox(height: 16),
                   if (_animesLoading)
                     const Padding(
                       padding: EdgeInsets.symmetric(vertical: 24),
@@ -412,13 +378,15 @@ class _CharacterDetailsScreenState
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          'الأنميات',
+                          works,
                           style: Theme.of(context).textTheme.titleLarge
                               ?.copyWith(fontWeight: FontWeight.w800),
                         ),
                         const SizedBox(height: 8),
                         Text(
-                          'تعذر تحميل الأنميات',
+                          english
+                              ? 'Could not load anime'
+                              : 'تعذر تحميل الأنميات',
                           style: Theme.of(context).textTheme.bodyMedium
                               ?.copyWith(
                                 color: Theme.of(context)
@@ -442,7 +410,7 @@ class _CharacterDetailsScreenState
                             unawaited(_loadAnimes(provider, current));
                           },
                           icon: const Icon(Icons.refresh_rounded),
-                          label: Text('إعادة المحاولة'),
+                          label: Text(retry),
                         ),
                       ],
                     )
@@ -451,13 +419,13 @@ class _CharacterDetailsScreenState
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          'الأنميات',
+                          works,
                           style: Theme.of(context).textTheme.titleLarge
                               ?.copyWith(fontWeight: FontWeight.w800),
                         ),
                         const SizedBox(height: 8),
                         Text(
-                          'لا يوجد بيانات',
+                          noData,
                           style: Theme.of(context).textTheme.bodyMedium
                               ?.copyWith(
                                 color: Theme.of(context)

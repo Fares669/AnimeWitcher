@@ -14,7 +14,9 @@ import '../../../core/domain/entity/manga.dart';
 import '../../../core/extensions/base_provider.dart';
 
 import '../../settings/presentation/general_settings_provider.dart';
-import './home_state.dart';
+import 'home_section_preferences.dart';
+import 'home_sections_provider.dart';
+import 'home_state.dart';
 
 part 'home_provider.g.dart';
 
@@ -32,6 +34,8 @@ class HomeData extends _$HomeData {
   AnimeWitcherProvider? _readMangaProvider() {
     // A separate Manga tab has its own load and warm-up. Home never paints
     // these rows in that layout, so don't fetch or hold its redundant copy.
+    final original = originalHomeSource(ref.read(activeProviderProvider));
+    if (original != null) return original;
     if (ref.read(mangaHasOwnTabProvider)) return null;
     AnimeWitcherProvider? firstManga;
     for (final provider in ref.read(extensionManagerProvider)) {
@@ -85,8 +89,18 @@ class HomeData extends _$HomeData {
       unawaited(fetch());
     });
 
+    ref.listen(homeSectionPreferencesProvider, (previous, next) {
+      if (previous != null &&
+          originalHomeSource(ref.read(activeProviderProvider)) != null &&
+          previous.hidden.any((id) => !next.isHidden(id))) {
+        unawaited(fetch(keepCurrent: true));
+      }
+    });
+
     ref.listen<bool>(mangaHasOwnTabProvider, (previous, ownTab) {
-      if (previous == ownTab) return;
+      if (previous == ownTab ||
+          originalHomeSource(ref.read(activeProviderProvider)) != null)
+        return;
       if (ownTab) {
         final current = state;
         if (current is HomeSuccess && current.latestManga.isNotEmpty) {
@@ -224,20 +238,30 @@ class HomeData extends _$HomeData {
         ..start();
     }
 
+    final original = originalHomeSource(activeProvider);
+    final preferences = original == null
+        ? null
+        : ref.read(homeSectionPreferencesProvider);
+    bool showManga() => original == null
+        ? !ref.read(mangaHasOwnTabProvider)
+        : !ref.read(homeSectionPreferencesProvider).isHidden('manga_recent');
+
     // News and the new manga chapters are asked for alongside the anime
     // rows, but the page does not wait for them: it shows as soon as its own
     // rows are in, and the other two join it when they land. Held back, the
     // page opened only when the slowest of the three answered.
-    final news = _orNull(() => activeProvider.getHomeNewsPage(limit: 10));
+    final news = preferences?.isHidden('news') == true
+        ? Future<ProviderNewsPage?>.value()
+        : _orNull(() => activeProvider.getHomeNewsPage(limit: 10));
     MangaLatestChapterPage? mangaPage;
     // Manga may arrive before or after the anime home request.
-    if (mangaProvider != null) {
+    if (mangaProvider != null && showManga()) {
       unawaited(
         _orNull(() => mangaProvider.getLatestMangaPage(limit: 20)).then((page) {
           if (!ref.mounted ||
               page == null ||
               generation != _fetchGeneration ||
-              ref.read(mangaHasOwnTabProvider)) {
+              !showManga()) {
             return;
           }
           mangaPage = page;
@@ -255,13 +279,20 @@ class HomeData extends _$HomeData {
     }
 
     try {
-      final items = await activeProvider.getHome();
+      final items =
+          original != null &&
+              preferences != null &&
+              preferences.hidden.isNotEmpty
+          ? await original.getOfficialHomeMedia(
+              includeSection: (id) => !preferences.isHidden(id),
+            )
+          : await activeProvider.getHome();
       if (!ref.mounted || generation != _fetchGeneration) return;
       _saveSnapshot(activeProvider.packageName, items);
       state = HomeSuccess(
         items,
         news: previous?.news ?? const <NewsItem>[],
-        latestManga: ref.read(mangaHasOwnTabProvider)
+        latestManga: !showManga()
             ? const <MangaLatestChapter>[]
             : mangaPage?.items ??
                   previous?.latestManga ??

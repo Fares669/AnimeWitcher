@@ -582,12 +582,25 @@ void main() {
       await _tap(t, _action('custom-list-save'));
       expect(find.text('سهرة الأنمي'), findsOneWidget);
 
-      // Long-pressing an anime card immediately removes it and shows a unified
-      // NotificationService pill toast (matching Recent Watched).
-      await t.longPress(
-        find.byKey(const ValueKey('https://animewitcher.com/watch/fictional-mountain')),
+      // Long press selects; nothing is removed before explicit approval.
+      await t.longPress(_posterCard(_animeName).hitTestable());
+      await t.pumpAndSettle();
+      expect(find.text('1 محدد'), findsOneWidget);
+      await _tap(t, _action('library-select-all'));
+      expect(find.text('2 محدد'), findsOneWidget);
+      await captureArabicSurface(t, _capture, 'custom-lists-title-selection');
+      await _tap(t, _posterCard(_secondAnimeName));
+      expect(_posterCard(_animeName), findsOneWidget);
+      await _tap(t, _action('library-delete-selection'));
+      expect(find.text('حذف العناوين المحددة؟'), findsOneWidget);
+      expect(_posterCard(_animeName), findsOneWidget);
+      await _tap(
+        t,
+        find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.widgetWithText(FilledButton, 'حذف'),
+        ),
       );
-      await t.pump();
       final toasts = fx.container.read(notificationServiceProvider).toasts;
       expect(toasts, isNotEmpty);
       expect(toasts.last.type, ToastType.success);
@@ -747,10 +760,18 @@ void main() {
       await _tap(t, find.byTooltip('Close'));
       expect(find.byType(MultimediaCard), findsOneWidget);
       expect(_posterCard(_animeName), findsOneWidget);
-      await t.longPress(
-        find.byKey(const ValueKey('https://animewitcher.com/watch/fictional-mountain')),
-      );
+      await t.longPress(_posterCard(_animeName).hitTestable());
       await t.pumpAndSettle();
+      expect(find.text('1 selected'), findsOneWidget);
+      await _tap(t, _action('library-delete-selection'));
+      expect(find.text('Remove selected titles?'), findsOneWidget);
+      await _tap(
+        t,
+        find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.widgetWithText(FilledButton, 'Delete'),
+        ),
+      );
       expect(_posterCard(_animeName), findsNothing);
       expect(find.text('This list is empty'), findsOneWidget);
 
@@ -1049,7 +1070,10 @@ void main() {
 
       final card = t.widget<Card>(
         find
-            .ancestor(of: find.text('مفضلة الأكشن'), matching: find.byType(Card))
+            .ancestor(
+              of: find.text('مفضلة الأكشن'),
+              matching: find.byType(Card),
+            )
             .first,
       );
       expect(card.color, isNotNull);

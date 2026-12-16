@@ -18,7 +18,6 @@ import 'package:animewitcher/features/characters/presentation/character_card.dar
 import 'package:animewitcher/features/characters/presentation/character_details_screen.dart';
 import 'package:animewitcher/features/characters/presentation/character_portrait_image.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
-import 'package:animewitcher/shared/widgets/apple_liquid_glass.dart';
 import 'package:animewitcher/shared/widgets/card_flight.dart';
 import 'package:animewitcher/shared/widgets/thumbnail_error_placeholder.dart';
 import 'package:cached_network_image/cached_network_image.dart';
@@ -161,9 +160,7 @@ Finder get _raw => find.descendant(
   of: _photo,
   matching: find.byWidgetPredicate((w) => w is RawImage && w.image != null),
 );
-Finder _toolbar(String tooltip) => find.byWidgetPredicate(
-  (w) => w is AppleLiquidGlassToolbarButton && w.tooltip == tooltip,
-);
+Finder _toolbar(String tooltip) => find.byTooltip(tooltip);
 
 Future<void> _pulse(WidgetTester tester, [int count = 4]) async {
   for (var i = 0; i < count; i++) {

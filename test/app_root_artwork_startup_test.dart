@@ -501,7 +501,7 @@ void main() {
                   },
                 },
               },
-              String() when path.endsWith('/Settings/home_sections') => {
+              String() when path.endsWith('/Settings/home_sections2') => {
                 'fields': {
                   'sections': {
                     'arrayValue': {

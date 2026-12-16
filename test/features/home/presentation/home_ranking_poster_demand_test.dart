@@ -10,7 +10,6 @@ import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/extensions/base_provider.dart';
 import 'package:animewitcher/core/extensions/extension_manager.dart';
 import 'package:animewitcher/core/extensions/providers/animewitcher_native_provider.dart';
-import 'package:animewitcher/core/network/dio_client_provider.dart';
 import 'package:animewitcher/core/network/poster_cache.dart';
 import 'package:animewitcher/core/providers/device_info_provider.dart';
 import 'package:animewitcher/core/router/app_router.dart';
@@ -44,7 +43,17 @@ const _artHost = 'https://c15-home.fixture.invalid';
 const _heroArtwork = '$_artHost/hero.png';
 const _bannerColor = ui.Color(0xff9b3c27);
 const _rankColor = ui.Color(0xff245d81);
-const _firstRankTitle = 'ترتيب airing 0';
+const _firstRankTitle = 'ترتيب most_viewed_anime 0';
+const _rankRails = <(String, String, String, String)>[
+  ('most_viewed_anime', 'الأنميات الأكثر مشاهدة', 'anime', 'series'),
+  ('most_viewed_manga', 'المانجا الأكثر مشاهدة', 'manga', 'manga_views_desc'),
+  (
+    'most_watched_animation',
+    'الأنيميشن الأكثر مشاهدة',
+    'anime',
+    'most_watched_animations',
+  ),
+];
 
 final class _Paths extends PathProviderPlatform {
   _Paths(this.root);
@@ -82,11 +91,25 @@ final class _Source extends AnimeWitcherNativeProvider {
       );
 
   final loads = <Completer<Map<String, List<MultimediaItem>>>>[];
-  final rankingItems = <int, MultimediaItem>{};
 
   @override
-  Future<List<MultimediaItem>> getAnimesByMalIds(List<int> malIds) async => [
-    for (final id in malIds) ?rankingItems[id],
+  Future<List<AnimeWitcherHomeSection>> getHomeLayoutSections() async => [
+    for (final (order, (title, type, index)) in [
+      ('مميز هذا الموسم', 'carousel', 'featured'),
+      ('أحدث الحلقات', 'anime_recent', 'recent'),
+      for (final (_, title, type, index) in _rankRails) (title, type, index),
+      ('أعمال أخرى', 'anime', 'additional'),
+    ].indexed)
+      AnimeWitcherHomeSection(
+        title: title,
+        type: type,
+        indexName: index,
+        searchText: '',
+        hitsPerPage: 10,
+        order: order,
+        enabled: true,
+        autoScroll: false,
+      ),
   ];
 
   @override
@@ -117,24 +140,6 @@ MultimediaItem _card(String title, String id) => MultimediaItem(
   provider: 'animewitcher',
 );
 
-final class _RankCard extends MultimediaItem {
-  _RankCard(MalRanking ranking, int index, this.onPosterRead)
-    : super(
-        title: 'ترتيب ${ranking.name} $index',
-        url: 'https://animewitcher.com/watch/c15-${ranking.name}-$index',
-        posterUrl: '$_artHost/rank-${ranking.name}-$index.png',
-        provider: 'animewitcher',
-      );
-
-  final VoidCallback onPosterRead;
-
-  @override
-  String get posterUrl {
-    onPosterRead();
-    return super.posterUrl;
-  }
-}
-
 Map<String, List<MultimediaItem>> _catalogue(String label) => {
   'Trending': [
     MultimediaItem(
@@ -147,6 +152,20 @@ Map<String, List<MultimediaItem>> _catalogue(String label) => {
   ],
   'أحدث الحلقات': [_card('صف المحتوى المرئي', 'home-first')],
   'فصول جديدة': [_card('صف مخفي', 'hidden')],
+  for (final (id, title, type, _) in _rankRails)
+    title: [
+      for (var n = 0; n < 10; n++)
+        MultimediaItem(
+          title: 'ترتيب $id $n',
+          url:
+              'https://animewitcher.com/${type == 'manga' ? 'manga' : 'watch'}/c15-$id-$n',
+          posterUrl: '$_artHost/rank-$id-$n.png',
+          provider: 'com.fares669.animewitcher.native',
+          contentType: type == 'manga'
+              ? MultimediaContentType.manga
+              : MultimediaContentType.anime,
+        ),
+    ],
   'أعمال أخرى': [_card('صف لاحق', 'home-last')],
 };
 
@@ -232,271 +251,228 @@ void main() {
     }
   });
 
-  testWidgets('cached Home warms ranking posters when the rail mounts', (
-    tester,
-  ) async {
-    tester.view.physicalSize = const Size(390, 480);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.reset);
-    final oldVisibility = VisibilityDetectorController.instance.updateInterval;
-    VisibilityDetectorController.instance.updateInterval = Duration.zero;
-    addTearDown(() {
-      VisibilityDetectorController.instance.notifyNow();
-      VisibilityDetectorController.instance.updateInterval = oldVisibility;
-    });
-    final storage = MemoryStorageService();
-    final source = _Source(storage);
-    storage.settings['home_snapshot_${source.packageName}'] = jsonEncode({
-      'rows': {
-        for (final row in _catalogue('عمل محفوظ').entries)
-          row.key: row.value.map((item) => item.toJson()).toList(),
-      },
-    });
-    final started = <MalRanking>[];
-    final rankPosterReads = <MalRanking, int>{};
-    for (final ranking in [
-      MalRanking.airing,
-      MalRanking.top,
-      MalRanking.popular,
-    ]) {
-      storage.settings['mal_ranking_anilist_10_page_${ranking.name}'] =
-          jsonEncode({
-            'items': [
-              for (var i = 0; i < 10; i++)
-                _card(
-                  'ترتيب محفوظ ${ranking.name} $i',
-                  'cached-${ranking.name}-$i',
-                ).toJson(),
-            ],
-            'nextOffset': 20,
-            'hasMore': false,
-          });
-      for (var i = 0; i < 10; i++) {
-        source.rankingItems[ranking.index * 10 + i + 1] = _RankCard(
-          ranking,
-          i,
-          () {
-            rankPosterReads.update(ranking, (n) => n + 1, ifAbsent: () => 1);
-          },
-        );
-      }
-    }
-    final rankingsDio = Dio()
-      ..interceptors.add(
-        InterceptorsWrapper(
-          onRequest: (options, handler) {
-            expect(options.uri.host, 'graphql.anilist.co');
-            final data = options.data as Map<String, dynamic>;
-            final variables = data['variables'] as Map<String, dynamic>;
-            final ranking = switch (variables['sort']) {
-              ['TRENDING_DESC'] => MalRanking.airing,
-              ['SCORE_DESC'] => MalRanking.top,
-              ['POPULARITY_DESC'] => MalRanking.popular,
-              _ => throw StateError('Unexpected ranking sort'),
-            };
-            started.add(ranking);
-            handler.resolve(
-              Response<Map<String, dynamic>>(
-                requestOptions: options,
-                data: {
-                  'data': {
-                    'Page': {
-                      'pageInfo': {'hasNextPage': true},
-                      'media': [
-                        for (var i = 0; i < 10; i++)
-                          {'idMal': ranking.index * 10 + i + 1},
-                      ],
-                    },
-                  },
-                },
-              ),
-            );
-          },
-        ),
-      );
-    final navigated = <MultimediaItem>[];
-    final router = GoRouter(
-      routes: [
-        GoRoute(path: '/', builder: (_, _) => const HomeScreen()),
-        GoRoute(
-          path: '/details',
-          builder: (context, state) {
-            final item = (state.extra! as DetailsRouteExtra).item;
-            navigated.add(item);
-            return Scaffold(body: Text('تفاصيل ${item.title}'));
-          },
-        ),
-      ],
-    );
-    addTearDown(router.dispose);
-    final container = ProviderContainer(
-      overrides: [
-        storageServiceProvider.overrideWithValue(storage),
-        extensionManagerProvider.overrideWithValue([source]),
-        activeProviderProvider.overrideWithValue(source),
-        mangaHasOwnTabProvider.overrideWithValue(false),
-        continueWatchingProvider.overrideWith(_History.new),
-        animeWitcherAccountControllerProvider.overrideWith(_SignedOut.new),
-        deviceProfileProvider.overrideWith((_) async => const DeviceProfile()),
-        dioClientProvider.overrideWithValue(rankingsDio),
-      ],
-    );
-    addTearDown(container.dispose);
-    await tester.pumpWidget(
-      UncontrolledProviderScope(
-        container: container,
-        child: MaterialApp.router(
-          routerConfig: router,
-          locale: const Locale('ar'),
-          localizationsDelegates: AppLocalizations.localizationsDelegates,
-          supportedLocales: AppLocalizations.supportedLocales,
-        ),
-      ),
-    );
-    addTearDown(() async {
-      await tester.pumpWidget(const SizedBox());
-      await tester.pump();
-    });
-    final hero = find.byType(HomeHeroCarousel);
-    await _pumpFrames(tester, 60);
-    expect(find.text('عمل محفوظ'), findsOneWidget);
-    expect(
-      find.byWidgetPredicate(
-        (widget) =>
-            widget is MultimediaCard && widget.title == 'صف المحتوى المرئي',
-      ),
-      findsOneWidget,
-    );
-    expect(find.text('صف مخفي'), findsNothing);
-    expect(source.loads, hasLength(1));
-    expect(container.read(homeDataProvider), isA<HomeSuccess>());
-    expect(started, [MalRanking.airing, MalRanking.top, MalRanking.popular]);
-    final heroFrame = _firstFrame(tester, hero);
-    expect(heroFrame, isNotNull);
-    expect(await tester.runAsync(() => _pixel(heroFrame!)), [155, 60, 39, 255]);
-    Finder rail(MalRanking rank) =>
-        find.byKey(ValueKey('home-mal-${rank.name}'));
-    final firstRail = rail(MalRanking.airing);
-    final hidden = started
-        .where((rank) => rail(rank).evaluate().isEmpty)
-        .toList();
-    expect(
-      hidden,
-      contains(MalRanking.popular),
-      reason: 'fixture has offscreen rankings',
-    );
-    final initialRankRequests = requests
-        .where(
-          (url) => hidden.any((rank) => url.startsWith('/rank-${rank.name}-')),
-        )
-        .toSet();
-    // The first nearby rail may be built briefly while the sliver lays out
-    // its cache. Do not warm deeper rails merely because their data is ready.
-    for (final rank in [MalRanking.top, MalRanking.popular]) {
-      expect(hidden, contains(rank));
-      // The real ranking provider persists the ten fresh entries. Before a
-      // hidden rail mounts, its poster URLs are read only for serialization.
-      expect(rankPosterReads[rank] ?? 0, 10);
-      expect(
-        initialRankRequests.any((url) => url.startsWith('/rank-${rank.name}-')),
-        isFalse,
-      );
-    }
-
-    final navigatorFocus = tester
-        .widgetList<FocusableActionDetector>(
-          find.descendant(
-            of: hero,
-            matching: find.byType(FocusableActionDetector),
+  testWidgets(
+    'cached native Home warms its ranked posters only as rails mount',
+    (tester) async {
+      tester.view.physicalSize = const Size(390, 480);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final oldVisibility =
+          VisibilityDetectorController.instance.updateInterval;
+      VisibilityDetectorController.instance.updateInterval = Duration.zero;
+      addTearDown(() {
+        VisibilityDetectorController.instance.notifyNow();
+        VisibilityDetectorController.instance.updateInterval = oldVisibility;
+      });
+      final storage = MemoryStorageService();
+      final source = _Source(storage);
+      storage.settings['home_snapshot_${source.packageName}'] = jsonEncode({
+        'rows': {
+          for (final row in _catalogue('عمل محفوظ').entries)
+            row.key: row.value.map((item) => item.toJson()).toList(),
+        },
+      });
+      var obsoleteRankingRequests = 0;
+      final navigated = <MultimediaItem>[];
+      final router = GoRouter(
+        routes: [
+          GoRoute(path: '/', builder: (_, _) => const HomeScreen()),
+          GoRoute(
+            path: '/details',
+            builder: (context, state) {
+              final item = (state.extra! as DetailsRouteExtra).item;
+              navigated.add(item);
+              return Scaffold(body: Text('تفاصيل ${item.title}'));
+            },
           ),
-        )
-        .firstWhere(
-          (detector) => detector.focusNode?.debugLabel == 'carousel_anchor',
+        ],
+      );
+      addTearDown(router.dispose);
+      final container = ProviderContainer(
+        overrides: [
+          storageServiceProvider.overrideWithValue(storage),
+          extensionManagerProvider.overrideWithValue([source]),
+          activeProviderProvider.overrideWithValue(source),
+          mangaHasOwnTabProvider.overrideWithValue(false),
+          continueWatchingProvider.overrideWith(_History.new),
+          animeWitcherAccountControllerProvider.overrideWith(_SignedOut.new),
+          deviceProfileProvider.overrideWith(
+            (_) async => const DeviceProfile(),
+          ),
+          homeMalRankingPageProvider.overrideWith((_, _) async {
+            obsoleteRankingRequests++;
+            return const ProviderMediaPage(
+              items: [],
+              nextOffset: 0,
+              hasMore: false,
+            );
+          }),
+        ],
+      );
+      addTearDown(container.dispose);
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp.router(
+            routerConfig: router,
+            locale: const Locale('ar'),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+          ),
+        ),
+      );
+      addTearDown(() async {
+        await tester.pumpWidget(const SizedBox());
+        await tester.pump();
+      });
+      final hero = find.byType(HomeHeroCarousel);
+      await _pumpFrames(tester, 60);
+      expect(find.text('عمل محفوظ'), findsOneWidget);
+      expect(
+        find.byWidgetPredicate(
+          (widget) =>
+              widget is MultimediaCard && widget.title == 'صف المحتوى المرئي',
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('صف مخفي'), findsNothing);
+      expect(source.loads, hasLength(1));
+      expect(container.read(homeDataProvider), isA<HomeSuccess>());
+      expect(obsoleteRankingRequests, 0);
+      final heroFrame = _firstFrame(tester, hero);
+      expect(heroFrame, isNotNull);
+      expect(await tester.runAsync(() => _pixel(heroFrame!)), [
+        155,
+        60,
+        39,
+        255,
+      ]);
+      Finder rail(String id, {bool skipOffstage = true}) => find.descendant(
+        of: find.byKey(ValueKey(id), skipOffstage: skipOffstage),
+        matching: find.byType(MediaHorizontalList, skipOffstage: skipOffstage),
+        skipOffstage: skipOffstage,
+      );
+      final firstRail = rail('most_viewed_anime');
+      // The SliverList may mount the first ranking just beyond the viewport
+      // inside its cache extent. Its artwork is allowed to warm once mounted.
+      final unmounted = [
+        for (final (id, _, _, _) in _rankRails)
+          if (rail(id, skipOffstage: false).evaluate().isEmpty) id,
+      ];
+      expect(unmounted, contains('most_watched_animation'));
+      for (final id in unmounted) {
+        expect(
+          requests.where((url) => url.startsWith('/rank-$id-')),
+          isEmpty,
+          reason: '$id has not mounted yet',
         );
-    navigatorFocus.focusNode!.requestFocus();
-    await tester.pump();
-    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
-    await _pumpFrames(tester, 25);
-    expect(find.text('تفاصيل عمل محفوظ'), findsOneWidget);
-    expect(navigated.last.url, endsWith('/c15-hero'));
-    router.pop();
-    await _pumpFrames(tester, 25);
-    expect(find.text('عمل محفوظ'), findsOneWidget);
-    expect(source.loads, hasLength(1));
-
-    final scroll = tester
-        .widget<CustomScrollView>(find.byType(CustomScrollView))
-        .controller!;
-    Future<void> reveal(Finder target) async {
-      for (var i = 0; i < 8; i++) {
-        if (target.evaluate().isNotEmpty &&
-            tester.getTopLeft(target).dy < 180) {
-          break;
-        }
-        scroll.jumpTo(
-          (scroll.offset + 150)
-              .clamp(0.0, scroll.position.maxScrollExtent)
-              .toDouble(),
-        );
-        await _pumpFrames(tester);
       }
-      expect(target, findsOneWidget);
-    }
 
-    await reveal(firstRail);
-    final loadedRail = tester.widget<MediaHorizontalList>(firstRail);
-    expect(loadedRail.title, 'رائج الآن');
-    expect(loadedRail.mediaList.first.title, _firstRankTitle);
-    expect(loadedRail.initialViewAllOffset, 10);
-    expect(loadedRail.initialViewAllHasMore, isTrue);
-    await _pumpFrames(tester, 60);
-    final firstRankRequests = requests
-        .where((url) => url.startsWith('/rank-airing-'))
-        .toSet();
-    expect(firstRankRequests, hasLength(10));
-    final rankFrame = _firstFrame(tester, firstRail);
-    expect(rankFrame, isNotNull);
-    expect(await tester.runAsync(() => _pixel(rankFrame!)), [36, 93, 129, 255]);
-    expect(started, hasLength(3));
+      final navigatorFocus = tester
+          .widgetList<FocusableActionDetector>(
+            find.descendant(
+              of: hero,
+              matching: find.byType(FocusableActionDetector),
+            ),
+          )
+          .firstWhere(
+            (detector) => detector.focusNode?.debugLabel == 'carousel_anchor',
+          );
+      navigatorFocus.focusNode!.requestFocus();
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await _pumpFrames(tester, 25);
+      expect(find.text('تفاصيل عمل محفوظ'), findsOneWidget);
+      expect(navigated.last.url, endsWith('/c15-hero'));
+      router.pop();
+      await _pumpFrames(tester, 25);
+      expect(find.text('عمل محفوظ'), findsOneWidget);
+      expect(source.loads, hasLength(1));
 
-    final topRail = rail(MalRanking.top);
-    await reveal(topRail);
-    await _pumpFrames(tester, 60);
-    expect(
-      requests.where((url) => url.startsWith('/rank-top-')).toSet(),
-      hasLength(10),
-    );
-    final topFrame = _firstFrame(tester, topRail);
-    expect(topFrame, isNotNull);
-    expect(await tester.runAsync(() => _pixel(topFrame!)), [36, 93, 129, 255]);
-    expect(started, hasLength(3));
+      final scroll = tester
+          .widget<CustomScrollView>(find.byType(CustomScrollView))
+          .controller!;
+      Future<void> reveal(Finder target) async {
+        for (var i = 0; i < 8; i++) {
+          if (target.evaluate().isNotEmpty &&
+              tester.getTopLeft(target).dy < 180) {
+            break;
+          }
+          scroll.jumpTo(
+            (scroll.offset + 150)
+                .clamp(0.0, scroll.position.maxScrollExtent)
+                .toDouble(),
+          );
+          await _pumpFrames(tester);
+        }
+        expect(target, findsOneWidget);
+      }
 
-    scroll.jumpTo(0);
-    source.loads.first.completeError(StateError('offline fixture'));
-    await _pumpFrames(tester);
-    expect(find.text('عمل محفوظ'), findsOneWidget);
-    expect(find.byType(ShimmerPlaceholder), findsNothing);
-    final refresh = container
-        .read(homeDataProvider.notifier)
-        .fetch(keepCurrent: true);
-    await _pumpFrames(tester);
-    expect(source.loads, hasLength(2));
-    expect(find.text('عمل محفوظ'), findsOneWidget);
-    source.loads.last.complete(_catalogue('عمل محدث'));
-    await refresh;
-    await _pumpFrames(tester);
-    expect(find.text('عمل محدث'), findsOneWidget);
-    expect(find.text('عمل محفوظ'), findsNothing);
-    expect(started, hasLength(3));
-    await tester.pumpWidget(const SizedBox());
-    await _pumpFrames(tester, 12);
-    // The JSON cache may have writes queued in this test's clock zone. Drain
-    // that queue here rather than awaiting it from tearDownAll's other zone.
-    var closed = false;
-    unawaited(posterCacheManager.dispose().then((_) => closed = true));
-    for (var n = 0; n < 140 && !closed; n++) {
-      await _pumpFrames(tester, 1);
-    }
-    expect(closed, isTrue, reason: 'fixture closes its encoded cache');
-  });
+      await reveal(firstRail);
+      final loadedRail = tester.widget<MediaHorizontalList>(firstRail);
+      expect(loadedRail.title, 'الأنميات الأكثر مشاهدة');
+      expect(loadedRail.mediaList.first.title, _firstRankTitle);
+      await _pumpFrames(tester, 60);
+      final firstRankRequests = requests
+          .where((url) => url.startsWith('/rank-most_viewed_anime-'))
+          .toSet();
+      expect(firstRankRequests, hasLength(10));
+      final rankFrame = _firstFrame(tester, firstRail);
+      expect(rankFrame, isNotNull);
+      expect(await tester.runAsync(() => _pixel(rankFrame!)), [
+        36,
+        93,
+        129,
+        255,
+      ]);
+      expect(obsoleteRankingRequests, 0);
+
+      final topRail = rail('most_viewed_manga');
+      await reveal(topRail);
+      await _pumpFrames(tester, 60);
+      expect(
+        requests
+            .where((url) => url.startsWith('/rank-most_viewed_manga-'))
+            .toSet(),
+        hasLength(10),
+      );
+      final topFrame = _firstFrame(tester, topRail);
+      expect(topFrame, isNotNull);
+      expect(await tester.runAsync(() => _pixel(topFrame!)), [
+        36,
+        93,
+        129,
+        255,
+      ]);
+      expect(obsoleteRankingRequests, 0);
+
+      scroll.jumpTo(0);
+      source.loads.first.completeError(StateError('offline fixture'));
+      await _pumpFrames(tester);
+      expect(find.text('عمل محفوظ'), findsOneWidget);
+      expect(find.byType(ShimmerPlaceholder), findsNothing);
+      final refresh = container
+          .read(homeDataProvider.notifier)
+          .fetch(keepCurrent: true);
+      await _pumpFrames(tester);
+      expect(source.loads, hasLength(2));
+      expect(find.text('عمل محفوظ'), findsOneWidget);
+      source.loads.last.complete(_catalogue('عمل محدث'));
+      await refresh;
+      await _pumpFrames(tester);
+      expect(find.text('عمل محدث'), findsOneWidget);
+      expect(find.text('عمل محفوظ'), findsNothing);
+      expect(obsoleteRankingRequests, 0);
+      await tester.pumpWidget(const SizedBox());
+      await _pumpFrames(tester, 12);
+      // The JSON cache may have writes queued in this test's clock zone. Drain
+      // that queue here rather than awaiting it from tearDownAll's other zone.
+      var closed = false;
+      unawaited(posterCacheManager.dispose().then((_) => closed = true));
+      for (var n = 0; n < 140 && !closed; n++) {
+        await _pumpFrames(tester, 1);
+      }
+      expect(closed, isTrue, reason: 'fixture closes its encoded cache');
+    },
+  );
 }
