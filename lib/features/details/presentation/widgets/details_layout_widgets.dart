@@ -32,15 +32,12 @@ import 'package:animewitcher/core/utils/responsive_breakpoints.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 
 // A selection changes the individual cards, not the list projection.
-// The current item is identity-sensitive because MultimediaItem equality
-// omits some playback and artwork details.
 class _EpisodeListInputs {
   const _EpisodeListInputs({
     this.episodes = const <Episode>[],
     this.ascending = true,
     this.isMovie = false,
     this.dubStatus = DubStatus.none,
-    this.details,
   });
 
   factory _EpisodeListInputs.from(DetailsState state) => _EpisodeListInputs(
@@ -48,14 +45,12 @@ class _EpisodeListInputs {
     ascending: state.isAscending,
     isMovie: state.isMovie,
     dubStatus: state.selectedDubStatus,
-    details: state.item ?? state.details.asData?.value,
   );
 
   final List<Episode> episodes;
   final bool ascending;
   final bool isMovie;
   final DubStatus dubStatus;
-  final MultimediaItem? details;
 
   @override
   bool operator ==(Object other) =>
@@ -63,17 +58,11 @@ class _EpisodeListInputs {
       identical(episodes, other.episodes) &&
       ascending == other.ascending &&
       isMovie == other.isMovie &&
-      dubStatus == other.dubStatus &&
-      identical(details, other.details);
+      dubStatus == other.dubStatus;
 
   @override
-  int get hashCode => Object.hash(
-    identityHashCode(episodes),
-    ascending,
-    isMovie,
-    dubStatus,
-    identityHashCode(details),
-  );
+  int get hashCode =>
+      Object.hash(identityHashCode(episodes), ascending, isMovie, dubStatus);
 }
 
 class _EpisodePresentation {
@@ -642,18 +631,6 @@ class SliverEpisodeCardGrid extends StatelessWidget {
   }
 }
 
-Widget _moviePlayControl(
-  MultimediaItem item,
-  MultimediaItem? details,
-  String itemUrl,
-) => Padding(
-  padding: const EdgeInsets.only(bottom: LayoutConstants.spacingMd),
-  child: Align(
-    alignment: AlignmentDirectional.centerStart,
-    child: DetailsHeroPlayPill(item: item, details: details, itemUrl: itemUrl),
-  ),
-);
-
 class _EpisodeSearchEmpty extends StatelessWidget {
   const _EpisodeSearchEmpty(this.query);
 
@@ -730,7 +707,7 @@ class SliverDetailsEpisodeList extends HookConsumerWidget {
     }
     final choices = browseState ?? defaultEpisodeBrowseState;
     final query = search ?? episodeSearchQuery;
-    final controls = _buildControls(presentation, inputs.details);
+    final controls = _buildControls(presentation);
     return ListenableBuilder(
       listenable: Listenable.merge([choices.listenable, query]),
       builder: (_, _) => Consumer(
@@ -749,10 +726,7 @@ class SliverDetailsEpisodeList extends HookConsumerWidget {
     );
   }
 
-  Widget _buildControls(
-    _EpisodePresentation presentation,
-    MultimediaItem? details,
-  ) {
+  Widget _buildControls(_EpisodePresentation presentation) {
     return _withTransition(
       Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -779,8 +753,6 @@ class SliverDetailsEpisodeList extends HookConsumerWidget {
               trailing: DetailsEpisodeSortButton(itemUrl: itemUrl),
             ),
           ),
-          if (parentItem.contentType == MultimediaContentType.movie)
-            _moviePlayControl(parentItem, details, itemUrl),
         ],
       ),
       key: const ValueKey<String>('details-episode-controls-reveal'),
@@ -1090,7 +1062,7 @@ class DetailsDesktopEpisodeColumn extends HookConsumerWidget {
     if (isMovie || episodes.isEmpty) return const SizedBox.shrink();
     // Typing or updating the filtered rows doesn't change these inputs. The
     // controls still listen to their own browse, sort and history state.
-    final controls = _episodeControls(presentation, inputs.details);
+    final controls = _episodeControls(presentation);
     final choices = browseState ?? defaultEpisodeBrowseState;
     final searchState = search ?? episodeSearchQuery;
     return ListenableBuilder(
@@ -1116,10 +1088,7 @@ class DetailsDesktopEpisodeColumn extends HookConsumerWidget {
     );
   }
 
-  List<Widget> _episodeControls(
-    _EpisodePresentation presentation,
-    MultimediaItem? details,
-  ) => [
+  List<Widget> _episodeControls(_EpisodePresentation presentation) => [
     Padding(
       padding: const EdgeInsets.only(bottom: LayoutConstants.spacingMd),
       child: Wrap(
@@ -1146,8 +1115,6 @@ class DetailsDesktopEpisodeColumn extends HookConsumerWidget {
         trailing: DetailsEpisodeSortButton(itemUrl: itemUrl),
       ),
     ),
-    if (parentItem.contentType == MultimediaContentType.movie)
-      _moviePlayControl(parentItem, details, itemUrl),
   ];
 
   Widget _buildEpisodesSection(

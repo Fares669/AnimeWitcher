@@ -209,6 +209,22 @@ final class _ReadyDetailsController extends DetailsController {
   Future<void> loadEpisodesOnDemand({bool forceReload = false}) async {}
 }
 
+final class _RecordingDetailsController extends _ReadyDetailsController {
+  _RecordingDetailsController(super.item);
+
+  final plays = <Episode?>[];
+
+  @override
+  Future<void> handlePlayPress(
+    BuildContext context,
+    MultimediaItem details, {
+    Episode? specificEpisode,
+    String? overrideUrl,
+  }) async {
+    plays.add(specificEpisode);
+  }
+}
+
 final class _ProjectionDownloads extends DownloadsNotifier {
   @override
   Future<List<DownloadItem>> build() async => const [];
@@ -3469,7 +3485,7 @@ void main() {
     );
   }
 
-  testWidgets('movie play control lives inside the expanded episodes section', (
+  testWidgets('movie plays from its row without a second Play button', (
     tester,
   ) async {
     await tester.binding.setSurfaceSize(const Size(590, 900));
@@ -3485,6 +3501,7 @@ void main() {
       ],
     );
     final observer = _RouteObserver();
+    final controller = _RecordingDetailsController(movie);
 
     await tester.pumpWidget(
       ProviderScope(
@@ -3494,11 +3511,11 @@ void main() {
             InMemoryLogicalDownloadStoreV2(),
           ),
           libraryProvider.overrideWith(_EmptyLibrary.new),
-          detailsControllerProvider(movie.url)
-              .overrideWith(() => _ReadyDetailsController(movie)),
+          detailsControllerProvider(movie.url).overrideWith(() => controller),
         ],
         child: MaterialApp(
           navigatorObservers: [observer],
+          locale: const Locale('ar'),
           localizationsDelegates: AppLocalizations.localizationsDelegates,
           supportedLocales: AppLocalizations.supportedLocales,
           theme: ThemeData.dark(),
@@ -3556,7 +3573,13 @@ void main() {
     expect(fade.opacity.value, lessThan(1));
 
     await tester.pumpAndSettle();
-    expect(find.byType(DetailsHeroPlayPill), findsOneWidget);
+    expect(find.byType(DetailsHeroPlayPill), findsNothing);
+    expect(find.text('تشغيل'), findsNothing);
+    expect(find.byType(EpisodeBrowseBar), findsOneWidget);
+    final episode = movie.episodes!.single;
+    await _tapProjection(tester, find.byKey(ValueKey(episode.url)));
+    expect(controller.plays, [same(episode)]);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('episode controls consume the same reveal animation as rows', (
@@ -3622,7 +3645,79 @@ void main() {
         of: controlsReveal,
         matching: find.byType(DetailsHeroPlayPill),
       ),
-      findsOneWidget,
+      findsNothing,
     );
+    final rowReveal = find.ancestor(
+      of: find.byType(EpisodeCard),
+      matching: find.byType(FadeTransition),
+    );
+    expect(tester.widget<FadeTransition>(rowReveal.first).opacity.value, 0.4);
   });
+
+  for (final (label, type, count) in [
+    ('movie', MultimediaContentType.movie, 1),
+    ('single-episode anime', MultimediaContentType.anime, 1),
+    ('multi-episode anime', MultimediaContentType.anime, 2),
+  ]) {
+    testWidgets('wide Details plays $label from its episode rows', (
+      tester,
+    ) async {
+      await tester.binding.setSurfaceSize(const Size(1360, 1050));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      addTearDown(resetEpisodeBrowse);
+      addTearDown(() => episodeSearchQuery.value = '');
+      addTearDown(() => episodeViewMode.value = EpisodeViewMode.list);
+      resetEpisodeBrowse();
+      episodeSearchQuery.value = '';
+      episodeViewMode.value = EpisodeViewMode.list;
+
+      final item = MultimediaItem(
+        title: label,
+        url: 'https://example.test/episode-controls/${type.name}/$count',
+        posterUrl: '',
+        contentType: type,
+        episodes: [
+          for (var n = 1; n <= count; n++)
+            Episode(
+              name: 'Episode $n',
+              url: 'episode://${type.name}/$count/$n',
+              season: 1,
+              episode: n,
+            ),
+        ],
+      );
+      final controller = _RecordingDetailsController(item);
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            storageServiceProvider.overrideWithValue(_Storage()),
+            logicalDownloadStoreV2Provider.overrideWithValue(
+              InMemoryLogicalDownloadStoreV2(),
+            ),
+            libraryProvider.overrideWith(_EmptyLibrary.new),
+            detailsControllerProvider(item.url).overrideWith(() => controller),
+          ],
+          child: MaterialApp(
+            locale: const Locale('ar'),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            theme: ThemeData.dark(),
+            home: DetailsScreen(item: item),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await _tapProjection(tester, _projectionKey('details-episodes-toggle'));
+
+      expect(find.byType(DetailsDesktopEpisodeColumn), findsOneWidget);
+      expect(find.byType(DetailsHeroPlayPill), findsNothing);
+      expect(find.byType(EpisodeBrowseBar), findsOneWidget);
+      expect(find.byType(EpisodeCard), findsNWidgets(count));
+      for (final episode in item.episodes!) {
+        await _tapProjection(tester, find.byKey(ValueKey(episode.url)));
+      }
+      expect(controller.plays, item.episodes!.map(same));
+      expect(tester.takeException(), isNull);
+    });
+  }
 }
