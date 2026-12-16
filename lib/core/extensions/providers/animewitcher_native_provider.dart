@@ -12,6 +12,7 @@ import '../../network/bounded_batch_scheduler.dart';
 import '../../network/next_airing_timeout.dart';
 import '../../network/stale_connection_retry.dart';
 import '../../storage/settings_repository.dart';
+import '../../utils/franchise_works.dart';
 import '../../utils/airing_time.dart';
 import '../../utils/digit_normalization.dart';
 import '../../utils/storyblok_image.dart';
@@ -5243,9 +5244,66 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     Iterable<int> rawIds,
   ) async {
     final hits = await _resolveMalIds(rawIds);
+    final hideEcchi = hidesEcchiInDiscovery;
     return <int, MultimediaItem>{
-      for (final entry in hits.entries) entry.key: _relatedItem(entry.value),
+      for (final entry in hits.entries)
+        if (!hideEcchi || !_containsEcchiTag(_stringList(entry.value['tags'])))
+          entry.key: _relatedItem(entry.value),
     };
+  }
+
+  /// Original 1.5.2 related works are the Firestore franchise, not the
+  /// `related_anime_ids` list (which is sorted by relation type).
+  /// Null means the catalogue record has no franchise key.
+  Future<List<MultimediaItem>?> getNativeFranchiseWorks(String url) async {
+    final id = AnimeWitcherSyncIds.animeIdFromUrl(url);
+    if (id == null || id != _parseAnimeUrl(url).animeId.trim()) return null;
+
+    String franchiseIdOf(Map<String, dynamic> document) {
+      final value = document['franchise_id'];
+      // Firestore equality is exact; only use trim to reject blank keys.
+      return value is String && value.trim().isNotEmpty ? value : '';
+    }
+
+    final source = await _detailSource(url);
+    var franchiseId = franchiseIdOf(source);
+    if (franchiseId.isEmpty) {
+      // The Algolia detail projection may be usable yet omit this field.
+      // Reuse the public catalogue document cache before falling back.
+      franchiseId = franchiseIdOf(await _fetchAnimeDocument(id));
+    }
+    if (franchiseId.isEmpty) return null;
+
+    final rows = await _firestoreRestRunQueryOrThrow({
+      'from': [
+        {'collectionId': 'anime_list'},
+      ],
+      'where': {
+        'fieldFilter': {
+          'field': {'fieldPath': 'franchise_id'},
+          'op': 'EQUAL',
+          'value': {'stringValue': franchiseId},
+        },
+      },
+    });
+    // Firestore orderBy excludes documents missing the field. Read the
+    // exact group once and sort locally so undated works are not lost.
+    final items = <MultimediaItem>[];
+    for (final row in rows) {
+      final document = _map(_map(row)['document']);
+      final documentId = _lastPathSegment(_text(document['name'])).trim();
+      final hit = _firestoreDocumentHit(document);
+      if (documentId.isEmpty ||
+          franchiseIdOf(hit) != franchiseId ||
+          _firstText(hit, const ['name', 'english_title']).isEmpty) {
+        continue;
+      }
+      // The document owns the playable route, even if a legacy field
+      // still contains a different object or index identifier.
+      hit['anime_id'] = documentId;
+      items.add(_relatedItem(hit));
+    }
+    return orderFranchiseWorks(_filterEcchiItems(items));
   }
 
   String _relationType(dynamic raw) {
@@ -5347,6 +5405,7 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     String? relationLabel,
   }) {
     final item = _mapHit(hit);
+    final startDate = _text(_map(hit['details'])['start_date']);
     return MultimediaItem(
       title: item.title,
       url: item.url,
@@ -5356,7 +5415,7 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
       description: item.description,
       contentType: item.contentType,
       provider: packageName,
-      year: item.year,
+      year: item.year ?? franchiseAirDate(startDate)?.year,
       status: item.status,
       tags: item.tags,
       relationType: relationType,
@@ -5364,7 +5423,9 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
       source: 'AnimeWitcher',
       catalogType: item.catalogType,
       isDubbed: item.isDubbed,
-      syncData: item.syncData,
+      syncData: startDate.isEmpty
+          ? item.syncData
+          : {...?item.syncData, franchiseStartDateKey: startDate},
     );
   }
 

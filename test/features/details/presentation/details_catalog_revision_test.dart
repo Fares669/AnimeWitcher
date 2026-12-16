@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:animewitcher/core/account/account_providers.dart';
@@ -11,6 +12,10 @@ import 'package:animewitcher/core/extensions/base_provider.dart';
 import 'package:animewitcher/core/extensions/extension_manager.dart';
 import 'package:animewitcher/core/extensions/providers/animewitcher_native_provider.dart';
 import 'package:animewitcher/core/network/dio_client_provider.dart';
+import 'package:animewitcher/core/network/poster_cache.dart';
+import 'package:animewitcher/core/router/app_router.dart';
+import 'package:animewitcher/core/theme/app_theme.dart';
+import 'package:animewitcher/core/utils/franchise_works.dart';
 import 'package:animewitcher/core/services/download_v2/download_v2_provider.dart';
 import 'package:animewitcher/core/services/download_v2/logical_download_store_v2.dart';
 import 'package:animewitcher/core/storage/library_category.dart';
@@ -23,23 +28,31 @@ import 'package:animewitcher/features/details/presentation/extra_anime_list_scre
 import 'package:animewitcher/features/details/presentation/widgets/details_desktop_hero.dart';
 import 'package:animewitcher/features/details/presentation/widgets/details_extra_tabs.dart';
 import 'package:animewitcher/features/details/presentation/widgets/details_poster_grid.dart';
+import 'package:animewitcher/features/details/presentation/widgets/details_seasons_bar.dart';
 import 'package:animewitcher/features/library/presentation/downloads_provider.dart';
 import 'package:animewitcher/features/library/presentation/history_provider.dart';
 import 'package:animewitcher/features/library/presentation/library_media_kind.dart';
 import 'package:animewitcher/features/library/presentation/library_provider.dart';
 import 'package:animewitcher/features/library/presentation/library_state.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
+import 'package:animewitcher/shared/widgets/multimedia_card.dart';
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 // Keep the same Material compatibility API as DetailsScreen.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/foundation.dart'
+    show debugDefaultTargetPlatformOverride;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
+import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 
 import '../../../support/memory_storage_service.dart';
+import '../../../support/arabic_surface_capture.dart';
+import '../../../support/debug_shots.dart';
 
 const _url = 'https://animewitcher.com/watch/source-anime';
 const _sourceTitle = 'مغامرة الاختبار';
@@ -119,12 +132,9 @@ final class _Native extends AnimeWitcherNativeProvider {
   int relatedCalls = 0;
 
   @override
-  Future<RelatedAnimePage> getRelatedPage(
-    String url, {
-    bool includeAll = false,
-  }) {
+  Future<List<MultimediaItem>?> getNativeFranchiseWorks(String url) {
     relatedCalls++;
-    return super.getRelatedPage(url, includeAll: includeAll);
+    return super.getNativeFranchiseWorks(url);
   }
 }
 
@@ -168,8 +178,44 @@ Map<String, dynamic> _hit(
   'mal_id': ?malId,
 };
 
+typedef _Work = (
+  String id,
+  String title,
+  String? start,
+  String tag,
+  String type,
+);
+const _sourceWork = (
+  'source-anime',
+  _sourceTitle,
+  '2023-03-04',
+  'دراما',
+  'مسلسل',
+);
+const _smallWorks = <_Work>[
+  _sourceWork,
+  ('related-filtered', 'Related tagged', '2024-01-03', 'ecchi', 'مسلسل'),
+  ('related-ok', 'Related safe', '2022-01-03', 'دراما', 'مسلسل'),
+];
+const _longWorks = <_Work>[
+  ('last', 'عمل بدون تاريخ', null, 'دراما', 'خاص'),
+  ('film-2026', 'الفيلم الختامي', '2026-02-13', 'دراما', 'فيلم'),
+  ('film-2023', 'فيلم الميناء', '2023-11-04', 'دراما', 'فيلم'),
+  ('ova-1999', 'أوفا البحر', '1999-01-04', 'دراما', 'اوفا'),
+  _sourceWork,
+  ('film-2002', 'فيلم المدينة', '2002-10-10', 'دراما', 'فيلم'),
+  ('first', 'بداية السلسلة', '1998-09-11', 'دراما', 'مسلسل'),
+  ('series-2024', 'رحلة إلى الجزر', '2024-01-07', 'دراما', 'مسلسل'),
+];
+const _posterHost = 'https://franchise-art.fixture.invalid';
+String _poster(String id) => '$_posterHost/$id.png';
+
 final class _Catalog {
+  _Catalog({this.works = _smallWorks, this.withArt = false});
+  final List<_Work> works;
+  final bool withArt;
   bool hide = false;
+  bool failFranchise = false;
   int similarPosts = 0;
   int basicReads = 0;
   int relatedBatches = 0;
@@ -184,44 +230,69 @@ final class _Catalog {
     ];
   }
 
+  Map<String, Object> _record(_Work work) {
+    final (id, title, start, tag, type) = work;
+    return {
+      'document': {
+        'name': 'projects/fixture/databases/(default)/documents/anime_list/$id',
+        'fields': {
+          'franchise_id': {'stringValue': 'same-franchise'},
+          'name': {'stringValue': title},
+          'type': {'stringValue': type},
+          if (withArt) 'poster_uri': {'stringValue': _poster(id)},
+          'tags': {
+            'arrayValue': {
+              'values': [
+                {'stringValue': tag},
+              ],
+            },
+          },
+          'details': {
+            'mapValue': {
+              'fields': {
+                if (start != null) 'start_date': {'stringValue': start},
+              },
+            },
+          },
+        },
+      },
+    };
+  }
+
   Dio createDio() => Dio()
     ..interceptors.add(
       InterceptorsWrapper(
         onRequest: (options, handler) async {
           final path = options.uri.path;
-          Map<String, dynamic> data = {};
-          if (path.endsWith('/indexes/series/source-anime') ||
-              path.endsWith('/documents/anime_list/source-anime')) {
+          Object data = <String, dynamic>{};
+          var status = 200;
+          final id = options.uri.pathSegments.last;
+          final detail = id == _sourceWork.$1
+              ? _sourceWork
+              : works.where((work) => work.$1 == id).firstOrNull;
+          if (detail != null &&
+              (path.contains('/indexes/series/') ||
+                  path.contains('/documents/anime_list/'))) {
             basicReads++;
+            final (itemId, title, start, tag, type) = detail;
             final raw = <String, dynamic>{
-              'objectID': 'source-anime',
-              'anime_id': 'source-anime',
-              'name': _sourceTitle,
-              'tags': ['دراما'],
-              'related_anime_ids': [11, 12],
+              'objectID': itemId,
+              'anime_id': itemId,
+              'name': title,
+              'tags': [tag],
+              'type': type,
+              'franchise_id': 'same-franchise',
+              if (withArt) 'poster_uri': _poster(itemId),
+              'details': {if (start != null) 'start_date': start},
             };
-            data = path.endsWith('/indexes/series/source-anime')
+            data = path.contains('/indexes/series/')
                 ? raw
-                : {
-                    'fields': {
-                      'name': {'stringValue': _sourceTitle},
-                      'tags': {
-                        'arrayValue': {
-                          'values': [
-                            {'stringValue': 'دراما'},
-                          ],
-                        },
-                      },
-                      'related_anime_ids': {
-                        'arrayValue': {
-                          'values': [
-                            {'integerValue': '11'},
-                            {'integerValue': '12'},
-                          ],
-                        },
-                      },
-                    },
-                  };
+                : _record(detail)['document']!;
+          } else if (path.endsWith(':runQuery') &&
+              '${options.data}'.contains('franchise_id')) {
+            relatedBatches++;
+            status = failFranchise ? 503 : 200;
+            data = [for (final work in works) _record(work)];
           } else if (path.endsWith('/indexes/series_similar/query')) {
             similarPosts++;
             final hold = holdNextSimilar;
@@ -239,7 +310,7 @@ final class _Catalog {
           handler.resolve(
             Response<dynamic>(
               requestOptions: options,
-              statusCode: 200,
+              statusCode: status,
               data: data,
             ),
           );
@@ -401,14 +472,16 @@ final class _ExtraProjectionDetails extends DetailsController {
   }
 }
 
-MultimediaItem _extraItem(String title, String url) => MultimediaItem(
-  title: title,
-  url: url,
-  posterUrl: '',
-  year: 2024,
-  provider: 'animewitcher',
-  contentType: MultimediaContentType.anime,
-);
+MultimediaItem _extraItem(String title, String url, {String? date}) =>
+    MultimediaItem(
+      title: title,
+      url: url,
+      posterUrl: '',
+      year: 2024,
+      syncData: {if (date != null) franchiseStartDateKey: date},
+      provider: 'animewitcher',
+      contentType: MultimediaContentType.anime,
+    );
 
 Future<String> _extraRaster(
   WidgetTester tester,
@@ -429,7 +502,317 @@ Future<String> _extraRaster(
   }
 }))!;
 
+final class _FranchisePaths extends PathProviderPlatform {
+  _FranchisePaths(this.root);
+  final String root;
+  @override
+  Future<String?> getTemporaryPath() async => root;
+  @override
+  Future<String?> getApplicationSupportPath() async => root;
+}
+
+const _franchiseShot = ValueKey('franchise-real-route');
+
+Future<void> _seedFranchiseArt(int index, String id) async {
+  const width = 300, height = 450;
+  final hue = (index * 47 + 10) % 360;
+  final base = HSLColor.fromAHSL(1, hue.toDouble(), .45, .46).toColor();
+  final deep = HSLColor.fromAHSL(1, hue.toDouble(), .52, .15).toColor();
+  const bounds = Rect.fromLTWH(0, 0, width * 1.0, height * 1.0);
+  final recorder = ui.PictureRecorder();
+  final canvas = Canvas(recorder)
+    ..drawRect(
+      bounds,
+      Paint()
+        ..shader = LinearGradient(
+          begin: Alignment.topRight,
+          end: Alignment.bottomLeft,
+          colors: [base, deep],
+        ).createShader(bounds),
+    )
+    ..drawCircle(
+      Offset(180 - 12.0 * index, 125),
+      42 + 1.8 * index,
+      Paint()..color = const Color(0xfff7dca8),
+    );
+  for (var layer = 0; layer < 4; layer++) {
+    final y = 240.0 + layer * 40;
+    canvas.drawPath(
+      Path()
+        ..moveTo(0, y)
+        ..lineTo(78, y - 73)
+        ..lineTo(170, y + 8)
+        ..lineTo(250, y - 55)
+        ..lineTo(300, y - 20)
+        ..lineTo(300, 450)
+        ..lineTo(0, 450)
+        ..close(),
+      Paint()..color = deep.withValues(alpha: .44 + layer * .16),
+    );
+  }
+  final picture = recorder.endRecording();
+  final image = picture.toImageSync(width, height);
+  picture.dispose();
+  try {
+    final data = (await image.toByteData(format: ui.ImageByteFormat.png))!;
+    await posterCacheManager.putFile(
+      _poster(id),
+      data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
+      fileExtension: 'png',
+      maxAge: const Duration(hours: 1),
+    );
+  } finally {
+    image.dispose();
+  }
+}
+
+Future<({List<MultimediaItem> opened, _Native native})> _openRealFranchise(
+  WidgetTester tester,
+  _Catalog catalog,
+) async {
+  tester.view.physicalSize = const Size(390, 844);
+  tester.view.devicePixelRatio = 1;
+  debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+  addTearDown(() {
+    tester.view.reset();
+    debugDefaultTargetPlatformOverride = null;
+  });
+  final storage = _Storage();
+  final dio = catalog.createDio();
+  final source = _Native(dio, storage, catalog);
+  final item = MultimediaItem(
+    title: _sourceTitle,
+    url: _url,
+    posterUrl: catalog.withArt ? _poster(_sourceWork.$1) : '',
+    provider: source.packageName,
+    contentType: MultimediaContentType.anime,
+  );
+  final opened = <MultimediaItem>[];
+  final router = GoRouter(
+    routes: [
+      GoRoute(
+        path: '/',
+        builder: (context, _) => Scaffold(
+          body: Center(
+            child: TextButton(
+              onPressed: () => item.openDetails(context),
+              child: const Text(_open),
+            ),
+          ),
+        ),
+      ),
+      GoRoute(
+        path: '/details',
+        pageBuilder: (context, state) {
+          final extra = state.extra! as DetailsRouteExtra;
+          opened.add(extra.item);
+          return DetailsRoute($extra: extra).buildPage(context, state);
+        },
+      ),
+    ],
+  );
+  final container = ProviderContainer(
+    overrides: [
+      storageServiceProvider.overrideWithValue(storage),
+      dioClientProvider.overrideWithValue(dio),
+      animeWitcherAccountServiceProvider.overrideWithValue(
+        _GuestAccount(storage),
+      ),
+      extensionManagerProvider.overrideWith(() => _Manager(source)),
+      activeProviderProvider.overrideWithValue(source),
+      downloadsProvider.overrideWith(_EmptyDownloads.new),
+      watchHistoryProvider.overrideWith(_EmptyHistory.new),
+      libraryProvider.overrideWith(_EmptyLibrary.new),
+      logicalDownloadStoreV2Provider.overrideWithValue(
+        InMemoryLogicalDownloadStoreV2(),
+      ),
+    ],
+  );
+  addTearDown(() {
+    router.dispose();
+    container.dispose();
+    dio.close(force: true);
+  });
+  await tester.pumpWidget(
+    UncontrolledProviderScope(
+      container: container,
+      child: MaterialApp.router(
+        routerConfig: router,
+        locale: const Locale('ar'),
+        theme: AppTheme.createPaletteTheme(AppTheme.oceanPalette),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        builder: (context, child) =>
+            RepaintBoundary(key: _franchiseShot, child: child),
+      ),
+    ),
+  );
+  await _settle(tester);
+  await tester.tap(find.text(_open));
+  await _settle(tester);
+  expect(find.byType(DetailsScreen), findsOneWidget);
+  expect(find.byType(DetailsSeasonsBar), findsNothing);
+  return (opened: opened, native: source);
+}
+
+Future<void> _openPhoneFranchiseTab(WidgetTester tester) async {
+  final label = find.text(animeWitcherRelatedTabLabel);
+  final view = find.byType(CustomScrollView).first;
+  for (var i = 0; i < 10 && label.hitTestable().evaluate().isEmpty; i++) {
+    await tester.drag(view, const Offset(0, -235));
+    await _settle(tester);
+  }
+  await _showTab(tester, animeWitcherRelatedTabLabel);
+}
+
+Future<void> _captureFranchise(WidgetTester tester, String name) async {
+  if (debugShotDirectory() == null) return;
+  for (var n = 0; n < 7; n++) {
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 25)),
+    );
+    await tester.pump(const Duration(milliseconds: 16));
+  }
+  await captureArabicSurface(tester, _franchiseShot, name);
+}
+
 void main() {
+  testWidgets(
+    'Arabic Details shows its ordered franchise and routes through More',
+    (tester) async {
+      final capture = debugShotDirectory() != null;
+      if (capture) {
+        final previous = PathProviderPlatform.instance;
+        final directory = await tester.runAsync(
+          () => Directory.systemTemp.createTemp('franchise-ui'),
+        );
+        PathProviderPlatform.instance = _FranchisePaths(directory!.path);
+        addTearDown(() async {
+          PathProviderPlatform.instance = previous;
+          await directory.delete(recursive: true);
+        });
+        await tester.runAsync(() async {
+          await loadArabicSurfaceFonts();
+          for (final (index, work) in _longWorks.indexed) {
+            await _seedFranchiseArt(index, work.$1);
+          }
+        });
+      }
+      final catalog = _Catalog(works: _longWorks, withArt: capture);
+      final (:opened, :native) = await _openRealFranchise(tester, catalog);
+      expect(native.relatedCalls, 0);
+      await _openPhoneFranchiseTab(tester);
+      final preview = tester.widget<DetailsPosterGrid>(
+        find.byWidgetPredicate(
+          (w) => w is DetailsPosterGrid && w.keyPrefix == 'related',
+        ),
+      );
+      expect(preview.items.map((work) => work.title), [
+        'أوفا البحر',
+        'فيلم المدينة',
+        _sourceTitle,
+        'فيلم الميناء',
+        'رحلة إلى الجزر',
+      ]);
+      final current = find.descendant(
+        of: find.byKey(const ValueKey('related-grid')),
+        matching: find.text('العمل الحالي'),
+      );
+      expect(current, findsOneWidget);
+      final first = find.text('أوفا البحر');
+      final second = find.text('فيلم المدينة');
+      expect(
+        tester.getCenter(first).dx,
+        greaterThan(tester.getCenter(second).dx),
+      );
+      expect(
+        tester.getCenter(second).dx,
+        greaterThan(tester.getCenter(current).dx),
+      );
+      final firstPoster = find.byWidgetPredicate(
+        (w) => w is MultimediaCard && w.isCurrentWork,
+      );
+      final before = opened.length;
+      await tester.tap(firstPoster, warnIfMissed: false);
+      await _settle(tester);
+      expect(opened, hasLength(before));
+      await tester.ensureVisible(find.text(animeWitcherRelatedTabLabel));
+      await _settle(tester);
+      await _captureFranchise(tester, 'franchise-preview-ar');
+      final more = find.byKey(const ValueKey('related-more'));
+      await tester.ensureVisible(more);
+      await tester.tap(more);
+      await _settle(tester);
+      final full = tester.widget<FranchiseWorksScreen>(
+        find.byType(FranchiseWorksScreen),
+      );
+      expect(full.works.map((work) => work.title), [
+        'بداية السلسلة',
+        'أوفا البحر',
+        'فيلم المدينة',
+        _sourceTitle,
+        'فيلم الميناء',
+        'رحلة إلى الجزر',
+        'الفيلم الختامي',
+        'عمل بدون تاريخ',
+      ]);
+      expect(find.text('العمل الحالي'), findsOneWidget);
+      expect(native.relatedCalls, 1);
+      expect(catalog.relatedBatches, 1);
+      await _captureFranchise(tester, 'franchise-full-ar');
+      await tester.tap(find.text('بداية السلسلة'));
+      await _settle(tester);
+      expect(opened.last.url, 'https://animewitcher.com/watch/first');
+      expect(opened.last.provider, animeWitcherNativeProviderId);
+      expect(find.byType(DetailsScreen), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+      if (capture) await tester.pump(const Duration(seconds: 11));
+    },
+  );
+
+  testWidgets(
+    'related works retries failure and shows complete short or empty sets',
+    (tester) async {
+      final catalog = _Catalog()..failFranchise = true;
+      await _openRealFranchise(tester, catalog);
+      await _openPhoneFranchiseTab(tester);
+      expect(find.text(animeWitcherRelatedErrorMessage), findsOneWidget);
+      expect(find.byKey(const ValueKey('related-more')), findsNothing);
+      catalog.failFranchise = false;
+      final retry = find.text('إعادة المحاولة');
+      await tester.ensureVisible(retry);
+      await tester.tap(retry);
+      await _settle(tester);
+      expect(find.text('العمل الحالي'), findsOneWidget);
+      for (final title in ['Related safe', 'Related tagged']) {
+        expect(
+          find.byWidgetPredicate(
+            (w) => w is MultimediaCard && w.title == title,
+          ),
+          findsOneWidget,
+        );
+      }
+      expect(find.byKey(const ValueKey('related-more')), findsNothing);
+      expect(catalog.relatedBatches, 2);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets('no other works never invents a current-only shelf', (
+    tester,
+  ) async {
+    final catalog = _Catalog(works: const [_sourceWork]);
+    await _openRealFranchise(tester, catalog);
+    await _openPhoneFranchiseTab(tester);
+    expect(find.text(animeWitcherRelatedEmptyMessage), findsOneWidget);
+    expect(find.text('العمل الحالي'), findsNothing);
+    expect(find.byKey(const ValueKey('related-more')), findsNothing);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets(_projectedWorkTest, (tester) async {
     tester.view.physicalSize = const Size(390, 844);
     tester.view.devicePixelRatio = 1;
@@ -454,12 +837,14 @@ void main() {
       posterUrl: '',
       provider: provider.packageName,
       contentType: MultimediaContentType.anime,
+      syncData: const {franchiseStartDateKey: '2023-04-04'},
     );
     final relatedProbe = _IdentityReads();
     final similarProbe = _IdentityReads();
     final original = _extraItem(
       'العمل السابق',
       'https://fixture.invalid/shared',
+      date: '2019-04-04',
     );
     final legacy = _extraItem(' Legacy Title ', '');
     final related = [
@@ -467,8 +852,12 @@ void main() {
       _extraItem('نسخة لا تظهر', ' https://fixture.invalid/shared '),
       legacy,
       _extraItem('legacy title', ''),
-      for (var i = 0; i < 3; i++)
-        _extraItem('صلة $i', 'https://fixture.invalid/related/$i'),
+      for (final (i, date) in [
+        '2020-04-04',
+        '2023-10-10',
+        '2024-01-01',
+      ].indexed)
+        _extraItem('صلة $i', 'https://fixture.invalid/related/$i', date: date),
       for (var i = 0; i < 72; i++) _CountedAnime(i, 'related', relatedProbe),
     ];
     final similar = [
@@ -523,7 +912,7 @@ void main() {
     await _showTab(tester, animeWitcherRelatedTabLabel);
     expect(
       grid('related').items,
-      orderedEquals([original, legacy, ...related.sublist(4, 7)]),
+      orderedEquals([original, related[4], item, related[5], related[6]]),
     );
     // Track the actual selected Material tab's Focus (rather than forcing
     // primary focus into the poster grid's nested handset viewport).
@@ -581,11 +970,25 @@ void main() {
     expect(more.hitTestable(), findsOneWidget);
     await tester.tap(more);
     await _settle(tester);
-    expect(find.byType(RelatedAnimeScreen), findsOneWidget);
-    expect(find.text('Related safe'), findsWidgets);
+    expect(find.byType(FranchiseWorksScreen), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byType(FranchiseWorksScreen),
+        matching: find.byWidgetPredicate(
+          (w) => w is MultimediaCard && w.title == 'العمل السابق',
+        ),
+      ),
+      findsOneWidget,
+    );
+    expect(find.text('العمل الحالي'), findsOneWidget);
+    expect(
+      provider.relatedCalls,
+      0,
+      reason: 'More reuses the already loaded snapshot',
+    );
     await tester.binding.handlePopRoute();
     await _settle(tester);
-    expect(find.byType(RelatedAnimeScreen), findsNothing);
+    expect(find.byType(FranchiseWorksScreen), findsNothing);
     expect(find.byKey(const ValueKey('related-grid')), findsOneWidget);
     expect(grid('related').items.first, same(original));
     await tester.binding.handlePopRoute();

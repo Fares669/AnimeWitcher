@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../../../core/account/animewitcher_character_models.dart';
 import '../../../../core/domain/entity/multimedia_item.dart';
 import '../../../../core/utils/responsive_breakpoints.dart';
+import '../../../../core/utils/franchise_works.dart';
 import '../../../../shared/widgets/cards_wrapper.dart';
 import '../../../../shared/widgets/embedded_poster_grid.dart';
 import '../../../../shared/widgets/multimedia_card.dart';
@@ -94,6 +95,31 @@ ExtraTabGridPreview extraTabGridPreview(
   );
 }
 
+/// Show the nearest two works on each side when the collection needs More.
+/// At either end there are no placeholders and no backfilling from the far
+/// side. A complete grid of six works or fewer remains fully visible.
+ExtraTabGridPreview franchiseGridPreview(
+  List<MultimediaItem> items,
+  MultimediaItem current, {
+  required bool hasMore,
+}) {
+  if (!hasMore && items.length <= animeWitcherExtraTabPreviewSlots) {
+    return ExtraTabGridPreview(items: items, showMore: false);
+  }
+  final currentId = franchiseWorkId(current);
+  final index = currentId == null
+      ? -1
+      : items.indexWhere(
+          (item) =>
+              franchiseWorkId(item, fallbackProvider: current.provider) ==
+              currentId,
+        );
+  if (index < 0) return extraTabGridPreview(items, hasMore: hasMore);
+  final start = (index - 2).clamp(0, items.length);
+  final end = (index + 3).clamp(0, items.length);
+  return ExtraTabGridPreview(items: items.sublist(start, end), showMore: true);
+}
+
 class DetailsPosterGrid extends StatelessWidget {
   const DetailsPosterGrid({
     super.key,
@@ -103,6 +129,7 @@ class DetailsPosterGrid extends StatelessWidget {
     this.hasMore = false,
     this.onShowMore,
     this.keyPrefix = 'details-poster-grid',
+    this.currentWork,
   });
 
   final List<MultimediaItem> items;
@@ -111,10 +138,13 @@ class DetailsPosterGrid extends StatelessWidget {
   final bool hasMore;
   final VoidCallback? onShowMore;
   final String keyPrefix;
+  final MultimediaItem? currentWork;
 
   @override
   Widget build(BuildContext context) {
     final extra = hasMore && onShowMore != null ? 1 : 0;
+    final current = currentWork;
+    final currentId = current == null ? null : franchiseWorkId(current);
     return buildEmbeddedPosterGrid(
       context,
       key: ValueKey('$keyPrefix-grid'),
@@ -127,11 +157,17 @@ class DetailsPosterGrid extends StatelessWidget {
           );
         }
         final item = items[index];
+        final workId = current == null
+            ? null
+            : franchiseWorkId(item, fallbackProvider: current.provider);
         return MultimediaCard.fromItem(
-          key: ValueKey('$keyPrefix-$index'),
+          key: workId == null
+              ? ValueKey('$keyPrefix-$index')
+              : ValueKey((keyPrefix, workId)),
           item: item,
           heroTag: heroTagWithUrl(keyPrefix, item, index),
           showRelationBadge: showRelationBadge,
+          isCurrentWork: workId != null && workId == currentId,
           onTap: () => onItemTap(item),
         );
       },

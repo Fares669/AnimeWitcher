@@ -10,6 +10,10 @@ import '../../../core/domain/entity/multimedia_item.dart';
 import '../../../core/account/account_providers.dart';
 import '../../../core/account/animewitcher_account_config.dart';
 import '../../../core/account/animewitcher_account_service.dart';
+import '../../../core/account/animewitcher_character_models.dart'
+    show animeWitcherExtraTabPreviewSlots;
+import '../../../core/account/animewitcher_comment_models.dart'
+    show animeWitcherNativeProviderId;
 import '../../../core/extensions/base_provider.dart';
 import '../../../core/extensions/item_provider_resolution.dart';
 import '../../../core/extensions/providers/animewitcher_native_provider.dart';
@@ -22,11 +26,13 @@ import '../../library/presentation/downloads_provider.dart';
 import '../../../core/providers/anime_data_source_settings_provider.dart';
 import '../../../core/providers/episode_sort_provider.dart';
 import '../../../core/services/anizip_service.dart';
+import '../../../core/services/anilist_franchise_service.dart';
 import '../../../core/services/download_v2/download_v2_identity.dart';
 import '../../../core/services/download_v2/download_v2_models.dart';
 import 'downloaded_file_provider.dart';
 import 'details_episode_artwork.dart';
 import 'details_item_merge.dart';
+import 'details_franchise_works.dart';
 import 'details_play_order.dart';
 import '../../../core/network/next_airing_timeout.dart';
 import '../../../core/utils/app_utils.dart';
@@ -626,7 +632,12 @@ class DetailsController extends _$DetailsController {
       final independent = provider.supportsIndependentDetailSections;
       final currentCast = state.cast.asData?.value ?? current.cast;
       final currentTrailers = state.trailers.asData?.value ?? current.trailers;
-      final currentRelated = state.related.asData?.value ?? current.related;
+      final nativeFranchise =
+          provider is AnimeWitcherNativeProvider &&
+          provider.packageName == animeWitcherNativeProviderId;
+      final currentRelated = nativeFranchise
+          ? current.related
+          : (state.related.asData?.value ?? current.related);
       final currentRecommendations =
           state.recommendations.asData?.value ?? current.recommendations;
       final currentNextAiring = current.nextAiring;
@@ -943,8 +954,30 @@ class DetailsController extends _$DetailsController {
   ) async {
     final filterGeneration = _catalogFilterGeneration;
     try {
-      final page = await provider.getRelatedPage(url);
-      if (!_isCurrentCatalogLoad(generation, filterGeneration)) return;
+      bool isCurrent() => _isCurrentCatalogLoad(generation, filterGeneration);
+      if (provider is AnimeWitcherNativeProvider &&
+          provider.packageName == animeWitcherNativeProviderId) {
+        final native = await provider.getNativeFranchiseWorks(url);
+        if (!isCurrent()) return;
+        final works =
+            native ??
+            await resolveAniListFranchiseWorks(
+              catalog: provider,
+              current: state.item ?? contextItem,
+              aniList: ref.read(aniListFranchiseServiceProvider),
+              isCurrent: isCurrent,
+            );
+        if (!isCurrent()) return;
+        // Keep a full ordered display snapshot outside the playback item.
+        // The More page reuses it without a second network request.
+        state = state.copyWith(
+          related: AsyncData(works.length > 1 ? works : const []),
+          relatedHasMore: works.length > animeWitcherExtraTabPreviewSlots,
+        );
+        return;
+      }
+      final page = await provider.getRelatedPage(url, includeAll: true);
+      if (!isCurrent()) return;
       final value = page.items;
       final updated = (state.item ?? contextItem).copyWith(related: value);
       state = state.copyWith(

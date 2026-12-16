@@ -11,7 +11,6 @@ import '../../../core/extensions/providers/witanime_provider.dart';
 import '../../../core/navigation/app_layout_style.dart';
 import '../../../core/theme/theme_provider.dart';
 import '../../../shared/widgets/live_previews.dart';
-import '../../details/presentation/widgets/details_seasons_bar.dart';
 import '../../manga/reader/manga_reader_settings_screen.dart';
 import '../../../core/account/animewitcher_account_models.dart';
 import '../../settings/presentation/account_screen.dart';
@@ -581,11 +580,9 @@ class _SettingsGroupPane extends ConsumerWidget {
                 width: (constraints.maxWidth * 0.36).clamp(320.0, 520.0),
                 child: const Padding(
                   padding: EdgeInsets.fromLTRB(16, 20, 24, 24),
-                  child: Column(
-                    children: [
-                      Expanded(child: _HomeSettingsPreview()),
-                      Expanded(child: _AnimeSettingsPreview()),
-                    ],
+                  child: Align(
+                    alignment: Alignment.topCenter,
+                    child: SizedBox(height: 420, child: _HomeSettingsPreview()),
                   ),
                 ),
               ),
@@ -596,8 +593,7 @@ class _SettingsGroupPane extends ConsumerWidget {
   }
 }
 
-/// Each preview observes only the preferences it depicts. Narrow panes do not
-/// mount them at all, so their settings cannot invalidate the settings list.
+/// Only wide panes mount the Home preview, which observes its own settings.
 class _HomeSettingsPreview extends ConsumerWidget {
   const _HomeSettingsPreview();
 
@@ -612,20 +608,6 @@ class _HomeSettingsPreview extends ConsumerWidget {
       ),
       theme: ref.watch(appThemeStyleProvider),
       mangaTab: ref.watch(mangaHasOwnTabProvider),
-    ),
-  );
-}
-
-class _AnimeSettingsPreview extends ConsumerWidget {
-  const _AnimeSettingsPreview();
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) => LivePreviewFrame(
-    followTheme: true,
-    caption: 'صفحة الأنمي',
-    child: SeasonsBarPagePreview(
-      style: ref.watch(seasonsBarStyleProvider),
-      theme: ref.watch(appThemeStyleProvider),
     ),
   );
 }

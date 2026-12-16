@@ -8,7 +8,6 @@ import 'package:animewitcher/core/account/animewitcher_account_config.dart';
 import 'package:animewitcher/core/navigation/app_layout_style.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/core/theme/theme_provider.dart';
-import 'package:animewitcher/features/details/presentation/widgets/details_seasons_bar.dart';
 import 'package:animewitcher/features/player/data/anime4k.dart';
 import 'package:animewitcher/features/player/data/anime4k_download.dart';
 import 'package:animewitcher/features/player/presentation/widgets/anime4k_player_sheet.dart';
@@ -61,10 +60,10 @@ Future<void> showFirstRunSetup(BuildContext context) {
   );
 }
 
-enum _Step { appearance, details, player, account }
+enum _Step { appearance, player, account }
 
 /// The first-launch setup, one part of the app at a time: how it looks,
-/// how an anime's page shows its seasons, the player, then the account.
+/// the player, then the account.
 /// Each step has its choices on one side and a picture of that part of the
 /// app on the other, redrawn as the choices change.
 ///
@@ -82,7 +81,6 @@ class FirstRunSetupScreen extends ConsumerStatefulWidget {
 
 class _FirstRunSetupScreenState extends ConsumerState<FirstRunSetupScreen> {
   late AppLayoutStyle _layout;
-  late SeasonsBarStyle _seasons;
   late bool _anime4k;
   late Anime4kMode _mode;
   late bool _skipSegments;
@@ -122,8 +120,6 @@ class _FirstRunSetupScreenState extends ConsumerState<FirstRunSetupScreen> {
 
   List<_Step> get _steps => [
     _Step.appearance,
-    // The seasons bar belongs to the wide anime page; phones never show it.
-    if (_isDesktop) _Step.details,
     _Step.player,
     // Always: a build without the account service says so here, rather
     // than the step silently not being there.
@@ -134,7 +130,6 @@ class _FirstRunSetupScreenState extends ConsumerState<FirstRunSetupScreen> {
   void initState() {
     super.initState();
     _layout = ref.read(appLayoutStyleProvider) ?? AppLayoutStyle.dock;
-    _seasons = ref.read(seasonsBarStyleProvider);
     final player =
         ref.read(playerSettingsProvider).asData?.value ??
         const PlayerSettings();
@@ -172,7 +167,6 @@ class _FirstRunSetupScreenState extends ConsumerState<FirstRunSetupScreen> {
     if (_isDesktop) {
       ref.read(appLayoutStyleProvider.notifier).select(_effectiveLayout);
     }
-    ref.read(seasonsBarStyleProvider.notifier).select(_seasons);
     if (_mangaTab != ref.read(mangaHasOwnTabProvider)) {
       await ref.read(generalSettingsProvider.notifier).setMangaTab(_mangaTab);
     }
@@ -238,16 +232,13 @@ class _FirstRunSetupScreenState extends ConsumerState<FirstRunSetupScreen> {
   @override
   Widget build(BuildContext context) {
     final steps = _steps;
-    // A tablet in split view can gain or lose the details page. Keep the
-    // selected step rather than reinterpreting its former numerical index.
-    // If that page is hidden, the next available step is the player.
-    final index = steps.indexWhere((step) => step.index >= _selectedStep.index);
+    final index = steps.indexOf(_selectedStep);
     final step = steps[index];
     final isLast = index == steps.length - 1;
     final wide = MediaQuery.sizeOf(context).width >= 820;
     final reducedMotion = MediaQuery.disableAnimationsOf(context);
     final themeStyle = ref.watch(appThemeStyleProvider);
-    // Sources and account refreshes should not rebuild the first three
+    // Sources and account refreshes should not rebuild the initial
     // previews. The account snapshot is only rendered on the last step.
     final profile = step == _Step.account
         ? ref.watch(
@@ -262,13 +253,11 @@ class _FirstRunSetupScreenState extends ConsumerState<FirstRunSetupScreen> {
       stepCount: steps.length,
       title: switch (step) {
         _Step.appearance => 'المظهر',
-        _Step.details => 'صفحة الأنمي',
         _Step.player => 'المشغل',
         _Step.account => 'الحساب',
       },
       description: switch (step) {
         _Step.appearance => 'ألوان التطبيق ومكان قائمة التنقل.',
-        _Step.details => 'كيف تظهر المواسم والأفلام فوق الحلقات.',
         _Step.player => 'تحسين الصورة وتخطي المقدمة والخاتمة.',
         _Step.account => 'اختياري: سجّل الدخول لحفظ مكتبتك وسجل مشاهدتك.',
       },
@@ -330,23 +319,6 @@ class _FirstRunSetupScreenState extends ConsumerState<FirstRunSetupScreen> {
               onChanged: (value) => setState(() => _mangaTab = value),
             ),
           ),
-        ],
-        _Step.details => [
-          for (final style in SeasonsBarStyle.values)
-            _OptionTile(
-              selected: style == _seasons,
-              icon: switch (style) {
-                SeasonsBarStyle.cards => Icons.photo_library_rounded,
-                SeasonsBarStyle.pills => Icons.smart_button_rounded,
-              },
-              title: style.label(),
-              subtitle: switch (style) {
-                SeasonsBarStyle.cards => 'بطاقة بصورة لكل موسم وفيلم.',
-                SeasonsBarStyle.pills =>
-                  'أزرار صغيرة بالأسماء، تأخذ مساحة أقل.',
-              },
-              onTap: () => setState(() => _seasons = style),
-            ),
         ],
         _Step.player => [
           _SwitchTile(
@@ -495,10 +467,6 @@ class _FirstRunSetupScreenState extends ConsumerState<FirstRunSetupScreen> {
               phone: phoneHome,
               // The switch below shows on the bar at once.
               mangaTab: _mangaTab,
-            ),
-            _Step.details => SeasonsBarPagePreview(
-              style: _seasons,
-              theme: themeStyle,
             ),
             _Step.player => PlayerSettingsPreview(
               anime4k: _anime4k,

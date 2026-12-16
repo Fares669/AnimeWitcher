@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../domain/entity/multimedia_item.dart';
 import '../network/dio_client_provider.dart';
+import '../utils/franchise_works.dart';
 
 final aniListFranchiseServiceProvider = Provider<AniListFranchiseService>((
   ref,
@@ -43,7 +44,7 @@ query ($malId: Int) {
     format
     title { romaji english native }
     synonyms
-    startDate { year }
+    startDate { year month day }
     coverImage { extraLarge large medium }
     relations {
       edges {
@@ -54,7 +55,7 @@ query ($malId: Int) {
           format
           title { romaji english native }
           synonyms
-          startDate { year }
+          startDate { year month day }
           coverImage { extraLarge large medium }
         }
       }
@@ -74,9 +75,7 @@ query ($malId: Int) {
     final media = (response.data?['data'] as Map?)?['Media'];
     if (media is! Map) return null;
 
-    final node = aniListFranchiseNodeFromJson(
-      Map<String, dynamic>.from(media),
-    );
+    final node = aniListFranchiseNodeFromJson(Map<String, dynamic>.from(media));
     if (node == null) return null;
 
     _cache[malId] = node;
@@ -87,9 +86,56 @@ query ($malId: Int) {
   }
 }
 
-AniListFranchiseNode? aniListFranchiseNodeFromJson(
-  Map<String, dynamic> media,
-) {
+extension ConfirmedAniListFranchise on AniListFranchiseService {
+  /// A bounded fallback for titles without a native franchise_id. Only
+  /// explicit story relationships qualify, never recommendations, shared
+  /// characters, remakes or adaptations of a common source.
+  Future<Map<int, MultimediaItem>> fetchConfirmedFranchise(
+    int malId, {
+    required bool Function() isCurrent,
+  }) async {
+    const confirmed = {
+      'PREQUEL',
+      'SEQUEL',
+      'PARENT',
+      'PARENT_STORY',
+      'FULL_STORY',
+      'SIDE_STORY',
+      'SPIN_OFF',
+    };
+    final root = await fetchByMalId(malId);
+    if (!isCurrent() || root?.item.artworkLookupMalId != malId) return {};
+    final works = <int, MultimediaItem>{malId: root!.item};
+    final pending = <int>[];
+    void add(Iterable<MultimediaItem> related) {
+      for (final item in related) {
+        final id = item.artworkLookupMalId;
+        if (id == null ||
+            !confirmed.contains(item.relationType) ||
+            works.containsKey(id)) {
+          continue;
+        }
+        works[id] = item;
+        // An explicitly linked side story is still a work in the list, but
+        // walking all the side stories can consume the main chain's budget.
+        if (item.relationType != 'SIDE_STORY') pending.add(id);
+      }
+    }
+
+    add(root.related);
+    for (var i = 0; i < pending.length && i < 12 && isCurrent(); i++) {
+      try {
+        final node = await fetchByMalId(pending[i]);
+        if (node?.item.artworkLookupMalId == pending[i]) add(node!.related);
+      } catch (_) {
+        // The already-confirmed direct work is still safe to show.
+      }
+    }
+    return isCurrent() ? works : {};
+  }
+}
+
+AniListFranchiseNode? aniListFranchiseNodeFromJson(Map<String, dynamic> media) {
   final item = _aniListItem(media);
   if (item == null) return null;
 
@@ -115,10 +161,7 @@ AniListFranchiseNode? aniListFranchiseNodeFromJson(
   return AniListFranchiseNode(item: item, related: related);
 }
 
-MultimediaItem? _aniListItem(
-  Map<String, dynamic> raw, {
-  String? relationType,
-}) {
+MultimediaItem? _aniListItem(Map<String, dynamic> raw, {String? relationType}) {
   final malId = (raw['idMal'] as num?)?.toInt();
   if (malId == null || malId <= 0) return null;
   final aniListId = (raw['id'] as num?)?.toInt();
@@ -126,6 +169,11 @@ MultimediaItem? _aniListItem(
   final format = '${raw['format'] ?? ''}'.trim().toUpperCase();
   final startDate = raw['startDate'];
   final year = startDate is Map ? (startDate['year'] as num?)?.toInt() : null;
+  final month = startDate is Map ? (startDate['month'] as num?)?.toInt() : null;
+  final day = startDate is Map ? (startDate['day'] as num?)?.toInt() : null;
+  final date = year == null || month == null || day == null
+      ? null
+      : '$year-${'$month'.padLeft(2, '0')}-${'$day'.padLeft(2, '0')}';
   final cover = raw['coverImage'];
 
   String poster = '';
@@ -156,6 +204,8 @@ MultimediaItem? _aniListItem(
       if (aniListId != null) 'anilistId': '$aniListId',
       if (aniListId != null) 'anilist_id': '$aniListId',
       'anilistFormat': format,
+      if (date != null && franchiseAirDate(date) != null)
+        franchiseStartDateKey: date,
     },
   );
 }

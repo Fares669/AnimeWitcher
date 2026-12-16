@@ -26,6 +26,7 @@ import 'related_anime_screen.dart';
 import '../../comments/presentation/anime3rb_comments_screen.dart';
 import '../../comments/presentation/animewitcher_comments_screen.dart';
 import '../../../core/utils/resume_episode.dart';
+import '../../../core/utils/franchise_works.dart';
 import '../../../core/theme/app_theme.dart';
 import 'details_item_merge.dart';
 import 'details_library_membership.dart';
@@ -49,6 +50,7 @@ import "widgets/details_layout_widgets.dart";
 import "widgets/episode_browse.dart";
 import "widgets/details_desktop_hero.dart";
 import "widgets/details_extra_tabs.dart";
+import "widgets/details_poster_grid.dart";
 import "widgets/anime_information_section.dart";
 import "widgets/witanime_report_dialog.dart";
 import "widgets/animewitcher_report_dialog.dart";
@@ -62,7 +64,6 @@ import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/core/utils/localized_text.dart';
 import 'package:animewitcher/core/services/notification_service.dart';
 
-import 'widgets/details_seasons_bar.dart';
 import 'widgets/details_hero_actions.dart';
 import 'widgets/details_hero_library_actions.dart';
 import 'widgets/details_rotating_arrow.dart';
@@ -1260,8 +1261,7 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
     );
   }
 
-  /// Franchise seasons stay visible, while the expensive episode catalog is
-  /// collapsed and unfetched until the viewer asks to open it.
+  /// The episode catalog stays collapsed and unfetched until requested.
   List<Widget> _buildPhoneEpisodeSlivers(
     BuildContext context,
     MultimediaItem item,
@@ -1271,12 +1271,6 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
-          DetailsSeasonsBar(
-            itemUrl: detailsControllerKey(widget.item),
-            current: item,
-            onOpen: (child) => _openExtraAnime(item, child),
-          ),
-          const SizedBox(height: 12),
           _episodesSectionHeader(context),
           const SizedBox(height: 8),
         ],
@@ -1491,6 +1485,9 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
 
   ({
     List<MultimediaItem>? sourceRelated,
+    FranchiseWorkId? currentWork,
+    bool sourceRelatedHasMore,
+    ExtraTabGridPreview relatedPreview,
     AsyncValue<List<MultimediaItem>> sourceSimilar,
     List<MultimediaItem> related,
     AsyncValue<List<MultimediaItem>> similar,
@@ -1543,15 +1540,45 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
     // Related wins on an identity present in both tabs. Seed the set while
     // building that tab, then deduplicate Similar against it in one pass.
     final sourceRelated = relatedState.asData?.value ?? item.related;
+    final currentWork = franchiseWorkId(item);
     var snapshot = _extraMediaSnapshot;
     if (snapshot == null ||
         !identical(sourceRelated, snapshot.sourceRelated) ||
+        currentWork != snapshot.currentWork ||
+        relatedHasMore != snapshot.sourceRelatedHasMore ||
         !identical(recommendationsState, snapshot.sourceSimilar)) {
+      final related = sourceRelated == null || sourceRelated.isEmpty
+          ? const <MultimediaItem>[]
+          : orderFranchiseWorks([
+              ...sourceRelated,
+              if (currentWork != null &&
+                  !sourceRelated.any(
+                    (work) =>
+                        franchiseWorkId(
+                          work,
+                          fallbackProvider: item.provider,
+                        ) ==
+                        currentWork,
+                  ))
+                item,
+            ], fallbackProvider: item.provider);
       final seen = _ExtraMediaSeen();
+      // Preserve Similar's existing exclusion even for old, non-navigable
+      // legacy tokens that cannot be shown in the franchise grid.
+      for (final work in sourceRelated ?? const <MultimediaItem>[]) {
+        seen.add(work);
+      }
       snapshot = (
         sourceRelated: sourceRelated,
+        currentWork: currentWork,
+        sourceRelatedHasMore: relatedHasMore,
+        relatedPreview: franchiseGridPreview(
+          related,
+          item,
+          hasMore: relatedHasMore,
+        ),
         sourceSimilar: recommendationsState,
-        related: _uniqueMediaItems(sourceRelated, seen),
+        related: related,
         similar: recommendationsState.whenData(
           (value) => _uniqueMediaItems(value, seen),
         ),
@@ -1567,6 +1594,8 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
           ? AsyncData<List<MultimediaItem>>(related)
           : relatedState,
       relatedHasMore: relatedHasMore,
+      currentWork: item,
+      relatedPreview: snapshot.relatedPreview,
       similarHasMore: similarHasMore,
       cast: castState,
       contentPadding: EdgeInsets.zero,
@@ -1583,7 +1612,7 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
       onShowMoreRelated: () {
         Navigator.of(context).push(
           MaterialPageRoute<void>(
-            builder: (_) => RelatedAnimeScreen(source: item),
+            builder: (_) => FranchiseWorksScreen(current: item, works: related),
           ),
         );
       },
@@ -1871,12 +1900,6 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
-        DetailsSeasonsBar(
-          itemUrl: detailsControllerKey(widget.item),
-          current: item,
-          onOpen: (child) => _openExtraAnime(item, child),
-        ),
-        const SizedBox(height: 12),
         _episodesSectionHeader(context),
         if (_episodesVisible) ...<Widget>[
           const SizedBox(height: 12),

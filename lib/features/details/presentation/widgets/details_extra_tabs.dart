@@ -5,13 +5,14 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../core/account/animewitcher_character_models.dart';
 import '../../../../core/domain/entity/multimedia_item.dart';
+import '../../../../core/utils/localized_text.dart';
 import '../../../../shared/widgets/loading_indicator.dart';
 import '../../../../shared/widgets/underline_segment_tabs.dart';
 import 'details_character_rails.dart';
 import 'details_poster_grid.dart';
 import 'details_section_visibility.dart';
 
-/// Visual RTL order: أنميات مشابهة (right), ذات صلة (center), الشخصيات (left).
+/// Visual RTL order: أنميات مشابهة (right), أعمال مرتبطة (center), الشخصيات (left).
 const int detailsExtraSimilarTabIndex = 0;
 const int detailsExtraRelatedTabIndex = 1;
 const int detailsExtraCharactersTabIndex = 2;
@@ -22,6 +23,8 @@ class DetailsExtraTabs extends StatefulWidget {
     required this.similar,
     required this.related,
     required this.relatedHasMore,
+    this.currentWork,
+    this.relatedPreview,
     required this.cast,
     required this.onTabBecameVisible,
     required this.onAnimeTap,
@@ -39,7 +42,10 @@ class DetailsExtraTabs extends StatefulWidget {
   final AsyncValue<List<MultimediaItem>> similar;
   final AsyncValue<List<MultimediaItem>> related;
   final bool relatedHasMore;
+  final MultimediaItem? currentWork;
+  final ExtraTabGridPreview? relatedPreview;
   final bool similarHasMore;
+
   /// Published cast snapshot; replace its list when the cast changes.
   final AsyncValue<List<Actor>> cast;
   final ValueChanged<int> onTabBecameVisible;
@@ -246,9 +252,10 @@ class _DetailsExtraTabsState extends State<DetailsExtraTabs>
         // row) so tabs with 0–3 items or a single character rail keep a fixed
         // distance above the Reviews section instead of collapsing.
         final columns = detailsExtraTabRenderedColumns(context, bodyWidth);
-        final rows = (animeWitcherExtraTabPreviewSlots / columns)
-            .ceil()
-            .clamp(1, 2);
+        final rows = (animeWitcherExtraTabPreviewSlots / columns).ceil().clamp(
+          1,
+          2,
+        );
         final gridHeight = detailsExtraTabBodyHeight(
           context,
           bodyWidth,
@@ -273,10 +280,16 @@ class _DetailsExtraTabsState extends State<DetailsExtraTabs>
                 isolateFixedStrip: true,
                 padding: EdgeInsets.zero,
                 onTap: _notifyTab,
-                tabs: const [
-                  FilterStyleTab(label: animeWitcherSimilarTabLabel),
-                  FilterStyleTab(label: animeWitcherRelatedTabLabel),
-                  FilterStyleTab(label: animeWitcherCharactersTabLabel),
+                tabs: [
+                  const FilterStyleTab(label: animeWitcherSimilarTabLabel),
+                  FilterStyleTab(
+                    label: appText(
+                      context,
+                      english: 'Related works',
+                      arabic: animeWitcherRelatedTabLabel,
+                    ),
+                  ),
+                  const FilterStyleTab(label: animeWitcherCharactersTabLabel),
                 ],
               ),
               const SizedBox(height: 16),
@@ -300,6 +313,8 @@ class _DetailsExtraTabsState extends State<DetailsExtraTabs>
                         _RelatedTab(
                           state: widget.related,
                           hasMore: widget.relatedHasMore,
+                          current: widget.currentWork,
+                          preview: widget.relatedPreview,
                           onItemTap: widget.onAnimeTap,
                           onShowMore: widget.onShowMoreRelated,
                           onRetry: widget.onRetryRelated,
@@ -400,6 +415,8 @@ class _RelatedTab extends StatelessWidget {
   const _RelatedTab({
     required this.state,
     required this.hasMore,
+    required this.current,
+    required this.preview,
     required this.onItemTap,
     this.onShowMore,
     this.onRetry,
@@ -407,6 +424,8 @@ class _RelatedTab extends StatelessWidget {
 
   final AsyncValue<List<MultimediaItem>> state;
   final bool hasMore;
+  final MultimediaItem? current;
+  final ExtraTabGridPreview? preview;
   final void Function(MultimediaItem item) onItemTap;
   final VoidCallback? onShowMore;
   final VoidCallback? onRetry;
@@ -416,22 +435,34 @@ class _RelatedTab extends StatelessWidget {
     if (state.isLoading) return const _ExtraTabLoading();
     if (state.hasError) {
       return _ExtraTabMessage(
-        message: animeWitcherRelatedErrorMessage,
+        message: appText(
+          context,
+          english: 'Could not load related works.',
+          arabic: animeWitcherRelatedErrorMessage,
+        ),
         onRetry: onRetry,
       );
     }
     final items = state.asData?.value ?? const <MultimediaItem>[];
     if (items.isEmpty) {
-      return const _ExtraTabMessage(message: animeWitcherRelatedEmptyMessage);
+      return _ExtraTabMessage(
+        message: appText(
+          context,
+          english: 'No related works.',
+          arabic: animeWitcherRelatedEmptyMessage,
+        ),
+      );
     }
-    final preview = extraTabGridPreview(items, hasMore: hasMore);
+    final work = current;
+    final projected = preview ?? extraTabGridPreview(items, hasMore: hasMore);
     return Align(
       alignment: Alignment.topCenter,
       child: DetailsPosterGrid(
         keyPrefix: 'related',
-        items: preview.items,
+        items: projected.items,
         showRelationBadge: true,
-        hasMore: preview.showMore,
+        currentWork: work,
+        hasMore: projected.showMore,
         onShowMore: onShowMore,
         onItemTap: onItemTap,
       ),

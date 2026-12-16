@@ -39,8 +39,6 @@ import 'cache_provider.dart';
 import 'package:animewitcher/core/utils/localized_text.dart';
 
 import '../../../core/navigation/app_layout_style.dart';
-import '../../details/presentation/widgets/details_seasons_bar.dart';
-import '../../details/presentation/widgets/seasons_bar_style_picker.dart';
 import '../../home/presentation/home_sections_provider.dart';
 import '../../home/presentation/latest_episodes_provider.dart';
 import '../../../shared/widgets/app_layout_picker.dart';
@@ -266,7 +264,6 @@ class _SettingsSectionView extends ConsumerWidget {
       final activeCatalog = sectionRef.watch(activeProviderProvider);
       final usesNativeHome = originalHomeSource(activeCatalog) != null;
       final installedProviders = sectionRef.watch(extensionManagerProvider);
-      final seasonsBarStyle = sectionRef.watch(seasonsBarStyleProvider);
       final currentTheme = sectionRef.watch(appThemeStyleProvider);
       final english = appUsesEnglish(context);
       String themeLabel(AppThemeStyle style) => !english
@@ -325,7 +322,8 @@ class _SettingsSectionView extends ConsumerWidget {
               ),
               subtitle: appText(
                 context,
-                english: 'Progressive header blur and tint, and bottom bar blur.',
+                english:
+                    'Progressive header blur and tint, and bottom bar blur.',
                 arabic: 'التمويه المتدرج والتعتيم العلوي وتمويه الشريط السفلي.',
               ),
               value: rowRef.watch(interfaceBlurProvider),
@@ -345,8 +343,10 @@ class _SettingsSectionView extends ConsumerWidget {
               ),
               subtitle: appText(
                 context,
-                english: 'Use CardFlight instead of the standard page transition.',
-                arabic: 'استخدام حركة البطاقات بدل حركة انتقال الصفحات العادية.',
+                english:
+                    'Use CardFlight instead of the standard page transition.',
+                arabic:
+                    'استخدام حركة البطاقات بدل حركة انتقال الصفحات العادية.',
               ),
               value: rowRef.watch(cardFlightAnimationsProvider),
               onChanged: (enabled) => rowRef
@@ -455,25 +455,6 @@ class _SettingsSectionView extends ConsumerWidget {
                   },
                 );
               }),
-          LayoutBuilder(
-            builder: (context, constraints) => SettingsTile(
-              icon: Icons.view_carousel_rounded,
-              title: appText(
-                context,
-                english: 'Season bar',
-                arabic: 'شريط المواسم',
-              ),
-              subtitle: !english
-                  ? seasonsBarStyle.label()
-                  : seasonsBarStyle == SeasonsBarStyle.cards
-                  ? 'Artwork cards'
-                  : 'Compact buttons',
-              // In a narrow pane the value pill can consume all the clear
-              // space for the title before the large-text rule takes effect.
-              subtitleIsDescription: constraints.maxWidth < 320,
-              onTap: () => showSeasonsBarStylePicker(routeContext, ref),
-            ),
-          ),
           SettingsToggleTile(
             key: const ValueKey<String>('settings-auto-source-selection'),
             icon: Icons.auto_awesome_rounded,

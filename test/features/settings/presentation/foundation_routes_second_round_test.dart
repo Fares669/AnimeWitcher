@@ -345,7 +345,7 @@ void main() {
         findsNothing,
         reason: 'Previous appearance preview must be unmounted, not fading out',
       );
-      expect(find.byType(SeasonsBarPagePreview), findsOneWidget);
+      expect(find.byType(PlayerSettingsPreview), findsOneWidget);
     },
   );
   testWidgets(

@@ -4,7 +4,6 @@ import 'package:animewitcher/core/extensions/base_provider.dart';
 import 'package:animewitcher/core/extensions/extension_manager.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/core/theme/app_theme.dart';
-import 'package:animewitcher/features/details/presentation/widgets/details_seasons_bar.dart';
 import 'package:animewitcher/features/settings/presentation/settings_screen.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:flutter/material.dart';
@@ -20,7 +19,8 @@ class _NoCatalogs extends ExtensionManager {
   List<AnimeWitcherProvider> build() => const [];
 }
 
-const _title = 'شريط المواسم';
+const _title = 'الشاشة الرئيسية الافتراضية';
+const _value = 'الرئيسية';
 
 Future<void> _open(WidgetTester t, double width, double scale) async {
   t.view.physicalSize = Size(width, 960);
@@ -74,30 +74,16 @@ void main() {
     await font.load();
   });
 
-  testWidgets('F10K-018 season style does not break an Arabic title mid-word', (
-    t,
-  ) async {
-    await _open(t, 248, 1.4);
-    final title = t.renderObject<RenderParagraph>(find.text(_title));
-    final value = t.renderObject<RenderParagraph>(
-      find.text(SeasonsBarStyle.cards.label()),
-    );
-    final lines = title
-        .getBoxesForSelection(
-          const TextSelection(baseOffset: 5, extentOffset: _title.length),
-        )
-        .map((box) => box.top.round())
-        .toSet();
-    expect(
-      lines,
-      hasLength(1),
-      reason:
-          'One Arabic word splits into ${lines.length} lines within '
-          '${title.size.width}dp at 248dp / 140% text.',
-    );
-    expect(value.didExceedMaxLines, isFalse);
-    expect(t.takeException(), isNull);
-  });
+  testWidgets(
+    'narrow Arabic Settings retires the season row without hiding General',
+    (t) async {
+      await _open(t, 248, 1.4);
+      expect(find.text('شريط المواسم'), findsNothing);
+      expect(find.text(_title).hitTestable(), findsOneWidget);
+      expect(find.text(_value).hitTestable(), findsOneWidget);
+      expect(t.takeException(), isNull);
+    },
+  );
 
   testWidgets('F10K-019 wide Settings retains a connected current-value pill', (
     t,
@@ -106,10 +92,7 @@ void main() {
     try {
       await _open(t, 640, 1);
       final tile = find.widgetWithText(ListTile, _title);
-      final path = find.descendant(
-        of: tile,
-        matching: find.text(SeasonsBarStyle.cards.label()),
-      );
+      final path = find.descendant(of: tile, matching: find.text(_value));
       final value = t.renderObject<RenderParagraph>(path);
       expect(value.didExceedMaxLines, isFalse);
       expect(t.widget<ListTile>(tile).subtitle, isNull);
@@ -120,7 +103,7 @@ void main() {
       );
       final node = t.getSemantics(tile).getSemanticsData();
       expect(node.label, contains(_title));
-      expect(node.label, contains(SeasonsBarStyle.cards.label()));
+      expect(node.label, contains(_value));
       expect(node.hasAction(SemanticsAction.tap), isTrue);
       expect(t.takeException(), isNull);
     } finally {

@@ -1514,7 +1514,10 @@ void main() {
         await publish((state) => state.copyWith(related: const AsyncLoading()));
         expect(tabs().related.isLoading, isTrue);
         await publish((state) => state.copyWith(related: AsyncData([common])));
-        expect(tabs().related.value, [common]);
+        expect(
+          tabs().related.value!.map((work) => work.url),
+          unorderedEquals([common.url, item.url]),
+        );
         expect(tabs().similar.value, [similar]);
         DetailsPosterGrid visibleGrid(String prefix) =>
             tester.widget<DetailsPosterGrid>(
@@ -1523,7 +1526,10 @@ void main() {
                     widget is DetailsPosterGrid && widget.keyPrefix == prefix,
               ),
             );
-        expect(visibleGrid('related').items, [common]);
+        expect(
+          visibleGrid('related').items.map((work) => work.url),
+          unorderedEquals([common.url, item.url]),
+        );
         await publish((state) => state.copyWith(relatedHasMore: true));
         expect(tabs().relatedHasMore, isTrue);
 
@@ -1570,7 +1576,7 @@ void main() {
           'requests=${details.requests.join(',')} width=$headerWidth '
           'title=${hero().displayItem.title} cast=${tabs().cast.value!.single.name} '
           'similar=${tabs().similar.value!.single.title} '
-          'related=${tabs().related.value!.single.title}',
+          'related=${tabs().related.value!.map((work) => work.title).join('|')}',
         );
         expect(heroReplacements, stock ? 9 : 0);
         expect(footerReplacements, 9);
@@ -2171,8 +2177,13 @@ void main() {
       await tester.ensureVisible(finder);
       await tester.pumpAndSettle();
       final original = tester.widget<DetailsExtraTabs>(finder);
-      expect(original.related.value!.first, same(shared));
-      expect(original.related.value![1], same(fallback));
+      final originalRelated = original.related.value!;
+      expect(originalRelated, contains(same(shared)));
+      expect(originalRelated, isNot(contains(fallback)));
+      expect(
+        originalRelated.where((work) => work.url == item.url),
+        hasLength(1),
+      );
       expect(original.similar.value!.contains(shared), isFalse);
       expect(original.similar.value!.contains(rawCollision), isFalse);
       debugPrint = previousDebugPrint;
@@ -2199,7 +2210,7 @@ void main() {
       final current = tester.widget<DetailsExtraTabs>(finder);
       const stock = bool.fromEnvironment('AW_CYCLE0209_STOCK');
       expect(identical(original.similar, current.similar), !stock);
-      expect(current.related.value!.first, same(shared));
+      expect(current.related.value!, same(originalRelated));
       expect(current.similar.value!.length, 238);
       if (const bool.fromEnvironment('AW_CYCLE0209_INSTRUMENTED')) {
         expect(identities, stock ? 480 * 8 : 0);

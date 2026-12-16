@@ -309,6 +309,9 @@ class MultimediaCard extends StatelessWidget {
   /// Marker for a confirmed Watching title in the Home release preview.
   final bool highlightWatching;
 
+  /// Keeps the already-open franchise work visible without reopening it.
+  final bool isCurrentWork;
+
   const MultimediaCard({
     super.key,
     required this.imageUrl,
@@ -330,6 +333,7 @@ class MultimediaCard extends StatelessWidget {
     this.lookupTitle = '',
     this.manga = false,
     this.highlightWatching = false,
+    this.isCurrentWork = false,
   }) : _flightIdentity = null,
        flightSourceRegistry = null,
        _airingTiming = null,
@@ -350,6 +354,7 @@ class MultimediaCard extends StatelessWidget {
     MultimediaCardTiming timing = MultimediaCardTiming.catalog,
     DateTime Function() airingClock = DateTime.now,
     this.highlightWatching = false,
+    this.isCurrentWork = false,
     this.flightSourceRegistry,
   }) : _flightIdentity = flightSourceRegistry == null
            ? (item.provider, item.url)
@@ -395,8 +400,9 @@ class MultimediaCard extends StatelessWidget {
         ? null
         : episodeBadge;
     final normalizedPosterBadge = posterBadge?.trim();
-    final cornerBadge =
-        normalizedPosterBadge == null || normalizedPosterBadge.isEmpty
+    final cornerBadge = isCurrentWork
+        ? appText(context, english: 'Current title', arabic: 'العمل الحالي')
+        : normalizedPosterBadge == null || normalizedPosterBadge.isEmpty
         ? null
         : normalizedPosterBadge;
     final normalizedSubtitle = subtitle?.trim();
@@ -478,6 +484,29 @@ class MultimediaCard extends StatelessWidget {
       semanticParts.add('$source ${formatCatalogRatingScore(rating.score)}');
     }
     final semanticLabel = semanticParts.join('، ');
+    final card = SizedBox(
+      width: cardWidth,
+      child: _buildCard(
+        context,
+        imageWidget: imageWidget,
+        titleTextStyle: titleTextStyle,
+        subtitleTextStyle: subtitleTextStyle,
+        badgeText: badgeText,
+        cornerBadge: cornerBadge,
+        posterAiring: posterAiring,
+        airingDirection: airingDirection,
+        yearText: yearText,
+        caption: caption,
+        captionIsAiring: captionIsAiring,
+      ),
+    );
+    if (isCurrentWork) {
+      return Semantics(
+        selected: true,
+        label: semanticLabel,
+        child: ExcludeSemantics(child: RepaintBoundary(child: card)),
+      );
+    }
 
     // A card can move while open. Detach the captured box if another title
     // recycles its slot, but retain focus when only the index changes.
@@ -510,22 +539,7 @@ class MultimediaCard extends StatelessWidget {
             flightSourceIdentity: flightSourceRegistry == null
                 ? null
                 : _flightIdentity,
-            child: SizedBox(
-              width: cardWidth,
-              child: _buildCard(
-                context,
-                imageWidget: imageWidget,
-                titleTextStyle: titleTextStyle,
-                subtitleTextStyle: subtitleTextStyle,
-                badgeText: badgeText,
-                cornerBadge: cornerBadge,
-                posterAiring: posterAiring,
-                airingDirection: airingDirection,
-                yearText: yearText,
-                caption: caption,
-                captionIsAiring: captionIsAiring,
-              ),
-            ),
+            child: card,
           ),
         ),
       ),

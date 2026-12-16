@@ -9,6 +9,8 @@ import '../../../core/extensions/base_provider.dart';
 import '../../../core/extensions/item_provider_resolution.dart';
 import '../../../core/router/app_router.dart';
 import '../../../core/utils/catalog_request_window.dart';
+import '../../../core/utils/franchise_works.dart';
+import '../../../core/utils/localized_text.dart';
 import '../../../shared/widgets/catalog_page.dart';
 import '../../../shared/widgets/multimedia_card.dart';
 import 'widgets/details_poster_grid.dart';
@@ -100,6 +102,80 @@ class SimilarAnimeScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return ExtraAnimeListScreen.similar(source: source);
+  }
+}
+
+/// Reuses the full ordered snapshot that produced the Details preview. More
+/// does not fetch another page or recompute where the current work belongs.
+class FranchiseWorksScreen extends StatefulWidget {
+  const FranchiseWorksScreen({
+    super.key,
+    required this.current,
+    required this.works,
+  });
+
+  final MultimediaItem current;
+  final List<MultimediaItem> works;
+
+  @override
+  State<FranchiseWorksScreen> createState() => _FranchiseWorksScreenState();
+}
+
+class _FranchiseWorksScreenState extends State<FranchiseWorksScreen> {
+  bool _opening = false;
+
+  Future<void> _open(MultimediaItem item) async {
+    if (_opening || ModalRoute.of(context)?.isCurrent == false) return;
+    final ownProvider = item.provider?.trim() ?? '';
+    final provider = franchiseProviderId(
+      ownProvider.isEmpty ? widget.current.provider : ownProvider,
+    );
+    _opening = true;
+    try {
+      final url = item.url.trim();
+      final target = url == item.url && provider == item.provider
+          ? item
+          : item.copyWith(url: url, provider: provider);
+      await target.openDetails(context);
+    } finally {
+      _opening = false;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final currentId = franchiseWorkId(widget.current);
+    return CatalogPage(
+      title: appText(
+        context,
+        english: 'Related works',
+        arabic: animeWitcherRelatedTabLabel,
+      ),
+      adaptiveHeader: true,
+      onBack: () => Navigator.of(context).pop(),
+      builder: (context, topInset) => CatalogBody(
+        topInset: topInset,
+        itemsHaveRepaintBoundaries: true,
+        crossAxisSpacingFallback: detailsExtraTabCrossAxisSpacing,
+        mainAxisSpacingFallback: detailsExtraTabMainAxisSpacing,
+        itemCount: widget.works.length,
+        itemBuilder: (context, index) {
+          final item = widget.works[index];
+          final id = franchiseWorkId(
+            item,
+            fallbackProvider: widget.current.provider,
+          );
+          return MultimediaCard.fromItem(
+            key: ValueKey(('franchise-all', id)),
+            item: item,
+            heroTag: heroTagWithUrl('franchise-all', item, index),
+            showRelationBadge: true,
+            isCurrentWork: id != null && id == currentId,
+            onTap: () => unawaited(_open(item)),
+          );
+        },
+      ),
+    );
   }
 }
 

@@ -535,7 +535,7 @@ void main() {
     (t) async {
       final s = _Shelf();
       await s.start(t, size: const Size(844, 390), scale: 3);
-      final title = find.text('ذات صلة');
+      final title = find.text('أعمال مرتبطة');
       final height = t.getSize(title).height;
       final required = t
           .renderObject<RenderBox>(title)

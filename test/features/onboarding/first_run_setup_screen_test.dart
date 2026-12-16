@@ -194,7 +194,7 @@ void main() {
   /// Walks every step with Next, checking each one draws cleanly, and
   /// returns the step titles seen.
   Future<List<String>> walkSteps(WidgetTester tester) async {
-    const titles = ['المظهر', 'صفحة الأنمي', 'المشغل', 'الحساب'];
+    const titles = ['المظهر', 'المشغل', 'الحساب'];
     final seen = <String>[];
     for (var guard = 0; guard < 5; guard++) {
       expect(tester.takeException(), isNull);
@@ -211,7 +211,7 @@ void main() {
   testWidgets('every step draws side by side on a wide window', (tester) async {
     await pumpAt(tester, const Size(1280, 800));
     final seen = await walkSteps(tester);
-    expect(seen, containsAllInOrder(['المظهر', 'صفحة الأنمي', 'المشغل']));
+    expect(seen, ['المظهر', 'المشغل', 'الحساب']);
   });
 
   testWidgets('every step draws stacked on a phone-sized window', (
@@ -237,8 +237,7 @@ void main() {
 
     final seen = await walkSteps(tester);
     expect(seen, containsAllInOrder(['المظهر', 'المشغل', 'الحساب']));
-    // The seasons bar is only on the wide anime page.
-    expect(seen, isNot(contains('صفحة الأنمي')));
+    expect(find.text('صفحة الأنمي'), findsNothing);
   });
 
   testWidgets(
@@ -253,7 +252,7 @@ void main() {
       tester.view.physicalSize = const Size(1024, 844);
       await tester.pumpAndSettle();
       expect(find.text('المشغل'), findsOneWidget);
-      expect(find.text('الخطوة 3 من 4'), findsOneWidget);
+      expect(find.text('الخطوة 2 من 3'), findsOneWidget);
       await tester.tap(find.text('التالي'));
       await tester.pumpAndSettle();
       expect(find.text('الحساب'), findsOneWidget);
@@ -270,12 +269,13 @@ void main() {
   );
 
   testWidgets(
-    'a hidden tablet-only setup step advances to the player on phone',
+    'tablet setup has no obsolete season style step before the player',
     (tester) async {
       await pumpAt(tester, const Size(1024, 844));
       await tester.tap(find.text('التالي'));
       await tester.pumpAndSettle();
-      expect(find.text('صفحة الأنمي'), findsOneWidget);
+      expect(find.text('صفحة الأنمي'), findsNothing);
+      expect(find.text('المشغل'), findsOneWidget);
       tester.view.physicalSize = const Size(390, 844);
       await tester.pumpAndSettle();
       expect(find.text('المشغل'), findsOneWidget);
@@ -300,7 +300,7 @@ void main() {
         expect(tester.takeException(), isNull, reason: label);
       }
       final seen = await walkSteps(tester);
-      expect(seen, containsAllInOrder(['المظهر', 'صفحة الأنمي', 'المشغل']));
+      expect(seen, ['المظهر', 'المشغل', 'الحساب']);
     } finally {
       debugDefaultTargetPlatformOverride = null;
     }

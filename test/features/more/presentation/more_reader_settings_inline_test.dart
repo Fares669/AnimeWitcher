@@ -4,7 +4,6 @@ import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/core/providers/anime_data_source_settings_provider.dart';
 import 'package:animewitcher/features/settings/presentation/app_version_provider.dart';
 import 'package:animewitcher/features/settings/presentation/player_settings_provider.dart';
-import 'package:animewitcher/features/details/presentation/widgets/details_seasons_bar.dart';
 import 'package:animewitcher/features/manga/reader/manga_reader_settings.dart';
 import 'package:animewitcher/features/manga/reader/manga_reader_settings_provider.dart';
 import 'package:animewitcher/features/more/presentation/more_screen.dart';
@@ -190,43 +189,16 @@ void main() {
     // ABOUT_START
     verify(1, 1, 1);
   });
-  testWidgets('wide More keeps a live preview while editing General', (
+  testWidgets('wide More keeps Home preview without the obsolete season bar', (
     tester,
   ) async {
     await _mountMore(tester, readVersion: (_) async => 'fixture version');
     await tester.tap(find.text('عام').first);
     await tester.pumpAndSettle();
 
-    final preview = find.byType(SeasonsBarPagePreview);
-    final homePreview = find.byType(HomeLayoutPreview);
-    final oldHome = tester.widget<HomeLayoutPreview>(homePreview);
-    expect(
-      tester.widget<SeasonsBarPagePreview>(preview).style,
-      SeasonsBarStyle.cards,
-    );
-
-    final row = find.text('شريط المواسم');
-    await Scrollable.ensureVisible(tester.element(row), alignment: 0.5);
-    await tester.pumpAndSettle();
-    expect(row.hitTestable(), findsOneWidget);
-    await tester.tap(row.hitTestable());
-    await tester.pumpAndSettle();
-    await tester.tap(find.text(SeasonsBarStyle.pills.label()));
-    await tester.tap(find.text('تطبيق'));
-    await tester.pumpAndSettle();
-
-    expect(
-      tester.widget<SeasonsBarPagePreview>(preview).style,
-      SeasonsBarStyle.pills,
-    );
-    expect(find.text(SeasonsBarStyle.pills.label()), findsOneWidget);
-    final homeReplaced = !identical(
-      tester.widget<HomeLayoutPreview>(homePreview),
-      oldHome,
-    );
-    debugPrint(
-      'NAV0753 seasons_preview_changed=true home_preview_replaced=$homeReplaced',
-    );
-    expect(homeReplaced, isFalse);
+    expect(find.byType(HomeLayoutPreview), findsOneWidget);
+    expect(find.byType(SeasonsBarPagePreview), findsNothing);
+    expect(find.text('شريط المواسم'), findsNothing);
+    expect(tester.takeException(), isNull);
   });
 }

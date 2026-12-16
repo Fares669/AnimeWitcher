@@ -659,7 +659,7 @@ void main() {
 
   for (final scenario in ['external', 'standalone', 'sequel']) {
     testWidgets(
-      'details season requests only for displayable work ($scenario)',
+      'opening Details never starts the removed season strip ($scenario)',
       (tester) async {
         await tester.binding.setSurfaceSize(const Size(590, 900));
         addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -703,37 +703,19 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        expect(find.byType(DetailsSeasonsBar), findsOneWidget);
+        expect(find.byType(DetailsSeasonsBar), findsNothing);
         expect(
           find.byKey(const ValueKey('details-episodes-toggle')),
           findsOneWidget,
         );
-        expect(
-          find.text('الموسم 2'),
-          scenario == 'sequel' ? findsOneWidget : findsNothing,
-        );
-        debugPrint(
-          'Details $scenario: franchise=${franchise.requests}, '
-          'catalogue=${native.requests}',
-        );
-        expect(franchise.requests, switch (scenario) {
-          'external' => <int>[],
-          'standalone' => [rootId],
-          _ => [rootId, nextId],
-        });
-        expect(
-          native.requests,
-          scenario == 'sequel'
-              ? [
-                  <int>{nextId},
-                ]
-              : isEmpty,
-        );
+        expect(find.text('الموسم 2'), findsNothing);
+        expect(franchise.requests, isEmpty);
+        expect(native.requests, isEmpty);
       },
     );
   }
 
-  testWidgets('Details season numbers do not wait for named TV side cards', (
+  testWidgets('Details no longer asks AniZip to number franchise posters', (
     tester,
   ) async {
     await tester.binding.setSurfaceSize(const Size(1180, 980));
@@ -810,44 +792,15 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    const stock = bool.fromEnvironment('AW_DETAILS10_STOCK');
-    expect(find.byType(DetailsSeasonsBar), findsOneWidget);
+    expect(find.byType(DetailsSeasonsBar), findsNothing);
     expect(
-      find.text('الموسم 4'),
-      stock ? findsNothing : findsOneWidget,
-      reason: 'unused named TV entries must not delay the mapped season cards',
+      find.byKey(const ValueKey('details-episodes-toggle')),
+      findsOneWidget,
     );
-
-    await tester.pump(const Duration(milliseconds: 650));
-    await tester.pumpAndSettle();
-    expect(
-      mappings.requests,
-      unorderedEquals([
-        root + mappingOffset,
-        next + mappingOffset,
-        unmapped + mappingOffset,
-        if (stock) ...[side + mappingOffset, spin + mappingOffset],
-      ]),
-    );
-    for (final season in [4, 5, 6]) {
-      expect(find.text('الموسم $season'), findsOneWidget);
-    }
-    expect(find.text('الموسم 99'), findsNothing);
-    expect(find.text('6 أجزاء'), findsOneWidget);
-    final labels = tester
-        .widgetList<Text>(
-          find.descendant(
-            of: find.byType(DetailsSeasonsBar),
-            matching: find.byType(Text),
-          ),
-        )
-        .map((text) => text.data)
-        .whereType<String>()
-        .toList();
-    expect(labels, hasLength(7));
+    expect(franchise.requests, isEmpty);
+    expect(native.requests, isEmpty);
+    expect(mappings.requests, isEmpty);
     expect(tester.takeException(), isNull);
-    debugPrint('DETAILS10_REQUESTS ${mappings.requests.length}');
-    debugPrint('DETAILS10_PARITY ${labels.join('|')}');
   });
 
   testWidgets('known anime list is visible before a delayed membership read', (
@@ -872,60 +825,67 @@ void main() {
     expect(find.byIcon(Icons.favorite_border_rounded), findsOneWidget);
   });
 
-  testWidgets('cold anime keeps stable add-to-list and empty heart until resolved', (
-    tester,
-  ) async {
-    final storage = _Storage();
-    final category = Completer<({LibraryCategory? category})?>();
-    final membership = Completer<LibraryMembership?>();
-    final account = _MembershipAccount(storage)
-      ..splitRead = (category: category.future, membership: membership.future);
-    await _openDetailsWithoutLibrary(tester, storage, account, navigate: true);
-    expect(find.text('أضف لقائمة'), findsOneWidget);
-    expect(find.byIcon(Icons.favorite_border_rounded), findsOneWidget);
-    expect(
-      find.descendant(
-        of: find.byType(DetailsHeroLibraryMenu),
-        matching: find.byIcon(Icons.keyboard_arrow_down_rounded),
-      ),
-      findsOneWidget,
-    );
-    expect(find.byIcon(Icons.hourglass_empty_rounded), findsNothing);
-    expect(find.text('جارٍ التحقق من القائمة…'), findsNothing);
+  testWidgets(
+    'cold anime keeps stable add-to-list and empty heart until resolved',
+    (tester) async {
+      final storage = _Storage();
+      final category = Completer<({LibraryCategory? category})?>();
+      final membership = Completer<LibraryMembership?>();
+      final account = _MembershipAccount(
+        storage,
+      )..splitRead = (category: category.future, membership: membership.future);
+      await _openDetailsWithoutLibrary(
+        tester,
+        storage,
+        account,
+        navigate: true,
+      );
+      expect(find.text('أضف لقائمة'), findsOneWidget);
+      expect(find.byIcon(Icons.favorite_border_rounded), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byType(DetailsHeroLibraryMenu),
+          matching: find.byIcon(Icons.keyboard_arrow_down_rounded),
+        ),
+        findsOneWidget,
+      );
+      expect(find.byIcon(Icons.hourglass_empty_rounded), findsNothing);
+      expect(find.text('جارٍ التحقق من القائمة…'), findsNothing);
 
-    category.complete((category: LibraryCategory.watching));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 350));
-    expect(find.text('أشاهده حاليًا'), findsOneWidget);
-    expect(
-      find.descendant(
-        of: find.byType(DetailsHeroLibraryMenu),
-        matching: find.byIcon(Icons.keyboard_arrow_down_rounded),
-      ),
-      findsOneWidget,
-    );
-    expect(find.byIcon(Icons.favorite_border_rounded), findsOneWidget);
-    expect(find.byIcon(Icons.hourglass_empty_rounded), findsNothing);
-    expect(find.byTooltip('جارٍ التحقق من المفضلة…'), findsNothing);
-    expect(account.reads, 1);
-    expect(membership.isCompleted, isFalse);
+      category.complete((category: LibraryCategory.watching));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(find.text('أشاهده حاليًا'), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byType(DetailsHeroLibraryMenu),
+          matching: find.byIcon(Icons.keyboard_arrow_down_rounded),
+        ),
+        findsOneWidget,
+      );
+      expect(find.byIcon(Icons.favorite_border_rounded), findsOneWidget);
+      expect(find.byIcon(Icons.hourglass_empty_rounded), findsNothing);
+      expect(find.byTooltip('جارٍ التحقق من المفضلة…'), findsNothing);
+      expect(account.reads, 1);
+      expect(membership.isCompleted, isFalse);
 
-    membership.completeError(StateError('offline favorite fixture'));
-    await tester.pumpAndSettle();
-    expect(find.text('أشاهده حاليًا'), findsOneWidget);
-    expect(find.byIcon(Icons.favorite_border_rounded), findsOneWidget);
-    expect(find.byTooltip('أعد التحقق من المفضلة'), findsNothing);
-    final fresh = Completer<LibraryMembership?>();
-    account.splitRead = (category: category.future, membership: fresh.future);
-    await tester.tap(find.byIcon(Icons.favorite_border_rounded));
-    await tester.pump();
-    expect(account.reads, 2);
-    expect(find.text('أشاهده حاليًا'), findsOneWidget);
-    fresh.complete((category: LibraryCategory.watching, favorite: true));
-    await tester.pumpAndSettle();
-    expect(find.byIcon(Icons.favorite_rounded), findsOneWidget);
-    expect(find.byIcon(Icons.hourglass_empty_rounded), findsNothing);
-  });
+      membership.completeError(StateError('offline favorite fixture'));
+      await tester.pumpAndSettle();
+      expect(find.text('أشاهده حاليًا'), findsOneWidget);
+      expect(find.byIcon(Icons.favorite_border_rounded), findsOneWidget);
+      expect(find.byTooltip('أعد التحقق من المفضلة'), findsNothing);
+      final fresh = Completer<LibraryMembership?>();
+      account.splitRead = (category: category.future, membership: fresh.future);
+      await tester.tap(find.byIcon(Icons.favorite_border_rounded));
+      await tester.pump();
+      expect(account.reads, 2);
+      expect(find.text('أشاهده حاليًا'), findsOneWidget);
+      fresh.complete((category: LibraryCategory.watching, favorite: true));
+      await tester.pumpAndSettle();
+      expect(find.byIcon(Icons.favorite_rounded), findsOneWidget);
+      expect(find.byIcon(Icons.hourglass_empty_rounded), findsNothing);
+    },
+  );
 
   testWidgets('a failed refresh preserves already known anime membership', (
     tester,
@@ -1150,7 +1110,7 @@ void main() {
     },
   );
 
-  testWidgets('seasons stay visible when an anime has no episodes yet', (
+  testWidgets('no obsolete season strip when an anime has no episodes yet', (
     tester,
   ) async {
     await tester.binding.setSurfaceSize(const Size(590, 900));
@@ -1196,7 +1156,7 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 50));
 
-    expect(find.byType(DetailsSeasonsBar), findsOneWidget);
+    expect(find.byType(DetailsSeasonsBar), findsNothing);
     expect(
       find.byKey(const ValueKey<String>('details-episodes-toggle')),
       findsOneWidget,
