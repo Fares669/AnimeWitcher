@@ -20,6 +20,7 @@ import 'package:image/image.dart' as img;
 
 import '../../../support/memory_storage_service.dart';
 import '../../../support/widget_completion.dart';
+import 'settings_navigation.dart';
 
 const _frame = ValueKey<String>('anime4k-comparison-frame');
 
@@ -113,6 +114,7 @@ Future<void> _mountSettings(
     ),
   );
   await tester.pumpAndSettle();
+  await openSettingsSection(tester, SettingsSection.player);
   final scroll = find
       .descendant(
         of: find.byType(SettingsScreen),

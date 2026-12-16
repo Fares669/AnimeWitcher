@@ -23,7 +23,7 @@ class _LocalAccount extends AnimeWitcherAccountController {
       const AnimeWitcherAccountSnapshot();
 }
 
-const _about = 'حول';
+const _about = 'حول التطبيق والدعم';
 const _long = 'الحساب والدعم على الموقع';
 final _sidebar = find.byType(MoreSidebarShell);
 final _sidebarList = find

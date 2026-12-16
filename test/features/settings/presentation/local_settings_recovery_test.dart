@@ -155,7 +155,7 @@ void main() {
         key: 'false',
         'stream_source_quality_priority': ['720p', '1080p'],
       });
-      final container = await _open(t, box, SettingsSection.general);
+      final container = await _open(t, box, SettingsSection.sources);
       expect(t.takeException(), isNull);
       final settings = container.read(generalSettingsProvider);
       expect(settings.autoSelectStreamSource, isFalse);

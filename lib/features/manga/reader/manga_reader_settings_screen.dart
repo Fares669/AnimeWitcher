@@ -1,27 +1,37 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../core/utils/localized_text.dart';
 import '../../../shared/widgets/app_page_header.dart';
 
 import 'manga_reader_settings.dart';
 import 'manga_reader_settings_provider.dart';
 
+String _t(BuildContext context, String en, String ar) =>
+    appText(context, english: en, arabic: ar);
+
 Future<void> _confirmReaderReset(BuildContext context, WidgetRef ref) async {
   final confirmed = await showDialog<bool>(
     context: context,
     builder: (context) => AlertDialog(
-      title: const Text('إعادة ضبط إعدادات القارئ؟'),
-      content: const Text(
-        'ستُستعاد الإعدادات الافتراضية، بما فيها تفضيلات القراءة لكل مانجا. لن يتغير تقدّم القراءة.',
+      title: Text(
+        _t(context, 'Reset reader settings?', 'إعادة ضبط إعدادات القارئ؟'),
+      ),
+      content: Text(
+        _t(
+          context,
+          'Resets reader and per-series settings, not reading progress.',
+          'ستُعاد إعدادات القارئ وكل مانجا إلى الوضع الافتراضي دون مسح تقدّم القراءة.',
+        ),
       ),
       actions: [
         TextButton(
           onPressed: () => Navigator.pop(context, false),
-          child: const Text('إلغاء'),
+          child: Text(_t(context, 'Cancel', 'إلغاء')),
         ),
         FilledButton(
           onPressed: () => Navigator.pop(context, true),
-          child: const Text('إعادة ضبط'),
+          child: Text(_t(context, 'Reset', 'إعادة ضبط')),
         ),
       ],
     ),
@@ -35,8 +45,6 @@ Future<void> _confirmReaderReset(BuildContext context, WidgetRef ref) async {
 /// reset button, for a phone, where the settings list links here.
 class MangaReaderSettingsScreen extends ConsumerWidget {
   const MangaReaderSettingsScreen({super.key});
-
-  String _t(BuildContext context, String en, String ar) => ar;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -70,8 +78,6 @@ class MangaReaderSettingsOptions extends ConsumerWidget {
 
   /// Adds a reset button at the end, for a place without the screen's bar.
   final bool showReset;
-
-  String _t(BuildContext context, String en, String ar) => ar;
 
   String _modeLabel(BuildContext context, MangaReaderMode mode) =>
       switch (mode) {
@@ -204,6 +210,7 @@ class MangaReaderSettingsOptions extends ConsumerWidget {
     final settings = ref.watch(mangaReaderSettingsProvider);
     final notifier = ref.read(mangaReaderSettingsProvider.notifier);
     final update = notifier.update;
+    final english = appUsesEnglish(context);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -293,8 +300,8 @@ class MangaReaderSettingsOptions extends ConsumerWidget {
           subtitle: Text(
             _t(
               context,
-              'Use two pages automatically in landscape',
-              'استخدام صفحتين تلقائيًا بالوضع الأفقي',
+              'Show two pages in landscape.',
+              'عرض صفحتين في الوضع الأفقي',
             ),
           ),
           value: settings.doublePageAuto,
@@ -408,7 +415,10 @@ class MangaReaderSettingsOptions extends ConsumerWidget {
           ListTile(
             title: Text(_t(context, 'Navigation layout', 'تخطيط مناطق التنقل')),
             subtitle: Text(
-              mangaReaderNavigationLayoutName(settings.navigationLayout),
+              mangaReaderNavigationLayoutName(
+                settings.navigationLayout,
+                english: english,
+              ),
             ),
             trailing: const Icon(Icons.arrow_drop_down),
             onTap: () async {
@@ -417,7 +427,8 @@ class MangaReaderSettingsOptions extends ConsumerWidget {
                 title: _t(context, 'Navigation layout', 'تخطيط مناطق التنقل'),
                 value: settings.navigationLayout,
                 values: const [0, 1, 2, 3, 4, 5],
-                label: mangaReaderNavigationLayoutName,
+                label: (value) =>
+                    mangaReaderNavigationLayoutName(value, english: english),
               );
               if (value != null && context.mounted) {
                 await update((s) => s.copyWith(navigationLayout: value));
@@ -428,7 +439,10 @@ class MangaReaderSettingsOptions extends ConsumerWidget {
             ListTile(
               title: Text(_t(context, 'Tap inversion', 'عكس النقر')),
               subtitle: Text(
-                mangaReaderTapInversionName(settings.tappingInversion),
+                mangaReaderTapInversionName(
+                  settings.tappingInversion,
+                  english: english,
+                ),
               ),
               trailing: const Icon(Icons.arrow_drop_down),
               onTap: () async {
@@ -437,7 +451,8 @@ class MangaReaderSettingsOptions extends ConsumerWidget {
                   title: _t(context, 'Tap inversion', 'عكس النقر'),
                   value: settings.tappingInversion,
                   values: const [0, 1, 2, 3],
-                  label: mangaReaderTapInversionName,
+                  label: (value) =>
+                      mangaReaderTapInversionName(value, english: english),
                 );
                 if (value != null && context.mounted) {
                   await update((s) => s.copyWith(tappingInversion: value));
@@ -457,7 +472,10 @@ class MangaReaderSettingsOptions extends ConsumerWidget {
             _t(context, 'Reader hide threshold', 'عتبة إخفاء أدوات القارئ'),
           ),
           subtitle: Text(
-            mangaReaderHideSensitivityName(settings.readerHideThreshold),
+            mangaReaderHideSensitivityName(
+              settings.readerHideThreshold,
+              english: english,
+            ),
           ),
           trailing: const Icon(Icons.arrow_drop_down),
           onTap: () async {
@@ -470,7 +488,8 @@ class MangaReaderSettingsOptions extends ConsumerWidget {
               ),
               value: settings.readerHideThreshold,
               values: const [0, 1, 2, 3],
-              label: mangaReaderHideSensitivityName,
+              label: (value) =>
+                  mangaReaderHideSensitivityName(value, english: english),
             );
             if (value != null && context.mounted) {
               await update((s) => s.copyWith(readerHideThreshold: value));
@@ -488,7 +507,10 @@ class MangaReaderSettingsOptions extends ConsumerWidget {
               _t(context, 'Zoom start position', 'بداية موضع التكبير'),
             ),
             subtitle: Text(
-              mangaReaderZoomStartName(settings.zoomStartPosition),
+              mangaReaderZoomStartName(
+                settings.zoomStartPosition,
+                english: english,
+              ),
             ),
             trailing: const Icon(Icons.arrow_drop_down),
             onTap: () async {
@@ -497,7 +519,8 @@ class MangaReaderSettingsOptions extends ConsumerWidget {
                 title: _t(context, 'Zoom start position', 'بداية موضع التكبير'),
                 value: settings.zoomStartPosition,
                 values: const [0, 1, 2],
-                label: mangaReaderZoomStartName,
+                label: (value) =>
+                    mangaReaderZoomStartName(value, english: english),
               );
               if (value != null && context.mounted) {
                 await update((s) => s.copyWith(zoomStartPosition: value));
@@ -530,11 +553,17 @@ class MangaReaderSettingsOptions extends ConsumerWidget {
           onChanged: (value) =>
               update((s) => s.copyWith(webtoonDoubleTapZoomEnabled: value)),
         ),
-        _section(context, 'التمرير التلقائي'),
+        _section(context, _t(context, 'Auto-scroll', 'التمرير التلقائي')),
         SwitchListTile(
-          title: const Text('التمرير التلقائي افتراضيًا'),
-          subtitle: const Text(
-            'يُطبّق على السلاسل التي لا تملك إعداد تمرير خاصًا.',
+          title: Text(
+            _t(context, 'Auto-scroll by default', 'التمرير التلقائي افتراضيًا'),
+          ),
+          subtitle: Text(
+            _t(
+              context,
+              'For series without a custom setting.',
+              'للسلاسل دون إعداد تمرير خاص.',
+            ),
           ),
           value: settings.autoScrollEnabled,
           onChanged: (value) =>

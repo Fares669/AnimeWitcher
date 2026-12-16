@@ -168,6 +168,7 @@ Future<(_Account, _Launcher)> _openFromCast(
   double textScale = 1,
   bool includeProfile = true,
   bool light = false,
+  bool reduceMotion = false,
 }) async {
   tester.view.physicalSize = viewport;
   tester.view.devicePixelRatio = 1;
@@ -194,8 +195,10 @@ Future<(_Account, _Launcher)> _openFromCast(
             ? AppTheme.createLightTheme(null)
             : AppTheme.createPaletteTheme(AppTheme.oceanPalette),
         builder: (context, child) => MediaQuery(
-          data: MediaQuery.of(context)
-              .copyWith(textScaler: TextScaler.linear(textScale)),
+          data: MediaQuery.of(context).copyWith(
+            textScaler: TextScaler.linear(textScale),
+            disableAnimations: reduceMotion,
+          ),
           child: child!,
         ),
         home: const AnimeCharactersScreen(
@@ -277,9 +280,26 @@ void main() {
 
       final biography = find.text(_arabicBio);
       expect(tester.widget<Text>(biography).maxLines, 4);
-      await _tapVisible(tester, find.text('عرض المزيد'));
+      Future<double> toggleAt80ms(String label) async {
+        final button = find.text(label);
+        await Scrollable.ensureVisible(tester.element(button), alignment: 0.5);
+        await tester.pumpAndSettle();
+        await tester.tap(button);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 80));
+        final height = tester.getSize(profile).height;
+        await tester.pumpAndSettle();
+        return height;
+      }
+
+      final collapsed = tester.getSize(profile).height;
+      final opening = await toggleAt80ms('عرض المزيد');
       expect(tester.widget<Text>(biography).maxLines, isNull);
-      await _tapVisible(tester, find.text('عرض أقل'));
+      final expanded = tester.getSize(profile).height;
+      expect(opening, inExclusiveRange(collapsed, expanded));
+      final closing = await toggleAt80ms('عرض أقل');
+      expect(closing, inExclusiveRange(collapsed, expanded));
+      expect(tester.getSize(profile).height, collapsed);
       expect(tester.widget<Text>(biography).maxLines, 4);
       await _tapVisible(tester, find.text('مؤدو الأصوات (1)'));
       expect(find.text('Mayumi Tanaka · Japanese'), findsOneWidget);
@@ -288,6 +308,30 @@ void main() {
       expect(tester.takeException(), isNull);
     },
     variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+  );
+
+  testWidgets(
+    'reduced motion reveals and collapses the full biography immediately',
+    (tester) async {
+      await _openFromCast(tester, reduceMotion: true);
+      final panel = find.byType(CharacterProfilePanel);
+      final collapsed = tester.getSize(panel).height;
+      for (final label in ['عرض المزيد', 'عرض أقل']) {
+        final button = find.text(label);
+        await Scrollable.ensureVisible(tester.element(button), alignment: 0.5);
+        await tester.pumpAndSettle();
+        await tester.tap(button);
+        await tester.pump();
+        final height = tester.getSize(panel).height;
+        await tester.pumpAndSettle();
+        expect(tester.getSize(panel).height, height);
+        expect(
+          height,
+          label == 'عرض المزيد' ? greaterThan(collapsed) : equals(collapsed),
+        );
+      }
+      expect(tester.takeException(), isNull);
+    },
   );
 
   testWidgets('wide layout does not reserve space for missing profile fields', (

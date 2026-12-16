@@ -3,6 +3,7 @@ import 'package:intl/intl.dart' show Bidi, NumberFormat;
 
 import '../../../core/account/animewitcher_character_models.dart';
 import '../../../core/utils/localized_text.dart';
+import '../../../shared/widgets/expandable_text.dart';
 
 const _capacity = BoxConstraints(maxWidth: 600);
 const _radius = BorderRadius.all(Radius.circular(16));
@@ -315,32 +316,31 @@ class _BiographyState extends State<_Biography> {
           _overflows = painter.didExceedMaxLines;
           painter.dispose();
         }
+        final text = Text(
+          widget.text,
+          style: style,
+          textDirection: direction,
+          textAlign: _alignmentOf(context),
+          maxLines: _expanded ? null : _previewLines,
+          overflow: _expanded ? TextOverflow.visible : TextOverflow.ellipsis,
+        );
+        if (!_overflows && !_expanded) return text;
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(
-              widget.text,
-              style: style,
-              textDirection: direction,
-              textAlign: _alignmentOf(context),
-              maxLines: _expanded ? null : _previewLines,
-              overflow: _expanded
-                  ? TextOverflow.visible
-                  : TextOverflow.ellipsis,
-            ),
-            if (_overflows || _expanded)
-              TextButton(
-                style: TextButton.styleFrom(
-                  minimumSize: const Size(48, 48),
-                  padding: const EdgeInsets.symmetric(horizontal: 4),
-                ),
-                onPressed: () => setState(() => _expanded = !_expanded),
-                child: Text(
-                  _expanded
-                      ? (english ? 'Show less' : 'عرض أقل')
-                      : (english ? 'Show more' : 'عرض المزيد'),
-                ),
+            ExpandableTextReveal(child: text),
+            TextButton(
+              style: TextButton.styleFrom(
+                minimumSize: const Size(48, 48),
+                padding: const EdgeInsets.symmetric(horizontal: 4),
               ),
+              onPressed: () => setState(() => _expanded = !_expanded),
+              child: Text(
+                _expanded
+                    ? (english ? 'Show less' : 'عرض أقل')
+                    : (english ? 'Show more' : 'عرض المزيد'),
+              ),
+            ),
           ],
         );
       },

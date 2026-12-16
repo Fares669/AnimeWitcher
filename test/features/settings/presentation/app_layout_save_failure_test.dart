@@ -109,11 +109,7 @@ Future<(_LayoutStore, ProviderContainer)> _open(
           builder: (context, ref, _) => Scaffold(
             body: ListView(
               children: [
-                SettingsScreen.buildSection(
-                  context,
-                  ref,
-                  SettingsSection.general,
-                ),
+                SettingsScreen.buildSection(context, ref, SettingsSection.home),
               ],
             ),
           ),

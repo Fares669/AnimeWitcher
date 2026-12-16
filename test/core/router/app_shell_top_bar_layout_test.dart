@@ -57,10 +57,21 @@ MultimediaItem _item(String title) => MultimediaItem(
 );
 
 class _Home extends HomeData {
+  // With the transport intentionally offline, native Home only keeps
+  // recognized rails. Arbitrary names leave nothing to scroll or restore.
+  static const _sections = [
+    'Trending',
+    'Latest Episodes',
+    'آخر الأعمال المضافة',
+    'الأنميات الأكثر مشاهدة',
+    'المانجا الأكثر مشاهدة',
+    'الأنيميشن الأكثر مشاهدة',
+  ];
+
   @override
   HomeState build() => HomeSuccess({
-    for (var row = 0; row < 14; row++)
-      'Fixture catalogue rail $row': [
+    for (final (row, title) in _sections.indexed)
+      title: [
         for (var i = 0; i < 12; i++) _item('Home card $row:$i'),
       ],
   });
@@ -343,8 +354,10 @@ void main() {
             ),
           )
           .controller!;
+      expect(homeScroll.position.maxScrollExtent, greaterThan(250));
       homeScroll.jumpTo(250);
       await _pumpNavigation(tester);
+      expect(homeScroll.offset, 250);
 
       // Warm real app screens once. Branches not yet visited must remain lazy.
       expect(find.byType(SearchScreen, skipOffstage: false), findsNothing);

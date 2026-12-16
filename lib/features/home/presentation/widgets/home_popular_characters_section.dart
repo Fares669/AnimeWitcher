@@ -36,7 +36,7 @@ class HomePopularCharactersSection extends StatelessWidget {
               onTap: () => pushOverTaskbar<void>(
                 context,
                 MaterialPageRoute<void>(
-                  builder: (_) => const CharactersScreen(),
+                  builder: (_) => CharactersScreen.popular(title: title),
                 ),
               ),
             ),

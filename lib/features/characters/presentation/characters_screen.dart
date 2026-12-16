@@ -31,7 +31,15 @@ class CharactersScreen extends ConsumerStatefulWidget {
     super.key,
     this.favoritesOnly = false,
     this.embedded = false,
-  });
+  }) : _popularTitle = null;
+
+  /// Home's View All keeps its localized heading and the paged catalog only.
+  const CharactersScreen.popular({super.key, required String title})
+    : _popularTitle = title,
+      favoritesOnly = false,
+      embedded = false;
+
+  final String? _popularTitle;
 
   /// Only the favourite characters, as the library shows them: no search
   /// and no catalogue.
@@ -57,7 +65,9 @@ class _CharactersScreenState extends ConsumerState<CharactersScreen>
   final RequestGeneration _searchGeneration = RequestGeneration();
   final RequestGeneration _favoritesGeneration = RequestGeneration();
 
-  late final TabController _tabController;
+  TabController? _tabs;
+  TabController get _tabController =>
+      _tabs ??= TabController(length: 2, vsync: this);
   Timer? _searchDebounceTimer;
 
   final List<AnimeWitcherCharacterHit> _catalog = <AnimeWitcherCharacterHit>[];
@@ -79,19 +89,21 @@ class _CharactersScreenState extends ConsumerState<CharactersScreen>
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(length: 2, vsync: this);
     _catalogController.addListener(_onCatalogScroll);
-    _favoritesController.addListener(_onFavoritesScroll);
+    if (widget._popularTitle == null) {
+      _favoritesController.addListener(_onFavoritesScroll);
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
       if (!widget.favoritesOnly) unawaited(_loadCatalog(reset: true));
-      unawaited(_loadFavorites(reset: true));
+      if (widget._popularTitle == null) unawaited(_loadFavorites(reset: true));
     });
   }
 
   @override
   void dispose() {
     _searchDebounceTimer?.cancel();
-    _tabController.dispose();
+    _tabs?.dispose();
     _catalogController
       ..removeListener(_onCatalogScroll)
       ..dispose();
@@ -294,7 +306,7 @@ class _CharactersScreenState extends ConsumerState<CharactersScreen>
   }
 
   Future<void> _refreshVisible() async {
-    if (_tabController.index == 1) {
+    if (_tabs?.index == 1) {
       await _loadFavorites(reset: true);
       return;
     }
@@ -326,6 +338,25 @@ class _CharactersScreenState extends ConsumerState<CharactersScreen>
 
   @override
   Widget build(BuildContext context) {
+    if (widget._popularTitle case final title?) {
+      final header = AppPageAppBar.fittingTitle(
+        context,
+        title: title,
+        paneWidth: MediaQuery.sizeOf(context).width,
+        canPop: ModalRoute.canPopOf(context) ?? false,
+      );
+      return Scaffold(
+        extendBodyBehindAppBar: true,
+        appBar: header,
+        body: Padding(
+          padding: EdgeInsets.only(
+            top:
+                MediaQuery.paddingOf(context).top + header.preferredSize.height,
+          ),
+          child: _buildCatalogTab(),
+        ),
+      );
+    }
     ref.listen<int>(accountDataRevisionProvider, (previous, next) {
       if (previous == next) return;
       unawaited(_loadFavorites(reset: true));

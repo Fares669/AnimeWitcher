@@ -33,7 +33,7 @@ Future<void> showAppLayoutPicker(
     // A short phone scrolls rather than running the cards into the buttons.
     scrollable: true,
     title: firstRun ? 'اختر شكل التطبيق' : 'شكل التطبيق',
-    description: 'مكان قائمة التنقل. يمكنك تغييره لاحقًا من الإعدادات.',
+    description: 'اختر مكان قائمة التنقل.',
     onConfirm: () => unawaited(_applyLayout(context, ref, selected)),
     // A phone's two side by side, each an upright phone: a row shares the width
     // out exactly, where two halves in a wrap could round over and fold.

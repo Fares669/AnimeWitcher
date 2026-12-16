@@ -9,9 +9,9 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-const _reader = 'قارئ المانجا';
+const _firstCategory = 'المشغل';
 
-Future<(Color, double)> _focusReaderRow(
+Future<(Color, double)> _focusFirstCategory(
   WidgetTester tester,
   ThemeData theme,
 ) async {
@@ -22,24 +22,12 @@ Future<(Color, double)> _focusReaderRow(
         localizationsDelegates: AppLocalizations.localizationsDelegates,
         supportedLocales: AppLocalizations.supportedLocales,
         theme: theme,
-        home: Consumer(
-          builder: (context, ref, _) => Scaffold(
-            body: ListView(
-              children: [
-                SettingsScreen.buildSection(
-                  context,
-                  ref,
-                  SettingsSection.reader,
-                ),
-              ],
-            ),
-          ),
-        ),
+        home: const SettingsScreen(),
       ),
     ),
   );
   await tester.pumpAndSettle();
-  final row = find.widgetWithText(SettingsTile, _reader);
+  final row = find.widgetWithText(SettingsTile, _firstCategory);
   final animatedOutline = find.descendant(
     of: row,
     matching: find.byType(AnimatedContainer),
@@ -60,10 +48,10 @@ Future<(Color, double)> _focusReaderRow(
     1.0,
     reason: 'Tab must focus this actual Settings row.',
   );
-  final tile = tester.widget<Container>(
-    find.descendant(of: row, matching: find.byType(Container)).first,
+  final panel = tester.widget<DecoratedBox>(
+    find.ancestor(of: row, matching: find.byType(DecoratedBox)).first,
   );
-  final around = (tile.decoration! as BoxDecoration).color!;
+  final around = (panel.decoration as BoxDecoration).color!;
   final fill = Color.alphaBlend(box.color!, around);
   final ratio = [
     theme.scaffoldBackgroundColor,
@@ -84,7 +72,7 @@ void main() {
   testWidgets('F10K-022 a Tab-focused Settings row shows a clear light outline', (
     tester,
   ) async {
-    final (_, ratio) = await _focusReaderRow(
+    final (_, ratio) = await _focusFirstCategory(
       tester,
       AppTheme.createLightTheme(null),
     );
@@ -100,7 +88,7 @@ void main() {
     tester,
   ) async {
     final theme = AppTheme.createDarkTheme(null);
-    final (stroke, ratio) = await _focusReaderRow(tester, theme);
+    final (stroke, ratio) = await _focusFirstCategory(tester, theme);
     expect(stroke, theme.colorScheme.primary);
     expect(ratio, greaterThanOrEqualTo(3.0));
   });

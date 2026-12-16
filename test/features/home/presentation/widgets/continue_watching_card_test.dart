@@ -28,10 +28,12 @@ import 'package:flutter_test/flutter_test.dart';
 import '../../../../support/test_fonts.dart';
 import '../../../../support/debug_shots.dart';
 
-HistoryItem _historyItem() {
+HistoryItem _historyItem({
+  String title = 'Buchigire Reijou wa Houfuku wo Chikaimashita',
+}) {
   return HistoryItem(
     item: MultimediaItem(
-      title: 'Buchigire Reijou wa Houfuku wo Chikaimashita',
+      title: title,
       url: 'https://animewitcher.test/watch/abc',
       posterUrl: '',
       contentType: MultimediaContentType.anime,
@@ -119,12 +121,16 @@ class _SwitchSelection extends ActiveProvider {
   Future<void> set(AnimeWitcherProvider? provider) async => state = provider;
 }
 
-Widget _shell({required Widget child, VoidCallback? onTaskbarTap}) {
+Widget _shell({
+  required Widget child,
+  VoidCallback? onTaskbarTap,
+  Locale locale = const Locale('ar'),
+}) {
   return RepaintBoundary(
     key: const ValueKey('cw-card-shot'),
     child: MaterialApp(
       debugShowCheckedModeBanner: false,
-      locale: const Locale('ar'),
+      locale: locale,
       localizationsDelegates: AppLocalizations.localizationsDelegates,
       supportedLocales: AppLocalizations.supportedLocales,
       theme: ThemeData(
@@ -184,6 +190,7 @@ void main() {
     WidgetTester t,
     _FakeContinueWatching n, {
     required bool section,
+    Locale locale = const Locale('ar'),
   }) async {
     final notifications = _RecordingNotifications();
     addTearDown(notifications.dispose);
@@ -197,7 +204,7 @@ void main() {
         ],
         child: section
             ? MaterialApp(
-                locale: const Locale('ar'),
+                locale: locale,
                 localizationsDelegates: AppLocalizations.localizationsDelegates,
                 supportedLocales: AppLocalizations.supportedLocales,
                 home: Scaffold(
@@ -209,7 +216,10 @@ void main() {
                   ),
                 ),
               )
-            : _shell(child: ContinueWatchingCard(historyItem: history)),
+            : _shell(
+                locale: locale,
+                child: ContinueWatchingCard(historyItem: history),
+              ),
       ),
     );
     await t.pump();
@@ -217,16 +227,7 @@ void main() {
   }
 
   Finder clear() => find.text('مسح الكل').hitTestable();
-  Finder currentRemove() => find.text('إزالة من مواصلة المشاهدة').hitTestable();
-  // Match the old caption in the baseline arm before checking persistence.
-  Finder removeEither() => find
-      .byWidgetPredicate(
-        (w) =>
-            w is Text &&
-            (w.data == 'إزالة من السجل' ||
-                w.data == 'إزالة من مواصلة المشاهدة'),
-      )
-      .hitTestable();
+  Finder currentRemove() => find.text('حذف من أكمل المشاهدة').hitTestable();
 
   Future<void> mountDisplayHistory(WidgetTester t, HistoryItem history) async {
     await t.pumpWidget(const SizedBox.shrink());
@@ -385,11 +386,15 @@ void main() {
       await mount(t, n, section: true);
       await t.tap(clear());
       await t.pumpAndSettle();
-      expect(find.text('مسح قائمة مواصلة المشاهدة'), findsOneWidget);
+      expect(find.text('مسح القائمة؟'), findsOneWidget);
       expect(
-        find.text('ستُزال عناصر هذه القائمة فقط. آخر المشاهدات تبقى محفوظة.'),
+        find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.text('أكمل المشاهدة'),
+        ),
         findsOneWidget,
       );
+      expect(find.text('لن يُمسح سجل المشاهدة.'), findsOneWidget);
       await t.tap(find.text('إلغاء').hitTestable());
       await t.pumpAndSettle();
       expect(n.clearCalls, 0);
@@ -410,7 +415,7 @@ void main() {
       expect(notifications.messages, isEmpty);
       hold.complete();
       await t.pumpAndSettle();
-      expect(notifications.messages.single, 'تم مسح قائمة مواصلة المشاهدة');
+      expect(notifications.messages.single, 'تم مسح «أكمل المشاهدة»');
     },
   );
 
@@ -435,7 +440,7 @@ void main() {
     expect(notifications.messages, isEmpty);
     expect(
       notifications.errors.single,
-      'تعذّر مسح قائمة مواصلة المشاهدة. حاول مجددًا.',
+      'تعذّر مسح «أكمل المشاهدة». حاول مجددًا.',
     );
     expect(find.byType(ContinueWatchingCard), findsOneWidget);
     expect(t.takeException(), isNull);
@@ -478,6 +483,36 @@ void main() {
   );
 
   testWidgets(
+    'English removal names the title and only clears its queue entry',
+    (t) async {
+      final n = _FakeContinueWatching();
+      final title = _historyItem().item.title;
+      final notifications = await mount(
+        t,
+        n,
+        section: false,
+        locale: const Locale('en'),
+      );
+      await t.longPress(find.byType(ContinueWatchingCard));
+      await t.pumpAndSettle();
+      final remove = find.text('Remove from Continue watching').hitTestable();
+      expect(remove, findsOneWidget);
+      expect(
+        t.getSemantics(remove).label,
+        contains('Remove $title from Continue watching'),
+      );
+      await t.tap(remove);
+      await t.pumpAndSettle();
+      expect(n.removed, [_historyItem().item.url]);
+      expect(n.clearCalls, 0);
+      expect(
+        notifications.messages.single,
+        'Removed $title from Continue watching',
+      );
+    },
+  );
+
+  testWidgets(
     'UI564 card removal does not show success during a pending local save',
     (t) async {
       final hold = Completer<void>();
@@ -485,13 +520,13 @@ void main() {
       final notifications = await mount(t, n, section: false);
       await t.longPress(find.byType(ContinueWatchingCard));
       await t.pumpAndSettle();
-      await t.tap(removeEither());
+      await t.tap(currentRemove());
       await t.pumpAndSettle();
       expect(n.removed, [_historyItem().item.url]);
       expect(notifications.messages, isEmpty);
       hold.complete();
       await t.pumpAndSettle();
-      expect(notifications.messages.single, contains('من مواصلة المشاهدة'));
+      expect(notifications.messages.single, contains('من أكمل المشاهدة'));
     },
   );
 
@@ -504,12 +539,12 @@ void main() {
       final notifications = await mount(t, n, section: false);
       await t.longPress(find.byType(ContinueWatchingCard));
       await t.pumpAndSettle();
-      await t.tap(removeEither());
+      await t.tap(currentRemove());
       await t.pumpAndSettle();
       expect(notifications.messages, isEmpty);
       expect(
         notifications.errors.single,
-        'تعذّرت الإزالة من مواصلة المشاهدة. حاول مجددًا.',
+        'تعذّر الحذف من أكمل المشاهدة. حاول مجددًا.',
       );
       expect(find.byType(ContinueWatchingCard), findsOneWidget);
       expect(t.takeException(), isNull);
@@ -659,7 +694,7 @@ void main() {
     (tester) async {
       var taskbarTaps = 0;
       final continueWatching = _FakeContinueWatching();
-      final history = _historyItem();
+      final history = _historyItem(title: 'رحلة إلى مدينة الغيوم');
       await tester.binding.setSurfaceSize(const Size(390, 844));
       addTearDown(() => tester.binding.setSurfaceSize(null));
       await tester.runAsync(TestFonts.loadWalkthroughFonts);
@@ -680,7 +715,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('عرض التفاصيل'), findsOneWidget);
-      expect(find.text('إزالة من مواصلة المشاهدة'), findsOneWidget);
+      expect(find.text('حذف من أكمل المشاهدة'), findsOneWidget);
       expect(find.text('إلغاء'), findsOneWidget);
       await tester.runAsync(
         () => _writeShot(tester, 'cw_longpress_menu_above_nav.png'),
@@ -714,11 +749,11 @@ void main() {
 
     await tester.longPress(find.byType(ContinueWatchingCard));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('إزالة من مواصلة المشاهدة'));
+    await tester.tap(find.text('حذف من أكمل المشاهدة'));
     await tester.pump();
     await tester.pump(const Duration(seconds: 2));
 
     expect(continueWatching.removed, <String>[history.item.url]);
-    expect(find.text('إزالة من مواصلة المشاهدة'), findsNothing);
+    expect(find.text('حذف من أكمل المشاهدة'), findsNothing);
   });
 }

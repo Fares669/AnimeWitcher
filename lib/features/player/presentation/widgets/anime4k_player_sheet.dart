@@ -105,8 +105,9 @@ class Anime4kPlayerSheet {
                                       lineStrength != AdaptiveLines.off
                                   ? appText(
                                       ctx,
-                                      english: 'Anime4K is off. Independent line darkening is on.',
-                                      arabic: 'Anime4K متوقف. تدكين الخطوط مفعّل بشكل مستقل.',
+                                      english: 'Anime4K is off. Line darkening is on.',
+                                      arabic:
+                                          'Anime4K متوقف. تدكين الخطوط مفعّل.',
                                     )
                                   : anime4kModeHint(ctx, currentMode),
                               style: const TextStyle(
@@ -290,35 +291,33 @@ String anime4kModeHint(BuildContext context, Anime4kMode mode) {
   return switch (mode) {
     Anime4kMode.off => appText(
       context,
-      english: 'The picture is left as the source made it.',
-      arabic: 'تُترك الصورة كما هي من المصدر.',
+      english: 'Original picture.',
+      arabic: 'الصورة الأصلية.',
     ),
     Anime4kMode.a => appText(
       context,
-      english: 'Restore + upscale. The best all-rounder for most anime.',
-      arabic: 'ترميم للصورة، مع التكبير عند الحاجة. مناسب لأغلب الأنميات.',
+      english: 'Restores detail and upscales when needed.',
+      arabic: 'ترميم الصورة وتكبيرها عند الحاجة.',
     ),
     Anime4kMode.b => appText(
       context,
-      english: 'Softer restore. Kinder to compressed or noisy sources.',
-      arabic: 'ترميم أخف. ألطف مع المصادر المضغوطة أو المشوّشة.',
+      english: 'Gentle restoration for compressed or noisy video.',
+      arabic: 'ترميم أخف للفيديو المضغوط أو المشوّش.',
     ),
     Anime4kMode.c => appText(
       context,
-      english: 'Denoise while upscaling, for sources already clean.',
-      arabic: 'إزالة تشويش مع التكبير، للمصادر النظيفة أصلًا.',
+      english: 'Reduces noise while upscaling.',
+      arabic: 'تقليل التشويش أثناء التكبير.',
     ),
     Anime4kMode.aa => appText(
       context,
-      english: 'Mode A may add a restore after upscaling, depending on model size and display resolution.',
-      arabic:
-          'ترميم A. قد تُضاف تمريرة بعد التكبير، حسب حجم النموذج ودقة العرض.',
+      english: 'Mode A may restore again after upscaling, depending on model size and resolution.',
+      arabic: 'قد يتكرر ترميم A بعد التكبير حسب حجم النموذج ودقة العرض.',
     ),
     Anime4kMode.bb => appText(
       context,
-      english: 'A second soft restore may follow upscaling, depending on model size and display resolution.',
-      arabic:
-          'ترميم أخف. قد تُضاف تمريرة بعد التكبير، حسب حجم النموذج ودقة العرض.',
+      english: 'Mode B may restore again after upscaling, depending on model size and resolution.',
+      arabic: 'قد يتكرر ترميم B بعد التكبير حسب حجم النموذج ودقة العرض.',
     ),
     Anime4kMode.ca => appText(
       context,

@@ -222,7 +222,7 @@ class _AnimeWitcherCommentsScreenState
     final confirmed = await showConfirmDialog(
       context,
       title: 'حذف التعليق؟',
-      message: 'هل أنت متأكد من حذف هذا التعليق؟',
+      message: 'لا يمكن التراجع عن حذف التعليق.',
       confirmLabel: 'حذف',
     );
     if (!confirmed || !mounted) return;
@@ -252,7 +252,7 @@ class _AnimeWitcherCommentsScreenState
     final confirmed = await showConfirmDialog(
       context,
       title: 'منع الردود؟',
-      message: 'هل أنت متأكد من منع الردود على هذا التعليق؟',
+      message: 'لن يقبل هذا التعليق ردودًا جديدة.',
       confirmLabel: 'منع',
       destructive: false,
     );
@@ -721,16 +721,15 @@ enum _OwnCommentAction { edit, delete, closeReplies }
 String _commentErrorText(Object error) {
   if (error is AnimeWitcherAccountException) {
     return switch (error.code) {
-      'not-signed-in' => 'يجب تسجيل الدخول قبل تنفيذ هذه العملية.',
-      'comment-empty' => 'يرجى إدخال نص.',
+      'not-signed-in' => 'سجّل الدخول أولًا.',
+      'comment-empty' => 'اكتب نصًا.',
       'comment-too-long' => 'الحد الأعلى للنص 500 حرف.',
       'comment-banned' => 'تم حظرك من التعليق.',
-      'comment-account-too-new' =>
-        'يجب أن يمر على إنشاء حسابك 7 أيام قبل أن تتمكن من كتابة التعليقات.',
-      'comment-cooldown' => 'انتظر قليلاً حتى يمكنك التعليق مرة أخرى.',
-      'comment-limit' => 'لقد وصلت للحد الأقصى لعدد التعليقات على هذا المحتوى.',
+      'comment-account-too-new' => 'يمكنك التعليق بعد 7 أيام من إنشاء حسابك.',
+      'comment-cooldown' => 'انتظر قليلًا قبل التعليق مجددًا.',
+      'comment-limit' => 'بلغت حدّ التعليقات على هذا المحتوى.',
       'comments-closed' => 'تم إيقاف التعليقات على هذا المحتوى.',
-      'reviews-closed' => 'تم ايقاف المراجعات علي هذا الأنمي',
+      'reviews-closed' => 'المراجعات مغلقة لهذا الأنمي.',
       'review-exists' => 'لديك مراجعة واحدة فقط على هذا الأنمي.',
       'replies-closed' => 'تم إيقاف الردود على هذا التعليق.',
       'permission-denied' => 'لا يمكن تعديل هذا التعليق.',

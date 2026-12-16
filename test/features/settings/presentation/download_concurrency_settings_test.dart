@@ -19,6 +19,7 @@ import 'package:hive/hive.dart';
 import '../../../support/memory_storage_service.dart';
 import '../../../support/test_fonts.dart';
 import '../../../support/debug_shots.dart';
+import 'settings_navigation.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -70,24 +71,22 @@ void main() {
                 onSurface: Color(0xFFE5E7EB),
               ),
             ),
-            home: const RepaintBoundary(
-              key: ValueKey('settings-download-concurrency'),
-              child: SettingsScreen(),
+            builder: (context, child) => RepaintBoundary(
+              key: const ValueKey('settings-download-concurrency'),
+              child: child!,
             ),
+            home: const SettingsScreen(),
           ),
         ),
       );
       await tester.pumpAndSettle();
-
+      await openSettingsSection(tester, SettingsSection.downloads);
       await tester.dragUntilVisible(
         find.text(downloadConcurrencyTitle()),
         find.byType(Scrollable).first,
         const Offset(0, -400),
       );
-      await tester.drag(
-        find.byType(Scrollable).first,
-        const Offset(0, 96),
-      );
+      await tester.drag(find.byType(Scrollable).first, const Offset(0, 96));
       await tester.pumpAndSettle();
 
       expect(find.text('التنزيلات'), findsWidgets);
@@ -112,7 +111,7 @@ void main() {
 
       concurrencySlider.onChanged!(3);
       await tester.pump();
-      expect(find.text('3 تحميلات في نفس الوقت'), findsOneWidget);
+      expect(find.text('3 حلقات معًا'), findsOneWidget);
       // Slider movement is provisional until Save, like upstream SkyStream.
       expect(storage.getDownloadConcurrency(), 1);
 
@@ -128,10 +127,7 @@ void main() {
         find.byType(Scrollable).first,
         const Offset(0, -240),
       );
-      await tester.drag(
-        find.byType(Scrollable).first,
-        const Offset(0, 96),
-      );
+      await tester.drag(find.byType(Scrollable).first, const Offset(0, 96));
       await tester.pumpAndSettle();
 
       expect(find.text(downloadPartsTitle()), findsOneWidget);
@@ -154,7 +150,13 @@ void main() {
 
       partsSlider.onChanged!(4);
       await tester.pump();
-      expect(find.text('4 اتصالات متوازية'), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.text('4 اتصالات'),
+        ),
+        findsOneWidget,
+      );
       expect(storage.getDownloadParallelParts(), kDownloadPartsAuto);
 
       await tester.tap(find.text('حفظ'));
@@ -210,24 +212,22 @@ void main() {
               onSurface: Color(0xFFE5E7EB),
             ),
           ),
-          home: const RepaintBoundary(
-            key: ValueKey('settings-download-notifications'),
-            child: SettingsScreen(),
+          builder: (context, child) => RepaintBoundary(
+            key: const ValueKey('settings-download-notifications'),
+            child: child!,
           ),
+          home: const SettingsScreen(),
         ),
       ),
     );
     await tester.pumpAndSettle();
-
+    await openSettingsSection(tester, SettingsSection.downloads);
     await tester.dragUntilVisible(
       find.text(downloadNotificationsTitle()),
       find.byType(Scrollable).first,
       const Offset(0, -400),
     );
-    await tester.drag(
-      find.byType(Scrollable).first,
-      const Offset(0, 96),
-    );
+    await tester.drag(find.byType(Scrollable).first, const Offset(0, 96));
     await tester.pumpAndSettle();
 
     expect(

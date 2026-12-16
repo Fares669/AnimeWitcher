@@ -627,7 +627,10 @@ void main() {
       await _tap(t, _posterCard(_secondAnimeName));
       expect(_posterCard(_animeName), findsOneWidget);
       await _tap(t, _action('library-delete-selection'));
-      expect(find.text('حذف العناوين المحددة؟'), findsOneWidget);
+      expect(find.text('حذف هذا العنوان؟'), findsOneWidget);
+      expect(find.text('من «سهرة الأنمي» فقط.'), findsOneWidget);
+      expect(find.textContaining('تنزيلاتك'), findsNothing);
+      await captureArabicSurface(t, _capture, 'custom-lists-remove-title');
       expect(_posterCard(_animeName), findsOneWidget);
       await _tap(
         t,
@@ -650,6 +653,9 @@ void main() {
       await _tap(t, _action('custom-list-actions'));
       await _tap(t, find.text('حذف القائمة'));
       expect(find.text('سهرة الأنمي'), findsWidgets);
+      expect(find.text('لا يمكن التراجع عن الحذف.'), findsOneWidget);
+      expect(find.textContaining('تنزيلاتك'), findsNothing);
+      await captureArabicSurface(t, _capture, 'custom-lists-delete-list');
       await _tap(t, find.text('إلغاء'));
       expect(find.byType(CustomListContentsScreen), findsOneWidget);
       await _tap(t, _action('custom-list-actions'));
@@ -879,7 +885,9 @@ void main() {
       await t.pumpAndSettle();
       expect(find.text('1 selected'), findsOneWidget);
       await _tap(t, _action('library-delete-selection'));
-      expect(find.text('Remove selected titles?'), findsOneWidget);
+      expect(find.text('Remove this title?'), findsOneWidget);
+      expect(find.text('From “$name” only.'), findsOneWidget);
+      expect(find.textContaining('downloads'), findsNothing);
       await _tap(
         t,
         find.descendant(
@@ -893,6 +901,7 @@ void main() {
       await _tap(t, _action('custom-list-actions'));
       await _tap(t, find.text('Delete list'));
       expect(find.text('Delete list?'), findsOneWidget);
+      expect(find.text('You can’t undo this.'), findsOneWidget);
       final saved = fx.container.read(customListsProvider).requireValue.single;
       await fx.container
           .read(customListsProvider.notifier)

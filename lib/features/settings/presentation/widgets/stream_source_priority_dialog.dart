@@ -27,6 +27,10 @@ Future<void> showStreamServerPriorityDialog(
   );
 }
 
+/// Keep presentation labels separate from the stored source preference keys.
+String streamQualityLabel(String entry, {required bool english}) =>
+    entry == 'متعدد' && english ? 'Multiple qualities' : entry;
+
 Future<void> showStreamQualityPriorityDialog(
   BuildContext context,
   WidgetRef ref,
@@ -41,9 +45,7 @@ Future<void> showStreamQualityPriorityDialog(
       english: 'Quality priority',
       arabic: 'أولوية الجودة',
     ),
-    // Localize the label without changing the stored source preference key.
-    label: (entry) =>
-        entry == 'متعدد' && english ? 'Multiple qualities' : entry,
+    label: (entry) => streamQualityLabel(entry, english: english),
     current: normalizeStreamPriority(current, defaultStreamQualityPriority),
     onSave: (order) => container
         .read(generalSettingsProvider.notifier)
@@ -62,9 +64,8 @@ Future<void> _showStreamPriorityDialog(
   title: title,
   instructions: appText(
     context,
-    english: 'Drag a handle or use its menu. Highest priority goes first.',
-    arabic:
-        'اسحب العناصر أو اضغط على مقبضها لترتيب الأولوية من الأعلى إلى الأسفل.',
+    english: 'Drag or tap a handle. Highest priority first.',
+    arabic: 'اسحب المقبض أو اضغط عليه. الأولوية للأعلى.',
   ),
   initialOrder: current,
   label: label,

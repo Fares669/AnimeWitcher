@@ -81,11 +81,7 @@ Future<_Preferences> _open(WidgetTester tester, Size size, double scale) async {
           builder: (context, ref, _) => Scaffold(
             body: ListView(
               children: [
-                SettingsScreen.buildSection(
-                  context,
-                  ref,
-                  SettingsSection.general,
-                ),
+                SettingsScreen.buildSection(context, ref, SettingsSection.home),
               ],
             ),
           ),

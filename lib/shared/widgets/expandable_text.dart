@@ -82,13 +82,7 @@ class _ExpandableTextState extends State<ExpandableText> {
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            AnimatedSize(
-              key: const ValueKey<String>('expandable-text-size-transition'),
-              duration: const Duration(milliseconds: 240),
-              reverseDuration: const Duration(milliseconds: 190),
-              curve: Curves.easeOutCubic,
-              alignment: AlignmentDirectional.topStart,
-              clipBehavior: Clip.hardEdge,
+            ExpandableTextReveal(
               child: Text(
                 widget.text,
                 maxLines: _isExpanded ? null : widget.maxLines,
@@ -117,6 +111,27 @@ class _ExpandableTextState extends State<ExpandableText> {
           ],
         );
       },
+    );
+  }
+}
+
+/// Shared top-anchored reveal for story text and character biographies.
+class ExpandableTextReveal extends StatelessWidget {
+  const ExpandableTextReveal({super.key, required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    if (MediaQuery.disableAnimationsOf(context)) return child;
+    return AnimatedSize(
+      key: const ValueKey<String>('expandable-text-size-transition'),
+      duration: const Duration(milliseconds: 240),
+      reverseDuration: const Duration(milliseconds: 190),
+      curve: Curves.easeOutCubic,
+      alignment: AlignmentDirectional.topStart,
+      clipBehavior: Clip.hardEdge,
+      child: child,
     );
   }
 }

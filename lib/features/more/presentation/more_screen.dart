@@ -11,12 +11,10 @@ import '../../../core/extensions/providers/witanime_provider.dart';
 import '../../../core/navigation/app_layout_style.dart';
 import '../../../core/theme/theme_provider.dart';
 import '../../../shared/widgets/live_previews.dart';
-import '../../manga/reader/manga_reader_settings_screen.dart';
 import '../../../core/account/animewitcher_account_models.dart';
 import '../../settings/presentation/account_screen.dart';
 import '../../settings/presentation/account_ui_helpers.dart';
 import '../../settings/presentation/settings_screen.dart';
-import '../../settings/presentation/widgets/settings_widgets.dart';
 import 'alphabetical_anime_catalog.dart';
 import 'broadcast_schedule_screen.dart';
 import 'coming_soon_screen.dart';
@@ -33,15 +31,7 @@ class MoreScreen extends ConsumerWidget {
   List<MoreDestination> _settingsDestinations(BuildContext context) => [
     for (final section in SettingsSection.values)
       MoreDestination(
-        icon: switch (section) {
-          SettingsSection.general => Icons.tune_rounded,
-          SettingsSection.player => Icons.play_circle_outline_rounded,
-          SettingsSection.reader => Icons.chrome_reader_mode_rounded,
-          SettingsSection.downloads => Icons.download_rounded,
-          SettingsSection.images => Icons.image_outlined,
-          SettingsSection.appData => Icons.storage_rounded,
-          SettingsSection.about => Icons.info_outline_rounded,
-        },
+        icon: section.icon,
         label: section.title(context),
         builder: (_) => _SettingsGroupPane(section: section),
       ),
@@ -498,36 +488,6 @@ class _MoreTile extends StatelessWidget {
   }
 }
 
-/// The reader group as the pane shows it: every reader option under the
-/// group's title, on the card the other settings sit on, where the phone's
-/// list has one row that opens them on a screen of their own.
-class _ReaderGroupInline extends StatelessWidget {
-  const _ReaderGroupInline({required this.title});
-
-  final String title;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
-    return SettingsGroup(
-      title: title,
-      children: [
-        // A Material rather than a coloured box, so the rows' ink shows.
-        Material(
-          key: const ValueKey<String>('settings-reader-inline'),
-          color: settingsTileColor(colors),
-          borderRadius: BorderRadius.circular(14),
-          clipBehavior: Clip.antiAlias,
-          child: const Padding(
-            padding: EdgeInsets.only(bottom: 8),
-            child: MangaReaderSettingsOptions(showReset: true),
-          ),
-        ),
-      ],
-    );
-  }
-}
-
 class _SettingsGroupPane extends ConsumerWidget {
   const _SettingsGroupPane({required this.section});
 
@@ -549,16 +509,14 @@ class _SettingsGroupPane extends ConsumerWidget {
           8,
           MediaQuery.viewPaddingOf(context).bottom + 96,
         ),
-        children: [
-          if (section == SettingsSection.reader)
-            _ReaderGroupInline(title: section.title(context))
-          else
-            SettingsScreen.buildSection(context, ref, section),
-        ],
+        children: [SettingsScreen.buildSection(context, ref, section)],
       ),
     );
 
-    if (section != SettingsSection.general) return Center(child: list);
+    if (section != SettingsSection.home &&
+        section != SettingsSection.appearance) {
+      return Center(child: list);
+    }
     return LayoutBuilder(
       builder: (context, constraints) {
         final showPreviews = constraints.maxWidth >= 900;
@@ -600,7 +558,11 @@ class _HomeSettingsPreview extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) => LivePreviewFrame(
     followTheme: true,
-    caption: 'معاينة مباشرة · الرئيسية',
+    caption: appText(
+      context,
+      english: 'Home preview',
+      arabic: 'معاينة الرئيسية',
+    ),
     child: HomeLayoutPreview(
       layout: effectiveAppLayout(
         stored: ref.watch(appLayoutStyleProvider),

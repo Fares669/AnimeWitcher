@@ -86,7 +86,7 @@ Future<_Preferences> _mount(WidgetTester t, TextDirection direction) async {
                   SettingsScreen.buildSection(
                     context,
                     ref,
-                    SettingsSection.general,
+                    SettingsSection.sources,
                   ),
                 ],
               ),

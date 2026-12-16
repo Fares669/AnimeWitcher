@@ -23,7 +23,8 @@ import '../library_state.dart';
 import 'bookmarks_tab.dart';
 import 'custom_lists_screen.dart';
 
-String _t(BuildContext context, String en, String ar) => ar;
+String _t(BuildContext context, String en, String ar) =>
+    appText(context, english: en, arabic: ar);
 
 enum LibraryPhoneSection { anime, manga, characters }
 
@@ -791,8 +792,8 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
                                     child: Text(
                                       _t(
                                         context,
-                                        'Showing the first 120 matches. Refine your search to see others.',
-                                        'تظهر أول 120 نتيجة. ضيّق البحث للعثور على نتائج أخرى.',
+                                        'First 120 matches. Refine your search for more.',
+                                        'أول 120 نتيجة. حدّد البحث لرؤية غيرها.',
                                       ),
                                       textAlign: TextAlign.center,
                                     ),
@@ -1109,7 +1110,10 @@ class _LibrarySearchEmpty extends StatelessWidget {
           const SizedBox(height: 12),
           OutlinedButton(
             onPressed: onClear,
-            child: const Text('مسح البحث', textAlign: TextAlign.center),
+            child: Text(
+              _t(context, 'Clear search', 'مسح البحث'),
+              textAlign: TextAlign.center,
+            ),
           ),
         ],
       ),
@@ -1126,8 +1130,8 @@ class _LibrarySearchCoverageNotice extends StatelessWidget {
     child: Text(
       _t(
         context,
-        'Other titles may appear after opening a shelf and loading more.',
-        'قد تجد عناوين أخرى بعد فتح إحدى القوائم وتحميل المزيد.',
+        'Open a list to load more titles.',
+        'افتح إحدى القوائم لتحميل المزيد من العناوين.',
       ),
       textAlign: TextAlign.center,
       style: Theme.of(context).textTheme.bodySmall,
@@ -1390,8 +1394,8 @@ class LibraryFilterPanel extends ConsumerWidget {
                               failed
                                   ? _t(
                                       context,
-                                      'Could not save this filter. Choose the setting again to retry.',
-                                      'تعذّر حفظ التصفية. أعد اختيار الإعداد للمحاولة مجددًا.',
+                                      'Could not save the filter. Select it again.',
+                                      'تعذّر حفظ التصفية. اخترها مجددًا.',
                                     )
                                   : _t(
                                       context,

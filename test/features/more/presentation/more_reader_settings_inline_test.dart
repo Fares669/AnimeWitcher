@@ -5,6 +5,7 @@ import 'package:animewitcher/core/providers/anime_data_source_settings_provider.
 import 'package:animewitcher/features/settings/presentation/app_version_provider.dart';
 import 'package:animewitcher/features/settings/presentation/player_settings_provider.dart';
 import 'package:animewitcher/features/manga/reader/manga_reader_settings.dart';
+import 'package:animewitcher/features/manga/reader/manga_reader_settings_screen.dart';
 import 'package:animewitcher/features/manga/reader/manga_reader_settings_provider.dart';
 import 'package:animewitcher/features/more/presentation/more_screen.dart';
 import 'package:animewitcher/features/more/presentation/more_sidebar_shell.dart';
@@ -101,7 +102,7 @@ void main() {
       isA<BroadcastScheduleScreen>(),
     );
 
-    await tester.tap(find.text('القارئ').first);
+    await tester.tap(find.text('قارئ المانجا').first);
     await tester.pumpAndSettle();
 
     // The options themselves, not a row that opens them.
@@ -111,7 +112,7 @@ void main() {
     );
     expect(find.text('وضع القراءة'), findsOneWidget);
     expect(find.text('قص الحواف'), findsOneWidget);
-    expect(find.text('قارئ المانجا'), findsNothing);
+    expect(find.byType(MangaReaderSettingsScreen), findsNothing);
 
     // Changed right there.
     final cropSwitch = find.ancestor(
@@ -148,13 +149,15 @@ void main() {
       find.byType(MoreSidebarShell),
     );
     expect(sidebar.groups[2].items.map((item) => item.label), [
-      'عام',
       'المشغل',
-      'القارئ',
+      'المصادر والسيرفرات',
       'التنزيلات',
-      'الصور',
+      'قارئ المانجا',
+      'المظهر واللغة',
+      'الرئيسية والتنقل',
+      'البوسترات والصور',
       'بيانات التطبيق',
-      'حول',
+      'حول التطبيق والدعم',
     ]);
 
     Future<void> open(String label) async {
@@ -166,7 +169,7 @@ void main() {
 
     // ACCOUNT_START
     verify(0, 0, 0);
-    await open('القارئ');
+    await open('قارئ المانجا');
     expect(
       find.byKey(const ValueKey<String>('settings-reader-inline')),
       findsOneWidget,
@@ -179,12 +182,12 @@ void main() {
     // PLAYER_START
     verify(1, 0, 0);
 
-    await open('الصور');
+    await open('البوسترات والصور');
     expect(find.text('صور الحلقات'), findsOneWidget);
     // ART_START
     verify(1, 1, 0);
 
-    await open('حول');
+    await open('حول التطبيق والدعم');
     expect(find.text('fixture version'), findsOneWidget);
     // ABOUT_START
     verify(1, 1, 1);
@@ -193,7 +196,9 @@ void main() {
     tester,
   ) async {
     await _mountMore(tester, readVersion: (_) async => 'fixture version');
-    await tester.tap(find.text('عام').first);
+    final home = find.text('الرئيسية والتنقل').first;
+    await tester.ensureVisible(home);
+    await tester.tap(home);
     await tester.pumpAndSettle();
 
     expect(find.byType(HomeLayoutPreview), findsOneWidget);

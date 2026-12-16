@@ -64,7 +64,7 @@ Future<_Storage> _open(WidgetTester tester) async {
                 SettingsScreen.buildSection(
                   context,
                   ref,
-                  SettingsSection.general,
+                  SettingsSection.appearance,
                 ),
               ],
             ),

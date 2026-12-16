@@ -34,8 +34,8 @@ Future<void> showHomeSectionCustomizationDialog(
     scrollHeadingInCompactLayout: true,
     instructions: appText(
       context,
-      english: 'Drag or tap a handle to move a section. Use its switch to show or hide it.',
-      arabic: 'اسحب المقبض أو اضغط عليه لترتيب القسم. استخدم المفتاح لإظهاره أو إخفائه.',
+      english: 'Drag or tap a handle to reorder sections.',
+      arabic: 'اسحب المقبض أو اضغط عليه لترتيب الأقسام.',
     ),
     initialOrder: current.arrange(
       defaults,

@@ -181,7 +181,10 @@ Future<List<String>> _showGeneral(WidgetTester t) async {
   final sidebarList = find
       .descendant(of: _sidebar, matching: find.byType(ListView))
       .first;
-  final general = find.descendant(of: sidebarList, matching: find.text('عام'));
+  final general = find.descendant(
+    of: sidebarList,
+    matching: find.text('الرئيسية والتنقل'),
+  );
   final scroll = find
       .descendant(of: sidebarList, matching: find.byType(Scrollable))
       .first;
@@ -207,7 +210,7 @@ void main() {
   });
 
   testWidgets(
-    'F10K-036 General preview resize keeps the current settings row and focus',
+    'F10K-036 Home preview resize keeps the current settings row and focus',
     (t) async {
       final blocked = await _showGeneral(t);
       final row = t.element(_row);
@@ -230,7 +233,7 @@ void main() {
         expanded,
         closeTo(initial, 0.1),
         reason:
-            'Opening the previews moved the General list from ${initial}dp to ${expanded}dp.',
+            'Opening the previews moved the Home list from ${initial}dp to ${expanded}dp.',
       );
       expect(focus.hasPrimaryFocus, isTrue);
       expect(_row.hitTestable(), findsOneWidget);
@@ -246,14 +249,15 @@ void main() {
   );
 
   testWidgets(
-    'F10K-037 General previews are still built only above their pane breakpoint',
+    'F10K-037 Home previews are still built only above their pane breakpoint',
     (t) async {
       final blocked = await _showGeneral(t);
       expect(_previews, findsNothing);
       expect(_position(t).pixels, 0);
       t.view.physicalSize = _wide;
       await t.pumpAndSettle();
-      expect(_previews, findsNWidgets(2));
+      expect(_previews, findsOneWidget);
+      expect(find.byType(SeasonsBarPagePreview), findsNothing);
       expect(_position(t).pixels, 0);
       t.view.physicalSize = _narrow;
       await t.pumpAndSettle();

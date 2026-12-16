@@ -78,7 +78,7 @@ Future<void> _open(WidgetTester tester, Size size, double scale) async {
                 SettingsScreen.buildSection(
                   context,
                   ref,
-                  SettingsSection.general,
+                  SettingsSection.appearance,
                 ),
               ],
             ),

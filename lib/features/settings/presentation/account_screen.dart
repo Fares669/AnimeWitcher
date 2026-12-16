@@ -203,8 +203,8 @@ class _AnimeWitcherAccountScreenState
             child: _ErrorBanner(
               message: appText(
                 context,
-                english: 'Account sync is not configured in this build. Add the AnimeWitcher Firebase values through build secrets.',
-                arabic: 'مزامنة الحساب غير مهيأة في هذه النسخة. أضف إعدادات Firebase الخاصة بـ AnimeWitcher من أسرار البناء.',
+                english: 'Account sync is unavailable in this build.',
+                arabic: 'مزامنة الحساب غير متاحة في هذه النسخة.',
               ),
             ),
           ),
@@ -232,8 +232,8 @@ class _AnimeWitcherAccountScreenState
               Text(
                 appText(
                   context,
-                  english: 'Keep your anime progress with you',
-                  arabic: 'خلي تقدمك وقوائمك معك دائمًا',
+                  english: 'Account sync',
+                  arabic: 'مزامنة الحساب',
                 ),
                 textAlign: TextAlign.center,
                 style: Theme.of(context).textTheme.headlineSmall
@@ -243,8 +243,8 @@ class _AnimeWitcherAccountScreenState
               Text(
                 appText(
                   context,
-                  english: 'Sync watched episodes, resume positions, and all AnimeWitcher lists across devices.',
-                  arabic: 'زامن الحلقات المشاهدة ومكان إكمال الحلقة وكل قوائم AnimeWitcher بين أجهزتك.',
+                  english: 'Sync watch progress and lists across devices.',
+                  arabic: 'زامن تقدّم المشاهدة وقوائمك بين أجهزتك.',
                 ),
                 textAlign: TextAlign.center,
                 style: Theme.of(context).textTheme.bodyMedium
@@ -671,11 +671,6 @@ class _AnimeWitcherAccountScreenState
             english: 'Edit profile',
             arabic: 'تعديل الملف الشخصي',
           ),
-          subtitle: appText(
-            context,
-            english: 'Picture, cover, name, bio, country, and birth year',
-            arabic: 'الصورة والغلاف والاسم والنبذة والدولة وسنة الميلاد',
-          ),
           onTap: busy ? null : () => _openProfileEditor(profile),
         ),
         SettingsTile(
@@ -695,21 +690,11 @@ class _AnimeWitcherAccountScreenState
         SettingsTile(
           icon: Icons.chat_bubble_outline_rounded,
           title: appText(context, english: 'My comments', arabic: 'تعليقاتي'),
-          subtitle: appText(
-            context,
-            english: 'Edit, delete, or disable replies',
-            arabic: 'تعديل التعليقات أو حذفها أو منع الردود',
-          ),
           onTap: busy ? null : _openMyComments,
         ),
         SettingsTile(
           icon: Icons.rate_review_outlined,
           title: appText(context, english: 'My reviews', arabic: 'مراجعاتي'),
-          subtitle: appText(
-            context,
-            english: 'Edit, delete, or disable replies on your reviews',
-            arabic: 'تعديل المراجعات أو حذفها أو منع الردود',
-          ),
           onTap: busy ? null : _openMyReviews,
         ),
         if (hasPassword) ...[
@@ -740,17 +725,13 @@ class _AnimeWitcherAccountScreenState
               english: 'Confirm your current password first',
               arabic: 'أكد كلمة المرور الحالية أولًا',
             ),
+            subtitleIsDescription: true,
             onTap: busy ? null : () => _openPasswordEditor(profile),
           ),
         ],
         SettingsTile(
           icon: Icons.logout_rounded,
           title: appText(context, english: 'Sign out', arabic: 'تسجيل الخروج'),
-          subtitle: appText(
-            context,
-            english: 'Local data will stay on this device',
-            arabic: 'ستبقى البيانات المحلية محفوظة على هذا الجهاز',
-          ),
           isLast: true,
           onTap: busy ? null : () => _signOut(profile),
         ),
@@ -986,8 +967,9 @@ class _AnimeWitcherAccountScreenState
               Text(
                 appText(
                   dialogContext,
-                  english: 'AnimeWitcher will receive a permanent deletion request. You will be signed out immediately.',
-                  arabic: 'سيتلقى AnimeWitcher طلب حذف نهائي للحساب، وسيتم تسجيل خروجك فورًا.',
+                  english:
+                      'This requests permanent deletion and signs you out now.',
+                  arabic: 'سنطلب حذف الحساب نهائيًا ونسجّل خروجك فورًا.',
                 ),
               ),
             ],
@@ -1277,13 +1259,19 @@ class _AccountSignOutDialogState extends State<_AccountSignOutDialog> {
     canPop: !_pending,
     child: AlertDialog(
       scrollable: true,
-      title: const Text('تسجيل الخروج؟'),
+      title: Text(
+        appText(context, english: 'Sign out?', arabic: 'تسجيل الخروج؟'),
+      ),
       content: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          const Text(
-            'ستبقى البيانات المزامنة في AnimeWitcher والبيانات المحلية على هذا الجهاز.',
+          Text(
+            appText(
+              context,
+              english: 'Your local data stays on this device.',
+              arabic: 'تبقى بياناتك المحلية على هذا الجهاز.',
+            ),
           ),
           if (_error case final error?) ...[
             const SizedBox(height: 12),
@@ -1294,11 +1282,19 @@ class _AccountSignOutDialogState extends State<_AccountSignOutDialog> {
       actions: [
         TextButton(
           onPressed: _pending ? null : () => _answerAccountDialog(context),
-          child: const Text('إلغاء'),
+          child: Text(appText(context, english: 'Cancel', arabic: 'إلغاء')),
         ),
         FilledButton(
           onPressed: _pending ? null : _confirm,
-          child: Text(_pending ? 'جارٍ تسجيل الخروج…' : 'خروج'),
+          child: Text(
+            _pending
+                ? appText(
+                    context,
+                    english: 'Signing out…',
+                    arabic: 'جارٍ تسجيل الخروج…',
+                  )
+                : appText(context, english: 'Sign out', arabic: 'خروج'),
+          ),
         ),
       ],
     ),

@@ -368,7 +368,7 @@ void main() {
       expect(heading.top, greaterThanOrEqualTo(24));
       expect(heading.bottom, lessThanOrEqualTo(bar.bottom));
       expect(
-        t.getRect(_in(find.textContaining('تُحفظ هذه الخيارات'))).top,
+        t.getRect(_in(find.text('ظهور الملف الشخصي'))).top,
         greaterThanOrEqualTo(bar.bottom),
       );
     });

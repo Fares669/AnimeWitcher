@@ -23,6 +23,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../../../support/memory_storage_service.dart';
+import 'settings_navigation.dart';
 
 class _MemoryTokenStorage extends SecureTokenStorage {
   _MemoryTokenStorage(super.fallback);
@@ -102,6 +103,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      await openSettingsSection(tester, SettingsSection.sources);
 
       final providerTile = find.byKey(
         const ValueKey('settings-active-anime-provider'),
@@ -143,13 +145,23 @@ void main() {
       Switch latestSwitch(Finder tile) => tester.widget(
         find.descendant(of: tile, matching: find.byType(Switch)),
       );
-      expect(latestSwitch(nativeSwitch).value, isTrue);
-      expect(latestSwitch(nativeSwitch).onChanged, isNull);
+
+      // Native Home manages its own sections. Only external catalogs expose
+      // secondary latest-episode switches in Sources.
+      expect(nativeSwitch, findsNothing);
+      expect(witSwitch, findsNothing);
+      final externalChip = find.widgetWithText(ChoiceChip, 'Anime3rb');
+      await tester.tap(externalChip);
+      await tester.pumpAndSettle();
+      final externalSwitch = find.widgetWithText(
+        ListTile,
+        'أحدث الحلقات (Anime3rb)',
+      );
+      expect(latestSwitch(externalSwitch).value, isTrue);
+      expect(latestSwitch(externalSwitch).onChanged, isNull);
       expect(latestSwitch(witSwitch).value, isFalse);
       expect(latestSwitch(witSwitch).onChanged, isNotNull);
-      final general = find.byWidgetPredicate(
-        (widget) => widget is SettingsGroup && widget.title == 'عام',
-      );
+      final general = find.byType(SettingsGroup);
       final initialGeneral = tester.widget<SettingsGroup>(general);
       final initialNativeSwitch = latestSwitch(nativeSwitch);
       Future<void> tapVisible(Finder target) async {
@@ -211,6 +223,10 @@ void main() {
         container.read(activeProviderProvider),
         isA<AnimeWitcherNativeProvider>(),
       );
+      expect(nativeSwitch, findsNothing);
+      expect(witSwitch, findsNothing);
+      await tapVisible(externalChip);
+      await tester.pumpAndSettle();
       expect(latestSwitch(witSwitch).value, isTrue);
       expect(latestSwitch(witSwitch).onChanged, isNotNull);
       expect(

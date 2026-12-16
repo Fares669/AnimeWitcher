@@ -200,6 +200,7 @@ class _ContinueWatchingCardState extends ConsumerState<ContinueWatchingCard> {
     if (_showingActions || _isOpening) return;
     _showingActions = true;
     final title = _displayTitle(item);
+    final queue = AppLocalizations.of(context)!.continueWatching;
     final route = ModalRoute.of(context);
     final owner = ResumeHistoryOwner(ref);
     try {
@@ -241,8 +242,16 @@ class _ContinueWatchingCardState extends ConsumerState<ContinueWatchingCard> {
                     color: Theme.of(sheetContext).colorScheme.error,
                   ),
                   title: Text(
-                    'إزالة من مواصلة المشاهدة',
-                    semanticsLabel: 'إزالة $title من مواصلة المشاهدة',
+                    appText(
+                      sheetContext,
+                      english: 'Remove from $queue',
+                      arabic: 'حذف من $queue',
+                    ),
+                    semanticsLabel: appText(
+                      sheetContext,
+                      english: 'Remove $title from $queue',
+                      arabic: 'حذف $title من $queue',
+                    ),
                     style: TextStyle(
                       color: Theme.of(sheetContext).colorScheme.error,
                     ),
@@ -272,12 +281,22 @@ class _ContinueWatchingCardState extends ConsumerState<ContinueWatchingCard> {
       try {
         await notifier.removeForItem(item);
         if (mounted && owner.current && (route?.isCurrent ?? true)) {
-          notifications.showSuccess('تمت إزالة $title من مواصلة المشاهدة');
+          notifications.showSuccess(
+            appText(
+              context,
+              english: 'Removed $title from $queue',
+              arabic: 'تم حذف $title من $queue',
+            ),
+          );
         }
       } catch (_) {
         if (mounted && owner.current && (route?.isCurrent ?? true)) {
           notifications.showError(
-            'تعذّرت الإزالة من مواصلة المشاهدة. حاول مجددًا.',
+            appText(
+              context,
+              english: 'Could not remove from $queue. Try again.',
+              arabic: 'تعذّر الحذف من $queue. حاول مجددًا.',
+            ),
           );
         }
       }

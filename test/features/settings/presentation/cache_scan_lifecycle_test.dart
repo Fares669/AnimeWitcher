@@ -78,7 +78,7 @@ Future<void> _beginClear(WidgetTester tester, _ScanStorage storage) async {
   await tester.pumpAndSettle();
   final confirm = find.descendant(
     of: find.byType(AlertDialog),
-    matching: find.text('مسح الذاكرة المؤقتة'),
+    matching: find.text(_clearCache),
   );
   expect(confirm, findsOneWidget);
   await tester.tap(confirm);
@@ -87,12 +87,12 @@ Future<void> _beginClear(WidgetTester tester, _ScanStorage storage) async {
 }
 
 const _appData = 'بيانات التطبيق';
-const _images = 'الصور';
-const _about = 'حول';
+const _images = 'البوسترات والصور';
+const _about = 'حول التطبيق والدعم';
 const _calculating = 'جارٍ الحساب…';
-const _clearCache = 'مسح ذاكرة الصور والفيديو المؤقتة';
+const _clearCache = 'مسح الملفات المؤقتة';
 
-Finder _size(String size) => find.textContaining(' • $size');
+Finder _size(String size) => find.text(size);
 
 void main() {
   testWidgets('Arabic App Data pane shares only pending cache-size scans', (

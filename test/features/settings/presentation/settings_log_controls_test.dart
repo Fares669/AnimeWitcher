@@ -8,6 +8,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../../../support/memory_storage_service.dart';
+import 'settings_navigation.dart';
 
 void main() {
   testWidgets('settings omit app logs, download logs and the FPS meter', (
@@ -37,21 +38,24 @@ void main() {
     );
     expect(find.text('App diagnostic log'), findsNothing);
     expect(find.text('سجل التطبيق'), findsNothing);
-    // General and Downloads are lazily mounted. Walk the settings list
-    // and confirm the two retained interface switches are still reachable.
+
     var sawBlur = false;
     var sawAnimation = false;
-    for (var i = 0; i < 50; i++) {
-      sawBlur |= find.byKey(const ValueKey('settings-interface-blur'))
-          .evaluate().isNotEmpty;
-      sawAnimation |= find.byKey(
-        const ValueKey('settings-card-flight-animations'),
-      ).evaluate().isNotEmpty;
+    for (final section in SettingsSection.values) {
+      await openSettingsSection(tester, section);
+      sawBlur |= find
+          .byKey(const ValueKey('settings-interface-blur'))
+          .evaluate()
+          .isNotEmpty;
+      sawAnimation |= find
+          .byKey(const ValueKey('settings-card-flight-animations'))
+          .evaluate()
+          .isNotEmpty;
       expect(find.byKey(const ValueKey('settings-display-fps')), findsNothing);
       expect(find.text('عداد الإطارات (FPS)'), findsNothing);
       expect(find.text('سجل التنزيلات (Log)'), findsNothing);
       expect(find.text('سجل التطبيق'), findsNothing);
-      await tester.drag(find.byType(Scrollable).first, const Offset(0, -250));
+      await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
     }
     expect(sawBlur, isTrue);

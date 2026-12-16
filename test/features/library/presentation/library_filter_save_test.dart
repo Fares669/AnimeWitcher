@@ -38,7 +38,7 @@ part 'library_shelf_access_cases.dart';
 const _sort = 'library_shelves_sort';
 const _hidden = 'library_shelves_hidden';
 const _hideEmpty = 'library_shelves_hide_empty';
-const _error = 'تعذّر حفظ التصفية. أعد اختيار الإعداد للمحاولة مجددًا.';
+const _error = 'تعذّر حفظ التصفية. اخترها مجددًا.';
 const _saving = 'جارٍ حفظ التصفية…';
 const _frame = ValueKey('filter-preview');
 const _phone = Size(390, 844);

@@ -259,7 +259,7 @@ class _FirstRunSetupScreenState extends ConsumerState<FirstRunSetupScreen> {
       description: switch (step) {
         _Step.appearance => 'ألوان التطبيق ومكان قائمة التنقل.',
         _Step.player => 'تحسين الصورة وتخطي المقدمة والخاتمة.',
-        _Step.account => 'اختياري: سجّل الدخول لحفظ مكتبتك وسجل مشاهدتك.',
+        _Step.account => 'تسجيل الدخول اختياري لمزامنة المكتبة وسجل المشاهدة.',
       },
       onBack: index == 0 ? null : () => _goTo(steps[index - 1]),
       onNext: isLast ? _finish : () => _goTo(steps[index + 1]),
@@ -312,7 +312,7 @@ class _FirstRunSetupScreenState extends ConsumerState<FirstRunSetupScreen> {
                 ),
               ),
               subtitle: Text(
-                'وإلا تبقى فصولها الجديدة في الرئيسية مع الأنمي.',
+                'بدونه تظهر الفصول الجديدة في الرئيسية.',
                 style: TextStyle(color: Colors.white.withValues(alpha: 0.55)),
               ),
               value: _mangaTab,
@@ -324,7 +324,7 @@ class _FirstRunSetupScreenState extends ConsumerState<FirstRunSetupScreen> {
           _SwitchTile(
             value: _anime4k,
             title: 'Anime4K · تحسين الصورة',
-            subtitle: 'يرفع جودة الأنمي أثناء التشغيل. يحتاج كرت شاشة جيد، ويُنزَّل مرة واحدة.',
+            subtitle: 'يتطلّب تنزيلًا لمرة واحدة ومعالج رسوميات مناسبًا.',
             onChanged: (value) => setState(() => _anime4k = value),
           ),
           if (_anime4k)
@@ -357,7 +357,7 @@ class _FirstRunSetupScreenState extends ConsumerState<FirstRunSetupScreen> {
           _SwitchTile(
             value: _skipSegments,
             title: 'تخطي المقدمة والخاتمة',
-            subtitle: 'يظهر زر للتخطي عند بدء المقدمة أو الخاتمة.',
+            subtitle: 'يعرض زر التخطي عند بدء كل منهما.',
             onChanged: (value) => setState(() => _skipSegments = value),
           ),
           // The automatic versions only mean something once skipping is on.
@@ -391,7 +391,7 @@ class _FirstRunSetupScreenState extends ConsumerState<FirstRunSetupScreen> {
           Text(
             switch (_filler) {
               FillerBehaviour.off => 'تُشغّل حلقات الفلر كغيرها.',
-              FillerBehaviour.note => 'تظهر ملاحظة على بطاقة الحلقة التالية مع الانتقال إلى ما بعدها.',
+              FillerBehaviour.note => 'يعرض تنبيهًا وخيار تخطي حلقة الفلر.',
               FillerBehaviour.skip => 'يستمر التشغيل من حلقة القصة التالية.',
             },
             style: TextStyle(
@@ -404,7 +404,7 @@ class _FirstRunSetupScreenState extends ConsumerState<FirstRunSetupScreen> {
           if (!AnimeWitcherAccountConfig.firebaseConfigured)
             Text(
               key: const ValueKey<String>('setup-account-unavailable'),
-              'تسجيل الدخول غير متاح في هذه النسخة من التطبيق: بُنيت بدون مفتاح خدمة الحساب. النسخ من GitHub فيها تسجيل الدخول.',
+              'تسجيل الدخول غير متاح في هذه النسخة. استخدم نسخة GitHub لتسجيل الدخول.',
               style: TextStyle(
                 color: Colors.white.withValues(alpha: 0.7),
                 height: 1.5,
@@ -434,7 +434,7 @@ class _FirstRunSetupScreenState extends ConsumerState<FirstRunSetupScreen> {
               ),
             ),
             Text(
-              'يمكنك التخطي والتسجيل لاحقًا من الإعدادات.',
+              'يمكنك تسجيل الدخول لاحقًا من الإعدادات.',
               textAlign: TextAlign.center,
               style: TextStyle(
                 color: Colors.white.withValues(alpha: 0.55),
@@ -452,7 +452,7 @@ class _FirstRunSetupScreenState extends ConsumerState<FirstRunSetupScreen> {
       caption: 'معاينة مباشرة',
       designSize: phoneHome ? LivePreviewFrame.phoneSize : null,
       note: step == _Step.player && _skipSegments && _skipIntro
-          ? 'مع التخطي التلقائي لا يظهر زر: تبدأ الحلقة بعد المقدمة مباشرة.'
+          ? 'تبدأ الحلقة بعد المقدمة دون إظهار زر التخطي.'
           : null,
       child: AnimatedSwitcher(
         duration: reducedMotion

@@ -224,25 +224,6 @@ class _AnimeWitcherPrivacySettingsScreenState
           bottom: LayoutConstants.spacingMd + (_hasChanges ? 0 : insets.bottom),
         ),
         children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(
-              LayoutConstants.spacingLg,
-              LayoutConstants.spacingMd,
-              LayoutConstants.spacingLg,
-              LayoutConstants.spacingSm,
-            ),
-            child: Text(
-              appText(
-                context,
-                english: 'These choices are saved to your AnimeWitcher profile. Turning a visibility option off keeps that part of your profile private.',
-                arabic: 'تُحفظ هذه الخيارات في ملف AnimeWitcher. إيقاف خيار الظهور يجعل هذا الجزء من ملفك خاصًا.',
-              ),
-              textAlign: TextAlign.right,
-              style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                color: Theme.of(context).colorScheme.onSurfaceVariant,
-              ),
-            ),
-          ),
           SettingsGroup(
             title: appText(
               context,
@@ -257,12 +238,6 @@ class _AnimeWitcherPrivacySettingsScreenState
                   english: 'Show my favorites to users',
                   arabic: 'إظهار مفضلتي للمستخدمين',
                 ),
-                subtitle: appText(
-                  context,
-                  english:
-                      'Allow other AnimeWitcher users to view your favorites',
-                  arabic: 'السماح لمستخدمي AnimeWitcher بعرض مفضلتك',
-                ),
                 value: _settings.showFavoritesToUsers,
                 enabled: !_saving,
                 onChanged: (value) =>
@@ -275,12 +250,6 @@ class _AnimeWitcherPrivacySettingsScreenState
                   english: 'Show my comments to users',
                   arabic: 'إظهار تعليقاتي للمستخدمين',
                 ),
-                subtitle: appText(
-                  context,
-                  english:
-                      'Let other users view your comments from your profile',
-                  arabic: 'السماح للمستخدمين بعرض تعليقاتك من ملفك',
-                ),
                 value: _settings.showCommentsToUsers,
                 enabled: !_saving,
                 onChanged: (value) =>
@@ -292,11 +261,6 @@ class _AnimeWitcherPrivacySettingsScreenState
                   context,
                   english: 'Show my reviews to users',
                   arabic: 'إظهار مراجعاتي للمستخدمين',
-                ),
-                subtitle: appText(
-                  context,
-                  english: 'Let other users view your published reviews',
-                  arabic: 'السماح للمستخدمين بعرض مراجعاتك المنشورة',
                 ),
                 value: _settings.showReviewsToUsers,
                 enabled: !_saving,
@@ -323,8 +287,8 @@ class _AnimeWitcherPrivacySettingsScreenState
                 ),
                 subtitle: appText(
                   context,
-                  english: 'Filters titles tagged Ecchi from catalog results. Your library and history are kept.',
-                  arabic: 'يخفي الأعمال ذات وسم إيتشي من نتائج الكتالوج، مع الاحتفاظ بمكتبتك وسجلك.',
+                  english: 'Hide titles tagged Ecchi in the catalog',
+                  arabic: 'من نتائج الكتالوج',
                 ),
                 value: _settings.hideEcchiAnime,
                 enabled: !_saving,
@@ -391,7 +355,7 @@ class _PreferenceTile extends StatelessWidget {
   const _PreferenceTile({
     required this.icon,
     required this.title,
-    required this.subtitle,
+    this.subtitle,
     required this.value,
     required this.enabled,
     required this.onChanged,
@@ -400,7 +364,7 @@ class _PreferenceTile extends StatelessWidget {
 
   final IconData icon;
   final String title;
-  final String subtitle;
+  final String? subtitle;
   final bool value;
   final bool enabled;
   final bool isLast;

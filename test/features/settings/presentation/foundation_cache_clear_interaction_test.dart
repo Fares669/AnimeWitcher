@@ -54,9 +54,12 @@ class _Toasts extends NotificationService {
   }) => errors.add(message);
 }
 
-const _clear = 'مسح الذاكرة المؤقتة';
-const _tile = 'مسح ذاكرة الصور والفيديو المؤقتة';
-Finder _size(String value) => find.textContaining(' • $value');
+final _clear = find.descendant(
+  of: find.byType(AlertDialog),
+  matching: find.text(_tile),
+);
+const _tile = 'مسح الملفات المؤقتة';
+Finder _size(String value) => find.text(value);
 
 Future<(_Storage, _Toasts)> _open(
   WidgetTester tester, {
@@ -116,7 +119,7 @@ void main() {
     (t) async {
       final (storage, _) = await _open(t);
       final held = storage.gate = Completer<void>();
-      final position = t.getCenter(find.text(_clear));
+      final position = t.getCenter(_clear);
       await t.tapAt(position);
       await t.tapAt(position);
       await t.pumpAndSettle();
@@ -132,9 +135,9 @@ void main() {
     (t) async {
       final (storage, _) = await _open(t);
       final held = storage.gate = Completer<void>();
-      await t.tap(find.text(_clear));
+      await t.tap(_clear);
       await t.pumpAndSettle();
-      expect(find.text('جارٍ مسح الذاكرة المؤقتة…'), findsOneWidget);
+      expect(find.text('جارٍ مسح الملفات المؤقتة…'), findsOneWidget);
       expect(find.byType(AlertDialog), findsNothing);
       final tile = t.widget<ListTile>(
         find.ancestor(of: find.text(_tile), matching: find.byType(ListTile)),
@@ -142,7 +145,7 @@ void main() {
       expect(tile.onTap, isNull);
       held.complete();
       await t.pumpAndSettle();
-      expect(find.text('جارٍ مسح الذاكرة المؤقتة…'), findsNothing);
+      expect(find.text('جارٍ مسح الملفات المؤقتة…'), findsNothing);
     },
   );
 
@@ -151,14 +154,14 @@ void main() {
     (t) async {
       final (storage, toasts) = await _open(t);
       final held = storage.gate = Completer<void>();
-      await t.tap(find.text(_clear));
+      await t.tap(_clear);
       await t.pump();
       held.completeError(
         const FileSystemException('fixture denied', '/fixture/private-path'),
       );
       await t.pumpAndSettle();
       expect(
-        find.text('تعذّر مسح الذاكرة المؤقتة. جرّب مرة ثانية.'),
+        find.text('تعذّر مسح الملفات المؤقتة. حاول مرة أخرى.'),
         findsOneWidget,
       );
       expect(
@@ -169,7 +172,7 @@ void main() {
       storage.gate = null;
       await t.tap(find.text(_tile));
       await t.pumpAndSettle();
-      await t.tap(find.text(_clear));
+      await t.tap(_clear);
       await t.pumpAndSettle();
       expect(storage.clears, 2);
       expect(_size('0 B').hitTestable(), findsOneWidget);
@@ -186,6 +189,7 @@ void main() {
     expect(storage.scans, 1);
     expect(toasts.successes, isEmpty);
     expect(_size('4.0 KB').hitTestable(), findsOneWidget);
+    expect(t.widget<Text>(_size('4.0 KB')).textDirection, TextDirection.ltr);
   });
 
   testWidgets(
@@ -194,7 +198,7 @@ void main() {
       await _open(t, size: const Size(580, 300), scale: 2);
       expect(t.takeException(), isNull);
       expect(find.text('إلغاء').hitTestable(), findsOneWidget);
-      expect(find.text(_clear).hitTestable(), findsOneWidget);
+      expect(_clear.hitTestable(), findsOneWidget);
     },
   );
 
@@ -203,7 +207,7 @@ void main() {
     (t) async {
       final (storage, toasts) = await _open(t);
       expect(storage.scans, 1);
-      await t.tap(find.text(_clear));
+      await t.tap(_clear);
       await t.pumpAndSettle();
       expect(_size('0 B').hitTestable(), findsOneWidget);
       expect(storage.scans, 2);

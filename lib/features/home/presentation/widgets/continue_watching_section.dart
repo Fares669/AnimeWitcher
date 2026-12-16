@@ -13,6 +13,7 @@ import 'package:animewitcher/core/domain/entity/multimedia_item.dart'
 import 'package:animewitcher/core/utils/responsive_breakpoints.dart';
 import 'package:animewitcher/core/extensions/extension_manager.dart';
 import 'package:animewitcher/core/utils/layout_constants.dart';
+import 'package:animewitcher/core/utils/localized_text.dart';
 
 import 'package:animewitcher/features/home/presentation/widgets/continue_watching_card.dart';
 import 'package:animewitcher/features/home/presentation/widgets/home_section_header.dart';
@@ -107,6 +108,7 @@ class _ContinueWatchingSectionState
   Future<void> _clearContinueWatching() async {
     if (_clearing) return;
     final l10n = AppLocalizations.of(context)!;
+    final queue = l10n.continueWatching;
     final route = ModalRoute.of(context);
     final source = ref.read(activeProviderProvider)?.packageName;
     final owner = ResumeHistoryOwner(ref);
@@ -115,9 +117,17 @@ class _ContinueWatchingSectionState
     try {
       final confirmed = await showConfirmDialog(
         context,
-        title: 'مسح قائمة مواصلة المشاهدة',
-        subject: l10n.continueWatching,
-        message: 'ستُزال عناصر هذه القائمة فقط. آخر المشاهدات تبقى محفوظة.',
+        title: appText(
+          context,
+          english: 'Clear this list?',
+          arabic: 'مسح القائمة؟',
+        ),
+        subject: queue,
+        message: appText(
+          context,
+          english: 'This keeps your watch history.',
+          arabic: 'لن يُمسح سجل المشاهدة.',
+        ),
         confirmLabel: l10n.clearAll,
         cancelLabel: l10n.cancel,
       );
@@ -128,7 +138,11 @@ class _ContinueWatchingSectionState
       if (widget.items.any((entry) => !works.contains(_identity(entry)))) {
         if (route?.isCurrent ?? true) {
           notifications.showError(
-            'تغيّرت قائمة مواصلة المشاهدة. راجعها ثم أعد المحاولة.',
+            appText(
+              context,
+              english: '$queue changed. Review it and try again.',
+              arabic: 'تغيّرت قائمة «$queue». راجعها وحاول مجددًا.',
+            ),
           );
         }
         return;
@@ -138,12 +152,22 @@ class _ContinueWatchingSectionState
       try {
         await notifier.clearAllFor(source);
         if (mounted && owner.current && (route?.isCurrent ?? true)) {
-          notifications.showSuccess('تم مسح قائمة مواصلة المشاهدة');
+          notifications.showSuccess(
+            appText(
+              context,
+              english: '$queue cleared',
+              arabic: 'تم مسح «$queue»',
+            ),
+          );
         }
       } catch (_) {
         if (mounted && owner.current && (route?.isCurrent ?? true)) {
           notifications.showError(
-            'تعذّر مسح قائمة مواصلة المشاهدة. حاول مجددًا.',
+            appText(
+              context,
+              english: 'Could not clear $queue. Try again.',
+              arabic: 'تعذّر مسح «$queue». حاول مجددًا.',
+            ),
           );
         }
       }
@@ -204,10 +228,24 @@ class _ContinueWatchingSectionState
               label: Semantics(
                 liveRegion: _saving,
                 child: Text(
-                  _saving ? 'جارٍ المسح…' : clear,
+                  _saving
+                      ? appText(
+                          context,
+                          english: 'Clearing…',
+                          arabic: 'جارٍ المسح…',
+                        )
+                      : clear,
                   semanticsLabel: _saving
-                      ? 'جارٍ مسح قائمة ${widget.title}'
-                      : '$clear، ${widget.title}',
+                      ? appText(
+                          context,
+                          english: 'Clearing ${widget.title}',
+                          arabic: 'جارٍ مسح قائمة ${widget.title}',
+                        )
+                      : appText(
+                          context,
+                          english: '$clear, ${widget.title}',
+                          arabic: '$clear، ${widget.title}',
+                        ),
                 ),
               ),
             ),

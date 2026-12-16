@@ -32,8 +32,8 @@ Future<void> showTaskbarCustomizationDialog(
     scrollHeadingInCompactLayout: true,
     instructions: appText(
       context,
-      english: 'Drag a handle or use its menu. Keep at least one tab visible.',
-      arabic: 'اسحب العناصر لتغيير ترتيبها، أو اضغط على مقبضها. اترك عنصرًا واحدًا ظاهرًا على الأقل.',
+      english: 'Drag or tap a handle. Keep one or more tabs visible.',
+      arabic: 'اسحب المقبض أو اضغط عليه. أبقِ تبويبًا واحدًا على الأقل.',
     ),
     initialOrder: order,
     label: (destination) => destination.label(l10n),

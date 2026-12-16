@@ -146,7 +146,7 @@ void main() {
       final prefs = await _open(t, _Editor.quality);
       final initialCopy = <Object?>[
         _visible('Quality priority'),
-        _visible('Drag a handle or use its menu. Highest priority goes first.'),
+        _visible('Drag or tap a handle. Highest priority first.'),
         _buttonText(t, _cancel()),
         _buttonText(t, _save),
       ];
@@ -280,7 +280,7 @@ void main() {
     final labels = [
       _visible('Customize navigation'),
       _visible('Last visible tab'),
-      _visible('Drag a handle or use its menu. Keep at least one tab visible.'),
+      _visible('Drag or tap a handle. Keep one or more tabs visible.'),
       _buttonText(t, _cancel()),
       _buttonText(t, _save),
     ];

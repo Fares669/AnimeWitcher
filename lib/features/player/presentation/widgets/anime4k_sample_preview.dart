@@ -320,25 +320,26 @@ class _Anime4kSamplePreviewState extends State<Anime4kSamplePreview> {
               )
             : appText(
                 context,
-                english: 'No shaders are installed here. Download them or select their folder to preview.',
-                arabic: 'المعروض هو الأصل. نزّل شيدرات Anime4K أو اختر مجلدًا يحتوي عليها للمعاينة.',
+                english: 'Showing the original. Download Anime4K shaders or select their folder.',
+                arabic:
+                    'تظهر الصورة الأصلية. نزّل شيدرات Anime4K أو اختر مجلدها.',
               ),
       _SampleState.unavailable =>
         _failure == UpscalingPreviewUnavailable.unsupported
             ? appText(
                 context,
-                english: 'Shader preview is unavailable on this renderer. Showing the original.',
-                arabic: 'معاينة الشيدرات غير مدعومة على هذا الجهاز. المعروض هو الأصل.',
+                english: 'Preview unavailable on this renderer. Showing the original.',
+                arabic: 'المعاينة غير مدعومة. تظهر الصورة الأصلية.',
               )
             : appText(
                 context,
-                english: 'Could not render the shaders. Showing the original.',
-                arabic: 'تعذّر تطبيق الشيدرات على العينة. المعروض هو الأصل.',
+                english: 'Preview failed. Showing the original.',
+                arabic: 'تعذّرت المعاينة. تظهر الصورة الأصلية.',
               ),
       _SampleState.enhanced => appText(
         context,
-        english: 'Drag the divider to see the effect on the lines.',
-        arabic: 'اسحب الفاصل لترى أثر المعالجة على الخطوط.',
+        english: 'Drag the divider to compare.',
+        arabic: 'اسحب الفاصل للمقارنة.',
       ),
     };
     final label = widget.engine == UpscalingEngine.off

@@ -34,9 +34,7 @@ final _secondCard = find.byKey(const ValueKey<String>('fixture:story'));
 final _filter = find.byKey(const ValueKey<String>('library-filter'));
 final _editFilters = find.widgetWithText(OutlinedButton, 'تعديل التصفية');
 final _noResults = find.byKey(const ValueKey<String>('library-search-empty'));
-final _coverage = find.text(
-  'قد تجد عناوين أخرى بعد فتح إحدى القوائم وتحميل المزيد.',
-);
+final _coverage = find.text('افتح إحدى القوائم لتحميل المزيد من العناوين.');
 
 class _EmptyRevision extends AccountDataRevision {
   @override

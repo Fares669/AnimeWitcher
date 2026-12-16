@@ -1015,7 +1015,7 @@ void main() {
       await tester.sendKeyEvent(LogicalKeyboardKey.select);
       await tester.pumpAndSettle();
       expect(sheet, findsOneWidget);
-      expect(find.text('تُترك الصورة كما هي من المصدر.'), findsOneWidget);
+      expect(find.text('الصورة الأصلية.'), findsOneWidget);
       await tester.pump(const Duration(seconds: 4));
       expect(visibility.last, isTrue);
       await tester.sendKeyEvent(LogicalKeyboardKey.escape);

@@ -6,34 +6,38 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 /// Display names shared by the reader's quick panel and full settings.
-String mangaReaderNavigationLayoutName(int value) => switch (value) {
-  1 => 'حرف L',
-  2 => 'مثل كيندل',
-  3 => 'الحواف',
-  4 => 'يمين ويسار',
-  5 => 'معطل',
-  _ => 'الافتراضي',
-};
+String mangaReaderNavigationLayoutName(int value, {bool english = false}) =>
+    switch (value) {
+      1 => english ? 'L shape' : 'حرف L',
+      2 => english ? 'Kindle-style' : 'مثل كيندل',
+      3 => english ? 'Edges' : 'الحواف',
+      4 => english ? 'Left and right' : 'يمين ويسار',
+      5 => english ? 'Disabled' : 'معطل',
+      _ => english ? 'Default' : 'الافتراضي',
+    };
 
-String mangaReaderTapInversionName(int value) => switch (value) {
-  1 => 'أفقي',
-  2 => 'عمودي',
-  3 => 'كلاهما',
-  _ => 'بدون',
-};
+String mangaReaderTapInversionName(int value, {bool english = false}) =>
+    switch (value) {
+      1 => english ? 'Horizontal' : 'أفقي',
+      2 => english ? 'Vertical' : 'عمودي',
+      3 => english ? 'Both' : 'كلاهما',
+      _ => english ? 'None' : 'بدون',
+    };
 
-String mangaReaderZoomStartName(int value) => switch (value) {
-  1 => 'اليمين',
-  2 => 'الوسط',
-  _ => 'اليسار',
-};
+String mangaReaderZoomStartName(int value, {bool english = false}) =>
+    switch (value) {
+      1 => english ? 'Right' : 'اليمين',
+      2 => english ? 'Center' : 'الوسط',
+      _ => english ? 'Left' : 'اليسار',
+    };
 
-String mangaReaderHideSensitivityName(int value) => switch (value) {
-  0 => 'حساسية عالية جدًا',
-  2 => 'حساسية متوسطة',
-  3 => 'حساسية منخفضة',
-  _ => 'حساسية عالية',
-};
+String mangaReaderHideSensitivityName(int value, {bool english = false}) =>
+    switch (value) {
+      0 => english ? 'Very high' : 'حساسية عالية جدًا',
+      2 => english ? 'Medium' : 'حساسية متوسطة',
+      3 => english ? 'Low' : 'حساسية منخفضة',
+      _ => english ? 'High' : 'حساسية عالية',
+    };
 
 enum MangaReaderMode {
   vertical,

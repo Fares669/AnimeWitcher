@@ -67,7 +67,7 @@ Future<MemoryStorageService> _open(
                   SettingsScreen.buildSection(
                     context,
                     ref,
-                    SettingsSection.general,
+                    SettingsSection.appearance,
                   ),
                 ],
               ),

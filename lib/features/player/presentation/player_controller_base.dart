@@ -1905,8 +1905,8 @@ class PlayerController extends Notifier<PlayerState> {
             _manualSelectionPending = false;
             _revertToPreviousStream(
               _playerText(
-                english: 'Selected source is not playable. Reverting back to previous source.',
-                arabic: 'المصدر المحدد غير قابل للتشغيل. جارٍ الرجوع إلى المصدر السابق.',
+                english: 'Source unavailable. Returning to the previous one.',
+                arabic: 'تعذّر تشغيل المصدر. جارٍ الرجوع للسابق.',
               ),
             );
           } else {
@@ -1937,8 +1937,8 @@ class PlayerController extends Notifier<PlayerState> {
             SourceAttemptStatus.failed,
           );
           _revertMessage = _playerText(
-            english: 'Current source stopped unexpectedly. Trying next available source...',
-            arabic: 'توقف المصدر الحالي بشكل غير متوقع. جارٍ تجربة المصدر التالي المتاح...',
+            english: 'Source stopped. Trying the next one…',
+            arabic: 'توقف المصدر. جارٍ تجربة المصدر التالي…',
           );
           unawaited(_retryNextStream(sourceSessionId: state.sourceSessionId));
         }
@@ -2281,8 +2281,8 @@ class PlayerController extends Notifier<PlayerState> {
       _resetBufferWatchdog();
       _resetMidPlaybackReconnect();
       _revertMessage = _playerText(
-        english: 'This source stopped responding after the seek. Trying the next one…',
-        arabic: 'توقف هذا المصدر عن الاستجابة بعد التقديم. جارٍ تجربة المصدر التالي…',
+        english: 'Source stalled after seeking. Trying the next one…',
+        arabic: 'توقف المصدر بعد التقديم. جارٍ تجربة التالي…',
       );
       unawaited(_retryNextStream(sourceSessionId: state.sourceSessionId));
     }
@@ -2522,8 +2522,8 @@ class PlayerController extends Notifier<PlayerState> {
           SourceAttemptStatus.failed,
         );
         _revertMessage = _playerText(
-          english: 'Current source stopped unexpectedly. Trying next available source...',
-          arabic: 'توقف المصدر الحالي بشكل غير متوقع. جارٍ تجربة المصدر التالي المتاح...',
+          english: 'Source stopped. Trying the next one…',
+          arabic: 'توقف المصدر. جارٍ تجربة المصدر التالي…',
         );
         _retryNextStream(sourceSessionId: state.sourceSessionId);
       }
@@ -2602,8 +2602,8 @@ class PlayerController extends Notifier<PlayerState> {
     if (state.currentStream == null) return;
     _markSourceAttempt(state.currentStreamIndex, SourceAttemptStatus.failed);
     _revertMessage = _playerText(
-      english: 'Current source stopped unexpectedly. Trying next available source...',
-      arabic: 'توقف المصدر الحالي بشكل غير متوقع. جارٍ تجربة المصدر التالي المتاح...',
+      english: 'Source stopped. Trying the next one…',
+      arabic: 'توقف المصدر. جارٍ تجربة المصدر التالي…',
     );
     unawaited(_retryNextStream(sourceSessionId: state.sourceSessionId));
   }
@@ -3216,8 +3216,8 @@ class PlayerController extends Notifier<PlayerState> {
       errorMessage: _playerText(
         english: problem.message,
         arabic:
-            'الملف المحفوظ قائمة تشغيل أو صفحة ويب وليس فيديو كاملاً يمكن تشغيله دون إنترنت. '
-            'أعد تنزيل الحلقة من مصدر فيديو مباشر. لم يُحذف الملف المحفوظ.',
+            'الملف قائمة تشغيل أو صفحة ويب، وليس فيديو. '
+            'للمشاهدة دون إنترنت، أعد تنزيل الحلقة من مصدر فيديو مباشر.',
       ),
     );
     _enterAllSourcesFailedPhase();
@@ -4225,8 +4225,8 @@ class PlayerController extends Notifier<PlayerState> {
         // silently to the previously playing source instead.
         _revertToPreviousStream(
           _playerText(
-            english: 'Selected source is not playable. Reverting back to previous source.',
-            arabic: 'المصدر المحدد غير قابل للتشغيل. جارٍ الرجوع إلى المصدر السابق.',
+            english: 'Source unavailable. Returning to the previous one.',
+            arabic: 'تعذّر تشغيل المصدر. جارٍ الرجوع للسابق.',
           ),
         );
         return;
@@ -4382,8 +4382,8 @@ class PlayerController extends Notifier<PlayerState> {
       } else {
         _revertToPreviousStream(
           _playerText(
-            english: 'Could not switch to selected source. Reverting back to previous source.',
-            arabic: 'تعذر التبديل إلى المصدر المحدد. جارٍ الرجوع إلى المصدر السابق.',
+            english: 'Could not switch sources. Returning to the previous one.',
+            arabic: 'تعذّر تبديل المصدر. جارٍ الرجوع للسابق.',
           ),
         );
       }

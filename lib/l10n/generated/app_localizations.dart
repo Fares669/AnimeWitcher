@@ -509,7 +509,7 @@ abstract class AppLocalizations {
   /// No description provided for @continueWatching.
   ///
   /// In ar, this message translates to:
-  /// **'مواصلة المشاهدة'**
+  /// **'أكمل المشاهدة'**
   String get continueWatching;
 
   /// No description provided for @noInternetConnection.
@@ -569,7 +569,7 @@ abstract class AppLocalizations {
   /// No description provided for @pressSearchOrEnter.
   ///
   /// In ar, this message translates to:
-  /// **'اضغط على مفتاح البحث أو الإدخال للبدء'**
+  /// **'اضغط على بحث أو Enter'**
   String get pressSearchOrEnter;
 
   /// No description provided for @noResultsFound.
@@ -671,7 +671,7 @@ abstract class AppLocalizations {
   /// No description provided for @confirmDeleteAllEpisodes.
   ///
   /// In ar, this message translates to:
-  /// **'هل أنت متأكد أنك تريد حذف جميع الحلقات الـ {count} من \"{title}\" وملفاتها؟'**
+  /// **'حذف جميع الحلقات الـ {count} من «{title}» وملفاتها؟'**
   String confirmDeleteAllEpisodes(int count, String title);
 
   /// No description provided for @deleteAll.
@@ -749,7 +749,7 @@ abstract class AppLocalizations {
   /// No description provided for @confirmDeleteDownload.
   ///
   /// In ar, this message translates to:
-  /// **'هل أنت متأكد أنك تريد حذف هذا التنزيل وملفه؟'**
+  /// **'حذف هذا التنزيل وملفه؟'**
   String get confirmDeleteDownload;
 
   /// No description provided for @libraryEmpty.
@@ -815,7 +815,7 @@ abstract class AppLocalizations {
   /// No description provided for @factoryResetSubtitle.
   ///
   /// In ar, this message translates to:
-  /// **'حذف جميع البيانات والإعدادات والإضافات'**
+  /// **'مسح بيانات التطبيق من هذا الجهاز وتسجيل خروجك'**
   String get factoryResetSubtitle;
 
   /// No description provided for @developerOptionsSubtitle.
@@ -947,7 +947,7 @@ abstract class AppLocalizations {
   /// No description provided for @factoryResetDialogContent.
   ///
   /// In ar, this message translates to:
-  /// **'سيؤدي هذا إلى حذف كل شيء: المفضلات والسجل والإعدادات وجميع الإضافات. لا يمكن التراجع عن هذا الإجراء.'**
+  /// **'يمسح بيانات التطبيق من هذا الجهاز ويسجّل خروجك. لا يمكن التراجع.'**
   String get factoryResetDialogContent;
 
   /// No description provided for @selectLanguage.
@@ -971,7 +971,7 @@ abstract class AppLocalizations {
   /// No description provided for @videoAlreadyDownloadedPrompt.
   ///
   /// In ar, this message translates to:
-  /// **'هذا الفيديو تم تنزيله بالفعل. ماذا تريد أن تفعل؟'**
+  /// **'هذا الفيديو منزّل بالفعل.'**
   String get videoAlreadyDownloadedPrompt;
 
   /// No description provided for @playNow.
@@ -989,7 +989,7 @@ abstract class AppLocalizations {
   /// No description provided for @deleteDownloadConfirmation.
   ///
   /// In ar, this message translates to:
-  /// **'هل أنت متأكد أنك تريد حذف هذا الملف؟ لا يمكن التراجع عن هذا الإجراء.'**
+  /// **'حذف هذا الملف؟ لا يمكن التراجع عن ذلك.'**
   String get deleteDownloadConfirmation;
 
   /// No description provided for @no.
@@ -1331,7 +1331,7 @@ abstract class AppLocalizations {
   /// No description provided for @fileSaveLocationNotification.
   ///
   /// In ar, this message translates to:
-  /// **'سيتم حفظ الملف في مجلد التنزيلات الخاص بك.'**
+  /// **'سيُحفظ الملف في مجلد التنزيلات.'**
   String get fileSaveLocationNotification;
 
   /// No description provided for @resumingPlayback.
@@ -1541,7 +1541,7 @@ abstract class AppLocalizations {
   /// No description provided for @playerNotDetected.
   ///
   /// In ar, this message translates to:
-  /// **'لم يتم اكتشاف {playerName}. جارٍ بدء المشغل الداخلي.'**
+  /// **'لم نجد {playerName}. جارٍ فتح المشغل الداخلي.'**
   String playerNotDetected(String playerName);
 
   /// No description provided for @seasonWithEpisodes.
@@ -2231,31 +2231,31 @@ abstract class AppLocalizations {
   /// No description provided for @clearCache.
   ///
   /// In ar, this message translates to:
-  /// **'مسح ذاكرة الصور والفيديو المؤقتة'**
+  /// **'مسح الملفات المؤقتة'**
   String get clearCache;
 
   /// No description provided for @clearCacheSubtitle.
   ///
   /// In ar, this message translates to:
-  /// **'تحرير مساحة التخزين المستخدمة للصور وملفات الفيديو المؤقتة'**
+  /// **'الصور ومقاطع الفيديو المخزّنة مؤقتًا'**
   String get clearCacheSubtitle;
 
   /// No description provided for @clearCacheDialogTitle.
   ///
   /// In ar, this message translates to:
-  /// **'مسح الذاكرة المؤقتة؟'**
+  /// **'مسح الملفات المؤقتة؟'**
   String get clearCacheDialogTitle;
 
   /// No description provided for @clearCacheDialogContent.
   ///
   /// In ar, this message translates to:
-  /// **'سيؤدي هذا إلى حذف الصور وملفات الفيديو المؤقتة. لن تتأثر إعداداتك أو سجل المشاهدة أو الإضافات.'**
+  /// **'ستُحذف الصور ومقاطع الفيديو المخزّنة مؤقتًا.'**
   String get clearCacheDialogContent;
 
   /// No description provided for @clearCacheNow.
   ///
   /// In ar, this message translates to:
-  /// **'مسح الذاكرة المؤقتة'**
+  /// **'مسح الملفات المؤقتة'**
   String get clearCacheNow;
 
   /// No description provided for @cacheCleared.
@@ -2309,7 +2309,7 @@ abstract class AppLocalizations {
   /// No description provided for @playerControlsSubtitle.
   ///
   /// In ar, this message translates to:
-  /// **'إظهار أزرار التحكم في المشغل أو إخفاؤها'**
+  /// **'إظهار الأزرار أو إخفاؤها'**
   String get playerControlsSubtitle;
 
   /// No description provided for @relatedAnime.

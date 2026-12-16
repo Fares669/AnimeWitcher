@@ -74,8 +74,7 @@ class Anime3rbAccountSection extends ConsumerWidget {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               const Text(
-                'بعد إتمام الدخول أو التسجيل في موقع Anime3rb، أدخل '
-                'سلسلة كوكيز الجلسة للتحقق من الحساب وتفعيل مزامنة المكتبة والتقييم والتعليقات.',
+                'بعد تسجيل الدخول إلى Anime3rb، أدخل ملفات تعريف الارتباط لربط حسابك.',
               ),
               const SizedBox(height: 12),
               TextField(
@@ -388,7 +387,7 @@ class Anime3rbAccountSection extends ConsumerWidget {
               SettingsTile(
                 icon: Icons.login_rounded,
                 title: 'تسجيل الدخول إلى Anime3rb',
-                subtitle: 'مزامنة المكتبة والتقييمات والتعليقات ومتابعة المشاهدة',
+                subtitle: 'مزامنة المكتبة والتقييمات والتعليقات وتقدّم المشاهدة',
                 onTap: () => _startOfficialAuth(
                   context,
                   ref,
@@ -460,8 +459,8 @@ class Anime3rbAccountSection extends ConsumerWidget {
               icon: Icons.sync_rounded,
               title: 'مزامنة مكتبة وتقييمات Anime3rb',
               subtitle: profile.watchingProgress.isNotEmpty
-                  ? 'يتضمن متابعة المشاهدة (${profile.watchingProgress.length} أعمال)'
-                  : 'تحديث القوائم الخمس والتقييمات من الخادم',
+                  ? 'يشمل «أكمل المشاهدة» (${profile.watchingProgress.length})'
+                  : 'تحديث القوائم والتقييمات',
               onTap: () async {
                 await ref
                     .read(anime3rbLibraryServiceProvider)

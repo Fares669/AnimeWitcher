@@ -252,11 +252,6 @@ class CustomListsScreen extends ConsumerWidget {
                   english: 'No custom lists yet',
                   arabic: 'ما عندك قوائم مخصصة',
                 ),
-                description: appText(
-                  context,
-                  english: 'Collect the anime you like.',
-                  arabic: 'اجمع الأنميات اللي تحبها.',
-                ),
                 action: FilledButton.icon(
                   key: const ValueKey('custom-list-create'),
                   onPressed: () => _editList(context, ref, scope),
@@ -411,8 +406,8 @@ class _CustomListContentsScreenState
       subject: list.name,
       description: appText(
         context,
-        english: 'Only this custom list will be deleted. Your library and downloads will stay as they are.',
-        arabic: 'تُحذف القائمة المخصصة فقط، وتبقى مكتبتك وتنزيلاتك كما هي.',
+        english: 'You can’t undo this.',
+        arabic: 'لا يمكن التراجع عن الحذف.',
       ),
       confirm: _deleteListLabel(context),
     );
@@ -582,8 +577,8 @@ class _CustomListContentsScreenState
                   ),
                   description: appText(
                     context,
-                    english: 'Find anime to add to this list.',
-                    arabic: 'ابحث عن أنمي وأضفه إلى القائمة.',
+                    english: 'Tap “Add anime” to search.',
+                    arabic: 'اضغط على «إضافة أنمي» للبحث.',
                   ),
                 ),
                 itemCount: list.items.length,

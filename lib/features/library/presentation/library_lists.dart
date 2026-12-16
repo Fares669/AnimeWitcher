@@ -12,6 +12,7 @@ import 'package:flutter/material.dart';
 import '../../../core/domain/entity/multimedia_item.dart';
 import '../../../core/storage/library_category.dart';
 import '../../../core/storage/storage_service.dart';
+import '../../../core/utils/localized_text.dart';
 import '../../../shared/widgets/underline_segment_tabs.dart';
 import 'history_provider.dart';
 import 'library_media_kind.dart';
@@ -140,6 +141,17 @@ String libraryCategoryLabel(
   LibraryCategory category,
   LibraryMediaKind kind,
 ) {
+  if (appUsesEnglish(context)) {
+    final manga = kind == LibraryMediaKind.manga;
+    return switch (category) {
+      LibraryCategory.favorite => 'Favorites',
+      LibraryCategory.watching => manga ? 'Reading now' : 'Watching',
+      LibraryCategory.continueLater => 'Continue later',
+      LibraryCategory.planToWatch => manga ? 'Plan to read' : 'Plan to watch',
+      LibraryCategory.completed => manga ? 'Finished reading' : 'Watched',
+      LibraryCategory.notInterested => 'Not interested',
+    };
+  }
   if (kind == LibraryMediaKind.manga) {
     return switch (category) {
       LibraryCategory.favorite => 'المفضلة',
@@ -174,21 +186,35 @@ String libraryRecentLabel(
   BuildContext context, [
   LibraryMediaKind kind = LibraryMediaKind.anime,
 ]) => switch (kind) {
-  LibraryMediaKind.anime => 'آخر المشاهدات',
-  LibraryMediaKind.manga => 'آخر القراءة',
+  LibraryMediaKind.anime => appText(
+    context,
+    english: 'Recently watched',
+    arabic: 'آخر المشاهدات',
+  ),
+  LibraryMediaKind.manga => appText(
+    context,
+    english: 'Recently read',
+    arabic: 'آخر القراءة',
+  ),
 };
 
 const IconData libraryRecentIcon = Icons.history_rounded;
 
 /// "الشخصيات المفضلة", the favourite characters that moved here from the
 /// More page.
-String libraryCharactersLabel(BuildContext context) => 'الشخصيات المفضلة';
+String libraryCharactersLabel(BuildContext context) => appText(
+  context,
+  english: 'Favorite characters',
+  arabic: 'الشخصيات المفضلة',
+);
 
-String libraryKindLabel(BuildContext context, LibraryMediaKind kind) =>
-    switch (kind) {
-      LibraryMediaKind.anime => 'أنمي',
-      LibraryMediaKind.manga => 'مانجا',
-    };
+String libraryKindLabel(
+  BuildContext context,
+  LibraryMediaKind kind,
+) => switch (kind) {
+  LibraryMediaKind.anime => appText(context, english: 'Anime', arabic: 'أنمي'),
+  LibraryMediaKind.manga => appText(context, english: 'Manga', arabic: 'مانجا'),
+};
 
 /// Both anime ("آخر المشاهدات") and manga ("آخر القراءة") have synced recent
 /// history in AnimeWitcher (`last_watched` and `last_watched_manga`).

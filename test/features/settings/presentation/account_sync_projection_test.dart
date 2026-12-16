@@ -41,7 +41,7 @@ const _changePassword = 'تغيير كلمة المرور';
 const _signOut = 'تسجيل الخروج';
 const _firstName = 'قارئ محلي';
 const _nextName = 'قارئ جديد';
-const _registered = 'خلي تقدمك وقوائمك معك دائمًا';
+const _registered = 'مزامنة الحساب';
 const _bell = ValueKey('account-notifications-button');
 
 class _NoCredentials extends SecureTokenStorage {

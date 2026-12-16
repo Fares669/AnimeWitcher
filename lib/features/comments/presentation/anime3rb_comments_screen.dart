@@ -439,7 +439,7 @@ class _Anime3rbCommentsScreenState
       context: context,
       builder: (dialogContext) => AlertDialog(
         title: const Text('حذف التعليق'),
-        content: const Text('هل أنت متأكد من حذف هذا التعليق؟'),
+        content: const Text('لا يمكن التراجع عن حذف التعليق.'),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(dialogContext).pop(false),

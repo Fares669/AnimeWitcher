@@ -285,12 +285,8 @@ class _Anime4kDialogState extends ConsumerState<Anime4kDialog> {
               Text(
                 appText(
                   context,
-                  english:
-                      'Restores and upscales anime on the GPU while it '
-                      'plays. Works with the built-in player only.',
-                  arabic:
-                      'يحسّن الصورة ويكبّرها على كرت الشاشة أثناء التشغيل. '
-                      'يعمل مع المشغّل المدمج فقط.',
+                  english: 'Enhance video in the built-in player only.',
+                  arabic: 'تحسين الصورة في المشغّل المدمج فقط.',
                 ),
                 style: theme.textTheme.bodySmall?.copyWith(
                   color: colors.onSurfaceVariant,
@@ -570,13 +566,11 @@ class _Anime4kDialogState extends ConsumerState<Anime4kDialog> {
                   appText(
                     context,
                     english: phone
-                        ? 'On phones, start with S. Each step up roughly doubles '
-                              'GPU work and can increase heat and battery use.'
-                        : 'Each step up roughly doubles the work the GPU does.',
+                        ? 'Start with S. Higher settings can increase heat and battery use.'
+                        : 'Higher settings use more GPU power.',
                     arabic: phone
-                        ? 'على الهاتف ابدأ بحجم S. كل درجة أعلى تضاعف تقريبًا '
-                              'عمل الـGPU وقد تزيد الحرارة واستهلاك البطارية.'
-                        : 'كل درجة أعلى تضاعف تقريبًا الحِمل على كرت الشاشة.',
+                        ? 'ابدأ بـ S. قد تزيد الدرجات الأعلى الحرارة واستهلاك البطارية.'
+                        : 'الدرجات الأعلى تستهلك قدرة أكبر من معالج الرسوميات.',
                   ),
                   style: theme.textTheme.bodySmall?.copyWith(
                     color: colors.onSurfaceVariant,

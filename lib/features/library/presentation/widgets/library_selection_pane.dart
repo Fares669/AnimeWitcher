@@ -177,10 +177,8 @@ class _LibrarySelectionPaneState<Owner extends Object>
       notices.showError(
         appText(
           context,
-          english:
-              'Some titles could not be removed from $scope. Review the selection and try again.',
-          arabic:
-              'تعذّر حذف بعض العناوين من $scope. راجع التحديد وحاول مجددًا.',
+          english: 'Could not remove some titles from $scope. Try again.',
+          arabic: 'تعذّر حذف بعض العناوين من $scope. حاول مجددًا.',
         ),
       );
     } else if (result.removed > 0) {
@@ -199,7 +197,7 @@ class _LibrarySelectionPaneState<Owner extends Object>
         appText(
           context,
           english: 'Those titles are no longer in $scope.',
-          arabic: 'العناوين المحددة لم تعد موجودة في $scope.',
+          arabic: 'لم تعد هذه العناوين في $scope.',
         ),
       );
     }
@@ -219,6 +217,7 @@ class _LibrarySelectionPaneState<Owner extends Object>
     ];
     if (targets.length != ids.length) return;
     final remove = widget.onRemove;
+    final single = targets.length == 1;
     final l10n = AppLocalizations.of(context);
     setState(() => _busy = true);
     try {
@@ -226,16 +225,20 @@ class _LibrarySelectionPaneState<Owner extends Object>
         context,
         title: appText(
           context,
-          english: 'Remove selected titles?',
-          arabic: 'حذف العناوين المحددة؟',
+          english: single ? 'Remove this title?' : 'Remove selected titles?',
+          arabic: single ? 'حذف هذا العنوان؟' : 'حذف العناوين المحددة؟',
         ),
-        subject: targets.length == 1 ? targets.single.title : scope,
+        subject: single
+            ? targets.single.title
+            : appText(
+                context,
+                english: 'Selected titles: ${targets.length}',
+                arabic: 'عدد العناوين: ${targets.length}',
+              ),
         message: appText(
           context,
-          english:
-              'Remove ${targets.length} from «$scope» only. Your downloads will stay as they are.',
-          arabic:
-              'سيتم حذف ${targets.length} من «$scope» فقط. تبقى تنزيلاتك كما هي.',
+          english: 'From “$scope” only.',
+          arabic: 'من «$scope» فقط.',
         ),
         confirmLabel: l10n?.delete ?? 'حذف',
         cancelLabel: l10n?.cancel ?? 'إلغاء',

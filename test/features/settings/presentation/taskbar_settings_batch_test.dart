@@ -93,7 +93,7 @@ Future<ProviderContainer> _open(WidgetTester t, _Box box) async {
               child: SettingsScreen.buildSection(
                 context,
                 ref,
-                SettingsSection.general,
+                SettingsSection.home,
               ),
             ),
           ),

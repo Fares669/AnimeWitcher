@@ -129,7 +129,7 @@ void main() {
         await tester.tap(_createMode);
         await tester.pump();
         expect(_fields, findsNWidgets(2));
-        expect(find.textContaining('مزامنة الحساب غير مهيأة'), findsOneWidget);
+        expect(find.textContaining('مزامنة الحساب غير متاحة'), findsOneWidget);
 
         await tester.enterText(_fields.at(0), 'local@example.test');
         await tester.enterText(_fields.at(1), 'fixture-password');

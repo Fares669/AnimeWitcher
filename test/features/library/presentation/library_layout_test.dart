@@ -899,7 +899,7 @@ void main() {
       expect(find.text('لا توجد نتائج في العناصر المحمّلة'), findsOneWidget);
       expect(find.text('لا توجد نتائج'), findsNothing);
       final coverage = find.text(
-        'قد تجد عناوين أخرى بعد فتح إحدى القوائم وتحميل المزيد.',
+        'افتح إحدى القوائم لتحميل المزيد من العناوين.',
       );
       expect(coverage, findsOneWidget);
       await searchFor(t, 'Frieren');

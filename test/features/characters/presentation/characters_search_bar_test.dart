@@ -256,6 +256,56 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('popular characters never fetches the signed-in favorites list', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(320, 720);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final storage = MemoryStorageService();
+    final source = _SlowCharacterSearch(storage);
+    final service = _FavoriteFixture(storage);
+    const heading = 'الشخصيات الأكثر شعبية';
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          storageServiceProvider.overrideWithValue(storage),
+          animeWitcherAccountControllerProvider.overrideWith(
+            _FavoriteProfile.new,
+          ),
+          animeWitcherAccountServiceProvider.overrideWithValue(service),
+          activeProviderProvider.overrideWithValue(source),
+        ],
+        child: MaterialApp(
+          locale: const Locale('ar'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(context)
+                .copyWith(textScaler: TextScaler.linear(2)),
+            child: child!,
+          ),
+          home: const CharactersScreen.popular(title: heading),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final context = tester.element(find.byType(CharactersScreen));
+    final scope = ProviderScope.containerOf(context, listen: false);
+    scope.read(accountDataRevisionProvider.notifier).bump();
+    await tester.pumpAndSettle();
+    expect(service.requests, 0);
+    expect(source.catalogPages, [0]);
+    expect(source.queries, isEmpty);
+    expect(
+      tester
+          .renderObject<RenderParagraph>(find.text(heading))
+          .didExceedMaxLines,
+      isFalse,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('Favorite Characters skips a held page after sign-out', (
     tester,
   ) async {

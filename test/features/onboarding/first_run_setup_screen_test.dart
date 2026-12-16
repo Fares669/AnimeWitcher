@@ -356,7 +356,10 @@ void main() {
     // Automatic: no button — the real player shows none — and a note
     // under the preview says why.
     expect(find.byType(SkipPill), findsNothing);
-    expect(find.textContaining('مع التخطي التلقائي'), findsOneWidget);
+    expect(
+      find.text('تبدأ الحلقة بعد المقدمة دون إظهار زر التخطي.'),
+      findsOneWidget,
+    );
     expect(tester.takeException(), isNull);
   });
 

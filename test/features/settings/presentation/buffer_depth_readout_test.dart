@@ -72,6 +72,8 @@ String _rowValue(WidgetTester tester) => tester
     .singleWhere((text) => text != _title);
 
 Future<void> _open(WidgetTester tester) async {
+  await Scrollable.ensureVisible(tester.element(_bufferTile), alignment: .5);
+  await tester.pumpAndSettle();
   await tester.tap(_bufferTile.hitTestable());
   await tester.pumpAndSettle();
   expect(_valueLabel.hitTestable(), findsOneWidget);

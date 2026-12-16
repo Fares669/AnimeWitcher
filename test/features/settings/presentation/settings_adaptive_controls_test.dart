@@ -14,6 +14,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../../../support/memory_storage_service.dart';
+import 'settings_navigation.dart';
 
 class _Preferences extends MemoryStorageService {
   @override
@@ -80,14 +81,15 @@ Future<ProviderContainer> _open(WidgetTester t, {double scale = 1}) async {
   return container;
 }
 
+Finder get _settingsScroll => find
+    .descendant(
+      of: find.byType(SettingsScreen),
+      matching: find.byType(Scrollable),
+    )
+    .first;
+
 Future<void> _reach(WidgetTester t, Finder row) async {
-  final scroll = find
-      .descendant(
-        of: find.byType(SettingsScreen),
-        matching: find.byType(Scrollable),
-      )
-      .first;
-  await t.scrollUntilVisible(row, 380, scrollable: scroll);
+  await t.scrollUntilVisible(row, 380, scrollable: _settingsScroll);
   await Scrollable.ensureVisible(t.element(row), alignment: .5);
   await t.pumpAndSettle();
 }
@@ -102,57 +104,86 @@ void main() {
     await font.load();
   });
 
-  testWidgets('General is a heading for navigating the actual settings route', (
-    t,
-  ) async {
-    await _open(t);
-    expect(
-      t
-          .getSemantics(find.text('عام').first)
-          .getSemanticsData()
-          .flagsCollection
-          .isHeader,
-      isTrue,
-    );
-  });
+  testWidgets(
+    'Categories have headings for navigating the actual settings route',
+    (t) async {
+      await _open(t);
+      expect(
+        t
+            .getSemantics(find.text('المشاهدة والقراءة').first)
+            .getSemanticsData()
+            .flagsCollection
+            .isHeader,
+        isTrue,
+      );
+    },
+  );
 
   testWidgets('the complete chosen server order stays visible at 200 percent', (
     t,
   ) async {
     final container = await _open(t, scale: 2);
+    const order = ['KF', 'PD', 'SF', 'MF', 'GF', 'ST'];
+    await container
+        .read(generalSettingsProvider.notifier)
+        .setStreamServerPriority(order);
+    await openSettingsSection(t, SettingsSection.sources);
     final row = find.byKey(const ValueKey('settings-server-priority'));
     await _reach(t, row);
-    final value = container
-        .read(generalSettingsProvider)
-        .streamServerPriority
-        .join(' ← ');
-    final text = find.descendant(of: row, matching: find.text(value));
-    final p = t.renderObject<RenderParagraph>(text);
+    final value = order.join(' ← ');
+    final displayValue = order.map((entry) => '\u2068$entry\u2069').join(' · ');
+    final text = find.descendant(of: row, matching: find.text(displayValue));
+    expect(text.hitTestable(), findsOneWidget);
+    expect(t.getSemantics(text).label, contains(value));
+    // Text wraps the RichText in a Semantics node for the spoken order.
+    final richText = find.descendant(of: text, matching: find.byType(RichText));
+    final p = t.renderObject<RenderParagraph>(richText);
     expect(p.didExceedMaxLines, isFalse, reason: value);
+    final viewport = t.getRect(_settingsScroll).inflate(.01);
+    Rect? previous;
+    for (final entry in order) {
+      final start = displayValue.indexOf(entry);
+      final boxes = p.getBoxesForSelection(
+        TextSelection(baseOffset: start, extentOffset: start + entry.length),
+      );
+      expect(boxes, hasLength(1), reason: 'Keep the code $entry together.');
+      final bounds = boxes.single.toRect().shift(p.localToGlobal(Offset.zero));
+      expect(viewport.contains(bounds.topLeft), isTrue, reason: entry);
+      expect(viewport.contains(bounds.bottomRight), isTrue, reason: entry);
+      if (previous != null) {
+        expect(
+          bounds.center.dy > previous.center.dy ||
+              (bounds.center.dy == previous.center.dy &&
+                  bounds.center.dx < previous.center.dx),
+          isTrue,
+          reason: '$entry should read after the preceding code in RTL.',
+        );
+      }
+      previous = bounds;
+    }
     await t.tap(find.text('أولوية السيرفرات').hitTestable());
     await t.pumpAndSettle();
     expect(find.byType(AlertDialog), findsOneWidget);
     expect(t.takeException(), isNull);
   });
 
-  testWidgets(
-    'general section captions keep readable contrast in the light theme',
-    (t) async {
-      await _open(t);
-      final heading = find.text('عام').first;
-      final el = t.element(heading);
-      final bg = Theme.of(el).scaffoldBackgroundColor;
-      final fg = Color.alphaBlend(t.widget<Text>(heading).style!.color!, bg);
-      final ratio =
-          (bg.computeLuminance() + .05) / (fg.computeLuminance() + .05);
-      expect(ratio, greaterThanOrEqualTo(4.5));
-    },
-  );
+  testWidgets('category captions keep readable contrast in the light theme', (
+    t,
+  ) async {
+    await _open(t);
+    final heading = find.text('المشاهدة والقراءة').first;
+    final el = t.element(heading);
+    final bg = Theme.of(el).scaffoldBackgroundColor;
+    final fg = Color.alphaBlend(t.widget<Text>(heading).style!.color!, bg);
+    final ratio = (bg.computeLuminance() + .05) / (fg.computeLuminance() + .05);
+    expect(ratio, greaterThanOrEqualTo(4.5));
+  });
 
   testWidgets(
     'taskbar help scrolls away so the final item is editable in short landscape',
     (t) async {
       final container = await _open(t, scale: 1.75);
+      await openSettingsSection(t, SettingsSection.home);
       final row = find.widgetWithText(ListTile, 'تخصيص شريط المهام');
       await _reach(t, row);
       await t.tap(find.text('تخصيص شريط المهام').hitTestable().first);
@@ -178,7 +209,7 @@ void main() {
         matching: find.byType(Switch),
       );
       expect(
-        find.textContaining('اسحب العناصر لتغيير ترتيبها').hitTestable(),
+        find.textContaining('اسحب المقبض أو اضغط عليه').hitTestable(),
         findsNothing,
         reason: 'Help must scroll out of the way, rather than take up the small editing area.',
       );
@@ -210,6 +241,7 @@ void main() {
       final saved = Set<String>.of(
         container.read(generalSettingsProvider).hiddenTaskbarItems,
       );
+      await openSettingsSection(t, SettingsSection.home);
       final launcher = find.widgetWithText(ListTile, 'تخصيص شريط المهام');
       await _reach(t, launcher);
       await t.tap(find.text('تخصيص شريط المهام').hitTestable().first);
@@ -233,6 +265,7 @@ void main() {
     'stream ordering leaves usable scrolling rows and Cancel in short landscape',
     (t) async {
       final container = await _open(t, scale: 2);
+      await openSettingsSection(t, SettingsSection.sources);
       final row = find.byKey(const ValueKey('settings-quality-priority'));
       await _reach(t, row);
       await t.tap(find.text('أولوية الجودة').hitTestable());

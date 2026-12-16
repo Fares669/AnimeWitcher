@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:animewitcher/features/manga/reader/manga_reader_settings.dart';
 import 'package:animewitcher/features/manga/reader/manga_reader_settings_provider.dart';
 import 'package:animewitcher/features/manga/reader/manga_reader_settings_screen.dart';
+import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:flutter/material.dart';
 import 'package:animewitcher/shared/widgets/app_page_header.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -89,6 +90,37 @@ void main() {
       isFalse,
     );
   });
+
+  testWidgets(
+    'English reader settings and the reset dialog use the active locale',
+    (tester) async {
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            mangaReaderSettingsProvider.overrideWith(
+              _ReaderSettingsNotifier.new,
+            ),
+          ],
+          child: const MaterialApp(
+            locale: Locale('en'),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: MangaReaderSettingsScreen(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Manga Reader'), findsOneWidget);
+      expect(find.text('Reading mode'), findsOneWidget);
+      await tester.tap(find.byTooltip('Reset'));
+      await tester.pumpAndSettle();
+      expect(find.text('Reset reader settings?'), findsOneWidget);
+      expect(find.textContaining('per-series settings'), findsOneWidget);
+      await tester.tap(find.widgetWithText(TextButton, 'Cancel'));
+      await tester.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsNothing);
+    },
+  );
 
   testWidgets('reader settings uses centered progressive page header', (
     tester,

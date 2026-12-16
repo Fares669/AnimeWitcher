@@ -96,7 +96,7 @@ const _email = 'التواصل عبر البريد';
 const _copyLink = 'نسخ الرابط';
 const _copyMail = 'نسخ البريد';
 const _channel = 'قناة التلجرام';
-const _failed = 'تعذّر فتح الرابط. يمكنك نسخه وفتحه يدويًا.';
+const _failed = 'تعذّر فتح الرابط.';
 
 Future<void> _tap(WidgetTester t, String label) async {
   final widget = find.text(label);

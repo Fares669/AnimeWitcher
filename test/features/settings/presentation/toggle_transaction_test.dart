@@ -210,6 +210,9 @@ void main() {
       expect(_focused(_decode), isTrue);
       await t.sendKeyEvent(LogicalKeyboardKey.tab);
       await t.pumpAndSettle();
+      expect(_focused('عمق التخزين المؤقت'), isTrue);
+      await t.sendKeyEvent(LogicalKeyboardKey.tab);
+      await t.pumpAndSettle();
       expect(_focused(_segments), isTrue);
     },
   );
@@ -336,7 +339,7 @@ void main() {
   testWidgets(
     'Rapid automatic-source key repeats never enqueue identical changes',
     (t) async {
-      final (prefs, _) = await _open(t, section: SettingsSection.general);
+      final (prefs, _) = await _open(t, section: SettingsSection.sources);
       prefs.hold(_sourceKey);
       final command = _switch(t, _source).onChanged!;
       command(true);

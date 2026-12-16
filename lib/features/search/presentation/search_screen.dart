@@ -326,13 +326,13 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
               noFiltersNote: switch (value) {
                 SearchDomain.all => appText(
                   dialogContext,
-                  english: 'All searches every section at once. Pick anime, animation or manga to filter one of them.',
-                  arabic: 'الكل يبحث في كل الأقسام معًا. اختر أنمي أو انميشن أو مانجا لتصفية قسم منها.',
+                  english: 'Choose Anime, Animation, or Manga to use filters.',
+                  arabic: 'اختر أنمي أو انميشن أو مانجا لاستخدام الفلاتر.',
                 ),
                 SearchDomain.characters => appText(
                   dialogContext,
-                  english: 'Characters are found by name: type one in search.',
-                  arabic: 'الشخصيات يُبحث عنها بالاسم: اكتب اسمًا في البحث.',
+                  english: 'Search for characters by name.',
+                  arabic: 'ابحث عن الشخصية بالاسم.',
                 ),
                 _ => null,
               },
@@ -1853,8 +1853,8 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
           content: Text(
             appText(
               context,
-              english: 'You can pin up to 3 searches. Unpin one first.',
-              arabic: 'يمكن تثبيت ٣ عمليات بحث فقط. ألغِ تثبيت واحدة أولًا.',
+              english: '3 searches pinned. Unpin one first.',
+              arabic: 'لديك ٣ عمليات بحث مثبّتة. ألغِ تثبيت واحدة أولًا.',
             ),
           ),
         ),
@@ -1886,10 +1886,10 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
           appText(
             context,
             english: hasPins
-                ? 'Pinned searches will stay on this device.'
-                : 'Search history will be removed from this device.',
+                ? 'Pinned searches stay on this device.'
+                : 'This clears search history on this device.',
             arabic: hasPins
-                ? 'ستبقى عمليات البحث المثبّتة محفوظةً على هذا الجهاز.'
+                ? 'تبقى عمليات البحث المثبّتة على هذا الجهاز.'
                 : 'سيُمسح سجل البحث من هذا الجهاز.',
           ),
         ),

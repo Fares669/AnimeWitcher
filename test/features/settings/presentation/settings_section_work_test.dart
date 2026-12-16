@@ -14,6 +14,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../../../support/memory_storage_service.dart';
+import 'settings_navigation.dart';
 
 class _SettingsStorage extends MemoryStorageService {
   @override
@@ -100,16 +101,11 @@ void main() {
       await _mount(tester, container);
 
       expect(Directionality.of(tester.element(_scrollable)), TextDirection.rtl);
-      expect(_group('عام'), findsOneWidget);
+      expect(_group('المشاهدة والقراءة'), findsOneWidget);
       expect((observer.imageStarts, cacheStarts, versionStarts), (0, 0, 0));
 
-      await tester.dragUntilVisible(
-        find.text(downloadConcurrencyTitle()),
-        _scrollable,
-        const Offset(0, -420),
-      );
-      await tester.ensureVisible(find.text(downloadConcurrencyTitle()));
-      await tester.pumpAndSettle();
+      await openSettingsSection(tester, SettingsSection.downloads);
+      expect((observer.imageStarts, cacheStarts, versionStarts), (0, 0, 0));
 
       final tile = find.widgetWithText(ListTile, downloadConcurrencyTitle());
       final rowFocus = find.descendant(of: tile, matching: find.byType(Focus));
@@ -128,40 +124,32 @@ void main() {
       await tester.pump();
       expect(storage.getDownloadConcurrency(), 1);
 
-      // The dialog's save callback must outlive its scrolled-out launcher.
-      final position = tester.state<ScrollableState>(_scrollable).position;
-      position.jumpTo(0);
-      await tester.pumpAndSettle();
-      expect(_group('التنزيلات'), findsNothing);
       await tester.tap(find.text('حفظ'));
       await tester.pumpAndSettle();
       expect(storage.getDownloadConcurrency(), 3);
-
-      await tester.dragUntilVisible(
-        find.text(downloadConcurrencyTitle()),
-        _scrollable,
-        const Offset(0, -400),
-      );
       expect(find.text(downloadConcurrencySubtitle(3)), findsOneWidget);
 
-      await tester.dragUntilVisible(
-        find.text('fixture version'),
-        _scrollable,
-        const Offset(0, -360),
-      );
-      expect((observer.imageStarts, cacheStarts, versionStarts), (1, 1, 1));
-      position.jumpTo(0);
-      await tester.pumpAndSettle();
-      await tester.dragUntilVisible(
-        find.text('fixture version'),
-        _scrollable,
-        const Offset(0, -360),
-      );
-      // Do not rerun the cache scan when App Data is revisited in this visit.
-      expect(cacheStarts, 1);
+      Future<void> back() async {
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+      }
 
-      await tester.binding.handlePopRoute();
-      await tester.pumpAndSettle();
+      await back();
+      await openSettingsSection(tester, SettingsSection.images);
+      expect((observer.imageStarts, cacheStarts, versionStarts), (1, 0, 0));
+      await back();
+      await openSettingsSection(tester, SettingsSection.appData);
+      expect((observer.imageStarts, cacheStarts, versionStarts), (1, 1, 0));
+      expect(find.text('123 B'), findsOneWidget);
+      await back();
+      await openSettingsSection(tester, SettingsSection.about);
+      expect((observer.imageStarts, cacheStarts, versionStarts), (1, 1, 1));
+      expect(find.text('fixture version'), findsOneWidget);
+      await back();
+      await openSettingsSection(tester, SettingsSection.downloads);
+      expect(find.text(downloadConcurrencySubtitle(3)), findsOneWidget);
+      await back();
+      await back();
       expect(find.text('fixture home'), findsOneWidget);
       expect(tester.takeException(), isNull);
     },
@@ -181,9 +169,36 @@ void main() {
       ],
     );
     addTearDown(container.dispose);
-    await _mount(tester, container);
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          locale: const Locale('ar'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Consumer(
+            builder: (context, ref, _) => Scaffold(
+              body: ListView(
+                children: [
+                  for (final section in [
+                    SettingsSection.sources,
+                    SettingsSection.home,
+                    SettingsSection.downloads,
+                    SettingsSection.player,
+                  ])
+                    SettingsScreen.buildSection(context, ref, section),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
 
-    final general = _group('عام');
+    final general = _group('المصادر والسيرفرات');
+    final home = _group('الرئيسية والتنقل');
+    final currentHome = tester.widget<SettingsGroup>(home);
     final downloads = _group('التنزيلات');
     final player = _group('المشغل');
     final currentGeneral = tester.widget<SettingsGroup>(general);
@@ -202,7 +217,7 @@ void main() {
     await notifier.setAutoSelectStreamSource(true);
     await tester.pumpAndSettle();
     expect(storage.settings['stream_source_auto_select'], isTrue);
-    expect(_group('عام'), findsOneWidget);
+    expect(tester.widget<SettingsGroup>(home), same(currentHome));
     expect(tester.widget<SettingsGroup>(general), isNot(same(currentGeneral)));
     expect(tester.widget<SettingsGroup>(downloads), same(editedDownloads));
     expect(tester.widget<SettingsGroup>(player), same(currentPlayer));

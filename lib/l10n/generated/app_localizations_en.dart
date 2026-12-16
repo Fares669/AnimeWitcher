@@ -276,7 +276,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get searchFavoriteContent => 'Find something to watch';
 
   @override
-  String get pressSearchOrEnter => 'Press Search or Enter to begin';
+  String get pressSearchOrEnter => 'Press Search or Enter';
 
   @override
   String get noResultsFound => 'No results found.';
@@ -336,7 +336,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String confirmDeleteAllEpisodes(int count, String title) {
-    return 'Delete all $count episodes of \"$title\" and their files?';
+    return 'Delete all $count episodes of “$title” and their files?';
   }
 
   @override
@@ -412,7 +412,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get factoryResetSubtitle =>
-      'Delete all data, settings, and extensions';
+      'Clear app data on this device and sign out';
 
   @override
   String get developerOptionsSubtitle => 'Debug tools and local playback';
@@ -484,7 +484,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get factoryResetDialogContent =>
-      'This deletes your favorites, history, settings, and all extensions. You can\'t undo it.';
+      'This clears app data on this device and signs you out. You can\'t undo it.';
 
   @override
   String get selectLanguage => 'Choose a language';
@@ -497,7 +497,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get videoAlreadyDownloadedPrompt =>
-      'You\'ve already downloaded this video. What would you like to do?';
+      'You’ve already downloaded this video.';
 
   @override
   String get playNow => 'Play now';
@@ -685,7 +685,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get fileSaveLocationNotification =>
-      'The file will be saved in your Downloads folder.';
+      'The file will be saved in Downloads.';
 
   @override
   String get resumingPlayback => 'Resuming playback';
@@ -818,7 +818,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String playerNotDetected(String playerName) {
-    return 'Couldn\'t find $playerName. Starting the internal player.';
+    return 'Couldn\'t find $playerName. Opening the built-in player.';
   }
 
   @override
@@ -1206,21 +1206,20 @@ class AppLocalizationsEn extends AppLocalizations {
   String get viewLogsSubtitle => 'See app activity and errors';
 
   @override
-  String get clearCache => 'Clear image and video cache';
+  String get clearCache => 'Clear temporary files';
 
   @override
-  String get clearCacheSubtitle =>
-      'Free the space used by temporary images and videos';
+  String get clearCacheSubtitle => 'Cached images and videos';
 
   @override
-  String get clearCacheDialogTitle => 'Clear the cache?';
+  String get clearCacheDialogTitle => 'Clear temporary files?';
 
   @override
   String get clearCacheDialogContent =>
-      'This removes temporary images and videos. Your settings, watch history, and extensions won\'t change.';
+      'Cached images and videos will be deleted.';
 
   @override
-  String get clearCacheNow => 'Clear cache';
+  String get clearCacheNow => 'Clear temporary files';
 
   @override
   String get cacheCleared => 'Cache cleared';
@@ -1247,8 +1246,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get showEpisodes => 'Episodes button';
 
   @override
-  String get playerControlsSubtitle =>
-      'Choose which buttons appear in the player';
+  String get playerControlsSubtitle => 'Show or hide buttons';
 
   @override
   String get relatedAnime => 'Related anime';

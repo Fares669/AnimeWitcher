@@ -12,6 +12,7 @@ import 'package:animewitcher/shared/widgets/account_notifications_button.dart';
 // Match the app's Material compatibility path.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -33,8 +34,7 @@ final _other = _first.copyWith(
   email: 'guest@example.invalid',
 );
 const _title = 'حذف الحساب';
-const _warning =
-    'سيتلقى AnimeWitcher طلب حذف نهائي للحساب، وسيتم تسجيل خروجك فورًا.';
+const _warning = 'سنطلب حذف الحساب نهائيًا ونسجّل خروجك فورًا.';
 const _sent = 'تم إرسال طلب حذف الحساب.';
 const _logout = 'تسجيل الخروج';
 const _next = 'الوجهة الجديدة';
@@ -228,8 +228,10 @@ void main() {
         (t) async {
           final local = await _open(t, size: const Size(740, 320), scale: 2);
           expect(t.takeException(), isNull);
-          final item = t.renderObject<RenderBox>(find.text(_warning));
-          expect(item.size.height, greaterThan(40));
+          final item = t.renderObject<RenderParagraph>(find.text(_warning));
+          // The shorter warning may now fit on one full-size line.
+          expect(item.didExceedMaxLines, isFalse);
+          expect(item.size.height, greaterThanOrEqualTo(40));
           await Scrollable.ensureVisible(
             t.element(find.text(_warning)),
             alignment: 1,

@@ -451,12 +451,8 @@ void main() {
       },
   };
 
-  final capNote = find.text(
-    'تظهر أول 120 نتيجة. ضيّق البحث للعثور على نتائج أخرى.',
-  );
-  final partialNote = find.text(
-    'قد تجد عناوين أخرى بعد فتح إحدى القوائم وتحميل المزيد.',
-  );
+  final capNote = find.text('أول 120 نتيجة. حدّد البحث لرؤية غيرها.');
+  final partialNote = find.text('افتح إحدى القوائم لتحميل المزيد من العناوين.');
 
   test('UI649 signed-in native authority excludes private guest titles from full raw search', () async {
     await box.putAll(shelf(90));

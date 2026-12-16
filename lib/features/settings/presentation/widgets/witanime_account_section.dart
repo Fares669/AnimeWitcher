@@ -70,8 +70,7 @@ class WitanimeAccountSection extends ConsumerWidget {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               const Text(
-                'بعد إتمام الدخول أو التسجيل في صفحة Witanime الرسمية، أدخل '
-                'معرّف الجلسة للتحقق من هوية الحساب وفتح مكتبته.',
+                'بعد تسجيل الدخول إلى Witanime، أدخل معرّف الجلسة لربط حسابك.',
               ),
               const SizedBox(height: 12),
               TextField(
@@ -326,7 +325,7 @@ class WitanimeAccountSection extends ConsumerWidget {
               SettingsTile(
                 icon: Icons.login_rounded,
                 title: 'تسجيل الدخول إلى Witanime',
-                subtitle: 'متصفح داخل التطبيق مع التقاط الجلسة وإغلاقه تلقائيًا',
+                subtitle: 'ربط الحساب تلقائيًا عبر المتصفح المدمج',
                 onTap: () => _startOfficialAuth(
                   context,
                   ref,

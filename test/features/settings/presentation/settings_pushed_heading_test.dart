@@ -143,7 +143,9 @@ void main() {
         expect(tester.getTopLeft(title).dy, greaterThanOrEqualTo(28));
         expect(
           tester.getBottomLeft(title).dy,
-          lessThanOrEqualTo(tester.getTopLeft(find.text('عام')).dy),
+          lessThanOrEqualTo(
+            tester.getTopLeft(find.text('المشاهدة والقراءة')).dy,
+          ),
         );
         await tester.tap(back);
         await tester.pumpAndSettle();

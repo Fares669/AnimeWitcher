@@ -248,7 +248,7 @@ class AppLocalizationsAr extends AppLocalizations {
   String get tapExtensionIcon => 'اضغط على أيقونة الإضافة في الزاوية';
 
   @override
-  String get continueWatching => 'مواصلة المشاهدة';
+  String get continueWatching => 'أكمل المشاهدة';
 
   @override
   String get noInternetConnection => 'لا يوجد اتصال بالإنترنت';
@@ -282,7 +282,7 @@ class AppLocalizationsAr extends AppLocalizations {
   String get searchFavoriteContent => 'ابحث عن محتواك المفضل';
 
   @override
-  String get pressSearchOrEnter => 'اضغط على مفتاح البحث أو الإدخال للبدء';
+  String get pressSearchOrEnter => 'اضغط على بحث أو Enter';
 
   @override
   String get noResultsFound => 'لم يتم العثور على نتائج.';
@@ -336,7 +336,7 @@ class AppLocalizationsAr extends AppLocalizations {
 
   @override
   String confirmDeleteAllEpisodes(int count, String title) {
-    return 'هل أنت متأكد أنك تريد حذف جميع الحلقات الـ $count من \"$title\" وملفاتها؟';
+    return 'حذف جميع الحلقات الـ $count من «$title» وملفاتها؟';
   }
 
   @override
@@ -377,8 +377,7 @@ class AppLocalizationsAr extends AppLocalizations {
   String get deleteDownload => 'حذف التنزيل';
 
   @override
-  String get confirmDeleteDownload =>
-      'هل أنت متأكد أنك تريد حذف هذا التنزيل وملفه؟';
+  String get confirmDeleteDownload => 'حذف هذا التنزيل وملفه؟';
 
   @override
   String get libraryEmpty => 'مكتبتك فارغة';
@@ -412,7 +411,8 @@ class AppLocalizationsAr extends AppLocalizations {
       'مسح الإعدادات وقاعدة البيانات، والحفاظ على الإضافات';
 
   @override
-  String get factoryResetSubtitle => 'حذف جميع البيانات والإعدادات والإضافات';
+  String get factoryResetSubtitle =>
+      'مسح بيانات التطبيق من هذا الجهاز وتسجيل خروجك';
 
   @override
   String get developerOptionsSubtitle => 'أدوات التصحيح والتشغيل المحلي';
@@ -484,7 +484,7 @@ class AppLocalizationsAr extends AppLocalizations {
 
   @override
   String get factoryResetDialogContent =>
-      'سيؤدي هذا إلى حذف كل شيء: المفضلات والسجل والإعدادات وجميع الإضافات. لا يمكن التراجع عن هذا الإجراء.';
+      'يمسح بيانات التطبيق من هذا الجهاز ويسجّل خروجك. لا يمكن التراجع.';
 
   @override
   String get selectLanguage => 'اختر اللغة';
@@ -496,8 +496,7 @@ class AppLocalizationsAr extends AppLocalizations {
   String get noDescription => 'لا يوجد وصف متاح.';
 
   @override
-  String get videoAlreadyDownloadedPrompt =>
-      'هذا الفيديو تم تنزيله بالفعل. ماذا تريد أن تفعل؟';
+  String get videoAlreadyDownloadedPrompt => 'هذا الفيديو منزّل بالفعل.';
 
   @override
   String get playNow => 'تشغيل الآن';
@@ -507,7 +506,7 @@ class AppLocalizationsAr extends AppLocalizations {
 
   @override
   String get deleteDownloadConfirmation =>
-      'هل أنت متأكد أنك تريد حذف هذا الملف؟ لا يمكن التراجع عن هذا الإجراء.';
+      'حذف هذا الملف؟ لا يمكن التراجع عن ذلك.';
 
   @override
   String get no => 'لا';
@@ -683,8 +682,7 @@ class AppLocalizationsAr extends AppLocalizations {
   String get verifyingSourceSize => 'جارٍ التحقق من المصدر والحجم...';
 
   @override
-  String get fileSaveLocationNotification =>
-      'سيتم حفظ الملف في مجلد التنزيلات الخاص بك.';
+  String get fileSaveLocationNotification => 'سيُحفظ الملف في مجلد التنزيلات.';
 
   @override
   String get resumingPlayback => 'استئناف التشغيل';
@@ -818,7 +816,7 @@ class AppLocalizationsAr extends AppLocalizations {
 
   @override
   String playerNotDetected(String playerName) {
-    return 'لم يتم اكتشاف $playerName. جارٍ بدء المشغل الداخلي.';
+    return 'لم نجد $playerName. جارٍ فتح المشغل الداخلي.';
   }
 
   @override
@@ -1194,21 +1192,20 @@ class AppLocalizationsAr extends AppLocalizations {
   String get viewLogsSubtitle => 'عرض نشاط التطبيق والأخطاء';
 
   @override
-  String get clearCache => 'مسح ذاكرة الصور والفيديو المؤقتة';
+  String get clearCache => 'مسح الملفات المؤقتة';
 
   @override
-  String get clearCacheSubtitle =>
-      'تحرير مساحة التخزين المستخدمة للصور وملفات الفيديو المؤقتة';
+  String get clearCacheSubtitle => 'الصور ومقاطع الفيديو المخزّنة مؤقتًا';
 
   @override
-  String get clearCacheDialogTitle => 'مسح الذاكرة المؤقتة؟';
+  String get clearCacheDialogTitle => 'مسح الملفات المؤقتة؟';
 
   @override
   String get clearCacheDialogContent =>
-      'سيؤدي هذا إلى حذف الصور وملفات الفيديو المؤقتة. لن تتأثر إعداداتك أو سجل المشاهدة أو الإضافات.';
+      'ستُحذف الصور ومقاطع الفيديو المخزّنة مؤقتًا.';
 
   @override
-  String get clearCacheNow => 'مسح الذاكرة المؤقتة';
+  String get clearCacheNow => 'مسح الملفات المؤقتة';
 
   @override
   String get cacheCleared => 'تم مسح الذاكرة المؤقتة';
@@ -1235,8 +1232,7 @@ class AppLocalizationsAr extends AppLocalizations {
   String get showEpisodes => 'زر الحلقات';
 
   @override
-  String get playerControlsSubtitle =>
-      'إظهار أزرار التحكم في المشغل أو إخفاؤها';
+  String get playerControlsSubtitle => 'إظهار الأزرار أو إخفاؤها';
 
   @override
   String get relatedAnime => 'ذات صلة';

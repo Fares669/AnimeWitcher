@@ -14,13 +14,18 @@ import 'package:animewitcher/core/providers/device_info_provider.dart';
 import 'package:animewitcher/core/storage/settings_repository.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/core/theme/app_theme.dart';
+import 'package:animewitcher/features/characters/presentation/character_details_screen.dart';
+import 'package:animewitcher/features/characters/presentation/character_profile_panel.dart';
+import 'package:animewitcher/features/characters/presentation/characters_screen.dart';
 import 'package:animewitcher/features/home/presentation/home_screen.dart';
 import 'package:animewitcher/features/home/presentation/home_section_preferences.dart';
 import 'package:animewitcher/features/home/presentation/home_sections_provider.dart';
+import 'package:animewitcher/features/home/presentation/widgets/home_section_header.dart';
 import 'package:animewitcher/features/library/presentation/history_provider.dart';
 import 'package:animewitcher/features/search/data/mal_rankings.dart';
 import 'package:animewitcher/features/settings/presentation/general_settings_provider.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
+import 'package:animewitcher/shared/widgets/app_back_button.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
@@ -104,6 +109,7 @@ class _Source extends AnimeWitcherNativeProvider {
 
   final mediaRequests = <Set<String>>[];
   int characterRequests = 0;
+  final catalogPages = <int>[];
   int episodeRequests = 0;
   int mangaRequests = 0;
   int newsRequests = 0;
@@ -211,6 +217,37 @@ class _Source extends AnimeWitcherNativeProvider {
       hasMore: false,
     );
   }
+
+  @override
+  Future<AnimeWitcherCharacterPage> getCharactersPage({
+    int page = 0,
+    int hitsPerPage = animeWitcherCharacterBrowseHitsPerPage,
+  }) async {
+    catalogPages.add(page);
+    return AnimeWitcherCharacterPage(
+      page: page,
+      hasMore: page == 0,
+      items: [
+        for (var n = 0; n < hitsPerPage; n++)
+          AnimeWitcherCharacterHit(
+            id: 'character-${page * hitsPerPage + n}',
+            name: 'Hana ${page * hitsPerPage + n}',
+          ),
+      ],
+    );
+  }
+
+  @override
+  Future<AnimeWitcherCharacterDocument?> getCharacterDocument(
+    String id,
+  ) async => AnimeWitcherCharacterDocument.fromFields(id, {
+    'data': {'name': 'Hana'},
+  });
+
+  @override
+  Future<List<AnimeWitcherCharacterShow>> getCharacterAnimes(
+    AnimeWitcherCharacterDocument character,
+  ) async => [];
 
   @override
   Future<List<AnimeWitcherCharacterHit>> getPopularHomeCharacters() async {
@@ -501,6 +538,51 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  for (final (language, title, size) in [
+    ('ar', 'الشخصيات الأكثر شعبية', const Size(390, 844)),
+    ('en', 'Most popular characters', const Size(1280, 900)),
+  ]) {
+    testWidgets(
+      'Home opens the popular grid without search or tabs ($language)',
+      (tester) async {
+        final f = _Fixture();
+        await f.pump(tester, size: size, locale: Locale(language));
+        await _reach(tester, 'popular_characters');
+        await tester.tap(
+          find.descendant(
+            of: _rail('popular_characters'),
+            matching: find.byType(HomeViewAllButton),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.byType(CharactersScreen), findsOneWidget);
+        expect(find.text(title), findsOneWidget);
+        expect(find.byType(TextField), findsNothing);
+        expect(find.byType(TabBarView), findsNothing);
+        expect(find.text('المفضلة'), findsNothing);
+        expect(f.native.catalogPages, [0]);
+
+        await tester.tap(find.byKey(const ValueKey('catalog-character-0')));
+        await tester.pumpAndSettle();
+        expect(find.byType(CharacterDetailsScreen), findsOneWidget);
+        expect(find.byType(CharacterShortcuts), findsOneWidget);
+        await tester.tap(find.byType(AppBackButton));
+        await tester.pumpAndSettle();
+        expect(find.text(title), findsOneWidget);
+        if (language == 'ar') {
+          final grid = tester.widget<GridView>(find.byType(GridView));
+          grid.controller!.jumpTo(grid.controller!.position.maxScrollExtent);
+          await tester.pumpAndSettle();
+          expect(f.native.catalogPages, [0, 1]);
+        }
+        await tester.tap(find.byType(AppBackButton));
+        await tester.pumpAndSettle();
+        expect(_rail('popular_characters'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
 
   testWidgets(
     'prefs reorder visible slots, avoid hidden work, and restore sections',

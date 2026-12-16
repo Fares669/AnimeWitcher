@@ -80,7 +80,8 @@ final _recentDelete = find.byKey(const ValueKey('library-delete-selection'));
 Future<void> _approveRecentRemoval(WidgetTester tester) async {
   await tester.tap(_recentDelete.hitTestable());
   await tester.pumpAndSettle();
-  expect(find.text('حذف العناوين المحددة؟'), findsOneWidget);
+  expect(find.text('حذف هذا العنوان؟'), findsOneWidget);
+  expect(find.text('من «آخر المشاهدات» فقط.'), findsOneWidget);
   await tester.tap(
     find.descendant(
       of: find.byType(AlertDialog),

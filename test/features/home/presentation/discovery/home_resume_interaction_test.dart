@@ -21,10 +21,10 @@ import 'package:flutter_test/flutter_test.dart';
 import 'phone_render.dart';
 
 const _name = 'رحلة إلى المدينة';
-const _heading = 'مواصلة المشاهدة';
+const _heading = 'أكمل المشاهدة';
 const _episode = 'الحلقة ١٢';
 const _subtitle = 'لقاء على الجسر';
-const _remove = 'إزالة من مواصلة المشاهدة';
+const _remove = 'حذف من أكمل المشاهدة';
 const _clear = 'مسح الكل';
 const _film = MultimediaContentType.movie;
 const _live = MultimediaContentType.livestream;
@@ -474,7 +474,10 @@ void main() {
       await h.start(t);
       await h.actions(t);
       final action = t.getSemantics(_removeTile());
-      expect(action.getSemanticsData().label, contains('مسلسل 1'));
+      expect(
+        action.getSemanticsData().label,
+        contains('حذف مسلسل 1 من أكمل المشاهدة'),
+      );
       action.owner!.performAction(action.id, SemanticsAction.tap);
       await _pump(t);
       expect(h.queue.removed.single.url, '/series/1');

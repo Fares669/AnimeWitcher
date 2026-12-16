@@ -1746,8 +1746,8 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
   String _detailsRecoveryMessage(BuildContext context) {
     return appText(
       context,
-      english: 'Check your connection, then retry or continue with downloaded episodes.',
-      arabic: 'تحقق من اتصالك ثم أعد المحاولة، أو تابع الحلقات التي نزّلتها مسبقًا.',
+      english: 'Check your connection or watch a downloaded episode.',
+      arabic: 'تحقق من اتصالك أو شاهد حلقة منزّلة.',
     );
   }
 

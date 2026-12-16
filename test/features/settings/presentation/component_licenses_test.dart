@@ -9,6 +9,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../../../support/memory_storage_service.dart';
+import 'settings_navigation.dart';
 
 const _notice = 'assets/anime4k-preview/Anime4K-LICENSE.txt';
 
@@ -52,14 +53,14 @@ void main() {
             locale: const Locale('ar'),
             localizationsDelegates: AppLocalizations.localizationsDelegates,
             supportedLocales: AppLocalizations.supportedLocales,
-            home: DefaultAssetBundle(
-              bundle: bundle,
-              child: const SettingsScreen(),
-            ),
+            builder: (context, child) =>
+                DefaultAssetBundle(bundle: bundle, child: child!),
+            home: const SettingsScreen(),
           ),
         ),
       );
       await tester.pumpAndSettle();
+      await openSettingsSection(tester, SettingsSection.about);
       final tile = find.byKey(const ValueKey('component-licenses-settings'));
       final scroller = find
           .descendant(

@@ -20,6 +20,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../../../support/memory_storage_service.dart';
+import 'settings_navigation.dart';
 
 // Offline catalog configuration including sections with no rail content yet.
 final _sections = [
@@ -144,6 +145,7 @@ class _Fixture {
       ),
     );
     await t.pumpAndSettle();
+    await openSettingsSection(t, SettingsSection.home);
     await Scrollable.ensureVisible(t.element(_entry), alignment: .62);
     await t.pumpAndSettle();
   }

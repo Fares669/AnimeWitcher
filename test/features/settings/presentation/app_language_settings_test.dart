@@ -24,6 +24,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 import '../../home/presentation/discovery/phone_render.dart';
 import '../../../support/memory_storage_service.dart';
+import 'settings_navigation.dart';
 
 class _LocalSettings extends MemoryStorageService {
   _LocalSettings(String? initial) {
@@ -175,6 +176,7 @@ Future<void> _openSettings(WidgetTester tester) async {
   await tester.tap(find.byKey(_settingsFromMenu));
   await tester.pumpAndSettle();
   expect(find.byType(SettingsScreen), findsOneWidget);
+  await openSettingsSection(tester, SettingsSection.appearance);
 }
 
 Future<void> _openPicker(WidgetTester tester) async {
@@ -324,9 +326,19 @@ void main() {
       );
       expect(Localizations.localeOf(_tileContext(tester)), const Locale('en'));
       expect(Directionality.of(_tileContext(tester)), TextDirection.ltr);
-      expect(find.text('Settings'), findsOneWidget);
+      expect(find.text('Appearance and language'), findsOneWidget);
       expect(find.text('Language'), findsOneWidget);
-      final provider = find.text('AnimeWitcher (0 providers)');
+      expect(
+        find.text('Current theme: Dark'),
+        findsNothing,
+      ); // standard text does not need a summary
+      await captureDiscovery(tester, 'app-language-settings-en');
+
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(find.text('Settings'), findsOneWidget);
+      await openSettingsSection(tester, SettingsSection.sources);
+      final provider = find.text('AnimeWitcher');
       await Scrollable.ensureVisible(tester.element(provider), alignment: 0.5);
       await tester.pumpAndSettle();
       expect(provider.hitTestable(), findsOneWidget);
@@ -334,12 +346,8 @@ void main() {
         tester.renderObject<RenderParagraph>(provider).didExceedMaxLines,
         isFalse,
       );
-      expect(
-        find.text('Current theme: Dark'),
-        findsNothing,
-      ); // standard text does not need a summary
-      await captureDiscovery(tester, 'app-language-settings-en');
-
+      await tester.pageBack();
+      await tester.pumpAndSettle();
       await tester.pageBack();
       await tester.pumpAndSettle();
       expect(find.text('Home'), findsOneWidget);
@@ -361,7 +369,7 @@ void main() {
       tester.platformDispatcher.localesTestValue = [const Locale('ar', 'EG')];
       await tester.pumpAndSettle();
       expect(Directionality.of(_tileContext(tester)), TextDirection.rtl);
-      expect(find.text('الإعدادات'), findsOneWidget);
+      expect(find.text('المظهر واللغة'), findsOneWidget);
       expect(storage.writes, ['en', 'system']);
       expect(tester.takeException(), isNull);
     },

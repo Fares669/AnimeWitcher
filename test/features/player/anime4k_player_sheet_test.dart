@@ -169,7 +169,7 @@ void main() {
         lines: AdaptiveLines.light,
         onLines: (_) {},
       );
-      expect(find.textContaining('كما هي من المصدر'), findsNothing);
+      expect(find.text('الصورة الأصلية.'), findsNothing);
       expect(find.textContaining('تدكين الخطوط مفعّل'), findsOneWidget);
     },
   );

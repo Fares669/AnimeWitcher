@@ -97,7 +97,7 @@ void main() {
   testWidgets(
     '1059 automatic source switch speaks its title and current state',
     (t) async {
-      final (container, _) = await _open(t, SettingsSection.general);
+      final (container, _) = await _open(t, SettingsSection.sources);
       final row = find.byKey(const ValueKey('settings-auto-source-selection'));
       await t.ensureVisible(row);
       await t.pumpAndSettle();
@@ -118,7 +118,9 @@ void main() {
   testWidgets(
     '1060 the required active catalog indicator is named and not actionable',
     (t) async {
-      await _open(t, SettingsSection.general);
+      await _open(t, SettingsSection.sources);
+      await t.tap(find.widgetWithText(ChoiceChip, 'Witanime'));
+      await t.pumpAndSettle();
       final row = find.widgetWithText(ListTile, 'المصدر النشط');
       await t.ensureVisible(row);
       await t.pumpAndSettle();

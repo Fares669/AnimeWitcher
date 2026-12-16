@@ -121,7 +121,9 @@ Future<_Orders> _open(
               child: SettingsScreen.buildSection(
                 context,
                 ref,
-                SettingsSection.general,
+                title == _taskbar
+                    ? SettingsSection.home
+                    : SettingsSection.sources,
               ),
             ),
           ),

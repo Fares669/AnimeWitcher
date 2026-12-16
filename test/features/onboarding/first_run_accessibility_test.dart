@@ -133,10 +133,9 @@ void main() {
     'a visual player example does not advertise an inert Skip control',
     (t) async {
       await _open(t, const Size(1280, 950));
-      for (var i = 0; i < 2; i++) {
-        await t.tap(find.text('التالي'));
-        await t.pumpAndSettle();
-      }
+      await t.tap(find.text('التالي'));
+      await t.pumpAndSettle();
+      expect(find.text('المشغل'), findsOneWidget);
       final preview = find.byType(LivePreviewFrame);
       final skipText = find.descendant(
         of: preview,
@@ -159,15 +158,14 @@ void main() {
     'the preview explanation grows at large text rather than clipping',
     (t) async {
       await _open(t, const Size(840, 950), scale: 2);
-      for (var i = 0; i < 2; i++) {
-        await t.tap(find.text('التالي'));
-        await t.pumpAndSettle();
-      }
+      await t.tap(find.text('التالي'));
+      await t.pumpAndSettle();
+      expect(find.text('المشغل'), findsOneWidget);
       final auto = find.text('تخطي المقدمة تلقائيًا');
       await t.ensureVisible(auto);
       await t.tap(auto);
       await t.pumpAndSettle();
-      final note = find.textContaining('مع التخطي التلقائي');
+      final note = find.text('تبدأ الحلقة بعد المقدمة دون إظهار زر التخطي.');
       expect(note, findsOneWidget);
       final p = t.renderObject<RenderParagraph>(note);
       final boxes = p.getBoxesForSelection(

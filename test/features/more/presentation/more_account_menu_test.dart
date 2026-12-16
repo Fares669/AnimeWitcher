@@ -3,6 +3,7 @@ import 'package:animewitcher/core/account/animewitcher_account_models.dart';
 import 'package:animewitcher/core/storage/secure_token_storage.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/core/theme/app_theme.dart';
+import 'package:animewitcher/features/manga/reader/manga_reader_settings_screen.dart';
 import 'package:animewitcher/features/more/presentation/more_screen.dart';
 import 'package:animewitcher/features/more/presentation/more_sidebar_shell.dart';
 import 'package:animewitcher/features/settings/presentation/account_screen.dart';
@@ -12,6 +13,7 @@ import 'package:animewitcher/features/settings/presentation/settings_screen.dart
 import 'package:animewitcher/features/settings/presentation/widgets/settings_widgets.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/shared/widgets/account_notifications_button.dart';
+import 'package:animewitcher/shared/widgets/app_back_button.dart';
 import 'package:animewitcher/shared/widgets/app_side_menu.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
@@ -20,6 +22,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 import '../../../support/arabic_surface_capture.dart';
 import '../../../support/memory_storage_service.dart';
+import '../../settings/presentation/settings_navigation.dart';
 
 const _frame = ValueKey('more-menu');
 const _name = 'قرّاء المساء';
@@ -122,6 +125,92 @@ Future<void> _settingsRoute(WidgetTester t) async {
 }
 
 void main() {
+  testWidgets(
+    'Phone Settings has one route per category and direct account and reader links',
+    (t) async {
+      await _open(
+        t,
+        profile: null,
+        size: const Size(428, 926),
+        insets: const EdgeInsets.only(top: 47, bottom: 34),
+      );
+      await _settingsRoute(t);
+      expect(
+        t
+            .widgetList<SettingsGroup>(find.byType(SettingsGroup))
+            .map((group) => group.title),
+        ['المشاهدة والقراءة', 'التخصيص', 'الحساب والتطبيق'],
+      );
+      final rows = t.widgetList<SettingsTile>(find.byType(SettingsTile));
+      expect(rows.map((tile) => tile.title), [
+        'المشغل',
+        'المصادر والسيرفرات',
+        'التنزيلات',
+        'قارئ المانجا',
+        'المظهر واللغة',
+        'الرئيسية والتنقل',
+        'البوسترات والصور',
+        'الحساب والخصوصية',
+        'بيانات التطبيق',
+        'حول التطبيق والدعم',
+      ]);
+      for (final tile in rows) {
+        final target = find.byWidget(tile);
+        expect(target.hitTestable(), findsOneWidget, reason: tile.title);
+        expect(t.getSize(target).height, greaterThanOrEqualTo(48));
+      }
+      await captureArabicSurface(t, _frame, 'settings-index');
+      await t.tap(find.byKey(const ValueKey('settings-witcher-account')));
+      await t.pumpAndSettle();
+      expect(find.byType(AnimeWitcherAccountScreen), findsOneWidget);
+      await t.tap(find.byType(AppBackButton));
+      await t.pumpAndSettle();
+      await openSettingsSection(t, SettingsSection.reader);
+      expect(find.byType(MangaReaderSettingsScreen), findsOneWidget);
+      await t.tap(find.byType(AppBackButton));
+      await t.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey(SettingsSection.reader)),
+        findsOneWidget,
+      );
+      expect(t.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'Short RTL phone: category Back remains on the left and restores the index position',
+    (t) async {
+      await _open(t, profile: null, size: const Size(320, 640), scale: 2);
+      await _settingsRoute(t);
+      final target = find.byKey(const ValueKey(SettingsSection.home));
+      final index = find
+          .descendant(
+            of: find.byType(SettingsScreen),
+            matching: find.byType(Scrollable),
+          )
+          .first;
+      await t.scrollUntilVisible(target, 160, scrollable: index);
+      await Scrollable.ensureVisible(t.element(target), alignment: .5);
+      await t.pumpAndSettle();
+      final rect = t.getRect(target);
+      await t.tap(target.hitTestable());
+      await t.pumpAndSettle();
+      final back = find.byType(AppBackButton);
+      final title = find.text('الرئيسية والتنقل');
+      expect(t.getCenter(back).dx, lessThan(56));
+      expect(t.renderObject<RenderParagraph>(title).didExceedMaxLines, isFalse);
+      expect(t.getRect(back).overlaps(t.getRect(title)), isFalse);
+      expect(
+        find.text('الشاشة الرئيسية الافتراضية').hitTestable(),
+        findsOneWidget,
+      );
+      await t.tap(back);
+      await t.pumpAndSettle();
+      expect(t.getRect(target), rect);
+      expect(t.takeException(), isNull);
+    },
+  );
+
   TestWidgetsFlutterBinding.ensureInitialized();
   setUpAll(loadArabicSurfaceFonts);
   testWidgets(

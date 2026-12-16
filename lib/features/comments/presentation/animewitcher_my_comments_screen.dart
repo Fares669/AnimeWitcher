@@ -173,7 +173,7 @@ class _AnimeWitcherMyCommentsScreenState
     final confirmed = await showConfirmDialog(
       context,
       title: 'حذف التعليق؟',
-      message: 'هل أنت متأكد من حذف هذا التعليق؟',
+      message: 'لا يمكن التراجع عن حذف التعليق.',
       confirmLabel: 'حذف',
     );
     if (!confirmed || !_currentPager(pager)) return;
@@ -201,7 +201,7 @@ class _AnimeWitcherMyCommentsScreenState
     final confirmed = await showConfirmDialog(
       context,
       title: 'منع الردود؟',
-      message: 'هل أنت متأكد من منع الردود على هذا التعليق؟',
+      message: 'لن يقبل هذا التعليق ردودًا جديدة.',
       confirmLabel: 'منع',
       destructive: false,
     );
@@ -624,7 +624,7 @@ class _AnimeWitcherMyCommentsScreenState
     if (error is AnimeWitcherAccountException) {
       return switch (error.code) {
         'not-signed-in' => 'يجب تسجيل الدخول.',
-        'comment-empty' => 'يرجى إدخال نص.',
+        'comment-empty' => 'اكتب نصًا.',
         'comment-too-long' => 'الحد الأعلى للنص 500 حرف.',
         'comment-banned' => 'تم حظرك من التعليق.',
         'comment-account-too-new' => 'يجب أن يمر 7 أيام على إنشاء الحساب.',

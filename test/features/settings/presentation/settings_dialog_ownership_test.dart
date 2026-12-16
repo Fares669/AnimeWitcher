@@ -114,7 +114,9 @@ Future<_Prefs> _open(WidgetTester t, String entry) async {
                 ref,
                 entry == _notifications
                     ? SettingsSection.downloads
-                    : SettingsSection.general,
+                    : entry == _quality
+                    ? SettingsSection.sources
+                    : SettingsSection.home,
               ),
             ),
           ),

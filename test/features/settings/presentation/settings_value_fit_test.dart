@@ -46,11 +46,7 @@ Future<void> _open(WidgetTester t, double width, double scale) async {
           builder: (context, ref, _) => Scaffold(
             body: ListView(
               children: [
-                SettingsScreen.buildSection(
-                  context,
-                  ref,
-                  SettingsSection.general,
-                ),
+                SettingsScreen.buildSection(context, ref, SettingsSection.home),
               ],
             ),
           ),
@@ -75,7 +71,7 @@ void main() {
   });
 
   testWidgets(
-    'narrow Arabic Settings retires the season row without hiding General',
+    'narrow Arabic Settings retires the season row without hiding the Home setting',
     (t) async {
       await _open(t, 248, 1.4);
       expect(find.text('شريط المواسم'), findsNothing);

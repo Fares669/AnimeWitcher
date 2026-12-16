@@ -499,8 +499,16 @@ void _showNumericSetting(
                         padding: const EdgeInsets.only(top: 8),
                         child: Text(
                           saving
-                              ? 'جارٍ الحفظ…'
-                              : 'تعذّر الحفظ. حاول مرة أخرى.',
+                              ? appText(
+                                  ctx,
+                                  english: 'Saving…',
+                                  arabic: 'جارٍ الحفظ…',
+                                )
+                              : appText(
+                                  ctx,
+                                  english: 'Couldn’t save. Try again.',
+                                  arabic: 'تعذّر الحفظ. حاول مرة أخرى.',
+                                ),
                           style: theme.textTheme.bodyMedium?.copyWith(
                             color: saving
                                 ? theme.colorScheme.onSurface
@@ -701,18 +709,20 @@ void showResizeDialog(BuildContext context, WidgetRef ref, String current) {
   );
 }
 
-/// Arabic label for the concurrent-download setting (app ships Arabic-only).
-String downloadConcurrencyTitle() => 'عدد التحميلات المتزامنة';
+String downloadConcurrencyTitle({bool english = false}) =>
+    english ? 'Simultaneous downloads' : 'التنزيلات المتزامنة';
 
-/// Subtitle/value shown on the Settings tile, e.g. "1 في نفس الوقت".
 String downloadConcurrencySubtitle(int count) =>
-    '${clampDownloadConcurrency(count)} في نفس الوقت';
+    clampDownloadConcurrency(count).toString();
 
-String _downloadConcurrencyDialogValue(int count) {
-  final normalized = clampDownloadConcurrency(count);
-  return normalized == 1
-      ? 'تحميل واحد في نفس الوقت'
-      : '$normalized تحميلات في نفس الوقت';
+String _downloadConcurrencyDialogValue(int count, bool english) {
+  final n = clampDownloadConcurrency(count);
+  if (english) return n == 1 ? '1 episode at a time' : '$n episodes at a time';
+  return switch (n) {
+    1 => 'حلقة واحدة',
+    2 => 'حلقتان معًا',
+    _ => '$n حلقات معًا',
+  };
 }
 
 /// Pick how many episode downloads may transfer at once. The setting is only
@@ -722,66 +732,73 @@ void showDownloadConcurrencyDialog(
   WidgetRef ref,
   int current,
 ) {
+  final english = appUsesEnglish(context);
   _showNumericSetting(
     context,
-    title: downloadConcurrencyTitle(),
+    title: downloadConcurrencyTitle(english: english),
     keyPrefix: 'download-concurrency',
     min: kDownloadConcurrencyMin,
     max: kDownloadConcurrencyMax,
     initialStep: clampDownloadConcurrency(current),
     current: current,
-    label: _downloadConcurrencyDialogValue,
-    help: (_) =>
-        'يحدد عدد الحلقات التي يمكن تنزيلها معًا قبل وضع البقية في الانتظار.',
+    label: (value) => _downloadConcurrencyDialogValue(value, english),
     write: (value) => ref
         .read(generalSettingsProvider.notifier)
         .setDownloadConcurrency(value),
   );
 }
 
-String downloadPartsTitle() => 'اتصالات التنزيل';
+String downloadPartsTitle({bool english = false}) =>
+    english ? 'Connections per download' : 'اتصالات التنزيل';
 
-String downloadPartsSubtitle(int value) {
-  final normalized = normalizeDownloadPartPreference(value);
-  if (normalized == kDownloadPartsAuto) return 'تلقائي';
-  if (normalized == 1) return 'اتصال واحد';
-  return '$normalized اتصالات';
-}
-
-String _downloadPartsDialogValue(int value) {
-  final normalized = normalizeDownloadPartPreference(value);
-  if (normalized == kDownloadPartsAuto) return 'تلقائي';
-  if (normalized == 1) return 'اتصال واحد';
-  return '$normalized اتصالات متوازية';
+String downloadPartsSubtitle(int value, {bool english = false}) {
+  final n = normalizeDownloadPartPreference(value);
+  if (n == kDownloadPartsAuto) return english ? 'Auto' : 'تلقائي';
+  if (english) return n == 1 ? '1 connection' : '$n connections';
+  return switch (n) {
+    1 => 'اتصال واحد',
+    2 => 'اتصالان',
+    <= 10 => '$n اتصالات',
+    _ => '$n اتصالًا',
+  };
 }
 
 /// 0 is Auto, followed by every manual connection count from 1 through 16.
 /// The backend already uses the same range; this changes only the picker UX.
 void showDownloadPartsDialog(BuildContext context, WidgetRef ref, int current) {
+  final english = appUsesEnglish(context);
   _showNumericSetting(
     context,
-    title: downloadPartsTitle(),
+    title: downloadPartsTitle(english: english),
     keyPrefix: 'download-parts',
     min: kDownloadPartsAuto,
     max: kDownloadPartsMax,
     initialStep: normalizeDownloadPartPreference(current),
     current: current,
-    label: _downloadPartsDialogValue,
+    label: (value) => downloadPartsSubtitle(value, english: english),
     help: (value) => value == kDownloadPartsAuto
-        ? 'تلقائي يختار عدد الاتصالات حسب حجم الملف ودعم الخادم لطلبات Range.'
-        : 'يحدد الحد الأقصى لاتصالات الحلقة الواحدة. التقسيم يعمل فقط عندما يدعم الخادم Range.',
+        ? (english
+              ? 'Based on file size and server support.'
+              : 'حسب حجم الملف ودعم السيرفر.')
+        : (english
+              ? 'Maximum per episode, if the server supports it.'
+              : 'الحد الأقصى لكل حلقة إذا سمح السيرفر.'),
     write: (value) => ref
         .read(generalSettingsProvider.notifier)
         .setDownloadParallelParts(value),
   );
 }
 
-String downloadNotificationsTitle() => 'إشعارات التنزيل';
+String downloadNotificationsTitle({bool english = false}) =>
+    english ? 'Download notifications' : 'إشعارات التنزيل';
 
-String downloadNotificationsSubtitle(DownloadNotificationPrefs prefs) {
-  if (prefs.noneEnabled) return 'معطّلة';
-  if (prefs.allEnabled) return 'مفعّلة';
-  return 'مخصصة';
+String downloadNotificationsSubtitle(
+  DownloadNotificationPrefs prefs, {
+  bool english = false,
+}) {
+  if (prefs.noneEnabled) return english ? 'Off' : 'معطّلة';
+  if (prefs.allEnabled) return english ? 'On' : 'مفعّلة';
+  return english ? 'Custom' : 'مخصصة';
 }
 
 enum _NotificationSaveStatus { idle, saving, failed }
@@ -838,6 +855,7 @@ void showDownloadNotificationsDialog(BuildContext context, WidgetRef ref) {
           dialogRef.read(_notificationSave.notifier).apply(prefs, next);
         }
 
+        final english = appUsesEnglish(context);
         final enabledCount = [
           prefs.running,
           prefs.complete,
@@ -852,7 +870,7 @@ void showDownloadNotificationsDialog(BuildContext context, WidgetRef ref) {
           insetPadding: MediaQuery.sizeOf(context).height < 360
               ? const EdgeInsets.symmetric(horizontal: 20, vertical: 16)
               : null,
-          title: Text(downloadNotificationsTitle()),
+          title: Text(downloadNotificationsTitle(english: english)),
           content: RepaintBoundary(
             key: const ValueKey('download-notifications-dialog'),
             child: Column(
@@ -865,8 +883,12 @@ void showDownloadNotificationsDialog(BuildContext context, WidgetRef ref) {
                       padding: const EdgeInsets.only(bottom: 8),
                       child: Text(
                         applying
-                            ? 'جارٍ تحديث الإشعارات…'
-                            : 'تعذّر تحديث الإشعارات. جرّب مرة ثانية.',
+                            ? (english
+                                  ? 'Updating notifications…'
+                                  : 'جارٍ تحديث الإشعارات…')
+                            : (english
+                                  ? 'Couldn’t update notifications. Try again.'
+                                  : 'تعذّر تحديث الإشعارات. جرّب مرة ثانية.'),
                         style: updateFailed
                             ? TextStyle(
                                 color: Theme.of(context).colorScheme.error,
@@ -877,8 +899,12 @@ void showDownloadNotificationsDialog(BuildContext context, WidgetRef ref) {
                   ),
                 SwitchListTile(
                   secondary: const Icon(Icons.notifications_active_rounded),
-                  title: const Text('كل الإشعارات'),
-                  subtitle: Text('مفعّلة: $enabledCount من 5'),
+                  title: Text(english ? 'All notifications' : 'كل الإشعارات'),
+                  subtitle: Text(
+                    english
+                        ? '$enabledCount of 5 on'
+                        : 'مفعّلة: $enabledCount من 5',
+                  ),
                   value: prefs.allEnabled,
                   onChanged: applying
                       ? null
@@ -886,7 +912,7 @@ void showDownloadNotificationsDialog(BuildContext context, WidgetRef ref) {
                 ),
                 SwitchListTile(
                   secondary: const Icon(Icons.play_arrow_rounded),
-                  title: const Text('البدء'),
+                  title: Text(english ? 'Started' : 'البدء'),
                   value: prefs.running,
                   onChanged: applying
                       ? null
@@ -894,7 +920,7 @@ void showDownloadNotificationsDialog(BuildContext context, WidgetRef ref) {
                 ),
                 SwitchListTile(
                   secondary: const Icon(Icons.check_circle_rounded),
-                  title: const Text('الانتهاء'),
+                  title: Text(english ? 'Completed' : 'الانتهاء'),
                   value: prefs.complete,
                   onChanged: applying
                       ? null
@@ -902,7 +928,7 @@ void showDownloadNotificationsDialog(BuildContext context, WidgetRef ref) {
                 ),
                 SwitchListTile(
                   secondary: const Icon(Icons.pause_rounded),
-                  title: const Text('الإيقاف'),
+                  title: Text(english ? 'Paused' : 'الإيقاف'),
                   value: prefs.paused,
                   onChanged: applying
                       ? null
@@ -910,7 +936,7 @@ void showDownloadNotificationsDialog(BuildContext context, WidgetRef ref) {
                 ),
                 SwitchListTile(
                   secondary: const Icon(Icons.cancel_rounded),
-                  title: const Text('الإلغاء'),
+                  title: Text(english ? 'Canceled' : 'الإلغاء'),
                   value: prefs.canceled,
                   onChanged: applying
                       ? null
@@ -918,7 +944,9 @@ void showDownloadNotificationsDialog(BuildContext context, WidgetRef ref) {
                 ),
                 SwitchListTile(
                   secondary: const Icon(Icons.error_outline_rounded),
-                  title: const Text('التوقف أو الفشل'),
+                  title: Text(
+                    english ? 'Stopped or failed' : 'التوقف أو الفشل',
+                  ),
                   value: prefs.error,
                   onChanged: applying
                       ? null
@@ -1368,23 +1396,13 @@ void showFillerBehaviourDialog(BuildContext context, WidgetRef ref) {
               arabic: 'تخطيها',
             ),
           },
-          help: switch (option) {
-            FillerBehaviour.off => appText(
-              context,
-              english: 'Filler is played like any other episode',
-              arabic: 'تُشغّل حلقات الفلر كغيرها',
-            ),
-            FillerBehaviour.note => appText(
-              context,
-              english: 'The next-episode card says so and offers the episode after it',
-              arabic: 'تظهر ملاحظة على بطاقة الحلقة التالية مع الانتقال إلى ما بعدها',
-            ),
-            FillerBehaviour.skip => appText(
-              context,
-              english: 'Playback continues at the next story episode',
-              arabic: 'يكمل التشغيل عند أول حلقة من القصة',
-            ),
-          },
+          help: option == FillerBehaviour.note
+              ? appText(
+                  context,
+                  english: 'Shown on the next episode card',
+                  arabic: 'على بطاقة الحلقة التالية',
+                )
+              : null,
         ),
     ],
     write: (value) =>

@@ -622,12 +622,11 @@ String _replyErrorText(Object error) {
   if (error is AnimeWitcherAccountException) {
     return switch (error.code) {
       'not-signed-in' => 'يجب تسجيل الدخول',
-      'comment-empty' => 'يرجى إدخال نص.',
+      'comment-empty' => 'اكتب ردًا.',
       'comment-too-long' => 'الحد الأعلى للنص 500 حرف.',
       'comment-banned' => 'تم حظرك من التعليق.',
-      'comment-account-too-new' =>
-        'يجب أن يمر على إنشاء حسابك 7 أيام قبل أن تتمكن من كتابة الردود.',
-      'comment-cooldown' => 'انتظر قليلاً حتى يمكنك الرد مرة أخرى.',
+      'comment-account-too-new' => 'يمكنك الرد بعد 7 أيام من إنشاء حسابك.',
+      'comment-cooldown' => 'انتظر قليلًا قبل الرد مجددًا.',
       'replies-closed' => 'تم إيقاف الردود على هذا التعليق.',
       _ => error.message,
     };

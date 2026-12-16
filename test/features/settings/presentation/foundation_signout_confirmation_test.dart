@@ -196,7 +196,7 @@ void main() {
       await t.pumpAndSettle();
       expect(_dialog, findsNothing);
       expect(auth.requests, 1);
-      expect(find.text('خلي تقدمك وقوائمك معك دائمًا'), findsOneWidget);
+      expect(find.text('مزامنة الحساب'), findsOneWidget);
       expect(
         find.byKey(const ValueKey('account-notifications-button')),
         findsNothing,

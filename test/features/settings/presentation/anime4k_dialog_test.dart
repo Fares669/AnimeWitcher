@@ -26,6 +26,7 @@ import 'package:path/path.dart' as p;
 
 import '../../../support/memory_storage_service.dart';
 import '../../../support/widget_completion.dart';
+import 'settings_navigation.dart';
 
 const _surface = ValueKey('anime4k-capture');
 const _size = Size(390, 844);
@@ -70,6 +71,7 @@ Future<void> _tap(WidgetTester tester, Finder target) async {
 }
 
 Future<void> _openFromSettings(WidgetTester tester) async {
+  await openSettingsSection(tester, SettingsSection.player);
   final entry = find.byKey(const ValueKey('anime4k-settings'));
   await tester.scrollUntilVisible(entry, 350, maxScrolls: 50);
   final tile = tester.widget<SettingsTile>(entry);

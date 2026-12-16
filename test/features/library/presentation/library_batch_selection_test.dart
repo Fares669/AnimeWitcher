@@ -211,6 +211,7 @@ Future<
 _open(
   WidgetTester tester, {
   LibraryMediaKind kind = _anime,
+  Locale locale = const Locale('ar'),
   Size viewport = const Size(390, 844),
   double textScale = 1,
   bool hasMore = false,
@@ -244,7 +245,7 @@ _open(
         key: _ui,
         child: MaterialApp(
           debugShowCheckedModeBanner: false,
-          locale: const Locale('ar'),
+          locale: locale,
           localizationsDelegates: AppLocalizations.localizationsDelegates,
           supportedLocales: AppLocalizations.supportedLocales,
           theme: AppTheme.createPaletteTheme(AppTheme.oceanPalette),
@@ -328,6 +329,9 @@ void main() {
       await captureArabicSurface(tester, _ui, 'library-anime-selection');
       await _tap(tester, _control(_delete));
       expect(find.text(_confirmTitle), findsOneWidget);
+      expect(find.text('عدد العناوين: 2'), findsOneWidget);
+      expect(find.text('من «أشاهده حاليًا» فقط.'), findsOneWidget);
+      expect(find.textContaining('تنزيلاتك'), findsNothing);
       await captureArabicSurface(tester, _ui, 'library-selection-confirmation');
       expect(fx.shelves.removed, isEmpty);
       await _tap(tester, find.widgetWithText(TextButton, 'إلغاء'));
@@ -349,6 +353,28 @@ void main() {
   );
 
   testWidgets(
+    'the English removal prompt uses the visible shelf and the title',
+    (tester) async {
+      final fx = await _open(tester, locale: const Locale('en'));
+      expect(find.text('Watching 3'), findsOneWidget);
+      await _hold(tester, _a);
+      await _tap(tester, _control(_delete));
+      final dialog = find.byType(AlertDialog);
+      expect(find.text('Remove this title?'), findsOneWidget);
+      expect(
+        find.descendant(of: dialog, matching: find.text(_a.title)),
+        findsOneWidget,
+      );
+      expect(find.text('From “Watching” only.'), findsOneWidget);
+      expect(find.textContaining('downloads'), findsNothing);
+      await _tap(tester, find.widgetWithText(TextButton, 'Cancel'));
+      expect(fx.shelves.removed, isEmpty);
+      expect(_control(_bar), findsOneWidget);
+    },
+    variant: _ios,
+  );
+
+  testWidgets(
     'manga selection covers all loaded titles and Escape cancels it',
     (tester) async {
       final fx = await _open(tester, kind: _manga, hasMore: true);
@@ -364,6 +390,8 @@ void main() {
       await _hold(tester, _n);
       await _tap(tester, _control(_all));
       await _tap(tester, _control(_delete));
+      expect(find.text('من «أقرأها حاليًا» فقط.'), findsOneWidget);
+      expect(find.text('عدد العناوين: 2'), findsOneWidget);
       await _tap(tester, _confirm());
       expect(
         fx.shelves.removed,
@@ -390,6 +418,7 @@ void main() {
     expect(find.text('2 محدد'), findsOneWidget);
     await captureArabicSurface(tester, _ui, 'library-recent-watch-selection');
     await _tap(tester, _control(_delete));
+    expect(find.text('من «آخر المشاهدات» فقط.'), findsOneWidget);
     await _tap(tester, _confirm());
     expect(fx.recent.removed, [_a.url, _c.url]);
     expect(fx.container.read(watchHistoryProvider).map((e) => e.item), [
@@ -438,7 +467,14 @@ void main() {
     final fx = await _open(tester);
     await _hold(tester, _a);
     await _tap(tester, _control(_delete));
-    expect(find.text(_confirmTitle), findsOneWidget);
+    expect(find.text('حذف هذا العنوان؟'), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.text(_a.title),
+      ),
+      findsOneWidget,
+    );
     fx.account.accountUid = 'fixture-b';
     fx.container.read(accountDataRevisionProvider.notifier).bump();
     await tester.pumpAndSettle();

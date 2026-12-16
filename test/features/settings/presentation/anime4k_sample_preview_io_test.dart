@@ -21,6 +21,7 @@ import 'package:path_provider_platform_interface/path_provider_platform_interfac
 
 import '../../../support/memory_storage_service.dart';
 import '../../../support/widget_completion.dart';
+import 'settings_navigation.dart';
 
 const _assetHash =
     '43e757ad7e1a018aa3bb466b52b46c6b2db6d52cc6960492183ef969f5e401c0';
@@ -148,6 +149,7 @@ Future<void> _settings(WidgetTester tester, _Storage storage) async {
     ),
   );
   await tester.pumpAndSettle();
+  await openSettingsSection(tester, SettingsSection.player);
   final settingsScroll = find.descendant(
     of: find.byType(SettingsScreen),
     matching: find.byType(Scrollable),

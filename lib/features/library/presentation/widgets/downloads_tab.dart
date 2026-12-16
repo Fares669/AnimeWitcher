@@ -349,7 +349,11 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
       final confirmed = await showConfirmDialog(
         context,
         title: l10n.deleteDownload,
-        message: 'عدد التنزيلات التي ستُحذف: ${items.length}',
+        message: appText(
+          context,
+          english: 'Downloads to delete: ${items.length}',
+          arabic: 'التنزيلات المحددة للحذف: ${items.length}',
+        ),
         confirmLabel: l10n.delete,
         cancelLabel: l10n.cancel,
       );
@@ -1819,10 +1823,20 @@ class _GroupedDownloadTileState extends ConsumerState<_GroupedDownloadTile> {
       final confirmed = await showConfirmDialog(
         context,
         title: selected.first.mediaKind == DownloadMediaKind.mangaChapter
-            ? 'حذف جميع الفصول'
+            ? appText(
+                context,
+                english: 'Delete all chapters',
+                arabic: 'حذف جميع الفصول',
+              )
             : l10n.deleteAllEpisodes,
         message: selected.first.mediaKind == DownloadMediaKind.mangaChapter
-            ? 'هل تريد حذف جميع الفصول المنزّلة من «${selected.first.item.title}» وملفاتها؟ عدد الفصول: ${selected.length}'
+            ? appText(
+                context,
+                english:
+                    'Delete all ${selected.length} downloaded chapters of “${selected.first.item.title}” and their files?',
+                arabic:
+                    'حذف الفصول الـ ${selected.length} المنزّلة من «${selected.first.item.title}» وملفاتها؟',
+              )
             : l10n.confirmDeleteAllEpisodes(
                 items.length,
                 items.first.item.title,

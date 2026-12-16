@@ -20,39 +20,41 @@ class SettingsGroup extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
     return Padding(
       padding: const EdgeInsets.symmetric(
         horizontal: LayoutConstants.spacingMd,
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          if (title.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(
-                4,
-                LayoutConstants.spacingLg,
-                4,
-                LayoutConstants.spacingSm,
-              ),
-              child: Semantics(
-                header: true,
-                child: Text(
-                  title,
-                  style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                    color: colors.onSurfaceVariant,
-                    fontWeight: FontWeight.w700,
-                    letterSpacing: 0.4,
-                  ),
-                ),
-              ),
-            ),
-          ...children,
-        ],
+        children: [if (title.isNotEmpty) SettingsHeading(title), ...children],
       ),
     );
   }
+}
+
+class SettingsHeading extends StatelessWidget {
+  const SettingsHeading(this.text, {super.key});
+  final String text;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.fromLTRB(
+      4,
+      LayoutConstants.spacingLg,
+      4,
+      LayoutConstants.spacingSm,
+    ),
+    child: Semantics(
+      header: true,
+      child: Text(
+        text,
+        style: Theme.of(context).textTheme.labelLarge?.copyWith(
+          color: Theme.of(context).colorScheme.onSurfaceVariant,
+          fontWeight: FontWeight.w700,
+        ),
+      ),
+    ),
+  );
 }
 
 /// The colour of a settings tile: a step up from the page, taken from the
@@ -165,9 +167,9 @@ class SettingsChoices<T> extends StatelessWidget {
             selectedColor: colors.primary,
             labelStyle: TextStyle(
               color: value == selected ? selectedLabel : labelColor,
-              fontFamily: _appearance
-                  ? theme.textTheme.labelLarge?.fontFamily
-                  : null,
+              fontFamily: _onboarding
+                  ? null
+                  : theme.textTheme.labelLarge?.fontFamily,
               fontWeight: FontWeight.w700,
             ),
             side: BorderSide.none,
@@ -231,6 +233,7 @@ class SettingsTile extends StatefulWidget {
   /// Optional visual formatting of [subtitle], with the original wording
   /// retained for assistive technology and value-pill placement.
   final String? displaySubtitle;
+  final TextDirection? subtitleDirection;
 
   /// Keeps explanatory text under the title, even when it is short enough to
   /// otherwise be treated as a current value in a trailing pill.
@@ -240,6 +243,9 @@ class SettingsTile extends StatefulWidget {
 
   /// Additional assistive context for the row action, not its secondary UI.
   final String? actionHint;
+
+  /// Index rows share a single background instead of individual tiles.
+  final bool grouped;
   final bool isLast;
   final bool isBeta;
   final FocusNode? focusNode;
@@ -256,10 +262,12 @@ class SettingsTile extends StatefulWidget {
     required this.title,
     this.subtitle,
     this.displaySubtitle,
+    this.subtitleDirection,
     this.subtitleIsDescription = false,
     this.trailing,
     this.onTap,
     this.actionHint,
+    this.grouped = false,
     this.isLast = false,
     this.isBeta = false,
     this.focusNode,
@@ -345,19 +353,21 @@ class _SettingsTileState extends State<SettingsTile> {
         : primary;
     final label = Text(
       widget.title,
-      style: Theme.of(context).textTheme.titleSmall?.copyWith(
-        fontWeight: FontWeight.w700,
-        color: onSurface,
-      ),
+      style: Theme.of(context).textTheme.titleSmall
+          ?.copyWith(fontWeight: FontWeight.w700, color: onSurface),
     );
     final hint = widget.actionHint;
     return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
+      padding: widget.grouped
+          ? EdgeInsets.zero
+          : const EdgeInsets.only(bottom: 8),
       child: Container(
-        decoration: BoxDecoration(
-          color: settingsTileColor(Theme.of(context).colorScheme),
-          borderRadius: BorderRadius.circular(14),
-        ),
+        decoration: widget.grouped
+            ? null
+            : BoxDecoration(
+                color: settingsTileColor(Theme.of(context).colorScheme),
+                borderRadius: BorderRadius.circular(14),
+              ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -389,9 +399,10 @@ class _SettingsTileState extends State<SettingsTile> {
                   child: ListTile(
                     focusColor: Colors.transparent,
                     hoverColor: primary.withValues(alpha: 0.10),
-                    contentPadding: const EdgeInsets.symmetric(
+                    minTileHeight: widget.grouped ? 52 : null,
+                    contentPadding: EdgeInsets.symmetric(
                       horizontal: LayoutConstants.spacingMd,
-                      vertical: LayoutConstants.spacingXs,
+                      vertical: widget.grouped ? 0 : LayoutConstants.spacingXs,
                     ),
                     leading:
                         widget.leading ??
@@ -444,6 +455,7 @@ class _SettingsTileState extends State<SettingsTile> {
                             child: Text(
                               subtitle!,
                               semanticsLabel: subtitleSemanticsLabel,
+                              textDirection: widget.subtitleDirection,
                               style: Theme.of(context).textTheme.bodySmall
                                   ?.copyWith(
                                     color: Theme.of(context)
@@ -457,6 +469,7 @@ class _SettingsTileState extends State<SettingsTile> {
                     trailing: valuePill
                         ? _ValuePill(
                             text: subtitle!,
+                            textDirection: widget.subtitleDirection,
                             semanticsLabel: subtitleSemanticsLabel,
                           )
                         : widget.trailing ??
@@ -491,7 +504,13 @@ class _SettingsTileState extends State<SettingsTile> {
 
 /// A setting's current value, at the end of its row.
 class _ValuePill extends StatelessWidget {
-  const _ValuePill({required this.text, this.semanticsLabel});
+  const _ValuePill({
+    required this.text,
+    this.semanticsLabel,
+    this.textDirection,
+  });
+
+  final TextDirection? textDirection;
 
   final String text;
   final String? semanticsLabel;
@@ -509,6 +528,7 @@ class _ValuePill extends StatelessWidget {
       child: Text(
         text,
         semanticsLabel: semanticsLabel,
+        textDirection: textDirection,
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
         style: Theme.of(context).textTheme.bodySmall
