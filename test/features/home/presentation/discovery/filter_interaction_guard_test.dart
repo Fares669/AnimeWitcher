@@ -208,6 +208,14 @@ void main() {
         options: const ProviderSearchFilterOptions(studios: [name, sibling]),
         onReturn: (v) => result = v,
       );
+      // Neither oversized label can fit the one-row preview; the expanded
+      // list must still expose the entire names, including their suffixes.
+      final more = _by('filter-studio-more');
+      expect(find.text(name), findsNothing);
+      expect(find.text(sibling), findsNothing);
+      expect(more.hitTestable(), findsOneWidget);
+      await t.tap(more);
+      await t.pumpAndSettle();
       await captureDiscovery(t, 'filter-studios');
       for (final text in [name, sibling]) {
         final para = t.renderObject<RenderParagraph>(find.text(text));

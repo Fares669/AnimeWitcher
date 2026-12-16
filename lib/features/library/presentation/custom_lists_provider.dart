@@ -18,12 +18,8 @@ import '../domain/custom_library_list.dart';
 abstract interface class CustomListsRemote {
   Future<List<CustomLibraryList>> loadLists();
   Future<void> createList(CustomLibraryList list);
-  Future<void> updateList(
-    String id, {
-    String? name,
-    String? description,
-    CustomListCover? cover,
-  });
+  Future<void> updateList(String id, {String? name, String? description});
+  Future<void> updateCover(String id, CustomListCover cover);
   Future<void> deleteList(String id);
   Future<void> addAnime(String id, MultimediaItem item);
   Future<void> removeAnime(
@@ -46,17 +42,12 @@ final class _AnimeWitcherCustomListsRemote implements CustomListsRemote {
       _service.createRemoteCustomList(list);
 
   @override
-  Future<void> updateList(
-    String id, {
-    String? name,
-    String? description,
-    CustomListCover? cover,
-  }) => _service.updateRemoteCustomList(
-    id,
-    name: name,
-    description: description,
-    cover: cover,
-  );
+  Future<void> updateList(String id, {String? name, String? description}) =>
+      _service.updateRemoteCustomList(id, name: name, description: description);
+
+  @override
+  Future<void> updateCover(String id, CustomListCover cover) =>
+      _service.updateRemoteCustomListCover(id, cover);
 
   @override
   Future<void> deleteList(String id) => _service.deleteRemoteCustomList(id);
@@ -284,23 +275,21 @@ class CustomLists extends AsyncNotifier<List<CustomLibraryList>> {
     return (rows: [list, ...lists], result: list);
   });
 
+  /// The original server treats cover edits as a separate mutation.
   Future<void> updateList(
     CustomLibraryScope scope,
     String id, {
     required String name,
     required String description,
-    CustomListCover? cover,
   }) => _edit<void>(scope, (lists) async {
     _validateText(name, description);
     final index = _index(lists, id);
     final original = lists[index];
     final nextName = name.trim();
     final nextDescription = description.trim();
-    final nextCover = cover ?? original.cover;
     final nameChanged = original.name != nextName;
     final descriptionChanged = original.description != nextDescription;
-    final coverChanged = original.cover != nextCover;
-    if (!nameChanged && !descriptionChanged && !coverChanged) {
+    if (!nameChanged && !descriptionChanged) {
       return (rows: lists, result: null);
     }
     await _runRemote(
@@ -309,15 +298,33 @@ class CustomLists extends AsyncNotifier<List<CustomLibraryList>> {
         id,
         name: nameChanged ? nextName : null,
         description: descriptionChanged ? nextDescription : null,
-        cover: coverChanged ? nextCover : null,
       ),
     );
     final updated = [...lists];
     updated[index] = original.copyWith(
       name: nextName,
       description: nextDescription,
-      cover: nextCover,
     );
+    return (rows: updated, result: null);
+  });
+
+  Future<void> updateCover(
+    CustomLibraryScope scope,
+    String id,
+    CustomListCover cover,
+  ) => _edit<void>(scope, (lists) async {
+    final index = _index(lists, id);
+    final original = lists[index];
+    if (original.cover == cover) return (rows: lists, result: null);
+    if (cover.isPoster &&
+        !original.items.any(
+          (item) => customListAnimeId(item) == cover.animeId,
+        )) {
+      throw const CustomListException('الأنمي المختار لم يعد في هذه القائمة.');
+    }
+    await _runRemote(scope, (remote) => remote.updateCover(id, cover));
+    final updated = [...lists];
+    updated[index] = original.copyWith(cover: cover);
     return (rows: updated, result: null);
   });
 

@@ -22,6 +22,7 @@ import 'package:animewitcher/features/library/presentation/widgets/custom_list_a
 import 'package:animewitcher/features/library/presentation/widgets/custom_lists_screen.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/shared/widgets/app_back_button.dart';
+import 'package:animewitcher/shared/widgets/app_side_menu.dart';
 import 'package:animewitcher/shared/widgets/multimedia_card.dart';
 // Match the compatibility Material import used by the app.
 // ignore: deprecated_member_use
@@ -55,6 +56,8 @@ final class _Owners extends Notifier<CustomLibraryScope> {
 
   void switchForTest() =>
       state = CustomLibraryScope.native(uid: 'fictional-owner-b');
+
+  void useScope(CustomLibraryScope owner) => state = owner;
 }
 
 final class _CatalogTag implements AnimeWitcherProvider {
@@ -155,6 +158,34 @@ final class _Memory {
   );
 }
 
+final class _CoverRemote extends Fake implements CustomListsRemote {
+  _CoverRemote(this.list);
+  CustomLibraryList list;
+  bool rejectCover = false;
+  final edits = <({String id, String? name, String? description})>[];
+  final coverWrites = <(String, CustomListCover)>[];
+
+  @override
+  Future<List<CustomLibraryList>> loadLists() async => [list];
+
+  @override
+  Future<void> updateList(
+    String id, {
+    String? name,
+    String? description,
+  }) async {
+    edits.add((id: id, name: name, description: description));
+    list = list.copyWith(name: name, description: description);
+  }
+
+  @override
+  Future<void> updateCover(String id, CustomListCover cover) async {
+    coverWrites.add((id, cover));
+    if (rejectCover) throw StateError('Mock server rejected the cover');
+    list = list.copyWith(cover: cover);
+  }
+}
+
 MultimediaItem _fakeTitle(String title, String path, {bool manga = false}) =>
     MultimediaItem(
       title: title,
@@ -176,6 +207,7 @@ Future<({ProviderContainer container, _Memory memory})> _open(
   Brightness brightness = Brightness.dark,
   ThemeData? themeOverride,
   Future<void>? searchGate,
+  VoidCallback? onMenu,
 }) async {
   final memory = _Memory();
   tester.view.physicalSize = size;
@@ -270,7 +302,9 @@ Future<({ProviderContainer container, _Memory memory})> _open(
           }
           return RepaintBoundary(key: _capture, child: surface);
         },
-        home: const LibraryScreen(),
+        home: onMenu == null
+            ? const LibraryScreen()
+            : AppSideMenuScope(open: onMenu, child: const LibraryScreen()),
       ),
     ),
   );
@@ -692,6 +726,79 @@ void main() {
     variant: _iphone,
   );
 
+  for (final (language, size, textScale, tooltip) in const [
+    ('ar', Size(428, 926), 1.0, 'قوائمي'),
+    ('en', Size(320, 568), 2.0, 'My lists'),
+  ]) {
+    testWidgets(
+      'Custom lists phone toolbar groups the button with filters ($language)',
+      (t) async {
+        var menuOpens = 0;
+        final rtl = language == 'ar';
+        final theme = rtl
+            ? AppTheme.createPaletteTheme(AppTheme.oceanPalette)
+            : AppTheme.createLightTheme(null);
+        await _open(
+          t,
+          locale: Locale(language),
+          size: size,
+          textScale: textScale,
+          themeOverride: theme,
+          onMenu: () => menuOpens++,
+        );
+        final entry = _action('open-custom-lists');
+        final field = _action('library-search');
+        final filter = _action('library-filter');
+        final menu = _action('app-side-menu-button');
+        expect(
+          Directionality.of(t.element(entry)),
+          rtl ? TextDirection.rtl : TextDirection.ltr,
+        );
+        expect(find.byTooltip(tooltip), findsOneWidget);
+        final glyph = find.descendant(
+          of: entry,
+          matching: find.byIcon(Icons.collections_bookmark_outlined),
+        );
+        expect(
+          IconTheme.of(t.element(glyph)).color,
+          rtl ? AppTheme.oceanPalette.muted : theme.colorScheme.onSurface,
+        );
+        expect(t.getSize(entry).shortestSide, greaterThanOrEqualTo(44));
+        for (final target in [entry, field, filter, menu]) {
+          expect(target.hitTestable(), findsOneWidget);
+        }
+        if (rtl) {
+          await captureArabicSurface(
+            t,
+            _capture,
+            'ar-ocean-custom-lists-toolbar',
+          );
+        }
+        final ordered = rtl
+            ? [menu, field, entry, filter]
+            : [filter, entry, field, menu];
+        for (var i = 1; i < ordered.length; i++) {
+          expect(
+            t.getRect(ordered[i - 1]).right,
+            lessThanOrEqualTo(t.getRect(ordered[i]).left),
+            reason:
+                'Adjacent controls must appear left to right without overlap.',
+          );
+        }
+        expect(t.getSize(field).width, greaterThanOrEqualTo(size.width * 0.44));
+        await _tap(t, entry);
+        expect(find.byType(CustomListsScreen), findsOneWidget);
+        await _back(t);
+        await _tap(t, menu);
+        expect(menuOpens, 1);
+        expect(field.hitTestable(), findsOneWidget);
+        expect(filter.hitTestable(), findsOneWidget);
+        expect(t.takeException(), isNull);
+      },
+      variant: _iphone,
+    );
+  }
+
   testWidgets(
     'Custom lists Library opens from the wide sidebar and returns to the built-in shelf',
     (t) async {
@@ -739,7 +846,14 @@ void main() {
         findsNothing,
       );
       expect(find.text('Your lists are saved on this device.'), findsNothing);
-      expect(find.text('Anime count: 0 · $description'), findsOneWidget);
+      final count = find.text('Anime count: 0');
+      final notes = find.text(description);
+      expect(count, findsOneWidget);
+      expect(notes, findsOneWidget);
+      expect(
+        t.getRect(notes).top,
+        greaterThanOrEqualTo(t.getRect(count).bottom),
+      );
       await _tap(t, find.text(name));
       expect(find.text(name), findsOneWidget);
       expect(find.text('Custom list'), findsNothing);
@@ -1080,6 +1194,140 @@ void main() {
       expect(card.color, isNot(const Color(0xFF000000)));
       expect(card.color, isNot(oceanTheme.scaffoldBackgroundColor));
       expect(card.color, isNot(fab.backgroundColor));
+      expect(t.takeException(), isNull);
+    },
+    variant: _iphone,
+  );
+
+  testWidgets(
+    'Existing list cover is a separate action with scoped save and retry',
+    (t) async {
+      final oceanTheme = AppTheme.createPaletteTheme(AppTheme.oceanPalette);
+      final fx = await _open(t, themeOverride: oceanTheme);
+      final remote = _CoverRemote(
+        CustomLibraryList(
+          id: 'list-fixture',
+          name: _listName,
+          description: _description,
+          items: [_fakeTitle(_animeName, 'watch/fictional-mountain')],
+        ),
+      );
+      fx.container
+          .read(_ownerProvider.notifier)
+          .useScope(
+            CustomLibraryScope.native(uid: 'isolated-owner', remote: remote),
+          );
+      await _tap(t, _action('open-custom-lists'));
+      final count = find.text('عدد الأنميات: 1');
+      final notes = find.text(_description);
+      expect(notes, findsOneWidget);
+      expect(t.getRect(notes).top, greaterThan(t.getRect(count).bottom));
+      await captureArabicSurface(t, _capture, 'custom-cover-01-overview');
+
+      await _tap(t, find.text(_listName));
+      await _tap(t, _action('custom-list-actions'));
+      final edit = find.text('تعديل القائمة');
+      final choose = _action('custom-list-choose-cover');
+      final delete = find.text('حذف القائمة');
+      expect(t.getCenter(edit).dy, lessThan(t.getCenter(choose).dy));
+      expect(t.getCenter(choose).dy, lessThan(t.getCenter(delete).dy));
+      await captureArabicSurface(t, _capture, 'custom-cover-02-overflow');
+
+      await _tap(t, edit);
+      expect(_action('custom-list-name'), findsOneWidget);
+      expect(_action('custom-list-description'), findsOneWidget);
+      expect(_action('custom-list-cover-picker'), findsNothing);
+      expect(find.text('اختيار غلاف'), findsNothing);
+      await captureArabicSurface(t, _capture, 'custom-cover-03-edit');
+      await t.enterText(_action('custom-list-name'), 'سهرة الأنمي');
+      await _tap(t, _action('custom-list-save'));
+      expect(remote.edits, [
+        (id: 'list-fixture', name: 'سهرة الأنمي', description: null),
+      ]);
+      expect(remote.coverWrites, isEmpty);
+      expect(remote.list.cover, CustomListCover.defaultCover);
+
+      Future<void> openCover() async {
+        await _tap(t, _action('custom-list-actions'));
+        await _tap(t, choose);
+        expect(_action('custom-list-name'), findsNothing);
+        expect(_action('custom-list-description'), findsNothing);
+      }
+
+      await openCover();
+      final save = _action('custom-list-save-cover');
+      expect(t.widget<FilledButton>(save).onPressed, isNull);
+      await _tap(t, _action('custom-list-cover-style-2'));
+      await captureArabicSurface(t, _capture, 'custom-cover-04-picker');
+      expect(remote.coverWrites, isEmpty);
+      await _tap(t, find.text('إلغاء'));
+      expect(remote.coverWrites, isEmpty);
+
+      await openCover();
+      await _tap(t, _action('custom-list-cover-style-2'));
+      remote.rejectCover = true;
+      await _tap(t, save);
+      expect(find.text('تعذّرت مزامنة التغيير مع السيرفر.'), findsOneWidget);
+      expect(t.widget<FilledButton>(save).onPressed, isNotNull);
+      expect(
+        fx.container.read(customListsProvider).requireValue.single.cover,
+        CustomListCover.defaultCover,
+      );
+
+      remote.rejectCover = false;
+      await _tap(t, save);
+      expect(save, findsNothing);
+      expect(remote.coverWrites, [
+        ('list-fixture', CustomListCover.preset(2)),
+        ('list-fixture', CustomListCover.preset(2)),
+      ]);
+      expect(remote.edits, hasLength(1));
+      expect(remote.list.name, 'سهرة الأنمي');
+      expect(remote.list.description, _description);
+      await _back(t);
+      final cover = t.widget<CustomListCoverView>(
+        find.byType(CustomListCoverView),
+      );
+      expect(cover.cover, CustomListCover.preset(2));
+      await captureArabicSurface(t, _capture, 'custom-cover-05-saved');
+      expect(t.takeException(), isNull);
+    },
+    variant: _iphone,
+  );
+
+  testWidgets(
+    'Overview keeps multiline notes below the count at 2x and omits empty notes',
+    (t) async {
+      final fx = await _open(t, size: const Size(320, 600), textScale: 2);
+      final owner = fx.container.read(_ownerProvider);
+      final controller = fx.container.read(customListsProvider.notifier);
+      final text = List.filled(
+        7,
+        'مغامرات ومراجعات وأفلام من اختياراتنا.',
+      ).join(' ');
+      final described = await controller.createList(
+        owner,
+        name: 'قائمة بوصف',
+        description: text,
+      );
+      final plain = await controller.createList(
+        owner,
+        name: 'بلا وصف',
+        description: '   ',
+      );
+      await _tap(t, _action('open-custom-lists'));
+      final row = _action('custom-list-${described.id}');
+      final noNotes = _action('custom-list-${plain.id}');
+      final notes = find.descendant(of: row, matching: find.text(text));
+      final count = find.descendant(
+        of: row,
+        matching: find.text('عدد الأنميات: 0'),
+      );
+      expect(t.getRect(notes).top, greaterThan(t.getRect(count).bottom));
+      expect(t.getRect(notes).bottom, lessThan(t.getRect(row).bottom));
+      expect(t.renderObject<RenderParagraph>(notes).didExceedMaxLines, isTrue);
+      expect(t.widget<ListTile>(noNotes).subtitle, isA<Text>());
+      expect(t.widget<ListTile>(noNotes).isThreeLine, isFalse);
       expect(t.takeException(), isNull);
     },
     variant: _iphone,

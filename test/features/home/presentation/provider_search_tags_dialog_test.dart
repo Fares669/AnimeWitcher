@@ -277,7 +277,7 @@ void main() {
     expect(find.text('اختر سنة مع الموسم'), findsOneWidget);
   });
   testWidgets(
-    'studio, source, and version render as expandable chip cards with Show all',
+    'studio, source, and version keep their existing expandable filters',
     (tester) async {
       ProviderSearchFilters? result;
       await openTags(
@@ -308,7 +308,7 @@ void main() {
         await tester.pumpAndSettle();
       }
 
-      // Selected value stays visible while the rest stay behind "عرض الكل".
+      // The selected chip fits; the rest stay behind "عرض المزيد".
       expect(
         find.byKey(const ValueKey('filterChip-Studio 19')),
         findsOneWidget,
@@ -319,7 +319,7 @@ void main() {
       final moreStudios = find.byKey(const ValueKey('filter-studio-more'));
       await reveal(moreStudios);
       expect(
-        find.descendant(of: moreStudios, matching: find.text('عرض الكل')),
+        find.descendant(of: moreStudios, matching: find.text('عرض المزيد')),
         findsOneWidget,
       );
       await tester.tap(moreStudios);
@@ -331,6 +331,10 @@ void main() {
 
       final moreSources = find.byKey(const ValueKey('filter-source-more'));
       await reveal(moreSources);
+      expect(
+        find.descendant(of: moreSources, matching: find.text('عرض الكل')),
+        findsOneWidget,
+      );
       await tester.tap(moreSources);
       await tester.pumpAndSettle();
       expect(
@@ -353,4 +357,42 @@ void main() {
       expect(result?.versions, {'مدبلج'});
     },
   );
+
+  testWidgets('even a short studio list can overflow by label width', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(320, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    const wide = 'A studio with a really exceptionally long name';
+    const short = 'Short';
+    ProviderSearchFilters? result;
+    await openTags(
+      tester,
+      options: const ProviderSearchFilterOptions(studios: [wide, short]),
+      onResult: (value) => result = value,
+    );
+    final more = find.byKey(const ValueKey('filter-studio-more'));
+    final wideChip = find.byKey(const ValueKey('filterChip-$wide'));
+    expect(wideChip, findsNothing);
+    expect(find.byKey(const ValueKey('filterChip-$short')), findsOneWidget);
+    expect(more.hitTestable(), findsOneWidget);
+    await tester.tap(more);
+    await tester.pumpAndSettle();
+    expect(wideChip.hitTestable(), findsOneWidget);
+    expect(
+      find.descendant(of: more, matching: find.text('عرض أقل')),
+      findsOneWidget,
+    );
+    await tester.tap(wideChip);
+    await tester.pumpAndSettle();
+    await tester.tap(more);
+    await tester.pumpAndSettle();
+    expect(wideChip, findsNothing);
+    expect(find.text('تطبيق (1)'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('filterApply')));
+    await tester.pumpAndSettle();
+    expect(result?.studios, {wide});
+    expect(tester.takeException(), isNull);
+  });
 }

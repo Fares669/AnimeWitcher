@@ -16,6 +16,7 @@ import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -165,6 +166,97 @@ Future<void> _reveal(
   expect(target.hitTestable(), findsOneWidget);
 }
 
+void _expectOneStudioRow(WidgetTester tester, List<String> names) {
+  final studioCard = tester.getRect(find.byKey(_studioCardKey));
+  Rect? previous;
+  for (final name in names) {
+    final chip = _chip(name);
+    final rect = tester.getRect(chip);
+    expect(rect.left, greaterThanOrEqualTo(studioCard.left));
+    expect(rect.right, lessThanOrEqualTo(studioCard.right));
+    expect(rect.height, greaterThanOrEqualTo(48));
+    if (previous != null) {
+      expect(rect.top, closeTo(previous.top, 0.01));
+      expect(rect.right, lessThan(previous.left), reason: 'RTL order');
+    }
+    final label = find.descendant(of: chip, matching: find.text(name));
+    final paragraph = tester.renderObject<RenderParagraph>(label);
+    final boxes = paragraph.getBoxesForSelection(
+      TextSelection(baseOffset: 0, extentOffset: name.length),
+    );
+    expect(boxes, isNotEmpty);
+    expect(boxes.map((box) => box.top).toSet(), hasLength(1));
+    expect(paragraph.didExceedMaxLines, isFalse);
+    previous = rect;
+  }
+}
+
+Future<ProviderContainer> _pumpSearch(
+  WidgetTester tester,
+  _Fixture fixture, {
+  Size size = const Size(428, 926),
+  double scale = 1,
+  bool accessibleSpacing = false,
+  Set<String> selected = const {},
+}) async {
+  final previous = debugDefaultTargetPlatformOverride;
+  debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+  tester.view.physicalSize = size;
+  tester.view.devicePixelRatio = 1;
+  addTearDown(() {
+    tester.view.reset();
+    debugDefaultTargetPlatformOverride = previous;
+  });
+  addTearDown(fixture.dio.close);
+  final native = fixture.provider;
+  final container = ProviderContainer(
+    overrides: [
+      activeProviderProvider.overrideWithValue(native),
+      extensionManagerProvider.overrideWith(() => _Extensions(native)),
+      storageServiceProvider.overrideWithValue(fixture.storage),
+      deviceProfileProvider.overrideWith((_) async => const DeviceProfile()),
+    ],
+  );
+  addTearDown(container.dispose);
+  await tester.runAsync(loadArabicSurfaceFonts);
+  container.read(searchDomainProvider.notifier).set(SearchDomain.anime);
+  container
+      .read(searchProviderFiltersProvider.notifier)
+      .set(ProviderSearchFilters(sort: 'name_desc', studios: selected));
+  await tester.pumpWidget(
+    RepaintBoundary(
+      key: _boundary,
+      child: UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          debugShowCheckedModeBanner: false,
+          theme: AppTheme.createPaletteTheme(AppTheme.oceanPalette),
+          locale: const Locale('ar'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(context)
+                .copyWith(
+                  textScaler: TextScaler.linear(scale),
+                  boldText: accessibleSpacing,
+                )
+                .applyTextStyleOverrides(
+                  lineHeightScaleFactorOverride: null,
+                  letterSpacingOverride: accessibleSpacing ? 0.60 : null,
+                  wordSpacingOverride: accessibleSpacing ? 1.0 : null,
+                  paragraphSpacingOverride: null,
+                ),
+            child: child!,
+          ),
+          home: const SearchScreen(),
+        ),
+      ),
+    ),
+  );
+  await _settle(tester);
+  return container;
+}
+
 void main() {
   test(
     'native studio choices are local and follow supported domains',
@@ -253,52 +345,10 @@ void main() {
   testWidgets(
     'Arabic Search opens the studio foldout, keeps late picks and applies the exact studio',
     (tester) async {
-      final previous = debugDefaultTargetPlatformOverride;
-      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
-      tester.view.physicalSize = const Size(428, 926);
-      tester.view.devicePixelRatio = 1;
-      addTearDown(() {
-        tester.view.reset();
-        debugDefaultTargetPlatformOverride = previous;
-      });
       final fixture = _Fixture();
-      addTearDown(fixture.dio.close);
-      final native = fixture.provider;
-      final container = ProviderContainer(
-        overrides: [
-          activeProviderProvider.overrideWithValue(native),
-          extensionManagerProvider.overrideWith(() => _Extensions(native)),
-          storageServiceProvider.overrideWithValue(fixture.storage),
-          deviceProfileProvider.overrideWith(
-            (_) async => const DeviceProfile(),
-          ),
-        ],
-      );
-      addTearDown(container.dispose);
       final semantics = tester.ensureSemantics();
       try {
-        await tester.runAsync(loadArabicSurfaceFonts);
-        container.read(searchDomainProvider.notifier).set(SearchDomain.anime);
-        container
-            .read(searchProviderFiltersProvider.notifier)
-            .set(const ProviderSearchFilters(sort: 'name_desc'));
-        await tester.pumpWidget(
-          RepaintBoundary(
-            key: _boundary,
-            child: UncontrolledProviderScope(
-              container: container,
-              child: MaterialApp(
-                debugShowCheckedModeBanner: false,
-                theme: AppTheme.createPaletteTheme(AppTheme.oceanPalette),
-                locale: const Locale('ar'),
-                localizationsDelegates: AppLocalizations.localizationsDelegates,
-                supportedLocales: AppLocalizations.supportedLocales,
-                home: const SearchScreen(),
-              ),
-            ),
-          ),
-        );
-        await _settle(tester);
+        final container = await _pumpSearch(tester, fixture);
         final initialRequests = fixture.requests.length;
         await tester.tap(find.byTooltip('الفلاتر'));
         await _settle(tester);
@@ -320,7 +370,9 @@ void main() {
           Directionality.of(tester.element(studioCard)),
           TextDirection.rtl,
         );
-        expect(_studioNames(), _preview);
+        final compact = _studioNames();
+        _expectOneStudioRow(tester, compact);
+        expect(compact, _preview.take(4));
         expect(
           find.descendant(of: more, matching: find.text('عرض المزيد')),
           findsOneWidget,
@@ -373,7 +425,10 @@ void main() {
         await tester.tap(more.hitTestable());
         await _settle(tester);
         await _reveal(tester, choose);
-        expect(_studioNames(), [..._preview, _laterPick]);
+        final compactSelected = _studioNames();
+        expect(compactSelected.last, _laterPick);
+        expect(compactSelected.length, lessThanOrEqualTo(_preview.length));
+        _expectOneStudioRow(tester, compactSelected);
 
         expect(fixture.requests, hasLength(initialRequests));
         await tester.tap(find.byKey(const ValueKey<String>('filterApply')));
@@ -406,6 +461,102 @@ void main() {
       } finally {
         semantics.dispose();
       }
+    },
+  );
+
+  for (final (width, scale, spaced) in [
+    (320.0, 1.0, false),
+    (390.0, 1.0, false),
+    (320.0, 2.0, true),
+    (390.0, 2.0, true),
+    (428.0, 2.0, true),
+    (320.0, 3.0, true),
+  ]) {
+    testWidgets(
+      'Arabic studio preview is one row at ${width.toInt()}px ×${scale}',
+      (tester) async {
+        final fixture = _Fixture();
+        final normal = await _pumpSearch(
+          tester,
+          fixture,
+          size: Size(width, 926),
+          scale: scale,
+          accessibleSpacing: spaced,
+        );
+        await tester.tap(find.byTooltip('الفلاتر'));
+        await _settle(tester);
+        final more = find.byKey(_moreKey);
+        await _reveal(tester, more);
+        final compact = _studioNames();
+        expect(compact, isNotEmpty);
+        expect(compact, _preview.where(compact.contains));
+        _expectOneStudioRow(tester, compact);
+        if (width == 320 && scale == 2) {
+          await captureArabicSurface(
+            tester,
+            _boundary,
+            'catalog-studios-ar-320-large-type',
+          );
+        }
+        expect(tester.widget<TextButton>(more).onPressed, isNotNull);
+        await tester.tap(_chip(compact.first).hitTestable());
+        await _settle(tester);
+        expect(
+          _studioNames(),
+          compact,
+          reason: 'The heavier selected font may not displace a visible chip',
+        );
+        _expectOneStudioRow(tester, compact);
+        await tester.tap(find.byKey(const ValueKey('filterApply')));
+        await _settle(tester);
+        expect(normal.read(searchProviderFiltersProvider).studios, {
+          compact.first,
+        });
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+      },
+    );
+  }
+
+  testWidgets(
+    'an over-wide selected studio is still actionable under Show more',
+    (tester) async {
+      const wide = 'Telecom Animation Film';
+      final fixture = _Fixture();
+      final container = await _pumpSearch(
+        tester,
+        fixture,
+        size: const Size(320, 926),
+        scale: 2,
+        accessibleSpacing: true,
+        selected: {wide},
+      );
+      await tester.tap(find.byTooltip('الفلاتر'));
+      await _settle(tester);
+      final more = find.byKey(_moreKey);
+      await _reveal(tester, more);
+      final compact = _studioNames();
+      expect(compact, isNot(contains(wide)));
+      _expectOneStudioRow(tester, compact);
+      expect(find.text('تطبيق (1)'), findsOneWidget);
+      await tester.tap(more.hitTestable());
+      await _settle(tester);
+      final selected = _chip(wide);
+      await _reveal(tester, selected);
+      expect(
+        tester.widget<Material>(selected).color,
+        Theme.of(tester.element(selected)).colorScheme.primary
+            .withValues(alpha: 0.18),
+      );
+      await tester.tap(selected.hitTestable());
+      await _settle(tester);
+      await tester.tap(find.byKey(const ValueKey('filterApply')));
+      await _settle(tester);
+      expect(container.read(searchProviderFiltersProvider).studios, isEmpty);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
     },
   );
 }

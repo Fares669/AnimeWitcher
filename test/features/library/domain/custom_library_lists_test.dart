@@ -319,7 +319,10 @@ void main() {
     final anime = _title();
     expect(await notifier.addTitle(owner, created.id, anime), isTrue);
     expect(remote.addedAnime.single.$1, created.id);
-    expect(remote.addedAnime.single.$2.url, 'https://animewitcher.com/watch/shared');
+    expect(
+      remote.addedAnime.single.$2.url,
+      'https://animewitcher.com/watch/shared',
+    );
 
     final posterCover = CustomListCover.poster(
       animeId: 'shared',
@@ -329,16 +332,14 @@ void main() {
       'anime_id': 'shared',
       'poster_uri': 'https://artwork.invalid/public-fixture.jpg',
     });
-    await notifier.updateList(
-      owner,
-      created.id,
-      name: 'أكشن',
-      description: 'حماس',
-      cover: posterCover,
-    );
-    expect(remote.updated.single.cover, posterCover);
+    await notifier.updateCover(owner, created.id, posterCover);
+    expect(remote.covers.single, (created.id, posterCover));
+    expect(remote.updated, isEmpty);
     expect(
-      customListById(await c.read(customListsProvider.future), created.id)!.cover,
+      customListById(
+        await c.read(customListsProvider.future),
+        created.id,
+      )!.cover,
       posterCover,
     );
 
@@ -346,13 +347,116 @@ void main() {
     expect(await notifier.removeTitle(owner, created.id, anime), isTrue);
     expect(remote.removedAnime.single, (created.id, 'shared', true));
     expect(
-      customListById(await c.read(customListsProvider.future), created.id)!.cover,
+      customListById(
+        await c.read(customListsProvider.future),
+        created.id,
+      )!.cover,
       CustomListCover.defaultCover,
     );
 
     await notifier.deleteList(owner, created.id, confirmedName: 'أكشن');
     expect(remote.deletedIds, [created.id]);
   });
+
+  test(
+    'separate metadata and cover edits do not clobber or roll back each other',
+    () async {
+      final memory = _Memory();
+      final remote = _FakeRemote([
+        CustomLibraryList(
+          id: 'list',
+          name: 'Before',
+          description: 'Original notes',
+          cover: CustomListCover.preset(17),
+        ),
+      ]);
+      final owner = CustomLibraryScope.native(
+        uid: 'isolated-owner',
+        remote: remote,
+      );
+      final c = _container(memory);
+      _use(c, owner);
+      final notifier = c.read(customListsProvider.notifier);
+      await notifier.refreshFromServer(owner);
+      Future<CustomLibraryList> current() async =>
+          (await c.read(customListsProvider.future)).single;
+
+      final initial = await current();
+      await Future.wait<void>([
+        notifier.updateList(owner, 'list', name: 'After', description: ''),
+        notifier.updateCover(owner, 'list', CustomListCover.preset(3)),
+      ]);
+      expect(remote.updated, [(id: 'list', name: 'After', description: '')]);
+      expect(remote.covers, [('list', CustomListCover.preset(3))]);
+      expect((await current()).name, 'After');
+      expect((await current()).description, isEmpty);
+      expect((await current()).cover, CustomListCover.preset(3));
+
+      final successfulWrites = memory.writeKeys.length;
+      remote.rejectCover = true;
+      await expectLater(
+        notifier.updateCover(owner, 'list', initial.cover),
+        throwsA(isA<CustomListException>()),
+      );
+      remote.rejectMetadata = true;
+      await expectLater(
+        notifier.updateList(
+          owner,
+          'list',
+          name: 'Not Saved',
+          description: 'Not Saved',
+        ),
+        throwsA(isA<CustomListException>()),
+      );
+      expect(memory.writeKeys, hasLength(successfulWrites));
+      expect((await current()).name, 'After');
+      expect((await current()).description, isEmpty);
+      expect((await current()).cover, CustomListCover.preset(3));
+
+      remote.rejectCover = false;
+      await notifier.updateCover(owner, 'list', initial.cover);
+      expect((await current()).cover, initial.cover);
+      expect((await current()).name, 'After');
+      expect(memory.writeKeys, hasLength(successfulWrites + 1));
+    },
+  );
+
+  test(
+    'cover update rejects a poster removed while its chooser was open',
+    () async {
+      final memory = _Memory();
+      final remote = _FakeRemote([
+        CustomLibraryList(
+          id: 'list',
+          name: 'List',
+          description: '',
+          items: [_title()],
+        ),
+      ]);
+      final owner = CustomLibraryScope.native(
+        uid: 'isolated-owner',
+        remote: remote,
+      );
+      final c = _container(memory);
+      _use(c, owner);
+      final notifier = c.read(customListsProvider.notifier);
+      await notifier.refreshFromServer(owner);
+      final cover = CustomListCover.poster(
+        animeId: 'shared',
+        posterUrl: 'https://artwork.invalid/public-fixture.jpg',
+      );
+      await notifier.removeTitle(owner, 'list', _title());
+      await expectLater(
+        notifier.updateCover(owner, 'list', cover),
+        throwsA(isA<CustomListException>()),
+      );
+      expect(remote.covers, isEmpty);
+      expect(
+        (await c.read(customListsProvider.future)).single.cover,
+        CustomListCover.defaultCover,
+      );
+    },
+  );
 
   test('CustomListCover supports all 24 Android v1.5.1 presets and Firestore roundtrip', () {
     expect(CustomListCover.presets.length, 24);
@@ -378,7 +482,10 @@ final class _FakeRemote implements CustomListsRemote {
 
   final List<CustomLibraryList> remoteLists;
   final created = <CustomLibraryList>[];
-  final updated = <({String id, String? name, String? description, CustomListCover? cover})>[];
+  final updated = <({String id, String? name, String? description})>[];
+  final covers = <(String, CustomListCover)>[];
+  bool rejectMetadata = false;
+  bool rejectCover = false;
   final deletedIds = <String>[];
   final addedAnime = <(String, MultimediaItem)>[];
   final removedAnime = <(String, String, bool)>[];
@@ -396,9 +503,15 @@ final class _FakeRemote implements CustomListsRemote {
     String id, {
     String? name,
     String? description,
-    CustomListCover? cover,
   }) async {
-    updated.add((id: id, name: name, description: description, cover: cover));
+    updated.add((id: id, name: name, description: description));
+    if (rejectMetadata) throw StateError('Mock metadata request rejected');
+  }
+
+  @override
+  Future<void> updateCover(String id, CustomListCover cover) async {
+    covers.add((id, cover));
+    if (rejectCover) throw StateError('Mock cover request rejected');
   }
 
   @override

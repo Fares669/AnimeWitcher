@@ -517,12 +517,10 @@ void main() {
       await lists.addTitle(scope, main.id, a);
       await lists.addTitle(scope, main.id, b);
       await lists.addTitle(scope, other.id, a);
-      await lists.updateList(
+      await lists.updateCover(
         scope,
         main.id,
-        name: main.name,
-        description: '',
-        cover: CustomListCover.poster(
+        CustomListCover.poster(
           animeId: 'cover-anime',
           posterUrl: 'https://artwork.invalid/cover.png',
         ),

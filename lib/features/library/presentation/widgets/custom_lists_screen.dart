@@ -48,6 +48,9 @@ String _newListLabel(BuildContext context) =>
 String _editListLabel(BuildContext context) =>
     appText(context, english: 'Edit list', arabic: 'تعديل القائمة');
 
+String _chooseCoverLabel(BuildContext context) =>
+    appText(context, english: 'Choose cover', arabic: 'اختيار غلاف');
+
 String _deleteListLabel(BuildContext context) =>
     appText(context, english: 'Delete list', arabic: 'حذف القائمة');
 
@@ -84,11 +87,18 @@ PreferredSizeWidget _listPageHeader(
   ),
 );
 
-Text _nameText(BuildContext context, String name, {TextStyle? style}) {
+Text _nameText(
+  BuildContext context,
+  String name, {
+  TextStyle? style,
+  int? maxLines,
+}) {
   final flow = Directionality.of(context);
   return Text(
     name,
     style: style,
+    maxLines: maxLines,
+    overflow: maxLines == null ? null : TextOverflow.ellipsis,
     textDirection: catalogTextDirection(name, fallback: flow),
     // Keep the text aligned to the poster/list start, even when the name
     // itself reads in the opposite direction.
@@ -115,11 +125,7 @@ ShapeBorder _customListCardShape(ColorScheme colors) {
 }
 
 String _coverPresetLabel(BuildContext context, CustomListCoverPreset preset) =>
-    appText(
-      context,
-      english: preset.englishLabel,
-      arabic: preset.arabicLabel,
-    );
+    appText(context, english: preset.englishLabel, arabic: preset.arabicLabel);
 
 class CustomListsScreen extends ConsumerWidget {
   const CustomListsScreen({super.key});
@@ -179,13 +185,18 @@ class CustomListsScreen extends ConsumerWidget {
                     height: 48,
                   ),
                   title: _nameText(context, list.name),
-                  subtitle: Text(
-                    list.description.isEmpty
-                        ? count
-                        : '$count · ${list.description}',
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                  ),
+                  isThreeLine: list.description.isNotEmpty,
+                  subtitle: list.description.isEmpty
+                      ? Text(count)
+                      : Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Text(count),
+                            const SizedBox(height: 2),
+                            _nameText(context, list.description, maxLines: 2),
+                          ],
+                        ),
                   trailing: const Icon(Icons.chevron_right_rounded),
                 ),
               );
@@ -216,8 +227,7 @@ class CustomListsScreen extends ConsumerWidget {
                 ),
                 description: appText(
                   context,
-                  english:
-                      'Your lists appear with your account and the AnimeWitcher catalog.',
+                  english: 'Your lists appear with your account and the AnimeWitcher catalog.',
                   arabic: 'تظهر قوائمك مع حسابك وكتالوج AnimeWitcher.',
                 ),
               ),
@@ -270,7 +280,7 @@ class CustomListsScreen extends ConsumerWidget {
   }
 }
 
-enum _ListAction { edit, delete }
+enum _ListAction { edit, cover, delete }
 
 class CustomListContentsScreen extends ConsumerStatefulWidget {
   const CustomListContentsScreen({
@@ -367,6 +377,30 @@ class _CustomListContentsScreenState
     }
   }
 
+  Future<void> _chooseCover(CustomLibraryList list) async {
+    final owner = widget.owner;
+    if (!_ownsScope(ref.read(customListScopeProvider), owner)) return;
+    final posters = <({String animeId, String title, String posterUrl})>[];
+    for (final item in list.items) {
+      final animeId = customListAnimeId(item);
+      final poster = item.posterUrl.trim();
+      if (animeId != null && poster.isNotEmpty) {
+        posters.add((animeId: animeId, title: item.title, posterUrl: poster));
+      }
+    }
+    await _ownedDialog<void>(
+      context,
+      owner,
+      _CoverPickerDialog(
+        selected: list.cover,
+        posterCandidates: posters,
+        onSave: (cover) => ref
+            .read(customListsProvider.notifier)
+            .updateCover(owner, list.id, cover),
+      ),
+    );
+  }
+
   Future<void> _delete(CustomLibraryList list) async {
     final owner = widget.owner;
     final approved = await _confirmListAction(
@@ -455,6 +489,11 @@ class _CustomListContentsScreenState
                 child: Text(_editListLabel(menu)),
               ),
               PopupMenuItem(
+                key: const ValueKey('custom-list-choose-cover'),
+                value: _ListAction.cover,
+                child: Text(_chooseCoverLabel(menu)),
+              ),
+              PopupMenuItem(
                 value: _ListAction.delete,
                 child: Text(_deleteListLabel(menu)),
               ),
@@ -466,6 +505,8 @@ class _CustomListContentsScreenState
               switch (action) {
                 case _ListAction.edit:
                   _editList(context, ref, owner, list: list);
+                case _ListAction.cover:
+                  unawaited(_chooseCover(list));
                 case _ListAction.delete:
                   unawaited(_delete(list));
               }
@@ -611,10 +652,7 @@ class CustomListCoverView extends StatelessWidget {
             ? LinearGradient(
                 begin: Alignment.topLeft,
                 end: Alignment.bottomRight,
-                colors: [
-                  baseColor,
-                  Color.lerp(baseColor, Colors.black, 0.45)!,
-                ],
+                colors: [baseColor, Color.lerp(baseColor, Colors.black, 0.45)!],
               )
             : null,
       ),
@@ -825,32 +863,16 @@ class _ListEditorState extends ConsumerState<_ListEditor> {
   late final _description = TextEditingController(
     text: widget.list?.description,
   );
-  late CustomListCover _cover =
-      widget.list?.cover ?? CustomListCover.defaultCover;
+  CustomListCover _cover = CustomListCover.defaultCover;
   bool _saving = false;
   String? _error;
 
   Future<void> _pickCover() async {
     if (_saving) return;
-    final posterCandidates = <({String animeId, String title, String posterUrl})>[];
-    final items = widget.list?.items ?? const <MultimediaItem>[];
-    for (final item in items) {
-      final animeId = customListAnimeId(item);
-      if (animeId != null && item.posterUrl.trim().isNotEmpty) {
-        posterCandidates.add((
-          animeId: animeId,
-          title: item.title,
-          posterUrl: item.posterUrl.trim(),
-        ));
-      }
-    }
     final picked = await _ownedDialog<CustomListCover>(
       context,
       widget.owner,
-      _CoverPickerDialog(
-        selected: _cover,
-        posterCandidates: posterCandidates,
-      ),
+      _CoverPickerDialog(selected: _cover, posterCandidates: const []),
     );
     if (picked != null && mounted) {
       setState(() => _cover = picked);
@@ -894,7 +916,6 @@ class _ListEditorState extends ConsumerState<_ListEditor> {
           list.id,
           name: _name.text,
           description: _description.text,
-          cover: _cover,
         );
       }
       if (mounted &&
@@ -974,32 +995,33 @@ class _ListEditorState extends ConsumerState<_ListEditor> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            InkWell(
-              key: const ValueKey('custom-list-cover-picker'),
-              borderRadius: BorderRadius.circular(12),
-              onTap: _saving ? null : _pickCover,
-              child: Padding(
-                padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 2),
-                child: Row(
-                  children: [
-                    CustomListCoverView(cover: _cover, width: 48, height: 48),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Text(
-                        appText(
-                          context,
-                          english: 'Choose cover',
-                          arabic: 'اختيار غلاف',
+            if (widget.list == null) ...[
+              InkWell(
+                key: const ValueKey('custom-list-cover-picker'),
+                borderRadius: BorderRadius.circular(12),
+                onTap: _saving ? null : _pickCover,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    vertical: 6,
+                    horizontal: 2,
+                  ),
+                  child: Row(
+                    children: [
+                      CustomListCoverView(cover: _cover, width: 48, height: 48),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Text(
+                          _chooseCoverLabel(context),
+                          style: Theme.of(context).textTheme.titleSmall,
                         ),
-                        style: Theme.of(context).textTheme.titleSmall,
                       ),
-                    ),
-                    const Icon(Icons.chevron_right_rounded),
-                  ],
+                      const Icon(Icons.chevron_right_rounded),
+                    ],
+                  ),
                 ),
               ),
-            ),
-            const SizedBox(height: 12),
+              const SizedBox(height: 12),
+            ],
             KeyedSubtree(
               key: _nameFieldAnchor,
               child: _field(
@@ -1080,11 +1102,13 @@ class _CoverPickerDialog extends StatefulWidget {
   const _CoverPickerDialog({
     required this.selected,
     required this.posterCandidates,
+    this.onSave,
   });
 
   final CustomListCover selected;
   final List<({String animeId, String title, String posterUrl})>
   posterCandidates;
+  final Future<void> Function(CustomListCover)? onSave;
 
   @override
   State<_CoverPickerDialog> createState() => _CoverPickerDialogState();
@@ -1092,117 +1116,172 @@ class _CoverPickerDialog extends StatefulWidget {
 
 class _CoverPickerDialogState extends State<_CoverPickerDialog> {
   late bool _showPosters = widget.selected.isPoster;
+  late CustomListCover _draft = widget.selected;
+  bool _saving = false;
+  String? _error;
+
+  void _select(CustomListCover cover) {
+    if (widget.onSave == null) {
+      Navigator.of(context).pop(cover);
+      return;
+    }
+    setState(() {
+      _draft = cover;
+      _error = null;
+    });
+  }
+
+  Future<void> _save() async {
+    final save = widget.onSave;
+    if (save == null || _saving || _draft == widget.selected) return;
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
+    try {
+      await save(_draft);
+      if (mounted && ModalRoute.isCurrentOf(context) == true) {
+        Navigator.of(context).pop();
+      }
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _saving = false;
+        _error = _listErrorText(context, error);
+      });
+    }
+  }
+
+  Widget _coverTile({
+    required Key key,
+    required CustomListCover cover,
+    required Widget title,
+    required Color accent,
+  }) {
+    final selected = _draft == cover;
+    return ListTile(
+      key: key,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+      selected: selected,
+      selectedTileColor: accent.withValues(alpha: 0.14),
+      leading: CustomListCoverView(cover: cover, width: 44, height: 44),
+      title: title,
+      trailing: selected ? Icon(Icons.check_rounded, color: accent) : null,
+      onTap: _saving ? null : () => _select(cover),
+    );
+  }
+
+  Widget _choices(Color accent) {
+    final posters = widget.posterCandidates;
+    final posterRows = posters.isEmpty
+        ? 0
+        : 2 + (_showPosters ? posters.length : 0);
+    final styles = CustomListCover.pickerOrder;
+    return ListView.builder(
+      itemCount: posterRows + styles.length,
+      itemBuilder: (context, index) {
+        if (index >= posterRows) {
+          final style = styles[index - posterRows];
+          return _coverTile(
+            key: ValueKey('custom-list-cover-style-$style'),
+            cover: CustomListCover.preset(style),
+            title: Text(
+              _coverPresetLabel(context, CustomListCover.presets[style]),
+            ),
+            accent: accent,
+          );
+        }
+        if (index == 0) {
+          return ListTile(
+            key: const ValueKey('custom-list-toggle-posters'),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(10),
+            ),
+            leading: const Icon(Icons.photo_library_outlined),
+            title: Text(
+              _showPosters
+                  ? appText(
+                      context,
+                      english: 'Hide anime posters',
+                      arabic: 'إخفاء ملصقات الأنمي',
+                    )
+                  : appText(
+                      context,
+                      english: 'Show anime posters',
+                      arabic: 'عرض ملصقات الأنمي',
+                    ),
+            ),
+            trailing: Icon(
+              _showPosters
+                  ? Icons.expand_less_rounded
+                  : Icons.expand_more_rounded,
+            ),
+            onTap: _saving
+                ? null
+                : () => setState(() => _showPosters = !_showPosters),
+          );
+        }
+        if (index == posterRows - 1) return const Divider(height: 16);
+        final candidate = posters[index - 1];
+        return _coverTile(
+          key: ValueKey('custom-list-cover-poster-${candidate.animeId}'),
+          cover: CustomListCover.poster(
+            animeId: candidate.animeId,
+            posterUrl: candidate.posterUrl,
+          ),
+          title: _nameText(context, candidate.title),
+          accent: accent,
+        );
+      },
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final colors = theme.colorScheme;
-    final hasPosters = widget.posterCandidates.isNotEmpty;
-    return AlertDialog(
-      title: Text(
-        appText(context, english: 'Choose cover', arabic: 'اختيار غلاف'),
-      ),
-      contentPadding: const EdgeInsets.fromLTRB(12, 12, 12, 4),
-      content: SizedBox(
-        width: 320,
-        height: 400,
-        child: ListView(
-          children: [
-            if (hasPosters) ...[
-              ListTile(
-                key: const ValueKey('custom-list-toggle-posters'),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                leading: const Icon(Icons.photo_library_outlined),
-                title: Text(
-                  _showPosters
-                      ? appText(
-                          context,
-                          english: 'Hide anime posters',
-                          arabic: 'إخفاء ملصقات الأنمي',
-                        )
-                      : appText(
-                          context,
-                          english: 'Show anime posters',
-                          arabic: 'عرض ملصقات الأنمي',
-                        ),
-                ),
-                trailing: Icon(
-                  _showPosters
-                      ? Icons.expand_less_rounded
-                      : Icons.expand_more_rounded,
-                ),
-                onTap: () => setState(() => _showPosters = !_showPosters),
-              ),
-              if (_showPosters)
-                for (final candidate in widget.posterCandidates)
-                  Builder(
-                    builder: (context) {
-                      final cover = CustomListCover.poster(
-                        animeId: candidate.animeId,
-                        posterUrl: candidate.posterUrl,
-                      );
-                      final selected = widget.selected == cover;
-                      return ListTile(
-                        key: ValueKey('custom-list-cover-poster-${candidate.animeId}'),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(10),
-                        ),
-                        selected: selected,
-                        selectedTileColor: colors.primary.withValues(
-                          alpha: 0.14,
-                        ),
-                        leading: CustomListCoverView(
-                          cover: cover,
-                          width: 44,
-                          height: 44,
-                        ),
-                        title: _nameText(context, candidate.title),
-                        trailing: selected
-                            ? Icon(Icons.check_rounded, color: colors.primary)
-                            : null,
-                        onTap: () => Navigator.of(context).pop(cover),
-                      );
-                    },
+    final colors = Theme.of(context).colorScheme;
+    return PopScope(
+      canPop: !_saving,
+      child: AlertDialog(
+        title: Text(_chooseCoverLabel(context)),
+        contentPadding: const EdgeInsets.fromLTRB(12, 12, 12, 4),
+        content: SizedBox(
+          width: 320,
+          height: 400,
+          child: Column(
+            children: [
+              Expanded(child: _choices(colors.primary)),
+              if (_error != null)
+                Padding(
+                  padding: const EdgeInsets.all(8),
+                  child: Semantics(
+                    liveRegion: true,
+                    child: Text(_error!, style: TextStyle(color: colors.error)),
                   ),
-              const Divider(height: 16),
+                ),
             ],
-            for (final style in CustomListCover.pickerOrder)
-              Builder(
-                builder: (context) {
-                  final preset = CustomListCover.presets[style];
-                  final cover = CustomListCover.preset(style);
-                  final selected = widget.selected == cover;
-                  return ListTile(
-                    key: ValueKey('custom-list-cover-style-$style'),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    selected: selected,
-                    selectedTileColor: colors.primary.withValues(alpha: 0.14),
-                    leading: CustomListCoverView(
-                      cover: cover,
-                      width: 44,
-                      height: 44,
-                    ),
-                    title: Text(_coverPresetLabel(context, preset)),
-                    trailing: selected
-                        ? Icon(Icons.check_rounded, color: colors.primary)
-                        : null,
-                    onTap: () => Navigator.of(context).pop(cover),
-                  );
-                },
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: _saving ? null : () => Navigator.of(context).pop(),
+            child: Text(_cancelLabel(context)),
+          ),
+          if (widget.onSave != null)
+            FilledButton(
+              key: const ValueKey('custom-list-save-cover'),
+              onPressed: _saving || _draft == widget.selected ? null : _save,
+              child: Text(
+                _saving
+                    ? appText(
+                        context,
+                        english: 'Saving…',
+                        arabic: 'جارٍ الحفظ…',
+                      )
+                    : appText(context, english: 'Save', arabic: 'حفظ'),
               ),
-          ],
-        ),
+            ),
+        ],
       ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(),
-          child: Text(_cancelLabel(context)),
-        ),
-      ],
     );
   }
 }
@@ -1227,6 +1306,8 @@ String _listErrorText(BuildContext context, Object error) {
       'تعذّرت مزامنة التغيير مع السيرفر.' =>
         'Could not sync this change with the server. Try again.',
       'القائمة لم تعد موجودة.' => 'This list no longer exists.',
+      'الأنمي المختار لم يعد في هذه القائمة.' =>
+        'That anime is no longer in this list.',
       'اكتب اسمًا صالحًا للقائمة.' => 'Enter a valid list name.',
       'وصف القائمة طويل جدًا.' => 'The list description is too long.',
       _ => 'Could not save your change. Try again.',

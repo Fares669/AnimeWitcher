@@ -844,6 +844,16 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
               );
             }
 
+            final toolbarTheme = AppBarTheme.of(tabContext);
+            final filterButton = IconButton(
+              key: const ValueKey<String>('library-filter'),
+              tooltip: _t(context, 'Filter', 'تصفية'),
+              icon: Icon(
+                Icons.tune_rounded,
+                color: libraryForegroundAccent(colors),
+              ),
+              onPressed: () => _openFilterSheet(tabContext),
+            );
             return Scaffold(
               appBar: AppBar(
                 titleSpacing: 12,
@@ -890,35 +900,52 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
                               : null,
                         ),
                       ),
-                leading: IconButton(
-                  key: const ValueKey<String>('library-filter'),
-                  tooltip: _t(context, 'Filter', 'تصفية'),
-                  icon: Icon(
-                    Icons.tune_rounded,
-                    color: libraryForegroundAccent(colors),
-                  ),
-                  onPressed: () => _openFilterSheet(tabContext),
-                ),
-                actions: [
-                  if (showCustomLists)
-                    IconButton(
-                      key: const ValueKey<String>('open-custom-lists'),
-                      tooltip: appText(
-                        context,
-                        english: 'My lists',
-                        arabic: 'قوائمي',
-                      ),
-                      icon: const Icon(Icons.collections_bookmark_outlined),
-                      onPressed: () {
-                        if (_PhoneRouteLookup.controlsActive(tabContext)) {
-                          unawaited(openCustomLibraryLists(tabContext));
-                        }
-                      },
-                    ),
-                  const AppSideMenuButton(
+                // Move the existing action width from the menu side to
+                // the filter side without taking any width from the search.
+                leadingWidth: showCustomLists
+                    ? kToolbarHeight + kMinInteractiveDimension
+                    : null,
+                leading: showCustomLists
+                    ? Row(
+                        children: [
+                          SizedBox(
+                            width: kToolbarHeight,
+                            child: Center(child: filterButton),
+                          ),
+                          Expanded(
+                            child: IconButton(
+                              key: const ValueKey<String>('open-custom-lists'),
+                              // Keep the tint of a trailing action after moving
+                              // the button into the AppBar's leading group.
+                              color: toolbarTheme.actionsIconTheme?.color ??
+                                  toolbarTheme.iconTheme?.color ??
+                                  toolbarTheme.foregroundColor ??
+                                  colors.onSurfaceVariant,
+                              tooltip: appText(
+                                context,
+                                english: 'My lists',
+                                arabic: 'قوائمي',
+                              ),
+                              icon: const Icon(
+                                Icons.collections_bookmark_outlined,
+                              ),
+                              onPressed: () {
+                                if (_PhoneRouteLookup.controlsActive(
+                                  tabContext,
+                                )) {
+                                  unawaited(openCustomLibraryLists(tabContext));
+                                }
+                              },
+                            ),
+                          ),
+                        ],
+                      )
+                    : filterButton,
+                actions: const [
+                  AppSideMenuButton(
                     padding: EdgeInsetsDirectional.only(start: 2, end: 4),
                   ),
-                  const SizedBox(width: 4),
+                  SizedBox(width: 4),
                 ],
                 bottom: tabs.isEmpty
                     ? null

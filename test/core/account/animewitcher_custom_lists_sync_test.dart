@@ -88,7 +88,9 @@ void main() {
         onRequest: (options, handler) {
           requests.add(options);
           if (options.method == 'GET' &&
-              options.path.endsWith('/documents/users/user-doc-42/custom_lists')) {
+              options.path.endsWith(
+                '/documents/users/user-doc-42/custom_lists',
+              )) {
             handler.resolve(
               Response<dynamic>(
                 requestOptions: options,
@@ -125,7 +127,8 @@ void main() {
                                 'stringValue': 'frieren',
                               },
                               'poster_uri': <String, dynamic>{
-                                'stringValue': 'https://cdn.invalid/frieren.jpg',
+                                'stringValue':
+                                    'https://cdn.invalid/frieren.jpg',
                               },
                             },
                           },
@@ -178,8 +181,7 @@ void main() {
             );
             return;
           }
-          if (options.method == 'GET' &&
-              options.path.endsWith('/anime')) {
+          if (options.method == 'GET' && options.path.endsWith('/anime')) {
             handler.resolve(
               Response<dynamic>(
                 requestOptions: options,
@@ -258,6 +260,46 @@ void main() {
       addUpdate['name'],
       endsWith('/users/user-doc-42/custom_lists/new-list/anime/frieren'),
     );
+
+    // Existing-list edits are intentionally separate, including the wire
+    // update masks and document body. The create request above is unchanged.
+    requests.clear();
+    await service.updateRemoteCustomList(
+      'list-a',
+      name: 'Renamed list',
+      description: '',
+    );
+    await service.updateRemoteCustomListCover(
+      'list-a',
+      CustomListCover.preset(2),
+    );
+    expect(requests.map((r) => r.method), ['PATCH', 'PATCH']);
+    for (final request in requests) {
+      expect(request.path, endsWith('/users/user-doc-42/custom_lists/list-a'));
+      expect(request.queryParameters['currentDocument.exists'], isTrue);
+    }
+    expect(requests[0].queryParameters['updateMask.fieldPaths'], [
+      'description',
+      'name',
+    ]);
+    expect(requests[0].data, {
+      'fields': {
+        'name': {'stringValue': 'Renamed list'},
+        'description': {'stringValue': ''},
+      },
+    });
+    expect(requests[1].queryParameters['updateMask.fieldPaths'], ['cover']);
+    expect(requests[1].data, {
+      'fields': {
+        'cover': {
+          'mapValue': {
+            'fields': {
+              'style': {'integerValue': '2'},
+            },
+          },
+        },
+      },
+    });
 
     // 4. Remove anime with poster cover resets cover to style 0 before delete.
     requests.clear();

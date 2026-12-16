@@ -147,10 +147,27 @@ void main() {
       expect(target.hitTestable(), findsOneWidget);
     }
 
-    expect(orderedKeys(), [
-      for (final studio in [...studios.take(5), studios.last])
-        ValueKey('filterChip-$studio'),
-    ]);
+    void expectSingleRow(String selected) {
+      final keys = orderedKeys().toList();
+      expect(keys, contains(ValueKey('filterChip-$selected')));
+      expect(keys.length, lessThanOrEqualTo(5));
+      expect(keys, [
+        for (final studio in [...studios.take(5), selected])
+          if (keys.contains(ValueKey('filterChip-$studio')))
+            ValueKey('filterChip-$studio'),
+      ]);
+      Rect? previous;
+      for (final key in keys) {
+        final next = tester.getRect(find.byKey(key!));
+        if (previous != null) {
+          expect(next.top, closeTo(previous.top, 0.01));
+          expect(next.right, lessThan(previous.left));
+        }
+        previous = next;
+      }
+    }
+
+    expectSingleRow(studios.last);
     await tester.tap(more.hitTestable());
     await settleModalAnimations();
     final expandedKeys = studios.map((s) => ValueKey('filterChip-$s'));
@@ -227,10 +244,7 @@ void main() {
     await settleModalAnimations();
     await tester.scrollUntilVisible(more, 160, scrollable: scrollable);
     await reveal(chip(endChoice));
-    expect(orderedKeys(), [
-      for (final studio in [...studios.take(5), endChoice])
-        ValueKey('filterChip-$studio'),
-    ]);
+    expectSingleRow(endChoice);
     await tester.tap(find.byKey(const ValueKey('filterApply')));
     await settleModalAnimations();
     expect(dialog, findsNothing);

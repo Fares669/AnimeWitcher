@@ -613,6 +613,7 @@ class _ProviderSearchFilterDialogState
                 selected: draft.studios,
                 inferLabelDirection: true,
                 previewCount: 5,
+                oneRowPreview: true,
                 single: true,
                 moreLabel: appText(
                   context,
@@ -712,56 +713,81 @@ class _ProviderSearchFilterDialogState
     required List<String> values,
     required Set<String> selected,
     required int previewCount,
+    bool oneRowPreview = false,
     bool single = false,
     bool inferLabelDirection = false,
     String? moreLabel,
     String? lessLabel,
   }) {
     final expanded = _expanded(cardKey);
-    final shown = _projectChipValues(
-      values,
-      selected,
-      previewCount: previewCount,
-      expanded: expanded,
-    ).toList(growable: false);
+    Widget choices(List<String> shown, {required bool canExpand}) => Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _expandableChoices(
+          child: _ChipWrap(
+            values: shown,
+            selected: selected,
+            inferLabelDirection: inferLabelDirection,
+            onToggle: (value) => _toggle(selected, value, single: single),
+          ),
+        ),
+        if (canExpand)
+          Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: Semantics(
+              expanded: expanded,
+              child: TextButton(
+                key: ValueKey<String>('filter-$cardKey-more'),
+                style: TextButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(horizontal: 6),
+                  minimumSize: const Size(0, 34),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                onPressed: () => _toggleGroup(cardKey),
+                child: Text(
+                  expanded
+                      ? (lessLabel ?? _t('Show less', 'عرض أقل'))
+                      : (moreLabel ?? _t('Show more', 'عرض المزيد')),
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
+
     return _FilterCard(
       key: ValueKey<String>('filterCard-$cardKey'),
       title: title,
       multiple: !single,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          _expandableChoices(
-            child: _ChipWrap(
-              values: shown,
-              selected: selected,
-              inferLabelDirection: inferLabelDirection,
-              onToggle: (value) => _toggle(selected, value, single: single),
-            ),
-          ),
-          if (values.length > previewCount)
-            Align(
-              alignment: AlignmentDirectional.centerStart,
-              child: Semantics(
+      child: oneRowPreview
+          ? LayoutBuilder(
+              builder: (context, constraints) {
+                if (expanded && values.length > previewCount) {
+                  return choices(values, canExpand: true);
+                }
+                final preview = _singleRowChipValues(
+                  context,
+                  values,
+                  selected,
+                  width: constraints.maxWidth,
+                  limit: previewCount,
+                  inferLabelDirection: inferLabelDirection,
+                );
+                return choices(
+                  expanded ? values : preview,
+                  canExpand: preview.length < values.length,
+                );
+              },
+            )
+          : choices(
+              _projectChipValues(
+                values,
+                selected,
+                previewCount: previewCount,
                 expanded: expanded,
-                child: TextButton(
-                  key: ValueKey<String>('filter-$cardKey-more'),
-                  style: TextButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(horizontal: 6),
-                    minimumSize: const Size(0, 34),
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  ),
-                  onPressed: () => _toggleGroup(cardKey),
-                  child: Text(
-                    expanded
-                        ? (lessLabel ?? _t('Show less', 'عرض أقل'))
-                        : (moreLabel ?? _t('Show more', 'عرض المزيد')),
-                  ),
-                ),
-              ),
+              ).toList(growable: false),
+              canExpand: values.length > previewCount,
             ),
-        ],
-      ),
     );
   }
 
@@ -1086,6 +1112,89 @@ class _FilterCard extends StatelessWidget {
   }
 }
 
+const _chipGap = 6.0;
+const _chipPadding = EdgeInsets.symmetric(horizontal: 11, vertical: 6);
+const _chipLabel = TextStyle(fontSize: 12.5, fontWeight: FontWeight.w500);
+const _activeChipLabel = TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700);
+
+/// Fit whole pills at their displayed text size. Measure only the short
+/// initial slice and a possible selected name, never the full studio list.
+List<String> _singleRowChipValues(
+  BuildContext context,
+  List<String> values,
+  Set<String> selected, {
+  required double width,
+  required int limit,
+  required bool inferLabelDirection,
+}) {
+  final direction = Directionality.of(context);
+  final painter = TextPainter(
+    textScaler: MediaQuery.textScalerOf(context),
+    locale: Localizations.maybeLocaleOf(context),
+    maxLines: 1,
+  );
+  // Material supplies bodyMedium to each pill's Text. Mirror that font and
+  // the platform's text spacing overrides when deciding which pills fit.
+  final base = Theme.of(context).textTheme.bodyMedium!.copyWith(
+    letterSpacing: MediaQuery.maybeLetterSpacingOverrideOf(context),
+    wordSpacing: MediaQuery.maybeWordSpacingOverrideOf(context),
+  );
+  final active = base.merge(_activeChipLabel);
+  final forceBold = MediaQuery.boldTextOf(context);
+  final inactive = forceBold ? active : base.merge(_chipLabel);
+
+  double labelWidth(String value, TextStyle style) {
+    painter.text = TextSpan(text: value, style: style);
+    painter.layout();
+    return painter.didExceedMaxLines ? double.infinity : painter.width;
+  }
+
+  double chipWidth(String value) {
+    painter.textDirection = inferLabelDirection
+        ? catalogTextDirection(value, fallback: direction)
+        : direction;
+    final emphasized = labelWidth(value, active);
+    // Keep room for both weights so selecting a visible pill does not
+    // cause it, or one of its neighbors, to disappear.
+    final normal = forceBold ? emphasized : labelWidth(value, inactive);
+    return (emphasized > normal ? emphasized : normal) +
+        _chipPadding.horizontal;
+  }
+
+  try {
+    String? pinned;
+    var used = 0.0;
+    for (final chosen in selected) {
+      if (!values.contains(chosen)) continue;
+      final size = chipWidth(chosen);
+      if (size <= width) {
+        pinned = chosen;
+        used = size;
+      }
+      break;
+    }
+
+    final preview = <String>[];
+    var count = pinned == null ? 0 : 1;
+    for (final value in values.take(limit)) {
+      if (value == pinned) {
+        preview.add(value);
+      } else if (count < limit) {
+        final next = used + (count == 0 ? 0.0 : _chipGap) + chipWidth(value);
+        if (next <= width) {
+          preview.add(value);
+          used = next;
+          count++;
+        }
+      }
+    }
+    if (pinned != null && !preview.contains(pinned)) preview.add(pinned);
+    return preview;
+  } finally {
+    painter.dispose();
+  }
+}
+
 /// Choices as pills that wrap onto as many lines as they need.
 class _ChipWrap extends StatefulWidget {
   const _ChipWrap({
@@ -1109,7 +1218,6 @@ class _ChipWrap extends StatefulWidget {
 }
 
 class _ChipWrapState extends State<_ChipWrap> {
-  static const double _gap = 6;
   // Collapsed groups are small. Only retain a rendered snapshot for long
   // groups, such as a 282-option expanded Studio picker.
   static const int _cacheThreshold = 40;
@@ -1154,23 +1262,15 @@ class _ChipWrapState extends State<_ChipWrap> {
     final compact = (perRow ?? 0) >= 10;
     final insets = compact
         ? const EdgeInsets.symmetric(horizontal: 4, vertical: 6)
-        : const EdgeInsets.symmetric(horizontal: 11, vertical: 6);
+        : _chipPadding;
     // Reused pills and newly changed pills must share the same appearance
     // objects for a stable palette. Small groups keep the lazy build path.
     late final inactiveLabel = reusable
         ? previous.inactiveLabel
-        : TextStyle(
-            fontSize: 12.5,
-            color: colors.onSurface,
-            fontWeight: FontWeight.w500,
-          );
+        : _chipLabel.copyWith(color: colors.onSurface);
     late final activeLabel = reusable
         ? previous.activeLabel
-        : TextStyle(
-            fontSize: 12.5,
-            color: colors.primary,
-            fontWeight: FontWeight.w700,
-          );
+        : _activeChipLabel.copyWith(color: colors.primary);
     late final activeFill = reusable
         ? previous.activeFill
         : colors.primary.withValues(alpha: 0.18);
@@ -1273,18 +1373,18 @@ class _ChipWrapState extends State<_ChipWrap> {
   }
 
   Widget _wrap(List<Widget> pills) =>
-      Wrap(spacing: _gap, runSpacing: _gap, children: pills);
+      Wrap(spacing: _chipGap, runSpacing: _chipGap, children: pills);
 
   Widget _rows(int count, int perRow, Widget Function(int) pillAt) {
     return Column(
       children: [
         for (var i = 0; i < count; i += perRow)
           Padding(
-            padding: EdgeInsets.only(top: i == 0 ? 0 : _gap),
+            padding: EdgeInsets.only(top: i == 0 ? 0 : _chipGap),
             child: Row(
               children: [
                 for (var j = i; j < i + perRow; j++) ...[
-                  if (j > i) const SizedBox(width: _gap),
+                  if (j > i) const SizedBox(width: _chipGap),
                   Expanded(
                     child: j < count ? pillAt(j) : const SizedBox.shrink(),
                   ),

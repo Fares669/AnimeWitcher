@@ -6036,14 +6036,24 @@ class AnimeWitcherAccountService {
     String listId, {
     String? name,
     String? description,
-    CustomListCover? cover,
-  }) async {
+  }) => _patchRemoteCustomList(
+    listId,
+    <String, dynamic>{'name': ?name, 'description': ?description},
+  );
+
+  Future<void> updateRemoteCustomListCover(
+    String listId,
+    CustomListCover cover,
+  ) => _patchRemoteCustomList(
+    listId,
+    <String, dynamic>{'cover': cover.toFirestoreMap()},
+  );
+
+  Future<void> _patchRemoteCustomList(
+    String listId,
+    Map<String, dynamic> fields,
+  ) async {
     final profile = _requireSignedInProfile();
-    final fields = <String, dynamic>{
-      'name': ?name,
-      'description': ?description,
-      if (cover != null) 'cover': cover.toFirestoreMap(),
-    };
     if (fields.isEmpty) return;
     await _authenticated(
       (token) => _firestore.patchDocument(
