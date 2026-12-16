@@ -80,6 +80,11 @@ pre_install do |_installer|
     plugin_root: anime4k_plugin_root,
     platform: :ios
   )
+  require_relative '../scripts/apple_video_presentation_size_patch'
+  patch_apple_video_presentation_size(
+    plugin_root: anime4k_plugin_root,
+    platform: :ios
+  )
 end
 
 

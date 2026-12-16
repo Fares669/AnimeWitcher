@@ -408,10 +408,13 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     if (!sameSource()) return;
     final handle = await _player.handle;
     if (!sameSource()) return;
-    if (_videoController.rect.value?.width != target.width ||
+    final ownsApplePresentation = Platform.isIOS || Platform.isMacOS;
+    if (ownsApplePresentation ||
+        _videoController.rect.value?.width != target.width ||
         _videoController.rect.value?.height != target.height) {
-      // setSize's Dart-side cache misses source-size resets on ABR. Use the
-      // version-pinned native channel and current rect; no VO/WID mutation.
+      // A matching Apple rect can describe a frame published before a late
+      // source-size write. Establish native presentation ownership even then.
+      // Keep Android's guarded path; its resize can recreate WID and seek.
       await const MethodChannel('com.alexmercerind/media_kit_video')
           .invokeMethod<void>(
             Platform.isAndroid
@@ -421,6 +424,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
               'handle': handle.toString(),
               'width': target.width.toString(),
               'height': target.height.toString(),
+              if (ownsApplePresentation) 'animeWitcherPresentationSize': true,
             },
           );
     }

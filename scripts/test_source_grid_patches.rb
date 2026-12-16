@@ -6,7 +6,8 @@ def verify_generated_source_grid(swiftc:, video:, ring:, work:)
   # videoSize is the last method of the locked VideoOutput type. Anchor both
   # braces; don't silently test a made-up replacement after a plugin update.
   geometry = video[/^ *private func videoSize\(preferVideoGrid: Bool\) -> CGSize \{.*?^  \}$/m]
-  raise 'missing generated VideoOutput geometry' unless geometry
+  resize = video[/^  public func setSize\(width: Int64\?, height: Int64\?, presentation: Bool = false\) \{.*?^  \}$/m]
+  raise 'missing generated VideoOutput geometry or explicit presentation sizing' unless geometry && resize
   compatibility = <<~'SWIFT'
     import Foundation
     #if canImport(CoreVideo)
@@ -22,16 +23,27 @@ def verify_generated_source_grid(swiftc:, video:, ring:, work:)
     #endif
 
     private enum MPVHelpers {
-      static var video = (dw: 1280, dh: 720, rotate: 0)
+      static var video: (dw: Int64, dh: Int64, rotate: Int) = (1280, 720, 0)
       static var reads = 0
-      static func getVideoOutParams(_ handle: Int) -> (dw: Int, dh: Int, rotate: Int) {
+      static func getVideoOutParams(_ handle: Int) -> (dw: Int64, dh: Int64, rotate: Int) {
         reads += 1
         return video
       }
     }
+    private final class TestWorker {
+      private var queue: [() -> Void] = []
+      func enqueue(_ block: @escaping () -> Void) { queue.append(block) }
+      func drain() {
+        let pending = queue
+        queue.removeAll()
+        pending.forEach { $0() }
+      }
+    }
     private final class OutputSizing {
-      var width: Int? = 1920
-      var height: Int? = 1080
+      var width: Int64?
+      var height: Int64?
+      var hasPresentationSize = false
+      let worker = TestWorker()
       let handle = 7
       func size(metal: Bool) -> CGSize { videoSize(preferVideoGrid: metal) }
     }
@@ -40,6 +52,15 @@ def verify_generated_source_grid(swiftc:, video:, ring:, work:)
     @main private enum VerifySourceGrid {
       static func main() {
         let surface = OutputSizing()
+        // Cold start: stock MediaKit's source size still works before the app
+        // has a target. After the app claims a matching target, a late source
+        // resize must not change the FBO (A→B and arbitrary enqueue ordering).
+        surface.setSize(width: 1920, height: 1080)
+        surface.worker.drain()
+        precondition(surface.size(metal: false) == CGSize(width: 1920, height: 1080))
+        surface.setSize(width: 1920, height: 1080, presentation: true)
+        surface.setSize(width: 854, height: 480)
+        surface.worker.drain()
         precondition(surface.size(metal: false) == CGSize(width: 1920, height: 1080) && MPVHelpers.reads == 0)
         // The FBO must stay at the decoded grid even when the owner requested
         // a different physical output. ABR uses new dimensions; no stale cache.
@@ -51,6 +72,17 @@ def verify_generated_source_grid(swiftc:, video:, ring:, work:)
         MPVHelpers.video = (0, 0, 0)
         precondition(surface.size(metal: true) == .zero)
         precondition(surface.size(metal: false) == CGSize(width: 1920, height: 1080))
+        // An intentional physical viewport resize remains authoritative even
+        // with source changes queued on either side. An invalid target is ignored.
+        surface.setSize(width: 1280, height: 720)
+        surface.setSize(width: 1179, height: 663, presentation: true)
+        surface.setSize(width: 640, height: 360)
+        surface.setSize(width: 0, height: 0, presentation: true)
+        surface.worker.drain()
+        precondition(surface.size(metal: false) == CGSize(width: 1179, height: 663))
+        MPVHelpers.video = (1280, 720, 90)
+        precondition(surface.size(metal: true) == CGSize(width: 720, height: 1280))
+        precondition(surface.size(metal: false) == CGSize(width: 1179, height: 663))
         let ring = SwappableObjectManager(objects: [1, 2, 3])
         let first = testOutput(), second = testOutput()
         precondition(ring.published == nil)
@@ -74,7 +106,7 @@ def verify_generated_source_grid(swiftc:, video:, ring:, work:)
   src = File.join(work, 'SourceGridWitness.swift')
   bin = File.join(work, 'source-grid-witness')
   actual = ring.sub("import CoreVideo\n", '') # native import supplied conditionally above
-  File.write(src, compatibility + "\nprivate extension OutputSizing {\n" + geometry + "\n}\n" + actual + "\n" + checks)
+  File.write(src, compatibility + "\nprivate extension OutputSizing {\n" + geometry + "\n" + resize.sub("public func", "func") + "\n}\n" + actual + "\n" + checks)
   abort 'could not compile generated geometry/publication witness' unless system(swiftc, '-parse-as-library', src, '-o', bin)
   abort 'generated geometry/publication witness failed' unless system(bin)
 end
