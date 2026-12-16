@@ -186,6 +186,7 @@ class CustomListsScreen extends ConsumerWidget {
                   ),
                   title: _nameText(context, list.name),
                   isThreeLine: list.description.isNotEmpty,
+                  titleAlignment: ListTileTitleAlignment.center,
                   subtitle: list.description.isEmpty
                       ? Text(count)
                       : Column(

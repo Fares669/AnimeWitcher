@@ -32,6 +32,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../../../support/arabic_surface_capture.dart';
+import '../../../support/test_fonts.dart';
 
 const _capture = ValueKey<String>('custom-library-fixture');
 const _listName = 'عطلة الأسبوع';
@@ -1295,41 +1296,105 @@ void main() {
     variant: _iphone,
   );
 
-  testWidgets(
-    'Overview keeps multiline notes below the count at 2x and omits empty notes',
-    (t) async {
-      final fx = await _open(t, size: const Size(320, 600), textScale: 2);
+  for (final (label, locale, size, scale) in const [
+    ('Arabic', Locale('ar'), Size(390, 844), 1.0),
+    ('Arabic 2x', Locale('ar'), Size(320, 600), 2.0),
+    ('English 2x', Locale('en'), Size(320, 600), 2.0),
+  ]) {
+    testWidgets('Custom list overview centers artwork and chevron ($label)', (
+      t,
+    ) async {
+      final arabic = locale.languageCode == 'ar';
+      final enlarged = scale > 1;
+      final capture = arabic && !enlarged;
+      ThemeData? previewTheme;
+      if (capture) {
+        final theme = AppTheme.createPaletteTheme(AppTheme.oceanPalette);
+        const symbolFont = String.fromEnvironment('AW_COVER_SYMBOL_FONT');
+        if (symbolFont.isNotEmpty) {
+          // The headless test renderer doesn't see the device's symbol fonts.
+          // Optional capture-only fallback; neither the app nor CI needs it.
+          const family = 'CustomListDemoSymbols';
+          await t.runAsync(() => TestFonts.loadFamily(family, [symbolFont]));
+          previewTheme = theme.copyWith(
+            textTheme: theme.textTheme.apply(fontFamilyFallback: [family]),
+          );
+        } else {
+          previewTheme = theme;
+        }
+      }
+      final fx = await _open(
+        t,
+        locale: locale,
+        size: size,
+        textScale: scale,
+        themeOverride: previewTheme,
+      );
       final owner = fx.container.read(_ownerProvider);
       final controller = fx.container.read(customListsProvider.notifier);
-      final text = List.filled(
-        7,
-        'مغامرات ومراجعات وأفلام من اختياراتنا.',
-      ).join(' ');
-      final described = await controller.createList(
-        owner,
-        name: 'قائمة بوصف',
-        description: text,
-      );
+      final sentence = arabic
+          ? 'مغامرات ومراجعات وأفلام من اختياراتنا.'
+          : 'Adventures, films, and favorites from our list.';
+      final text = enlarged ? List.filled(7, sentence).join(' ') : sentence;
       final plain = await controller.createList(
         owner,
-        name: 'بلا وصف',
+        name: arabic ? 'قائمة الأكشن' : 'Action',
         description: '   ',
+        cover: CustomListCover.preset(2),
+      );
+      final described = await controller.createList(
+        owner,
+        name: arabic ? 'عطلة الأسبوع' : 'Weekend favorites',
+        description: text,
       );
       await _tap(t, _action('open-custom-lists'));
+      if (capture) {
+        await captureArabicSurface(t, _capture, 'custom-list-center-ar');
+      }
+
       final row = _action('custom-list-${described.id}');
       final noNotes = _action('custom-list-${plain.id}');
+      for (final tile in [row, noNotes]) {
+        final cover = t.getCenter(
+          find.descendant(of: tile, matching: find.byType(CustomListCoverView)),
+        );
+        final chevron = t.getCenter(
+          find.descendant(
+            of: tile,
+            matching: find.byIcon(Icons.chevron_right_rounded),
+          ),
+        );
+        final midline = t.getCenter(tile).dy;
+        expect(cover.dy, closeTo(midline, 0.01), reason: 'center the cover');
+        expect(
+          chevron.dy,
+          closeTo(midline, 0.01),
+          reason: 'center the chevron',
+        );
+        expect(cover.dx > chevron.dx, arabic);
+      }
       final notes = find.descendant(of: row, matching: find.text(text));
       final count = find.descendant(
         of: row,
-        matching: find.text('عدد الأنميات: 0'),
+        matching: find.text(arabic ? 'عدد الأنميات: 0' : 'Anime count: 0'),
+      );
+      final title = find.descendant(
+        of: row,
+        matching: find.text(described.name),
+      );
+      expect(
+        t.getRect(count).top,
+        greaterThanOrEqualTo(t.getRect(title).bottom),
       );
       expect(t.getRect(notes).top, greaterThan(t.getRect(count).bottom));
       expect(t.getRect(notes).bottom, lessThan(t.getRect(row).bottom));
-      expect(t.renderObject<RenderParagraph>(notes).didExceedMaxLines, isTrue);
+      expect(
+        t.renderObject<RenderParagraph>(notes).didExceedMaxLines,
+        enlarged,
+      );
       expect(t.widget<ListTile>(noNotes).subtitle, isA<Text>());
       expect(t.widget<ListTile>(noNotes).isThreeLine, isFalse);
       expect(t.takeException(), isNull);
-    },
-    variant: _iphone,
-  );
+    }, variant: _iphone);
+  }
 }
