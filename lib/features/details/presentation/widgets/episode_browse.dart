@@ -90,6 +90,7 @@ class EpisodeBrowseBar extends StatelessWidget {
     super.key,
     required this.episodes,
     this.ranges,
+    this.showRangeMenu = true,
     this.leading,
     this.trailing,
     this.state,
@@ -98,6 +99,7 @@ class EpisodeBrowseBar extends StatelessWidget {
   /// Every episode of the season, before any block or filter.
   final List<Episode> episodes;
   final List<List<Episode>>? ranges;
+  final bool showRangeMenu;
   final Widget? leading;
   final Widget? trailing;
   final EpisodeBrowseState? state;
@@ -105,13 +107,15 @@ class EpisodeBrowseBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     String t(String en, String ar) => ar;
-    final colors = Theme.of(context).colorScheme;
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
     final choices = state ?? defaultEpisodeBrowseState;
-    final ranges =
-        this.ranges ??
-        (episodeRangesApply(episodes.length)
-            ? episodeRanges(episodes)
-            : const <List<Episode>>[]);
+    final ranges = !showRangeMenu
+        ? const <List<Episode>>[]
+        : this.ranges ??
+              (episodeRangesApply(episodes.length)
+                  ? episodeRanges(episodes)
+                  : const <List<Episode>>[]);
 
     return ListenableBuilder(
       listenable: choices.listenable,
@@ -130,6 +134,7 @@ class EpisodeBrowseBar extends StatelessWidget {
           showCheckmark: false,
           onSelected: (_) => choices.filter.value = value,
           labelStyle: TextStyle(
+            fontFamily: theme.textTheme.labelLarge?.fontFamily,
             fontSize: 13,
             color: filter == value ? colors.primary : colors.onSurface,
           ),

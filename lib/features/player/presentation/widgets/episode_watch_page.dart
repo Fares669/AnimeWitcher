@@ -67,6 +67,7 @@ class EpisodeWatchPage extends HookConsumerWidget {
     super.key,
     required this.item,
     required this.episodes,
+    this.episodesLoading = false,
     required this.current,
     required this.expanded,
     required this.player,
@@ -77,6 +78,7 @@ class EpisodeWatchPage extends HookConsumerWidget {
 
   final MultimediaItem item;
   final List<Episode> episodes;
+  final bool episodesLoading;
   final Episode? current;
   final bool expanded;
   final Widget player;
@@ -95,6 +97,7 @@ class EpisodeWatchPage extends HookConsumerWidget {
       () => buildPlayerEpisodeRows(ordered, seasonsAscending: ascending),
       [ordered, ascending],
     );
+    final canSort = episodesLoading || episodes.length > 1;
     final selected = useState<Set<String>>(const {});
     final keys = selected.value;
     final l10n = AppLocalizations.of(context)!;
@@ -157,9 +160,7 @@ class EpisodeWatchPage extends HookConsumerWidget {
         children: [
           if (!desktop) divider,
           Padding(
-            padding: EdgeInsets.symmetric(
-              vertical: episodes.length > 1 ? 6 : 12,
-            ),
+            padding: EdgeInsets.symmetric(vertical: canSort ? 6 : 12),
             child: Row(
               textDirection: desktop ? null : TextDirection.rtl,
               children: [
@@ -175,7 +176,7 @@ class EpisodeWatchPage extends HookConsumerWidget {
                     ),
                   ),
                 ),
-                if (episodes.length > 1) ...[
+                if (canSort) ...[
                   const SizedBox(width: 8),
                   buildDetailsSortToggle(
                     context,
@@ -213,7 +214,28 @@ class EpisodeWatchPage extends HookConsumerWidget {
         if (!desktop)
           SliverToBoxAdapter(child: heading(iconsOnly: portraitPhone)),
         catalogHeader(desktop),
-        if (rows.isEmpty)
+        if (episodesLoading)
+          SliverPadding(
+            padding: EdgeInsets.fromLTRB(
+              16,
+              0,
+              16,
+              16 + (desktop ? 0 : safeBottom),
+            ),
+            sliver: SliverSemantics(
+              key: const ValueKey('watch-episode-loading-rows'),
+              container: true,
+              liveRegion: true,
+              excludeSemantics: true,
+              label: l10n.loading,
+              sliver: SliverList.separated(
+                itemCount: 10,
+                separatorBuilder: (_, _) => const SizedBox(height: 12),
+                itemBuilder: (_, index) => EpisodeLoadingRow(index: index),
+              ),
+            ),
+          )
+        else if (rows.isEmpty)
           SliverToBoxAdapter(
             child: Padding(
               padding: const EdgeInsets.all(16),

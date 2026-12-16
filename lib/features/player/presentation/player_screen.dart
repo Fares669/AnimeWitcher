@@ -1195,6 +1195,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
             episodeUrl: state.activeEpisodeUrl,
             sourceSession: state.sourceSessionId,
             episodes: state.episodes,
+            episodesLoading: state.isEpisodeCatalogLoading,
             blocking: state.uiPhase.fullscreenBlocking,
             useAdaptiveEngine: state.useExoPlayer,
           ),
@@ -1209,6 +1210,15 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       final episodes = _initializedWatchRoute
           ? playback.episodes
           : item.episodes ?? const <Episode>[];
+      // Before init starts after the route's first frame, don't flash the
+      // provisional Continue Watching row in place of the loading catalogue.
+      final episodesLoading = _initializedWatchRoute
+          ? playback.episodesLoading
+          : episode?.isResumeHint == true &&
+                item.url.trim().isNotEmpty &&
+                item.provider != 'Local' &&
+                item.provider != 'Remote' &&
+                episodes.every((row) => row.isResumeHint);
 
       Widget page(bool hasFrame) {
         final waiting =
@@ -1216,6 +1226,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
         return EpisodeWatchPage(
           item: item,
           episodes: episodes.isEmpty && episode != null ? [episode] : episodes,
+          episodesLoading: episodesLoading,
           current: episode,
           expanded: _episodeFullscreen || _episodeInPip,
           inPip: _episodeInPip,

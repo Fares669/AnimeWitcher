@@ -183,6 +183,10 @@ class PlayerState {
   final List<SkipSegment> skipSegments;
   final List<Episode> episodes;
 
+  /// An uncached episode catalogue is being loaded independently of playback.
+  /// A normal background refresh never hides already saved episode rows.
+  final bool isEpisodeCatalogLoading;
+
   const PlayerState({
     this.errorMessage,
     this.playerTitle = '',
@@ -219,6 +223,7 @@ class PlayerState {
     this.sourceSessionId = 0,
     this.skipSegments = const [],
     this.episodes = const [],
+    this.isEpisodeCatalogLoading = false,
   });
 
   // Derived from uiPhase — no separate field needed.
@@ -276,6 +281,7 @@ class PlayerState {
     int? sourceSessionId,
     List<SkipSegment>? skipSegments,
     List<Episode>? episodes,
+    bool? isEpisodeCatalogLoading,
   }) {
     // Opening publishes a complete new Up Next card. Closing releases the
     // whole snapshot. Only normal (non-visibility) updates patch the current
@@ -337,6 +343,8 @@ class PlayerState {
       sourceSessionId: sourceSessionId ?? this.sourceSessionId,
       skipSegments: skipSegments ?? this.skipSegments,
       episodes: episodes ?? this.episodes,
+      isEpisodeCatalogLoading:
+          isEpisodeCatalogLoading ?? this.isEpisodeCatalogLoading,
     );
   }
 }
@@ -1156,10 +1164,15 @@ class PlayerController extends Notifier<PlayerState> {
     final generation = _catalogGeneration;
     final url = _item.url;
     var episodes = _item.episodes ?? const <Episode>[];
+    // Continue Watching can pass just a provisional row for the active episode.
+    // It isn't a catalogue. Keep valid cached rows visible during refresh.
+    if (isSeries && episodes.every((row) => row.isResumeHint)) {
+      state = state.copyWith(isEpisodeCatalogLoading: true);
+    }
     final posters = <String, String>{};
     bool isCurrent() => !_isDisposed && generation == _catalogGeneration;
 
-    void publish({Episode? resolvedHint}) {
+    void publish({Episode? resolvedHint, bool catalogLoaded = false}) {
       if (!isCurrent()) return;
       var updated = episodes;
       if (posters.isNotEmpty) {
@@ -1203,8 +1216,12 @@ class PlayerController extends Notifier<PlayerState> {
       }
       // Item/episode equality omits artwork; an actual new list notifies
       // the drawer, but an unchanged metadata response has nothing to publish.
-      if (!identical(updated, state.episodes)) {
-        state = state.copyWith(episodes: updated);
+      if (!identical(updated, state.episodes) ||
+          (catalogLoaded && state.isEpisodeCatalogLoading)) {
+        state = state.copyWith(
+          episodes: updated,
+          isEpisodeCatalogLoading: catalogLoaded ? false : null,
+        );
       }
     }
 
@@ -1279,9 +1296,15 @@ class PlayerController extends Notifier<PlayerState> {
           merged.putIfAbsent(key, () => episode);
         }
         episodes = merged.values.toList(growable: false);
-        publish(resolvedHint: resolvedHint);
+        publish(resolvedHint: resolvedHint, catalogLoaded: true);
       } catch (error) {
         if (kDebugMode) _debugPrint('Player catalog refresh skipped: $error');
+      } finally {
+        // Empty and failed responses keep the playable history row as fallback.
+        // A stale request must not clear the new route's loading state.
+        if (isCurrent() && state.isEpisodeCatalogLoading) {
+          state = state.copyWith(isEpisodeCatalogLoading: false);
+        }
       }
     }
 

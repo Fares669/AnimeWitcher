@@ -284,7 +284,11 @@ final class _MembershipAccount extends AnimeWitcherAccountService {
           const FirestoreDocument(
             id: 'c',
             path: 'manga_list/m1/comments/c',
-            fields: {'manga_id': 'm1', 'manga_name': 'Solo Leveling', 'comment': 'رائع'},
+            fields: {
+              'manga_id': 'm1',
+              'manga_name': 'Solo Leveling',
+              'comment': 'رائع',
+            },
           ),
         ),
       ],
@@ -1119,7 +1123,9 @@ void main() {
         }
         if (const bool.fromEnvironment('AW_CYCLE0244_INSTRUMENTED')) {
           const stock = bool.fromEnvironment('AW_CYCLE0244_STOCK');
-          debugPrint('DETAILS0244 video ticks copied references=$copiedReferences');
+          debugPrint(
+            'DETAILS0244 video ticks copied references=$copiedReferences',
+          );
           expect(copiedReferences, stock ? ticks * 195 : 0);
         }
         // These transport ticks change only the unrelated video row. The
@@ -1135,6 +1141,9 @@ void main() {
         expect(row(3), findsNothing);
         expect(source.chaptersCalls, 1);
 
+        final launcher = find.byKey(const ValueKey('manga-chapter-search'));
+        await tester.tap(launcher.hitTestable());
+        await tester.pumpAndSettle();
         final search = find.byKey(const ValueKey('manga-chapter-go-to'));
         await tester.enterText(search, '١');
         await tester.pump(const Duration(milliseconds: 300));
@@ -1220,7 +1229,7 @@ void main() {
 
   for (final phone in [true, false]) {
     testWidgets(
-      'Manga Details changes chapter ranges, direction and live filters '
+      'Manga Details searches chapters with direction and live filters '
       '(phone=$phone)',
       (tester) async {
         if (phone) {
@@ -1273,13 +1282,18 @@ void main() {
         await Scrollable.ensureVisible(tester.element(toggle), alignment: .2);
         await tester.pump();
         await tester.tap(toggle.hitTestable());
-        final range = find.byKey(const ValueKey('manga-chapter-range-menu'));
-        await _pumpUntil(tester, () => range.evaluate().isNotEmpty);
-        await Scrollable.ensureVisible(tester.element(range), alignment: .1);
+        final searchButton = find.byKey(const ValueKey('manga-chapter-search'));
+        await _pumpUntil(tester, () => searchButton.evaluate().isNotEmpty);
+        await Scrollable.ensureVisible(
+          tester.element(searchButton),
+          alignment: .1,
+        );
         await tester.pump(const Duration(milliseconds: 300));
 
-        final container = ProviderScope.containerOf(tester.element(range));
-        final scroll = Scrollable.of(tester.element(range)).position;
+        final container = ProviderScope.containerOf(
+          tester.element(searchButton),
+        );
+        final scroll = Scrollable.of(tester.element(searchButton)).position;
         final search = find.byKey(const ValueKey('manga-chapter-go-to'));
         final descendingPeak = <String>[
           '1600',
@@ -1301,7 +1315,8 @@ void main() {
         }
 
         expectOrdered(descendingPeak);
-        expect(find.text('كل الفصول'), findsOneWidget);
+        expect(find.text('كل الفصول'), findsNothing);
+        expect(search, findsNothing);
         final originalOffset = scroll.pixels;
         for (var tick = 1; tick <= 8; tick++) {
           feed.publishProgress(tick / 10);
@@ -1310,6 +1325,8 @@ void main() {
         expect(scroll.pixels, originalOffset);
         expectOrdered(descendingPeak);
 
+        await tester.tap(searchButton.hitTestable());
+        await tester.pumpAndSettle();
         await tester.enterText(search, '١٦٠٠');
         await tester.pump(const Duration(milliseconds: 200));
         expectOrdered(descendingPeak);
@@ -1364,60 +1381,45 @@ void main() {
         );
         await tester.pump(const Duration(milliseconds: 200));
 
-        await tester.enterText(search, '');
-        await tester.testTextInput.receiveAction(TextInputAction.go);
-        // Opening the range menu should report the live reading counts.
+        await tester.tap(find.byTooltip('مسح بحث الفصول').hitTestable());
         await tester.pump(const Duration(milliseconds: 200));
-        await Scrollable.ensureVisible(tester.element(range), alignment: .1);
-        await tester.pump();
-        await tester.tap(range.hitTestable());
-        await tester.pumpAndSettle();
-        final firstGroup = find.text('الفصول 1–50').hitTestable();
-        expect(firstGroup, findsOneWidget);
-        await tester.tap(firstGroup);
-        await tester.pumpAndSettle();
-        expect(find.text('الفصول 1–50'), findsOneWidget);
+        expect(search, findsNothing);
         expectOrdered(['1', '2', '3']);
-        expect(row('1600'), findsNothing);
 
         await tester.tap(sort.hitTestable());
         await tester.pump(const Duration(milliseconds: 240));
         expect(container.read(episodeSortAscendingProvider), isTrue);
-        expectOrdered(['50', '49', '48']);
+        expectOrdered(descendingPeak);
 
-        // Repeated Arabic prefix searches stay inside the chosen 50-chapter
-        // range, even if another range has a matching number.
+        await tester.tap(searchButton.hitTestable());
+        await tester.pumpAndSettle();
         final editor = find.descendant(
           of: search,
           matching: find.byType(EditableText),
         );
         final focus = tester.widget<EditableText>(editor).focusNode;
-        await tester.enterText(search, '٤٩');
+        await tester.enterText(search, '٤٩٠');
         await tester.pump(const Duration(milliseconds: 200));
         expect(focus.hasFocus, isTrue);
-        expectOrdered(['49']);
-        expect(row('48'), findsNothing);
-        await tester.enterText(search, '٤٩٠');
+        expectOrdered(['490']);
+        expect(row('49'), findsNothing);
+
+        await tester.enterText(search, '٢٠٠٠');
         await tester.pump(const Duration(milliseconds: 200));
         expect(row('490'), findsNothing);
         expect(
           find.byKey(const ValueKey('manga-chapter-filter-empty')),
           findsOneWidget,
         );
-        await tester.enterText(search, '٤٨');
+
+        await tester.enterText(search, 'الفصل 49');
         await tester.pump(const Duration(milliseconds: 200));
-        expectOrdered(['48']);
-        expect(row('49'), findsNothing);
-        await tester.enterText(search, '٤');
-        await tester.pump(const Duration(milliseconds: 200));
-        expectOrdered(['49', '48', '47']);
-        expect(row('50'), findsNothing);
-        await tester.enterText(search, '');
-        await tester.testTextInput.receiveAction(TextInputAction.go);
-        await tester.pump(const Duration(milliseconds: 200));
-        expectOrdered(['50', '49', '48']);
-        expect(find.text('الفصول 1–50'), findsOneWidget);
         final target = row('49');
+        await tester.scrollUntilVisible(
+          target,
+          180,
+          scrollable: find.byType(Scrollable).first,
+        );
         await Scrollable.ensureVisible(tester.element(target), alignment: .5);
         await tester.pump(const Duration(milliseconds: 200));
         await tester.tap(target.hitTestable());
@@ -1799,9 +1801,8 @@ void main() {
     // The title is already known here, as on the anime comments route.
     expect(find.text('Solo Leveling'), findsNothing);
     final commentsScreen = find.byType(AnimeWitcherCommentsScreen);
-    final backTooltip = MaterialLocalizations.of(
-      tester.element(commentsScreen),
-    ).backButtonTooltip;
+    final backTooltip = MaterialLocalizations.of(tester.element(commentsScreen))
+        .backButtonTooltip;
     await tester.tap(find.byTooltip(backTooltip));
     await tester.pumpAndSettle();
     expect(find.byType(AnimeWitcherCommentsScreen), findsNothing);
@@ -1969,14 +1970,16 @@ void main() {
     final repository = scope.read(mangaReadingRepositoryProvider);
 
     Future<void> publish(int index, {int count = 16, bool read = false}) =>
-        repository.save(MangaReadingProgress(
-          mangaId: 'm1',
-          chapterId: '12.5',
-          pageIndex: index,
-          pageCount: count,
-          updatedAt: index,
-          isRead: read,
-        ));
+        repository.save(
+          MangaReadingProgress(
+            mangaId: 'm1',
+            chapterId: '12.5',
+            pageIndex: index,
+            pageCount: count,
+            updatedAt: index,
+            isRead: read,
+          ),
+        );
 
     final bar = find.descendant(
       of: row,
@@ -2045,30 +2048,31 @@ void main() {
     );
   });
 
-  testWidgets('browsing a genre from manga details preserves the original page', (
-    tester,
-  ) async {
-    _usePhoneWindow(tester);
-    final source = _MangaProvider();
-    await tester.pumpWidget(_app(source));
-    final chip = find.byKey(const ValueKey<String>('manga-genre-Action'));
-    await _pumpUntil(tester, () => chip.evaluate().isNotEmpty);
-    await Scrollable.ensureVisible(tester.element(chip), alignment: 0.5);
-    await tester.pump();
-    await tester.tap(chip);
-    final empty = find.text('لم يتم العثور على نتائج.');
-    // Wait for the outgoing hero (which also says Action) to be offstage.
-    await _pumpUntil(
-      tester,
-      () => empty.evaluate().isNotEmpty && chip.evaluate().isEmpty,
-    );
-    expect(find.text('Action'), findsOneWidget);
+  testWidgets(
+    'browsing a genre from manga details preserves the original page',
+    (tester) async {
+      _usePhoneWindow(tester);
+      final source = _MangaProvider();
+      await tester.pumpWidget(_app(source));
+      final chip = find.byKey(const ValueKey<String>('manga-genre-Action'));
+      await _pumpUntil(tester, () => chip.evaluate().isNotEmpty);
+      await Scrollable.ensureVisible(tester.element(chip), alignment: 0.5);
+      await tester.pump();
+      await tester.tap(chip);
+      final empty = find.text('لم يتم العثور على نتائج.');
+      // Wait for the outgoing hero (which also says Action) to be offstage.
+      await _pumpUntil(
+        tester,
+        () => empty.evaluate().isNotEmpty && chip.evaluate().isEmpty,
+      );
+      expect(find.text('Action'), findsOneWidget);
 
-    Navigator.of(tester.element(empty)).pop();
-    await _pumpUntil(tester, () => chip.hitTestable().evaluate().isNotEmpty);
-    expect(source.detailsCalls, 1);
-    expect(source.chaptersCalls, 0);
-  });
+      Navigator.of(tester.element(empty)).pop();
+      await _pumpUntil(tester, () => chip.hitTestable().evaluate().isNotEmpty);
+      expect(source.detailsCalls, 1);
+      expect(source.chaptersCalls, 0);
+    },
+  );
 
   testWidgets('long pressing manga title copies it like anime details', (
     tester,
@@ -2119,60 +2123,75 @@ void main() {
     await tester.pump(const Duration(seconds: 1));
   });
 
-  testWidgets('custom cover projection follows the actual manga and cover changes', (
-    tester,
-  ) async {
-    const baseline = bool.fromEnvironment('DETAILS_MEASURE_0252_BASELINE');
-    const mangaUrl = 'https://animewitcher.com/manga/m1';
-    const cover1 = 'https://examples.test/manga-1.webp';
-    const cover2 = 'https://examples.test/manga-2.webp';
-    final provider = _MangaProvider();
-    final covers = _MangaDetailsEmptyCoverNotifier();
-    final rebuild = ValueNotifier<int>(0);
-    addTearDown(rebuild.dispose);
-    _usePhoneWindow(tester);
-    await tester.pumpWidget(_app(provider, rebuild: rebuild, covers: covers));
-    await _pumpUntil(tester, () => find.text('Manga description').evaluate().isNotEmpty);
-    final state = tester.state(find.byType(MangaDetailsScreen));
-    final container = ProviderScope.containerOf(tester.element(find.byType(MangaDetailsScreen)));
-    MultimediaItem info() => tester.widget<MangaInformationSection>(
-      find.byType(MangaInformationSection),
-    ).item;
+  testWidgets(
+    'custom cover projection follows the actual manga and cover changes',
+    (tester) async {
+      const baseline = bool.fromEnvironment('DETAILS_MEASURE_0252_BASELINE');
+      const mangaUrl = 'https://animewitcher.com/manga/m1';
+      const cover1 = 'https://examples.test/manga-1.webp';
+      const cover2 = 'https://examples.test/manga-2.webp';
+      final provider = _MangaProvider();
+      final covers = _MangaDetailsEmptyCoverNotifier();
+      final rebuild = ValueNotifier<int>(0);
+      addTearDown(rebuild.dispose);
+      _usePhoneWindow(tester);
+      await tester.pumpWidget(_app(provider, rebuild: rebuild, covers: covers));
+      await _pumpUntil(
+        tester,
+        () => find.text('Manga description').evaluate().isNotEmpty,
+      );
+      final state = tester.state(find.byType(MangaDetailsScreen));
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(MangaDetailsScreen)),
+      );
+      MultimediaItem info() => tester
+          .widget<MangaInformationSection>(find.byType(MangaInformationSection))
+          .item;
 
-    covers.publish(mangaUrl, '  $cover1  ');
-    await tester.pump();
-    expect(info().posterUrl, cover1);
-    expect(info().fullPosterUrl, cover1);
-    final seen = HashSet<MultimediaItem>.identity()..add(info());
-    for (var i = 0; i < 8; i++) {
-      rebuild.value++;
+      covers.publish(mangaUrl, '  $cover1  ');
       await tester.pump();
-      expect(tester.state(find.byType(MangaDetailsScreen)), same(state));
       expect(info().posterUrl, cover1);
-      seen.add(info());
-    }
-    debugPrint('DETAILS0252 COVER_ITEMS ${seen.length}');
-    expect(seen.length, baseline ? 9 : 1);
-    covers.publish(mangaUrl, cover2);
-    await tester.pump();
-    expect(info().posterUrl, cover2);
-    expect(info().fullPosterUrl, cover2);
-    final old = info();
+      expect(info().fullPosterUrl, cover1);
+      final seen = HashSet<MultimediaItem>.identity()..add(info());
+      for (var i = 0; i < 8; i++) {
+        rebuild.value++;
+        await tester.pump();
+        expect(tester.state(find.byType(MangaDetailsScreen)), same(state));
+        expect(info().posterUrl, cover1);
+        seen.add(info());
+      }
+      debugPrint('DETAILS0252 COVER_ITEMS ${seen.length}');
+      expect(seen.length, baseline ? 9 : 1);
+      covers.publish(mangaUrl, cover2);
+      await tester.pump();
+      expect(info().posterUrl, cover2);
+      expect(info().fullPosterUrl, cover2);
+      final old = info();
 
-    provider.description = 'Updated authoritative description';
-    unawaited(container.read(mangaDetailsControllerProvider(mangaUrl).notifier).retry());
-    await _pumpUntil(tester,
-      () => find.text('Updated authoritative description').evaluate().isNotEmpty);
-    expect(info(), isNot(same(old)));
-    expect(info().posterUrl, cover2);
+      provider.description = 'Updated authoritative description';
+      unawaited(
+        container
+            .read(mangaDetailsControllerProvider(mangaUrl).notifier)
+            .retry(),
+      );
+      await _pumpUntil(
+        tester,
+        () => find
+            .text('Updated authoritative description')
+            .evaluate()
+            .isNotEmpty,
+      );
+      expect(info(), isNot(same(old)));
+      expect(info().posterUrl, cover2);
 
-    covers.publish(mangaUrl, '');
-    await tester.pump();
-    expect(info().posterUrl, isNot(cover2));
-    expect(info().fullPosterUrl, isNot(cover2));
-    expect(info().description, 'Updated authoritative description');
-    expect(tester.takeException(), isNull);
-  });
+      covers.publish(mangaUrl, '');
+      await tester.pump();
+      expect(info().posterUrl, isNot(cover2));
+      expect(info().fullPosterUrl, isNot(cover2));
+      expect(info().description, 'Updated authoritative description');
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   test('manga details uses the reader custom cover override', () {
     final base = MultimediaItem(
@@ -2342,7 +2361,9 @@ void main() {
         findsNothing,
       );
 
-      final toggle = find.byKey(const ValueKey<String>('manga-chapters-toggle'));
+      final toggle = find.byKey(
+        const ValueKey<String>('manga-chapters-toggle'),
+      );
       double turns(Finder control) => tester
           .widget<RotationTransition>(
             find.descendant(
@@ -2431,13 +2452,13 @@ void main() {
       await _pumpUntil(
         tester,
         () => find
-            .byKey(const ValueKey<String>('manga-chapter-range-menu'))
+            .byKey(const ValueKey<String>('manga-chapter-search'))
             .evaluate()
             .isNotEmpty,
         reason: 'opening chapters did not reveal chapter tools',
       );
       await tester.scrollUntilVisible(
-        find.byKey(const ValueKey<String>('manga-chapter-range-menu')),
+        find.byKey(const ValueKey<String>('manga-chapter-search')),
         200,
         scrollable: page,
       );
@@ -2536,14 +2557,14 @@ void main() {
       await _pumpUntil(
         tester,
         () => find
-            .byKey(const ValueKey<String>('manga-chapter-range-menu'))
+            .byKey(const ValueKey<String>('manga-chapter-search'))
             .evaluate()
             .isNotEmpty,
-        reason: 'opening chapters did not reveal the range menu',
+        reason: 'opening chapters did not reveal the search launcher',
       );
       // Down to the chapters, and a screen into them.
       await tester.scrollUntilVisible(
-        find.byKey(const ValueKey<String>('manga-chapter-range-menu')),
+        find.byKey(const ValueKey<String>('manga-chapter-search')),
         200,
         scrollable: page,
       );
@@ -2557,10 +2578,16 @@ void main() {
 
       // "Go to" still reaches a chapter far from any built row.
       await tester.scrollUntilVisible(
-        find.byKey(const ValueKey<String>('manga-chapter-go-to')),
+        find.byKey(const ValueKey<String>('manga-chapter-search')),
         -200,
         scrollable: page,
       );
+      await tester.tap(
+        find
+            .byKey(const ValueKey<String>('manga-chapter-search'))
+            .hitTestable(),
+      );
+      await tester.pumpAndSettle();
       await tester.enterText(
         find.byKey(const ValueKey<String>('manga-chapter-go-to')),
         '1200',
@@ -2688,8 +2715,11 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
 
+    final launcher = find.byKey(const ValueKey<String>('manga-chapter-search'));
+    await tester.ensureVisible(launcher);
+    await tester.tap(launcher.hitTestable());
+    await tester.pumpAndSettle();
     final search = find.byKey(const ValueKey<String>('manga-chapter-go-to'));
-    await tester.ensureVisible(search);
     await tester.enterText(search, '١٢');
     await tester.testTextInput.receiveAction(TextInputAction.go);
     await tester.pumpAndSettle();

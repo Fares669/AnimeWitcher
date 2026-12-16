@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
@@ -30,49 +31,223 @@ import 'witanime_report_dialog.dart';
 import '../../../../l10n/generated/app_localizations.dart';
 
 class EpisodeLoadingRow extends StatelessWidget {
-  const EpisodeLoadingRow({super.key});
+  const EpisodeLoadingRow({
+    super.key,
+    this.index = 0,
+    this.vertical = false,
+    this.plain = true,
+    this.showDescription = true,
+    this.showComments = true,
+  });
+
+  final int index;
+  final bool vertical;
+  final bool plain;
+  final bool showDescription;
+  final bool showComments;
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
     final textScaler = MediaQuery.textScalerOf(context);
-    return Padding(
-      padding: const EdgeInsets.all(LayoutConstants.spacingSm + 1),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          ShimmerPlaceholder.rectangular(
-            width: EpisodeCard._thumbnailWidth,
-            height:
-                EpisodeCard._thumbnailWidth / EpisodeCard._thumbnailAspectRatio,
-            borderRadius: EpisodeCard._thumbnailRadius,
-          ),
-          const SizedBox(width: LayoutConstants.spacingMd),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                FractionallySizedBox(
-                  widthFactor: 0.82,
-                  child: ShimmerPlaceholder.rectangular(
-                    height: textScaler.scale(13) * 1.2,
-                    borderRadius: 4,
+    final textDirection = Directionality.of(context);
+    // Each episode slot has a different line length, but builds, theme
+    // changes and search/filter interactions do not reshuffle the same slots.
+    final shape = _EpisodeLoadingShape(
+      rtl: textDirection == TextDirection.rtl,
+      vertical: vertical,
+      titleHeight: textScaler.scale(13) * 1.2,
+      descriptionHeight: showDescription ? textScaler.scale(11) * 1.2 : 0,
+      descriptionWidth: 0.25 + math.Random(index ^ 0x39a55).nextDouble() * 0.5,
+      showComments: showComments,
+    );
+    return ExcludeSemantics(
+      child: Container(
+        decoration: BoxDecoration(
+          color: plain
+              ? Colors.transparent
+              : theme.colorScheme.surfaceContainerLow,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(
+            color: plain
+                ? Colors.transparent
+                : theme.dividerColor.withValues(
+                    alpha: theme.brightness == Brightness.dark ? 0.1 : 0.5,
                   ),
-                ),
-                const SizedBox(height: LayoutConstants.spacingXs),
-                FractionallySizedBox(
-                  widthFactor: 0.52,
-                  child: ShimmerPlaceholder.rectangular(
-                    height: textScaler.scale(11) * 1.2,
-                    borderRadius: 4,
-                  ),
-                ),
-              ],
-            ),
           ),
-        ],
+        ),
+        padding: const EdgeInsets.all(LayoutConstants.spacingSm),
+        // Use intrinsic-capable box widgets: phone landscape pairs these
+        // rows in an IntrinsicHeight, so a LayoutBuilder here would fail.
+        child: Stack(
+          children: [
+            if (vertical)
+              Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const AspectRatio(
+                    aspectRatio: EpisodeCard._thumbnailAspectRatio,
+                  ),
+                  SizedBox(
+                    height: LayoutConstants.spacingSm + shape.labelRowHeight,
+                  ),
+                ],
+              )
+            else
+              SizedBox(
+                width: double.infinity,
+                height: math.max(
+                  EpisodeCard._thumbnailWidth /
+                      EpisodeCard._thumbnailAspectRatio,
+                  shape.labelRowHeight,
+                ),
+              ),
+            Positioned.fill(child: ShimmerPlaceholder(shapeBorder: shape)),
+          ],
+        ),
       ),
     );
   }
+}
+
+/// One themed shimmer per card, rather than a ticker/shader for every line
+/// and action. The layout mirrors the still, labels and action column in
+/// [EpisodeCard] without mounting inert controls or real content.
+class _EpisodeLoadingShape extends ShapeBorder {
+  const _EpisodeLoadingShape({
+    required this.rtl,
+    required this.vertical,
+    required this.titleHeight,
+    required this.descriptionHeight,
+    required this.descriptionWidth,
+    required this.showComments,
+  });
+
+  final bool rtl;
+  final bool vertical;
+  final double titleHeight;
+  final double descriptionHeight;
+  final double descriptionWidth;
+  final bool showComments;
+
+  double get labelRowHeight {
+    final labelsHeight =
+        titleHeight +
+        (descriptionHeight > 0
+            ? LayoutConstants.spacingXs + descriptionHeight
+            : 0);
+    const slot = EpisodeActionChip.defaultSize;
+    final actionsHeight = showComments
+        ? 2 * slot + EpisodeCard._actionSpacing
+        : slot;
+    return math.max(labelsHeight, actionsHeight);
+  }
+
+  @override
+  Path getOuterPath(Rect rect, {TextDirection? textDirection}) {
+    final path = Path();
+    double x(double start, double span) =>
+        rtl ? rect.right - start - span : rect.left + start;
+
+    void bar(
+      double start,
+      double top,
+      double span,
+      double height,
+      double radius,
+    ) {
+      if (span <= 0 || height <= 0) return;
+      path.addRRect(
+        RRect.fromRectAndRadius(
+          Rect.fromLTWH(x(start, span), rect.top + top, span, height),
+          Radius.circular(radius),
+        ),
+      );
+    }
+
+    final width = rect.width;
+    final thumbnailWidth = vertical
+        ? width
+        : math.min(EpisodeCard._thumbnailWidth, width / 2);
+    final thumbnailHeight = thumbnailWidth / EpisodeCard._thumbnailAspectRatio;
+    final actionSlot = math.min(EpisodeActionChip.defaultSize, width / 4);
+    final labelsTop = vertical
+        ? thumbnailHeight + LayoutConstants.spacingSm
+        : 0.0;
+    bar(0, 0, thumbnailWidth, thumbnailHeight, EpisodeCard._thumbnailRadius);
+    final labelsStart = vertical
+        ? 0.0
+        : thumbnailWidth + LayoutConstants.spacingMd;
+    final labelsWidth =
+        width - labelsStart - actionSlot - LayoutConstants.spacingXs;
+    bar(
+      labelsStart,
+      labelsTop,
+      math.min(96.0, labelsWidth * 0.4),
+      titleHeight,
+      4,
+    );
+    bar(
+      labelsStart,
+      labelsTop + titleHeight + LayoutConstants.spacingXs,
+      labelsWidth * descriptionWidth,
+      descriptionHeight,
+      4,
+    );
+
+    final circleSize = math.min(16.0, actionSlot);
+    if (circleSize > 0) {
+      final left = x(width - (actionSlot + circleSize) / 2, circleSize);
+      final top = rect.top + labelsTop + (actionSlot - circleSize) / 2;
+      path.addOval(Rect.fromLTWH(left, top, circleSize, circleSize));
+      if (showComments) {
+        path.addOval(
+          Rect.fromLTWH(
+            left,
+            top + actionSlot + EpisodeCard._actionSpacing,
+            circleSize,
+            circleSize,
+          ),
+        );
+      }
+    }
+    return path;
+  }
+
+  @override
+  Path getInnerPath(Rect rect, {TextDirection? textDirection}) =>
+      getOuterPath(rect, textDirection: textDirection);
+
+  @override
+  EdgeInsetsGeometry get dimensions => EdgeInsets.zero;
+
+  @override
+  ShapeBorder scale(double t) => this;
+
+  @override
+  void paint(Canvas canvas, Rect rect, {TextDirection? textDirection}) {}
+
+  // ShimmerPlaceholder can retain the same ShapeDecoration across rebuilds.
+  @override
+  bool operator ==(Object other) =>
+      other is _EpisodeLoadingShape &&
+      rtl == other.rtl &&
+      vertical == other.vertical &&
+      titleHeight == other.titleHeight &&
+      descriptionHeight == other.descriptionHeight &&
+      descriptionWidth == other.descriptionWidth &&
+      showComments == other.showComments;
+
+  @override
+  int get hashCode => Object.hash(
+    rtl,
+    vertical,
+    titleHeight,
+    descriptionHeight,
+    descriptionWidth,
+    showComments,
+  );
 }
 
 class EpisodeCard extends HookConsumerWidget {

@@ -2,12 +2,13 @@ import 'package:flutter/material.dart';
 
 import '../../../core/domain/entity/multimedia_item.dart';
 import '../../../core/utils/digit_normalization.dart';
+import '../../../core/utils/localized_text.dart';
 import 'widgets/details_ratings_row.dart';
 import 'widgets/premium_details_widgets.dart';
 
-/// Exact APK `snippet_ecchi_warning.xml` copy. Do not rephrase.
+const String kAdultContentWarningTitle = 'محتوى للبالغين';
 const String kAdultContentWarningText =
-    'تنبيه تم تصنيف هذا الانمي على أنه (للبالغين) ، وبالتالي قد يحتوي على (عنف شديد) أو (دم) أو (محتوى جنسي) أو (لغة فظة) قد لا تكون مناسبة للمشاهدين القصر.';
+    'قد يتضمن هذا العمل عنفًا شديدًا أو مشاهد دموية أو محتوى جنسيًا أو ألفاظًا نابية.';
 
 /// APK `details.age` value that shows the warning.
 const String kAdultContentWarningAge = '+17';
@@ -67,29 +68,76 @@ String _normalizeArabicGenre(String value) {
       .replaceAll(RegExp(r'[\s_-]+'), '');
 }
 
-/// Red CardView matching `snippet_ecchi_warning.xml`.
+/// A subtle warning surface, with a clear title separate from the details.
 class AdultContentWarningBanner extends StatelessWidget {
   const AdultContentWarningBanner({super.key});
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final ink = colors.error;
+    final fill = Color.alphaBlend(
+      ink.withValues(alpha: colors.brightness == Brightness.dark ? .13 : .08),
+      colors.surface,
+    );
+    final title = appText(
+      context,
+      english: 'Mature content',
+      arabic: kAdultContentWarningTitle,
+    );
+    final body = appText(
+      context,
+      english: 'This title may contain graphic violence, gore, sexual content, or strong language.',
+      arabic: kAdultContentWarningText,
+    );
     return Card(
       key: kAdultContentWarningKey,
-      color: Colors.red,
+      color: fill,
       elevation: 0,
       margin: EdgeInsets.zero,
-      clipBehavior: Clip.antiAlias,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-      child: const Padding(
-        padding: EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-        child: Text(
-          kAdultContentWarningText,
-          style: TextStyle(
-            color: Colors.white,
-            fontSize: 14,
-            height: 1.45,
-            fontWeight: FontWeight.w500,
-          ),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                ExcludeSemantics(
+                  child: Icon(
+                    Icons.warning_amber_rounded,
+                    color: ink,
+                    size: 20,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Semantics(
+                    header: true,
+                    child: Text(
+                      title,
+                      style: theme.textTheme.titleSmall?.copyWith(
+                        color: ink,
+                        height: 1.4,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 4),
+            Text(
+              body,
+              style: theme.textTheme.bodyMedium?.copyWith(
+                color: colors.onSurface,
+                height: 1.55,
+              ),
+            ),
+          ],
         ),
       ),
     );

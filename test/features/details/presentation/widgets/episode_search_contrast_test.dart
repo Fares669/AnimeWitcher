@@ -108,16 +108,26 @@ void main() {
         fill(),
       );
       final clearRatio = _contrast(tester.widget<Icon>(clear).color!, fill());
-      // The TextField inherits the app's filled Material decoration. Its
-      // text sits on that inner fill, not on the glass behind the icons.
+      // The outer capsule owns the fill and focus indicator. Default
+      // full-width input chrome would put a second box inside the search.
       final decoration = tester
           .widget<InputDecorator>(within(find.byType(InputDecorator)))
           .decoration;
-      final fieldFill = decoration.filled == true
-          ? Color.alphaBlend(decoration.fillColor!, fill())
-          : fill();
-      final hintRatio = _contrast(decoration.hintStyle!.color!, fieldFill);
-      final inputRatio = _contrast(editor.style!.color!, fieldFill);
+      expect(decoration.filled, isFalse);
+      expect(decoration.focusedBorder, InputBorder.none);
+      expect(decoration.enabledBorder, InputBorder.none);
+      expect(
+        decoration.contentPadding!
+            .resolve(Directionality.of(tester.element(search)))
+            .horizontal,
+        0,
+      );
+      expect(
+        tester.widget<AppleLiquidGlassSurface>(surface).fallbackBorder?.color,
+        theme.colorScheme.primary,
+      );
+      final hintRatio = _contrast(decoration.hintStyle!.color!, fill());
+      final inputRatio = _contrast(editor.style!.color!, fill());
       debugPrint('$name open=${tester.getRect(surface)}');
       await captureDiscovery(tester, '$name-open');
       debugPrint(

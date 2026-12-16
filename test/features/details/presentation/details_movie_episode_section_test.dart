@@ -282,29 +282,6 @@ final class _ProjectionWatch extends Fake implements EpisodeWatchRepository {
       watched.contains(episode.url) ? true : null;
 }
 
-final class _EpisodeUrlReads {
-  int count = 0;
-}
-
-final class _CountedRangeEpisode extends Episode {
-  _CountedRangeEpisode({
-    required super.name,
-    required super.url,
-    required super.season,
-    required super.episode,
-    required super.dubStatus,
-    required this.probe,
-  });
-
-  final _EpisodeUrlReads probe;
-
-  @override
-  String get url {
-    probe.count++;
-    return super.url;
-  }
-}
-
 final class _ProjectionDetails extends _ReadyDetailsController {
   _ProjectionDetails(super.item);
   @override
@@ -770,6 +747,10 @@ void main() {
             storageServiceProvider.overrideWithValue(_Storage()),
             detailsControllerProvider(item.url).overrideWith(() => controller),
             libraryProvider.overrideWith(_EmptyLibrary.new),
+            episodeWatchRepositoryProvider.overrideWithValue(
+              _ProjectionWatch(),
+            ),
+            episodeSortAscendingProvider.overrideWith(_ProjectionSort.new),
             logicalDownloadStoreV2Provider.overrideWithValue(
               InMemoryLogicalDownloadStoreV2(),
             ),
@@ -780,7 +761,7 @@ void main() {
             locale: const Locale('ar'),
             localizationsDelegates: AppLocalizations.localizationsDelegates,
             supportedLocales: AppLocalizations.supportedLocales,
-            theme: AppTheme.createDarkTheme(null)
+            theme: AppTheme.createPaletteTheme(AppTheme.oceanPalette)
                 .copyWith(platform: TargetPlatform.iOS),
             builder: (_, child) =>
                 RepaintBoundary(key: boundary, child: child!),
@@ -792,14 +773,28 @@ void main() {
       await tester.pumpAndSettle();
       expect(controller.requests, 0);
       final toggle = _projectionKey('details-episodes-toggle');
+      await Scrollable.ensureVisible(tester.element(toggle), alignment: 0.18);
+      await tester.pumpAndSettle();
       await _positionProjection(tester, toggle);
       await tester.tap(toggle.hitTestable());
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 400));
       expect(controller.requests, 1);
-      if (!wide) {
-        await captureArabicSurface(tester, boundary, 'episode-loading-phone');
-      }
+      final filters = find.byType(EpisodeBrowseBar);
+      final unwatched = _projectionKey('episode-filter-unwatched');
+      final sort = _projectionKey('episode-sort-toggle');
+      final search = find.byTooltip('ابحث عن حلقة');
+      expect(filters, findsOneWidget);
+      expect(search.hitTestable(), findsOneWidget);
+      expect(unwatched.hitTestable(), findsOneWidget);
+      expect(
+        _projectionKey('episode-filter-downloaded').hitTestable(),
+        findsOneWidget,
+      );
+      expect(sort.hitTestable(), findsOneWidget);
+      expect(_projectionKey('episode-range-menu'), findsNothing);
+      final surface = wide ? 'desktop' : 'phone';
+      await captureArabicSurface(tester, boundary, 'episode-loading-$surface');
       final rows = _projectionKey('details-episode-loading-rows');
       expect(find.text('يتم تحميل الحلقات…'), findsNothing);
       expect(rows, findsOneWidget);
@@ -817,7 +812,7 @@ void main() {
           of: placeholders.first,
           matching: find.byType(ShimmerPlaceholder),
         ),
-        findsNWidgets(3),
+        findsOneWidget,
       );
       expect(
         find.descendant(
@@ -833,6 +828,25 @@ void main() {
         findsNothing,
       );
 
+      await _tapProjection(tester, unwatched);
+      expect(tester.widget<FilterChip>(unwatched).selected, isTrue);
+      await _tapProjection(tester, sort);
+      await _tapProjection(tester, search);
+      final field = find.byType(TextField);
+      final searchState = tester.state(find.byType(EpisodeSearchButton));
+      final focus = tester.widget<TextField>(field).focusNode;
+      await tester.enterText(field, '١');
+      await tester.pumpAndSettle();
+      expect(focus!.hasFocus, isTrue);
+      expect(rows, findsOneWidget);
+      if (!wide) {
+        await captureArabicSurface(
+          tester,
+          boundary,
+          'episode-loading-search-phone',
+        );
+      }
+
       final episode = Episode(
         name: 'البداية',
         serverName: 'الحلقة 1',
@@ -840,21 +854,40 @@ void main() {
         season: 1,
         episode: 1,
       );
-      controller.response.complete([episode]);
+      final newer = episode.copyWith(
+        episode: 11,
+        serverName: 'الحلقة 11',
+        url: 'episode://loading-episodes/11',
+      );
+      controller.response.complete([
+        episode,
+        episode.copyWith(
+          episode: 2,
+          serverName: 'الحلقة 2',
+          url: 'episode://loading-episodes/2',
+        ),
+        newer,
+      ]);
       await tester.pumpAndSettle();
       expect(rows, findsNothing);
-      final first = find.byKey(ValueKey(episode.url));
+      expect(tester.state(find.byType(EpisodeSearchButton)), same(searchState));
+      expect(tester.widget<TextField>(field).controller!.text, '١');
+      expect(tester.widget<TextField>(field).focusNode, same(focus));
+      expect(focus.hasFocus, isTrue);
+      expect(tester.widget<FilterChip>(unwatched).selected, isTrue);
+      expect(_shownProjection(tester), [11, 1]);
+      await _tapProjection(tester, find.byTooltip('مسح'));
+      expect(find.byTooltip('ابحث عن حلقة'), findsOneWidget);
+      expect(_shownProjection(tester), [11, 2, 1]);
+      final first = find.byKey(ValueKey(newer.url));
       await _positionProjection(tester, first);
       expect(first.hitTestable(), findsOneWidget);
       expect(find.byType(DetailsHeroPlayPill), findsNothing);
-      final filters = find.byType(EpisodeBrowseBar);
       expect(
         tester.getTopLeft(first).dy - tester.getBottomLeft(filters).dy,
         lessThan(45),
       );
-      if (!wide) {
-        await captureArabicSurface(tester, boundary, 'episodes-ready-phone');
-      }
+      await captureArabicSurface(tester, boundary, 'episodes-ready-$surface');
     });
   }
 
@@ -927,18 +960,20 @@ void main() {
     await t.pumpAndSettle();
   }
 
-  testWidgets('C411 stacked anime keeps the first route episode range', (
+  testWidgets('C411 stacked anime keeps the first route episode search', (
     t,
   ) async {
     final mount = await prepareNestedDetails(t, wide: false);
-    await _tapProjection(t, _projectionKey('episode-range-menu').first);
-    await _tapProjection(t, _projectionKey('episode-range-1'));
-    expect(_shownProjection(t), [100, 101, 102, 103, 104]);
+    expect(_projectionKey('episode-range-menu'), findsNothing);
+    await _tapProjection(t, find.byTooltip('ابحث عن حلقة').first);
+    await t.enterText(find.byType(TextField).first, '١٠');
+    await t.pumpAndSettle();
+    expect(_shownProjection(t), [10, 100, 101, 102, 103, 104]);
     await coverDetails(t, nav: mount.navigation, withTitle: mount.second);
     expect(find.text('المسلسل الثاني'), findsWidgets);
     mount.navigation.pop();
     await t.pumpAndSettle();
-    expect(_shownProjection(t), [100, 101, 102, 103, 104]);
+    expect(_shownProjection(t), [10, 100, 101, 102, 103, 104]);
   });
 
   testWidgets(
@@ -1059,11 +1094,9 @@ void main() {
   );
 
   testWidgets(
-    'Episode drawer: pasted spacing in a subtitle retains the selected range',
+    'Episode drawer: pasted spacing in a subtitle finds the matching episode',
     (t) async {
       await prepareNestedDetails(t, wide: false);
-      await _tapProjection(t, _projectionKey('episode-range-menu').first);
-      await _tapProjection(t, _projectionKey('episode-range-1'));
       await _tapProjection(t, find.byTooltip('ابحث عن حلقة').first);
       await t.enterText(find.byType(TextField).first, 'Magic\u00A0  Café');
       await t.pumpAndSettle();
@@ -1176,18 +1209,18 @@ void main() {
   });
 
   testWidgets(
-    'C415 phone search empty reason and clear retain the selected range',
+    'C415 phone search empty reason and clear restore the full list',
     (t) async {
       await prepareNestedDetails(t, wide: false);
-      await _tapProjection(t, _projectionKey('episode-range-menu').first);
-      await _tapProjection(t, _projectionKey('episode-range-1'));
+      final initial = _shownProjection(t);
+      expect(initial, hasLength(105));
       await _tapProjection(t, find.byTooltip('ابحث عن حلقة').first);
       await t.enterText(find.byType(TextField).first, 'لا يوجد تطابق');
       await t.pumpAndSettle();
       expect(_shownProjection(t), isEmpty);
       expect(find.textContaining('لا توجد حلقة تطابق'), findsOneWidget);
       await _tapProjection(t, find.byTooltip('مسح').first);
-      expect(_shownProjection(t), [100, 101, 102, 103, 104]);
+      expect(_shownProjection(t), initial);
     },
   );
 
@@ -2603,7 +2636,7 @@ void main() {
 
   for (final wide in [false, true]) {
     testWidgets(
-      'Details episode projection preserves selection, range and filters on '
+      'Details episode projection preserves selection, search and filters on '
       '${wide ? 'wide' : 'phone'}',
       (tester) async {
         tester.view.physicalSize = wide
@@ -2670,10 +2703,11 @@ void main() {
         }
         await tester.pumpAndSettle();
         expect(turns(episodesToggle), 0.5);
-        await _tapProjection(tester, _projectionKey('episode-range-menu'));
-        await _tapProjection(tester, _projectionKey('episode-range-1'));
-        expect(find.text('الحلقات 100–104'), findsOneWidget);
-        expect(_shownProjection(tester), [100, 101, 102, 103, 104]);
+        expect(_projectionKey('episode-range-menu'), findsNothing);
+        await _tapProjection(tester, find.byTooltip('ابحث عن حلقة'));
+        await tester.enterText(find.byType(TextField).last, '١٠');
+        await tester.pumpAndSettle();
+        expect(_shownProjection(tester), [10, 100, 101, 102, 103, 104]);
 
         final sort = _projectionKey('episode-sort-toggle');
         await _positionProjection(tester, sort);
@@ -2684,7 +2718,7 @@ void main() {
         expect(turns(sort), allOf(greaterThan(0), lessThan(0.5)));
         await tester.pumpAndSettle();
         expect(turns(sort), 0);
-        expect(_shownProjection(tester), [104, 103, 102, 101, 100]);
+        expect(_shownProjection(tester), [104, 103, 102, 101, 100, 10]);
 
         final first = item.episodes!.singleWhere((e) => e.episode == 104);
         final card = find.byKey(ValueKey(first.url));
@@ -2709,21 +2743,17 @@ void main() {
           );
           await tester.pumpAndSettle();
         }
-        expect(_shownProjection(tester), [104, 103, 102, 101, 100]);
+        expect(_shownProjection(tester), [104, 103, 102, 101, 100, 10]);
         details.clearEpisodeSelection();
         await tester.pumpAndSettle();
 
         if (wide) {
-          await _tapProjection(tester, find.byIcon(Icons.search_rounded).last);
-          await tester.enterText(find.byType(TextField).last, '١٠');
-          await tester.pumpAndSettle();
-          expect(_shownProjection(tester), [104, 103, 102, 101, 100]);
           await _tapProjection(
             tester,
             find.byIcon(Icons.grid_view_rounded).last,
           );
           expect(episodeViewMode.value, EpisodeViewMode.grid);
-          expect(_shownProjection(tester), [104, 103, 102, 101, 100]);
+          expect(_shownProjection(tester), [104, 103, 102, 101, 100, 10]);
           await tester.enterText(find.byType(TextField).last, 'cAfÉ');
           await tester.pumpAndSettle();
           expect(_shownProjection(tester), [104]);
@@ -2756,7 +2786,10 @@ void main() {
         details.publish(List<Episode>.of(current));
         container.read(episodeWatchRevisionProvider.notifier).bump();
         await tester.pumpAndSettle();
-        expect(_shownProjection(tester), wide ? isEmpty : [103, 102, 101, 100]);
+        expect(
+          _shownProjection(tester),
+          wide ? isEmpty : [103, 102, 101, 100, 10],
+        );
 
         await _tapProjection(
           tester,
@@ -2783,10 +2816,7 @@ void main() {
         await tester.pumpAndSettle();
         expect(_shownProjection(tester), [104]);
 
-        if (wide) {
-          await tester.enterText(find.byType(TextField).last, '');
-          await tester.pumpAndSettle();
-        }
+        await _tapProjection(tester, find.byTooltip('مسح'));
         await _tapProjection(tester, _projectionKey('episode-filter-all'));
         final l10n = AppLocalizations.of(
           tester.element(find.byType(DetailsScreen)),
@@ -2800,7 +2830,7 @@ void main() {
   }
 
   testWidgets(
-    'Arabic desktop Details reuses the selected episode range during search',
+    'Arabic desktop Details searches all 1200 episodes without a range menu',
     (tester) async {
       tester.view.physicalSize = const Size(1360, 1050);
       tester.view.devicePixelRatio = 1;
@@ -2809,7 +2839,6 @@ void main() {
       addTearDown(() => episodeViewMode.value = EpisodeViewMode.list);
       addTearDown(() => episodeSearchQuery.value = '');
 
-      final probe = _EpisodeUrlReads();
       final item = MultimediaItem(
         title: 'السلسلة الطويلة',
         url: 'https://example.test/long-episode-range',
@@ -2817,23 +2846,13 @@ void main() {
         contentType: MultimediaContentType.anime,
         episodes: [
           for (var i = 1; i <= 1200; i++)
-            if (i >= 301 && i <= 700)
-              _CountedRangeEpisode(
-                name: 'الأحداث $i',
-                url: 'https://example.test/long/$i',
-                season: 1,
-                episode: i,
-                dubStatus: DubStatus.subbed,
-                probe: probe,
-              )
-            else
-              Episode(
-                name: 'الأحداث $i',
-                url: 'https://example.test/long/$i',
-                season: 1,
-                episode: i,
-                dubStatus: DubStatus.subbed,
-              ),
+            Episode(
+              name: 'الأحداث $i',
+              url: 'https://example.test/long/$i',
+              season: 1,
+              episode: i,
+              dubStatus: DubStatus.subbed,
+            ),
         ],
       );
       final details = _ProjectionDetails(item);
@@ -2880,30 +2899,11 @@ void main() {
       await tester.tap(find.text('افتح التفاصيل'));
       await tester.pumpAndSettle();
       await _tapProjection(tester, _projectionKey('details-episodes-toggle'));
-      final ranges = tester
-          .widget<EpisodeBrowseBar>(find.byType(EpisodeBrowseBar))
-          .ranges!;
-      expect(ranges, hasLength(12));
-      expect(ranges.map(episodeRangeLabel), [
-        for (var start = 1; start <= 1200; start += 100) '$start–${start + 99}',
-      ]);
-      // The same real Details route supplies either a detached range index
-      // containing every episode reference or one borrowed view index.
-      if (!kIsWeb) {
-        final usesView = ranges.runtimeType.toString() == '_EpisodeRangeViews';
-        final extraSlots = usesView
-            ? 0
-            : ranges.fold<int>(0, (sum, range) => sum + range.length);
-        debugPrint('DETAILS08_RANGE_STORAGE extraEpisodeSlots=$extraSlots');
-        const stock = bool.fromEnvironment('AW_DETAILS08_STOCK');
-        expect(extraSlots, stock ? 1200 : 0);
-      }
-      await _tapProjection(tester, _projectionKey('episode-range-menu'));
-      // The menu shows up to the visible options; reveal range 8 if needed.
-      final range = _projectionKey('episode-range-8');
-      await tester.ensureVisible(range);
-      await _tapProjection(tester, range);
-      expect(find.text('الحلقات 801–900'), findsOneWidget);
+      expect(_projectionKey('episode-range-menu'), findsNothing);
+      expect(
+        tester.widget<EpisodeBrowseBar>(find.byType(EpisodeBrowseBar)).ranges,
+        isNull,
+      );
       await _tapProjection(tester, find.byIcon(Icons.search_rounded).last);
       final field = find.byType(TextField).last;
       final input = find
@@ -2911,26 +2911,20 @@ void main() {
           .last;
       expect(tester.widget<EditableText>(input).focusNode.hasFocus, isTrue);
 
-      probe.count = 0;
       final shown = <List<int>>[];
-      final work = <int>[];
       for (final query in ['٨٨', '٨٨٨', '٨٧', '٧٧٧', '٨٩١']) {
-        final before = probe.count;
         await tester.enterText(field, query);
         await tester.pumpAndSettle();
         shown.add(_shownProjection(tester));
-        work.add(probe.count - before);
         expect(tester.widget<EditableText>(input).focusNode.hasFocus, isTrue);
       }
       expect(shown, [
-        [for (var i = 880; i <= 889; i++) i],
+        [88, for (var i = 880; i <= 889; i++) i],
         [888],
-        [for (var i = 870; i <= 879; i++) i],
-        <int>[],
+        [87, for (var i = 870; i <= 879; i++) i],
+        [777],
         [891],
       ]);
-      debugPrint('C22_DETAILS_RANGE outOfRangeUrlReads=$work results=$shown');
-      expect(work, List<int>.filled(5, 0));
 
       await _tapProjection(tester, _projectionKey('episode-filter-unwatched'));
       expect(_shownProjection(tester), [891]);
@@ -2946,13 +2940,7 @@ void main() {
       expect(_shownProjection(tester), isEmpty);
       await _tapProjection(tester, _projectionKey('episode-filter-all'));
       expect(_shownProjection(tester), [891]);
-      expect(
-        find.descendant(
-          of: _projectionKey('episode-range-menu'),
-          matching: find.text('الحلقات 801–900'),
-        ),
-        findsOneWidget,
-      );
+      expect(_projectionKey('episode-range-menu'), findsNothing);
       tester.state<NavigatorState>(find.byType(Navigator)).pop();
       await tester.pumpAndSettle();
       expect(find.text('افتح التفاصيل'), findsOneWidget);
@@ -3664,6 +3652,156 @@ void main() {
     );
     expect(tester.widget<FadeTransition>(rowReveal.first).opacity.value, 0.4);
   });
+
+  testWidgets(
+    'wide Details keeps loading and loaded cards on matching tracks',
+    (tester) async {
+      tester.view.physicalSize = const Size(1360, 960);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final previousMode = episodeViewMode.value;
+      episodeViewMode.value = EpisodeViewMode.list;
+      addTearDown(() => episodeViewMode.value = previousMode);
+      await tester.runAsync(loadArabicSurfaceFonts);
+
+      const boundary = ValueKey('desktop-episode-layout-capture');
+      final item = MultimediaItem(
+        title: 'رحلة إلى البحر',
+        url: 'https://example.test/desktop-loading-episodes',
+        posterUrl: '',
+        description: 'تبدأ رحلة جديدة إلى البحر.',
+        contentType: MultimediaContentType.anime,
+      );
+      final controller = _PendingEpisodeDetails(item);
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            storageServiceProvider.overrideWithValue(_Storage()),
+            detailsControllerProvider(item.url).overrideWith(() => controller),
+            libraryProvider.overrideWith(_EmptyLibrary.new),
+            logicalDownloadStoreV2Provider.overrideWithValue(
+              InMemoryLogicalDownloadStoreV2(),
+            ),
+            downloadsProvider.overrideWith(_EmptyDownloads.new),
+            downloadedFilesProvider.overrideWith(_ProjectionFiles.new),
+          ],
+          child: MaterialApp(
+            locale: const Locale('ar'),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            theme: AppTheme.createPaletteTheme(AppTheme.oceanPalette)
+                .copyWith(platform: TargetPlatform.linux),
+            builder: (_, child) =>
+                RepaintBoundary(key: boundary, child: child!),
+            home: DetailsScreen(item: item),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final section = _projectionKey('details-episodes-toggle');
+      expect(controller.requests, 0);
+      await _tapProjection(tester, section);
+
+      final rows = _projectionKey('details-episode-loading-rows');
+      final placeholders = find.descendant(
+        of: rows,
+        matching: find.byType(EpisodeLoadingRow),
+      );
+      final view = find.byType(EpisodeViewModeToggle);
+      Future<void> switchMode(EpisodeViewMode mode) async {
+        final icon = switch (mode) {
+          EpisodeViewMode.list => Icons.view_list_rounded,
+          EpisodeViewMode.rail => Icons.view_carousel_rounded,
+          EpisodeViewMode.grid => Icons.grid_view_rounded,
+        };
+        await _tapProjection(
+          tester,
+          find.descendant(of: view, matching: find.byIcon(icon)),
+        );
+        expect(episodeViewMode.value, mode);
+      }
+
+      // Set a predictable scroll position for all three real RTL captures.
+      await Scrollable.ensureVisible(tester.element(section), alignment: 0.15);
+      await tester.pumpAndSettle();
+      expect(placeholders, findsNWidgets(10));
+      final list = tester.getRect(placeholders.first);
+      expect(
+        tester.getTopLeft(placeholders.at(1)).dy,
+        greaterThan(list.bottom),
+      );
+      await captureArabicSurface(tester, boundary, 'desktop-episode-list');
+
+      await switchMode(EpisodeViewMode.rail);
+      final rail = tester.getRect(placeholders.first);
+      final railSecond = tester.getRect(placeholders.at(1));
+      expect(rail.width, 300);
+      expect(railSecond.top, closeTo(rail.top, 0.01));
+      expect(rail.left - railSecond.right, closeTo(16, 0.01));
+      await captureArabicSurface(tester, boundary, 'desktop-episode-rail');
+
+      int countTopRow(Finder cards) {
+        final top = tester.getTopLeft(cards.first).dy;
+        return [
+          for (var index = 0; index < cards.evaluate().length; index++)
+            if ((tester.getTopLeft(cards.at(index)).dy - top).abs() < 0.01)
+              index,
+        ].length;
+      }
+
+      await switchMode(EpisodeViewMode.grid);
+      expect(countTopRow(placeholders), 4);
+      final grid = tester.getRect(placeholders.first);
+      expect(grid.width, lessThan(list.width));
+      await captureArabicSurface(tester, boundary, 'desktop-episode-grid');
+
+      // Keep the request pending while making the actual desktop window
+      // smaller. A grid based on the old width would still have four cards.
+      tester.view.physicalSize = const Size(1000, 960);
+      await tester.pumpAndSettle();
+      expect(countTopRow(placeholders), 3);
+      await captureArabicSurface(
+        tester,
+        boundary,
+        'desktop-episode-grid-narrow',
+      );
+      final narrowGrid = tester.getRect(placeholders.first);
+      expect(controller.requests, 1);
+
+      controller.response.complete([
+        for (var index = 1; index <= 12; index++)
+          Episode(
+            name: 'الحلقة $index',
+            url: 'episode://desktop-loading-episodes/$index',
+            episode: index,
+            season: 1,
+          ),
+      ]);
+      await tester.pumpAndSettle();
+      final cards = find.byType(EpisodeCard);
+      expect(rows, findsNothing);
+      expect(countTopRow(cards), 3);
+      expect(tester.getRect(cards.first).left, closeTo(narrowGrid.left, 0.01));
+      expect(
+        tester.getSize(cards.first).width,
+        closeTo(narrowGrid.width, 0.01),
+      );
+
+      tester.view.physicalSize = const Size(1360, 960);
+      await tester.pumpAndSettle();
+      expect(countTopRow(cards), 4);
+      expect(tester.getSize(cards.first).width, closeTo(grid.width, 0.01));
+      await switchMode(EpisodeViewMode.rail);
+      expect(tester.getSize(cards.first).width, closeTo(rail.width, 0.01));
+      expect(tester.getSize(cards.first).height, closeTo(rail.height, 0.01));
+      await switchMode(EpisodeViewMode.list);
+      expect(countTopRow(cards), 1);
+      expect(tester.getSize(cards.first).width, closeTo(list.width, 0.01));
+      expect(controller.requests, 1);
+      expect(tester.takeException(), isNull);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.linux),
+  );
 
   for (final (label, type, count) in [
     ('movie', MultimediaContentType.movie, 1),

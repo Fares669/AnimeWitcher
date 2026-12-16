@@ -26,9 +26,22 @@ final ValueNotifier<String> episodeSearchQuery = ValueNotifier<String>('');
 
 /// A glyph that opens into a field, and closes again when left empty.
 class EpisodeSearchButton extends StatefulWidget {
-  const EpisodeSearchButton({super.key, this.height = 38, this.query});
+  const EpisodeSearchButton({super.key, this.height = 38, this.query})
+    : _forChapters = false,
+      fieldKey = null;
+
+  /// Use the same control and interactions for a manga's chapter list.
+  const EpisodeSearchButton.chapters({
+    super.key,
+    this.height = 38,
+    required ValueNotifier<String> query,
+    this.fieldKey,
+  }) : query = query,
+       _forChapters = true;
 
   final double height;
+  final Key? fieldKey;
+  final bool _forChapters;
 
   /// The search belongs to one details route, not every route on the stack.
   final ValueNotifier<String>? query;
@@ -40,7 +53,10 @@ class EpisodeSearchButton extends StatefulWidget {
 class _EpisodeSearchButtonState extends State<EpisodeSearchButton> {
   final _controller = TextEditingController();
   final _focusNode = FocusNode();
-  final _launcherFocus = FocusNode(debugLabel: 'Episode search launcher');
+  final _launcherFocus = FocusNode(debugLabel: 'Catalog search launcher');
+  // Do not share the details page's vertical PageStorage scroll offset with
+  // the field's short-lived horizontal scroll handle.
+  ScrollController? _fieldScrollController;
   bool _open = false;
 
   ValueNotifier<String> get _query => widget.query ?? episodeSearchQuery;
@@ -81,6 +97,7 @@ class _EpisodeSearchButtonState extends State<EpisodeSearchButton> {
     _focusNode.removeListener(_onFocusChanged);
     _focusNode.dispose();
     _launcherFocus.dispose();
+    _fieldScrollController?.dispose();
     _controller.dispose();
     super.dispose();
   }
@@ -88,11 +105,16 @@ class _EpisodeSearchButtonState extends State<EpisodeSearchButton> {
   /// An empty field that has been left alone folds back into its glyph, so
   /// the toolbar does not keep a box nobody is using.
   void _onFocusChanged() {
+    if (!_open) return;
     if (!_focusNode.hasFocus &&
-        _open &&
-        EpisodeSearchQuery(_controller.text).isEmpty) {
+        (widget._forChapters
+            ? _controller.text.trim().isEmpty
+            : EpisodeSearchQuery(_controller.text).isEmpty)) {
       _close();
+      return;
     }
+    // Highlight the whole capsule, not a second border inside it.
+    setState(() {});
   }
 
   void _close({bool restoreLauncherFocus = false}) {
@@ -108,8 +130,8 @@ class _EpisodeSearchButtonState extends State<EpisodeSearchButton> {
     final colors = Theme.of(context).colorScheme;
     final label = appText(
       context,
-      english: 'Find an episode',
-      arabic: 'ابحث عن حلقة',
+      english: widget._forChapters ? 'Find a chapter' : 'Find an episode',
+      arabic: widget._forChapters ? 'ابحث عن فصل' : 'ابحث عن حلقة',
     );
 
     final height = widget.height < 44 ? 44.0 : widget.height;
@@ -125,7 +147,9 @@ class _EpisodeSearchButtonState extends State<EpisodeSearchButton> {
           ? colors.surfaceContainerHigh
           : kDetailsHeroGlassFallback,
       fallbackBorder: BorderSide(
-        color: colors.onSurfaceVariant.withValues(alpha: 0.12),
+        color: _open && _focusNode.hasFocus
+            ? colors.primary
+            : colors.onSurfaceVariant.withValues(alpha: 0.12),
       ),
       child: ConstrainedBox(
         constraints: BoxConstraints(minHeight: height),
@@ -195,6 +219,10 @@ class _EpisodeSearchButtonState extends State<EpisodeSearchButton> {
             child: ValueListenableBuilder<String>(
               valueListenable: _query,
               builder: (context, query, _) => TextField(
+                key: widget.fieldKey,
+                scrollController: _fieldScrollController ??= ScrollController(
+                  keepScrollOffset: false,
+                ),
                 textDirection: catalogTextDirection(
                   query,
                   fallback: Directionality.of(context),
@@ -206,14 +234,21 @@ class _EpisodeSearchButtonState extends State<EpisodeSearchButton> {
                 // hides both the Arabic letters and the Search action.
                 keyboardType: TextInputType.text,
                 textInputAction: TextInputAction.search,
-                inputFormatters: <TextInputFormatter>[
-                  LengthLimitingTextInputFormatter(24),
-                ],
+                inputFormatters: widget._forChapters
+                    ? null
+                    : <TextInputFormatter>[
+                        LengthLimitingTextInputFormatter(24),
+                      ],
                 style: Theme.of(context).textTheme.bodyMedium,
                 decoration: InputDecoration(
                   isDense: true,
+                  filled: false,
+                  contentPadding: const EdgeInsets.symmetric(vertical: 8),
                   border: InputBorder.none,
+                  enabledBorder: InputBorder.none,
+                  focusedBorder: InputBorder.none,
                   hintText: label,
+                  hintMaxLines: largeText ? 2 : 1,
                   hintStyle: Theme.of(context).textTheme.bodySmall?.copyWith(
                     color: colors.brightness == Brightness.light
                         ? colors.onSurfaceVariant
@@ -226,7 +261,11 @@ class _EpisodeSearchButtonState extends State<EpisodeSearchButton> {
             ),
           ),
           Tooltip(
-            message: appText(context, english: 'Clear', arabic: 'مسح'),
+            message: appText(
+              context,
+              english: widget._forChapters ? 'Clear chapter search' : 'Clear',
+              arabic: widget._forChapters ? 'مسح بحث الفصول' : 'مسح',
+            ),
             child: IconButton(
               onPressed: _close,
               iconSize: 17,

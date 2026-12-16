@@ -140,10 +140,40 @@ Widget _row({
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUpAll(_font);
+  testWidgets('expanded chapter search still fits 320 px at 200% Arabic type', (
+    t,
+  ) async {
+    await _show(t, _list(), scale: 2);
+    final launcher = find.byKey(const ValueKey('manga-chapter-search'));
+    final reversal = find.byKey(const ValueKey('manga-chapter-sort-toggle'));
+    expect(launcher.hitTestable(), findsOneWidget);
+    expect(reversal.hitTestable(), findsOneWidget);
+    expect(t.getCenter(launcher).dx, greaterThan(t.getCenter(reversal).dx));
+
+    await t.tap(launcher);
+    await t.pumpAndSettle();
+    final field = find.byKey(const ValueKey('manga-chapter-go-to'));
+    expect(field.hitTestable(), findsOneWidget);
+    expect(t.getRect(field).left, greaterThanOrEqualTo(0));
+    expect(t.getRect(field).right, lessThanOrEqualTo(320));
+    for (final name in ['all', 'unread', 'downloaded']) {
+      final chip = find.byKey(ValueKey('manga-chapter-filter-$name'));
+      expect(chip.hitTestable(), findsOneWidget);
+      expect(
+        t.widget<ChoiceChip>(chip).labelStyle?.fontFamily,
+        AppTheme.appFontFamily,
+      );
+    }
+    expect(reversal.hitTestable(), findsOneWidget);
+    expect(t.takeException(), isNull);
+  });
+
   testWidgets(
     'C118 chapter name search requests a keyboard that can enter letters',
     (t) async {
       await _show(t, _list());
+      await t.tap(find.byKey(const ValueKey('manga-chapter-search')));
+      await t.pumpAndSettle();
       final field = find.byKey(const ValueKey('manga-chapter-go-to'));
       await t.showKeyboard(field);
       final type = t.testTextInput.setClientArgs?['inputType'] as Map?;
@@ -174,6 +204,8 @@ void main() {
       await repo.setReadStates('m', ['c'], read: true);
       await _show(t, _list(), repo: repo);
       await t.tap(find.byKey(const ValueKey('manga-chapter-filter-unread')));
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const ValueKey('manga-chapter-search')));
       await t.pumpAndSettle();
       await t.enterText(
         find.byKey(const ValueKey('manga-chapter-go-to')),

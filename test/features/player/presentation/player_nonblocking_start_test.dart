@@ -33,6 +33,7 @@ import 'package:http/http.dart' as http;
 import 'package:media_kit/media_kit.dart' as media;
 import 'package:video_view/video_view.dart' as vv;
 
+import '../../../support/arabic_surface_capture.dart';
 import '../../../support/memory_storage_service.dart';
 
 part 'player_seek_controller_cases.dart';
@@ -630,6 +631,15 @@ class _ContinueWatching extends ContinueWatchingNotifier {
 
 class _RowStorage extends MemoryStorageService {
   @override
+  T? getPlayerSetting<T>(String key, {T? defaultValue}) =>
+      (settings[key] as T?) ?? defaultValue;
+
+  @override
+  Future<void> setPlayerSetting(String key, dynamic value) async {
+    settings[key] = value;
+  }
+
+  @override
   List<Map<String, dynamic>> getWatchHistory() => const [];
 
   @override
@@ -941,6 +951,21 @@ void main() {
         },
       );
     }
+
+    test(
+      'a cached episode list remains visible while startup buffers',
+      () async {
+        final pending = Completer<List<StreamResult>>();
+        final startup = start(pending.future);
+        await flush();
+        expect(catalog.episodes, hasLength(1));
+        expect(controller.currentState.uiPhase.fullscreenBlocking, isTrue);
+        expect(controller.currentState.episodes, hasLength(1));
+        expect(controller.currentState.isEpisodeCatalogLoading, isFalse);
+        pending.complete([fallback]);
+        await startup;
+      },
+    );
 
     test('terminal failure can retry a previously empty list', () async {
       await start(Future.value(const []));
@@ -2992,6 +3017,182 @@ void main() {
         .episodeFromContinueWatching(history);
   }
 
+  for (final (label, platform, size) in [
+    ('phone', TargetPlatform.iOS, const Size(428, 926)),
+    ('desktop', TargetPlatform.linux, const Size(1280, 800)),
+  ]) {
+    testWidgets(
+      'uncached Continue Watching shows the shared skeleton on $label only while loading',
+      (tester) async {
+        tester.view
+          ..physicalSize = size
+          ..devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        await tester.runAsync(loadArabicSurfaceFonts);
+        final hint = resumeHint();
+        // Local bookmark startup uses real IO/timers. Keep it and the
+        // provider continuations out of the tester's fake clock.
+        await tester.runAsync(
+          () => startCatalog([hint]).timeout(const Duration(seconds: 10)),
+        );
+        expect(controller.currentState.isEpisodeCatalogLoading, isTrue);
+        expect(controller.currentState.uiPhase.fullscreenBlocking, isFalse);
+        expect(player.state.playing, isTrue);
+
+        final shown = ValueNotifier(controller.currentState);
+        final activeSession = controller.currentState.sourceSessionId;
+        final subscription = container.listen(
+          playerControllerProvider,
+          (_, next) => shown.value = next,
+        );
+        addTearDown(shown.dispose);
+        addTearDown(subscription.close);
+        const capture = ValueKey('continue-episode-capture');
+        const video = ValueKey('continue-episode-video');
+        const sort = ValueKey('watch-episode-sort-toggle');
+        const artwork = AssetImage('assets/images/anime4k_sample.jpg');
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              storageServiceProvider.overrideWithValue(_RowStorage()),
+              downloadsProvider.overrideWith(_RowDownloads.new),
+              downloadedFilesProvider.overrideWith(_Files.new),
+              watchHistoryProvider.overrideWith(_History.new),
+            ],
+            child: RepaintBoundary(
+              key: capture,
+              child: MaterialApp(
+                debugShowCheckedModeBanner: false,
+                theme: AppTheme.createPaletteTheme(AppTheme.oceanPalette),
+                locale: const Locale('ar'),
+                localizationsDelegates: AppLocalizations.localizationsDelegates,
+                supportedLocales: AppLocalizations.supportedLocales,
+                home: ValueListenableBuilder<PlayerState>(
+                  valueListenable: shown,
+                  builder: (_, state, _) => EpisodeWatchPage(
+                    item: controller.multimediaItem!.copyWith(
+                      title: 'مدينة النجوم',
+                    ),
+                    episodes: state.episodes,
+                    episodesLoading: state.isEpisodeCatalogLoading,
+                    current: controller.currentEpisode,
+                    expanded: false,
+                    onPlay: (_) =>
+                        fail('The loading rows must not play an episode'),
+                    player: const ColoredBox(
+                      key: video,
+                      color: Colors.black,
+                      child: Image(image: artwork, fit: BoxFit.cover),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump(const Duration(milliseconds: 220));
+
+        expect(find.byType(EpisodeLoadingRow), findsWidgets);
+        expect(find.byType(EpisodeCard), findsNothing);
+        expect(find.text('مدينة النجوم'), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('watch-episode-heading')),
+          findsOneWidget,
+        );
+        expect(find.byKey(sort).hitTestable(), findsOneWidget);
+        final viewport = tester.element(find.byKey(video));
+
+        // The sort button remains usable and does not restart the request.
+        final firstSkeleton = tester.getRect(
+          find.byType(EpisodeLoadingRow).first,
+        );
+        await tester.tap(find.byKey(sort));
+        await tester.pump(const Duration(milliseconds: 220));
+        expect(
+          tester.getRect(find.byType(EpisodeLoadingRow).first),
+          firstSkeleton,
+        );
+        expect(catalog.episodes, hasLength(1));
+        await captureArabicSurface(
+          tester,
+          capture,
+          label == 'phone'
+              ? 'episode-continue-loading-ar'
+              : 'episode-continue-loading-desktop-ar',
+        );
+
+        final first = _episode(1, url: hint.url).copyWith(name: hint.name);
+        final second = _episode(2);
+        await tester.runAsync(() async {
+          catalog.episodes.single.complete([first, second]);
+          await flush();
+        });
+        await tester.pumpAndSettle();
+        expect(find.byType(EpisodeLoadingRow), findsNothing);
+        final cards = tester.widgetList<EpisodeCard>(find.byType(EpisodeCard));
+        expect(cards.map((row) => row.episode), [second, first]);
+        expect(cards.where((row) => row.isCurrent).single.episode, first);
+        expect(tester.element(find.byKey(video)), same(viewport));
+        expect(controller.currentState.isEpisodeCatalogLoading, isFalse);
+        expect(controller.currentState.sourceSessionId, activeSession);
+        expect(player.opened, ['/saved/episode.mp4']);
+        expect(catalog.episodes, hasLength(1));
+        expect(tester.takeException(), isNull);
+      },
+      variant: TargetPlatformVariant.only(platform),
+    );
+  }
+
+  for (final fails in [false, true]) {
+    test(
+      'an uncached Continue Watching catalogue ends on ${fails ? 'error' : 'empty'}',
+      () async {
+        final hint = resumeHint();
+        await startCatalog([hint]);
+        expect(controller.currentState.isEpisodeCatalogLoading, isTrue);
+        if (fails) {
+          catalog.episodes.single.completeError(StateError('offline'));
+        } else {
+          catalog.episodes.single.complete(const []);
+        }
+        await flush();
+        expect(controller.currentState.isEpisodeCatalogLoading, isFalse);
+        expect(controller.currentState.episodes, [hint]);
+        expect(controller.currentEpisode, same(hint));
+        expect(controller.currentState.errorMessage, isNull);
+        expect(catalog.episodes, hasLength(1));
+        expect(player.opened, ['/saved/episode.mp4']);
+      },
+    );
+  }
+
+  test(
+    'an old catalogue response cannot end loading on a reopened watch route',
+    () async {
+      final hint = resumeHint();
+      await startCatalog([hint]);
+      await startCatalog([hint], file: '/saved/reopened.mp4');
+      expect(controller.currentState.isEpisodeCatalogLoading, isTrue);
+      expect(catalog.episodes, hasLength(2));
+      catalog.episodes.first.completeError(StateError('retired request'));
+      await flush();
+      expect(controller.currentState.isEpisodeCatalogLoading, isTrue);
+
+      // A genuinely single-episode catalogue is complete after one response.
+      final sole = _episode(1, url: hint.url);
+      catalog.episodes.last.complete([sole]);
+      await flush();
+      expect(controller.currentState.isEpisodeCatalogLoading, isFalse);
+      expect(controller.currentState.episodes, [sole]);
+      expect(
+        controller.currentEpisode,
+        same(controller.currentState.episodes.single),
+      );
+      expect(player.opened.last, '/saved/reopened.mp4');
+      expect(catalog.episodes, hasLength(2));
+    },
+  );
+
   for (final local in [false, true]) {
     test(
       'Continue Watching reconciles a seasonless hint once (local=$local)',
@@ -3014,11 +3215,13 @@ void main() {
           selectedSource: local ? null : StreamResult(url: url, source: 'Test'),
         );
         final session = controller.currentState.sourceSessionId;
+        expect(controller.currentState.isEpisodeCatalogLoading, isTrue);
         if (local) {
           catalog.artwork.single.complete([
             first.copyWith(posterUrl: 'artwork'),
           ]);
           await flush();
+          expect(controller.currentState.isEpisodeCatalogLoading, isTrue);
         }
         catalog.episodes.single.complete([first, second]);
         await flush();
@@ -3036,6 +3239,7 @@ void main() {
         );
         expect(controller.currentState.activeEpisodeUrl, hint.url);
         expect(controller.currentState.sourceSessionId, session);
+        expect(controller.currentState.isEpisodeCatalogLoading, isFalse);
         expect(controller.nextEpisode, same(second));
         expect(controller.previousEpisode, isNull);
         expect(player.opened, [url]);

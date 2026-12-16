@@ -71,6 +71,7 @@ import 'widgets/next_airing_chip.dart';
 import 'widgets/details_comments_preview.dart';
 import 'widgets/details_artwork_viewer.dart';
 import 'widgets/details_anime_news.dart';
+import 'widgets/desktop_episode_loading.dart';
 import 'widgets/episode_card.dart';
 import 'widgets/episode_selection_dock.dart';
 import 'details_ratings.dart';
@@ -1280,60 +1281,48 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
 
     final ready =
         episodesState.hasValue && (episodesState.value?.isNotEmpty ?? false);
-    if (!ready && episodesState.isLoading) {
-      return <Widget>[
-        header,
-        SliverSemantics(
-          container: true,
-          liveRegion: true,
-          excludeSemantics: true,
-          label: AppLocalizations.of(context)!.loading,
-          sliver: SliverFadeTransition(
-            opacity: _episodesReveal,
-            sliver: SliverEpisodeCardGrid(
-              key: const ValueKey('details-episode-loading-rows'),
-              itemCount: _episodeLoadingRowCount,
-              itemBuilder: (_, _) => const EpisodeLoadingRow(),
-            ),
-          ),
-        ),
-      ];
-    }
-    if (!ready) {
-      return <Widget>[
-        header,
-        SliverToBoxAdapter(
-          child: _episodeReveal(
-            SizedBox(
-              height: 200,
-              child: Center(child: _episodeLoadStatus(context, episodesState)),
-            ),
-          ),
-        ),
-      ];
-    }
-
+    final itemUrl = detailsControllerKey(widget.item);
     return <Widget>[
       header,
-      SliverToBoxAdapter(
-        child: _episodeReveal(
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              DetailsSeasonListWrapper(
-                itemUrl: detailsControllerKey(widget.item),
-              ),
-              const SizedBox(height: 12),
-            ],
-          ),
-        ),
-      ),
       SliverDetailsEpisodeList(
         parentItem: item,
-        itemUrl: detailsControllerKey(widget.item),
+        itemUrl: itemUrl,
         isMovie: false,
         browseState: _episodeBrowse,
         search: _episodeSearch,
+        showRangeMenu: false,
+        seasonSelector: ready
+            ? _episodeReveal(
+                DetailsSeasonListWrapper(itemUrl: itemUrl, bottomInset: 12),
+              )
+            : null,
+        bodyPlaceholder: ready
+            ? null
+            : episodesState.isLoading
+            ? SliverSemantics(
+                container: true,
+                liveRegion: true,
+                excludeSemantics: true,
+                label: AppLocalizations.of(context)!.loading,
+                sliver: SliverFadeTransition(
+                  opacity: _episodesReveal,
+                  sliver: SliverEpisodeCardGrid(
+                    key: const ValueKey('details-episode-loading-rows'),
+                    itemCount: _episodeLoadingRowCount,
+                    itemBuilder: (_, index) => EpisodeLoadingRow(index: index),
+                  ),
+                ),
+              )
+            : SliverToBoxAdapter(
+                child: _episodeReveal(
+                  SizedBox(
+                    height: 200,
+                    child: Center(
+                      child: _episodeLoadStatus(context, episodesState),
+                    ),
+                  ),
+                ),
+              ),
         transition: _episodesReveal,
         transitionOffset: const Offset(0, -0.045),
       ),
@@ -1897,6 +1886,7 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
   ) {
     final ready =
         episodesState.hasValue && (episodesState.value?.isNotEmpty ?? false);
+    final itemUrl = detailsControllerKey(widget.item);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
@@ -1904,45 +1894,28 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
         if (_episodesVisible) ...<Widget>[
           const SizedBox(height: 12),
           _episodeReveal(
-            ready
-                ? Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      DetailsSeasonListWrapper(
-                        itemUrl: detailsControllerKey(widget.item),
-                      ),
-                      const SizedBox(height: 16),
-                      DetailsDesktopEpisodeColumn(
-                        parentItem: item,
-                        itemUrl: detailsControllerKey(widget.item),
-                        isMovie: false,
-                        browseState: _episodeBrowse,
-                        search: _episodeSearch,
-                      ),
-                    ],
-                  )
-                : episodesState.isLoading
-                ? Semantics(
-                    container: true,
-                    liveRegion: true,
-                    excludeSemantics: true,
-                    label: AppLocalizations.of(context)!.loading,
-                    child: Column(
-                      key: const ValueKey('details-episode-loading-rows'),
-                      spacing: 16,
-                      children: List<Widget>.filled(
-                        _episodeLoadingRowCount,
-                        const EpisodeLoadingRow(),
+            DetailsDesktopEpisodeColumn(
+              parentItem: item,
+              itemUrl: itemUrl,
+              isMovie: false,
+              browseState: _episodeBrowse,
+              search: _episodeSearch,
+              showRangeMenu: false,
+              seasonSelector: ready
+                  ? DetailsSeasonListWrapper(itemUrl: itemUrl, bottomInset: 16)
+                  : null,
+              bodyPlaceholder: ready
+                  ? null
+                  : episodesState.isLoading
+                  ? const DesktopEpisodeLoading()
+                  : SizedBox(
+                      height: 280,
+                      width: double.infinity,
+                      child: Center(
+                        child: _episodeLoadStatus(context, episodesState),
                       ),
                     ),
-                  )
-                : SizedBox(
-                    height: 280,
-                    width: double.infinity,
-                    child: Center(
-                      child: _episodeLoadStatus(context, episodesState),
-                    ),
-                  ),
+            ),
           ),
         ],
       ],

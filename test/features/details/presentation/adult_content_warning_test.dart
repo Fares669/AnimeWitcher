@@ -113,17 +113,16 @@ Future<void> _pumpStack(
 }
 
 void main() {
-  testWidgets(
-    'C452 Arabic-Indic seventeen age still paints the exact warning',
-    (t) async {
-      await _pumpStack(
-        t,
-        item: _item(contentRating: '+١٧'),
-        showCountdown: false,
-      );
-      expect(find.text(kAdultContentWarningText), findsOneWidget);
-    },
-  );
+  testWidgets('C452 Arabic-Indic seventeen age still shows the warning', (
+    t,
+  ) async {
+    await _pumpStack(
+      t,
+      item: _item(contentRating: '+١٧'),
+      showCountdown: false,
+    );
+    expect(find.text(kAdultContentWarningText), findsOneWidget);
+  });
 
   test('C453 catalogue directional marks do not hide the warning', () {
     expect(
@@ -220,7 +219,13 @@ void main() {
     });
   });
 
-  testWidgets('renders the exact APK copy on a red rounded card', (
+  double contrast(Color first, Color second) {
+    final a = first.computeLuminance();
+    final b = second.computeLuminance();
+    return a > b ? (a + .05) / (b + .05) : (b + .05) / (a + .05);
+  }
+
+  testWidgets('Arabic banner has subdued red, readable text and an RTL icon', (
     tester,
   ) async {
     await _pumpStack(
@@ -229,12 +234,72 @@ void main() {
       showCountdown: false,
     );
 
-    expect(find.text(kAdultContentWarningText), findsOneWidget);
-    final card = tester.widget<Card>(find.byKey(kAdultContentWarningKey));
-    expect(card.color, Colors.red);
+    final banner = find.byKey(kAdultContentWarningKey);
+    final title = find.text(kAdultContentWarningTitle);
+    final body = find.text(kAdultContentWarningText);
+    final icon = find.byIcon(Icons.warning_amber_rounded);
+    final theme = Theme.of(tester.element(banner));
+    final card = tester.widget<Card>(banner);
+    final fill = card.color!;
+    final bodyColor = tester.widget<Text>(body).style!.color!;
+    final titleColor = tester.widget<Text>(title).style!.color!;
+
+    expect(fill, isNot(Colors.red));
+    expect(fill, isNot(theme.colorScheme.error));
     expect(card.shape, isA<RoundedRectangleBorder>());
-    final text = tester.widget<Text>(find.text(kAdultContentWarningText));
-    expect(text.style?.color, Colors.white);
+    expect(bodyColor, theme.colorScheme.onSurface);
+    expect(titleColor, theme.colorScheme.error);
+    expect(contrast(bodyColor, fill), greaterThanOrEqualTo(4.5));
+    expect(contrast(titleColor, fill), greaterThanOrEqualTo(4.5));
+    expect(
+      tester.getCenter(icon).dx,
+      greaterThan(tester.getTopRight(title).dx),
+    );
+    expect(
+      tester.getBottomLeft(title).dy,
+      lessThan(tester.getTopLeft(body).dy),
+    );
+  });
+
+  testWidgets('light English banner wraps cleanly at 200% in a narrow window', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(300, 720);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        locale: const Locale('en'),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        theme: ThemeData.light(),
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context)
+              .copyWith(textScaler: TextScaler.linear(2)),
+          child: child!,
+        ),
+        home: const Scaffold(body: AdultContentWarningBanner()),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final title = find.text('Mature content');
+    final body = find.textContaining('This title may contain graphic violence');
+    final icon = find.byIcon(Icons.warning_amber_rounded);
+    final card = tester.widget<Card>(find.byKey(kAdultContentWarningKey));
+    expect(
+      contrast(tester.widget<Text>(title).style!.color!, card.color!),
+      greaterThanOrEqualTo(4.5),
+    );
+    expect(
+      contrast(tester.widget<Text>(body).style!.color!, card.color!),
+      greaterThanOrEqualTo(4.5),
+    );
+    expect(tester.getCenter(icon).dx, lessThan(tester.getTopLeft(title).dx));
+    expect(
+      tester.getBottomLeft(title).dy,
+      lessThan(tester.getTopLeft(body).dy),
+    );
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('sits between the countdown and the story card', (tester) async {

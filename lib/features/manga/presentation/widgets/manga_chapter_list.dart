@@ -2,7 +2,6 @@ import 'package:background_downloader/background_downloader.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../../../../core/account/account_providers.dart';
 import '../../../../core/domain/entity/manga.dart';
 import '../../../../core/providers/episode_sort_provider.dart';
 import '../../../../core/services/download_v2/download_v2_identity.dart';
@@ -13,11 +12,11 @@ import '../../../../core/utils/download_progress_data.dart';
 import '../../../../l10n/generated/app_localizations.dart';
 import '../../../../shared/widgets/custom_widgets.dart';
 import '../../../../shared/widgets/list_row_reveal.dart';
-import '../../../details/presentation/widgets/details_hero_actions.dart';
 import '../../../details/presentation/widgets/details_layout_widgets.dart'
     show buildDetailsSortToggle;
 import '../../../details/presentation/widgets/download_progress_dialog.dart';
 import '../../../details/presentation/widgets/episode_action_chip.dart';
+import '../../../details/presentation/widgets/episode_search.dart';
 import '../../../library/presentation/download_progress_v2_provider.dart';
 import '../../../library/presentation/downloads_provider.dart';
 import 'manga_chapter_browse.dart';
@@ -222,8 +221,6 @@ class _EmbeddedChapterSelectionRowState
   Widget build(BuildContext context) => widget.buildRow(_selected);
 }
 
-enum _ChapterRangeAlignment { source, reversed, none }
-
 class _MangaChapterListState extends ConsumerState<MangaChapterList> {
   final Set<String> _selectedChapterIds = <String>{};
   final _embeddedSelectionChanges = ValueNotifier<int>(0);
@@ -244,33 +241,22 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
     final key = year * 372 + (month - 1) * 31 + day - 1;
     // Direct slots avoid map churn when scrolling new days. A collision can
     // only replace a label, not give a different date's answer.
-    final recent =
-        _recentPublishedDays ??= List<(int, String)?>.filled(
-          _publishedDaySlots,
-          null,
-        );
+    final recent = _recentPublishedDays ??= List<(int, String)?>.filled(
+      _publishedDaySlots,
+      null,
+    );
     final slot = key % _publishedDaySlots;
     final previous = recent[slot];
     if (previous != null && previous.$1 == key) return previous.$2;
-    final label = '${year.toString().padLeft(4, '0')}-'
+    final label =
+        '${year.toString().padLeft(4, '0')}-'
         '${month.toString().padLeft(2, '0')}-'
         '${day.toString().padLeft(2, '0')}';
     recent[slot] = (key, label);
     return label;
   }
 
-  List<List<MangaChapter>>? _ranges;
-  ({MangaReadingRepository repository, int revision, List<int> counts})?
-  _rangeReadCache;
-  // Small enough for low-memory devices while supporting switches between
-  // adjacent ranges without rescanning the entire chapter catalog.
-  final _rangeMembers = <int, List<MangaChapter>>{};
-  ({
-    int? range,
-    String query,
-    MangaChapterSearch search,
-    List<MangaChapter> chapters,
-  })?
+  ({String query, MangaChapterSearch search, List<MangaChapter> chapters})?
   _narrowed;
 
   ({
@@ -307,112 +293,20 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
     return chapters;
   }
 
-  List<List<MangaChapter>> get _chapterRanges =>
-      _ranges ??= mangaChapterRanges(widget.chapters);
-
-  int _newRangeRequests = 0;
-  _ChapterRangeAlignment? _rangeAlignment;
-
-  _ChapterRangeAlignment _proveRangeAlignment() {
-    final source = widget.chapters;
-    final groups = _chapterRanges;
-    final firstOfRange = groups.first.first;
-    final reversed = !identical(source.first, firstOfRange);
-    if (reversed && !identical(source.last, firstOfRange)) {
-      return _ChapterRangeAlignment.none;
-    }
-
-    // Only keep the proof. A duplicate anywhere in the catalog still
-    // expands matching ranges exactly as the legacy membership scan did.
-    final ids = <String>{};
-    final count = source.length;
-    for (var i = 0; i < count; i++) {
-      final chapter = source[i];
-      final flat = reversed ? count - 1 - i : i;
-      if (!ids.add(chapter.id) ||
-          !identical(
-            chapter,
-            groups[flat ~/ mangaChapterRangeSize][flat % mangaChapterRangeSize],
-          )) {
-        return _ChapterRangeAlignment.none;
-      }
-    }
-    return reversed
-        ? _ChapterRangeAlignment.reversed
-        : _ChapterRangeAlignment.source;
-  }
-
-  List<MangaChapter> _membersForRange(int range) {
-    final previous = _rangeMembers.remove(range);
-    if (previous != null) {
-      _rangeMembers[range] = previous;
-      return previous;
-    }
-    final group = _chapterRanges[range];
-    // One or two visits are already served by the small recent cache.
-    // Prove the larger catalog only for more dispersed range navigation.
-    if (_rangeAlignment == null && ++_newRangeRequests >= 3) {
-      _rangeAlignment = _proveRangeAlignment();
-    }
-    final List<MangaChapter> chapters;
-    switch (_rangeAlignment) {
-      case _ChapterRangeAlignment.source:
-        chapters = group;
-      case _ChapterRangeAlignment.reversed:
-        chapters = group.reversed.toList(growable: false);
-      case _ChapterRangeAlignment.none:
-      case null:
-        final allowedIds = group.map((chapter) => chapter.id).toSet();
-        // Groups use reading order but visible membership uses source order,
-        // which also includes a duplicate ID from any other range.
-        chapters = <MangaChapter>[
-          for (final chapter in widget.chapters)
-            if (allowedIds.contains(chapter.id)) chapter,
-        ];
-    }
-    // Duplicate IDs can expand a nominal 50-row range. In that case
-    // retain only one group, as before, rather than a second large list.
-    if (chapters.length > mangaChapterRangeSize ||
-        _rangeMembers.values.any(
-          (entry) => entry.length > mangaChapterRangeSize,
-        )) {
-      _rangeMembers.clear();
-    } else if (_rangeMembers.length >= 2) {
-      _rangeMembers.remove(_rangeMembers.keys.first);
-    }
-    return _rangeMembers[range] = chapters;
-  }
-
-  List<MangaChapter> _chaptersForRangeAndQuery(int? range) {
-    final query = _query.trim();
-    if (range == null && query.isEmpty) {
+  List<MangaChapter> _chaptersForQuery() {
+    final query = _query.value.trim();
+    if (query.isEmpty) {
       _narrowed = null;
       return widget.chapters;
     }
     final previous = _narrowed;
-    if (previous != null &&
-        previous.range == range &&
-        previous.query == query) {
-      return previous.chapters;
-    }
+    if (previous != null && previous.query == query) return previous.chapters;
     final search = MangaChapterSearch(query);
-    final candidates =
-        previous != null &&
-            previous.range == range &&
-            search.refines(previous.search)
+    final candidates = previous != null && search.refines(previous.search)
         ? previous.chapters
-        : range == null
-        ? widget.chapters
-        : _membersForRange(range);
-    final chapters = query.isEmpty
-        ? candidates
-        : candidates.where(search.matches).toList(growable: false);
-    _narrowed = (
-      range: range,
-      query: query,
-      search: search,
-      chapters: chapters,
-    );
+        : widget.chapters;
+    final chapters = candidates.where(search.matches).toList(growable: false);
+    _narrowed = (query: query, search: search, chapters: chapters);
     return chapters;
   }
 
@@ -465,16 +359,8 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
     );
   }
 
-  /// The range menu's pick; null shows every chapter, which is the default.
-  int? _rangeIndex;
   MangaChapterFilter _filter = MangaChapterFilter.all;
-  String _query = '';
-  final TextEditingController _goToController = TextEditingController();
-  // The text field's horizontal scroll is transient. Do not have it read or
-  // write the details page's vertical scroll slot through the inherited key.
-  final ScrollController _goToScrollController = ScrollController(
-    keepScrollOffset: false,
-  );
+  final _query = ValueNotifier<String>('');
   final ScrollController _scrollController = ScrollController();
   Animation<double>? _routeSecondaryAnimation;
   AnimationStatusListener? _routeStatusListener;
@@ -482,14 +368,18 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
   bool get _selecting => _selectedChapterIds.isNotEmpty;
 
   @override
+  void initState() {
+    super.initState();
+    _query.addListener(_searchChanged);
+  }
+
+  /// Update the published rows as the shared search field is edited.
+  void _searchChanged() => setState(() {});
+
+  @override
   void didUpdateWidget(covariant MangaChapterList oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (!identical(oldWidget.chapters, widget.chapters)) {
-      _ranges = null;
-      _rangeReadCache = null;
-      _rangeMembers.clear();
-      _newRangeRequests = 0;
-      _rangeAlignment = null;
       _narrowed = null;
       _unread = null;
       _downloaded = null;
@@ -526,15 +416,10 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
       _routeSecondaryAnimation?.removeStatusListener(listener);
     }
     _embeddedSelectionChanges.dispose();
-    _goToController.dispose();
-    _goToScrollController.dispose();
+    _query.dispose();
     _scrollController.dispose();
     super.dispose();
   }
-
-  /// The search narrows the list as it is typed, as the anime episode
-  /// search does, rather than jumping to one chapter.
-  void _search(String raw) => setState(() => _query = raw);
 
   ({
     List<MangaChapter> source,
@@ -573,181 +458,9 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
     return chapters;
   }
 
-  List<int> _rangeReadCounts(
-    List<List<MangaChapter>> ranges,
-    MangaReadingRepository repository,
-    int revision,
-  ) {
-    // A pending cloud mutation may change read flags before the account
-    // revision reaches this widget. Guest flags are entirely local.
-    var canReuse = false;
-    try {
-      canReuse = !ref
-          .read(animeWitcherAccountServiceProvider)
-          .hasRestorableSession;
-    } catch (_) {
-      // If the account owner can't be established, take a fresh snapshot.
-    }
-    if (!canReuse) _rangeReadCache = null;
-    final existing = _rangeReadCache;
-    if (existing != null &&
-        identical(existing.repository, repository) &&
-        existing.revision == revision) {
-      return existing.counts;
-    }
-    final counts = <int>[
-      for (final range in ranges)
-        range.where((c) => repository.isChapterRead(c.mangaId, c.id)).length,
-    ];
-    if (canReuse) {
-      _rangeReadCache = (
-        repository: repository,
-        revision: revision,
-        counts: counts,
-      );
-    }
-    return counts;
-  }
-
-  /// The range menu: every chapter, or one run of fifty, each with how many
-  /// of it are read.
-  Widget _rangeMenu(
-    BuildContext context,
-    int? range,
-    MangaReadingRepository repository,
-    int readingRevision,
-  ) {
-    final colors = Theme.of(context).colorScheme;
-    const all = 'كل الفصول';
-    String rangeTitle(List<MangaChapter> chapters, int index) =>
-        'الفصول ${mangaChapterRangeLabel(chapters, index)}';
-    return PopupMenuButton<int>(
-      key: const ValueKey<String>('manga-chapter-range-menu'),
-      tooltip: 'نطاق الفصول',
-      initialValue: range ?? -1,
-      onSelected: (value) =>
-          setState(() => _rangeIndex = value < 0 ? null : value),
-      itemBuilder: (_) {
-        // Hundreds of off-screen rows may arrive at once. Build the
-        // reading-order groups only when this menu or a selection needs them.
-        final ranges = _chapterRanges;
-        final counts = _rangeReadCounts(ranges, repository, readingRevision);
-        return <PopupMenuEntry<int>>[
-          const PopupMenuItem<int>(value: -1, child: Text(all)),
-          for (var i = 0; i < ranges.length; i++)
-            PopupMenuItem<int>(
-              value: i,
-              child: Row(
-                children: <Widget>[
-                  Expanded(child: Text(rangeTitle(ranges[i], i))),
-                  const SizedBox(width: 16),
-                  Text(
-                    () {
-                      final read = counts[i];
-                      if (read == ranges[i].length) {
-                        return 'مكتمل';
-                      }
-                      return '$read/${ranges[i].length}';
-                    }(),
-                    style: TextStyle(
-                      color: colors.onSurfaceVariant,
-                      fontSize: 12,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-        ];
-      },
-      child: Container(
-        height: 40,
-        padding: const EdgeInsets.symmetric(horizontal: 14),
-        decoration: BoxDecoration(
-          color: colors.surfaceContainerHigh,
-          borderRadius: BorderRadius.circular(20),
-          border: Border.all(
-            color: colors.onSurfaceVariant.withValues(alpha: 0.16),
-          ),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            Text(
-              range == null ? all : rangeTitle(_chapterRanges[range], range),
-              style: TextStyle(color: colors.onSurface, fontSize: 13),
-            ),
-            const SizedBox(width: 6),
-            Icon(
-              Icons.keyboard_arrow_down_rounded,
-              size: 20,
-              color: colors.onSurfaceVariant,
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _goToField(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
-    return SizedBox(
-      width: 190,
-      child: TextField(
-        key: const ValueKey<String>('manga-chapter-go-to'),
-        controller: _goToController,
-        scrollController: _goToScrollController,
-        // This search accepts chapter titles as well as (fractional) numbers.
-        keyboardType: TextInputType.text,
-        textInputAction: TextInputAction.search,
-        onChanged: _search,
-        onSubmitted: _search,
-        style: TextStyle(color: colors.onSurface, fontSize: 13),
-        decoration: InputDecoration(
-          isDense: true,
-          hintText: 'ابحث عن فصل…',
-          hintStyle: TextStyle(color: colors.onSurfaceVariant, fontSize: 13),
-          prefixIcon: Icon(
-            Icons.search_rounded,
-            size: 18,
-            color: colors.onSurfaceVariant,
-          ),
-          prefixIconConstraints: const BoxConstraints(minWidth: 36),
-          suffixIcon: _query.isEmpty
-              ? null
-              : IconButton(
-                  tooltip: 'مسح بحث الفصول',
-                  icon: const Icon(Icons.close_rounded, size: 18),
-                  onPressed: () {
-                    _goToController.clear();
-                    _search('');
-                  },
-                ),
-          filled: true,
-          fillColor: kDetailsHeroGlassFallback,
-          contentPadding: const EdgeInsets.symmetric(vertical: 10),
-          border: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(20),
-            borderSide: BorderSide(
-              color: colors.onSurfaceVariant.withValues(alpha: 0.16),
-            ),
-          ),
-          enabledBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(20),
-            borderSide: BorderSide(
-              color: colors.onSurfaceVariant.withValues(alpha: 0.16),
-            ),
-          ),
-          focusedBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(20),
-            borderSide: BorderSide(color: colors.primary),
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _filterChips(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
+  Widget _toolbar(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
     final labels = <MangaChapterFilter, String>{
       MangaChapterFilter.all: 'الكل',
       MangaChapterFilter.unread: 'غير المقروءة',
@@ -760,7 +473,13 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
           child: Wrap(
             spacing: 8,
             runSpacing: 8,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: <Widget>[
+              EpisodeSearchButton.chapters(
+                key: const ValueKey<String>('manga-chapter-search'),
+                fieldKey: const ValueKey<String>('manga-chapter-go-to'),
+                query: _query,
+              ),
               for (final entry in labels.entries)
                 ChoiceChip(
                   key: ValueKey<String>(
@@ -770,7 +489,10 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
                   selected: _filter == entry.key,
                   showCheckmark: false,
                   onSelected: (_) => setState(() => _filter = entry.key),
-                  labelStyle: TextStyle(
+                  // RawChip's label style is independent of surrounding text.
+                  // Keep the app's Arabic-capable family on these chips too.
+                  labelStyle: theme.textTheme.labelLarge?.copyWith(
+                    fontWeight: FontWeight.w600,
                     fontSize: 13,
                     color: _filter == entry.key
                         ? colors.primary
@@ -788,33 +510,6 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
         ),
         const SizedBox(width: 8),
         const MangaChapterSortButton(),
-      ],
-    );
-  }
-
-  /// Range and search tools, with reading-state filters below them.
-  Widget _toolbar(
-    BuildContext context, {
-    required int rangeCount,
-    required int? range,
-    required MangaReadingRepository repository,
-    required int readingRevision,
-  }) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: <Widget>[
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          children: <Widget>[
-            if (rangeCount > 1)
-              _rangeMenu(context, range, repository, readingRevision),
-            _goToField(context),
-          ],
-        ),
-        const SizedBox(height: 10),
-        _filterChips(context),
       ],
     );
   }
@@ -1214,12 +909,6 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
   Widget build(BuildContext context) {
     final readingRevision = ref.watch(mangaReadingRevisionProvider);
     final repository = ref.watch(mangaReadingRepositoryProvider);
-    final rangeCache = _rangeReadCache;
-    if (rangeCache != null &&
-        (!identical(rangeCache.repository, repository) ||
-            rangeCache.revision != readingRevision)) {
-      _rangeReadCache = null;
-    }
     final downloadedProgress = _filter == MangaChapterFilter.downloaded
         ? ref.watch(
             downloadProgressProvider.select(_ChapterProgressMembership.from),
@@ -1234,13 +923,7 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
       return widget.embedded ? SliverToBoxAdapter(child: note) : note;
     }
 
-    final rangeCount =
-        (widget.chapters.length + mangaChapterRangeSize - 1) ~/
-        mangaChapterRangeSize;
-    final range = _rangeIndex != null && _rangeIndex! < rangeCount
-        ? _rangeIndex
-        : null;
-    final narrowed = _chaptersForRangeAndQuery(range);
+    final narrowed = _chaptersForQuery();
     if (_filter != MangaChapterFilter.unread) _unread = null;
     if (_filter != MangaChapterFilter.downloaded) _downloaded = null;
     final chapters = switch (_filter) {
@@ -1305,13 +988,7 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
           : buildRow(readSelected());
     }
 
-    final toolbar = _toolbar(
-      context,
-      rangeCount: rangeCount,
-      range: range,
-      repository: repository,
-      readingRevision: readingRevision,
-    );
+    final toolbar = _toolbar(context);
 
     if (widget.embedded) {
       // The page above already names this section, so the tools sit at its

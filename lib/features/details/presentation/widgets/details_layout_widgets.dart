@@ -22,6 +22,7 @@ import 'episode_browse.dart';
 import 'episode_download_index.dart';
 import 'episode_search.dart';
 import 'episode_view_mode.dart';
+import 'desktop_episode_loading.dart';
 import 'details_hero_actions.dart';
 import 'details_rotating_arrow.dart';
 
@@ -254,10 +255,13 @@ List<Episode> _browseDetailsEpisodes(
   required _EpisodePresentation presentation,
   required EpisodeBrowseState browseState,
   EpisodeSearchQuery? search,
+  required bool showRangeMenu,
 }) {
   final filter = browseState.filter.value;
   final candidates = presentation.rowsMatchingSearch(
-    presentation.rowsInBrowseRange(browseState.rangeIndex.value),
+    presentation.rowsInBrowseRange(
+      showRangeMenu ? browseState.rangeIndex.value : null,
+    ),
     search,
   );
   if (filter == EpisodeListFilter.all) return candidates;
@@ -359,8 +363,14 @@ String _detailsPlayLabel(
 }
 
 class DetailsSeasonListWrapper extends ConsumerWidget {
-  const DetailsSeasonListWrapper({super.key, required this.itemUrl});
+  const DetailsSeasonListWrapper({
+    super.key,
+    required this.itemUrl,
+    this.bottomInset = 0,
+  });
+
   final String itemUrl;
+  final double bottomInset;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -375,8 +385,9 @@ class DetailsSeasonListWrapper extends ConsumerWidget {
     final seasons = seasonMap.keys.toList()..sort();
 
     return SizedBox(
-      height: 40,
+      height: 40 + bottomInset,
       child: ListView.separated(
+        padding: EdgeInsets.only(bottom: bottomInset),
         scrollDirection: Axis.horizontal,
         itemCount: seasons.length,
         separatorBuilder: (_, _) =>
@@ -664,6 +675,12 @@ class SliverDetailsEpisodeList extends HookConsumerWidget {
   final Offset transitionOffset;
   final EpisodeBrowseState? browseState;
   final ValueNotifier<String>? search;
+  final bool showRangeMenu;
+  final Widget? seasonSelector;
+
+  /// A sliver for pending, failed or empty data. Controls stay mounted
+  /// separately so search focus does not change when the results arrive.
+  final Widget? bodyPlaceholder;
 
   const SliverDetailsEpisodeList({
     super.key,
@@ -674,6 +691,9 @@ class SliverDetailsEpisodeList extends HookConsumerWidget {
     this.transitionOffset = Offset.zero,
     this.browseState,
     this.search,
+    this.showRangeMenu = true,
+    this.seasonSelector,
+    this.bodyPlaceholder,
   });
 
   Widget _withTransition(Widget child, {Key? key}) {
@@ -702,7 +722,7 @@ class SliverDetailsEpisodeList extends HookConsumerWidget {
           );
     final episodes = inputs.episodes;
     final presentation = _useEpisodePresentation(episodes, inputs);
-    if (isMovie || episodes.isEmpty) {
+    if (isMovie || (episodes.isEmpty && bodyPlaceholder == null)) {
       return const SliverToBoxAdapter(child: SizedBox.shrink());
     }
     final choices = browseState ?? defaultEpisodeBrowseState;
@@ -712,13 +732,16 @@ class SliverDetailsEpisodeList extends HookConsumerWidget {
       listenable: Listenable.merge([choices.listenable, query]),
       builder: (_, _) => Consumer(
         builder: (context, ref, _) => _buildSliverEpisodes(
-          displayedEpisodes: _browseDetailsEpisodes(
-            ref,
-            parentItem: parentItem,
-            presentation: presentation,
-            browseState: choices,
-            search: EpisodeSearchQuery(query.value),
-          ),
+          displayedEpisodes: bodyPlaceholder != null
+              ? const <Episode>[]
+              : _browseDetailsEpisodes(
+                  ref,
+                  parentItem: parentItem,
+                  presentation: presentation,
+                  browseState: choices,
+                  search: EpisodeSearchQuery(query.value),
+                  showRangeMenu: showRangeMenu,
+                ),
           searchQuery: query.value,
           controls: controls,
         ),
@@ -735,7 +758,8 @@ class SliverDetailsEpisodeList extends HookConsumerWidget {
             padding: const EdgeInsets.only(bottom: LayoutConstants.spacingMd),
             child: EpisodeBrowseBar(
               episodes: presentation.ordered,
-              ranges: presentation.ranges,
+              ranges: showRangeMenu ? presentation.ranges : null,
+              showRangeMenu: showRangeMenu,
               state: browseState,
               leading: Wrap(
                 spacing: 8,
@@ -764,34 +788,39 @@ class SliverDetailsEpisodeList extends HookConsumerWidget {
     required String searchQuery,
     required Widget controls,
   }) {
+    final placeholder = bodyPlaceholder;
+    final seasons = seasonSelector;
     return SliverMainAxisGroup(
       slivers: [
         SliverToBoxAdapter(child: controls),
-        if (displayedEpisodes.isEmpty)
+        if (seasons != null) SliverToBoxAdapter(child: seasons),
+        if (placeholder != null) placeholder,
+        if (placeholder == null && displayedEpisodes.isEmpty)
           SliverToBoxAdapter(
             child: searchQuery.trim().isEmpty
                 ? const EpisodeBrowseEmpty()
                 : _EpisodeSearchEmpty(searchQuery),
           ),
-        SliverEpisodeCardGrid(
-          itemCount: displayedEpisodes.length,
-          itemBuilder: (_, index) {
-            final ep = displayedEpisodes[index];
-            return ListRowReveal.wrap(
-              animation: transition,
-              begin: transitionOffset,
-              child: EpisodeCard(
-                key: ValueKey(ep.url),
-                episode: ep,
-                parentItem: parentItem,
-                // Rows on the page, as the PC and tablet list has them: no
-                // panel round each one, only the current or chosen
-                // episode filled.
-                plain: true,
-              ),
-            );
-          },
-        ),
+        if (placeholder == null)
+          SliverEpisodeCardGrid(
+            itemCount: displayedEpisodes.length,
+            itemBuilder: (_, index) {
+              final ep = displayedEpisodes[index];
+              return ListRowReveal.wrap(
+                animation: transition,
+                begin: transitionOffset,
+                child: EpisodeCard(
+                  key: ValueKey(ep.url),
+                  episode: ep,
+                  parentItem: parentItem,
+                  // Rows on the page, as the PC and tablet list has them: no
+                  // panel round each one, only the current or chosen
+                  // episode filled.
+                  plain: true,
+                ),
+              );
+            },
+          ),
       ],
     );
   }
@@ -992,6 +1021,9 @@ class DetailsDesktopEpisodeColumn extends HookConsumerWidget {
   final bool isMovie;
   final EpisodeBrowseState? browseState;
   final ValueNotifier<String>? search;
+  final bool showRangeMenu;
+  final Widget? seasonSelector;
+  final Widget? bodyPlaceholder;
 
   const DetailsDesktopEpisodeColumn({
     super.key,
@@ -1000,6 +1032,9 @@ class DetailsDesktopEpisodeColumn extends HookConsumerWidget {
     required this.isMovie,
     this.browseState,
     this.search,
+    this.showRangeMenu = true,
+    this.seasonSelector,
+    this.bodyPlaceholder,
   });
 
   Widget _buildEpisodeRow(
@@ -1030,9 +1065,9 @@ class DetailsDesktopEpisodeColumn extends HookConsumerWidget {
           for (var index = 0; index < crossAxisCount; index++)
             Expanded(
               child: Padding(
-                padding: EdgeInsets.only(
-                  left: index == 0 ? 0 : 8,
-                  right: index == crossAxisCount - 1 ? 0 : 8,
+                padding: DesktopEpisodeGeometry.gridCardPadding(
+                  index,
+                  crossAxisCount,
                 ),
                 child: index < rowEpisodes.length
                     ? EpisodeCard(
@@ -1059,7 +1094,9 @@ class DetailsDesktopEpisodeColumn extends HookConsumerWidget {
           );
     final episodes = inputs.episodes;
     final presentation = _useEpisodePresentation(episodes, inputs);
-    if (isMovie || episodes.isEmpty) return const SizedBox.shrink();
+    if (isMovie || (episodes.isEmpty && bodyPlaceholder == null)) {
+      return const SizedBox.shrink();
+    }
     // Typing or updating the filtered rows doesn't change these inputs. The
     // controls still listen to their own browse, sort and history state.
     final controls = _episodeControls(presentation);
@@ -1070,13 +1107,16 @@ class DetailsDesktopEpisodeColumn extends HookConsumerWidget {
       builder: (_, _) => Consumer(
         builder: (context, ref, _) {
           final query = searchState.value;
-          final displayedEpisodes = _browseDetailsEpisodes(
-            ref,
-            parentItem: parentItem,
-            presentation: presentation,
-            browseState: choices,
-            search: EpisodeSearchQuery(query),
-          );
+          final displayedEpisodes = bodyPlaceholder != null
+              ? const <Episode>[]
+              : _browseDetailsEpisodes(
+                  ref,
+                  parentItem: parentItem,
+                  presentation: presentation,
+                  browseState: choices,
+                  search: EpisodeSearchQuery(query),
+                  showRangeMenu: showRangeMenu,
+                );
           return _buildEpisodesSection(
             context,
             displayedEpisodes,
@@ -1105,7 +1145,8 @@ class DetailsDesktopEpisodeColumn extends HookConsumerWidget {
       padding: const EdgeInsets.only(bottom: LayoutConstants.spacingMd),
       child: EpisodeBrowseBar(
         episodes: presentation.ordered,
-        ranges: presentation.ranges,
+        ranges: showRangeMenu ? presentation.ranges : null,
+        showRangeMenu: showRangeMenu,
         state: browseState,
         leading: DetailsEpisodeFilterBar(
           itemUrl: itemUrl,
@@ -1127,7 +1168,10 @@ class DetailsDesktopEpisodeColumn extends HookConsumerWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         ...controls,
-        if (displayedEpisodes.isEmpty && query.trim().isEmpty)
+        if (seasonSelector != null) seasonSelector!,
+        if (bodyPlaceholder != null)
+          bodyPlaceholder!
+        else if (displayedEpisodes.isEmpty && query.trim().isEmpty)
           const EpisodeBrowseEmpty()
         else if (displayedEpisodes.isEmpty)
           _EpisodeSearchEmpty(query)
@@ -1147,9 +1191,10 @@ class DetailsDesktopEpisodeColumn extends HookConsumerWidget {
                   // One card to a row reads as a list; several reads as a wall
                   // of artwork. The same card either way, given more or less
                   // room to lay itself out in.
-                  final crossAxisCount = mode == EpisodeViewMode.list
-                      ? 1
-                      : (constraints.maxWidth / 330).ceil().clamp(1, 6);
+                  final crossAxisCount = DesktopEpisodeGeometry.crossAxisCount(
+                    mode,
+                    constraints.maxWidth,
+                  );
                   final rowCount = (displayedEpisodes.length / crossAxisCount)
                       .ceil();
 
@@ -1165,7 +1210,9 @@ class DetailsDesktopEpisodeColumn extends HookConsumerWidget {
                         for (var rowIndex = 0; rowIndex < rowCount; rowIndex++)
                           Padding(
                             padding: EdgeInsets.only(
-                              bottom: rowIndex == rowCount - 1 ? 0 : 16,
+                              bottom: rowIndex == rowCount - 1
+                                  ? 0
+                                  : DesktopEpisodeGeometry.spacing,
                             ),
                             child: _buildEpisodeRow(
                               displayedEpisodes,
@@ -1197,7 +1244,9 @@ class DetailsDesktopEpisodeColumn extends HookConsumerWidget {
                         keyboardDismissBehavior:
                             ScrollViewKeyboardDismissBehavior.onDrag,
                         itemCount: rowCount,
-                        separatorBuilder: (_, _) => const SizedBox(height: 16),
+                        separatorBuilder: (_, _) => const SizedBox(
+                          height: DesktopEpisodeGeometry.spacing,
+                        ),
                         // The same rows the shorter lists get: without these
                         // a long series fell back to the defaults and drew
                         // the old boxed card, so One Piece looked like a
@@ -1234,7 +1283,6 @@ class _DesktopEpisodeRail extends StatefulWidget {
 }
 
 class _DesktopEpisodeRailState extends State<_DesktopEpisodeRail> {
-  static const _cardWidth = 300.0;
   double? _height;
 
   @override
@@ -1264,18 +1312,21 @@ class _DesktopEpisodeRailState extends State<_DesktopEpisodeRail> {
     final episodes = widget.episodes;
     final parentItem = widget.parentItem;
     return SizedBox(
-      height: _height ??= EpisodeCard.railHeight(context, width: _cardWidth),
+      height: _height ??= EpisodeCard.railHeight(
+        context,
+        width: DesktopEpisodeGeometry.railCardWidth,
+      ),
       // Keep the existing lazy, draggable row and preserve card keys and scope.
       child: PagedRail(
-        itemExtent: _cardWidth + 16,
+        itemExtent: DesktopEpisodeGeometry.railExtent,
         itemCount: episodes.length,
         padding: EdgeInsets.zero,
         itemBuilder: (context, index) {
           final episode = episodes[index];
           return Padding(
-            padding: const EdgeInsets.only(right: 16),
+            padding: DesktopEpisodeGeometry.railPadding,
             child: SizedBox(
-              width: _cardWidth,
+              width: DesktopEpisodeGeometry.railCardWidth,
               child: EpisodeCard(
                 key: ValueKey(episode.url),
                 episode: episode,
