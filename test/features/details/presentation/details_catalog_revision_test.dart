@@ -714,13 +714,24 @@ void main() {
         'فيلم الميناء',
         'رحلة إلى الجزر',
       ]);
-      final current = find.descendant(
-        of: find.byKey(const ValueKey('related-grid')),
-        matching: find.text('العمل الحالي'),
+      // A missing poster can repeat the title inside the placeholder.
+      // Compare and activate the intended cards, not their text descendants.
+      Finder workCard(Finder panel, String title) => find.descendant(
+        of: panel,
+        matching: find.byWidgetPredicate(
+          (widget) => widget is MultimediaCard && widget.title == title,
+          description: 'franchise work card "$title"',
+        ),
       );
-      expect(current, findsOneWidget);
-      final first = find.text('أوفا البحر');
-      final second = find.text('فيلم المدينة');
+      final grid = find.byKey(const ValueKey('related-grid'));
+      final first = workCard(grid, 'أوفا البحر');
+      final second = workCard(grid, 'فيلم المدينة');
+      final current = workCard(grid, _sourceTitle);
+      expect(
+        find.descendant(of: current, matching: find.text('العمل الحالي')),
+        findsOneWidget,
+      );
+      expect(tester.widget<MultimediaCard>(current).isCurrentWork, isTrue);
       expect(
         tester.getCenter(first).dx,
         greaterThan(tester.getCenter(second).dx),
@@ -729,11 +740,9 @@ void main() {
         tester.getCenter(second).dx,
         greaterThan(tester.getCenter(current).dx),
       );
-      final firstPoster = find.byWidgetPredicate(
-        (w) => w is MultimediaCard && w.isCurrentWork,
-      );
       final before = opened.length;
-      await tester.tap(firstPoster, warnIfMissed: false);
+      await tester.ensureVisible(current);
+      await tester.tapAt(tester.getCenter(current));
       await _settle(tester);
       expect(opened, hasLength(before));
       await tester.ensureVisible(find.text(animeWitcherRelatedTabLabel));
@@ -743,9 +752,8 @@ void main() {
       await tester.ensureVisible(more);
       await tester.tap(more);
       await _settle(tester);
-      final full = tester.widget<FranchiseWorksScreen>(
-        find.byType(FranchiseWorksScreen),
-      );
+      final fullScreen = find.byType(FranchiseWorksScreen);
+      final full = tester.widget<FranchiseWorksScreen>(fullScreen);
       expect(full.works.map((work) => work.title), [
         'بداية السلسلة',
         'أوفا البحر',
@@ -760,7 +768,9 @@ void main() {
       expect(native.relatedCalls, 1);
       expect(catalog.relatedBatches, 1);
       await _captureFranchise(tester, 'franchise-full-ar');
-      await tester.tap(find.text('بداية السلسلة'));
+      final firstFullWork = workCard(fullScreen, 'بداية السلسلة');
+      await tester.ensureVisible(firstFullWork);
+      await tester.tap(firstFullWork);
       await _settle(tester);
       expect(opened.last.url, 'https://animewitcher.com/watch/first');
       expect(opened.last.provider, animeWitcherNativeProviderId);

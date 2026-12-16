@@ -291,6 +291,10 @@ final class _ProjectionDetails extends _ReadyDetailsController {
     episodes: AsyncData(episodes),
     seasonMap: {1: episodes},
   );
+
+  void publishArtwork(MultimediaItem item) {
+    state = state.copyWith(item: item, details: AsyncData(item));
+  }
 }
 
 final class _PendingEpisodeDetails extends _ReadyDetailsController {
@@ -945,6 +949,51 @@ void main() {
     await t.pumpAndSettle();
     await _tapProjection(t, _projectionKey('details-episodes-toggle').first);
     return (first: first, second: second, navigation: navKey.currentState!);
+  }
+
+  for (final wide in [false, true]) {
+    testWidgets(
+      '${wide ? 'desktop' : 'phone'} episode cards receive newer Details artwork',
+      (tester) async {
+        final mount = await prepareNestedDetails(tester, wide: wide);
+        final item = mount.first;
+        final before = tester.widget<EpisodeCard>(
+          find.byType(EpisodeCard).first,
+        );
+        final card = find.byWidgetPredicate(
+          (widget) => widget is EpisodeCard && widget.episode == before.episode,
+        );
+        expect(before.parentItem.bannerUrl ?? '', isEmpty);
+        const bannerUrl = 'https://example.test/episodes-new-banner.jpg';
+        final updated = item.copyWith(bannerUrl: bannerUrl);
+        expect(updated, item, reason: 'Artwork is not part of item equality');
+
+        final container = ProviderScope.containerOf(
+          tester.element(find.byType(DetailsScreen)),
+          listen: false,
+        );
+        final controller = container.read(
+          detailsControllerProvider(item.url).notifier,
+        ) as _ProjectionDetails;
+        controller.publishArtwork(updated);
+        await tester.pumpAndSettle();
+
+        expect(tester.widget<EpisodeCard>(card).episode, same(before.episode));
+        expect(
+          tester.widget<EpisodeCard>(card).parentItem.bannerUrl,
+          bannerUrl,
+        );
+        final thumbnail = find.descendant(
+          of: card,
+          matching: find.byType(CachedNetworkImage),
+        );
+        expect(
+          tester.widget<CachedNetworkImage>(thumbnail).imageUrl,
+          bannerUrl,
+        );
+        expect(tester.takeException(), isNull);
+      },
+    );
   }
 
   Future<void> coverDetails(

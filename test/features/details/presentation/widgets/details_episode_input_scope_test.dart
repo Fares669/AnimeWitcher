@@ -168,8 +168,8 @@ void main() {
         await tester.pumpAndSettle();
         expect(
           builds,
-          1,
-          reason: 'Do not lose real updates equal by model definition',
+          0,
+          reason: 'Page artwork is passed in via parentItem, not list inputs',
         );
         details.setDubStatus(DubStatus.dubbed);
         await tester.pumpAndSettle();

@@ -430,6 +430,26 @@ void main() {
     expect(tester.takeException(), isNull);
   }, variant: _ios);
 
+  testWidgets('phone shelf changes clear selection for a shared poster', (
+    tester,
+  ) async {
+    final fx = await _open(tester);
+    await _hold(tester, _a);
+    expect(_control(_bar).hitTestable(), findsOneWidget);
+
+    await tester.ensureVisible(_tab('favorite'));
+    await _tap(tester, _tab('favorite'));
+    expect(_control(_bar), findsNothing);
+    await _hold(tester, _a);
+    expect(_control(_bar).hitTestable(), findsOneWidget);
+
+    await tester.ensureVisible(_tab('watching'));
+    await _tap(tester, _tab('watching'));
+    expect(_control(_bar), findsNothing);
+    expect(fx.shelves.removed, isEmpty);
+    expect(tester.takeException(), isNull);
+  }, variant: _ios);
+
   testWidgets('desktop large type: switching shelves clears selection', (
     tester,
   ) async {
@@ -447,7 +467,15 @@ void main() {
     expect(fx.shelves.removed, isEmpty);
 
     final reading = find.byKey(const ValueKey('library-side-manga-recent'));
-    await tester.ensureVisible(reading);
+    // The title can be outside the mounted sidebar rows at large text sizes.
+    await tester.scrollUntilVisible(
+      reading,
+      200,
+      scrollable: find.descendant(
+        of: find.byKey(const ValueKey('library-side-list')),
+        matching: find.byType(Scrollable),
+      ),
+    );
     await _tap(tester, reading);
     await _hold(tester, _m);
     expect(find.text('1 محدد'), findsOneWidget);

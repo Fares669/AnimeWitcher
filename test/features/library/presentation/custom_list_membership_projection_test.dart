@@ -1,6 +1,7 @@
 import 'package:animewitcher/core/account/animewitcher_comment_models.dart';
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/extensions/base_provider.dart';
+import 'package:animewitcher/core/extensions/extension_manager.dart';
 import 'package:animewitcher/core/theme/app_theme.dart';
 import 'package:animewitcher/features/library/domain/custom_library_list.dart';
 import 'package:animewitcher/features/library/presentation/custom_lists_provider.dart';
@@ -101,6 +102,9 @@ Future<void> _openPicker(
     ProviderScope(
       retry: (_, _) => null,
       overrides: [
+        // The selection pane snapshots the active catalog. Stub the provider
+        // here so this read-only picker fixture still opens no storage.
+        activeProviderProvider.overrideWithValue(null),
         customListScopeProvider.overrideWithValue(owner),
         customListsProvider.overrideWith(() => lists),
         customLibraryListStoreProvider.overrideWith(
