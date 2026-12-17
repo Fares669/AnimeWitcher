@@ -3,6 +3,7 @@ import 'dart:ui' show SemanticsAction;
 
 import 'package:animewitcher/features/player/presentation/player_controller.dart';
 import 'package:animewitcher/features/player/presentation/player_gesture_handler.dart';
+import 'package:animewitcher/features/player/presentation/widgets/player_control_components.dart';
 import 'package:animewitcher/features/player/presentation/widgets/player_stream_widgets.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -65,6 +66,99 @@ void main() {
   }
 
   group('level journey', () => _registerVolumeTrackJourneys(mount, tapLevel));
+
+  testWidgets('a pending native read cannot restore an invented volume', (
+    tester,
+  ) async {
+    final pendingRead = Completer<double>();
+    final controller = _DeviceVolume()
+      ..device = .2
+      ..readGate = pendingRead;
+    await mount(tester, controller);
+    final speaker = find.byType(PlayerIconButton);
+    expect(speaker, findsOneWidget);
+
+    // The test double records numbers only; no native output is used.
+    for (var press = 0; press < 2; press++) {
+      await tester.tap(speaker, warnIfMissed: false);
+      await tester.pump();
+    }
+    expect(controller.writes, isEmpty);
+    expect(find.byTooltip('100%'), findsNothing);
+
+    controller.readGate = null;
+    pendingRead.complete(.2);
+    await tester.idle();
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('20%'), findsOneWidget);
+    await tester.tap(speaker);
+    await tester.pumpAndSettle();
+    await tester.tap(speaker);
+    await tester.pumpAndSettle();
+    expect(controller.writes, [0.0, .2]);
+    expect(find.byTooltip('20%'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('a muted device has no invented restore level', (tester) async {
+    final controller = _DeviceVolume()..device = 0;
+    await mount(tester, controller);
+    expect(find.byTooltip('0%'), findsOneWidget);
+    final speaker = find.byType(PlayerIconButton);
+    await tester.tap(speaker, warnIfMissed: false);
+    await tester.pumpAndSettle();
+    expect(controller.writes, isEmpty);
+
+    await tapLevel(tester, .25);
+    await tester.tap(speaker);
+    await tester.pumpAndSettle();
+    await tester.tap(speaker);
+    await tester.pumpAndSettle();
+    expect(controller.writes, [closeTo(.25, .001), 0.0, closeTo(.25, .001)]);
+  });
+
+  testWidgets('pending volume has no inferred relative adjustment', (
+    tester,
+  ) async {
+    final pendingRead = Completer<double>();
+    final controller = _DeviceVolume()..readGate = pendingRead;
+    await mount(tester, controller);
+    final level = find.semantics.byLabel('مستوى الصوت');
+    expect(level, findsOne);
+    final initial = level.evaluate().single.getSemanticsData();
+    if (initial.hasAction(SemanticsAction.decrease)) {
+      tester.semantics.decrease(level);
+      await tester.pumpAndSettle();
+    }
+    expect(controller.writes, isEmpty);
+    expect(initial.hasAction(SemanticsAction.decrease), isFalse);
+    expect(initial.hasAction(SemanticsAction.increase), isFalse);
+
+    controller.readGate = null;
+    pendingRead.complete(.2);
+    await tester.idle();
+    await tester.pumpAndSettle();
+    expect(level.evaluate().single.getSemanticsData().value, '20%');
+    tester.semantics.decrease(level);
+    await tester.pumpAndSettle();
+    expect(controller.writes, [closeTo(.15, .001)]);
+  });
+
+  testWidgets('an explicit track click still works during the native read', (
+    tester,
+  ) async {
+    final pendingRead = Completer<double>();
+    final controller = _DeviceVolume()..readGate = pendingRead;
+    await mount(tester, controller);
+    controller.readGate = null;
+    await tapLevel(tester, .4);
+    pendingRead.complete(.2);
+    await tester.idle();
+    await tester.pumpAndSettle();
+    expect(controller.writes, [closeTo(.4, .001)]);
+    expect(find.byTooltip('40%'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets('playback state does not redraw the unchanged device volume', (
     tester,

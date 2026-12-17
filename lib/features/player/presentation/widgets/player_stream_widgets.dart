@@ -936,7 +936,7 @@ class _PlayerVolumeControlState extends ConsumerState<PlayerVolumeControl> {
   double? _volume;
   double? _dragValue;
   bool _trackFocused = false;
-  double _lastNonZero = 1.0;
+  double? _lastNonZero;
 
   /// A level waiting for the engine to finish taking the previous one.
   ///
@@ -1026,9 +1026,19 @@ class _PlayerVolumeControlState extends ConsumerState<PlayerVolumeControl> {
     }
   }
 
-  double get _level => _dragValue ?? _volume ?? 1.0;
+  double? get _level => _dragValue ?? _volume;
 
-  void _toggleMute() => _setLevel(_level > 0 ? 0.0 : _lastNonZero);
+  void _toggleMute() {
+    final current = _level;
+    if (current == null) return;
+    final target = current > 0 ? 0.0 : _lastNonZero;
+    if (target != null) _setLevel(target);
+  }
+
+  void _stepLevel(double delta) {
+    final current = _level;
+    if (current != null) _setLevel(current + delta);
+  }
 
   void _setLevel(double value, {bool dragging = false}) {
     final level = value.clamp(0.0, _maxVolume);
@@ -1059,17 +1069,19 @@ class _PlayerVolumeControlState extends ConsumerState<PlayerVolumeControl> {
   }
 
   KeyEventResult _trackKey(FocusNode _, KeyEvent event) {
-    final value = switch (event.logicalKey) {
-      LogicalKeyboardKey.arrowRight ||
-      LogicalKeyboardKey.arrowUp => _level + .05,
-      LogicalKeyboardKey.arrowLeft ||
-      LogicalKeyboardKey.arrowDown => _level - .05,
-      LogicalKeyboardKey.home => 0.0,
-      LogicalKeyboardKey.end => _maxVolume,
-      _ => null,
-    };
-    if (value == null) return KeyEventResult.ignored;
-    if (event is KeyDownEvent || event is KeyRepeatEvent) _setLevel(value);
+    final adjust = event is KeyDownEvent || event is KeyRepeatEvent;
+    switch (event.logicalKey) {
+      case LogicalKeyboardKey.arrowRight || LogicalKeyboardKey.arrowUp:
+        if (adjust) _stepLevel(.05);
+      case LogicalKeyboardKey.arrowLeft || LogicalKeyboardKey.arrowDown:
+        if (adjust) _stepLevel(-.05);
+      case LogicalKeyboardKey.home:
+        if (adjust) _setLevel(0.0);
+      case LogicalKeyboardKey.end:
+        if (adjust) _setLevel(_maxVolume);
+      default:
+        return KeyEventResult.ignored;
+    }
     return KeyEventResult.handled;
   }
 
@@ -1146,16 +1158,39 @@ class _PlayerVolumeControlState extends ConsumerState<PlayerVolumeControl> {
       playerControllerProvider.select((state) => state.supportsVolumeBoost),
     );
     final maxVolume = supportsBoost ? 2.0 : 1.0;
-    final display = (_dragValue ?? _volume ?? 1.0).clamp(0.0, maxVolume);
+    final level = _level?.clamp(0.0, maxVolume);
+    final display = level ?? 0.0;
+    final canMute = level != null && (level > 0 || _lastNonZero != null);
+    // Never present a guessed device percentage. Direct track input remains
+    // available if the native read stalls or the system starts muted.
+    final unavailable = level == null
+        ? appText(
+            context,
+            english: 'Volume level unavailable',
+            arabic: 'مستوى الصوت غير متاح',
+          )
+        : null;
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
         PlayerIconButton(
-          icon: _iconFor(display),
-          tooltip: display == 0
-              ? appText(context, english: 'Unmute', arabic: 'إلغاء كتم الصوت')
-              : appText(context, english: 'Mute', arabic: 'كتم الصوت'),
-          onPressed: _toggleMute,
+          icon: level == null ? LucideIcons200.volume : _iconFor(display),
+          tooltip:
+              unavailable ??
+              (display > 0
+                  ? appText(context, english: 'Mute', arabic: 'كتم الصوت')
+                  : canMute
+                  ? appText(
+                      context,
+                      english: 'Unmute',
+                      arabic: 'إلغاء كتم الصوت',
+                    )
+                  : appText(
+                      context,
+                      english: 'Set volume with the slider',
+                      arabic: 'اضبط الصوت من شريط المستوى',
+                    )),
+          onPressed: canMute ? _toggleMute : null,
         ),
         // A volume level always increases toward the right. Focus owns
         // arrows here; they must not bubble to the player's seek shortcuts.
@@ -1170,19 +1205,22 @@ class _PlayerVolumeControlState extends ConsumerState<PlayerVolumeControl> {
               slider: true,
               label: 'مستوى الصوت',
               textDirection: TextDirection.rtl,
-              value: _percentage(display),
-              increasedValue: display < maxVolume
-                  ? _percentage((display + .05).clamp(0.0, maxVolume))
+              hint: unavailable,
+              value: level == null ? null : _percentage(level),
+              increasedValue: level != null && level < maxVolume
+                  ? _percentage((level + .05).clamp(0.0, maxVolume))
                   : null,
-              decreasedValue: display > 0
-                  ? _percentage((display - .05).clamp(0.0, maxVolume))
+              decreasedValue: level != null && level > 0
+                  ? _percentage((level - .05).clamp(0.0, maxVolume))
                   : null,
-              onIncrease: display < maxVolume
-                  ? () => _setLevel(_level + .05)
+              onIncrease: level != null && level < maxVolume
+                  ? () => _stepLevel(.05)
                   : null,
-              onDecrease: display > 0 ? () => _setLevel(_level - .05) : null,
+              onDecrease: level != null && level > 0
+                  ? () => _stepLevel(-.05)
+                  : null,
               child: Tooltip(
-                message: _percentage(display),
+                message: unavailable ?? _percentage(display),
                 child: DecoratedBox(
                   decoration: BoxDecoration(
                     borderRadius: BorderRadius.circular(8),
@@ -1191,6 +1229,7 @@ class _PlayerVolumeControlState extends ConsumerState<PlayerVolumeControl> {
                         : null,
                   ),
                   child: _VolumeTrack(
+                    showThumb: level != null,
                     fraction: _fractionFor(display, maxVolume),
                     boostFraction: maxVolume > 1.0 ? _normalFraction : 1.0,
                     boostColor: _boostColor(display, maxVolume),
@@ -2376,6 +2415,7 @@ class _RenderPlayheadOffset extends RenderProxyBox {
 /// say all three, and the whole strip answers a click anywhere along it.
 class _VolumeTrack extends StatelessWidget {
   const _VolumeTrack({
+    required this.showThumb,
     required this.fraction,
     required this.boostFraction,
     required this.boostColor,
@@ -2385,6 +2425,7 @@ class _VolumeTrack extends StatelessWidget {
     required this.onDragEnd,
   });
 
+  final bool showThumb;
   final double fraction;
 
   /// Where the recording's own level sits along the track.
@@ -2469,24 +2510,25 @@ class _VolumeTrack extends StatelessWidget {
                 ),
               ),
             ),
-            Positioned(
-              left: filled - _thumb / 2,
-              child: Container(
-                width: _thumb,
-                height: _thumb,
-                decoration: BoxDecoration(
-                  color: boosting ? boostColor : accent,
-                  shape: BoxShape.circle,
-                  boxShadow: const [
-                    BoxShadow(
-                      color: Color(0x99000000),
-                      blurRadius: 8,
-                      offset: Offset(0, 2),
-                    ),
-                  ],
+            if (showThumb)
+              Positioned(
+                left: filled - _thumb / 2,
+                child: Container(
+                  width: _thumb,
+                  height: _thumb,
+                  decoration: BoxDecoration(
+                    color: boosting ? boostColor : accent,
+                    shape: BoxShape.circle,
+                    boxShadow: const [
+                      BoxShadow(
+                        color: Color(0x99000000),
+                        blurRadius: 8,
+                        offset: Offset(0, 2),
+                      ),
+                    ],
+                  ),
                 ),
               ),
-            ),
           ],
         ),
       ),

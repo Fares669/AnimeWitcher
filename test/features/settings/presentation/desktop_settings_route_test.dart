@@ -19,6 +19,7 @@ import 'package:animewitcher/shared/widgets/app_side_menu.dart';
 import 'package:animewitcher/shared/widgets/live_previews.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
@@ -64,6 +65,7 @@ Future<GoRouter> _pumpRoute(
   WidgetTester tester, {
   required String location,
   Locale locale = const Locale('ar'),
+  double textScale = 1,
 }) async {
   tester.view
     ..physicalSize = _screen
@@ -100,6 +102,13 @@ Future<GoRouter> _pumpRoute(
           localizationsDelegates: AppLocalizations.localizationsDelegates,
           supportedLocales: AppLocalizations.supportedLocales,
           theme: AppTheme.createPaletteTheme(AppTheme.oceanPalette),
+          builder: textScale == 1
+              ? null
+              : (context, child) => MediaQuery(
+                  data: MediaQuery.of(context)
+                      .copyWith(textScaler: TextScaler.linear(textScale)),
+                  child: child!,
+                ),
         ),
       ),
     ),
@@ -114,6 +123,58 @@ Finder _header(String title) => find.descendant(
 );
 
 void main() {
+  testWidgets(
+    'large Arabic drawer labels wrap while Settings remains reachable',
+    (tester) async {
+      await tester.runAsync(loadArabicSurfaceFonts);
+      await _pumpRoute(tester, location: '/home', textScale: 3);
+      await tester.tap(
+        find
+            .descendant(
+              of: find.byType(HomeScreen),
+              matching: find.byType(AppSideMenuButton),
+            )
+            .hitTestable(),
+      );
+      await tester.pumpAndSettle();
+      final drawer = find.byType(AppSideMenuPanel);
+      final scroll = find.descendant(
+        of: drawer,
+        matching: find.byType(Scrollable),
+      );
+      final longRow = find.byKey(
+        const ValueKey<String>('app-side-menu-page-favorite-characters'),
+      );
+      await tester.scrollUntilVisible(longRow, 180, scrollable: scroll);
+      await tester.pumpAndSettle();
+      await captureArabicSurface(tester, _shot, 'drawer-large-arabic');
+      final title = find.descendant(
+        of: longRow,
+        matching: find.text('الشخصيات المفضلة'),
+      );
+      final paragraph = tester.renderObject<RenderParagraph>(title);
+      expect(paragraph.didExceedMaxLines, isFalse);
+      expect(paragraph.textDirection, TextDirection.rtl);
+      expect(paragraph.size.height, greaterThan(paragraph.preferredLineHeight));
+      final firstWord = paragraph.getBoxesForSelection(
+        const TextSelection(baseOffset: 0, extentOffset: 'الشخصيات'.length),
+      );
+      expect(firstWord, hasLength(1), reason: 'Do not split the Arabic word.');
+      expect(longRow.hitTestable(), findsOneWidget);
+
+      final settingsEntry = find.byKey(
+        const ValueKey<String>('app-side-menu-page-settings'),
+      );
+      await tester.scrollUntilVisible(settingsEntry, 160, scrollable: scroll);
+      await tester.pumpAndSettle();
+      await tester.tap(settingsEntry.hitTestable());
+      await tester.pumpAndSettle();
+      expect(_header('الإعدادات'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.linux),
+  );
   testWidgets(
     'the real desktop shell opens Settings with the Arabic sidebar on the right',
     (tester) async {

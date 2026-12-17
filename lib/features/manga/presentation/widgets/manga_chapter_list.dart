@@ -669,6 +669,8 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
   Widget _selectionBar(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
+    final scaledLabel = MediaQuery.textScalerOf(context).scale(14);
+    final largeType = scaledLabel > 20;
 
     final count = _selectedChapterIds.length;
     final selectedLabel = 'تم تحديد $count';
@@ -701,93 +703,117 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
       );
     }
 
+    final selectAll = IconButton.filledTonal(
+      tooltip: 'تحديد جميع الفصول',
+      onPressed: _selectAll,
+      icon: const Icon(Icons.select_all_rounded),
+      style: IconButton.styleFrom(
+        minimumSize: const Size(48, 48),
+        maximumSize: const Size(48, 48),
+      ),
+    );
+    final summary = Row(
+      children: <Widget>[
+        if (!largeType) ...[
+          Icon(Icons.checklist_rounded, color: colors.primary, size: 22),
+          const SizedBox(width: 10),
+        ],
+        Expanded(
+          child: Text(
+            selectedLabel,
+            maxLines: largeType ? null : 1,
+            overflow: largeType ? null : TextOverflow.ellipsis,
+            style: theme.textTheme.titleSmall?.copyWith(
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ),
+        if (largeType) selectAll,
+        IconButton(
+          tooltip: 'إلغاء التحديد',
+          visualDensity: VisualDensity.compact,
+          onPressed: _clearSelection,
+          icon: const Icon(Icons.close_rounded),
+        ),
+      ],
+    );
+    final read = actionButton(
+      label: 'تمت قراءته',
+      icon: Icons.visibility_rounded,
+      outlined: false,
+      onPressed: () => _setSelectedRead(true),
+    );
+    final unread = actionButton(
+      label: 'غير مقروء',
+      icon: Icons.visibility_off_rounded,
+      outlined: true,
+      onPressed: () => _setSelectedRead(false),
+    );
+    final download = widget.onDownloadSelected == null
+        ? null
+        : SizedBox(
+            width: double.infinity,
+            height: largeType ? null : 42,
+            child: FilledButton.icon(
+              key: const ValueKey('batch-download-chapters'),
+              onPressed: _downloadSelected,
+              icon: const Icon(Icons.download_rounded),
+              label: Text('تنزيل $count فصل'),
+            ),
+          );
+
+    Widget contents({bool stackReadActions = false}) => Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        summary,
+        if (download != null) ...[const SizedBox(height: 6), download],
+        const SizedBox(height: 4),
+        if (stackReadActions) ...[
+          read,
+          const SizedBox(height: 4),
+          unread,
+        ] else
+          Row(
+            children: <Widget>[
+              Expanded(child: read),
+              const SizedBox(width: 8),
+              Expanded(child: unread),
+              if (!largeType) ...[const SizedBox(width: 8), selectAll],
+            ],
+          ),
+      ],
+    );
+
     return SafeArea(
       top: false,
       child: Padding(
         padding: const EdgeInsets.fromLTRB(12, 6, 12, 10),
         child: buildBatchSelectionDockFrame(
           colors: colors,
-          child: SizedBox(
-            height: widget.onDownloadSelected == null ? 120 : 168,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: <Widget>[
-                  Row(
-                    children: <Widget>[
-                      Icon(
-                        Icons.checklist_rounded,
-                        color: colors.primary,
-                        size: 22,
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Text(
-                          selectedLabel,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.titleSmall?.copyWith(
-                            fontWeight: FontWeight.w700,
-                          ),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            child: largeType
+                // Let labels wrap at the chosen size without covering all
+                // chapters in a short window. Default-size geometry is fixed.
+                ? ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxHeight: MediaQuery.sizeOf(context).height * .75,
+                    ),
+                    child: SingleChildScrollView(
+                      primary: false,
+                      child: LayoutBuilder(
+                        builder: (context, constraints) => contents(
+                          stackReadActions:
+                              constraints.maxWidth < 11 * scaledLabel,
                         ),
-                      ),
-                      IconButton(
-                        tooltip: 'إلغاء التحديد',
-                        visualDensity: VisualDensity.compact,
-                        onPressed: _clearSelection,
-                        icon: const Icon(Icons.close_rounded),
-                      ),
-                    ],
-                  ),
-                  if (widget.onDownloadSelected != null) ...[
-                    const SizedBox(height: 6),
-                    SizedBox(
-                      width: double.infinity,
-                      height: 42,
-                      child: FilledButton.icon(
-                        key: const ValueKey('batch-download-chapters'),
-                        onPressed: _downloadSelected,
-                        icon: const Icon(Icons.download_rounded),
-                        label: Text('تنزيل $count فصل'),
                       ),
                     ),
-                  ],
-                  const SizedBox(height: 4),
-                  Row(
-                    children: <Widget>[
-                      Expanded(
-                        child: actionButton(
-                          label: 'تمت قراءته',
-                          icon: Icons.visibility_rounded,
-                          outlined: false,
-                          onPressed: () => _setSelectedRead(true),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: actionButton(
-                          label: 'غير مقروء',
-                          icon: Icons.visibility_off_rounded,
-                          outlined: true,
-                          onPressed: () => _setSelectedRead(false),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      IconButton.filledTonal(
-                        tooltip: 'تحديد جميع الفصول',
-                        onPressed: _selectAll,
-                        icon: const Icon(Icons.select_all_rounded),
-                        style: IconButton.styleFrom(
-                          minimumSize: const Size(48, 48),
-                          maximumSize: const Size(48, 48),
-                        ),
-                      ),
-                    ],
+                  )
+                : SizedBox(
+                    height: download == null ? 104 : 152,
+                    child: contents(),
                   ),
-                ],
-              ),
-            ),
           ),
         ),
       ),
