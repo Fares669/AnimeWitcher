@@ -482,8 +482,16 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
     return _DownloadsEmptyState(
       icon: Icons.error_outline_rounded,
       message: archive
-          ? 'تعذر عرض التنزيلات المكتملة'
-          : 'تعذر عرض قائمة التنزيلات',
+          ? appText(
+              context,
+              english: 'Couldn’t load completed downloads',
+              arabic: 'تعذر عرض التنزيلات المكتملة',
+            )
+          : appText(
+              context,
+              english: 'Couldn’t load downloads',
+              arabic: 'تعذر عرض قائمة التنزيلات',
+            ),
       announce: _tabIndex == pane && _inForeground,
       action: FilledButton.tonalIcon(
         icon: const Icon(Icons.refresh_rounded),
@@ -1022,7 +1030,11 @@ class _DownloadsEmptyState extends StatelessWidget {
               liveRegion: announce,
               child: Text(
                 message,
-                textDirection: action != null ? TextDirection.rtl : null,
+                textDirection: action == null
+                    ? null
+                    : appUsesEnglish(context)
+                    ? TextDirection.ltr
+                    : TextDirection.rtl,
                 textAlign: TextAlign.center,
                 style: Theme.of(context).textTheme.bodyLarge,
               ),
