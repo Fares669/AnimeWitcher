@@ -18,6 +18,7 @@ import '../../../../core/storage/episode_watch_repository.dart';
 import '../../../../core/account/account_providers.dart';
 import '../../../../core/services/download_v2/download_v2_models.dart';
 import '../../../../core/services/notification_service.dart';
+import '../../../../core/utils/localized_text.dart';
 import '../../../../core/utils/download_progress_data.dart'
     show DownloadProgressData, visibleDownloadFraction;
 import '../../../library/presentation/download_delete_confirmation.dart';
@@ -797,7 +798,11 @@ class _PlayerEpisodesPanelState extends ConsumerState<PlayerEpisodesPanel> {
                           ),
                           onPressed: () =>
                               _jumpToCurrent(anchorIndex, currentUrl),
-                          tooltip: 'انتقل إلى الحلقة الحالية',
+                          tooltip: appText(
+                            context,
+                            english: 'Jump to current episode',
+                            arabic: 'انتقل إلى الحلقة الحالية',
+                          ),
                           icon: const Icon(Icons.my_location_rounded),
                           color: HotstarPlayerStyle.secondaryText,
                         ),

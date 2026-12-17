@@ -72,6 +72,21 @@ void main() {
     },
   );
 
+  testWidgets('English Quality Back announces an English action', (
+    tester,
+  ) async {
+    final panel = await _Panel.mount(tester, 'en');
+    await panel.openWithTouch();
+    final back = find.bySemanticsLabel('Back to player settings');
+    expect(back, findsOneWidget);
+    expect(find.bySemanticsLabel('رجوع إلى إعدادات المشغّل'), findsNothing);
+    await tester.tap(back);
+    await tester.pumpAndSettle();
+    expect(find.text(panel.quality), findsOneWidget);
+    expect(find.text(_firstSource), findsNothing);
+    expect(panel.dismissals, 0);
+  });
+
   testWidgets(
     'P592 touch-only Quality Back still does not take keyboard focus',
     (tester) async {

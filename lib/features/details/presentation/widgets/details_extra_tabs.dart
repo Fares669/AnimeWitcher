@@ -586,7 +586,10 @@ class _ExtraTabMessage extends StatelessWidget {
   Widget build(BuildContext context) {
     return SizedBox.expand(
       child: Center(
-        child: Padding(
+        // The tab body keeps the height of its poster preview. In landscape
+        // it can be shorter than a scaled message and retry button.
+        child: SingleChildScrollView(
+          primary: false,
           padding: const EdgeInsets.symmetric(horizontal: 12),
           child: Column(
             mainAxisSize: MainAxisSize.min,

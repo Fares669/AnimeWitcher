@@ -685,7 +685,14 @@ extension on _PlayerSettingsPanelState {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Semantics(
-          label: 'رجوع إلى إعدادات المشغّل',
+          label: appText(
+            context,
+            english: 'Back to player settings',
+            arabic: 'رجوع إلى إعدادات المشغّل',
+          ),
+          textDirection: appUsesEnglish(context)
+              ? TextDirection.ltr
+              : TextDirection.rtl,
           button: true,
           child: InkWell(
             borderRadius: BorderRadius.circular(8),

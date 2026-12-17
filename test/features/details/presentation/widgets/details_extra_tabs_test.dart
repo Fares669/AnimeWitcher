@@ -9,7 +9,8 @@ import 'package:animewitcher/features/details/presentation/widgets/details_poste
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/shared/widgets/paged_rail.dart';
 import 'package:animewitcher/shared/widgets/underline_segment_tabs.dart';
-import 'package:flutter/foundation.dart' show debugPrintSynchronously;
+import 'package:flutter/foundation.dart'
+    show debugDefaultTargetPlatformOverride, debugPrintSynchronously;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -186,6 +187,73 @@ class _RenderSectionProbe extends RenderProxyBox {
 }
 
 void main() {
+  testWidgets('large Arabic landscape text keeps related retry reachable', (
+    tester,
+  ) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(568, 375);
+    addTearDown(tester.view.reset);
+    await tester.runAsync(
+      () => TestFonts.loadFamily('Readex Pro', const [
+        'assets/fonts/readex_pro/ReadexPro-Regular.ttf',
+        'assets/fonts/readex_pro/ReadexPro-Medium.ttf',
+      ]),
+    );
+    var retries = 0;
+    await tester.pumpWidget(
+      _app(
+        Builder(
+          builder: (context) {
+            final theme = Theme.of(context);
+            return Theme(
+              data: theme.copyWith(
+                textTheme: theme.textTheme.apply(fontFamily: 'Readex Pro'),
+              ),
+              child: MediaQuery(
+                data: MediaQuery.of(context).copyWith(
+                  textScaler: const TextScaler.linear(3),
+                ),
+                child: SingleChildScrollView(
+                  child: DetailsExtraTabs(
+                    similar: const AsyncData([]),
+                    related: AsyncError(
+                      StateError('unavailable'),
+                      StackTrace.empty,
+                    ),
+                    relatedHasMore: false,
+                    cast: const AsyncData([]),
+                    onTabBecameVisible: (_) {},
+                    onAnimeTap: (_) {},
+                    onCharacterTap: (_) {},
+                    onRetryRelated: () => retries++,
+                  ),
+                ),
+              ),
+            );
+          },
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final tab = find.text(animeWitcherRelatedTabLabel);
+    await tester.ensureVisible(tab);
+    await tester.tap(tab);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    final retry = find.text('إعادة المحاولة');
+    final bounds = tester.getRect(
+      find.byKey(const ValueKey('details-extra-tab-view')),
+    );
+    await tester.ensureVisible(retry);
+    await tester.pumpAndSettle();
+    expect(tester.getRect(retry).bottom, lessThanOrEqualTo(bounds.bottom + 1));
+    expect(retry.hitTestable(), findsOneWidget);
+    await tester.tap(retry);
+    expect(retries, 1);
+  });
+
   testWidgets(
     'enlarged RTL tabs keep full labels reachable on a narrow phone',
     (tester) async {

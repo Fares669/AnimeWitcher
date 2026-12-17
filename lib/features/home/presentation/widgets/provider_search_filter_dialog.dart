@@ -224,9 +224,9 @@ class _ProviderSearchFilterDialogState
   Widget _header(BuildContext context, int count) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
-    final compactHeader =
-        MediaQuery.sizeOf(context).width < 600 &&
-        MediaQuery.textScalerOf(context).scale(16) > 21;
+    // The modal is width-constrained even on tablets and desktops. Let a
+    // large title wrap and keep the Reset action clear of its text.
+    final compactHeader = MediaQuery.textScalerOf(context).scale(16) > 21;
     return Directionality(
       textDirection: TextDirection.ltr,
       child: Padding(

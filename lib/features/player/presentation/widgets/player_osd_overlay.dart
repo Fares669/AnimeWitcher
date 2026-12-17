@@ -47,6 +47,11 @@ class PlayerOSDVolumeOverlay extends ConsumerWidget {
       final target = formatDuration(Duration(seconds: seek.targetSeconds));
       final delta = formatDuration(Duration(seconds: seek.deltaSeconds));
       final sign = seek.negative ? '-' : '+';
+      final isEnglish = appUsesEnglish(context);
+      final direction = seek.negative
+          ? appText(context, english: 'Back', arabic: 'رجوع')
+          : appText(context, english: 'Forward', arabic: 'تقديم');
+      final separator = isEnglish ? ',' : '،';
       final safe = MediaQuery.viewPaddingOf(context);
       // The clock is an indivisible numeric unit. Respect the viewer's text
       // size until the full target and signed delta would exceed the safe area.
@@ -59,11 +64,15 @@ class PlayerOSDVolumeOverlay extends ConsumerWidget {
             child: Semantics(
               container: true,
               excludeSemantics: true,
-              textDirection: TextDirection.rtl,
-              label: 'موضع التشغيل',
+              textDirection: isEnglish ? TextDirection.ltr : TextDirection.rtl,
+              label: appText(
+                context,
+                english: 'Playback position',
+                arabic: 'موضع التشغيل',
+              ),
               value: seek.deltaSeconds == 0
                   ? target
-                  : '$target، ${seek.negative ? 'رجوع' : 'تقديم'} $delta',
+                  : '$target$separator $direction $delta',
               child: DecoratedBox(
                 decoration: BoxDecoration(
                   color: Colors.black.withValues(alpha: .72),

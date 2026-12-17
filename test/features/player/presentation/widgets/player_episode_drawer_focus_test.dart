@@ -60,6 +60,34 @@ void main() {
     },
   );
 
+  testWidgets('English Jump to current episode stays usable in split view', (
+    t,
+  ) async {
+    final episodes = [
+      for (var i = 1; i <= 70; i++)
+        Episode(
+          name: 'Local episode $i',
+          url: 'local:episode-$i',
+          season: 1,
+          episode: i,
+        ),
+    ];
+    t.platformDispatcher.textScaleFactorTestValue = 2;
+    addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+    final f = _Fixture(t, episodes, activeUrl: episodes[60].url, isTv: false);
+    await f.mount(size: const Size(350, 560), locale: const Locale('en'));
+
+    final jump = find.byTooltip('Jump to current episode');
+    expect(jump.hitTestable(), findsOneWidget);
+    expect(find.byTooltip('انتقل إلى الحلقة الحالية'), findsNothing);
+    await t.tap(jump.hitTestable());
+    await t.pumpAndSettle();
+    expect(find.text(episodes[60].name).hitTestable(), findsOneWidget);
+    expect(f.opened, isTrue);
+    expect(f.transportTaps, 0);
+    expect(t.takeException(), isNull);
+  });
+
   testWidgets('1020 Tab stays inside an open episode drawer', (t) async {
     final f = await _Fixture.open(t);
     expect(f.focusInDrawer, isTrue);
@@ -362,6 +390,7 @@ class _Fixture {
     Size size = const Size(760, 420),
     ThemeData? theme,
     bool watched = false,
+    Locale locale = const Locale('ar'),
   }) async {
     t.view.devicePixelRatio = 1;
     t.view.physicalSize = size;
@@ -388,7 +417,7 @@ class _Fixture {
         container: container,
         child: MaterialApp(
           theme: theme,
-          locale: const Locale('ar'),
+          locale: locale,
           supportedLocales: AppLocalizations.supportedLocales,
           localizationsDelegates: AppLocalizations.localizationsDelegates,
           home: Builder(
