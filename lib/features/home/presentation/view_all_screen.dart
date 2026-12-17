@@ -247,7 +247,8 @@ class _ViewAllScreenState extends State<ViewAllScreen> {
       }
       return _scopedKey(item, url);
     }
-    final fallback = '${item.id}:${item.title.length}:${item.title}:${item.posterUrl}';
+    final fallback =
+        '${item.id}:${item.title.length}:${item.title}:${item.posterUrl}';
     return 'missing:${_scopedKey(item, fallback)}';
   }
 
@@ -426,10 +427,15 @@ class _ViewAllScreenState extends State<ViewAllScreen> {
       isPortrait: _isPortrait,
       isDesktop: isDesktop,
     );
+    // At large text sizes a one-line heading can hide the provider name
+    // entirely. Reflow it with the same header and inset as the catalogue.
+    final fitHeaderTitle =
+        widget.fitHeaderTitle ||
+        MediaQuery.textScalerOf(context).scale(16) > 21;
     return CatalogPage(
       title: widget.title,
       adaptiveHeader: true,
-      fitHeaderTitle: widget.fitHeaderTitle,
+      fitHeaderTitle: fitHeaderTitle,
       canPop: widget.canPop,
       onBack: () => Navigator.of(context).maybePop(),
       background: DecoratedBox(

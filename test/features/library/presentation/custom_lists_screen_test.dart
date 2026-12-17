@@ -1305,6 +1305,96 @@ void main() {
     variant: _iphone,
   );
 
+  for (final (height, rejectSave) in const [(360.0, false), (405.0, true)]) {
+    testWidgets(
+      'Cover dialog at large Arabic text: '
+      '${rejectSave ? 'keeps choices and retry reachable after a save error' : 'fits after resizing'}',
+      (t) async {
+        final fx = await _open(t, textScale: 3.2);
+        final remote = _CoverRemote(
+          CustomLibraryList(
+            id: 'short-window-fixture',
+            name: _listName,
+            description: '',
+          ),
+        )..rejectCover = true;
+        fx.container
+            .read(_ownerProvider.notifier)
+            .useScope(
+              CustomLibraryScope.native(uid: 'isolated-owner', remote: remote),
+            );
+        await _tap(t, _action('open-custom-lists'));
+        await _tap(t, find.text(_listName));
+        await _tap(t, _action('custom-list-actions'));
+        await _tap(t, _action('custom-list-choose-cover'));
+        final style = _action('custom-list-cover-style-2');
+        await t.ensureVisible(style);
+        await t.pumpAndSettle();
+        await _tap(t, style);
+
+        t.view.physicalSize = Size(320, height);
+        await t.pumpAndSettle();
+        final resizeError = t.takeException();
+        if (!rejectSave) {
+          await captureArabicSurface(t, _capture, 'cover-resize-short-ar');
+        }
+        expect(
+          resizeError,
+          isNull,
+          reason: resizeError is FlutterError
+              ? resizeError.toStringDeep()
+              : 'Before saving the cover.',
+        );
+        final save = _action('custom-list-save-cover');
+        expect(save.hitTestable(), findsOneWidget);
+        final choices = find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.byType(Scrollable),
+        );
+        expect(
+          t.getSize(choices).height,
+          greaterThanOrEqualTo(kMinInteractiveDimension),
+        );
+        if (!rejectSave) {
+          await t.scrollUntilVisible(style, 64, scrollable: choices);
+          expect(t.widget<ListTile>(style).selected, isTrue);
+          expect(t.takeException(), isNull);
+          return;
+        }
+        await _tap(t, save);
+        final issue = find.text('تعذّرت مزامنة التغيير مع السيرفر.');
+        final saveOverflow = t.takeException();
+        await captureArabicSurface(t, _capture, 'cover-sync-error-short-ar');
+        expect(saveOverflow, isNull);
+        expect(issue.hitTestable(at: const Alignment(0, -0.8)), findsOneWidget);
+        expect(save.hitTestable(), findsOneWidget);
+        expect(remote.list.cover, CustomListCover.defaultCover);
+        expect(remote.coverWrites, [
+          ('short-window-fixture', CustomListCover.preset(2)),
+        ]);
+        expect(
+          t.getSize(choices).height,
+          greaterThanOrEqualTo(kMinInteractiveDimension),
+          reason:
+              'A save error must leave room to scroll and reselect a cover.',
+        );
+        await t.scrollUntilVisible(style, 64, scrollable: choices);
+        expect(t.widget<ListTile>(style).selected, isTrue);
+
+        remote.rejectCover = false;
+        await _tap(t, save);
+        expect(save, findsNothing);
+        expect(remote.list.cover, CustomListCover.preset(2));
+        expect(remote.coverWrites, [
+          ('short-window-fixture', CustomListCover.preset(2)),
+          ('short-window-fixture', CustomListCover.preset(2)),
+        ]);
+        expect(t.takeException(), isNull);
+      },
+      variant: _iphone,
+    );
+  }
+
   for (final (label, locale, size, scale) in const [
     ('Arabic', Locale('ar'), Size(390, 844), 1.0),
     ('Arabic 2x', Locale('ar'), Size(320, 600), 2.0),
