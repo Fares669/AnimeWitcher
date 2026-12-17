@@ -741,13 +741,28 @@ void main() {
     expect(tester.takeException(), isNull);
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
-  for (final rotate in [false, true]) {
+  for (final (label, rotate, large) in [
+    ('phone', false, false),
+    ('phone', true, false),
+    ('large display', true, true),
+  ]) {
     testWidgets(
-      'episode fullscreen reverses in place and retains scroll (rotation=$rotate)',
+      'episode fullscreen reverses in place and retains scroll ($label, rotation=$rotate)',
       (tester) async {
-        const phone = Size(390, 844);
-        const wide = Size(844, 390);
-        tester.view.physicalSize = phone;
+        final tablet =
+            defaultTargetPlatform == TargetPlatform.iOS ||
+            defaultTargetPlatform == TargetPlatform.android;
+        final initial = !large
+            ? const Size(390, 844)
+            : tablet
+                ? const Size(1180, 820)
+                : const Size(1360, 960);
+        final resized = !large
+            ? const Size(844, 390)
+            : tablet
+                ? const Size(820, 1180)
+                : const Size(1100, 810);
+        tester.view.physicalSize = initial;
         tester.view.devicePixelRatio = 1;
         addTearDown(tester.view.reset);
         final wideMode = ValueNotifier(false);
@@ -839,8 +854,9 @@ void main() {
         wideMode.value = true;
         expect(await step(0), inline);
         final midway = await step(112);
-        expect(midway.height, inExclusiveRange(inline.height, phone.height));
-        expect(targets, [phone]);
+        expect(midway.height, inExclusiveRange(inline.height, initial.height));
+        expect(targets, isEmpty);
+        expect(tester.getSize(find.byKey(measure)), inline.size);
         wideMode.value = false;
         expect(await step(0), midway);
         final closing = await step(52);
@@ -848,8 +864,8 @@ void main() {
         wideMode.value = true;
         expect(await step(0), closing);
         targets.clear();
-        if (rotate) tester.view.physicalSize = wide;
-        final size = rotate ? wide : phone;
+        if (rotate) tester.view.physicalSize = resized;
+        final size = rotate ? resized : initial;
         final first = await step(0);
         expect(first.height, lessThan(size.height));
         expect(first.left, greaterThanOrEqualTo(0));
@@ -858,19 +874,26 @@ void main() {
         for (var i = 0; i < 20; i++) {
           final rect = await step(16);
           expect(rect.height, greaterThanOrEqualTo(previous.height));
+          if (rect.height < size.height) {
+            expect(tester.getSize(find.byKey(measure)), inline.size);
+          }
           previous = rect;
         }
         expect(previous, Offset.zero & size);
-        expect(targets, rotate ? [wide] : isEmpty);
+        expect(targets, [size]);
         expect(catalog, findsNothing);
 
+        targets.clear();
         wideMode.value = false;
         expect(await step(0), Offset.zero & size);
         await step(68);
-        tester.view.physicalSize = phone;
+        tester.view.physicalSize = initial;
         final shrinking = await step(0);
-        expect(shrinking.height, inExclusiveRange(inline.height, phone.height));
+        expect(shrinking.height, inExclusiveRange(inline.height, initial.height));
+        expect(targets, isEmpty);
+        expect(tester.getSize(find.byKey(measure)), size);
         expect(await step(260), inline);
+        expect(targets, [inline.size]);
         expect(scrollOffset(), closeTo(scroll, .01));
 
         // A changed accessibility setting finishes immediately. PiP owns its
@@ -879,12 +902,12 @@ void main() {
         await step(0);
         await step(70);
         reduced.value = true;
-        expect(await step(0), Offset.zero & phone);
+        expect(await step(0), Offset.zero & initial);
         wideMode.value = false;
         expect(await step(0), inline);
         reduced.value = false;
         pip.value = true;
-        expect(await step(0), Offset.zero & phone);
+        expect(await step(0), Offset.zero & initial);
         pip.value = false;
         expect(await step(0), inline);
         wideMode.value = true;
@@ -894,7 +917,15 @@ void main() {
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
       },
-      variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+      variant: large
+          ? const TargetPlatformVariant({
+              TargetPlatform.windows,
+              TargetPlatform.macOS,
+              TargetPlatform.linux,
+              TargetPlatform.iOS,
+              TargetPlatform.android,
+            })
+          : TargetPlatformVariant.only(TargetPlatform.iOS),
     );
   }
 

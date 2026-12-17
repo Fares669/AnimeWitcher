@@ -325,8 +325,9 @@ class EpisodeWatchPage extends HookConsumerWidget {
 }
 
 /// Animate a single, retained player over the catalogue. Only its frame
-/// changes during a flight. The native display target stays at the final
-/// size so mpv and the upscaler do not resize their surfaces on every tick.
+/// changes during a flight. The native display target retains the previous
+/// settled size until landing, so neither mpv nor the upscaler replaces
+/// its drawable partway through the animation.
 class _WatchStage extends StatefulWidget {
   const _WatchStage({
     required this.expanded,
@@ -362,12 +363,15 @@ class _WatchStageState extends State<_WatchStage>
   void _finishMotion(AnimationStatus status) {
     // Drop the covered list or release the temporary chrome layers.
     if (status == AnimationStatus.completed ||
-        (status == AnimationStatus.dismissed && widget.portraitPhone)) {
+        status == AnimationStatus.dismissed) {
+      // The visible player has landed. Apply a single drawable resize now,
+      // not before the flight and not on its frames.
       setState(() {});
     }
   }
 
   bool _reduced = false;
+  Size? _settledDisplaySize;
 
   @override
   void didChangeDependencies() {
@@ -478,7 +482,14 @@ class _WatchStageState extends State<_WatchStage>
           ),
         );
         final showPage = !widget.expanded || !_motion.isCompleted;
-        final display = widget.expanded ? full : inline;
+        final endpoint = widget.expanded ? full : inline;
+        if (!_motion.isAnimating || _settledDisplaySize == null) {
+          _settledDisplaySize = endpoint.size;
+        }
+        // Keep the native drawable at the last settled dimensions through
+        // reversals and rotations. Flutter still fits the live texture into
+        // the continuously changing visible rectangle below.
+        final display = Offset.zero & _settledDisplaySize!;
         return CustomMultiChildLayout(
           delegate: _EpisodeFrame(
             inline,
@@ -519,7 +530,7 @@ class _WatchStageState extends State<_WatchStage>
               key: const ValueKey('episode-live-frame'),
               id: _StageSlot.player,
               child: EpisodeArtworkViewport(
-                width: display.width,
+                width: endpoint.width,
                 child: MediaQuery.removePadding(
                   context: context,
                   removeTop: !widget.expanded,

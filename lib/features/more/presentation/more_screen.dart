@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:animewitcher/features/settings/presentation/general_settings_provider.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:animewitcher/shared/widgets/app_side_menu.dart';
 import 'package:animewitcher/shared/widgets/app_page_header.dart';
@@ -8,9 +7,6 @@ import '../../../core/account/account_providers.dart';
 import '../../../core/utils/account_profile_avatar.dart';
 import '../../../core/extensions/extension_manager.dart';
 import '../../../core/extensions/providers/witanime_provider.dart';
-import '../../../core/navigation/app_layout_style.dart';
-import '../../../core/theme/theme_provider.dart';
-import '../../../shared/widgets/live_previews.dart';
 import '../../../core/account/animewitcher_account_models.dart';
 import '../../settings/presentation/account_screen.dart';
 import '../../settings/presentation/account_ui_helpers.dart';
@@ -22,7 +18,6 @@ import 'global_statistics_screen.dart';
 import 'seasons_screen.dart';
 import 'witanime_website_screen.dart';
 import '../../../core/utils/localized_text.dart';
-import '../../../core/utils/layout_constants.dart';
 import 'more_sidebar_shell.dart';
 
 class MoreScreen extends ConsumerWidget {
@@ -33,7 +28,7 @@ class MoreScreen extends ConsumerWidget {
       MoreDestination(
         icon: section.icon,
         label: section.title(context),
-        builder: (_) => _SettingsGroupPane(section: section),
+        builder: (_) => SettingsGroupPane(section: section),
       ),
   ];
 
@@ -486,90 +481,4 @@ class _MoreTile extends StatelessWidget {
       ),
     );
   }
-}
-
-class _SettingsGroupPane extends ConsumerWidget {
-  const _SettingsGroupPane({required this.section});
-
-  final SettingsSection section;
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    // Settings rows are a label at one end and its value at the other. Left
-    // to fill a 1600-point pane they put the two on opposite sides of the
-    // desk, so they keep to the shared reading measure.
-    final list = ConstrainedBox(
-      constraints: const BoxConstraints(
-        maxWidth: LayoutConstants.contentMaxWidth,
-      ),
-      child: ListView(
-        padding: EdgeInsets.fromLTRB(
-          8,
-          16,
-          8,
-          MediaQuery.viewPaddingOf(context).bottom + 96,
-        ),
-        children: [SettingsScreen.buildSection(context, ref, section)],
-      ),
-    );
-
-    if (section != SettingsSection.home &&
-        section != SettingsSection.appearance) {
-      return Center(child: list);
-    }
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final showPreviews = constraints.maxWidth >= 900;
-        // Keep the list and its focused row mounted when a resize shows or
-        // hides the previews. Only the neighboring column is replaced.
-        return Row(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Expanded(
-              child: Align(
-                alignment: showPreviews
-                    ? Alignment.topCenter
-                    : Alignment.center,
-                child: list,
-              ),
-            ),
-            if (showPreviews)
-              SizedBox(
-                width: (constraints.maxWidth * 0.36).clamp(320.0, 520.0),
-                child: const Padding(
-                  padding: EdgeInsets.fromLTRB(16, 20, 24, 24),
-                  child: Align(
-                    alignment: Alignment.topCenter,
-                    child: SizedBox(height: 420, child: _HomeSettingsPreview()),
-                  ),
-                ),
-              ),
-          ],
-        );
-      },
-    );
-  }
-}
-
-/// Only wide panes mount the Home preview, which observes its own settings.
-class _HomeSettingsPreview extends ConsumerWidget {
-  const _HomeSettingsPreview();
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) => LivePreviewFrame(
-    followTheme: true,
-    caption: appText(
-      context,
-      english: 'Home preview',
-      arabic: 'معاينة الرئيسية',
-    ),
-    child: HomeLayoutPreview(
-      layout: effectiveAppLayout(
-        stored: ref.watch(appLayoutStyleProvider),
-        isDesktopPlatform: appLayoutsAvailable(context),
-      ),
-      theme: ref.watch(appThemeStyleProvider),
-      mangaTab: ref.watch(mangaHasOwnTabProvider),
-    ),
-  );
 }

@@ -1,0 +1,231 @@
+import 'package:animewitcher/core/account/account_providers.dart';
+import 'package:animewitcher/core/account/animewitcher_account_models.dart';
+import 'package:animewitcher/core/extensions/base_provider.dart';
+import 'package:animewitcher/core/extensions/extension_manager.dart';
+import 'package:animewitcher/core/navigation/app_layout_style.dart';
+import 'package:animewitcher/core/router/app_router.dart';
+import 'package:animewitcher/core/storage/storage_service.dart';
+import 'package:animewitcher/core/theme/app_theme.dart';
+import 'package:animewitcher/features/home/presentation/home_provider.dart';
+import 'package:animewitcher/features/home/presentation/home_screen.dart';
+import 'package:animewitcher/features/home/presentation/home_state.dart';
+import 'package:animewitcher/features/library/presentation/history_provider.dart';
+import 'package:animewitcher/features/more/presentation/more_screen.dart';
+import 'package:animewitcher/features/onboarding/first_run_setup_screen.dart';
+import 'package:animewitcher/features/settings/presentation/settings_screen.dart';
+import 'package:animewitcher/l10n/generated/app_localizations.dart';
+import 'package:animewitcher/shared/widgets/app_page_header.dart';
+import 'package:animewitcher/shared/widgets/app_side_menu.dart';
+import 'package:animewitcher/shared/widgets/live_previews.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
+import 'package:visibility_detector/visibility_detector.dart';
+
+import '../../../support/arabic_surface_capture.dart';
+import '../../../support/memory_storage_service.dart';
+
+class _Preferences extends MemoryStorageService {
+  @override
+  T? getPlayerSetting<T>(String key, {T? defaultValue}) =>
+      (settings[key] ?? defaultValue) as T?;
+}
+
+class _NoCatalogs extends ExtensionManager {
+  @override
+  List<AnimeWitcherProvider> build() => [];
+}
+
+class _NoHome extends HomeData {
+  @override
+  HomeState build() => const HomeNoProvider();
+}
+
+class _NoHistory extends ContinueWatchingNotifier {
+  @override
+  List<HistoryItem> build() => [];
+}
+
+class _SignedOut extends AnimeWitcherAccountController {
+  @override
+  Future<AnimeWitcherAccountSnapshot> build() async =>
+      const AnimeWitcherAccountSnapshot();
+}
+
+const _screen = Size(1284, 880);
+const _shot = ValueKey('settings-route-capture');
+final _sidebar = find.byKey(const ValueKey('desktop-settings-sidebar'));
+final _settings = find.byType(SettingsScreen);
+final _homeGroup = find.byKey(const ValueKey(SettingsSection.home));
+
+Future<GoRouter> _pumpRoute(
+  WidgetTester tester, {
+  required String location,
+  Locale locale = const Locale('ar'),
+}) async {
+  tester.view
+    ..physicalSize = _screen
+    ..devicePixelRatio = 1;
+  addTearDown(tester.view.reset);
+  final visibility = VisibilityDetectorController.instance;
+  final interval = visibility.updateInterval;
+  visibility.updateInterval = Duration.zero;
+  addTearDown(() => visibility.updateInterval = interval);
+  final storage = _Preferences()
+    ..settings[FirstRunSetup.storageKey] = 'done'
+    ..settings[AppLayoutStyleNotifier.storageKey] = AppLayoutStyle.dock.name;
+  final router = GoRouter(
+    initialLocation: location,
+    navigatorKey: rootNavigatorKey,
+    routes: $appRoutes,
+  );
+  addTearDown(router.dispose);
+  await tester.pumpWidget(
+    ProviderScope(
+      overrides: [
+        storageServiceProvider.overrideWithValue(storage),
+        extensionManagerProvider.overrideWith(_NoCatalogs.new),
+        homeDataProvider.overrideWith(_NoHome.new),
+        continueWatchingProvider.overrideWith(_NoHistory.new),
+        animeWitcherAccountControllerProvider.overrideWith(_SignedOut.new),
+      ],
+      child: RepaintBoundary(
+        key: _shot,
+        child: MaterialApp.router(
+          debugShowCheckedModeBanner: false,
+          routerConfig: router,
+          locale: locale,
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          theme: AppTheme.createPaletteTheme(AppTheme.oceanPalette),
+        ),
+      ),
+    ),
+  );
+  await tester.pumpAndSettle();
+  return router;
+}
+
+Finder _header(String title) => find.descendant(
+  of: find.descendant(of: _settings, matching: find.byType(AppPageAppBar)),
+  matching: find.text(title),
+);
+
+void main() {
+  testWidgets(
+    'the real desktop shell opens Settings with the Arabic sidebar on the right',
+    (tester) async {
+      await tester.runAsync(loadArabicSurfaceFonts);
+      await _pumpRoute(tester, location: '/home');
+      expect(find.byType(HomeScreen), findsOneWidget);
+      final menu = find
+          .descendant(
+            of: find.byType(HomeScreen),
+            matching: find.byType(AppSideMenuButton),
+          )
+          .hitTestable();
+      expect(menu, findsOneWidget);
+      await tester.tap(menu);
+      await tester.pumpAndSettle();
+      final drawer = find.byType(AppSideMenuPanel);
+      final settingsEntry = find.descendant(
+        of: drawer,
+        matching: find.byKey(
+          const ValueKey<String>('app-side-menu-page-settings'),
+        ),
+      );
+      await tester.scrollUntilVisible(
+        settingsEntry,
+        160,
+        scrollable: find.descendant(
+          of: drawer,
+          matching: find.byType(Scrollable),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(settingsEntry.hitTestable());
+      await tester.pumpAndSettle();
+
+      expect(_header('الإعدادات'), findsOneWidget);
+      expect(find.byType(MoreScreen), findsNothing);
+      expect(find.text('المزيد'), findsNothing);
+      expect(_sidebar, findsOneWidget);
+      final destinations = find.descendant(
+        of: _sidebar,
+        matching: find.text('الرئيسية والتنقل'),
+      );
+      await tester.tap(destinations.hitTestable());
+      await tester.pumpAndSettle();
+      final row = find.text('تخصيص شريط المهام');
+      expect(row.hitTestable(), findsOneWidget);
+      expect(
+        tester.getCenter(destinations.first).dx,
+        greaterThan(tester.getCenter(row).dx),
+      );
+      final sidebarList = find
+          .descendant(of: _sidebar, matching: find.byType(ListView))
+          .first;
+      expect(tester.getTopRight(sidebarList).dx, _screen.width);
+      expect(tester.getSize(sidebarList).width, 272);
+      expect(find.byType(LivePreviewFrame), findsOneWidget);
+      expect(find.text('القادم قريبًا'), findsNothing);
+      expect(find.text('الإحصائيات العالمية'), findsNothing);
+      expect(tester.takeException(), isNull);
+      await captureArabicSurface(tester, _shot, 'settings-desktop-rtl-sidebar');
+
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.byType(HomeScreen).hitTestable(), findsOneWidget);
+      expect(_sidebar, findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.linux),
+  );
+
+  testWidgets(
+    'the actual desktop Settings branch stays in one route when switching panes',
+    (tester) async {
+      final router = await _pumpRoute(
+        tester,
+        location: '/settings',
+        locale: const Locale('en'),
+      );
+      expect(_header('Settings'), findsOneWidget);
+      expect(_sidebar, findsOneWidget);
+      await tester.tap(find.text('Home and navigation').hitTestable());
+      await tester.pumpAndSettle();
+      expect(find.text('Customize navigation'), findsOneWidget);
+      expect(router.state.uri.path, '/settings');
+      expect(router.canPop(), isFalse);
+
+      tester.view.physicalSize = const Size(680, 880);
+      await tester.pumpAndSettle();
+      expect(_header('Settings'), findsOneWidget);
+      expect(_sidebar, findsNothing);
+      expect(_homeGroup, findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+  );
+
+  testWidgets(
+    'the same real route keeps the Settings list on large iOS screens',
+    (tester) async {
+      await _pumpRoute(tester, location: '/settings');
+      expect(_header('الإعدادات'), findsOneWidget);
+      expect(_sidebar, findsNothing);
+      expect(_homeGroup, findsOneWidget);
+      await tester.tap(_homeGroup);
+      await tester.pumpAndSettle();
+      expect(_header('الرئيسية والتنقل'), findsOneWidget);
+      expect(find.text('تخصيص شريط المهام'), findsOneWidget);
+      expect(_sidebar, findsNothing);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+  );
+}

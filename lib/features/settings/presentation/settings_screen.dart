@@ -16,11 +16,15 @@ import '../../../core/extensions/base_provider.dart';
 import '../../../core/extensions/extension_manager.dart';
 import '../../../core/extensions/providers/animewitcher_native_provider.dart';
 import '../../../core/utils/layout_constants.dart';
+import '../../../core/utils/responsive_breakpoints.dart';
 import '../../../core/utils/window_controls_inset.dart';
 import '../../../core/providers/anime_data_source_settings_provider.dart';
 import '../../../core/providers/interface_effects_provider.dart';
 import '../../../core/theme/theme_provider.dart';
 
+import '../../../shared/widgets/live_previews.dart';
+import '../../more/presentation/more_sidebar_shell.dart';
+import 'account_screen.dart';
 import 'widgets/settings_widgets.dart';
 import 'widgets/settings_dialogs.dart';
 import 'widgets/app_language_tile.dart';
@@ -45,8 +49,7 @@ import '../../../shared/widgets/app_layout_picker.dart';
 import '../../player/data/anime4k.dart';
 import 'widgets/anime4k_dialog.dart';
 
-/// A single catalog for the Settings index and the wide More sidebar.
-/// The account has its own existing destination in More.
+/// Categories shared by the Settings index and the desktop panes.
 enum SettingsSection {
   player(Icons.play_circle_outline_rounded),
   sources(Icons.dns_outlined),
@@ -101,6 +104,49 @@ enum SettingsSection {
   }
 }
 
+typedef _SettingsGroupSpec = ({
+  String english,
+  String arabic,
+  List<SettingsSection> sections,
+  bool includeAccount,
+});
+
+const _settingsGroups = <_SettingsGroupSpec>[
+  (
+    english: 'Watching and reading',
+    arabic: 'المشاهدة والقراءة',
+    sections: [
+      SettingsSection.player,
+      SettingsSection.sources,
+      SettingsSection.downloads,
+      SettingsSection.reader,
+    ],
+    includeAccount: false,
+  ),
+  (
+    english: 'Personalization',
+    arabic: 'التخصيص',
+    sections: [
+      SettingsSection.appearance,
+      SettingsSection.home,
+      SettingsSection.images,
+    ],
+    includeAccount: false,
+  ),
+  (
+    english: 'Account and app',
+    arabic: 'الحساب والتطبيق',
+    sections: [SettingsSection.appData, SettingsSection.about],
+    includeAccount: true,
+  ),
+];
+
+String _settingsAccountTitle(BuildContext context) => appText(
+  context,
+  english: 'Account and privacy',
+  arabic: 'الحساب والخصوصية',
+);
+
 class SettingsScreen extends ConsumerWidget {
   const SettingsScreen({super.key}) : _section = null;
 
@@ -113,19 +159,59 @@ class SettingsScreen extends ConsumerWidget {
     final title =
         _section?.title(context) ?? AppLocalizations.of(context)!.settings;
     final (header, heading) = _settingsHeader(context, title, canPop);
+    final topInset =
+        MediaQuery.paddingOf(context).top + header.preferredSize.height;
+    Widget settingsList() =>
+        _buildSettingsList(context, ref, heading: heading, topInset: topInset);
     return Scaffold(
       extendBodyBehindAppBar: true,
       appBar: header,
       body: SafeArea(
         top: false,
         bottom: false,
-        child: _buildSettingsList(
-          context,
-          ref,
-          heading: heading,
-          topInset:
-              MediaQuery.paddingOf(context).top + header.preferredSize.height,
-        ),
+        child: _section == null && ResponsiveBreakpoints.isDesktopPlatform()
+            ? LayoutBuilder(
+                builder: (context, pane) {
+                  // Use the space this route actually has, not the width of
+                  // the whole window when a navigation rail occupies some of it.
+                  if (pane.maxWidth < 740 || pane.maxHeight < 640) {
+                    return settingsList();
+                  }
+                  return Padding(
+                    padding: EdgeInsets.only(top: topInset),
+                    child: MoreSidebarShell(
+                      key: const ValueKey('desktop-settings-sidebar'),
+                      groups: [
+                        for (final group in _settingsGroups)
+                          MoreDestinationGroup(
+                            heading: appText(
+                              context,
+                              english: group.english,
+                              arabic: group.arabic,
+                            ),
+                            items: [
+                              if (group.includeAccount)
+                                MoreDestination(
+                                  icon: Icons.account_circle_outlined,
+                                  label: _settingsAccountTitle(context),
+                                  builder: (_) =>
+                                      const AnimeWitcherAccountScreen(),
+                                ),
+                              for (final section in group.sections)
+                                MoreDestination(
+                                  icon: section.icon,
+                                  label: section.title(context),
+                                  builder: (_) =>
+                                      SettingsGroupPane(section: section),
+                                ),
+                            ],
+                          ),
+                      ],
+                    ),
+                  );
+                },
+              )
+            : settingsList(),
       ),
     );
   }
@@ -230,45 +316,17 @@ class SettingsScreen extends ConsumerWidget {
             ?heading,
             if (section != null)
               buildSection(context, ref, section, showHeading: false)
-            else ...[
-              _SettingsLinks(
-                title: appText(
-                  context,
-                  english: 'Watching and reading',
-                  arabic: 'المشاهدة والقراءة',
+            else
+              for (final group in _settingsGroups)
+                _SettingsLinks(
+                  title: appText(
+                    context,
+                    english: group.english,
+                    arabic: group.arabic,
+                  ),
+                  sections: group.sections,
+                  includeAccount: group.includeAccount,
                 ),
-                sections: const [
-                  SettingsSection.player,
-                  SettingsSection.sources,
-                  SettingsSection.downloads,
-                  SettingsSection.reader,
-                ],
-              ),
-              _SettingsLinks(
-                title: appText(
-                  context,
-                  english: 'Personalization',
-                  arabic: 'التخصيص',
-                ),
-                sections: const [
-                  SettingsSection.appearance,
-                  SettingsSection.home,
-                  SettingsSection.images,
-                ],
-              ),
-              _SettingsLinks(
-                title: appText(
-                  context,
-                  english: 'Account and app',
-                  arabic: 'الحساب والتطبيق',
-                ),
-                includeAccount: true,
-                sections: const [
-                  SettingsSection.appData,
-                  SettingsSection.about,
-                ],
-              ),
-            ],
           ],
         ),
       ),
@@ -318,11 +376,7 @@ class _SettingsLinks extends StatelessWidget {
                   key: const ValueKey('settings-witcher-account'),
                   grouped: true,
                   icon: Icons.account_circle_outlined,
-                  title: appText(
-                    context,
-                    english: 'Account and privacy',
-                    arabic: 'الحساب والخصوصية',
-                  ),
+                  title: _settingsAccountTitle(context),
                   onTap: () => openAccountScreen(context),
                 ),
               for (final section in sections) ...[
@@ -1653,5 +1707,91 @@ class _AboutVersionTileState extends State<_AboutVersionTile> {
               ],
             ),
           ),
+  );
+}
+
+class SettingsGroupPane extends ConsumerWidget {
+  const SettingsGroupPane({super.key, required this.section});
+
+  final SettingsSection section;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    // Settings rows are a label at one end and its value at the other. Left
+    // to fill a 1600-point pane they put the two on opposite sides of the
+    // desk, so they keep to the shared reading measure.
+    final list = ConstrainedBox(
+      constraints: const BoxConstraints(
+        maxWidth: LayoutConstants.contentMaxWidth,
+      ),
+      child: ListView(
+        padding: EdgeInsets.fromLTRB(
+          8,
+          16,
+          8,
+          MediaQuery.viewPaddingOf(context).bottom + 96,
+        ),
+        children: [SettingsScreen.buildSection(context, ref, section)],
+      ),
+    );
+
+    if (section != SettingsSection.home &&
+        section != SettingsSection.appearance) {
+      return Center(child: list);
+    }
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final showPreviews = constraints.maxWidth >= 900;
+        // Keep the list and its focused row mounted when a resize shows or
+        // hides the previews. Only the neighboring column is replaced.
+        return Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Expanded(
+              child: Align(
+                alignment: showPreviews
+                    ? Alignment.topCenter
+                    : Alignment.center,
+                child: list,
+              ),
+            ),
+            if (showPreviews)
+              SizedBox(
+                width: (constraints.maxWidth * 0.36).clamp(320.0, 520.0),
+                child: const Padding(
+                  padding: EdgeInsets.fromLTRB(16, 20, 24, 24),
+                  child: Align(
+                    alignment: Alignment.topCenter,
+                    child: SizedBox(height: 420, child: _HomeSettingsPreview()),
+                  ),
+                ),
+              ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+/// Only wide panes mount the Home preview, which observes its own settings.
+class _HomeSettingsPreview extends ConsumerWidget {
+  const _HomeSettingsPreview();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) => LivePreviewFrame(
+    followTheme: true,
+    caption: appText(
+      context,
+      english: 'Home preview',
+      arabic: 'معاينة الرئيسية',
+    ),
+    child: HomeLayoutPreview(
+      layout: effectiveAppLayout(
+        stored: ref.watch(appLayoutStyleProvider),
+        isDesktopPlatform: appLayoutsAvailable(context),
+      ),
+      theme: ref.watch(appThemeStyleProvider),
+      mangaTab: ref.watch(mangaHasOwnTabProvider),
+    ),
   );
 }

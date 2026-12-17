@@ -59,10 +59,42 @@ import 'package:animewitcher/features/news/presentation/news_list_screen.dart';
 import 'package:animewitcher/shared/widgets/app_back_button.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:hive_flutter/hive_flutter.dart';
 
 import '../../../support/retained_row_slide.dart';
 import '../../../support/arabic_surface_capture.dart';
 import '../../../support/memory_storage_service.dart';
+
+EpisodeViewMode _episodeView(WidgetTester tester) =>
+    ProviderScope.containerOf(
+      tester.element(find.byType(EpisodeViewModeToggle)),
+    ).read(episodeViewModeProvider);
+
+final class _DiskLayoutStorage extends _Storage {
+  _DiskLayoutStorage(this.box, this.ioZone);
+
+  final Box<String> box;
+  final Zone ioZone;
+  Future<void>? lastLayoutWrite;
+
+  @override
+  String? getString(String key) => key == EpisodeViewModeNotifier.storageKey
+      ? box.get(key)
+      : super.getString(key);
+
+  @override
+  Future<void> setString(String key, String? value) {
+    if (key != EpisodeViewModeNotifier.storageKey) {
+      return super.setString(key, value);
+    }
+    // Hive uses real file IO, not the widget test's simulated event loop.
+    final write = ioZone.run<Future<void>>(
+      () => value == null ? box.delete(key) : box.put(key, value),
+    );
+    lastLayoutWrite = write;
+    return write;
+  }
+}
 
 final class _Storage extends MemoryStorageService {
   int playPosition = 0;
@@ -1673,7 +1705,6 @@ void main() {
       addTearDown(() => tester.binding.setSurfaceSize(null));
       addTearDown(resetEpisodeBrowse);
       addTearDown(() => episodeSearchQuery.value = '');
-      addTearDown(() => episodeViewMode.value = EpisodeViewMode.list);
       const count = 1600;
       final catalog = [
         for (var i = 1; i <= count; i++)
@@ -1853,7 +1884,6 @@ void main() {
     addTearDown(() => tester.binding.setSurfaceSize(null));
     addTearDown(resetEpisodeBrowse);
     addTearDown(() => episodeSearchQuery.value = '');
-    addTearDown(() => episodeViewMode.value = EpisodeViewMode.list);
     episodeSearchQuery.value = '١٢';
     const count = 1600;
     final item = MultimediaItem(
@@ -1948,10 +1978,8 @@ void main() {
       addTearDown(() => tester.binding.setSurfaceSize(null));
       addTearDown(resetEpisodeBrowse);
       addTearDown(() => episodeSearchQuery.value = '');
-      addTearDown(() => episodeViewMode.value = EpisodeViewMode.list);
       resetEpisodeBrowse();
       episodeSearchQuery.value = '';
-      episodeViewMode.value = EpisodeViewMode.list;
 
       final item = _projectionItem();
       final target = item.episodes!.first;
@@ -2094,7 +2122,6 @@ void main() {
       addTearDown(() => tester.binding.setSurfaceSize(null));
       addTearDown(resetEpisodeBrowse);
       addTearDown(() => episodeSearchQuery.value = '');
-      addTearDown(() => episodeViewMode.value = EpisodeViewMode.list);
       episodeRangeIndex.value = 0;
       episodeSearchQuery.value = '1';
       const count = 1600;
@@ -2387,7 +2414,6 @@ void main() {
         tester.view.devicePixelRatio = 1;
         addTearDown(tester.view.reset);
         addTearDown(resetEpisodeBrowse);
-        addTearDown(() => episodeViewMode.value = EpisodeViewMode.list);
         final item = _projectionItem();
         final downloads = _ProjectionDownloads();
         final foreign = item.copyWith(
@@ -2694,7 +2720,6 @@ void main() {
         tester.view.devicePixelRatio = 1;
         addTearDown(tester.view.reset);
         addTearDown(resetEpisodeBrowse);
-        addTearDown(() => episodeViewMode.value = EpisodeViewMode.list);
         addTearDown(() => episodeSearchQuery.value = '');
 
         final item = _projectionItem();
@@ -2801,7 +2826,7 @@ void main() {
             tester,
             find.byIcon(Icons.grid_view_rounded).last,
           );
-          expect(episodeViewMode.value, EpisodeViewMode.grid);
+          expect(_episodeView(tester), EpisodeViewMode.grid);
           expect(_shownProjection(tester), [104, 103, 102, 101, 100, 10]);
           await tester.enterText(find.byType(TextField).last, 'cAfÉ');
           await tester.pumpAndSettle();
@@ -2885,7 +2910,6 @@ void main() {
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
       addTearDown(resetEpisodeBrowse);
-      addTearDown(() => episodeViewMode.value = EpisodeViewMode.list);
       addTearDown(() => episodeSearchQuery.value = '');
 
       final item = MultimediaItem(
@@ -3080,9 +3104,6 @@ void main() {
       tester.view.physicalSize = const Size(1920, 1080);
       tester.view.devicePixelRatio = 1.25;
       addTearDown(tester.view.reset);
-      final previousMode = episodeViewMode.value;
-      episodeViewMode.value = EpisodeViewMode.rail;
-      addTearDown(() => episodeViewMode.value = previousMode);
       final previousQuality = highQualityArtwork.value;
       highQualityArtwork.value = true;
       addTearDown(() => highQualityArtwork.value = previousQuality);
@@ -3099,7 +3120,8 @@ void main() {
         provider: animeWitcherNativeProviderId,
         episodes: [episode],
       );
-      final storage = _Storage();
+      final storage = _Storage()
+        ..settings[EpisodeViewModeNotifier.storageKey] = EpisodeViewMode.rail.name;
       final container = ProviderContainer(
         overrides: [
           storageServiceProvider.overrideWithValue(storage),
@@ -3703,14 +3725,151 @@ void main() {
   });
 
   testWidgets(
+    'each desktop episode layout survives reopening a real Hive settings box',
+    (tester) async {
+      final tablet =
+          defaultTargetPlatform == TargetPlatform.iOS ||
+          defaultTargetPlatform == TargetPlatform.android;
+      tester.view
+        ..physicalSize = tablet ? const Size(1180, 820) : const Size(1360, 960)
+        ..devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      addTearDown(resetEpisodeBrowse);
+      addTearDown(() => episodeSearchQuery.value = '');
+      final dir = (await tester.runAsync(
+        () => Directory.systemTemp.createTemp('aw-episode-view-mode-'),
+      ))!;
+      const boxName = 'desktop_episode_view_restart';
+      addTearDown(() async {
+        if (Hive.isBoxOpen(boxName)) await Hive.box<String>(boxName).close();
+        await dir.delete(recursive: true);
+      });
+
+      final item = MultimediaItem(
+        title: 'رحلة إلى البحر',
+        url: 'https://example.test/episodes-layout-restart',
+        posterUrl: '',
+        contentType: MultimediaContentType.anime,
+      );
+      final episodes = [
+        for (var n = 1; n <= 6; n++)
+          Episode(name: 'الحلقة $n', url: 'episodes|restart$n', episode: n),
+      ];
+      final view = find.byType(EpisodeViewModeToggle);
+
+      void expectGeometry(Finder rows, EpisodeViewMode mode) {
+        expect(rows.evaluate().length, greaterThan(1));
+        final first = tester.getRect(rows.first);
+        final second = tester.getRect(rows.at(1));
+        if (mode == EpisodeViewMode.list) {
+          expect(second.top, greaterThan(first.bottom));
+        } else {
+          expect(second.top, closeTo(first.top, .01));
+          expect(second.left, lessThan(first.left));
+        }
+        if (mode == EpisodeViewMode.rail) expect(first.width, closeTo(300, .01));
+        if (mode == EpisodeViewMode.grid) {
+          expect(first.width, isNot(closeTo(300, .01)));
+        }
+      }
+
+      for (final (mode, next) in [
+        (EpisodeViewMode.list, EpisodeViewMode.grid),
+        (EpisodeViewMode.grid, EpisodeViewMode.rail),
+        (EpisodeViewMode.rail, EpisodeViewMode.list),
+        (EpisodeViewMode.list, null),
+      ]) {
+        final (box, ioZone) = (await tester.runAsync(() async {
+          final box = await Hive.openBox<String>(
+            boxName,
+            path: dir.path,
+          ).timeout(const Duration(seconds: 5));
+          return (box, Zone.current);
+        }))!;
+        final storage = _DiskLayoutStorage(box, ioZone);
+        final controller = _PendingEpisodeDetails(item);
+        final container = ProviderContainer(
+          overrides: [
+            storageServiceProvider.overrideWithValue(storage),
+            detailsControllerProvider(item.url).overrideWith(() => controller),
+            libraryProvider.overrideWith(_EmptyLibrary.new),
+            logicalDownloadStoreV2Provider.overrideWithValue(
+              InMemoryLogicalDownloadStoreV2(),
+            ),
+            downloadsProvider.overrideWith(_EmptyDownloads.new),
+            downloadedFilesProvider.overrideWith(_ProjectionFiles.new),
+          ],
+        );
+        try {
+          await tester.pumpWidget(
+            UncontrolledProviderScope(
+              container: container,
+              child: MaterialApp(
+                locale: const Locale('ar'),
+                localizationsDelegates: AppLocalizations.localizationsDelegates,
+                supportedLocales: AppLocalizations.supportedLocales,
+                theme: AppTheme.createPaletteTheme(AppTheme.oceanPalette),
+                home: DetailsScreen(item: item),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+          final toggle = _projectionKey('details-episodes-toggle');
+          await tester.ensureVisible(toggle);
+          await tester.pumpAndSettle();
+          await tester.tap(toggle);
+          await tester.pump();
+          // Before settling the tab transition or resolving the catalog, the
+          // very first placeholder reads the saved layout from the new store.
+          expect(_episodeView(tester), mode);
+          expectGeometry(find.byType(EpisodeLoadingRow), mode);
+
+          controller.response.complete(episodes);
+          await tester.pumpAndSettle();
+          expectGeometry(find.byType(EpisodeCard), mode);
+          expect(controller.requests, 1);
+
+          if (next != null) {
+            final icon = switch (next) {
+              EpisodeViewMode.list => Icons.view_list_rounded,
+              EpisodeViewMode.rail => Icons.view_carousel_rounded,
+              EpisodeViewMode.grid => Icons.grid_view_rounded,
+            };
+            await _tapProjection(
+              tester,
+              find.descendant(of: view, matching: find.byIcon(icon)),
+            );
+            expect(_episodeView(tester), next);
+            await tester.runAsync(
+              () => storage.lastLayoutWrite!.timeout(const Duration(seconds: 5)),
+            );
+            expect(box.get(EpisodeViewModeNotifier.storageKey), next.name);
+          }
+          expect(tester.takeException(), isNull);
+        } finally {
+          await tester.pumpWidget(const SizedBox.shrink());
+          container.dispose();
+          await tester.runAsync(
+            () => box.close().timeout(const Duration(seconds: 5)),
+          );
+        }
+      }
+    },
+    variant: const TargetPlatformVariant({
+      TargetPlatform.windows,
+      TargetPlatform.macOS,
+      TargetPlatform.linux,
+      TargetPlatform.iOS,
+      TargetPlatform.android,
+    }),
+  );
+
+  testWidgets(
     'wide Details keeps loading and loaded cards on matching tracks',
     (tester) async {
       tester.view.physicalSize = const Size(1360, 960);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
-      final previousMode = episodeViewMode.value;
-      episodeViewMode.value = EpisodeViewMode.list;
-      addTearDown(() => episodeViewMode.value = previousMode);
       await tester.runAsync(loadArabicSurfaceFonts);
 
       const boundary = ValueKey('desktop-episode-layout-capture');
@@ -3767,7 +3926,7 @@ void main() {
           tester,
           find.descendant(of: view, matching: find.byIcon(icon)),
         );
-        expect(episodeViewMode.value, mode);
+        expect(_episodeView(tester), mode);
       }
 
       // Set a predictable scroll position for all three real RTL captures.
@@ -3864,10 +4023,8 @@ void main() {
       addTearDown(() => tester.binding.setSurfaceSize(null));
       addTearDown(resetEpisodeBrowse);
       addTearDown(() => episodeSearchQuery.value = '');
-      addTearDown(() => episodeViewMode.value = EpisodeViewMode.list);
       resetEpisodeBrowse();
       episodeSearchQuery.value = '';
-      episodeViewMode.value = EpisodeViewMode.list;
 
       final item = MultimediaItem(
         title: label,

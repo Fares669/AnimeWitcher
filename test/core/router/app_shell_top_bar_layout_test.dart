@@ -362,9 +362,26 @@ void main() {
       // Warm real app screens once. Branches not yet visited must remain lazy.
       expect(find.byType(SearchScreen, skipOffstage: false), findsNothing);
       for (final path in pages.keys.skip(1)) {
-        router.go(path);
+        if (path == '/library') {
+          final destination = find
+              .byIcon(TaskbarDestination.library.icon)
+              .hitTestable()
+              .first;
+          await tester.tap(destination);
+        } else {
+          router.go(path);
+        }
         await _pumpNavigation(tester);
         expectPane(path);
+        if (path == '/library') {
+          final title = tester.getRect(
+            find.byKey(const ValueKey('library-pane-title')),
+          );
+          final first = tester.getRect(
+            find.byKey(ValueKey(_item('Library card 0').url)),
+          );
+          expect(first.top - title.bottom, inInclusiveRange(0, 48));
+        }
       }
       expect(library.refreshes, greaterThan(0));
 

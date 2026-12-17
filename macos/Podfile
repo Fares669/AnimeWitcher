@@ -75,6 +75,11 @@ pre_install do |_installer|
     plugin_root: anime4k_plugin_root,
     platform: :macos
   )
+  require_relative '../scripts/apple_video_resize_continuity_patch'
+  patch_apple_video_resize_continuity(
+    plugin_root: anime4k_plugin_root,
+    platform: :macos
+  )
 end
 
 post_install do |installer|

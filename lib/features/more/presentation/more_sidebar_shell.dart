@@ -121,7 +121,7 @@ class MoreSidebarShell extends StatefulWidget {
   const MoreSidebarShell({
     super.key,
     required this.groups,
-    required this.header,
+    this.header,
     this.initialGroup = 0,
     this.initialItem = 0,
   });
@@ -129,7 +129,7 @@ class MoreSidebarShell extends StatefulWidget {
   final List<MoreDestinationGroup> groups;
 
   /// Drawn above the first heading — the signed-in account, in practice.
-  final Widget header;
+  final Widget? header;
 
   final int initialGroup;
   final int initialItem;
@@ -192,8 +192,10 @@ class _MoreSidebarShellState extends State<MoreSidebarShell> {
           child: ListView(
             padding: const EdgeInsets.fromLTRB(12, 8, 12, 100),
             children: [
-              widget.header,
-              const SizedBox(height: 18),
+              if (widget.header case final header?) ...[
+                header,
+                const SizedBox(height: 18),
+              ],
               for (var g = 0; g < widget.groups.length; g++) ...[
                 Padding(
                   padding: const EdgeInsets.fromLTRB(14, 12, 14, 8),

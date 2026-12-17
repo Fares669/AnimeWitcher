@@ -1,12 +1,16 @@
 import 'dart:math' as math;
 
+import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/core/theme/app_theme.dart';
 import 'package:animewitcher/features/details/presentation/widgets/episode_search.dart';
 import 'package:animewitcher/features/details/presentation/widgets/episode_view_mode.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/shared/widgets/apple_liquid_glass.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import '../../../../support/memory_storage_service.dart';
 
 import '../../../home/presentation/discovery/phone_render.dart';
 
@@ -37,34 +41,39 @@ void main() {
                   : AppTheme.createLightTheme(null))
               .copyWith(platform: TargetPlatform.linux);
       await tester.pumpWidget(
-        MaterialApp(
-          debugShowCheckedModeBanner: false,
-          theme: theme,
-          locale: Locale(language),
-          localizationsDelegates: AppLocalizations.localizationsDelegates,
-          supportedLocales: AppLocalizations.supportedLocales,
-          builder: (context, child) => MediaQuery(
-            data: MediaQuery.of(context).copyWith(
-              textScaler: TextScaler.linear(scale),
-              disableAnimations: true,
+        ProviderScope(
+          overrides: [
+            storageServiceProvider.overrideWithValue(MemoryStorageService()),
+          ],
+          child: MaterialApp(
+            debugShowCheckedModeBanner: false,
+            theme: theme,
+            locale: Locale(language),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            builder: (context, child) => MediaQuery(
+              data: MediaQuery.of(context).copyWith(
+                textScaler: TextScaler.linear(scale),
+                disableAnimations: true,
+              ),
+              child: child!,
             ),
-            child: child!,
-          ),
-          home: RepaintBoundary(
-            key: phoneRegion,
-            child: Scaffold(
-              body: Center(
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 24),
-                  child: Wrap(
-                    spacing: 10,
-                    runSpacing: 10,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    alignment: WrapAlignment.center,
-                    children: [
-                      EpisodeSearchButton(query: query),
-                      const EpisodeViewModeToggle(),
-                    ],
+            home: RepaintBoundary(
+              key: phoneRegion,
+              child: Scaffold(
+                body: Center(
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 24),
+                    child: Wrap(
+                      spacing: 10,
+                      runSpacing: 10,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      alignment: WrapAlignment.center,
+                      children: [
+                        EpisodeSearchButton(query: query),
+                        const EpisodeViewModeToggle(),
+                      ],
+                    ),
                   ),
                 ),
               ),

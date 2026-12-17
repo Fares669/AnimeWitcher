@@ -15,6 +15,7 @@ import '../../../shared/widgets/custom_widgets.dart';
 import '../../../shared/widgets/account_notifications_button.dart';
 import '../../../shared/widgets/glass_dialog.dart';
 import '../../comments/presentation/animewitcher_my_comments_screen.dart';
+import '../../more/presentation/more_sidebar_shell.dart';
 import 'account_management_screens.dart';
 import 'account_privacy_settings_screen.dart';
 import 'account_ui_helpers.dart';
@@ -123,7 +124,7 @@ class _AnimeWitcherAccountScreenState
     // Missing configuration disables auth, but it is not ongoing work.
     final inProgress = _submitting || account.isLoading;
     final busy = inProgress || !configured;
-    final canPop = Navigator.of(context).canPop();
+    final canPop = !MorePaneScope.of(context) && Navigator.of(context).canPop();
     // In the extended Scaffold body, MediaQuery already includes the full
     // app bar. Read the actual safe area here so it is only applied once.
     final headerTop = appPageAdaptiveHeaderContentTopInset(context);

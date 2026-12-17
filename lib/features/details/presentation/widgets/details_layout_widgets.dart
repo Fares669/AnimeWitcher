@@ -1176,9 +1176,9 @@ class DetailsDesktopEpisodeColumn extends HookConsumerWidget {
         else if (displayedEpisodes.isEmpty)
           _EpisodeSearchEmpty(query)
         else
-          ValueListenableBuilder<EpisodeViewMode>(
-            valueListenable: episodeViewMode,
-            builder: (context, mode, _) {
+          Consumer(
+            builder: (context, ref, _) {
+              final mode = ref.watch(episodeViewModeProvider);
               if (mode == EpisodeViewMode.rail) {
                 return _DesktopEpisodeRail(
                   episodes: displayedEpisodes,

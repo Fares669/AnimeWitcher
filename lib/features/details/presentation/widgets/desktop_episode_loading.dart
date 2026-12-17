@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 
 import '../../../../l10n/generated/app_localizations.dart';
@@ -27,32 +28,30 @@ const _rowsKey = ValueKey<String>('details-episode-loading-rows');
 const _cardBudget = 10;
 
 /// An inert desktop loading catalogue which follows the live layout toggle.
-class DesktopEpisodeLoading extends StatelessWidget {
+class DesktopEpisodeLoading extends ConsumerWidget {
   const DesktopEpisodeLoading({super.key});
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    final mode = ref.watch(episodeViewModeProvider);
     return Semantics(
       container: true,
       liveRegion: true,
       excludeSemantics: true,
       label: AppLocalizations.of(context)!.loading,
-      child: ValueListenableBuilder<EpisodeViewMode>(
-        valueListenable: episodeViewMode,
-        builder: (_, mode, _) => switch (mode) {
-          EpisodeViewMode.list => Column(
-            key: _rowsKey,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            spacing: DesktopEpisodeGeometry.spacing,
-            children: [
-              for (var index = 0; index < _cardBudget; index++)
-                EpisodeLoadingRow(index: index),
-            ],
-          ),
-          EpisodeViewMode.rail => const _DesktopLoadingRail(),
-          EpisodeViewMode.grid => const _DesktopLoadingGrid(),
-        },
-      ),
+      child: switch (mode) {
+        EpisodeViewMode.list => Column(
+          key: _rowsKey,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          spacing: DesktopEpisodeGeometry.spacing,
+          children: [
+            for (var index = 0; index < _cardBudget; index++)
+              EpisodeLoadingRow(index: index),
+          ],
+        ),
+        EpisodeViewMode.rail => const _DesktopLoadingRail(),
+        EpisodeViewMode.grid => const _DesktopLoadingGrid(),
+      },
     );
   }
 }

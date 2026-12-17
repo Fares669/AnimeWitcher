@@ -72,7 +72,9 @@ set_target_properties(${BINARY_NAME}
 
 # Generated plugin build rules, which manage building the plugin and adding
 # them to the application.
-include(flutter/generated_plugins.cmake)
+include(media_kit/install_resize_patch.cmake)
+animewitcher_stage_media_kit_video(ANIMEWITCHER_FLUTTER_PLUGINS)
+include("${ANIMEWITCHER_FLUTTER_PLUGINS}")
 
 
 # === Installation ===

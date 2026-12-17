@@ -5,6 +5,7 @@ require_relative 'anime4k_source_grid_patch'
 require_relative 'apple_video_presentation_size_patch'
 require_relative 'test_source_grid_patches'
 require_relative 'test_frame_publication_patches'
+require_relative 'test_apple_video_resize_continuity_patch'
 
 package = ARGV.fetch(0) { abort 'usage: ruby scripts/test_anime4k_source_grid_patch.rb /path/to/locked/media_kit_video-2.0.1' }
 native = File.expand_path('../native/anime4k_metal', __dir__)
@@ -71,6 +72,9 @@ Dir.mktmpdir('anime4k-source-grid') do |copy|
     ensure
       File.delete(legacy_source)
     end
+    verify_apple_video_resize_continuity(
+      options, platform: platform, swiftc: swiftc, work: copy
+    )
     puts "PASS #{platform}: real locked source; Classic render ownership, output and idempotence"
   end
 end
