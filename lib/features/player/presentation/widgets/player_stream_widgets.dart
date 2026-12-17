@@ -937,6 +937,8 @@ class _PlayerVolumeControlState extends ConsumerState<PlayerVolumeControl> {
   double? _dragValue;
   bool _trackFocused = false;
   double? _lastNonZero;
+  bool _isEnglish = false;
+  bool _startedVolumeRead = false;
 
   /// A level waiting for the engine to finish taking the previous one.
   ///
@@ -953,8 +955,13 @@ class _PlayerVolumeControlState extends ConsumerState<PlayerVolumeControl> {
       ref.read(playerControllerProvider).supportsVolumeBoost ? 2.0 : 1.0;
 
   @override
-  void initState() {
-    super.initState();
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // Snapshot the app language before starting native work. Async failures
+    // can report themselves without looking through a deactivated context.
+    _isEnglish = appUsesEnglish(context);
+    if (_startedVolumeRead) return;
+    _startedVolumeRead = true;
     unawaited(_refresh());
   }
 
@@ -980,7 +987,12 @@ class _PlayerVolumeControlState extends ConsumerState<PlayerVolumeControl> {
       if (!mounted || serial != _refreshSerial) return;
       ref
           .read(playerGestureHandlerProvider.notifier)
-          .showToast('تعذّر قراءة صوت الجهاز', Icons.error_outline);
+          .showToast(
+            _isEnglish
+                ? "Couldn't read device volume"
+                : 'تعذّر قراءة صوت الجهاز',
+            Icons.error_outline,
+          );
     }
   }
 
@@ -1008,7 +1020,12 @@ class _PlayerVolumeControlState extends ConsumerState<PlayerVolumeControl> {
             unawaited(_refresh());
             ref
                 .read(playerGestureHandlerProvider.notifier)
-                .showToast('تعذّر تغيير صوت الجهاز', Icons.error_outline);
+                .showToast(
+                  _isEnglish
+                      ? "Couldn't change device volume"
+                      : 'تعذّر تغيير صوت الجهاز',
+                  Icons.error_outline,
+                );
             return;
           }
         }
@@ -1203,8 +1220,8 @@ class _PlayerVolumeControlState extends ConsumerState<PlayerVolumeControl> {
               container: true,
               excludeSemantics: true,
               slider: true,
-              label: 'مستوى الصوت',
-              textDirection: TextDirection.rtl,
+              label: _isEnglish ? 'Volume level' : 'مستوى الصوت',
+              textDirection: _isEnglish ? TextDirection.ltr : TextDirection.rtl,
               hint: unavailable,
               value: level == null ? null : _percentage(level),
               increasedValue: level != null && level < maxVolume

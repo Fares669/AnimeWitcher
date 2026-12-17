@@ -4,7 +4,10 @@ import 'dart:ui' show SemanticsAction;
 import 'package:animewitcher/features/player/presentation/player_controller.dart';
 import 'package:animewitcher/features/player/presentation/player_gesture_handler.dart';
 import 'package:animewitcher/features/player/presentation/widgets/player_control_components.dart';
+import 'package:animewitcher/features/player/presentation/widgets/player_ltr.dart';
+import 'package:animewitcher/features/player/presentation/widgets/player_osd_overlay.dart';
 import 'package:animewitcher/features/player/presentation/widgets/player_stream_widgets.dart';
+import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -66,6 +69,109 @@ void main() {
   }
 
   group('level journey', () => _registerVolumeTrackJourneys(mount, tapLevel));
+
+  Future<void> mountLocalized(
+    WidgetTester tester,
+    _DeviceVolume controller,
+    Locale locale,
+  ) async {
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [playerControllerProvider.overrideWith(() => controller)],
+        child: MaterialApp(
+          locale: locale,
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Scaffold(
+            body: PlayerLtr(
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  const Center(child: PlayerVolumeControl()),
+                  PlayerOSDVolumeOverlay(
+                    getDuration: () => Duration.zero,
+                    formatDuration: (_) => '',
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+  }
+
+  for (final (language, name, direction) in const [
+    ('en', 'Volume level', TextDirection.ltr),
+    ('ar', 'مستوى الصوت', TextDirection.rtl),
+  ]) {
+    testWidgets('desktop volume $language semantics keep the track LTR', (
+      tester,
+    ) async {
+      final controller = _DeviceVolume();
+      await mountLocalized(tester, controller, Locale(language));
+      final control = find.byType(PlayerVolumeControl);
+      expect(AppLocalizations.of(tester.element(control))?.localeName, language);
+      if (language == 'en') {
+        expect(find.semantics.byLabel('مستوى الصوت'), findsNothing);
+      }
+      final slider = find.semantics.byLabel(name);
+      expect(slider, findsOne);
+      final info = slider.evaluate().single.getSemanticsData();
+      expect(info.textDirection, direction);
+      expect(info.value, '20%');
+      expect(info.hasAction(SemanticsAction.increase), isTrue);
+      expect(
+        Directionality.of(tester.element(find.byTooltip('20%'))),
+        TextDirection.ltr,
+      );
+      tester.semantics.increase(slider);
+      await tester.pumpAndSettle();
+      expect(controller.writes, [.25]);
+      expect(slider.evaluate().single.getSemanticsData().value, '25%');
+    });
+  }
+
+  testWidgets('desktop volume English read failure uses the live toast', (
+    tester,
+  ) async {
+    final pendingRead = Completer<double>();
+    final controller = _DeviceVolume()..readGate = pendingRead;
+    await mountLocalized(tester, controller, const Locale('en'));
+    try {
+      pendingRead.completeError(StateError('Device read rejected'));
+      await tester.idle();
+      await tester.pump();
+      expect(find.text('تعذّر قراءة صوت الجهاز'), findsNothing);
+      expect(find.text("Couldn't read device volume"), findsOneWidget);
+      expect(controller.writes, isEmpty);
+      expect(tester.takeException(), isNull);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+    }
+  });
+
+  testWidgets('desktop volume English write failure restores the level', (
+    tester,
+  ) async {
+    final controller = _DeviceVolume()..fail = true;
+    await mountLocalized(tester, controller, const Locale('en'));
+    try {
+      await tapLevel(tester, .8);
+      await tester.idle();
+      await tester.pump();
+      expect(find.text('تعذّر تغيير صوت الجهاز'), findsNothing);
+      expect(find.text("Couldn't change device volume"), findsOneWidget);
+      expect(find.byTooltip('20%'), findsOneWidget);
+      expect(controller.writes, [closeTo(.8, .001)]);
+      expect(tester.takeException(), isNull);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+    }
+  });
 
   testWidgets('a pending native read cannot restore an invented volume', (
     tester,

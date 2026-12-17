@@ -25,7 +25,11 @@ class MangaReaderChapterPicker extends StatelessWidget {
     unicode: true,
   );
 
-  static String? _spokenName(String title, double? number) {
+  static String? _spokenName(
+    String title,
+    double? number, {
+    required bool english,
+  }) {
     if (number == null || !number.isFinite) return null;
     final trimmed = title.trim();
     final match = _numberedTitle.firstMatch(trimmed);
@@ -39,13 +43,14 @@ class MangaReaderChapterPicker extends StatelessWidget {
       if (double.tryParse(written) == number) return null;
     }
     final label = number == number.truncateToDouble() ? number.toInt() : number;
-    return 'الفصل $label، $title';
+    return english ? 'Chapter $label, $title' : 'الفصل $label، $title';
   }
 
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     final route = ModalRoute.of(context);
+    final l10n = AppLocalizations.of(context);
     final selectedBackground = colors.primary.withValues(alpha: 0.13);
 
     Widget row(int i) {
@@ -61,7 +66,14 @@ class MangaReaderChapterPicker extends StatelessWidget {
           borderRadius: BorderRadius.all(Radius.circular(12)),
         ),
         trailing: selected ? const Icon(Icons.menu_book_rounded) : null,
-        title: Text(title, semanticsLabel: _spokenName(title, chapter.number)),
+        title: Text(
+          title,
+          semanticsLabel: _spokenName(
+            title,
+            chapter.number,
+            english: l10n?.localeName == 'en',
+          ),
+        ),
         onTap: () {
           // A second activation during dismissal must not pop the reader
           // below this sheet (or another route placed above it).
@@ -77,7 +89,7 @@ class MangaReaderChapterPicker extends StatelessWidget {
       child: Padding(
         padding: const EdgeInsetsDirectional.fromSTEB(16, 0, 16, 8),
         child: Text(
-          AppLocalizations.of(context)?.chapters ?? 'الفصول',
+          l10n?.chapters ?? 'الفصول',
           style: Theme.of(context).textTheme.titleMedium,
         ),
       ),

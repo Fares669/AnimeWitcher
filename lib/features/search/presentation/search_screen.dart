@@ -1110,6 +1110,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
           state.characters,
           loadingMore: state.isLoadingMore,
           bottomPadding: state.hasMore ? 10 : 100,
+          firstCardFocusNode: _firstResultFocusNode,
         ),
         if (state.hasMore) ...[
           _buildResultsContinuation(state),
@@ -1448,6 +1449,9 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
           state.characters,
           loadingMore: false,
           maxResults: limit,
+          firstCardFocusNode: state.results.isEmpty
+              ? _firstResultFocusNode
+              : null,
         ),
       ],
       const SliverToBoxAdapter(child: SizedBox(height: 100)),
@@ -1525,6 +1529,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     required bool loadingMore,
     int? maxResults,
     double bottomPadding = 100,
+    FocusNode? firstCardFocusNode,
   }) {
     final length = characters.length;
     final itemCount = maxResults == null || maxResults >= length
@@ -1563,8 +1568,10 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
             }
             final character = characters[index];
             final characterId = character.id?.trim() ?? '';
-            return CharacterPosterCard(
+            final entryFocus = index == 0 ? firstCardFocusNode : null;
+            final card = CharacterPosterCard(
               key: ValueKey('search-character-$characterId'),
+              focusNode: entryFocus,
               character: AnimeWitcherCharacterHit(
                 id: characterId,
                 name: character.name,
@@ -1584,6 +1591,19 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                         ),
                       );
                     },
+            );
+            if (entryFocus == null) return card;
+            // The card owns its activation keys; only the Search entry card
+            // needs a shortcut back to the query field.
+            return CallbackShortcuts(
+              key: ValueKey(('character-keyboard-entry', characterId)),
+              bindings: {
+                const SingleActivator(
+                  LogicalKeyboardKey.arrowUp,
+                  includeRepeats: false,
+                ): _requestSearchFocus,
+              },
+              child: card,
             );
           },
           childCount:

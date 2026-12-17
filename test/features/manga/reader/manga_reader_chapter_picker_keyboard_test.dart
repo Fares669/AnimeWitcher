@@ -36,6 +36,7 @@ class _ReaderModal {
     int current = 4,
     bool light = true,
     bool fromKeyboard = false,
+    Locale locale = const Locale('ar'),
     List<MangaChapter>? chapterRows,
   }) async {
     t.view.physicalSize = const Size(390, 844);
@@ -45,7 +46,7 @@ class _ReaderModal {
     await t.pumpWidget(
       MaterialApp(
         navigatorKey: navigator,
-        locale: const Locale('ar'),
+        locale: locale,
         localizationsDelegates: AppLocalizations.localizationsDelegates,
         supportedLocales: AppLocalizations.supportedLocales,
         theme: light
@@ -274,6 +275,57 @@ void main() {
       expect(find.byKey(_open), findsOneWidget);
     },
   );
+
+  testWidgets('announces duplicate chapter names in the app locale', (t) async {
+    const title = 'The Return';
+    const canonical = 'Chapter 11: Beginning';
+    final fixture = _ReaderModal();
+    await fixture.open(
+      t,
+      locale: const Locale('en'),
+      current: 0,
+      chapterRows: const [
+        MangaChapter(
+          id: 'current',
+          mangaId: 'fixture',
+          url: '',
+          name: canonical,
+          number: 11,
+        ),
+        MangaChapter(
+          id: 'twelve',
+          mangaId: 'fixture',
+          url: '',
+          name: title,
+          number: 12,
+        ),
+        MangaChapter(
+          id: 'extra',
+          mangaId: 'fixture',
+          url: '',
+          name: title,
+          number: 12.5,
+        ),
+      ],
+    );
+    final labels = t.semantics.simulatedAccessibilityTraversal().where((node) {
+      final data = node.getSemanticsData();
+      return data.hasAction(SemanticsAction.tap) &&
+          (data.label.contains(title) || data.label.contains(canonical));
+    });
+    expect(labels.map((node) => node.label), [
+      canonical,
+      'Chapter 12, $title',
+      'Chapter 12.5, $title',
+    ]);
+    expect(find.text(title).hitTestable(), findsNWidgets(2));
+    final target = labels.singleWhere(
+      (node) => node.label == 'Chapter 12.5, $title',
+    );
+    target.owner!.performAction(target.id, SemanticsAction.tap);
+    await t.pumpAndSettle();
+    expect(fixture.results.single?.id, 'extra');
+  });
 
   testWidgets(
     'R10K-056 a digit in a volume title cannot hide the precise chapter action',

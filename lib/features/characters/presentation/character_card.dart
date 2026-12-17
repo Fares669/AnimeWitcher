@@ -13,6 +13,7 @@ class CharacterPosterCard extends StatelessWidget {
     this.heroTag,
     this.heroEnabled = true,
     this.isInteractive = true,
+    this.focusNode,
   });
 
   final AnimeWitcherCharacterHit character;
@@ -20,6 +21,7 @@ class CharacterPosterCard extends StatelessWidget {
   final String? heroTag;
   final bool heroEnabled;
   final bool isInteractive;
+  final FocusNode? focusNode;
 
   @override
   Widget build(BuildContext context) {
@@ -106,6 +108,7 @@ class CharacterPosterCard extends StatelessWidget {
         ? CardsWrapper(
             key: ValueKey(('character', character.id)),
             onTap: onTap,
+            focusNode: focusNode,
             borderRadius: BorderRadius.circular(
               MultimediaCardLayout.posterRadius,
             ),
