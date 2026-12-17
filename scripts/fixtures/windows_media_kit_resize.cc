@@ -18,6 +18,10 @@ struct ID3D11Texture2D { int pixel = 0; };
 namespace Microsoft::WRL {
 template<class T> struct ComPtr : std::shared_ptr<T> {
   using std::shared_ptr<T>::shared_ptr;
+  // Model WRL's overloaded operator&: it returns a COM out-parameter
+  // proxy, not the address of the owning ComPtr accepted by the callback.
+  struct ComPtrRef {};
+  ComPtrRef operator&() { return {}; }
   void Reset() { this->reset(); }
 };
 }

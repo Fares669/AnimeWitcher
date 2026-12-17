@@ -33,15 +33,16 @@
 
 --- a/video_output.cc
 +++ b/video_output.cc
-@@ -9,6 +9,7 @@
+@@ -9,6 +9,8 @@
  #include "video_output.h"
 
  #include <algorithm>
 +#include <limits>
++#include <memory>
 
  // Limit the frame size to 1080p in software rendering.
  // This is for performance reasons & to avoid allocating too much memory.
-@@ -82,9 +83,9 @@
+@@ -82,9 +84,9 @@
      }
      if (!is_hardware_acceleration_enabled) {
        std::cout << "media_kit: VideoOutput: Using S/W rendering." << std::endl;
@@ -54,7 +55,7 @@
        Resize(width_.value_or(1), height_.value_or(1));
        mpv_render_param params[] = {
            {MPV_RENDER_PARAM_API_TYPE, MPV_RENDER_API_TYPE_SW},
-@@ -103,110 +104,119 @@
+@@ -103,110 +105,119 @@
              reinterpret_cast<void*>(this));
        }
      }
@@ -245,7 +246,7 @@
      if (width.has_value()) {
        // H/W
        if (surface_manager_ != nullptr) {
-@@ -235,132 +245,105 @@
+@@ -235,132 +246,105 @@
      } else {
        height_ = std::nullopt;
      }
@@ -393,7 +394,7 @@
 +              result.width = result.visible_width = static_cast<size_t>(published_width_);
 +              result.height = result.visible_height = static_cast<size_t>(published_height_);
 +              result.format = kFlutterDesktopPixelFormatBGRA8888;
-+              result.release_context = &lease;
++              result.release_context = std::addressof(lease);
 +              result.release_callback = [](void* context) {
 +                static_cast<Microsoft::WRL::ComPtr<ID3D11Texture2D>*>(context)
 +                    ->Reset();
