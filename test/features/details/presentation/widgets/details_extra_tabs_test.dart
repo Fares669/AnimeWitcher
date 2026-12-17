@@ -187,6 +187,85 @@ class _RenderSectionProbe extends RenderProxyBox {
 
 void main() {
   testWidgets(
+    'enlarged RTL tabs keep full labels reachable on a narrow phone',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(320, 760));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.runAsync(
+        () => TestFonts.loadFamily('Readex Pro', const [
+          'assets/fonts/readex_pro/ReadexPro-Regular.ttf',
+          'assets/fonts/readex_pro/ReadexPro-Medium.ttf',
+        ]),
+      );
+      final visited = <int>[];
+      const shot = ValueKey('details-extra-large-tabs-shot');
+      await tester.pumpWidget(
+        _app(
+          Builder(
+            builder: (context) {
+              final theme = Theme.of(context);
+              return Theme(
+                data: theme.copyWith(
+                  textTheme: theme.textTheme.apply(fontFamily: 'Readex Pro'),
+                ),
+                child: MediaQuery(
+                  data: MediaQuery.of(context)
+                      .copyWith(textScaler: const TextScaler.linear(3)),
+                  child: RepaintBoundary(
+                    key: shot,
+                    child: DetailsExtraTabs(
+                      similar: const AsyncData([]),
+                      related: const AsyncData([]),
+                      relatedHasMore: false,
+                      cast: const AsyncData([]),
+                      onTabBecameVisible: visited.add,
+                      onAnimeTap: (_) {},
+                      onCharacterTap: (_) {},
+                    ),
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await _writeShot(tester, 'details-extra-tabs-large-rtl.png', shot);
+      final tabBar = find.byType(TabBar);
+      final strip = tester.getRect(tabBar);
+      for (final (label, index) in const [
+        (animeWitcherSimilarTabLabel, detailsExtraSimilarTabIndex),
+        (animeWitcherRelatedTabLabel, detailsExtraRelatedTabIndex),
+        (animeWitcherCharactersTabLabel, detailsExtraCharactersTabIndex),
+      ]) {
+        final title = find.text(label);
+        expect(
+          tester.renderObject<RenderParagraph>(title).didExceedMaxLines,
+          isFalse,
+          reason: 'Tab label "$label" must not be ellipsized',
+        );
+        await tester.ensureVisible(title);
+        await tester.pumpAndSettle();
+        final bounds = tester.getRect(title);
+        expect(bounds.left, greaterThanOrEqualTo(strip.left - 1));
+        expect(bounds.right, lessThanOrEqualTo(strip.right + 1));
+        expect(title.hitTestable(), findsOneWidget);
+        await tester.tap(title);
+        await tester.pumpAndSettle();
+        expect(tester.widget<TabBar>(tabBar).controller!.index, index);
+      }
+      expect(tester.widget<TabBar>(tabBar).isScrollable, isTrue);
+      expect(strip.height, greaterThan(56));
+      expect(visited, [
+        detailsExtraSimilarTabIndex,
+        detailsExtraRelatedTabIndex,
+        detailsExtraCharactersTabIndex,
+      ]);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
     'sliding extra tabs leaves the surrounding details section idle',
     (tester) async {
       await tester.binding.setSurfaceSize(const Size(390, 920));
@@ -215,6 +294,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      expect(tester.widget<TabBar>(find.byType(TabBar)).isScrollable, isFalse);
       final controller = tester.widget<TabBar>(find.byType(TabBar)).controller!;
       final section = tester.renderObject<_RenderSectionProbe>(
         find.byType(_SectionProbe),

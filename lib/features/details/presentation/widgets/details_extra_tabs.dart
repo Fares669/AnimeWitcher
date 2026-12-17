@@ -274,6 +274,10 @@ class _DetailsExtraTabsState extends State<DetailsExtraTabs>
 
   @override
   Widget build(BuildContext context) {
+    // At accessibility text sizes, forcing three equal slots hides the
+    // Arabic labels behind ellipses and the normal 46dp header is too short.
+    // Let tabs size to their labels instead of scaling the text back down.
+    final largeLabels = MediaQuery.textScalerOf(context).scale(14) > 20;
     return LayoutBuilder(
       builder: (context, constraints) {
         final padding = widget.contentPadding.resolve(
@@ -312,20 +316,27 @@ class _DetailsExtraTabsState extends State<DetailsExtraTabs>
             children: [
               FilterStyleTabBar(
                 controller: _tabController,
-                isScrollable: false,
+                isScrollable: largeLabels,
                 isolateFixedStrip: true,
                 padding: EdgeInsets.zero,
                 onTap: _notifyTab,
                 tabs: [
-                  const FilterStyleTab(label: animeWitcherSimilarTabLabel),
+                  FilterStyleTab(
+                    label: animeWitcherSimilarTabLabel,
+                    fitLabelHeight: largeLabels,
+                  ),
                   FilterStyleTab(
                     label: appText(
                       context,
                       english: 'Related works',
                       arabic: animeWitcherRelatedTabLabel,
                     ),
+                    fitLabelHeight: largeLabels,
                   ),
-                  const FilterStyleTab(label: animeWitcherCharactersTabLabel),
+                  FilterStyleTab(
+                    label: animeWitcherCharactersTabLabel,
+                    fitLabelHeight: largeLabels,
+                  ),
                 ],
               ),
               const SizedBox(height: 16),
