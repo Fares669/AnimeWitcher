@@ -12,6 +12,7 @@ import 'package:animewitcher/core/storage/secure_token_storage.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/features/comments/presentation/animewitcher_replies_screen.dart';
 import 'package:animewitcher/features/comments/presentation/widgets/animewitcher_comment_sort_control.dart';
+import 'package:animewitcher/features/comments/presentation/widgets/comment_list_skeleton.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
@@ -253,7 +254,8 @@ void main() {
       final account = _Account(pageCount: 6);
       await _mount(tester, account);
       expect(find.text(_skeleton), findsOneWidget);
-      expect(find.byType(CircularProgressIndicator), findsOneWidget);
+      expect(find.byType(CircularProgressIndicator), findsNothing);
+      expect(find.byType(CommentListSkeleton), findsOneWidget);
       await _pixels(tester, 'loading');
 
       account.probe.reset();

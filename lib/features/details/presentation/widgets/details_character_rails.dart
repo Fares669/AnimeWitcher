@@ -10,6 +10,7 @@ import 'details_poster_grid.dart';
 
 const double detailsCharacterRailRowHeight = 198;
 const double detailsCharacterRailCardWidth = 110;
+const double detailsCharacterRailCardSpacing = 12;
 const double detailsCharacterRailTitleVerticalPadding = 8;
 const double detailsCharacterRailSectionGap = 18;
 
@@ -281,7 +282,7 @@ class _CharacterRoleRailState extends State<_CharacterRoleRail> {
     final visibleCount = widget.characters.length;
     const cardWidth = detailsCharacterRailCardWidth;
     const rowHeight = detailsCharacterRailRowHeight;
-    const cardStride = cardWidth + 12;
+    const cardStride = cardWidth + detailsCharacterRailCardSpacing;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -313,7 +314,8 @@ class _CharacterRoleRailState extends State<_CharacterRoleRail> {
               // cards warm instead of decoding both complete rails on open.
               cacheExtent: 3 * cardStride,
               padding: EdgeInsets.zero,
-              separatorBuilder: (_, _) => const SizedBox(width: 12),
+              separatorBuilder: (_, _) =>
+                  const SizedBox(width: detailsCharacterRailCardSpacing),
               itemCount: visibleCount + (showMore ? 1 : 0),
               itemBuilder: (context, index) {
                 if (showMore && index >= visibleCount) {

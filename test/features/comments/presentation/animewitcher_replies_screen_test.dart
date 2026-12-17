@@ -13,14 +13,18 @@ import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/core/theme/app_theme.dart';
 import 'package:animewitcher/features/comments/presentation/animewitcher_comments_screen.dart';
 import 'package:animewitcher/features/comments/presentation/animewitcher_replies_screen.dart';
+import 'package:animewitcher/features/comments/presentation/widgets/comment_list_skeleton.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
+import 'package:animewitcher/shared/widgets/shimmer_placeholder.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-import '../../../support/test_fonts.dart';
+import '../../../support/comment_skeleton_actions.dart';
 import '../../../support/debug_shots.dart';
+import '../../../support/test_fonts.dart';
+import '../../home/presentation/discovery/phone_render.dart';
 
 class _FakeAccountService extends AnimeWitcherAccountService {
   _FakeAccountService({
@@ -40,6 +44,8 @@ class _FakeAccountService extends AnimeWitcherAccountService {
   int loadCommentsCalls = 0;
   int loadRepliesCalls = 0;
   AnimeWitcherCommentSort? lastRepliesSort;
+  Completer<AnimeWitcherCommentPage>? firstReplyPage;
+  Completer<AnimeWitcherCommentPage>? nextReplyPage;
   Completer<void>? publishing;
   String? lastPublishedText;
   String? lastPublishedUserTagId;
@@ -88,6 +94,8 @@ class _FakeAccountService extends AnimeWitcherAccountService {
   }) async {
     loadRepliesCalls += 1;
     lastRepliesSort = sort;
+    final pending = cursor == null ? firstReplyPage : nextReplyPage;
+    if (pending != null) return pending.future;
     return AnimeWitcherCommentPage(
       items: replies,
       cursor: null,
@@ -166,6 +174,7 @@ Widget _app({
       ),
     ],
     child: MaterialApp(
+      debugShowCheckedModeBanner: false,
       locale: const Locale('ar'),
       localizationsDelegates: AppLocalizations.localizationsDelegates,
       supportedLocales: AppLocalizations.supportedLocales,
@@ -233,6 +242,155 @@ void main() {
     replies: 0,
     collection: parent.repliesCollectionPath,
   );
+
+  for (final fromNotification in [false, true]) {
+    final entry = fromNotification ? 'notification thread' : 'comments page';
+    testWidgets('Arabic replies from the $entry share loading placeholders', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(428, 926);
+      tester.view.devicePixelRatio = 1;
+      tester.view.padding = const FakeViewPadding(top: 47, bottom: 34);
+      tester.view.viewPadding = tester.view.padding;
+      addTearDown(tester.view.reset);
+      await useDiscoveryFonts(tester);
+      final service = _FakeAccountService(comments: [parent], replies: [])
+        ..firstReplyPage = Completer<AnimeWitcherCommentPage>()
+        ..nextReplyPage = Completer<AnimeWitcherCommentPage>();
+      await tester.pumpWidget(
+        RepaintBoundary(
+          key: phoneRegion,
+          child: _app(
+            service: service,
+            theme: AppTheme.createPaletteTheme(AppTheme.oceanPalette),
+            home: fromNotification
+                ? AnimeWitcherRepliesScreen(
+                    parentComment: parent,
+                    showParent: true,
+                  )
+                : const AnimeWitcherCommentsScreen(target: _target),
+          ),
+        ),
+      );
+      await tester.pump();
+      if (!fromNotification) {
+        await tester.tap(find.byTooltip('الردود').hitTestable());
+        await tester.pump();
+      }
+      await tester.pump(const Duration(milliseconds: 540));
+      await tester.pump();
+      expect(service.loadRepliesCalls, 1);
+      expect(find.byType(AnimeWitcherRepliesScreen), findsOneWidget);
+      expect(find.text('الردود'), findsOneWidget);
+      expect(find.byType(CircularProgressIndicator), findsNothing);
+      expect(find.bySemanticsLabel('جارٍ التحميل...'), findsOneWidget);
+      expect(
+        tester
+            .widget<CommentListSkeleton>(find.byType(CommentListSkeleton))
+            .footer,
+        fromNotification,
+      );
+      final skeletons = find.byType(ShimmerPlaceholder);
+      expect(skeletons.evaluate().length, greaterThanOrEqualTo(2));
+      final actions = expectCircularSkeletonActionPairs(
+        tester,
+        skeletons.first,
+      );
+      final mask = tester.getRect(skeletons.first);
+      expect(actions.first.left, closeTo(mask.left, .1));
+      expect(actions.last.center.dy, greaterThan(mask.center.dy));
+      expect(
+        tester.getTopLeft(skeletons.first).dy,
+        greaterThan(tester.getBottomLeft(find.text('الردود')).dy),
+      );
+      expect(
+        find.text(parent.text).hitTestable(),
+        fromNotification ? findsOneWidget : findsNothing,
+      );
+      if (fromNotification) {
+        expect(
+          tester.getTopLeft(skeletons.first).dy,
+          greaterThan(tester.getBottomLeft(find.text(parent.text)).dy),
+        );
+      }
+      expect(find.byType(TextField).hitTestable(), findsOneWidget);
+      expect(find.byTooltip('رد').hitTestable(), findsNothing);
+      expect(find.byTooltip('إعجاب').hitTestable(), findsNothing);
+      await captureDiscovery(
+        tester,
+        fromNotification ? 'replies-notification-skeleton' : 'replies-skeleton',
+      );
+
+      await tester.enterText(
+        find.byType(TextField).hitTestable(),
+        'رد قيد الكتابة',
+      );
+      service.firstReplyPage!.complete(
+        AnimeWitcherCommentPage(
+          items: [
+            for (var i = 0; i < 10; i++)
+              _comment(
+                id: 'list-$i',
+                userId: 'other',
+                userName: 'قارئ',
+                text: 'رد محفوظ $i',
+                replies: 0,
+                collection: parent.repliesCollectionPath,
+              ),
+          ],
+          cursor: const FirestoreDocument(
+            id: 'page-1',
+            path: 'offline/page-1',
+            fields: {},
+          ),
+          hasMore: true,
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(CommentListSkeleton), findsNothing);
+      expect(find.text('رد محفوظ 0').hitTestable(), findsOneWidget);
+      expect(find.byTooltip('إعجاب').hitTestable(), findsWidgets);
+      expect(
+        tester
+            .widget<TextField>(find.byType(TextField).hitTestable())
+            .controller!
+            .text,
+        'رد قيد الكتابة',
+      );
+
+      final list = tester.widget<ListView>(find.byType(ListView));
+      final scroll = list.controller!;
+      for (var i = 0; i < 4; i++) {
+        scroll.jumpTo(scroll.position.maxScrollExtent);
+        await tester.pump();
+        if (find.byType(CommentListSkeleton).evaluate().isNotEmpty) break;
+      }
+      expect(service.loadRepliesCalls, 2);
+      expect(
+        tester
+            .widget<CommentListSkeleton>(find.byType(CommentListSkeleton))
+            .footer,
+        isTrue,
+      );
+      expect(find.text('رد محفوظ 9').hitTestable(), findsOneWidget);
+      expect(find.byType(CircularProgressIndicator), findsNothing);
+      expectCircularSkeletonActionPairs(tester, skeletons.first);
+
+      service.nextReplyPage!.complete(
+        AnimeWitcherCommentPage(
+          items: [otherReply],
+          cursor: null,
+          hasMore: false,
+        ),
+      );
+      await tester.pumpAndSettle();
+      scroll.jumpTo(scroll.position.maxScrollExtent);
+      await tester.pumpAndSettle();
+      expect(find.byType(CommentListSkeleton), findsNothing);
+      expect(find.text(otherReply.text).hitTestable(), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+  }
 
   testWidgets('C022 a new reply survives completion of its predecessor', (
     tester,

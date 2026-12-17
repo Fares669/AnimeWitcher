@@ -15,6 +15,8 @@ import 'package:animewitcher/core/storage/library_category.dart';
 import 'package:animewitcher/core/storage/secure_token_storage.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/core/storage/settings_repository.dart';
+import 'package:animewitcher/core/theme/app_theme.dart';
+import 'package:animewitcher/features/comments/presentation/widgets/comment_list_skeleton.dart';
 import 'package:animewitcher/features/details/presentation/details_controller.dart';
 import 'package:animewitcher/features/details/presentation/details_screen.dart';
 import 'package:animewitcher/features/details/presentation/widgets/next_airing_chip.dart';
@@ -33,6 +35,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import '../../../support/arabic_surface_capture.dart';
 import '../../../support/memory_storage_service.dart';
 import '../../../support/details_hero_controls.dart';
 
@@ -655,6 +658,98 @@ void main() {
     await tester.pumpAndSettle();
     expect(account.loads, hasLength(pages));
     expect(counts, [6, 6, 6, 6], reason: 'Review row builds per page');
+  });
+
+  testWidgets('Arabic phone Details swaps review placeholders for real rows', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(428, 926);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.runAsync(loadArabicSurfaceFonts);
+    final storage = _Storage();
+    final account = _ReviewsAccount(storage);
+    final item = MultimediaItem(
+      title: 'مغامرة الاختبار',
+      url: 'https://animewitcher.com/watch/anime',
+      posterUrl: '',
+      contentType: MultimediaContentType.anime,
+    );
+    const phone = ValueKey('details-review-preview-phone');
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          storageServiceProvider.overrideWithValue(storage),
+          animeWitcherAccountServiceProvider.overrideWithValue(account),
+          libraryProvider.overrideWith(_EmptyLibrary.new),
+          detailsControllerProvider(item.url)
+              .overrideWith(() => _NoEpisodeDetailsController(item)),
+        ],
+        child: RepaintBoundary(
+          key: phone,
+          child: MaterialApp(
+            debugShowCheckedModeBanner: false,
+            locale: const Locale('ar'),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            theme: AppTheme.createPaletteTheme(AppTheme.oceanPalette)
+                .copyWith(platform: TargetPlatform.iOS),
+            home: DetailsScreen(item: item),
+          ),
+        ),
+      ),
+    );
+    final preview = find.byKey(kDetailsCommentsPreviewKey);
+    final scroll = find.byType(Scrollable).first;
+    await tester.pump(const Duration(milliseconds: 400));
+    if (account.requests.isEmpty) {
+      final position = tester.state<ScrollableState>(scroll).position;
+      position.jumpTo(position.maxScrollExtent);
+      await tester.pump();
+      await tester.pump();
+    }
+    expect(account.requests, hasLength(1));
+    final sectionTitle = find.text('المراجعات');
+    expect(sectionTitle, findsOneWidget);
+    await tester.ensureVisible(sectionTitle);
+    await tester.pump(const Duration(milliseconds: 440));
+    final skeleton = find.descendant(
+      of: preview,
+      matching: find.byType(CommentListSkeleton),
+    );
+    expect(skeleton.hitTestable(), findsOneWidget);
+    expect(find.text('عرض الكل').hitTestable(), findsWidgets);
+    await captureArabicSurface(tester, phone, 'details-reviews-loading-ar');
+    account.requests.single.complete(
+      AnimeWitcherCommentPage(
+        items: [
+          for (final (id, name, review) in [
+            ('1', 'نور', 'القصة ممتعة والرسم جميل.'),
+            ('2', 'سارة', 'أعجبتني الشخصيات وتطوّر القصة.'),
+            ('3', 'ليث', 'الموسيقى مناسبة للمشاهد.'),
+          ])
+            AnimeWitcherComment(
+              id: id,
+              path: 'anime_list/anime/reviews/$id',
+              text: review,
+              userId: 'fixture-$id',
+              userName: name,
+              likes: 0,
+              replies: 0,
+              spoiler: false,
+            ),
+        ],
+        cursor: null,
+        hasMore: false,
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(skeleton, findsNothing);
+    expect(find.text('القصة ممتعة والرسم جميل.'), findsOneWidget);
+    await tester.ensureVisible(sectionTitle);
+    await tester.pump();
+    await captureArabicSurface(tester, phone, 'details-reviews-ready-ar');
+    expect(tester.takeException(), isNull);
   });
 
   for (final scenario in ['external', 'standalone', 'sequel']) {

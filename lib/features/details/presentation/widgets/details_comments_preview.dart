@@ -24,6 +24,7 @@ import '../../../../core/utils/responsive_breakpoints.dart';
 import '../../../comments/presentation/anime3rb_comments_screen.dart';
 import '../../../comments/presentation/animewitcher_comments_screen.dart';
 import '../../../comments/presentation/animewitcher_replies_screen.dart';
+import '../../../comments/presentation/widgets/comment_list_skeleton.dart';
 import '../../../home/presentation/widgets/home_section_header.dart';
 
 const Key kDetailsCommentsPreviewKey = Key('details-comments-preview');
@@ -198,7 +199,7 @@ class _DetailsCommentsPreviewState
   bool _accepts(int generation) => mounted && _requestGeneration == generation;
 
   void _retry() {
-    // The failed frame can receive two taps before the spinner is painted.
+    // The failed frame can receive two taps before the skeleton is painted.
     if (!_active || !_loadFailed || _loading) return;
     unawaited(_load());
   }
@@ -380,12 +381,11 @@ class _DetailsCommentsPreviewState
     } else if (_reviews.isNotEmpty) {
       notice = null;
     } else if (_loading) {
-      notice = const Padding(
-        padding: EdgeInsets.symmetric(vertical: 24),
-        child: Center(
-          child: CircularProgressIndicator(
-            semanticsLabel: 'جارٍ تحميل المراجعات',
-          ),
+      notice = CommentListSkeleton.reviewPreview(
+        loadingLabel: appText(
+          context,
+          english: 'Loading reviews',
+          arabic: 'جارٍ تحميل المراجعات',
         ),
       );
     } else if (_loadFailed) {
@@ -415,12 +415,12 @@ class _DetailsCommentsPreviewState
       _loadFailed,
       _loadMoreFailed,
     )) {
-      (true, _, _) => const Padding(
-        padding: EdgeInsets.symmetric(vertical: 16),
-        child: Center(
-          child: CircularProgressIndicator(
-            semanticsLabel: 'جارٍ تحميل المزيد من المراجعات',
-          ),
+      (true, _, _) => CommentListSkeleton.reviewPreview(
+        footer: true,
+        loadingLabel: appText(
+          context,
+          english: 'Loading more reviews',
+          arabic: 'جارٍ تحميل المزيد من المراجعات',
         ),
       ),
       (_, true, _) => _PreviewNotice(
@@ -503,7 +503,10 @@ class _CommentRow extends StatelessWidget {
           child: LayoutBuilder(
             builder: (context, constraints) {
               final scaled = MediaQuery.textScalerOf(context).scale(14);
-              final stack = constraints.maxWidth < 250 * scaled / 14;
+              final stack = stackReviewPreviewTallies(
+                constraints.maxWidth,
+                scaled,
+              );
               final tallies = Wrap(
                 spacing: 14,
                 runSpacing: 4,

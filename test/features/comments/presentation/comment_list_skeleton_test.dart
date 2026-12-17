@@ -17,6 +17,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shimmer/shimmer.dart';
 
+import '../../../support/comment_skeleton_actions.dart';
 import '../../home/presentation/discovery/phone_render.dart';
 
 class _SignedIn extends AnimeWitcherAccountController {
@@ -137,6 +138,9 @@ void main() {
             .map((e) => t.getRect(find.byWidget(e.widget)))
             .toList();
         expect(bounds.length, greaterThanOrEqualTo(4));
+        final actions = expectCircularSkeletonActionPairs(t, masks.first);
+        expect(actions.first.left, closeTo(bounds.first.left, .1));
+        expect(actions.last.center.dy, greaterThan(bounds.first.center.dy));
         expect(
           bounds.map((rect) => rect.height).toSet().length,
           greaterThan(1),
@@ -221,7 +225,9 @@ void main() {
               .footer,
           isTrue,
         );
-        expect(find.byType(ShimmerPlaceholder), findsNWidgets(2));
+        final masks = find.byType(ShimmerPlaceholder);
+        expect(masks, findsNWidgets(2));
+        expectCircularSkeletonActionPairs(t, masks.first);
         expect(find.byType(CircularProgressIndicator), findsNothing);
         service.more.complete(
           AnimeWitcherCommentPage(
@@ -239,6 +245,26 @@ void main() {
       });
     }
   }
+
+  testWidgets('Anime3rb keeps its extra action even in a narrow skeleton', (
+    t,
+  ) async {
+    await t.pumpWidget(
+      MaterialApp(
+        home: Align(
+          child: SizedBox(
+            width: 74,
+            child: CommentListSkeleton.footer(showDownvote: true),
+          ),
+        ),
+      ),
+    );
+    final masks = find.byType(ShimmerPlaceholder);
+    expect(masks, findsNWidgets(2));
+    final actions = expectCircularSkeletonActionPairs(t, masks.first, pairs: 3);
+    expect(actions[1].width, lessThan(15));
+    expect(t.takeException(), isNull);
+  });
 
   testWidgets(
     'one through six half-lines remain stable as theme and motion change',
@@ -281,8 +307,8 @@ void main() {
             .computeMetrics()
             .map((metric) => metric.extractPath(0, metric.length).getBounds())
             .toList();
-        // Exclude the avatar/name/time and the two reaction indicators.
-        final lines = contours.sublist(3, contours.length - 2);
+        // Exclude the avatar/name/time and the four count/icon circles.
+        final lines = contours.sublist(3, contours.length - 4);
         for (final line in lines) {
           expect(line.right, closeTo(size.width, 0.1));
           expect(

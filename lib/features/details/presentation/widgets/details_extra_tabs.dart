@@ -6,9 +6,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../core/account/animewitcher_character_models.dart';
 import '../../../../core/domain/entity/multimedia_item.dart';
 import '../../../../core/utils/localized_text.dart';
-import '../../../../shared/widgets/loading_indicator.dart';
 import '../../../../shared/widgets/underline_segment_tabs.dart';
 import 'details_character_rails.dart';
+import 'details_extra_tab_skeleton.dart';
 import 'details_poster_grid.dart';
 import 'details_section_visibility.dart';
 
@@ -67,10 +67,6 @@ class _DetailsExtraTabsState extends State<DetailsExtraTabs>
     with SingleTickerProviderStateMixin {
   late final TabController _tabController;
   final Set<int> _visited = <int>{};
-  // The provider initially reports loading even while its first fetch
-  // is deliberately deferred. Start idle until visibility is confirmed so an
-  // offscreen section never spins a ticker on frame 0.
-  final _similarTicker = ValueNotifier(false);
   bool _similarCheckQueued = false;
   ScrollPosition? _scrollPosition;
   ({List<Actor> cast, bool main, bool supporting})? _characterRoles;
@@ -123,7 +119,8 @@ class _DetailsExtraTabsState extends State<DetailsExtraTabs>
   @override
   void didUpdateWidget(covariant DetailsExtraTabs oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (!_similarTicker.value && widget.similar.isLoading) {
+    if (widget.similar.isLoading &&
+        !_visited.contains(detailsExtraSimilarTabIndex)) {
       _queueSimilarCheck();
     }
     if (!identical(oldWidget.cast.asData?.value, widget.cast.asData?.value)) {
@@ -137,7 +134,6 @@ class _DetailsExtraTabsState extends State<DetailsExtraTabs>
       PaintingBinding.instance.systemFonts.removeListener(_handleFontChange);
     }
     _scrollPosition?.removeListener(_handleScroll);
-    _similarTicker.dispose();
     _tabController
       ..removeListener(_handleTabTick)
       ..dispose();
@@ -167,16 +163,20 @@ class _DetailsExtraTabsState extends State<DetailsExtraTabs>
   void _notifySimilarIfOnScreen() {
     if (_visited.contains(detailsExtraSimilarTabIndex)) return;
     if (_tabController.index != detailsExtraSimilarTabIndex) return;
-    if (!detailsSectionIsOnScreen(context)) {
-      _similarTicker.value = false;
-      return;
-    }
+    if (!detailsSectionIsOnScreen(context)) return;
     _notifyTab(detailsExtraSimilarTabIndex);
   }
 
   void _notifyTab(int index) {
     if (!_visited.add(index)) return;
-    if (index == detailsExtraSimilarTabIndex) _similarTicker.value = true;
+    // A deferred provider starts in AsyncLoading even before it is asked for
+    // data. Announce and render its skeleton only after the tab is visited.
+    final loading = switch (index) {
+      detailsExtraRelatedTabIndex => widget.related.isLoading,
+      detailsExtraCharactersTabIndex => widget.cast.isLoading,
+      _ => widget.similar.isLoading,
+    };
+    if (loading && mounted) setState(() {});
     widget.onTabBecameVisible(index);
   }
 
@@ -187,29 +187,36 @@ class _DetailsExtraTabsState extends State<DetailsExtraTabs>
     double gridHeight, {
     required double maxWidth,
   }) {
-    final cast = widget.cast.asData?.value;
-    if (cast == null || cast.isEmpty) return gridHeight;
-    // A sequence containing only one role may be long. Classify the
-    // published cast once, independently of layout changes.
-    var roles = _characterRoles;
-    if (roles == null || !identical(roles.cast, cast)) {
-      var main = false;
-      var supporting = false;
-      for (final actor in cast) {
-        if (DetailsCharacterRails.isMainCast(actor)) {
-          main = true;
-        } else {
-          supporting = true;
+    final isPending =
+        widget.cast.isLoading &&
+        _visited.contains(detailsExtraCharactersTabIndex);
+    var main = isPending;
+    var supporting = isPending;
+    if (!isPending) {
+      final cast = widget.cast.asData?.value;
+      if (cast == null || cast.isEmpty) return gridHeight;
+      // A sequence containing only one role may be long. Classify the
+      // published cast once, independently of layout changes.
+      final roles = _characterRoles;
+      if (roles != null && identical(roles.cast, cast)) {
+        main = roles.main;
+        supporting = roles.supporting;
+      } else {
+        for (final actor in cast) {
+          if (DetailsCharacterRails.isMainCast(actor)) {
+            main = true;
+          } else {
+            supporting = true;
+          }
+          if (main && supporting) break;
         }
-        if (main && supporting) break;
+        _characterRoles = (cast: cast, main: main, supporting: supporting);
       }
-      roles = (cast: cast, main: main, supporting: supporting);
-      _characterRoles = roles;
     }
     final cached = _characterHeight;
     if (cached != null &&
-        cached.main == roles.main &&
-        cached.supporting == roles.supporting &&
+        cached.main == main &&
+        cached.supporting == supporting &&
         cached.width == maxWidth) {
       return cached.height;
     }
@@ -219,13 +226,13 @@ class _DetailsExtraTabsState extends State<DetailsExtraTabs>
     // one measured height without re-reading text settings on each update.
     final height = detailsCharacterRailsHeight(
       this.context,
-      hasMain: roles.main,
-      hasSupporting: roles.supporting,
+      hasMain: main,
+      hasSupporting: supporting,
       maxWidth: maxWidth,
     );
     _characterHeight = (
-      main: roles.main,
-      supporting: roles.supporting,
+      main: main,
+      supporting: supporting,
       width: maxWidth,
       height: height,
     );
@@ -304,7 +311,9 @@ class _DetailsExtraTabsState extends State<DetailsExtraTabs>
                       children: [
                         _SimilarTab(
                           state: widget.similar,
-                          ticker: _similarTicker,
+                          visited: _visited.contains(
+                            detailsExtraSimilarTabIndex,
+                          ),
                           hasMore: widget.similarHasMore,
                           onItemTap: widget.onAnimeTap,
                           onShowMore: widget.onShowMoreSimilar,
@@ -312,6 +321,9 @@ class _DetailsExtraTabsState extends State<DetailsExtraTabs>
                         ),
                         _RelatedTab(
                           state: widget.related,
+                          visited: _visited.contains(
+                            detailsExtraRelatedTabIndex,
+                          ),
                           hasMore: widget.relatedHasMore,
                           current: widget.currentWork,
                           preview: widget.relatedPreview,
@@ -321,6 +333,9 @@ class _DetailsExtraTabsState extends State<DetailsExtraTabs>
                         ),
                         _CharactersTab(
                           state: widget.cast,
+                          visited: _visited.contains(
+                            detailsExtraCharactersTabIndex,
+                          ),
                           onCharacterTap: widget.onCharacterTap,
                           onShowMore: widget.onShowMoreCharacters,
                           onRetry: widget.onRetryCast,
@@ -359,7 +374,7 @@ class _NestedExtraTabPager extends StatelessWidget {
 class _SimilarTab extends StatelessWidget {
   const _SimilarTab({
     required this.state,
-    required this.ticker,
+    required this.visited,
     required this.hasMore,
     required this.onItemTap,
     this.onShowMore,
@@ -367,7 +382,7 @@ class _SimilarTab extends StatelessWidget {
   });
 
   final AsyncValue<List<MultimediaItem>> state;
-  final ValueNotifier<bool> ticker;
+  final bool visited;
   final bool hasMore;
   final void Function(MultimediaItem item) onItemTap;
   final VoidCallback? onShowMore;
@@ -376,12 +391,9 @@ class _SimilarTab extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (state.isLoading) {
-      return ValueListenableBuilder<bool>(
-        valueListenable: ticker,
-        builder: (_, enabled, child) =>
-            TickerMode(enabled: enabled, child: child!),
-        child: const _ExtraTabLoading(),
-      );
+      return visited
+          ? const DetailsPosterGridSkeleton(section: 'similar')
+          : const SizedBox.expand();
     }
     if (state.hasError) {
       final error = state.error;
@@ -414,6 +426,7 @@ class _SimilarTab extends StatelessWidget {
 class _RelatedTab extends StatelessWidget {
   const _RelatedTab({
     required this.state,
+    required this.visited,
     required this.hasMore,
     required this.current,
     required this.preview,
@@ -423,6 +436,7 @@ class _RelatedTab extends StatelessWidget {
   });
 
   final AsyncValue<List<MultimediaItem>> state;
+  final bool visited;
   final bool hasMore;
   final MultimediaItem? current;
   final ExtraTabGridPreview? preview;
@@ -432,7 +446,11 @@ class _RelatedTab extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (state.isLoading) return const _ExtraTabLoading();
+    if (state.isLoading) {
+      return visited
+          ? const DetailsPosterGridSkeleton(section: 'related')
+          : const SizedBox.expand();
+    }
     if (state.hasError) {
       return _ExtraTabMessage(
         message: appText(
@@ -473,19 +491,25 @@ class _RelatedTab extends StatelessWidget {
 class _CharactersTab extends StatelessWidget {
   const _CharactersTab({
     required this.state,
+    required this.visited,
     required this.onCharacterTap,
     this.onShowMore,
     this.onRetry,
   });
 
   final AsyncValue<List<Actor>> state;
+  final bool visited;
   final void Function(Actor actor) onCharacterTap;
   final void Function(String role)? onShowMore;
   final VoidCallback? onRetry;
 
   @override
   Widget build(BuildContext context) {
-    if (state.isLoading) return const _ExtraTabLoading();
+    if (state.isLoading) {
+      return visited
+          ? const DetailsCharacterRailsSkeleton()
+          : const SizedBox.expand();
+    }
     if (state.hasError) {
       return _ExtraTabMessage(
         message: animeWitcherCharactersDataEmptyMessage,
@@ -505,21 +529,6 @@ class _CharactersTab extends StatelessWidget {
         onCharacterTap: onCharacterTap,
         onShowMore: onShowMore,
       ),
-    );
-  }
-}
-
-class _ExtraTabLoading extends StatelessWidget {
-  const _ExtraTabLoading();
-
-  @override
-  Widget build(BuildContext context) {
-    // A spinner tick dirties its nearest LayoutBuilder. Give it a local
-    // build scope inside the pager's tightly constrained, isolated page
-    // instead of relaying every tick up to the whole details viewport.
-    return LayoutBuilder(
-      builder: (_, _) =>
-          const SizedBox.expand(child: Center(child: AppLoadingIndicator())),
     );
   }
 }

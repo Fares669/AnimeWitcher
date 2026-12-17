@@ -121,7 +121,8 @@ final class _Manager extends ExtensionManager {
 
 final class _Native extends AnimeWitcherNativeProvider {
   _Native(Dio dio, _Storage storage, _Catalog catalog)
-    : super(
+    : _catalog = catalog,
+      super(
         dio,
         SettingsRepository(storage),
         algoliaSearchApiKey: 'local-details-fixture',
@@ -129,7 +130,15 @@ final class _Native extends AnimeWitcherNativeProvider {
         resolveAnimeByMalIds: catalog.relatedHits,
       );
 
+  final _Catalog _catalog;
   int relatedCalls = 0;
+
+  @override
+  Future<List<Actor>> getCast(String url) {
+    final pending = _catalog.holdNextCast;
+    _catalog.holdNextCast = null;
+    return pending?.future ?? super.getCast(url);
+  }
 
   @override
   Future<List<MultimediaItem>?> getNativeFranchiseWorks(String url) {
@@ -220,6 +229,8 @@ final class _Catalog {
   int basicReads = 0;
   int relatedBatches = 0;
   Completer<void>? holdNextSimilar;
+  Completer<void>? holdNextFranchise;
+  Completer<List<Actor>>? holdNextCast;
 
   Future<List<Map<String, dynamic>>> relatedHits(Iterable<int> ids) async {
     relatedBatches++;
@@ -291,6 +302,9 @@ final class _Catalog {
           } else if (path.endsWith(':runQuery') &&
               '${options.data}'.contains('franchise_id')) {
             relatedBatches++;
+            final hold = holdNextFranchise;
+            holdNextFranchise = null;
+            if (hold != null) await hold.future;
             status = failFranchise ? 503 : 200;
             data = [for (final work in works) _record(work)];
           } else if (path.endsWith('/indexes/series_similar/query')) {
@@ -677,6 +691,91 @@ Future<void> _captureFranchise(WidgetTester tester, String name) async {
 }
 
 void main() {
+  testWidgets(
+    'Arabic Details previews pending catalog sections with inert skeletons',
+    (tester) async {
+      if (debugShotDirectory() != null) {
+        await tester.runAsync(loadArabicSurfaceFonts);
+      }
+      final similar = Completer<void>();
+      final related = Completer<void>();
+      final cast = Completer<List<Actor>>();
+      final catalog = _Catalog(works: _longWorks)
+        ..holdNextSimilar = similar
+        ..holdNextFranchise = related
+        ..holdNextCast = cast;
+      final (:native, opened: _) = await _openRealFranchise(tester, catalog);
+      final extras = find.byType(DetailsExtraTabs);
+      final label = find.text(animeWitcherSimilarTabLabel);
+      final view = find.byType(CustomScrollView).first;
+      for (var i = 0; i < 10 && label.hitTestable().evaluate().isEmpty; i++) {
+        await tester.drag(view, const Offset(0, -235));
+        await _settle(tester);
+      }
+      await _showTab(tester, animeWitcherSimilarTabLabel);
+
+      Finder part(String key) =>
+          find.descendant(of: extras, matching: find.byKey(ValueKey(key)));
+      void expectPendingGrid(String name) {
+        expect(part('$name-loading-grid'), findsOneWidget);
+        final right = part('$name-loading-0');
+        final left = part('$name-loading-2');
+        expect(
+          tester.getCenter(right).dx,
+          greaterThan(tester.getCenter(left).dx),
+        );
+        expect(part('$name-loading-5'), findsOneWidget);
+        expect(right.hitTestable(), findsNothing);
+        expect(part('$name-grid'), findsNothing);
+        expect(part('$name-more'), findsNothing);
+      }
+
+      expect(catalog.similarPosts, 1);
+      expectPendingGrid('similar');
+      await _captureFranchise(tester, 'details-loading-similar-ar');
+      similar.complete();
+      await _settle(tester);
+      expect(part('similar-loading-grid'), findsNothing);
+      expect(part('similar-grid'), findsOneWidget);
+
+      expect(native.relatedCalls, 0);
+      await _showTab(tester, animeWitcherRelatedTabLabel);
+      expect(native.relatedCalls, 1);
+      expectPendingGrid('related');
+      await _captureFranchise(tester, 'details-loading-related-ar');
+      related.complete();
+      await _settle(tester);
+      expect(part('related-loading-grid'), findsNothing);
+      expect(part('related-more'), findsOneWidget);
+
+      expect(catalog.holdNextCast, same(cast));
+      await _showTab(tester, animeWitcherCharactersTabLabel);
+      expect(catalog.holdNextCast, isNull);
+      final main = part('characters-loading-main');
+      final supporting = part('characters-loading-supporting');
+      expect(main, findsOneWidget);
+      expect(supporting, findsOneWidget);
+      expect(main.hitTestable(), findsNothing);
+      final spinner = find.descendant(
+        of: extras,
+        matching: find.byType(CircularProgressIndicator),
+      );
+      expect(spinner, findsNothing);
+      await _captureFranchise(tester, 'details-loading-characters-ar');
+      cast.complete([
+        Actor(id: 'main-cast', name: 'شخصية رئيسية', role: 'Main'),
+        Actor(id: 'support-cast', name: 'شخصية مساعدة', role: 'Supporting'),
+      ]);
+      await _settle(tester);
+      expect(main, findsNothing);
+      expect(supporting, findsNothing);
+      expect(part('details-character-Main-0'), findsOneWidget);
+      expect(part('details-character-Supporting-0'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
   testWidgets(
     'Arabic Details shows its ordered franchise and routes through More',
     (tester) async {
