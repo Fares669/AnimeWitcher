@@ -869,6 +869,63 @@ void main() {
     await flush();
   }
 
+  for (final local in [false, true]) {
+    test(
+      'episode return keeps its last view until landing (local=$local)',
+      () async {
+        await startSource(local: local);
+        final shown = controller.currentState;
+        expect(shown.uiPhase.fullscreenBlocking, isFalse);
+        final landed = Completer<void>();
+        controller.disposeController(
+          player: player,
+          retainPresentationUntil: landed.future,
+        );
+        await flush();
+        expect(controller.isDisposed, isTrue);
+        expect(controller.currentState, same(shown));
+        // Late source callbacks must not cover the paused frame with a loader.
+        player.buffers.add(true);
+        player.errors.add('stale network error');
+        await flush();
+        expect(controller.currentState, same(shown));
+
+        landed.complete();
+        await flush();
+        expect(controller.currentState.sourceSessionId, 0);
+        expect(controller.currentState.episodes, isEmpty);
+      },
+    );
+  }
+
+  test('a returning player cannot reset a newer episode at landing', () async {
+    await startSource();
+    final landed = Completer<void>();
+    controller.disposeController(
+      player: player,
+      retainPresentationUntil: landed.future,
+    );
+    final replacement = _Player();
+    additionalPlayers.add(replacement);
+    final next = _episode(3);
+    await controller.init(
+      player: replacement,
+      item: _item([next]),
+      episode: next,
+      videoUrl: '/saved/next.mp4',
+    );
+    replacement.advance(const Duration(seconds: 5));
+    await flush();
+    final playing = controller.currentState;
+    expect(playing.uiPhase.fullscreenBlocking, isFalse);
+    landed.complete();
+    controller.disposeController(player: player);
+    await flush();
+    expect(controller.isDisposed, isFalse);
+    expect(controller.currentState, same(playing));
+    expect(controller.currentEpisode, same(next));
+  });
+
   Future<void> startSkipFixture({int? runtime}) async {
     settings.enableSkip = true;
     final episodes = [_episode(1), _episode(2)];

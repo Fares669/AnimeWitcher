@@ -4,7 +4,7 @@ import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/theme/app_theme.dart';
 import 'package:animewitcher/features/details/presentation/source_picker.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
-import 'package:animewitcher/shared/widgets/loading_indicator.dart';
+import 'package:animewitcher/shared/widgets/source_picker_skeleton.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -186,10 +186,17 @@ void main() {
         scale: 2,
       );
       expect(t.takeException(), isNull);
-      expect(find.byType(AppLoadingIndicator), findsOneWidget);
+      // The title can fill the short viewport at 200%; make sure its
+      // scrollable loading state is reachable before resolving the request.
+      final loading = find.byKey(const ValueKey<int>(0));
+      await t.scrollUntilVisible(loading, 100);
+      expect(
+        t.getRect(loading).overlaps(t.getRect(find.byType(CustomScrollView))),
+        isTrue,
+      );
       gate.complete(_variants);
       await t.pumpAndSettle();
-      expect(find.byType(AppLoadingIndicator), findsNothing);
+      expect(find.byType(SourcePickerSkeletonGroup), findsNothing);
       expect(t.takeException(), isNull);
     },
   );
@@ -206,6 +213,58 @@ void main() {
       expect(find.text('تعذر تحميل مصادر التشغيل'), findsNothing);
     },
   );
+
+  testWidgets(
+    'known sources stay selectable while another request is pending',
+    (t) async {
+      final gate = Completer<List<StreamResult>>();
+      final picker = _Picker();
+      await picker.start(
+        t,
+        pending: gate.future,
+        options: const [_variantsFirst],
+      );
+      expect(find.byType(SourcePickerSkeletonGroup), findsNothing);
+      expect(find.text('Mirror').hitTestable(), findsOneWidget);
+      gate.complete(const [
+        StreamResult(url: '2', source: 'New', quality: '720p'),
+      ]);
+      await t.pumpAndSettle();
+      expect(find.text('Mirror'), findsNothing);
+      expect(find.text('New').hitTestable(), findsOneWidget);
+    },
+  );
+
+  testWidgets('scrolling placeholder groups does not skip the first real row', (
+    t,
+  ) async {
+    final gate = Completer<List<StreamResult>>();
+    final picker = _Picker();
+    await picker.start(
+      t,
+      title: 'الحلقة ١١',
+      pending: gate.future,
+      options: const [],
+      size: const Size(300, 410),
+    );
+    final view = find.byType(CustomScrollView);
+    await t.drag(view, const Offset(0, -240));
+    await t.pump(const Duration(milliseconds: 150));
+    final offset = t.state<ScrollableState>(find.byType(Scrollable)).position;
+    expect(offset.pixels, greaterThan(0));
+    gate.complete(const [
+      _variantsFirst,
+      StreamResult(url: '2', source: 'Fast', quality: '1080p'),
+      StreamResult(url: '3', source: 'Third', quality: '480p'),
+    ]);
+    await t.pumpAndSettle();
+    expect(find.text('1080p').hitTestable(), findsOneWidget);
+    expect(find.text('Fast').hitTestable(), findsOneWidget);
+    expect(
+      t.state<ScrollableState>(find.byType(Scrollable)).position.pixels,
+      0,
+    );
+  });
 
   testWidgets('C400 closing before pending result does not select a source', (
     t,

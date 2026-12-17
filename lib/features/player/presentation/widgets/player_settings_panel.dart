@@ -6,6 +6,7 @@ import 'package:animewitcher/core/theme/app_theme.dart';
 import 'package:animewitcher/core/utils/localized_text.dart';
 import 'package:animewitcher/features/player/data/anime4k.dart';
 import 'package:animewitcher/features/details/presentation/source_picker.dart';
+import 'package:animewitcher/shared/widgets/source_picker_skeleton.dart';
 
 import '../../data/adaptive_line_source.dart';
 import '../playback_settings_speed_labels.dart';
@@ -350,10 +351,25 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
     });
   }
 
+  void _revealQualityBack() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _sub != _Sub.quality) return;
+      final target = _subBackFocus.context;
+      if (target == null) return;
+      // The inventory skeleton is taller than the old spinner. Do not retain
+      // the main panel's bottom scroll position or move touch focus.
+      Scrollable.ensureVisible(
+        target,
+        alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtStart,
+      );
+    });
+  }
+
   void _retryQuality() {
     final wasFocused = _retryFocus.hasFocus;
     setState(() => _qualityFuture = null);
     if (wasFocused) _scheduleFocus(_subBackFocus, _Sub.quality);
+    _revealQualityBack();
   }
 
   void _returnToMain() {
@@ -394,6 +410,7 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
       }
     });
     if (keyboardOwnsTrigger) _scheduleFocus(_subBackFocus, target);
+    if (target == _Sub.quality) _revealQualityBack();
   }
 
   KeyEventResult _handlePanelKey(FocusNode _, KeyEvent event) {
@@ -712,20 +729,23 @@ extension on _PlayerSettingsPanelState {
             future: _qualityFuture ??= _loadQuality(),
             builder: (context, snapshot) {
               if (snapshot.connectionState != ConnectionState.done) {
-                return Semantics(
-                  liveRegion: true,
-                  label: appText(
-                    context,
-                    english: 'Loading episode sources',
-                    arabic: 'جارٍ تحميل مصادر الحلقة',
-                  ),
-                  child: const Padding(
-                    padding: EdgeInsets.all(18),
-                    child: Center(
-                      child: SizedBox.square(
-                        dimension: 22,
-                        child: CircularProgressIndicator(strokeWidth: 2.4),
-                      ),
+                return ConstrainedBox(
+                  constraints: BoxConstraints(maxHeight: _qualityListMaxHeight),
+                  child: ListView.builder(
+                    primary: false,
+                    shrinkWrap: true,
+                    padding: EdgeInsets.zero,
+                    itemCount: SourcePickerSkeletonGroup.groupCount,
+                    itemBuilder: (context, index) => SourcePickerSkeletonGroup(
+                      index: index,
+                      compact: true,
+                      loadingLabel: index == 0
+                          ? appText(
+                              context,
+                              english: 'Loading episode sources',
+                              arabic: 'جارٍ تحميل مصادر الحلقة',
+                            )
+                          : null,
                     ),
                   ),
                 );
@@ -880,16 +900,18 @@ extension on _PlayerSettingsPanelState {
     );
   }
 
+  // The pending list and completed rows share the same height budget, so
+  // a phone on its side can still scroll without growing the floating panel.
+  double get _qualityListMaxHeight =>
+      (MediaQuery.sizeOf(context).height * 0.4).clamp(120.0, 260.0).toDouble();
+
   Widget _choiceItems(
     List<PlayerPanelChoice> list,
     Color accent, {
     bool retainQualityRows = false,
     PlayerPanelChoice? selection,
   }) {
-    // A phone on its side is short: the list scrolls within it.
-    final maxHeight = (MediaQuery.sizeOf(context).height * 0.4)
-        .clamp(120.0, 260.0)
-        .toDouble();
+    final maxHeight = _qualityListMaxHeight;
     // Only the grouped, app-owned completed snapshot is reused. Keep one
     // current list with the same focusable rows and callbacks.
     final previous = retainQualityRows ? _qualityRows : null;

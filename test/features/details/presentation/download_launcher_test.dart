@@ -14,7 +14,7 @@ import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/features/details/presentation/download_launcher.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/shared/widgets/loading_dialog.dart';
-import 'package:animewitcher/shared/widgets/loading_indicator.dart';
+import 'package:animewitcher/shared/widgets/source_picker_skeleton.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
@@ -427,7 +427,10 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(notifications.toasts, isNotEmpty);
-    expect(notifications.toasts.last.message, contains('لا توجد جودة وسيرفر مشتركان'));
+    expect(
+      notifications.toasts.last.message,
+      contains('لا توجد جودة وسيرفر مشتركان'),
+    );
     expect(find.text('PD'), findsNothing);
     await tester.pump(const Duration(seconds: 1));
   });
@@ -877,8 +880,8 @@ void main() {
       expect(source.sourceLoads, 1);
       expect(find.byType(LoadingDialog), findsNothing);
       expect(find.text('جارٍ الحل...'), findsNothing);
-      expect(find.byType(AppLoadingIndicator), findsOneWidget);
-      expect(find.text('جارٍ التحميل...'), findsOneWidget);
+      expect(find.byType(SourcePickerSkeletonGroup), findsNWidgets(2));
+      expect(find.bySemanticsLabel('جارٍ التحميل...'), findsOneWidget);
       expect(find.text('الحلقة 9'), findsOneWidget);
 
       await tester.runAsync(

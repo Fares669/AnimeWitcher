@@ -6,7 +6,7 @@ import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/domain/stream_source_preferences.dart';
 import 'package:animewitcher/features/details/presentation/source_picker.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
-import 'package:animewitcher/shared/widgets/loading_indicator.dart';
+import 'package:animewitcher/shared/widgets/source_picker_skeleton.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -569,8 +569,8 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
 
     expect(find.text('حلقة 9'), findsOneWidget);
-    expect(find.byType(AppLoadingIndicator), findsOneWidget);
-    expect(find.text('جارٍ التحميل...'), findsOneWidget);
+    expect(find.byType(SourcePickerSkeletonGroup), findsNWidgets(2));
+    expect(find.bySemanticsLabel('جارٍ التحميل...'), findsOneWidget);
     expect(find.text('جارٍ الحل...'), findsNothing);
     expect(find.text('PD'), findsNothing);
     await tester.runAsync(
@@ -583,13 +583,13 @@ void main() {
     ]);
     await tester.pumpAndSettle();
 
-    expect(find.byType(AppLoadingIndicator), findsNothing);
+    expect(find.byType(SourcePickerSkeletonGroup), findsNothing);
     expect(find.text('PD'), findsOneWidget);
     expect(find.text('MF'), findsOneWidget);
     await tester.runAsync(() => _writeShot(tester, 'cw_server_sheet_rows.png'));
   });
 
-  testWidgets('download loading uses the same sheet and جارٍ التحميل', (
+  testWidgets('download loading uses the same quality and server skeletons', (
     tester,
   ) async {
     final pending = Completer<List<StreamResult>>();
@@ -641,8 +641,8 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
 
     expect(find.text('الحلقة 9'), findsOneWidget);
-    expect(find.byType(AppLoadingIndicator), findsOneWidget);
-    expect(find.text('جارٍ التحميل...'), findsOneWidget);
+    expect(find.byType(SourcePickerSkeletonGroup), findsNWidgets(2));
+    expect(find.bySemanticsLabel('جارٍ التحميل...'), findsOneWidget);
     expect(find.text('جارٍ الحل...'), findsNothing);
     await tester.runAsync(
       () => _writeShot(tester, 'download_picker_sheet_loading.png'),

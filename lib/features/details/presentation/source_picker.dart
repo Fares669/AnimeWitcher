@@ -3,7 +3,7 @@ import 'package:animewitcher/l10n/generated/app_localizations.dart';
 
 import '../../../core/domain/entity/multimedia_item.dart';
 import '../../../core/utils/episode_label.dart';
-import '../../../shared/widgets/loading_indicator.dart';
+import '../../../shared/widgets/source_picker_skeleton.dart';
 import '../../../shared/widgets/taskbar_visibility.dart';
 
 Future<StreamResult?> showStreamSourcePicker(
@@ -138,23 +138,24 @@ class _SourcePickerSheetState extends State<_SourcePickerSheet> {
                 future: widget.sourcesFuture,
                 builder: (context, snapshot) {
                   if (snapshot.connectionState != ConnectionState.done) {
+                    if (widget.sources.isNotEmpty) {
+                      return _buildSourcesBody(context, widget.sources);
+                    }
                     return _sheetList(
                       context,
-                      headers: const [
-                        Padding(
-                          padding: EdgeInsets.fromLTRB(20, 28, 20, 32),
-                          child: Center(
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                AppLoadingIndicator(),
-                                SizedBox(height: 16),
-                                _SourcePickerLoadingLabel(),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ],
+                      // A swipe through anonymous placeholders should not
+                      // leave the real list scrolled past its first quality.
+                      viewportKey: const ValueKey('source-picker-loading'),
+                      headers: const [],
+                      rowCount: SourcePickerSkeletonGroup.groupCount,
+                      rowBuilder: (context, index) => SourcePickerSkeletonGroup(
+                        key: ValueKey(index),
+                        index: index,
+                        loadingLabel: index == 0
+                            ? AppLocalizations.of(context)?.loading ??
+                                  'جارٍ التحميل...'
+                            : null,
+                      ),
                     );
                   }
                   if (snapshot.hasError) {
@@ -183,11 +184,13 @@ class _SourcePickerSheetState extends State<_SourcePickerSheet> {
   /// reachable in landscape and at large accessibility text sizes.
   Widget _sheetList(
     BuildContext context, {
+    Key? viewportKey,
     required List<Widget> headers,
     int rowCount = 0,
     IndexedWidgetBuilder? rowBuilder,
   }) {
     return CustomScrollView(
+      key: viewportKey,
       primary: false,
       shrinkWrap: true,
       slivers: [
@@ -448,21 +451,6 @@ List<StreamResult> filterStreamSourcesByAudio(
             streamSourceAudioMetadata(source).audioType == audioType))
       source,
 ];
-
-class _SourcePickerLoadingLabel extends StatelessWidget {
-  const _SourcePickerLoadingLabel();
-
-  @override
-  Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context);
-    return Text(
-      l10n?.loading ?? 'جارٍ التحميل...',
-      textAlign: TextAlign.center,
-      style: Theme.of(context).textTheme.bodyLarge
-          ?.copyWith(fontWeight: FontWeight.w500),
-    );
-  }
-}
 
 class _SourcePickerMessage extends StatelessWidget {
   final String message;

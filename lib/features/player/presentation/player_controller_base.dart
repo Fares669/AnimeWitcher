@@ -3491,11 +3491,17 @@ class PlayerController extends Notifier<PlayerState> {
   int? _anime4kMetalHandle;
   Anime4kProcessingDimensions? _anime4kProcessingDimensions;
 
-  void _disableAnime4kMetal() {
+  void _disableAnime4kMetal({Future<void>? after}) {
     final bridge = _anime4kMetalBridge;
     final handle = _anime4kMetalHandle;
     if (bridge != null && handle != null) {
-      bridge.disable(handle: handle);
+      // Disabling Metal requests a redraw even for paused media. Defer
+      // only this handle, never the one a later session may install.
+      if (after == null) {
+        bridge.disable(handle: handle);
+      } else {
+        unawaited(after.then((_) => bridge.disable(handle: handle)));
+      }
     }
     _anime4kMetalHandle = null;
     _anime4kProcessingDimensions = null;
@@ -4950,7 +4956,10 @@ class PlayerController extends Notifier<PlayerState> {
     }());
   }
 
-  void disposeController({Player? player}) {
+  void disposeController({
+    Player? player,
+    Future<void>? retainPresentationUntil,
+  }) {
     // A departing route can finish its animation after another player opens.
     if (player != null && _isInitialized && !identical(_player, player)) return;
     if (_isDisposed) return;
@@ -4962,7 +4971,7 @@ class PlayerController extends Notifier<PlayerState> {
     _clearVideoViewListeners();
     _skipDuration.cancel();
     _cancelAutoSubtitleSelection();
-    _disableAnime4kMetal();
+    _disableAnime4kMetal(after: retainPresentationUntil);
     _userSeek = null;
     final closingSession = ++_sourceSessionSerial;
     _sourceExtraction = null;
@@ -5001,7 +5010,10 @@ class PlayerController extends Notifier<PlayerState> {
     _midPlaybackErrorTimer = null;
 
     if (_isInitialized) saveProgress();
-    Future.microtask(() {
+    // PlayerState() is a blocking startup screen. Publishing it at pop
+    // would cover the video with episode art while the route is reversing.
+    Future.microtask(() async {
+      if (retainPresentationUntil != null) await retainPresentationUntil;
       if (ref.mounted &&
           _isDisposed &&
           _sourceSessionSerial == closingSession) {

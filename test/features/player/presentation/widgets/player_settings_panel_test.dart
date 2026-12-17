@@ -26,6 +26,7 @@ import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 // Match the compatibility Material API used by PlayerSettingsPanel.
 // ignore: deprecated_member_use
+import 'package:animewitcher/shared/widgets/source_picker_skeleton.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
@@ -80,7 +81,8 @@ void main() {
     final surface = find.descendant(
       of: find.byType(PlayerSettingsPanel),
       matching: find.byWidgetPredicate(
-        (widget) => widget is Container && widget.clipBehavior == Clip.antiAlias,
+        (widget) =>
+            widget is Container && widget.clipBehavior == Clip.antiAlias,
       ),
     );
     final off = find.text('إيقاف');
@@ -488,7 +490,7 @@ void _addSourceProjectionTest() {
 
     await tester.tap(find.text('1080p · Fixture'));
     await tester.pump();
-    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    expect(find.byType(SourcePickerSkeletonGroup), findsNWidgets(2));
     expect(fetches, 1);
     speed.value = 1.5;
     await tester.pump();
@@ -579,7 +581,7 @@ void _addSourceProjectionTest() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('1080p · Fixture'));
     await tester.pump();
-    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    expect(find.byType(SourcePickerSkeletonGroup), findsNWidgets(2));
     expect(fetches, 2);
     gate.completeError(StateError('offline source fixture'));
     await tester.pumpAndSettle();
@@ -762,7 +764,7 @@ void _addPlayerRouteTest() {
     await tester.tap(retry);
     await tester.pump();
     expect(retry, findsNothing);
-    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    expect(find.byType(SourcePickerSkeletonGroup), findsNWidgets(2));
     expect(controller.reads, 2);
 
     const alternate = StreamResult(
@@ -828,7 +830,7 @@ void _addPlayerRouteTest() {
     final controller = _RouteController();
     await _openPlayerQuality(tester, controller);
     expect(controller.reads, 1);
-    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    expect(find.byType(SourcePickerSkeletonGroup), findsNWidgets(2));
     final alternate = _CountedChoiceSource(
       url: 'https://offline.test/mf',
       rawSource: 'MF (عربي مترجم)',
@@ -1031,9 +1033,13 @@ void _addPlayerRouteTest() {
     final controller = _RouteController();
     await _openPlayerQuality(tester, controller);
     expect(find.bySemanticsLabel('جارٍ تحميل مصادر الحلقة'), findsOneWidget);
+    expect(find.byType(SourcePickerSkeletonGroup), findsNWidgets(2));
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+    expect(controller.switched, isEmpty);
     controller.choices.complete([]);
     await tester.pumpAndSettle();
     expect(find.bySemanticsLabel('جارٍ تحميل مصادر الحلقة'), findsNothing);
+    expect(find.byType(SourcePickerSkeletonGroup), findsNothing);
     expect(find.text('لا توجد مصادر أخرى لهذه الحلقة'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
   });

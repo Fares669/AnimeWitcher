@@ -23,6 +23,7 @@ import '../../../core/utils/window_controls_visibility.dart';
 import '../../../core/providers/device_info_provider.dart';
 import '../../../core/storage/settings_repository.dart';
 import '../../../core/services/notification_service.dart';
+import '../../../shared/widgets/card_flight.dart';
 import '../../details/presentation/playback_launcher.dart';
 import '../../settings/presentation/general_settings_provider.dart';
 import '../../settings/presentation/player_settings_provider.dart';
@@ -122,7 +123,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
           widget.item.contentType == MultimediaContentType.series);
 
   bool _isExiting = false;
-  Future<void>? _committedStop;
+  Future<void>? _exitSilence;
   ModalRoute<dynamic>? _deferredExitRoute;
   bool _isTv = false;
   bool _isTablet = false;
@@ -444,6 +445,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (_isExiting) return;
     _syncEpisodeRotation();
     if (state == AppLifecycleState.hidden ||
         state == AppLifecycleState.paused ||
@@ -575,7 +577,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     _playerController.disposeController(player: _player);
 
     unawaited(
-      _committedStop?.then((_) => disposePlayerAfterExit(_player)) ??
+      _exitSilence?.then((_) => disposePlayerAfterExit(_player)) ??
           disposePlayerAfterExit(_player),
     );
     _videoViewController.dispose();
@@ -896,38 +898,75 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   Future<void> _restoreOrientation() =>
       _platformService.restoreOrientation(isTablet: _isTablet, isTv: _isTv);
 
-  void _detachPlayback() {
+  bool _hasEpisodeFrame(bool adaptive, int session) => adaptive
+      ? !_videoViewController.videoSize.value.isEmpty
+      : _videoSurfaceReady &&
+            (_player.platform is! NativePlayer || _mpvFrameSession == session);
+
+  // The route still paints this page after pop, including through a return
+  // from fullscreen. Retire the session and checkpoint now, but keep the
+  // decoded frame and presentation until Flutter removes the outgoing route.
+  void _detachPlayback(ModalRoute<dynamic>? route) {
     _isExiting = true;
     _startupWatchdog.close();
-    // Invalidate startup/resume work BEFORE stop yields. A late cloud bookmark
-    // must not reopen the engine after stop, or target a subsequently opened route.
-    _playerController.disposeController(player: _player);
+    final playback = ref.read(playerControllerProvider);
+    final retain =
+        _usesEpisodePage &&
+        _initializedWatchRoute &&
+        !_episodeInPip &&
+        route != null &&
+        CardFlight.isFlightRoute(route) &&
+        route.reverseTransitionDuration > Duration.zero &&
+        _playerController.hasInitializedPlayer &&
+        identical(_playerController.player, _player) &&
+        !_playerController.isDisposed &&
+        !playback.uiPhase.fullscreenBlocking &&
+        playback.errorMessage == null &&
+        _hasEpisodeFrame(playback.useExoPlayer, playback.sourceSessionId);
+    _playerController.disposeController(
+      player: _player,
+      retainPresentationUntil: retain ? route.completed : null,
+    );
+    if (!retain) return;
+
+    if (playback.useExoPlayer) {
+      // close() would clear videoSize and drop the AVPlayer/ExoPlayer surface.
+      try {
+        _videoViewController.pause();
+      } catch (_) {
+        _closeAdaptivePlayer();
+      }
+      _exitSilence = stopPlayerBeforeExit(_player);
+    } else {
+      _exitSilence = pausePlayerForReturn(_player);
+      _closeAdaptivePlayer();
+    }
   }
 
-  // Cupertino commits the pop itself. Stop immediately, never pop the
-  // revealed route, and let disposal wait for the bounded media_kit stop.
+  // Cupertino commits the pop itself. A canceled gesture never gets here.
   void _onEpisodePopped() {
     if (!mounted || _isExiting) return;
-    _detachPlayback();
+    _detachPlayback(ModalRoute.of(context));
     unawaited(_restoreOrientation());
-    _committedStop = stopPlayerBeforeExit(_player);
-    _closeAdaptivePlayer();
+    if (_exitSilence == null) {
+      _exitSilence = stopPlayerBeforeExit(_player);
+      _closeAdaptivePlayer();
+    }
   }
 
   Future<void> _handleBack() async {
     if (!context.mounted || _isExiting) return;
     final exitRoute = ModalRoute.of(context);
-    _detachPlayback();
+    _detachPlayback(exitRoute);
     final orientationRestored = _restoreOrientation();
 
-    // Silence the audio before leaving rather than relying on disposal to do
-    // it. Player.dispose() reaches its own stop() only after awaiting player
-    // and video-controller initialisation, all inside a lock — so a
-    // synchronous dispose() can start that and return, leaving the episode
-    // audible over whatever screen comes next.
-    await stopPlayerBeforeExit(_player);
-    if (!mounted) return;
-    _closeAdaptivePlayer();
+    // A cold or failed open has no video to retain. Interrupt it as before;
+    // never leave it playing in the background or waiting on the shared lock.
+    if (_exitSilence == null) {
+      await stopPlayerBeforeExit(_player);
+      if (!mounted) return;
+      _closeAdaptivePlayer();
+    }
     await orientationRestored;
     await _finishPlayerExit(exitRoute);
   }
@@ -1262,11 +1301,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
         child: ListenableBuilder(
           listenable: _videoViewController.videoSize,
           builder: (_, _) => page(
-            playback.useAdaptiveEngine
-                ? !_videoViewController.videoSize.value.isEmpty
-                : _videoSurfaceReady &&
-                      (_player.platform is! NativePlayer ||
-                          _mpvFrameSession == playback.sourceSession),
+            _hasEpisodeFrame(
+              playback.useAdaptiveEngine,
+              playback.sourceSession,
+            ),
           ),
         ),
       );
