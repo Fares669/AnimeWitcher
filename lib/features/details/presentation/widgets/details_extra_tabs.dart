@@ -1,11 +1,13 @@
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../core/account/animewitcher_character_models.dart';
 import '../../../../core/domain/entity/multimedia_item.dart';
 import '../../../../core/utils/localized_text.dart';
+import '../../../../shared/widgets/shimmer_placeholder.dart';
 import '../../../../shared/widgets/underline_segment_tabs.dart';
 import 'details_character_rails.dart';
 import 'details_extra_tab_skeleton.dart';
@@ -66,8 +68,15 @@ class DetailsExtraTabs extends StatefulWidget {
 class _DetailsExtraTabsState extends State<DetailsExtraTabs>
     with SingleTickerProviderStateMixin {
   late final TabController _tabController;
+  // The host stores its vertical scroll offset. Without a local boundary,
+  // both the pager and each newly mounted grid restore that same number
+  // as their own offset (on iOS the posters then bounce back into view).
+  final _pagerStorage = PageStorageBucket();
   final Set<int> _visited = <int>{};
-  bool _similarCheckQueued = false;
+  // TabBarView holds its previous child list during animateTo. Keep foreground
+  // selection live without rebuilding the pages on each animation tick.
+  final _visibleTab = ValueNotifier<int?>(null);
+  bool _visibilityCheckQueued = false;
   ScrollPosition? _scrollPosition;
   ({List<Actor> cast, bool main, bool supporting})? _characterRoles;
   ({bool main, bool supporting, double width, double height})? _characterHeight;
@@ -83,16 +92,22 @@ class _DetailsExtraTabsState extends State<DetailsExtraTabs>
     )..addListener(_handleTabTick);
   }
 
-  // A resize or a change to the hero above can expose the rail without
-  // a scroll. Reuse the initial visibility check until the first visit.
-  void _queueSimilarCheck() {
-    if (_similarCheckQueued || _visited.contains(detailsExtraSimilarTabIndex)) {
+  bool _pending(int index) => switch (index) {
+    detailsExtraRelatedTabIndex => _needsSkeleton(widget.related),
+    detailsExtraCharactersTabIndex => _needsSkeleton(widget.cast),
+    _ => _needsSkeleton(widget.similar),
+  };
+
+  // A resize or a change to the hero can expose the rail without a scroll.
+  void _queueVisibilityCheck() {
+    if (_visibilityCheckQueued ||
+        (_visibleTab.value != null && !_pending(_tabController.index))) {
       return;
     }
-    _similarCheckQueued = true;
+    _visibilityCheckQueued = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      _similarCheckQueued = false;
-      if (mounted) _notifySimilarIfOnScreen();
+      _visibilityCheckQueued = false;
+      if (mounted) _handleScroll();
     });
   }
 
@@ -102,13 +117,9 @@ class _DetailsExtraTabsState extends State<DetailsExtraTabs>
     // The title measurement registers its inherited dependencies on this
     // State's context, so theme, locale, direction and scaling invalidate it.
     _characterHeight = null;
-    if (widget.similar.isLoading &&
-        !_visited.contains(detailsExtraSimilarTabIndex)) {
-      // A height-only viewport change need not update a sliver child's
-      // constraints or scroll position.
-      MediaQuery.sizeOf(context);
-    }
-    _queueSimilarCheck();
+    // A height-only viewport change need not update the scroll position.
+    MediaQuery.sizeOf(context);
+    _queueVisibilityCheck();
     final position = Scrollable.maybeOf(context)?.position;
     if (identical(position, _scrollPosition)) return;
     _scrollPosition?.removeListener(_handleScroll);
@@ -119,11 +130,8 @@ class _DetailsExtraTabsState extends State<DetailsExtraTabs>
   @override
   void didUpdateWidget(covariant DetailsExtraTabs oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.similar.isLoading &&
-        !_visited.contains(detailsExtraSimilarTabIndex)) {
-      _queueSimilarCheck();
-    }
-    if (!identical(oldWidget.cast.asData?.value, widget.cast.asData?.value)) {
+    _queueVisibilityCheck();
+    if (!identical(oldWidget.cast.value, widget.cast.value)) {
       _characterRoles = null;
     }
   }
@@ -134,13 +142,21 @@ class _DetailsExtraTabsState extends State<DetailsExtraTabs>
       PaintingBinding.instance.systemFonts.removeListener(_handleFontChange);
     }
     _scrollPosition?.removeListener(_handleScroll);
+    _visibleTab.dispose();
     _tabController
       ..removeListener(_handleTabTick)
       ..dispose();
     super.dispose();
   }
 
-  void _handleScroll() => _notifySimilarIfOnScreen();
+  void _handleScroll() {
+    final index = _tabController.index;
+    if (_visibleTab.value != null && !_pending(index)) return;
+    final visible = detailsSectionIsOnScreen(context);
+    _visibleTab.value = visible ? index : null;
+    // Only the default Similar rail can be activated by vertical scrolling.
+    if (visible && index == detailsExtraSimilarTabIndex) _notifyTab(index);
+  }
 
   void _handleFontChange() {
     _characterHeight = null;
@@ -154,29 +170,41 @@ class _DetailsExtraTabsState extends State<DetailsExtraTabs>
     // The body is as tall as the tab being read, so a change of tab is a
     // change of height.
     if (mounted) setState(() {});
-    _notifyTab(_tabController.index);
   }
 
-  /// Similar is the default extra tab, but the details page builds this
-  /// section below the hero even when it is off-screen. Fetch Algolia
-  /// `series_similar` only once the rail is actually in the viewport.
-  void _notifySimilarIfOnScreen() {
-    if (_visited.contains(detailsExtraSimilarTabIndex)) return;
-    if (_tabController.index != detailsExtraSimilarTabIndex) return;
-    if (!detailsSectionIsOnScreen(context)) return;
-    _notifyTab(detailsExtraSimilarTabIndex);
+  /// A tap selects immediately via TabBar.onTap. A drag can move the
+  /// controller's index through an intervening tab and then reverse.
+  /// Only the page it actually settles on has been visited.
+  bool _handlePagerScroll(ScrollNotification notification) {
+    if (notification.metrics.axis != Axis.horizontal) return false;
+    if (notification.depth == 0 &&
+        notification is ScrollEndNotification &&
+        notification.metrics is PageMetrics &&
+        !_tabController.indexIsChanging &&
+        _tabController.offset == 0) {
+      _notifyTab(_tabController.index);
+    }
+    // Keep nested horizontal overscroll out of the parent pager.
+    return true;
+  }
+
+  Widget _buildPager({required Widget child}) {
+    return PageStorage(
+      bucket: _pagerStorage,
+      child: NotificationListener<ScrollNotification>(
+        onNotification: _handlePagerScroll,
+        child: child,
+      ),
+    );
   }
 
   void _notifyTab(int index) {
+    _visibleTab.value = index;
     if (!_visited.add(index)) return;
-    // A deferred provider starts in AsyncLoading even before it is asked for
-    // data. Announce and render its skeleton only after the tab is visited.
-    final loading = switch (index) {
-      detailsExtraRelatedTabIndex => widget.related.isLoading,
-      detailsExtraCharactersTabIndex => widget.cast.isLoading,
-      _ => widget.similar.isLoading,
-    };
-    if (loading && mounted) setState(() {});
+    // Only the cast preview can change the panel's height.
+    if (index == detailsExtraCharactersTabIndex && _pending(index) && mounted) {
+      setState(() {});
+    }
     widget.onTabBecameVisible(index);
   }
 
@@ -188,12 +216,13 @@ class _DetailsExtraTabsState extends State<DetailsExtraTabs>
     required double maxWidth,
   }) {
     final isPending =
-        widget.cast.isLoading &&
+        _needsSkeleton(widget.cast) &&
         _visited.contains(detailsExtraCharactersTabIndex);
     var main = isPending;
     var supporting = isPending;
     if (!isPending) {
-      final cast = widget.cast.asData?.value;
+      if (widget.cast.hasError) return gridHeight;
+      final cast = widget.cast.value;
       if (cast == null || cast.isEmpty) return gridHeight;
       // A sequence containing only one role may be long. Classify the
       // published cast once, independently of layout changes.
@@ -304,16 +333,14 @@ class _DetailsExtraTabsState extends State<DetailsExtraTabs>
                 padding: widget.contentPadding,
                 child: SizedBox(
                   height: bodyHeight,
-                  child: _NestedExtraTabPager(
+                  child: _buildPager(
                     child: TabBarView(
                       key: const ValueKey('details-extra-tab-view'),
                       controller: _tabController,
                       children: [
                         _SimilarTab(
                           state: widget.similar,
-                          visited: _visited.contains(
-                            detailsExtraSimilarTabIndex,
-                          ),
+                          visibleTab: _visibleTab,
                           hasMore: widget.similarHasMore,
                           onItemTap: widget.onAnimeTap,
                           onShowMore: widget.onShowMoreSimilar,
@@ -321,9 +348,7 @@ class _DetailsExtraTabsState extends State<DetailsExtraTabs>
                         ),
                         _RelatedTab(
                           state: widget.related,
-                          visited: _visited.contains(
-                            detailsExtraRelatedTabIndex,
-                          ),
+                          visibleTab: _visibleTab,
                           hasMore: widget.relatedHasMore,
                           current: widget.currentWork,
                           preview: widget.relatedPreview,
@@ -333,9 +358,7 @@ class _DetailsExtraTabsState extends State<DetailsExtraTabs>
                         ),
                         _CharactersTab(
                           state: widget.cast,
-                          visited: _visited.contains(
-                            detailsExtraCharactersTabIndex,
-                          ),
+                          visibleTab: _visibleTab,
                           onCharacterTap: widget.onCharacterTap,
                           onShowMore: widget.onShowMoreCharacters,
                           onRetry: widget.onRetryCast,
@@ -353,28 +376,31 @@ class _DetailsExtraTabsState extends State<DetailsExtraTabs>
   }
 }
 
-/// Absorbs horizontal overscroll so a nested extra-tabs [TabBarView]
-/// does not hand the gesture to the parent details/episodes pager.
-class _NestedExtraTabPager extends StatelessWidget {
-  const _NestedExtraTabPager({required this.child});
+bool _needsSkeleton(AsyncValue<Object?> state) =>
+    state.isLoading && !state.hasValue && !state.hasError;
 
-  final Widget child;
-
-  @override
-  Widget build(BuildContext context) {
-    return NotificationListener<ScrollNotification>(
-      onNotification: (notification) {
-        return notification.metrics.axis == Axis.horizontal;
-      },
-      child: child,
-    );
-  }
-}
+// A drag can reveal the next page before it commits a visit. Paint its
+// inert silhouette immediately, but only animate/announce the selected page.
+// No provider callback or gesture listener is attached to a preview.
+Widget _pendingTab(
+  ValueListenable<int?> visibleTab,
+  int index,
+  Widget skeleton,
+) => ValueListenableBuilder<int?>(
+  valueListenable: visibleTab,
+  child: skeleton,
+  builder: (context, visible, child) {
+    if (visible == null) return const SizedBox.expand();
+    if (visible != index) return ExcludeSemantics(child: child!);
+    if (!TickerMode.valuesOf(context).enabled) return child!;
+    return ShimmerPlaceholder.group(child: child!);
+  },
+);
 
 class _SimilarTab extends StatelessWidget {
   const _SimilarTab({
     required this.state,
-    required this.visited,
+    required this.visibleTab,
     required this.hasMore,
     required this.onItemTap,
     this.onShowMore,
@@ -382,7 +408,7 @@ class _SimilarTab extends StatelessWidget {
   });
 
   final AsyncValue<List<MultimediaItem>> state;
-  final bool visited;
+  final ValueListenable<int?> visibleTab;
   final bool hasMore;
   final void Function(MultimediaItem item) onItemTap;
   final VoidCallback? onShowMore;
@@ -390,10 +416,12 @@ class _SimilarTab extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (state.isLoading) {
-      return visited
-          ? const DetailsPosterGridSkeleton(section: 'similar')
-          : const SizedBox.expand();
+    if (_needsSkeleton(state)) {
+      return _pendingTab(
+        visibleTab,
+        detailsExtraSimilarTabIndex,
+        const DetailsPosterGridSkeleton(section: 'similar'),
+      );
     }
     if (state.hasError) {
       final error = state.error;
@@ -405,7 +433,7 @@ class _SimilarTab extends StatelessWidget {
         onRetry: error is AnimeWitcherSearchDisabledException ? null : onRetry,
       );
     }
-    final items = state.asData?.value ?? const <MultimediaItem>[];
+    final items = state.value ?? const <MultimediaItem>[];
     if (items.isEmpty) {
       return const _ExtraTabMessage(message: animeWitcherSimilarEmptyMessage);
     }
@@ -426,7 +454,7 @@ class _SimilarTab extends StatelessWidget {
 class _RelatedTab extends StatelessWidget {
   const _RelatedTab({
     required this.state,
-    required this.visited,
+    required this.visibleTab,
     required this.hasMore,
     required this.current,
     required this.preview,
@@ -436,7 +464,7 @@ class _RelatedTab extends StatelessWidget {
   });
 
   final AsyncValue<List<MultimediaItem>> state;
-  final bool visited;
+  final ValueListenable<int?> visibleTab;
   final bool hasMore;
   final MultimediaItem? current;
   final ExtraTabGridPreview? preview;
@@ -446,10 +474,12 @@ class _RelatedTab extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (state.isLoading) {
-      return visited
-          ? const DetailsPosterGridSkeleton(section: 'related')
-          : const SizedBox.expand();
+    if (_needsSkeleton(state)) {
+      return _pendingTab(
+        visibleTab,
+        detailsExtraRelatedTabIndex,
+        const DetailsPosterGridSkeleton(section: 'related'),
+      );
     }
     if (state.hasError) {
       return _ExtraTabMessage(
@@ -461,7 +491,7 @@ class _RelatedTab extends StatelessWidget {
         onRetry: onRetry,
       );
     }
-    final items = state.asData?.value ?? const <MultimediaItem>[];
+    final items = state.value ?? const <MultimediaItem>[];
     if (items.isEmpty) {
       return _ExtraTabMessage(
         message: appText(
@@ -491,24 +521,26 @@ class _RelatedTab extends StatelessWidget {
 class _CharactersTab extends StatelessWidget {
   const _CharactersTab({
     required this.state,
-    required this.visited,
+    required this.visibleTab,
     required this.onCharacterTap,
     this.onShowMore,
     this.onRetry,
   });
 
   final AsyncValue<List<Actor>> state;
-  final bool visited;
+  final ValueListenable<int?> visibleTab;
   final void Function(Actor actor) onCharacterTap;
   final void Function(String role)? onShowMore;
   final VoidCallback? onRetry;
 
   @override
   Widget build(BuildContext context) {
-    if (state.isLoading) {
-      return visited
-          ? const DetailsCharacterRailsSkeleton()
-          : const SizedBox.expand();
+    if (_needsSkeleton(state)) {
+      return _pendingTab(
+        visibleTab,
+        detailsExtraCharactersTabIndex,
+        const DetailsCharacterRailsSkeleton(),
+      );
     }
     if (state.hasError) {
       return _ExtraTabMessage(
@@ -516,7 +548,7 @@ class _CharactersTab extends StatelessWidget {
         onRetry: onRetry,
       );
     }
-    final cast = state.asData?.value ?? const <Actor>[];
+    final cast = state.value ?? const <Actor>[];
     if (cast.isEmpty) {
       return const _ExtraTabMessage(
         message: animeWitcherCharactersEmptyMessage,

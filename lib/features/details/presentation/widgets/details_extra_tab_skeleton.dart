@@ -142,8 +142,8 @@ class _DetailsLoadingSemantics extends StatelessWidget {
   }
 }
 
-// Static themed silhouettes: no ticker, shader masks, real image providers,
-// actions or additional scroll controllers while the request is pending.
+// These silhouettes stay static. The selected panel shares a single sweep
+// across every poster, title and caption instead of ticking individual cards.
 class _PosterLoadingPainter extends CustomPainter {
   const _PosterLoadingPainter({
     required this.color,

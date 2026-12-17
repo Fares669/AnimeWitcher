@@ -19,6 +19,7 @@ import 'animewitcher_account_models.dart';
 import 'animewitcher_account_payload.dart';
 import 'animewitcher_character_models.dart';
 import 'animewitcher_comment_models.dart';
+import 'animewitcher_episode_rating.dart';
 import 'animewitcher_notification_models.dart';
 import 'animewitcher_sync_conflict.dart';
 import 'animewitcher_sync_ids.dart';
@@ -1722,6 +1723,66 @@ class AnimeWitcherAccountService {
       final existing = await _firestore.getDocument(path, token);
       if (existing == null) return;
       await _firestore.deleteDocument(path, token);
+    });
+  }
+
+  // Episode reactions use rates, not the per-title ratings collection.
+  // Bind reads and mutations to the same account across asynchronous refreshes.
+  String _episodeVotePath(EpisodeRatingTarget target, Object owner) {
+    final current = _animeMembershipOwner;
+    if (current == null || current != owner) {
+      throw const AnimeWitcherAccountException(
+        'session-changed',
+        'The rating account has changed.',
+      );
+    }
+    return target.votePath(current.documentId);
+  }
+
+  Future<EpisodeRating> loadEpisodeRating(
+    EpisodeRatingTarget target, {
+    required Object owner,
+    CancelToken? cancelToken,
+  }) async {
+    final votePath = _episodeVotePath(target, owner);
+    final rows = await _authenticated((token) {
+      _episodeVotePath(target, owner);
+      return _firestore.batchGetEpisodeRating(
+        target.path,
+        votePath,
+        token,
+        cancelToken: cancelToken,
+      );
+    });
+    _episodeVotePath(target, owner);
+    final episode = rows[target.path];
+    final personal = rows[votePath];
+    final vote = FirestoreValueCodec.decode(personal?['rate']);
+    if (episode == null || (personal != null && vote == null)) {
+      throw const FormatException('Missing episode or invalid vote');
+    }
+    return EpisodeRating.fromServer(
+      FirestoreValueCodec.decode(episode['rate']),
+      vote,
+    );
+  }
+
+  Future<void> saveEpisodeRating(
+    EpisodeRatingTarget target, {
+    required Object owner,
+    required int? rating,
+  }) {
+    if (rating != null) RangeError.checkValueInInterval(rating, 1, 5);
+    return _authenticated((token) {
+      final path = _episodeVotePath(target, owner);
+      if (rating == null) return _firestore.deleteDocument(path, token);
+      return _firestore.setDocumentWithServerTimestamps(
+        path,
+        {'rate': rating},
+        token,
+        serverTimestampFields: const {'date'},
+        merge: false,
+      );
     });
   }
 

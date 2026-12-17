@@ -7,6 +7,14 @@ class ShimmerPlaceholder extends StatefulWidget {
   final double? width;
   final double? height;
   final ShapeBorder shapeBorder;
+  final Widget? _group;
+
+  /// One bounded, theme-aware sweep over an entire static silhouette group.
+  const ShimmerPlaceholder.group({super.key, required Widget child})
+    : _group = child,
+      width = null,
+      height = null,
+      shapeBorder = const RoundedRectangleBorder();
 
   ShimmerPlaceholder({
     super.key,
@@ -14,7 +22,8 @@ class ShimmerPlaceholder extends StatefulWidget {
     this.height,
     double borderRadius = 0,
     ShapeBorder shapeBorder = const RoundedRectangleBorder(),
-  }) : shapeBorder = borderRadius > 0
+  }) : _group = null,
+       shapeBorder = borderRadius > 0
            ? RoundedRectangleBorder(
                borderRadius: BorderRadius.all(Radius.circular(borderRadius)),
              )
@@ -25,12 +34,14 @@ class ShimmerPlaceholder extends StatefulWidget {
     this.width,
     this.height,
     double borderRadius = 0,
-  }) : shapeBorder = RoundedRectangleBorder(
+  }) : _group = null,
+       shapeBorder = RoundedRectangleBorder(
          borderRadius: BorderRadius.all(Radius.circular(borderRadius)),
        );
 
   const ShimmerPlaceholder.circular({super.key, this.width, this.height})
-    : shapeBorder = const CircleBorder();
+    : _group = null,
+      shapeBorder = const CircleBorder();
 
   @override
   State<ShimmerPlaceholder> createState() => _ShimmerPlaceholderState();
@@ -99,7 +110,7 @@ class _ShimmerPlaceholderState extends State<ShimmerPlaceholder> {
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     final baseColor = colors.surfaceContainerHighest;
-    final placeholder = _surfaceFor(baseColor);
+    final placeholder = widget._group ?? _surfaceFor(baseColor);
 
     // Long waits keep the same skeleton geometry but stop asking the engine
     // to repaint every frame. Removing Shimmer also drops its shader layer.
@@ -114,6 +125,7 @@ class _ShimmerPlaceholderState extends State<ShimmerPlaceholder> {
     // with an unchanged surface and palette need not rebuild the wrapper.
     if (cached != null &&
         identical(cached.child, placeholder) &&
+        cached.gradient.colors.first == baseColor &&
         _motionAccent == accent) {
       return cached;
     }

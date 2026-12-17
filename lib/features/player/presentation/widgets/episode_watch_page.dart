@@ -27,6 +27,7 @@ import '../../../library/presentation/history_provider.dart';
 import '../episode_navigation.dart';
 import '../player_episode_rows.dart';
 import 'episode_chrome_motion.dart';
+import 'episode_rating_row.dart';
 import 'episode_startup_artwork.dart';
 
 /// Use the app's physical-left Cupertino route transition, not a second
@@ -626,6 +627,7 @@ class _WatchEpisodeHeading extends HookConsumerWidget {
             ?.copyWith(fontWeight: FontWeight.w700),
       ),
     );
+    final rating = EpisodeRatingRow(item: item, episode: episode);
     if (iconsOnly) {
       Widget actionRow(Widget action, Widget label) => Row(
         textDirection: TextDirection.ltr,
@@ -652,6 +654,7 @@ class _WatchEpisodeHeading extends HookConsumerWidget {
             ),
             title,
           ),
+          rating,
         ],
       );
     }
@@ -675,6 +678,7 @@ class _WatchEpisodeHeading extends HookConsumerWidget {
             ),
           ],
         ),
+        rating,
       ],
     );
   }

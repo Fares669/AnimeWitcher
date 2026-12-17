@@ -335,6 +335,20 @@ class FirestoreRestClient {
     CancelToken? cancelToken,
   }) => _batchGetExactDocuments(paths, token, cancelToken: cancelToken);
 
+  /// Read only the distribution and the signed-in user's vote. No listing
+  /// of voters and no full episode metadata on the player startup path.
+  Future<Map<String, Map<String, dynamic>?>> batchGetEpisodeRating(
+    String episodePath,
+    String votePath,
+    String token, {
+    CancelToken? cancelToken,
+  }) => _batchGetExactDocuments(
+    [episodePath, votePath],
+    token,
+    fieldMask: const ['rate'],
+    cancelToken: cancelToken,
+  );
+
   /// Read only category metadata for the exact canonical user_anime documents
   /// needed by Home; favorites, titles, and other private fields stay out.
   Future<Map<String, Map<String, dynamic>?>> batchGetAnimeLibraryCategories(

@@ -22,6 +22,7 @@ import 'package:animewitcher/core/storage/library_category.dart';
 import 'package:animewitcher/core/storage/secure_token_storage.dart';
 import 'package:animewitcher/core/storage/settings_repository.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
+import 'package:animewitcher/features/characters/presentation/character_portrait_image.dart';
 import 'package:animewitcher/features/details/presentation/details_controller.dart';
 import 'package:animewitcher/features/details/presentation/details_screen.dart';
 import 'package:animewitcher/features/details/presentation/extra_anime_list_screen.dart';
@@ -35,6 +36,7 @@ import 'package:animewitcher/features/library/presentation/library_media_kind.da
 import 'package:animewitcher/features/library/presentation/library_provider.dart';
 import 'package:animewitcher/features/library/presentation/library_state.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
+import 'package:animewitcher/shared/widgets/fallback_poster_image.dart';
 import 'package:animewitcher/shared/widgets/multimedia_card.dart';
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
@@ -225,6 +227,9 @@ final class _Catalog {
   final bool withArt;
   bool hide = false;
   bool failFranchise = false;
+  bool withoutFranchise = false;
+  int fallbackQueries = 0;
+  List<Map<String, dynamic>>? similarHits;
   int similarPosts = 0;
   int basicReads = 0;
   int relatedBatches = 0;
@@ -247,7 +252,10 @@ final class _Catalog {
       'document': {
         'name': 'projects/fixture/databases/(default)/documents/anime_list/$id',
         'fields': {
-          'franchise_id': {'stringValue': 'same-franchise'},
+          if (withoutFranchise)
+            'mal_id': {'integerValue': '990001'}
+          else
+            'franchise_id': {'stringValue': 'same-franchise'},
           'name': {'stringValue': title},
           'type': {'stringValue': type},
           if (withArt) 'poster_uri': {'stringValue': _poster(id)},
@@ -277,7 +285,7 @@ final class _Catalog {
           final path = options.uri.path;
           Object data = <String, dynamic>{};
           var status = 200;
-          final id = options.uri.pathSegments.last;
+          final id = options.uri.pathSegments.lastOrNull;
           final detail = id == _sourceWork.$1
               ? _sourceWork
               : works.where((work) => work.$1 == id).firstOrNull;
@@ -292,7 +300,10 @@ final class _Catalog {
               'name': title,
               'tags': [tag],
               'type': type,
-              'franchise_id': 'same-franchise',
+              if (withoutFranchise)
+                'mal_id': 990001
+              else
+                'franchise_id': 'same-franchise',
               if (withArt) 'poster_uri': _poster(itemId),
               'details': {if (start != null) 'start_date': start},
             };
@@ -307,16 +318,36 @@ final class _Catalog {
             if (hold != null) await hold.future;
             status = failFranchise ? 503 : 200;
             data = [for (final work in works) _record(work)];
+          } else if (options.uri.host == 'graphql.anilist.co' &&
+              '${options.data}'.contains('relations')) {
+            fallbackQueries++;
+            data = {
+              'data': {
+                'Media': {
+                  'idMal': 990001,
+                  'relations': {
+                    'edges': [
+                      {
+                        'relationType': 'SIDE_STORY',
+                        'node': {'idMal': 11},
+                      },
+                    ],
+                  },
+                },
+              },
+            };
           } else if (path.endsWith('/indexes/series_similar/query')) {
             similarPosts++;
             final hold = holdNextSimilar;
             holdNextSimilar = null;
             if (hold != null) await hold.future;
             data = {
-              'hits': [
-                _hit('similar-ok', 'Similar safe'),
-                _hit('similar-filtered', 'Similar tagged', hidden: true),
-              ],
+              'hits':
+                  similarHits ??
+                  [
+                    _hit('similar-ok', 'Similar safe'),
+                    _hit('similar-filtered', 'Similar tagged', hidden: true),
+                  ],
               'nbPages': 1,
             };
           }
@@ -669,13 +700,19 @@ Future<({List<MultimediaItem> opened, _Native native})> _openRealFranchise(
   return (opened: opened, native: source);
 }
 
-Future<void> _openPhoneFranchiseTab(WidgetTester tester) async {
+Future<void> _showPhoneExtras(WidgetTester tester) async {
   final label = find.text(animeWitcherRelatedTabLabel);
   final view = find.byType(CustomScrollView).first;
   for (var i = 0; i < 10 && label.hitTestable().evaluate().isEmpty; i++) {
     await tester.drag(view, const Offset(0, -235));
     await _settle(tester);
   }
+  await tester.ensureVisible(find.byType(DetailsExtraTabs));
+  await _settle(tester);
+}
+
+Future<void> _openPhoneFranchiseTab(WidgetTester tester) async {
+  await _showPhoneExtras(tester);
   await _showTab(tester, animeWitcherRelatedTabLabel);
 }
 
@@ -688,6 +725,54 @@ Future<void> _captureFranchise(WidgetTester tester, String name) async {
     await tester.pump(const Duration(milliseconds: 16));
   }
   await captureArabicSurface(tester, _franchiseShot, name);
+}
+
+// Read the actual painted image silhouette, not the surrounding cell with
+// its caption. This catches an image sliding inside an otherwise fixed cell.
+List<Rect> _loadingArtworkRects(WidgetTester tester, Finder slot) {
+  final paint = tester.widget(slot) is CustomPaint
+      ? slot
+      : find.descendant(of: slot, matching: find.byType(CustomPaint));
+  final box = tester.renderObject<RenderBox>(paint);
+  final canvas = TestRecordingCanvas();
+  tester.widget<CustomPaint>(paint).painter!.paint(canvas, box.size);
+  final transform = box.getTransformTo(null);
+  return canvas.invocations
+      .map((record) => record.invocation)
+      .where((call) => call.memberName == #drawRRect)
+      .map((call) => (call.positionalArguments.first as RRect).outerRect)
+      .where((rect) => rect.top == 0)
+      .map((rect) => MatrixUtils.transformRect(transform, rect))
+      .toList();
+}
+
+List<Rect> _readyArtworkRects(Finder panel, Type image) => [
+  for (final element
+      in find.descendant(of: panel, matching: find.byType(image)).evaluate())
+    _artworkRect(element.findRenderObject()! as RenderBox),
+];
+
+Rect _artworkRect(RenderBox box) =>
+    MatrixUtils.transformRect(box.getTransformTo(null), Offset.zero & box.size);
+
+void _expectSameArtworkTrack(Rect loading, Rect ready, String witness) {
+  expect(ready.left, closeTo(loading.left, 0.001), reason: witness);
+  expect(ready.top, closeTo(loading.top, 0.001), reason: witness);
+  expect(ready.width, closeTo(loading.width, 0.001), reason: witness);
+  // Real text rounds its line height; the silhouette estimates it.
+  expect(ready.height, closeTo(loading.height, 0.5), reason: witness);
+}
+
+Future<void> _watchReplacementFrames(
+  WidgetTester tester,
+  void Function(int elapsedMs) verify,
+) async {
+  for (var frame = 0; frame <= 20; frame++) {
+    await tester.pump(
+      frame == 0 ? Duration.zero : const Duration(milliseconds: 16),
+    );
+    verify(frame * 16);
+  }
 }
 
 void main() {
@@ -749,10 +834,19 @@ void main() {
       expect(part('related-more'), findsOneWidget);
 
       expect(catalog.holdNextCast, same(cast));
-      await _showTab(tester, animeWitcherCharactersTabLabel);
-      expect(catalog.holdNextCast, isNull);
+      final castTab = find.text(animeWitcherCharactersTabLabel);
+      await tester.ensureVisible(castTab);
+      await tester.tap(castTab);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 16));
       final main = part('characters-loading-main');
       final supporting = part('characters-loading-supporting');
+      final pager = tester.getRect(part('details-extra-tab-view'));
+      final exposed = tester.getRect(main).intersect(pager);
+      expect(exposed.width, inExclusiveRange(0, pager.width));
+      await _captureFranchise(tester, 'details-loading-characters-entering-ar');
+      await _settle(tester);
+      expect(catalog.holdNextCast, isNull);
       expect(main, findsOneWidget);
       expect(supporting, findsOneWidget);
       expect(main.hitTestable(), findsNothing);
@@ -905,6 +999,325 @@ void main() {
       expect(find.byKey(const ValueKey('related-more')), findsNothing);
       expect(catalog.relatedBatches, 2);
       expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets('scrolled Similar posters replace each loading cell in place', (
+    tester,
+  ) async {
+    await tester.runAsync(loadArabicSurfaceFonts);
+    final pending = Completer<void>();
+    final items = _longWorks.where((work) => work != _sourceWork).take(6);
+    final catalog = _Catalog(works: _longWorks)
+      ..similarHits = [for (final item in items) _hit(item.$1, item.$2)]
+      ..holdNextSimilar = pending;
+    final (:native, :opened) = await _openRealFranchise(tester, catalog);
+    await _showPhoneExtras(tester);
+    final extras = find.byType(DetailsExtraTabs);
+    final outer = Scrollable.of(tester.element(extras)).position;
+    final initial = outer.pixels;
+    expect(initial, greaterThan(0));
+    expect(catalog.similarPosts, 1);
+    Finder cell(String prefix, int i) => find.byKey(ValueKey('$prefix-$i'));
+    List<Rect> cells(String prefix) => [
+      for (var i = 0; i < items.length; i++) tester.getRect(cell(prefix, i)),
+    ];
+    final expected = cells('similar-loading');
+    final pendingArtwork = [
+      for (var i = 0; i < items.length; i++)
+        _loadingArtworkRects(tester, cell('similar-loading', i)).single,
+    ];
+    pending.complete();
+    // Do not settle first: that masks the iOS bounce from an inherited
+    // vertical scroll offset, during which the first row can even be absent.
+    await _watchReplacementFrames(tester, (ms) {
+      expect(cell('similar-loading', 0), findsNothing);
+      expect(cells('similar'), expected);
+      final ready = _readyArtworkRects(
+        find.byKey(const ValueKey('similar-grid')),
+        FallbackPosterImage,
+      );
+      expect(ready, hasLength(items.length));
+      for (var i = 0; i < ready.length; i++) {
+        _expectSameArtworkTrack(
+          pendingArtwork[i],
+          ready[i],
+          'Similar $i at $ms ms',
+        );
+      }
+      expect(outer.pixels, initial);
+    });
+    await tester.tap(cell('similar', 0));
+    await _settle(tester);
+    expect(opened.last.url, endsWith('/${items.first.$1}'));
+    final beforeReturn = catalog.similarPosts;
+    await tester.binding.handlePopRoute();
+    await _settle(tester);
+    expect(cells('similar'), expected);
+    expect(catalog.similarPosts, beforeReturn);
+    expect(native.relatedCalls, 0);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  for (final (label, works, count, hasMore) in [
+    ('short', _smallWorks, 3, false),
+    ('long', _longWorks, 5, true),
+  ]) {
+    testWidgets('scrolled $label Related grid replaces artwork in place', (
+      tester,
+    ) async {
+      await tester.runAsync(loadArabicSurfaceFonts);
+      final reply = Completer<void>();
+      final catalog = _Catalog(works: works)..holdNextFranchise = reply;
+      final (:native, opened: _) = await _openRealFranchise(tester, catalog);
+      await _showPhoneExtras(tester);
+      expect(native.relatedCalls, 0);
+      await _showTab(tester, animeWitcherRelatedTabLabel);
+      expect(native.relatedCalls, 1);
+      expect(catalog.relatedBatches, 1);
+      final tabs = find.byType(DetailsExtraTabs);
+      final outer = Scrollable.of(tester.element(tabs)).position;
+      final offset = outer.pixels;
+      expect(offset, greaterThan(0));
+      Finder slot(int i) => find.byKey(ValueKey('related-loading-$i'));
+      final pending = [
+        for (var i = 0; i < count; i++)
+          _loadingArtworkRects(tester, slot(i)).single,
+      ];
+      final moreTrack = tester.getRect(slot(5));
+
+      reply.complete();
+      await _watchReplacementFrames(tester, (ms) {
+        expect(
+          slot(0),
+          findsNothing,
+          reason: 'skeleton still present at $ms ms',
+        );
+        final grid = find.byKey(const ValueKey('related-grid'));
+        final ready = _readyArtworkRects(grid, FallbackPosterImage);
+        expect(ready, hasLength(count), reason: 'ready posters at $ms ms');
+        for (var i = 0; i < count; i++) {
+          _expectSameArtworkTrack(
+            pending[i],
+            ready[i],
+            '$label Related $i at $ms ms',
+          );
+        }
+        final more = find.byKey(const ValueKey('related-more'));
+        if (hasMore) {
+          expect(tester.getRect(more), moreTrack);
+        } else {
+          expect(more, findsNothing);
+        }
+        expect(
+          outer.pixels,
+          offset,
+          reason: 'parent scroll position at $ms ms',
+        );
+      });
+      expect(find.text('العمل الحالي'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
+  for (final (label, roles, atBottom, moving) in [
+    ('both rails', ['Main', 'Supporting'], false, false),
+    ('only main', ['Main'], false, false),
+    ('only supporting at scroll end', ['Supporting'], true, false),
+    ('while the tab slides', ['Main', 'Supporting'], false, true),
+  ]) {
+    testWidgets('scrolled Characters $label replaces artwork in place', (
+      tester,
+    ) async {
+      await tester.runAsync(loadArabicSurfaceFonts);
+      final reply = Completer<List<Actor>>();
+      final catalog = _Catalog(works: _longWorks)..holdNextCast = reply;
+      await _openRealFranchise(tester, catalog);
+      await _openPhoneFranchiseTab(tester);
+      final tab = find.text(animeWitcherCharactersTabLabel);
+      await tester.ensureVisible(tab);
+      await tester.tap(tab);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 90));
+      if (!moving) await _settle(tester);
+
+      final tabs = find.byType(DetailsExtraTabs);
+      final outer = Scrollable.of(tester.element(tabs)).position;
+      if (atBottom) {
+        outer.jumpTo(outer.maxScrollExtent);
+        await tester.pump();
+      }
+      final offset = outer.pixels;
+      final tabTop = tester.getTopLeft(tab).dy;
+      expect(offset, greaterThan(0));
+      expect(catalog.holdNextCast, isNull);
+
+      final view = find.byKey(const ValueKey('details-extra-tab-view'));
+      final controller = tester.widget<TabBarView>(view).controller!;
+      expect(controller.indexIsChanging, moving);
+      Offset tabMotion() {
+        final page = tester
+            .widget<PageView>(
+              find.descendant(of: view, matching: find.byType(PageView)),
+            )
+            .controller!
+            .page!;
+        // The pager runs in RTL, so an entering page slides right. Subtract
+        // only that intended horizontal motion and the parent scroll offset.
+        return Offset(
+          (page - detailsExtraCharactersTabIndex) * tester.getSize(view).width,
+          tester.getTopLeft(tab).dy,
+        );
+      }
+
+      final pendingRails = [
+        find.byKey(const ValueKey('characters-loading-main')),
+        find.byKey(const ValueKey('characters-loading-supporting')),
+      ];
+      List<Rect> loadingTrack(int i, Offset motion) => _loadingArtworkRects(
+        tester,
+        pendingRails[i],
+      ).take(2).map((rect) => rect.shift(-motion)).toList();
+      final pending = [
+        for (var r = 0; r < roles.length; r++) loadingTrack(r, tabMotion()),
+      ];
+      reply.complete([
+        for (final role in roles)
+          for (var i = 0; i < 2; i++)
+            Actor(
+              id: '$role-$i',
+              name: i == 0 ? 'شخصية الاختبار' : 'North 4',
+              role: role,
+            ),
+      ]);
+
+      var rendered = false;
+      await _watchReplacementFrames(tester, (ms) {
+        final motion = tabMotion();
+        final ready = [
+          for (final role in roles)
+            _readyArtworkRects(
+              find.byKey(ValueKey('details-character-rail-$role')),
+              CharacterPortraitImage,
+            ),
+        ];
+        final readyInFrame = ready.first.isNotEmpty;
+        if (!readyInFrame) {
+          // A fast response during a Flutter tab slide is still covered by
+          // the skeleton until that view hands off, with no blank frame.
+          expect(
+            moving && !rendered,
+            isTrue,
+            reason: 'missing artwork at $ms ms',
+          );
+        } else {
+          rendered = true;
+        }
+
+        for (var rail = 0; rail < roles.length; rail++) {
+          final track = readyInFrame
+              ? ready[rail].map((rect) => rect.shift(-motion)).toList()
+              : loadingTrack(rail, motion);
+          expect(track, hasLength(2));
+          for (var i = 0; i < track.length; i++) {
+            _expectSameArtworkTrack(
+              pending[rail][i],
+              track[i],
+              '$label rail $rail at $ms ms',
+            );
+          }
+        }
+        if (readyInFrame) {
+          for (final pendingRail in pendingRails) {
+            expect(pendingRail, findsNothing);
+          }
+          final all = _readyArtworkRects(tabs, CharacterPortraitImage);
+          expect(all, hasLength(2 * roles.length));
+        }
+        // Removing the extra preview rail may clamp the *whole page* if
+        // already at the bottom, but cannot move an avatar inside its tab.
+        if (atBottom) {
+          expect(motion.dy - tabTop, closeTo(offset - outer.pixels, 0.001));
+        } else {
+          expect(outer.pixels, offset);
+          expect(motion.dy, tabTop);
+        }
+      });
+      expect(rendered, isTrue);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
+  testWidgets('Related waits for a settled swipe, not a passing index', (
+    tester,
+  ) async {
+    final catalog = _Catalog(works: _longWorks);
+    final (:native, opened: _) = await _openRealFranchise(tester, catalog);
+    void expectRequests(int count) {
+      expect(native.relatedCalls, count);
+      expect(catalog.relatedBatches, count);
+    }
+
+    expectRequests(0);
+    await _showPhoneExtras(tester);
+    await _showTab(tester, animeWitcherCharactersTabLabel);
+    await _showTab(tester, animeWitcherSimilarTabLabel);
+    expectRequests(0);
+    final pager = find.byKey(const ValueKey('details-extra-tab-view'));
+    final controller = tester.widget<TabBarView>(pager).controller!;
+    final bounds = tester.getRect(pager);
+    final gesture = await tester.startGesture(bounds.center);
+    await gesture.moveBy(const Offset(20, 0));
+    await tester.pump();
+    await gesture.moveBy(Offset(bounds.width * .35, 0));
+    await tester.pump();
+    expect(controller.animation!.value, inExclusiveRange(0, 1));
+    expectRequests(0);
+    // Flutter changes the index once we cross a whole page, even though
+    // the finger is still down and can turn back without selecting it.
+    await gesture.moveBy(Offset(bounds.width * .73, 0));
+    await tester.pump();
+    expect(controller.index, detailsExtraRelatedTabIndex);
+    expectRequests(0);
+    await gesture.moveBy(Offset(-bounds.width * 1.08, 0));
+    await tester.pump(const Duration(milliseconds: 350));
+    await gesture.up();
+    await _settle(tester);
+    expect(controller.index, detailsExtraSimilarTabIndex);
+    expectRequests(0);
+
+    await tester.drag(pager, Offset(bounds.width * .8, 0));
+    await _settle(tester);
+    expect(controller.index, detailsExtraRelatedTabIndex);
+    expectRequests(1);
+    expect(find.byKey(const ValueKey('related-grid')), findsOneWidget);
+    await _showTab(tester, animeWitcherCharactersTabLabel);
+    await _showTab(tester, animeWitcherRelatedTabLabel);
+    expectRequests(1);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets(
+    'a title with no franchise key also delays the catalog fallback',
+    (tester) async {
+      final catalog = _Catalog()..withoutFranchise = true;
+      final (:native, opened: _) = await _openRealFranchise(tester, catalog);
+      await _showPhoneExtras(tester);
+      await _showTab(tester, animeWitcherCharactersTabLabel);
+      expect(native.relatedCalls, 0);
+      expect(catalog.fallbackQueries, 0);
+      expect(catalog.relatedBatches, 0);
+      await _showTab(tester, animeWitcherRelatedTabLabel);
+      expect(native.relatedCalls, 1);
+      final tabs = tester.widget<DetailsExtraTabs>(
+        find.byType(DetailsExtraTabs),
+      );
+      expect(catalog.fallbackQueries, 1, reason: '${tabs.related}');
+      expect(catalog.relatedBatches, 1);
+      expect(find.text('Related safe'), findsWidgets);
       await tester.pumpWidget(const SizedBox.shrink());
     },
   );

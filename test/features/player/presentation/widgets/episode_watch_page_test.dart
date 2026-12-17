@@ -1,6 +1,12 @@
+import 'dart:async';
 import 'dart:io';
 
+import 'package:animewitcher/core/account/account_providers.dart';
+import 'package:animewitcher/core/account/animewitcher_account_service.dart';
+import 'package:animewitcher/core/account/animewitcher_episode_rating.dart';
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
+import 'package:animewitcher/core/services/notification_service.dart';
+import 'package:animewitcher/core/storage/secure_token_storage.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/core/theme/app_theme.dart';
 import 'package:animewitcher/core/utils/artwork_quality.dart';
@@ -11,11 +17,13 @@ import 'package:animewitcher/features/details/presentation/downloaded_file_provi
 import 'package:animewitcher/features/details/presentation/widgets/episode_card.dart';
 import 'package:animewitcher/features/library/presentation/downloads_provider.dart';
 import 'package:animewitcher/features/library/presentation/history_provider.dart';
+import 'package:animewitcher/features/player/presentation/widgets/episode_rating_row.dart';
 import 'package:animewitcher/features/player/presentation/widgets/episode_startup_artwork.dart';
 import 'package:animewitcher/features/player/presentation/widgets/episode_watch_page.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/shared/widgets/card_flight.dart';
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show RenderOpacity;
@@ -152,7 +160,326 @@ class _MotionDetails extends DetailsController {
   }
 }
 
+class _RatingAccount extends AnimeWitcherAccountService {
+  _RatingAccount(_Storage store)
+    : super(storage: store, secureStorage: SecureTokenStorage(store));
+
+  Object? owner = 'first';
+  final reads = <(String, Object)>[];
+  final writes = <(String, Object, int?)>[];
+  Completer<EpisodeRating>? pendingRead;
+  Completer<void>? pendingWrite;
+  bool failRead = false;
+  bool failWrite = false;
+  int? selected;
+
+  @override
+  Object? get animeLibrarySessionIdentity => owner;
+
+  @override
+  Future<EpisodeRating> loadEpisodeRating(
+    EpisodeRatingTarget target, {
+    required Object owner,
+    CancelToken? cancelToken,
+  }) async {
+    reads.add((target.path, owner));
+    if (failRead) throw StateError('read failed');
+    if (pendingRead case final pending?) return pending.future;
+    return EpisodeRating.fromServer({
+      'star1': 2,
+      'star2': 4,
+      'star3': 8,
+      'star4': 25,
+      'star5': 60,
+    }, selected);
+  }
+
+  @override
+  Future<void> saveEpisodeRating(
+    EpisodeRatingTarget target, {
+    required Object owner,
+    required int? rating,
+  }) async {
+    writes.add((target.path, owner, rating));
+    if (failWrite) throw StateError('write failed');
+    await pendingWrite?.future;
+  }
+}
+
+const _shot = ValueKey('watch-rating-capture');
+
+Future<ProviderContainer> _showRatingPage(
+  WidgetTester tester,
+  _RatingAccount account,
+  ValueNotifier<Episode> current, {
+  Size size = const Size(428, 926),
+  double scale = 1,
+  String language = 'ar',
+}) async {
+  tester.view
+    ..physicalSize = size
+    ..devicePixelRatio = 1;
+  addTearDown(tester.view.reset);
+  final item = MultimediaItem(
+    title: 'مدينة النجوم',
+    url: 'https://animewitcher.com/watch/series',
+    provider: 'AnimeWitcher',
+    posterUrl: '',
+    contentType: MultimediaContentType.anime,
+  );
+  final episodes = [
+    current.value,
+    Episode(episode: 13, name: 'الرحلة', url: 'series|ep13'),
+    Episode(episode: 14, name: 'الأفق', url: 'series|ep14'),
+  ];
+  await tester.pumpWidget(
+    ProviderScope(
+      overrides: [
+        storageServiceProvider.overrideWithValue(_Storage()),
+        animeWitcherAccountServiceProvider.overrideWithValue(account),
+        downloadsProvider.overrideWith(_Downloads.new),
+        downloadedFilesProvider.overrideWith(_Files.new),
+        watchHistoryProvider.overrideWith(_History.new),
+        downloadLauncherProvider.overrideWith(_DownloadLauncher.new),
+      ],
+      child: RepaintBoundary(
+        key: _shot,
+        child: MaterialApp(
+          debugShowCheckedModeBanner: false,
+          theme: AppTheme.createPaletteTheme(AppTheme.oceanPalette),
+          locale: Locale(language),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: MediaQuery(
+            data: MediaQueryData(
+              size: size,
+              viewPadding: size.width == 428
+                  ? const EdgeInsets.only(top: 47, bottom: 34)
+                  : EdgeInsets.zero,
+              padding: size.width == 428
+                  ? const EdgeInsets.only(top: 47, bottom: 34)
+                  : EdgeInsets.zero,
+              textScaler: TextScaler.linear(scale),
+            ),
+            child: ValueListenableBuilder<Episode>(
+              valueListenable: current,
+              builder: (_, episode, _) => EpisodeWatchPage(
+                item: item,
+                current: episode,
+                episodes: episodes,
+                expanded: false,
+                onPlay: (episode) => current.value = episode,
+                player: const ColoredBox(
+                  color: Color(0xff0a1422),
+                  child: Center(
+                    child: Icon(Icons.play_arrow_rounded, size: 44),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+  await tester.pumpAndSettle();
+  return ProviderScope.containerOf(tester.element(find.byKey(_shot)));
+}
+
 void main() {
+  group('episode poll on the watch page', () {
+    late _RatingAccount account;
+    late ValueNotifier<Episode> current;
+    const episode = 'anime_list/series/episodes/ep12';
+    const prompt = 'ما رأيك في الحلقة؟';
+    final heading = find.byKey(const ValueKey('watch-episode-heading'));
+    final percents = find.textContaining('%');
+    setUp(() {
+      account = _RatingAccount(_Storage());
+      current = ValueNotifier(
+        Episode(episode: 12, name: '', url: 'series|ep12'),
+      );
+      addTearDown(current.dispose);
+    });
+
+    testWidgets('phone: rate, replace, withdraw below the episode title', (
+      tester,
+    ) async {
+      await tester.runAsync(loadArabicSurfaceFonts);
+      await _showRatingPage(tester, account, current);
+      final title = find.descendant(
+        of: heading,
+        matching: find.text('حلقة 12'),
+      );
+      expect(
+        tester.getBottomLeft(title).dy,
+        lessThan(tester.getTopLeft(find.text(prompt)).dy),
+      );
+      expect(
+        tester.getBottomLeft(find.text('جيدة')).dy,
+        lessThan(tester.getTopLeft(find.text('الحلقات')).dy),
+      );
+      expect(
+        tester.getCenter(find.text('سيئة')).dx,
+        greaterThan(tester.getCenter(find.text('أسطورية')).dx),
+      );
+      void expectFlatTiles() {
+        final materials = find.descendant(
+          of: find.byType(EpisodeRatingRow),
+          matching: find.byType(Material),
+        );
+        expect(materials, findsNWidgets(5));
+        for (final material in tester.widgetList<Material>(materials)) {
+          expect(material.type, MaterialType.transparency);
+        }
+      }
+
+      expect(account.reads, [(episode, 'first')]);
+      expectFlatTiles();
+      expect(find.byIcon(Icons.star_border_rounded), findsNWidgets(5));
+      expect(percents, findsNothing);
+      await captureArabicSurface(tester, _shot, 'episode-rating-flat-before');
+      await tester.tap(find.text('أسطورية'));
+      await tester.pumpAndSettle();
+      expect(find.byIcon(Icons.star_rounded), findsOneWidget);
+      expect(find.byIcon(Icons.star_border_rounded), findsNWidgets(4));
+      expect(percents, findsNWidgets(5));
+      expect(find.text('61%'), findsOneWidget);
+      expectFlatTiles();
+      final selectedStar = find.byIcon(Icons.star_rounded);
+      expect(
+        tester.widget<Icon>(selectedStar).color,
+        Theme.of(tester.element(selectedStar)).colorScheme.primary,
+      );
+      await captureArabicSurface(tester, _shot, 'episode-rating-flat-selected');
+      await tester.tap(find.text('رائعة'));
+      await tester.pumpAndSettle();
+      expect(find.text('60%'), findsOneWidget);
+      expect(find.text('26%'), findsOneWidget);
+      await tester.tap(find.text('رائعة'));
+      await tester.pumpAndSettle();
+      expect(percents, findsNothing);
+      expect(find.byIcon(Icons.star_border_rounded), findsNWidgets(5));
+      expect(account.writes, [
+        (episode, 'first', 5),
+        (episode, 'first', 4),
+        (episode, 'first', null),
+      ]);
+      expect(account.reads, hasLength(1));
+      expect(tester.takeException(), isNull);
+    }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
+    testWidgets(
+      'slow write and late reads never cross episode, profile or logout',
+      (tester) async {
+        final oldRead = account.pendingRead = Completer<EpisodeRating>();
+        final container = await _showRatingPage(tester, account, current);
+        account.pendingRead = null;
+        current.value = current.value.copyWith(url: 'series|other');
+        await tester.pumpAndSettle();
+        oldRead.complete(EpisodeRating.fromServer({'star2': 1}, 2));
+        await tester.pumpAndSettle();
+        expect(percents, findsNothing);
+        final write = account.pendingWrite = Completer<void>();
+        await tester.tap(find.text('جيدة'));
+        await tester.pump();
+        await tester.tap(find.text('أسطورية'));
+        await tester.pump();
+        expect(account.writes, [
+          ('anime_list/series/episodes/other', 'first', 3),
+        ]);
+        expect(percents, findsNothing);
+        account.owner = 'second';
+        account.selected = 4;
+        container.read(accountDataRevisionProvider.notifier).bump();
+        await tester.pumpAndSettle();
+        expect(find.text('25%'), findsOneWidget);
+        write.complete();
+        await tester.pumpAndSettle();
+        expect(find.text('25%'), findsOneWidget);
+        expect(find.text('9%'), findsNothing);
+        account.owner = null;
+        container.read(accountDataRevisionProvider.notifier).bump();
+        await tester.pumpAndSettle();
+        expect(percents, findsNothing);
+        await tester.tap(find.text('أسطورية'));
+        await tester.pump();
+        final messages = container.read(notificationServiceProvider);
+        expect(messages.toasts.single.message, contains('الدخول'));
+        messages.clearToasts();
+        expect(account.reads, hasLength(3));
+        expect(account.writes, hasLength(1));
+      },
+    );
+
+    testWidgets(
+      'retry the initial read, keep confirmed selection after a failed write',
+      (tester) async {
+        account.failRead = true;
+        final container = await _showRatingPage(tester, account, current);
+        account.failRead = false;
+        account.failWrite = true;
+        account.selected = 4;
+        await tester.tap(find.textContaining('إعادة المحاولة'));
+        await tester.pumpAndSettle();
+        expect(find.text('25%'), findsOneWidget);
+        await tester.tap(find.text('رائعة'));
+        await tester.pumpAndSettle();
+        expect(find.text('25%'), findsOneWidget);
+        final messages = container.read(notificationServiceProvider);
+        expect(messages.toasts.single.message, 'تعذر حفظ تقييمك.');
+        messages.clearToasts();
+        expect(account.reads, hasLength(2));
+      },
+    );
+
+    testWidgets(
+      'desktop places one poll below metadata and outside the catalogue',
+      (tester) async {
+        await _showRatingPage(
+          tester,
+          account,
+          current,
+          size: const Size(1300, 900),
+        );
+        final metadata = find.byKey(
+          const PageStorageKey('watch-episode-metadata'),
+        );
+        expect(
+          find.descendant(of: metadata, matching: find.text(prompt)),
+          findsOneWidget,
+        );
+        expect(find.text(prompt), findsOneWidget);
+        await tester.tap(find.text('سيئة'));
+        await tester.pumpAndSettle();
+        expect(account.writes.single, (episode, 'first', 1));
+        expect(tester.takeException(), isNull);
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.linux),
+    );
+
+    testWidgets('compact large text and non-native targets', (tester) async {
+      await _showRatingPage(
+        tester,
+        account,
+        current,
+        size: const Size(340, 900),
+        scale: 2,
+        language: 'en',
+      );
+      expect(find.text('How was the episode?'), findsOneWidget);
+      expect(find.text('Legendary'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      current.value = current.value.copyWith(
+        url: 'https://other.test/episode12',
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('How was the episode?'), findsNothing);
+      expect(account.reads, hasLength(1));
+      expect(tester.takeException(), isNull);
+    }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
+  });
+
   testWidgets(
     'startup image uses only the target width throughout fullscreen motion',
     (tester) async {

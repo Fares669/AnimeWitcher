@@ -14,6 +14,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shimmer/shimmer.dart';
 
 import '../../../../support/test_fonts.dart';
 import '../../../../support/debug_shots.dart';
@@ -1824,6 +1825,169 @@ void main() {
     ),
   );
 
+  testWidgets('a canceled peek paints the next tab without visiting it', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(390, 920));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final visited = <int>[];
+    await tester.pumpWidget(loadingRail(visited));
+    await tester.pumpAndSettle();
+    final pager = tester.getRect(
+      find.byKey(const ValueKey('details-extra-tab-view')),
+    );
+    final swipe = await tester.startGesture(pager.center);
+    await swipe.moveBy(const Offset(28, 0));
+    await tester.pump();
+    await swipe.moveBy(const Offset(74, 0));
+    await tester.pump();
+    final grid = find.byKey(const ValueKey('related-loading-grid'));
+    expect(grid, findsOneWidget);
+    expect(
+      tester.getRect(grid).intersect(pager).width,
+      inExclusiveRange(0, pager.width),
+    );
+    expect(visited, [detailsExtraSimilarTabIndex]);
+    expect(find.byType(Shimmer), findsNothing);
+    await swipe.cancel();
+    await tester.pumpAndSettle();
+    expect(visited, [detailsExtraSimilarTabIndex]);
+    expect(grid, findsNothing);
+    expect(tester.binding.hasScheduledFrame, isFalse);
+  });
+
+  testWidgets('all three sweeps change pixels without moving the card', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(390, 920));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final key = GlobalKey();
+    await tester.pumpWidget(RepaintBoundary(key: key, child: loadingRail([])));
+    final boundary = tester.renderObject<RenderRepaintBoundary>(
+      find.byKey(key),
+    );
+    Future<int> sample(Offset point) async => (await tester.runAsync(() async {
+      final image = await boundary.toImage();
+      try {
+        final bytes = (await image.toByteData(
+          format: ui.ImageByteFormat.rawRgba,
+        ))!;
+        return bytes.getUint32(
+          4 * (point.dy.floor() * image.width + point.dx.floor()),
+        );
+      } finally {
+        image.dispose();
+      }
+    }))!;
+
+    for (final (label, slot) in [
+      (animeWitcherSimilarTabLabel, 'similar-loading-1'),
+      (animeWitcherRelatedTabLabel, 'related-loading-1'),
+      (animeWitcherCharactersTabLabel, 'characters-loading-main'),
+    ]) {
+      await tester.tap(find.text(label));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 16));
+      await tester.pump(const Duration(milliseconds: 350));
+      final silhouette = find.byKey(ValueKey(slot));
+      final rect = tester.getRect(silhouette);
+      expect(find.byType(Shimmer), findsOneWidget);
+      final samples = <int>{};
+      for (var i = 0; i < 3; i++) {
+        samples.add(await sample(rect.center));
+        await tester.pump(const Duration(milliseconds: 360));
+        expect(tester.getRect(silhouette), rect);
+      }
+      expect(samples.length, greaterThan(1), reason: label);
+    }
+    await tester.pumpAndSettle();
+    expect(find.byType(Shimmer), findsNothing);
+    expect(tester.binding.hasScheduledFrame, isFalse);
+  });
+
+  testWidgets('one moving highlight follows pending tabs through rapid taps', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(390, 920));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final visited = <int>[];
+    await tester.pumpWidget(loadingRail(visited));
+    await tester.pump();
+    final shine = find.byType(Shimmer);
+    expect(shine, findsOneWidget);
+    final scheme = Theme.of(tester.element(shine)).colorScheme;
+    final gradient = tester.widget<Shimmer>(shine).gradient as LinearGradient;
+    expect(gradient.colors.first, scheme.surfaceContainerHighest);
+    expect(gradient.colors[2], isNot(gradient.colors.first));
+    for (final (label, key) in [
+      (animeWitcherCharactersTabLabel, 'characters-loading-main'),
+      (animeWitcherRelatedTabLabel, 'related-loading-grid'),
+      (animeWitcherSimilarTabLabel, 'similar-loading-grid'),
+    ]) {
+      await tester.tap(find.text(label));
+      await tester.pump();
+      // When the previous slide is interrupted it may first have to
+      // travel past another page. Check its first *exposed* frame.
+      final targetIndex = tester
+          .widget<TabBar>(find.byType(TabBar))
+          .controller!
+          .index;
+      final pages = tester.widget<PageView>(find.byType(PageView)).controller!;
+      for (var frame = 0; frame < 8; frame++) {
+        await tester.pump(const Duration(milliseconds: 16));
+        if ((pages.page! - targetIndex).abs() < 1) break;
+      }
+      expect(shine, findsOneWidget, reason: label);
+      final target = find.descendant(
+        of: shine,
+        matching: find.byKey(ValueKey(key)),
+      );
+      expect(target, findsOneWidget, reason: label);
+      final rect = tester.getRect(target);
+      final pager = tester.getRect(
+        find.byKey(const ValueKey('details-extra-tab-view')),
+      );
+      expect(rect.overlaps(pager), isTrue);
+      await tester.pump(const Duration(milliseconds: 120));
+    }
+    await tester.pumpAndSettle();
+    expect(shine, findsNothing);
+    expect(find.byKey(const ValueKey('similar-loading-grid')), findsOneWidget);
+    expect(tester.binding.transientCallbackCount, 0);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('reduced motion gives each pending tab a static silhouette', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(390, 920));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final visited = <int>[];
+    tester.platformDispatcher.accessibilityFeaturesTestValue =
+        const FakeAccessibilityFeatures(disableAnimations: true);
+    addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+    await tester.pumpWidget(loadingRail(visited));
+    await tester.pump();
+    expect(find.byType(Shimmer), findsNothing);
+    for (final label in [
+      animeWitcherRelatedTabLabel,
+      animeWitcherCharactersTabLabel,
+    ]) {
+      await tester.tap(find.text(label));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 32));
+      expect(find.byType(Shimmer), findsNothing);
+      await tester.pumpAndSettle();
+      expect(find.byType(Shimmer), findsNothing);
+      expect(tester.binding.hasScheduledFrame, isFalse);
+    }
+    expect(
+      find.byKey(const ValueKey('characters-loading-main')),
+      findsOneWidget,
+    );
+    expect(visited, [0, 1, 2]);
+  });
+
   testWidgets('a taller viewport wakes a deferred Similar rail once', (
     tester,
   ) async {
@@ -1839,12 +2003,12 @@ void main() {
     await tester.pump();
     expect(visited, <int>[detailsExtraSimilarTabIndex]);
     expect(find.byKey(const ValueKey('similar-loading-grid')), findsOneWidget);
+    expect(find.byType(Shimmer), findsOneWidget);
+    await tester.pumpAndSettle();
     expect(tester.binding.hasScheduledFrame, isFalse);
   });
 
-  testWidgets('a visible loading grid is accessible and schedules no ticks', (
-    tester,
-  ) async {
+  testWidgets('a loading grid is accessible and stops ticking', (tester) async {
     await tester.binding.setSurfaceSize(const Size(390, 920));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     final semantics = tester.ensureSemantics();
@@ -1904,7 +2068,7 @@ void main() {
         find.byKey(const ValueKey('similar-loading-grid')),
         findsOneWidget,
       );
-      expect(tester.binding.hasScheduledFrame, isFalse);
+      expect(find.byType(Shimmer), findsOneWidget);
 
       final verticalScrollable = find.byWidgetPredicate((widget) {
         return widget is Scrollable &&
@@ -1912,6 +2076,7 @@ void main() {
       });
       await tester.drag(verticalScrollable.first, const Offset(0, 1600));
       await tester.pump();
+      expect(find.byType(Shimmer), findsNothing);
       await tester.ensureVisible(find.byType(DetailsExtraTabs));
       await tester.pump();
       await tester.pump();
