@@ -12,11 +12,9 @@ function(animewitcher_stage_media_kit_video output)
   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${patch}")
   file(COPY "${plugin_root}/windows/" DESTINATION "${stage}")
   foreach(source angle_surface_manager.cc angle_surface_manager.h video_output.cc video_output.h)
-    # Reset these files even if the build was configured and patched earlier.
-    file(READ "${plugin_root}/windows/${source}" content)
-    file(WRITE "${stage}/${source}" "${content}")
-    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-                 "${plugin_root}/windows/${source}")
+    # Reset patched files with a byte-preserving copy. Text writes can
+    # translate the locked package's LF line endings on Windows.
+    configure_file("${plugin_root}/windows/${source}" "${stage}/${source}" COPYONLY)
   endforeach()
   execute_process(
     COMMAND "${CMAKE_COMMAND}" -E env "GIT_CEILING_DIRECTORIES=${CMAKE_CURRENT_BINARY_DIR}"
