@@ -458,6 +458,7 @@ class _NextEpisodeOverlayState extends State<NextEpisodeOverlay>
           child: Material(
             type: MaterialType.transparency,
             child: IconButton(
+              focusNode: _cancelFocusNode,
               tooltip: label,
               onPressed: dismiss,
               style: IconButton.styleFrom(
@@ -1150,6 +1151,8 @@ class _CancelButtonState extends State<_CancelButton> {
               Material(
                 color: Colors.transparent,
                 child: InkWell(
+                  // TV already owns focus on its surrounding remote control.
+                  focusNode: widget.isTv ? null : widget.focusNode,
                   onTap: widget.isCompleted ? null : widget.onPressed,
                   onHover: widget.isTv ? null : _onHover,
                   splashColor: Colors.white.withValues(alpha: 0.1),

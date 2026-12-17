@@ -4,6 +4,7 @@ import 'package:animewitcher/features/player/presentation/widgets/next_episode_o
 import 'package:animewitcher/features/player/presentation/widgets/player_ltr.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 class _PromptFixture {
@@ -100,6 +101,37 @@ class _PromptFixture {
 }
 
 void main() {
+  for (final (name, viewport, compact) in const [
+    ('compact', Size(800, 430), true),
+    ('desktop', Size(1024, 700), false),
+  ]) {
+    testWidgets('keyboard focus on $name Close pauses Up Next', (tester) async {
+      final fixture = _PromptFixture(false);
+      try {
+        await fixture.start(tester, viewport);
+        await tester.pump(const Duration(seconds: 6));
+        final closeContent = compact
+            ? find.byIcon(Icons.close)
+            : find.text(fixture.labels(tester).close.toUpperCase());
+        final close = Focus.of(tester.element(closeContent));
+        for (var tab = 0; tab < 4 && !close.hasPrimaryFocus; tab++) {
+          await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+          await tester.pump();
+        }
+        expect(close.hasPrimaryFocus, isTrue);
+
+        await tester.pump(const Duration(seconds: 20));
+        expect((fixture.choices, fixture.closes), (0, 0));
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.pump();
+        expect((fixture.choices, fixture.closes), (0, 1));
+        expect(tester.takeException(), isNull);
+      } finally {
+        await fixture.finish(tester);
+      }
+    });
+  }
+
   testWidgets('P585 accessible navigation keeps Up Next a manual choice', (
     tester,
   ) async {
