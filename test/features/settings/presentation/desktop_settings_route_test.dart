@@ -66,9 +66,10 @@ Future<GoRouter> _pumpRoute(
   required String location,
   Locale locale = const Locale('ar'),
   double textScale = 1,
+  Size viewport = _screen,
 }) async {
   tester.view
-    ..physicalSize = _screen
+    ..physicalSize = viewport
     ..devicePixelRatio = 1;
   addTearDown(tester.view.reset);
   final visibility = VisibilityDetectorController.instance;
@@ -123,6 +124,97 @@ Finder _header(String title) => find.descendant(
 );
 
 void main() {
+  const englishDrawerCopy = [
+    'Menu',
+    'Close',
+    'Sign in',
+    'Sync lists & progress',
+    'Sign in',
+    'Account',
+  ];
+  const arabicDrawerCopy = [
+    'القائمة',
+    'إغلاق',
+    'تسجيل الدخول',
+    'مزامنة القوائم والتقدم',
+    'تسجيل الدخول',
+    'الحساب',
+  ];
+  for (final (layout, language, copy, viewport) in const [
+    ('en', 'en', englishDrawerCopy, _screen),
+    ('ar', 'ar', arabicDrawerCopy, _screen),
+    ('en-narrow', 'en', englishDrawerCopy, Size(360, 820)),
+  ]) {
+    testWidgets('signed-out drawer follows the $layout interface', (
+      tester,
+    ) async {
+      await tester.runAsync(loadArabicSurfaceFonts);
+      await _pumpRoute(
+        tester,
+        location: '/home',
+        locale: Locale(language),
+        viewport: viewport,
+      );
+      final home = find.byType(HomeScreen);
+      expect(AppLocalizations.of(tester.element(home))!.localeName, language);
+      final trigger = find
+          .descendant(of: home, matching: find.byType(AppSideMenuButton))
+          .hitTestable();
+      final open = tester.widget<Tooltip>(
+        find.descendant(of: trigger, matching: find.byType(Tooltip)),
+      );
+      await tester.tap(trigger);
+      await tester.pumpAndSettle();
+
+      final close = find.byKey(const ValueKey<String>('app-side-menu-close'));
+      final banner = find.byKey(
+        const ValueKey<String>('app-side-menu-account-banner'),
+      );
+      final accountCopy = tester.widgetList<Text>(
+        find.descendant(of: banner, matching: find.byType(Text)),
+      );
+      final avatarTooltip = tester.widget<Tooltip>(
+        find.descendant(of: banner, matching: find.byType(Tooltip)),
+      );
+      final avatarLabel = tester.widget<Semantics>(
+        find.descendant(
+          of: banner,
+          matching: find.byWidgetPredicate(
+            (widget) => widget is Semantics && widget.properties.label != null,
+          ),
+        ),
+      );
+      final observed = [
+        open.message,
+        tester.widget<IconButton>(close).tooltip,
+        ...accountCopy.map((text) => text.data),
+        avatarTooltip.message,
+        avatarLabel.properties.label,
+      ];
+      final subtitle = find.descendant(
+        of: banner,
+        matching: find.text(observed[3]!),
+      );
+      final subtitleClipped = tester
+          .renderObject<RenderParagraph>(subtitle)
+          .didExceedMaxLines;
+      await captureArabicSurface(tester, _shot, 'drawer-language-$layout');
+      await tester.tap(close.hitTestable());
+      await tester.pumpAndSettle();
+      expect(find.byType(AppSideMenuPanel), findsNothing);
+      expect(home.hitTestable(), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+
+      expect(observed, copy);
+      expect(
+        subtitleClipped,
+        isFalse,
+        reason: 'Show the full account subtitle.',
+      );
+    }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
+  }
+
   testWidgets(
     'large Arabic drawer labels wrap while Settings remains reachable',
     (tester) async {

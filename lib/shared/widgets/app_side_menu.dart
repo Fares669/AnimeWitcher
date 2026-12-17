@@ -13,6 +13,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/account/account_providers.dart';
 import '../../core/navigation/taskbar_destination.dart';
 import '../../core/utils/account_profile_cover.dart';
+import '../../core/utils/localized_text.dart';
 import '../../l10n/generated/app_localizations.dart';
 import 'account_avatar_button.dart';
 import 'account_notifications_button.dart';
@@ -247,7 +248,7 @@ class AppSideMenuButton extends StatelessWidget {
     return Padding(
       padding: padding,
       child: Tooltip(
-        message: 'القائمة',
+        message: appText(context, english: 'Menu', arabic: 'القائمة'),
         child: slide == null
             ? button
             : _SlidingMenuPaint(slide: slide, child: button),
@@ -777,8 +778,14 @@ class _AppSideMenuPanelState extends State<AppSideMenuPanel> {
     );
     final title = signedIn
         ? (userName.isNotEmpty ? userName : 'AnimeWitcher')
-        : 'تسجيل الدخول';
-    final subtitle = signedIn ? '' : 'مزامنة القوائم والتقدم';
+        : appText(context, english: 'Sign in', arabic: 'تسجيل الدخول');
+    final subtitle = signedIn
+        ? ''
+        : appText(
+            context,
+            english: 'Sync lists & progress',
+            arabic: 'مزامنة القوائم والتقدم',
+          );
 
     return Padding(
       padding: _sideMenuAccountInset,
@@ -831,14 +838,16 @@ class _AppSideMenuPanelState extends State<AppSideMenuPanel> {
                               ),
                             ),
                             if (subtitle.isNotEmpty)
-                              Text(
-                                subtitle,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: theme.textTheme.bodySmall?.copyWith(
-                                  color: cover.isNotEmpty
-                                      ? Colors.white70
-                                      : colors.onSurfaceVariant,
+                              Flexible(
+                                child: Text(
+                                  subtitle,
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: theme.textTheme.bodySmall?.copyWith(
+                                    color: cover.isNotEmpty
+                                        ? Colors.white70
+                                        : colors.onSurfaceVariant,
+                                  ),
                                 ),
                               ),
                           ],
@@ -864,7 +873,7 @@ class _AppSideMenuPanelState extends State<AppSideMenuPanel> {
     );
     return IconButton(
       key: const ValueKey<String>('app-side-menu-close'),
-      tooltip: 'إغلاق',
+      tooltip: AppLocalizations.of(context)?.close ?? 'إغلاق',
       onPressed: _closeMenu,
       icon: Icon(
         Icons.close_rounded,
