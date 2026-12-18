@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderAbstractViewport;
 
 import '../../../../core/domain/entity/manga.dart';
 import '../../../../core/utils/digit_normalization.dart';
@@ -102,7 +103,11 @@ class MangaReaderChapterPicker extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               heading,
-              for (var i = 0; i < chapters.length; i++) row(i),
+              for (var i = 0; i < chapters.length; i++)
+                if (i == currentIndex)
+                  _KeepChapterVisible(child: row(i))
+                else
+                  row(i),
             ],
           ),
         ),
@@ -153,4 +158,63 @@ class MangaReaderChapterPicker extends StatelessWidget {
       ),
     );
   }
+}
+
+// A short catalogue wraps its rows rather than anchoring a lazy sliver. Keep
+// the focused row reachable when the sheet opens, resizes or reflows its text.
+class _KeepChapterVisible extends StatefulWidget {
+  const _KeepChapterVisible({required this.child});
+
+  final Widget child;
+
+  @override
+  State<_KeepChapterVisible> createState() => _KeepChapterVisibleState();
+}
+
+class _KeepChapterVisibleState extends State<_KeepChapterVisible> {
+  (Size, TextScaler)? _viewport;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final viewport = (
+      MediaQuery.sizeOf(context),
+      MediaQuery.textScalerOf(context),
+    );
+    if (_viewport == viewport) return;
+    _viewport = viewport;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
+      final scroll = Scrollable.maybeOf(context);
+      if (scroll == null) return;
+      final focused = FocusManager.instance.primaryFocus?.context;
+      final target =
+          focused != null &&
+              focused.mounted &&
+              identical(Scrollable.maybeOf(focused), scroll)
+          ? focused
+          : context;
+      final render = target.findRenderObject();
+      if (render == null || !render.attached) return;
+      final viewport = RenderAbstractViewport.maybeOf(render);
+      if (viewport == null) return;
+      final position = scroll.position;
+      final first = viewport.getOffsetToReveal(render, 0).offset;
+      final last = viewport.getOffsetToReveal(render, 1).offset;
+      final pixels = position.pixels;
+      // Make the smallest adjustment; if a row is taller than the viewport,
+      // reveal its beginning and let the rest remain scrollable.
+      final next = first < pixels
+          ? first
+          : (last > pixels ? (first < last ? first : last) : pixels);
+      final offset = next.clamp(
+        position.minScrollExtent,
+        position.maxScrollExtent,
+      );
+      if (offset != pixels) position.jumpTo(offset.toDouble());
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
 }

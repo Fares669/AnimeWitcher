@@ -229,6 +229,13 @@ class _NextEpisodeOverlayState extends State<NextEpisodeOverlay>
 
   Future<void> _choose(FutureOr<void> Function() callback) async {
     if (_interactionBlocked) return;
+    final currentFocus = FocusManager.instance.primaryFocus;
+    final choiceFocus =
+        currentFocus?.context
+                ?.findAncestorStateOfType<_NextEpisodeOverlayState>() ==
+            this
+        ? currentFocus
+        : null;
     _manualChoice = true;
     _timer?.cancel();
     _countdownClock.stop();
@@ -238,8 +245,33 @@ class _NextEpisodeOverlayState extends State<NextEpisodeOverlay>
     } finally {
       // Canceling the source picker leaves the prompt usable, but does not
       // start a countdown that could surprise the viewer a second time.
-      if (mounted) setState(() => _actionPending = false);
+      if (mounted) {
+        setState(() => _actionPending = false);
+        if (choiceFocus != null) _restoreChoiceFocus(choiceFocus);
+      }
     }
+  }
+
+  void _restoreChoiceFocus(FocusNode choiceFocus) {
+    final focusAtReturn = FocusManager.instance.primaryFocus;
+    final scope = choiceFocus.enclosingScope;
+    if (scope == null) return;
+    final alreadyInPromptScope = focusAtReturn?.nearestScope == scope;
+    // The chooser can hide this card; the original action is focusable only
+    // after the player reveals it again. Never pull focus into a stale route.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_isCurrent || _interactionBlocked) return;
+      if (choiceFocus.context?.mounted != true ||
+          choiceFocus.enclosingScope != scope ||
+          !choiceFocus.canRequestFocus) {
+        return;
+      }
+      if (alreadyInPromptScope &&
+          FocusManager.instance.primaryFocus != focusAtReturn) {
+        return;
+      }
+      choiceFocus.requestFocus();
+    });
   }
 
   void _handleDismiss() {

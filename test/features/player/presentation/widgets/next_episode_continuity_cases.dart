@@ -63,6 +63,39 @@ class _NextJourney extends _Playback {
   }
 }
 
+const _fakeSourcePicker = 'Fixture source picker';
+
+// Real modal focus/return with a synthetic source list: no service or audio.
+class _CancelSourceLauncher extends PlaybackLauncher {
+  _CancelSourceLauncher(super.ref);
+
+  int openings = 0;
+
+  @override
+  Future<StreamResult?> chooseSourceForItem(
+    BuildContext context,
+    MultimediaItem item,
+    String episodeDataUrl, {
+    Episode? episode,
+  }) {
+    openings++;
+    return showModalBottomSheet<StreamResult>(
+      context: context,
+      builder: (context) => CallbackShortcuts(
+        bindings: {
+          const SingleActivator(LogicalKeyboardKey.escape): () =>
+              Navigator.pop(context),
+        },
+        child: TextButton(
+          autofocus: true,
+          onPressed: () => Navigator.pop(context),
+          child: const Text(_fakeSourcePicker),
+        ),
+      ),
+    );
+  }
+}
+
 class _Candidate {
   _Candidate(this.t);
   final WidgetTester t;
@@ -88,7 +121,11 @@ class _Candidate {
     ),
   );
 
-  Future<void> open({bool tv = false, bool autoplay = true}) async {
+  Future<void> open({
+    bool tv = false,
+    bool autoplay = true,
+    PlaybackLauncher Function(Ref)? chooseSource,
+  }) async {
     _wide(t);
     _mockVolume(t);
     source = _PausedMediaKit(playing: autoplay);
@@ -103,6 +140,8 @@ class _Candidate {
           playerControllerProvider.overrideWith(() => controller),
           playerSettingsProvider.overrideWith(_Settings.new),
           downloadedFilesProvider.overrideWith(() => dl),
+          if (chooseSource != null)
+            playbackLauncherProvider.overrideWith(chooseSource),
         ],
         child: _app(
           PlayerLtr(
@@ -149,6 +188,42 @@ class _Candidate {
 }
 
 void _registerNextContinuity() {
+  testWidgets('keyboard Play Now focus returns after a canceled source sheet', (
+    t,
+  ) async {
+    final x = _Candidate(t);
+    late _CancelSourceLauncher launcher;
+    await x.open(
+      autoplay: false,
+      chooseSource: (ref) => launcher = _CancelSourceLauncher(ref),
+    );
+    x.controller.present();
+    await t.pumpAndSettle();
+    final origin = Focus.of(t.element(x.play));
+    origin.requestFocus();
+    await t.pump();
+    expect(origin.hasPrimaryFocus, isTrue);
+
+    await t.sendKeyEvent(LogicalKeyboardKey.enter);
+    await t.pumpAndSettle();
+    expect(find.text(_fakeSourcePicker), findsOneWidget);
+    expect(launcher.openings, 1);
+    expect(origin.hasPrimaryFocus, isFalse);
+
+    await t.sendKeyEvent(LogicalKeyboardKey.escape);
+    await t.pumpAndSettle();
+    expect(find.text(_fakeSourcePicker), findsNothing);
+    expect(x.play.hitTestable(), findsOneWidget);
+    expect(origin.hasPrimaryFocus, isTrue);
+    await t.sendKeyEvent(LogicalKeyboardKey.enter);
+    await t.pumpAndSettle();
+    expect(launcher.openings, 2);
+    expect(x.controller.played, isEmpty);
+    await t.sendKeyEvent(LogicalKeyboardKey.escape);
+    await t.pumpAndSettle();
+    await x.finish();
+  });
+
   testWidgets(
     'P301 replacement with no description never shows the old episode synopsis',
     (t) async {

@@ -260,4 +260,43 @@ void main() {
     expect(t.widget<Text>(find.byKey(_detailKey)).data, 'fixture:layout-4');
     expect(t.takeException(), isNull);
   });
+
+  testWidgets(
+    'Library Back restores its visible poster after a covered text layout change',
+    (t) async {
+      await _open(t);
+      final target = _poster(4);
+      final neighbor = _poster(5);
+      expect(t.getCenter(target).dy, t.getCenter(neighbor).dy);
+      expect(t.getCenter(target).dx, greaterThan(t.getCenter(neighbor).dx));
+      await _focusPoster(t, target);
+      final originalFocus = FocusManager.instance.primaryFocus;
+      await t.sendKeyEvent(LogicalKeyboardKey.enter);
+      await t.pumpAndSettle();
+      expect(t.widget<Text>(find.byKey(_detailKey)).data, 'fixture:layout-4');
+      final coveredFocus = FocusManager.instance.primaryFocus;
+
+      t.platformDispatcher.textScaleFactorTestValue = 2.2;
+      await t.pumpAndSettle();
+      expect(FocusManager.instance.primaryFocus, same(coveredFocus));
+      await t.binding.handlePopRoute();
+      await t.pumpAndSettle();
+      expect(find.byKey(_detailKey), findsNothing);
+      expect(target.hitTestable(), findsOneWidget);
+
+      final sourceFocus = _isFocused(t, target);
+      final restoredFocus = FocusManager.instance.primaryFocus;
+      await t.sendKeyEvent(LogicalKeyboardKey.enter);
+      await t.pumpAndSettle();
+      expect(
+        (sourceFocus, find.byKey(_detailKey).evaluate().length),
+        (true, 1),
+        reason: 'Back and Enter must work without having to retab the grid.',
+      );
+      expect(restoredFocus, same(originalFocus));
+      expect(t.widget<Text>(find.byKey(_detailKey)).data, 'fixture:layout-4');
+      expect(t.takeException(), isNull);
+    },
+    variant: const TargetPlatformVariant(<TargetPlatform>{TargetPlatform.iOS}),
+  );
 }

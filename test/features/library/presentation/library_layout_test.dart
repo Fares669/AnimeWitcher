@@ -2434,13 +2434,13 @@ void main() {
       find.byKey(const ValueKey('library-grid-manga-pinned')),
       findsOneWidget,
     );
-    final grid = tester.widget<GridView>(
+    final grid = tester.widget<SliverGrid>(
       find.descendant(
         of: find.byKey(const ValueKey('library-grid-manga-pinned')),
-        matching: find.byType(GridView),
+        matching: find.byType(SliverGrid),
       ),
     );
-    expect(grid.childrenDelegate.estimatedChildCount, 12);
+    expect(grid.delegate.estimatedChildCount, 12);
     expect(find.text('عرض الكل'), findsNothing);
     await tester.pump(const Duration(milliseconds: 100));
   });

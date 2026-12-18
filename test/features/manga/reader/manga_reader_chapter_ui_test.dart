@@ -123,6 +123,47 @@ void main() {
     );
   });
   testWidgets(
+    'short chapter picker keeps the current row reachable after rotation',
+    (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = const Size(390, 844);
+      addTearDown(t.view.reset);
+      await openReaderFixture(t, count: 3, current: 2, scale: 3);
+      await openChapterSheet(t);
+      final current = chapterTile(2);
+      expect(current.hitTestable(), findsOneWidget, reason: 'initial portrait');
+
+      t.view.physicalSize = const Size(844, 390);
+      await finishReaderRoute(t);
+      final focused = FocusManager.instance.primaryFocus?.context;
+      final tile = focused?.findAncestorWidgetOfExactType<ListTile>();
+      expect((tile?.title as Text?)?.data, chapterName(2));
+      expect(
+        current.hitTestable(),
+        findsOneWidget,
+        reason: 'rotated landscape',
+      );
+      await t.binding.handlePopRoute();
+      await finishReaderRoute(t);
+      expect(find.byType(BottomSheet), findsNothing);
+      expect(
+        find.descendant(of: readerTitle, matching: find.text(chapterName(2))),
+        findsOneWidget,
+      );
+
+      await openChapterSheet(t);
+      expect(
+        current.hitTestable(),
+        findsOneWidget,
+        reason: 'reopened landscape',
+      );
+      await t.tap(current);
+      await finishReaderRoute(t);
+      expect(find.byType(BottomSheet), findsNothing);
+    },
+  );
+
+  testWidgets(
     'earlier neighbours retain chronological visual and semantic indices',
     (t) async {
       await openReaderFixture(t, count: 10, current: 4);

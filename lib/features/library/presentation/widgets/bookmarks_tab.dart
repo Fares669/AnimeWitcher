@@ -219,8 +219,6 @@ class LibraryItemsGrid extends StatelessWidget {
         // identity through all page states, including loading skeletons.
         final largeType = MediaQuery.textScalerOf(context).scale(14) >= 18;
         final footerBelow = largeType && canLoadMore && !loadingMore;
-        final usesSlivers = largeType || scrollHeader != null;
-        pager._prepareLayoutFocus(usesSlivers);
         final scrollKey = PageStorageKey<String>('library-scroll-$heroPrefix');
         final padding = EdgeInsets.fromLTRB(
           gridHorizontalPadding,
@@ -266,7 +264,6 @@ class LibraryItemsGrid extends StatelessWidget {
               key: label == null ? key : null,
               item: item,
               heroTag: heroTagWithUrl(heroPrefix, item, index),
-              focusNode: pager._focusForPoster(item.url),
               selection: selection,
               onTap: selection == null
                   ? () => openLibraryItem(context, item)
@@ -325,39 +322,34 @@ class LibraryItemsGrid extends StatelessWidget {
           },
         );
         return CatalogDirection(
-          child: usesSlivers
-              ? CustomScrollView(
-                  key: scrollKey,
-                  slivers: [
-                    if (scrollHeader != null)
-                      SliverToBoxAdapter(child: scrollHeader),
-                    SliverPadding(
-                      padding: footerBelow
-                          ? padding.copyWith(bottom: LayoutConstants.spacingSm)
-                          : padding,
-                      sliver: SliverGrid(
-                        gridDelegate: gridDelegate,
-                        delegate: children,
-                      ),
-                    ),
-                    if (footerBelow)
-                      SliverToBoxAdapter(
-                        child: Padding(
-                          padding: padding.copyWith(top: 0),
-                          child: Center(
-                            key: const ValueKey('library-lazy-loading-0'),
-                            child: pager.footer(totalCount),
-                          ),
-                        ),
-                      ),
-                  ],
-                )
-              : GridView.custom(
-                  key: scrollKey,
-                  padding: padding,
+          child: CustomScrollView(
+            key: scrollKey,
+            slivers: [
+              if (scrollHeader != null) SliverToBoxAdapter(child: scrollHeader),
+              // Keep poster elements in one viewport as the header and footer
+              // adapt. A covered Details route can otherwise lose return focus.
+              SliverPadding(
+                key: const ValueKey('library-poster-grid-sliver'),
+                padding: footerBelow
+                    ? padding.copyWith(bottom: LayoutConstants.spacingSm)
+                    : padding,
+                sliver: SliverGrid(
                   gridDelegate: gridDelegate,
-                  childrenDelegate: children,
+                  delegate: children,
                 ),
+              ),
+              if (footerBelow)
+                SliverToBoxAdapter(
+                  child: Padding(
+                    padding: padding.copyWith(top: 0),
+                    child: Center(
+                      key: const ValueKey('library-lazy-loading-0'),
+                      child: pager.footer(totalCount),
+                    ),
+                  ),
+                ),
+            ],
+          ),
         );
       },
     );
@@ -396,62 +388,6 @@ class _ShelfPagerState extends State<_ShelfPager> {
   int _cursor = 0;
   bool _underfilled = false;
   bool _attempted = false;
-  bool? _usesSlivers;
-  ({String url, FocusNode node})? _layoutFocus;
-  int _layoutFocusGeneration = 0;
-
-  FocusNode? _focusForPoster(String url) {
-    final focus = _layoutFocus;
-    return focus != null && focus.url == url ? focus.node : null;
-  }
-
-  void _prepareLayoutFocus(bool usesSlivers) {
-    final previous = _usesSlivers;
-    _usesSlivers = usesSlivers;
-    if (previous == null || previous == usesSlivers) return;
-    final generation = ++_layoutFocusGeneration;
-    final focused = FocusManager.instance.primaryFocus;
-    final origin = focused?.context;
-    if (origin == null ||
-        !origin.mounted ||
-        !libraryControlsActive(context) ||
-        origin.findAncestorStateOfType<_ShelfPagerState>() != this) {
-      return;
-    }
-    final key = origin.findAncestorWidgetOfExactType<MultimediaCard>()?.key;
-    if (key is! ValueKey<String>) return;
-    final scope = focused?.nearestScope;
-    // Both viewport types keep their own layout and PageStorage position.
-    // Lazily lend one focus node to the same mounted poster across the switch.
-    final node = _layoutFocus?.node ?? FocusNode(debugLabel: 'Library poster');
-    _layoutFocus = (url: key.value, node: node);
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted ||
-          generation != _layoutFocusGeneration ||
-          !libraryControlsActive(context)) {
-        return;
-      }
-      final target = node.context;
-      if (target == null ||
-          !target.mounted ||
-          !node.canRequestFocus ||
-          node.nearestScope != scope ||
-          target.findAncestorStateOfType<_ShelfPagerState>() != this) {
-        return;
-      }
-      final current = FocusManager.instance.primaryFocus;
-      // Do this in the frame that retired the old poster, before the queued
-      // route fallback can bring up the search keyboard. Don't take an
-      // already assigned unrelated control's focus.
-      if (current != null &&
-          current != scope &&
-          current != focused &&
-          current != node) {
-        return;
-      }
-      node.requestFocus();
-    });
-  }
 
   bool get _eligible =>
       widget.hasMore &&
@@ -598,7 +534,6 @@ class _ShelfPagerState extends State<_ShelfPager> {
 
   @override
   void dispose() {
-    _layoutFocus?.node.dispose();
     _status.dispose();
     super.dispose();
   }
