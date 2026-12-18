@@ -147,54 +147,51 @@ class LatestMangaChaptersSection extends StatelessWidget {
     final (:cardWidth, :listHeight, :spacing, :horizontalPadding) =
         homePosterRailLayout(context, isPortrait: true);
 
-    return Directionality(
-      textDirection: TextDirection.rtl,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          HomeSectionHeader(
-            title: title,
-            action: onViewAll == null
-                ? null
-                : HomeViewAllButton(onTap: onViewAll!, section: title),
-          ),
-          SizedBox(
-            height: listHeight,
-            child: HomeShelfRail<MangaLatestChapter>(
-              items: items,
-              identity: (entry) => (
-                entry.manga.provider,
-                entry.manga.url,
-                entry.chapter.id,
-                entry.chapter.url,
-              ),
-              stride: cardWidth + spacing,
-              gap: spacing,
-              clipBehavior: Clip.none,
-              inset: horizontalPadding,
-              itemBuilder: (context, index) {
-                final entry = items[index];
-                return Padding(
-                  key: ValueKey('latest-manga-rail-$index'),
-                  padding: EdgeInsetsDirectional.only(end: spacing),
-                  child: LatestMangaChapterCard(
-                    key: ValueKey((
-                      entry.manga.provider,
-                      entry.manga.url,
-                      entry.chapter.id,
-                      entry.chapter.url,
-                    )),
-                    entry: entry,
-                    heroTag:
-                        'latest_manga_${entry.manga.url}_${entry.chapter.id}_$index',
-                    onTap: () => onTap(entry),
-                  ),
-                );
-              },
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        HomeSectionHeader(
+          title: title,
+          action: onViewAll == null
+              ? null
+              : HomeViewAllButton(onTap: onViewAll!, section: title),
+        ),
+        SizedBox(
+          height: listHeight,
+          child: HomeShelfRail<MangaLatestChapter>(
+            items: items,
+            identity: (entry) => (
+              entry.manga.provider,
+              entry.manga.url,
+              entry.chapter.id,
+              entry.chapter.url,
             ),
+            stride: cardWidth + spacing,
+            gap: spacing,
+            clipBehavior: Clip.none,
+            inset: horizontalPadding,
+            itemBuilder: (context, index) {
+              final entry = items[index];
+              return Padding(
+                key: ValueKey('latest-manga-rail-$index'),
+                padding: EdgeInsetsDirectional.only(end: spacing),
+                child: LatestMangaChapterCard(
+                  key: ValueKey((
+                    entry.manga.provider,
+                    entry.manga.url,
+                    entry.chapter.id,
+                    entry.chapter.url,
+                  )),
+                  entry: entry,
+                  heroTag:
+                      'latest_manga_${entry.manga.url}_${entry.chapter.id}_$index',
+                  onTap: () => onTap(entry),
+                ),
+              );
+            },
           ),
-        ],
-      ),
+        ),
+      ],
     );
   }
 }

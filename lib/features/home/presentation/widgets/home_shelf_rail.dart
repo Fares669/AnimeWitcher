@@ -5,7 +5,7 @@ import 'package:flutter/widgets.dart';
 import '../../../../core/utils/responsive_breakpoints.dart';
 import '../../../../shared/widgets/paged_rail.dart';
 
-/// Home's uniformly spaced, right-to-left shelves. Retain the reader's place
+/// Home's uniformly spaced shelves. Retain the reader's place
 /// through background refreshes, not a raw pixel offset into unrelated works.
 class HomeShelfRail<T> extends StatefulWidget {
   const HomeShelfRail({
@@ -125,10 +125,11 @@ class _HomeShelfRailState<T> extends State<HomeShelfRail<T>> {
             math.max(600.0, MediaQuery.sizeOf(context).width + widget.stride),
           )
         : 1200.0,
-    // Each child already owns its trailing gap inside the fixed stride.
-    padding: EdgeInsets.only(
-      right: widget.inset,
-      left: math.max(0.0, widget.inset - widget.gap),
-    ),
+    // Each child owns its trailing gap inside the fixed stride. Resolve the
+    // asymmetric padding in the same direction as the horizontal viewport.
+    padding: EdgeInsetsDirectional.only(
+      start: widget.inset,
+      end: math.max(0.0, widget.inset - widget.gap),
+    ).resolve(Directionality.of(context)),
   );
 }

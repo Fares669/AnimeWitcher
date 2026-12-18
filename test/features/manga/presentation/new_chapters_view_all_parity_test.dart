@@ -264,6 +264,26 @@ Future<void> _openNewChapters(
     matching: find.byType(HomeViewAllButton),
   );
   await tester.ensureVisible(seeAll);
+  await tester.pump();
+  Finder compactChapter(String id) => find.descendant(
+    of: shelf,
+    matching: find.byWidgetPredicate(
+      (widget) =>
+          widget is LatestMangaChapterCard && widget.entry.chapter.id == id,
+    ),
+  );
+  final first = compactChapter('1').hitTestable();
+  final second = compactChapter('2').hitTestable();
+  expect(first, findsOneWidget);
+  expect(second, findsOneWidget);
+  expect(
+    tester.getCenter(first).dx,
+    locale.languageCode == 'ar'
+        ? greaterThan(tester.getCenter(second).dx)
+        : lessThan(tester.getCenter(second).dx),
+    reason:
+        'The compact row and full catalogue use the same reading direction.',
+  );
   await tester.tap(seeAll);
   await tester.pump();
   await tester.pump(const Duration(milliseconds: 400));
