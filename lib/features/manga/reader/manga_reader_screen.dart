@@ -487,11 +487,7 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
 
     final last = _streamSegments.last.chapter;
     final chapters = _controller.chapters;
-    final index = chapters.indexWhere(
-      (value) =>
-          value.id == last.id ||
-          (value.url.isNotEmpty && value.url == last.url),
-    );
+    final index = _controller.chapterIndexOf(last);
     _streamNextProjection = index >= 0 && index + 1 < chapters.length
         ? chapters[index + 1]
         : null;

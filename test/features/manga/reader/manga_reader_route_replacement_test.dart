@@ -18,6 +18,7 @@ import 'package:animewitcher/features/manga/reader/widgets/manga_reader_settings
 import 'package:animewitcher/features/manga/reader/manga_reader_settings.dart';
 import 'package:animewitcher/features/manga/reader/manga_reader_settings_provider.dart';
 import 'package:animewitcher/features/manga/reader/widgets/manga_paged_reader.dart';
+import 'package:animewitcher/features/manga/reader/widgets/manga_continuous_reader.dart';
 import 'package:animewitcher/features/manga/reader/widgets/manga_chapter_transition_page.dart';
 import 'package:animewitcher/features/manga/reader/widgets/manga_webtoon_reader.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
@@ -883,6 +884,176 @@ void main() {
       await t.pumpWidget(const SizedBox.shrink());
     },
   );
+
+  for (final (mode, fallbackOnly) in [
+    (MangaReaderMode.webtoon, false),
+    (MangaReaderMode.verticalContinuous, false),
+    (MangaReaderMode.webtoon, true),
+  ]) {
+    final path = fallbackOnly ? 'URL-only catalogue fallback' : 'matching ID';
+    testWidgets(
+      'connected stream uses the right next chapter (${mode.name}, $path)',
+      (t) async {
+        final root = Directory.systemTemp.createTempSync(
+          'aw-reader-shared-url-',
+        );
+        addTearDown(() => root.deleteSync(recursive: true));
+        final previousPaths = PathProviderPlatform.instance;
+        PathProviderPlatform.instance = _ActionPaths(root.path);
+        addTearDown(() => PathProviderPlatform.instance = previousPaths);
+        final current = _streamChapter('2', 2, url: 'fixture:shared');
+        final earlier = _streamChapter(
+          '1',
+          1,
+          url: fallbackOnly ? null : current.url,
+        );
+        final listedCurrent = fallbackOnly
+            ? _streamChapter('catalogue-2', 2, url: current.url)
+            : current;
+        final next = _streamChapter('3', 3);
+        final art = {
+          earlier.id: _onDisk(
+            (await t.runAsync(() => _makeBook(root, 'first')))!,
+          ),
+          current.id: _onDisk(
+            (await t.runAsync(() => _makeBook(root, 'current')))!,
+          ),
+          next.id: _onDisk((await t.runAsync(() => _makeBook(root, 'next')))!),
+        };
+        final releaseNext = Completer<void>();
+        addTearDown(() {
+          if (!releaseNext.isCompleted) releaseNext.complete();
+        });
+        final source = _RouteSource((chapter) async {
+          if (chapter.id == next.id) await releaseNext.future;
+          return art[chapter.id]!;
+        });
+        final entry = _streamEntry(source, current, [
+          earlier,
+          listedCurrent,
+          next,
+        ]);
+        await _pumpRoute(
+          t,
+          MangaReadingRepository(_Storage()),
+          source: source,
+          launch: entry,
+          mode: mode,
+        );
+        await t.tap(find.text('افتح الكتاب'));
+
+        final view = mode == MangaReaderMode.webtoon
+            ? find.byType(MangaWebtoonReader)
+            : find.byType(MangaContinuousReader);
+        await _until(t, () => view.evaluate().isNotEmpty);
+        final state = t.state(view);
+        (List<MangaPage>, ScrollController) snapshot() =>
+            switch (t.widget(view)) {
+              MangaWebtoonReader(:final pages, :final controller) => (
+                pages,
+                controller!,
+              ),
+              MangaContinuousReader(:final pages, :final controller) => (
+                pages,
+                controller!,
+              ),
+              _ => throw StateError('Expected the mounted connected reader'),
+            };
+
+        final (initialPages, scroll) = snapshot();
+        expect(initialPages.first.imageUrl, art[current.id]!.first.imageUrl);
+        await _until(
+          t,
+          () => scroll.hasClients && scroll.position.hasContentDimensions,
+        );
+        final ready = find.text('الفصل التالي').hitTestable();
+        final pending = find.text('جارٍ تحميل الفصل التالي').hitTestable();
+
+        Future<void> readDown() async {
+          await t.drag(view, const Offset(0, -440));
+          await t.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 8)),
+          );
+          await t.pump(const Duration(milliseconds: 220));
+        }
+
+        // Use the gesture people use, not the widget's private callback or a
+        // controller jump. Hold the next lookup so it can't append before we
+        // read which chapter this already-rendered status actually names.
+        for (var i = 0; i < 24; i++) {
+          if (ready.evaluate().isNotEmpty || pending.evaluate().isNotEmpty) {
+            break;
+          }
+          await readDown();
+        }
+        final visibleStatus = pending.evaluate().isNotEmpty ? pending : ready;
+        expect(visibleStatus, findsOneWidget);
+        final visibleCard = find
+            .ancestor(of: visibleStatus, matching: find.byType(Material))
+            .first;
+        final onScreenNames = t
+            .widgetList<Text>(
+              find.descendant(of: visibleCard, matching: find.byType(Text)),
+            )
+            .map((text) => text.data)
+            .toList();
+        final nextTitleShown = onScreenNames.contains(next.name);
+        final repeatedCurrentTitle = onScreenNames.contains(current.name);
+
+        final nextIsCorrect = nextTitleShown && !repeatedCurrentTitle;
+        if (nextIsCorrect) {
+          // A ready card is already visible just before the seam. Finish
+          // scrolling so this test releases the fixture only once the real
+          // connected handoff has entered its loading state.
+          for (var i = 0; i < 12 && pending.evaluate().isEmpty; i++) {
+            await readDown();
+          }
+          expect(pending, findsOneWidget);
+        }
+        releaseNext.complete();
+        if (nextIsCorrect) {
+          // Give the file-backed page cache real time to publish the pages.
+          // Don't add another gesture that could conceal a scroll reset.
+          for (
+            var i = 0;
+            i < 160 && snapshot().$1.length == initialPages.length;
+            i++
+          ) {
+            await t.runAsync(
+              () => Future<void>.delayed(const Duration(milliseconds: 12)),
+            );
+            await t.pump(const Duration(milliseconds: 20));
+          }
+        } else {
+          await readDown(); // Observe the dead end after trying to advance.
+        }
+        final (joined, after) = snapshot();
+        debugPrint(
+          'chapter ID witness ${mode.name}/$path: '
+          'visible=$onScreenNames pages=${initialPages.length}->${joined.length} '
+          'nextLookups=${source.calls.where((url) => url == next.url).length}',
+        );
+        expect(
+          (nextTitleShown, repeatedCurrentTitle, joined.length),
+          (true, false, 8),
+          reason: 'Opening chapter 2 must show and append chapter 3',
+        );
+        expect(
+          joined.take(4).map((page) => page.imageUrl),
+          art[current.id]!.map((page) => page.imageUrl),
+        );
+        expect(
+          joined.skip(4).map((page) => page.imageUrl),
+          art[next.id]!.map((page) => page.imageUrl),
+        );
+        expect(after, same(scroll));
+        expect(t.state(view), same(state));
+        expect(t.takeException(), isNull);
+        await t.pumpWidget(const SizedBox.shrink());
+        await t.pump(const Duration(milliseconds: 550));
+      },
+    );
+  }
 
   testWidgets(
     'reader C796: explicitly selecting the new URL of the current streamed chapter displays its new artwork',

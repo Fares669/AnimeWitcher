@@ -112,21 +112,26 @@ class MangaReaderController extends ChangeNotifier {
     if (cached != null && identical(cached.chapter, chapter)) {
       return cached.index;
     }
-    var index = -1;
-    for (var i = 0; i < chapters.length; i++) {
-      final candidate = chapters[i];
-      if (candidate.id == chapter.id) {
-        index = i;
-        break;
-      }
-      // A refreshed catalogue may only match a deep link by URL. Keep that
-      // fallback, but do not let an earlier shared URL eclipse the exact ID.
-      if (index < 0 && chapter.url.isNotEmpty && candidate.url == chapter.url) {
-        index = i;
-      }
-    }
+    final index = chapterIndexOf(chapter);
     _currentChapterLookup = (chapter: chapter, index: index);
     return index;
+  }
+
+  /// Finds the exact chapter ID, or the first matching non-empty URL when a
+  /// refreshed catalogue no longer carries that ID.
+  int chapterIndexOf(MangaChapter chapter) {
+    final catalogue = chapters;
+    var urlIndex = -1;
+    for (var i = 0; i < catalogue.length; i++) {
+      final candidate = catalogue[i];
+      if (candidate.id == chapter.id) return i;
+      if (urlIndex < 0 &&
+          chapter.url.isNotEmpty &&
+          candidate.url == chapter.url) {
+        urlIndex = i;
+      }
+    }
+    return urlIndex;
   }
 
   bool get canPrevious => currentChapterIndex > 0;
