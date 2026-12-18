@@ -1465,6 +1465,126 @@ void main() {
         timestamp: ep.episode,
       );
 
+  for (final scenario in [
+    'no archive projection',
+    'stale season first',
+    'stale audio edition',
+    'exact archived enrichment',
+    'legacy bookmark',
+  ]) {
+    testWidgets('local Resume keeps episode identity with $scenario', (t) async {
+      final provider = _Provider();
+      final resumed = _episode(7).copyWith(
+        name: 'جسر المدينة',
+        season: 2,
+        dubStatus: DubStatus.dubbed,
+      );
+      final earlierSeason = resumed.copyWith(
+        name: 'عودة القطار',
+        season: 1,
+        dubStatus: DubStatus.subbed,
+      );
+      final otherEdition = resumed.copyWith(
+        name: 'نسخة مترجمة',
+        dubStatus: DubStatus.subbed,
+      );
+      final richer = resumed.copyWith(name: 'جسر المدينة الطويل');
+      final legacy = scenario == 'legacy bookmark';
+      final item = _item.copyWith(
+        title: 'مدينة النجوم',
+        contentType: MultimediaContentType.anime,
+        provider: provider.packageName,
+        episodes: legacy ? null : [earlierSeason, resumed],
+      );
+      final rows = switch (scenario) {
+        'stale season first' => [
+          catalogueRow('earlier-season', item, earlierSeason),
+          catalogueRow('exact-enriched', item, richer),
+        ],
+        'stale audio edition' => [catalogueRow('other-audio', item, otherEdition)],
+        'exact archived enrichment' || 'legacy bookmark' => [
+          catalogueRow('exact-enriched', item, richer),
+        ],
+        _ => <DownloadItem>[],
+      };
+      final expected = switch (scenario) {
+        'stale season first' ||
+        'exact archived enrichment' ||
+        'legacy bookmark' => richer,
+        _ => resumed,
+      };
+      final archive = _ResumeArchive();
+      // This fixture has one byte-verified local file for the shared provider
+      // key. It judges the route and history metadata, not media provenance.
+      final file = await _saveResumeRecord(t, archive, item, resumed);
+      final history = HistoryItem(
+        item: item,
+        timestamp: 1,
+        position: 42000,
+        duration: 1200000,
+        lastEpisodeUrl: resumed.url,
+        season: legacy ? null : 2,
+        episode: 7,
+      );
+      final app = _Harness(
+        provider: provider,
+        archiveStore: archive,
+        rows: rows,
+        home: Align(
+          alignment: Alignment.topCenter,
+          child: SizedBox(
+            height: 160,
+            child: ContinueWatchingCard(historyItem: history),
+          ),
+        ),
+      );
+      try {
+        await app.mount(t);
+        final card = find.byType(ContinueWatchingCard);
+        final origin = t.element(card);
+        final baseline = archive.reads;
+        await t.tap(card);
+        await pumpUntil(t, () => app.pushes.count == 1, 'positive local resume');
+        final extra = app.opened!;
+        final episode = extra.episode!;
+        final fileMatched = Uri.parse(extra.videoUrl).toFilePath() == file.path;
+        debugPrint(
+          'C33_LOCAL_RESUME $scenario '
+          'fileMatched=$fileMatched progress=${extra.progressUrl} '
+          'season=${episode.season} episode=${episode.episode} dub=${episode.dubStatus.name} '
+          'history=${app.watchHistory.opened}',
+        );
+        expect(fileMatched, isTrue);
+        expect(extra.progressUrl, resumed.url);
+        expect(extra.item.url, item.url);
+        expect(archive.reads - baseline, 1);
+        expect(provider.catalogRequests, isEmpty);
+        expect(provider.sourceRequests, isEmpty);
+        expect(app.notifications.errors, 0);
+        expect(
+          (episode.season, episode.episode, episode.dubStatus, episode.name),
+          (2, 7, DubStatus.dubbed, expected.name),
+        );
+        expect(app.watchHistory.opened, [(resumed.url, 2, 7)]);
+        expect(
+          extra.item.episodes?.where(
+            (row) => row.url == resumed.url &&
+                row.season == 2 && row.episode == 7 &&
+                row.dubStatus == DubStatus.dubbed,
+          ),
+          hasLength(1),
+        );
+        app.router.pop();
+        await t.pumpAndSettle();
+        expect(card.hitTestable(), findsOneWidget);
+        expect(t.element(card), same(origin));
+        expect(t.widget<ContinueWatchingCard>(card).historyItem.position, 42000);
+      } finally {
+        await app.dispose(t);
+      }
+    });
+  }
+
   Future<_Harness> launchLocalFromHistory(
     WidgetTester t,
     MultimediaItem item,

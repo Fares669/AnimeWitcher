@@ -70,13 +70,17 @@ bool _isCompletedVideo(DownloadItem row) =>
 DownloadItem? savedDownloadForResume(
   MultimediaItem item,
   String trackingUrl,
-  Iterable<DownloadItem> downloads,
-) {
+  Iterable<DownloadItem> downloads, {
+  bool Function(Episode)? matchesEpisode,
+}) {
   DownloadItem? weak;
   for (final row in downloads) {
+    final episode = row.episode;
     if (!_isCompletedVideo(row) ||
         (row.trackingUrl.trim() != trackingUrl &&
-            row.episode?.url.trim() != trackingUrl)) {
+            episode?.url.trim() != trackingUrl) ||
+        (matchesEpisode != null &&
+            (episode == null || !matchesEpisode(episode)))) {
       continue;
     }
     final match = _savedCatalogMatch(row.item, item);

@@ -644,25 +644,50 @@ class PlaybackLauncher {
       final downloads = await _resumeDownloadCatalogue();
       if (!context.mounted || !launch.isCurrent) return;
 
+      bool matchesResumeEpisode(Episode candidate) {
+        if (candidate.isResumeHint ||
+            candidate.url.trim() != canonicalProgressUrl) {
+          return false;
+        }
+        final anchor = resolvedEpisode;
+        if (anchor == null) return true;
+        if (!anchor.isResumeHint) {
+          return samePlaybackEpisode(candidate, anchor);
+        }
+        // A provisional bookmark can still use legacy archive metadata with
+        // season 0 (unseasoned or unspecified), but not a different known season.
+        return (anchor.season <= 0 ||
+                candidate.season == 0 ||
+                candidate.season == anchor.season) &&
+            (anchor.episode <= 0 || candidate.episode == anchor.episode) &&
+            (anchor.dubStatus == DubStatus.none ||
+                candidate.dubStatus == anchor.dubStatus);
+      }
+
       final selected = savedDownloadForResume(
         item,
         canonicalProgressUrl,
         downloads,
       );
       final downloadedItem = selected?.item ?? item;
-      final selectedEpisode = selected?.episode;
-      // Use the richest exact match without changing the saved progress key.
+      var selectedEpisode = selected?.episode;
+      // Keep the work projection, but don't borrow episode metadata from
+      // another season or edition that shares its tracking URL.
+      if (selected != null &&
+          (selectedEpisode == null ||
+              !matchesResumeEpisode(selectedEpisode))) {
+        selectedEpisode = savedDownloadForResume(
+          item,
+          canonicalProgressUrl,
+          downloads,
+          matchesEpisode: matchesResumeEpisode,
+        )?.episode;
+      }
       currentEpisode =
-          selectedEpisode != null &&
-              selectedEpisode.url.trim() == canonicalProgressUrl
-          ? selectedEpisode
-          : downloadedItem.episodes?.firstWhereOrNull(
-                  (episode) => episode.url.trim() == canonicalProgressUrl,
-                ) ??
-                item.episodes?.firstWhereOrNull(
-                  (episode) => episode.url.trim() == canonicalProgressUrl,
-                ) ??
-                resolvedEpisode;
+          selectedEpisode ??
+          downloadedItem.episodes?.firstWhereOrNull(matchesResumeEpisode) ??
+          item.episodes?.firstWhereOrNull(matchesResumeEpisode) ??
+          resolvedEpisode;
       catalogueItem = savedDownloadPlaybackItem(
         downloadedItem,
         downloads,
