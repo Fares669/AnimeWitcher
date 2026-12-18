@@ -3,6 +3,10 @@ import 'dart:math' as math;
 
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
+
+import '../../../../core/utils/media_display_labels.dart';
+import '../../../../core/utils/localized_text.dart';
+
 import 'package:intl/intl.dart' show Bidi;
 
 import '../../../../core/domain/entity/multimedia_item.dart';
@@ -103,6 +107,7 @@ class PlayerMetadataScrimState extends State<PlayerMetadataScrim>
     Episode? episode,
     bool isSeries,
     bool isTv,
+    bool english,
     List<String> tags,
     Widget child,
   })?
@@ -160,7 +165,7 @@ class PlayerMetadataScrimState extends State<PlayerMetadataScrim>
         (item.year ?? 0) > 0 ||
         (item.score?.isFinite == true && item.score! > 0) ||
         (item.tags?.take(6).any((tag) => tag.trim().isNotEmpty) ?? false) ||
-        _episodeText(input.episode, input.isSeries).isNotEmpty;
+        _hasEpisodeText(input.episode, input.isSeries);
   }
 
   // A slow scrub is not inactivity. Keep the deadline suspended until the
@@ -333,6 +338,7 @@ class PlayerMetadataScrimState extends State<PlayerMetadataScrim>
     final episode = widget.episode;
     final isSeries = widget.isSeries;
     final isTv = widget.isTv;
+    final english = appUsesEnglish(context);
     final tags = item.tags;
     final totalTags = tags?.length ?? 0;
     final tagCount = totalTags > 6 ? 6 : totalTags;
@@ -345,6 +351,7 @@ class PlayerMetadataScrimState extends State<PlayerMetadataScrim>
         identical(cached.episode, episode) &&
         cached.isSeries == isSeries &&
         cached.isTv == isTv &&
+        cached.english == english &&
         _sameTags(cached.tags, tags, tagCount)) {
       return cached.child;
     }
@@ -358,6 +365,7 @@ class PlayerMetadataScrimState extends State<PlayerMetadataScrim>
       episode: episode,
       isSeries: isSeries,
       isTv: isTv,
+      english: english,
       tags: shownTags,
       child: child,
     );
@@ -563,6 +571,16 @@ class PlayerMetadataScrimState extends State<PlayerMetadataScrim>
     );
   }
 
+  bool _hasEpisodeText(Episode? episode, bool series) =>
+      episode != null &&
+      (series && episode.episode > 0 ||
+          formatEpisodeLabel(
+            episode: episode.episode,
+            title: episode.name,
+            isFinal: episode.isFinal,
+            serverName: episode.serverName,
+          ).trim().isNotEmpty);
+
   String _episodeText(Episode? episode, bool series) {
     if (episode == null) return '';
     if (series && episode.episode > 0) {
@@ -570,14 +588,18 @@ class PlayerMetadataScrimState extends State<PlayerMetadataScrim>
       final number =
           rawEpisodeNumberForDisplay(episode.serverNumber)?.trim() ??
           episode.episode.toString();
-      return '${season}E$number${episode.isFinal ? ' والأخيرة' : ''}';
+      final suffix = episode.isFinal
+          ? appText(context, english: ' (Final)', arabic: ' والأخيرة')
+          : '';
+      return '${season}E$number$suffix';
     }
-    return formatEpisodeLabel(
+    return localizedEpisodeLabel(
+      context,
       episode: episode.episode,
       title: episode.name,
       isFinal: episode.isFinal,
       serverName: episode.serverName,
-    ).trim();
+    ).full.trim();
   }
 
   String _metadata(

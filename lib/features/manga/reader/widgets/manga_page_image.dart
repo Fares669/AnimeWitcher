@@ -2,6 +2,9 @@ import 'dart:io';
 
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/foundation.dart';
+
+import '../../../../core/utils/localized_text.dart';
+
 import 'package:flutter/material.dart';
 
 import '../../../../core/domain/entity/manga.dart';
@@ -315,7 +318,9 @@ class _MangaPageImageState extends State<MangaPageImage> {
             FilledButton.tonalIcon(
               onPressed: _retry,
               icon: const Icon(Icons.refresh_rounded),
-              label: Text('إعادة المحاولة'),
+              label: Text(
+                appText(context, english: 'Retry', arabic: 'إعادة المحاولة'),
+              ),
             ),
           ],
         ),

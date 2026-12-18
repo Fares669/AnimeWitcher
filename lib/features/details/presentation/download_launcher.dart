@@ -219,7 +219,13 @@ class DownloadLauncher {
       if (provider == null) {
         _ref
             .read(notificationServiceProvider)
-            .showError('لا يوجد مزود تشغيل نشط');
+            .showError(
+              appText(
+                context,
+                english: 'No active playback provider',
+                arabic: 'لا يوجد مزود تشغيل نشط',
+              ),
+            );
         return;
       }
       final mediaId = precheckMediaId ?? downloadMediaIdForItemV2(item);
@@ -266,8 +272,13 @@ class DownloadLauncher {
           duration: const Duration(minutes: 2),
           content: ValueListenableBuilder<int>(
             valueListenable: sourceProgress,
-            builder: (_, completed, _) =>
-                Text('جاري فحص السيرفرات: $completed/${episodes.length}'),
+            builder: (snackContext, completed, _) => Text(
+              appText(
+                snackContext,
+                english: 'Checking servers: $completed/${episodes.length}',
+                arabic: 'جاري فحص السيرفرات: $completed/${episodes.length}',
+              ),
+            ),
           ),
         ),
       );
@@ -320,9 +331,21 @@ class DownloadLauncher {
         final retry = await showDialog<bool>(
           context: context,
           builder: (dialogContext) => AlertDialog(
-            title: const Text('تعذر فحص بعض الحلقات'),
+            title: Text(
+              appText(
+                dialogContext,
+                english: 'Could not check some episodes',
+                arabic: 'تعذر فحص بعض الحلقات',
+              ),
+            ),
             content: Text(
-              'تعذر جلب مصادر ${failed.length} من ${episodes.length} حلقة.',
+              appText(
+                dialogContext,
+                english:
+                    'Could not load sources for ${failed.length} of ${episodes.length} episodes.',
+                arabic:
+                    'تعذر جلب مصادر ${failed.length} من ${episodes.length} حلقة.',
+              ),
             ),
             actions: [
               TextButton(
@@ -331,7 +354,7 @@ class DownloadLauncher {
               ),
               FilledButton(
                 onPressed: () => Navigator.pop(dialogContext, true),
-                child: const Text('إعادة المحاولة'),
+                child: Text(AppLocalizations.of(dialogContext)!.retry),
               ),
             ],
           ),
@@ -348,7 +371,11 @@ class DownloadLauncher {
       final common = commonBatchStreamSources(serverLists);
       if (common.isEmpty) {
         notifications.showError(
-          'لا توجد جودة وسيرفر مشتركان بين كل الحلقات المحددة',
+          appText(
+            context,
+            english: 'The selected episodes do not share a server and quality.',
+            arabic: 'لا توجد جودة وسيرفر مشتركان بين كل الحلقات المحددة',
+          ),
         );
         return;
       }
@@ -370,7 +397,13 @@ class DownloadLauncher {
         builder: (dialogContext) => AlertDialog(
           title: Text(l10n.confirmDownload),
           content: Text(
-            'تنزيل ${episodes.length} حلقة بالترتيب التصاعدي\nالسيرفر: ${selected.source} — الجودة: ${selected.quality}',
+            appText(
+              dialogContext,
+              english:
+                  'Download ${episodes.length} ${episodes.length == 1 ? 'episode' : 'episodes'} in order\nServer: ${selected.source} — Quality: ${sourceQualityDisplayLabel(dialogContext, streamSourceQualityLabel(selected))}',
+              arabic:
+                  'تنزيل ${episodes.length} حلقة بالترتيب التصاعدي\nالسيرفر: ${selected.source} — الجودة: ${selected.quality}',
+            ),
           ),
           actions: [
             TextButton(
@@ -446,10 +479,25 @@ class DownloadLauncher {
           if (kDebugMode) debugPrint('Batch download ${episode.url}: $error');
         }
       }
+      if (!context.mounted) return;
       if (failed == 0) {
-        notifications.showSuccess('تمت إضافة $queued حلقة إلى التنزيلات');
+        notifications.showSuccess(
+          appText(
+            context,
+            english:
+                'Added $queued ${queued == 1 ? 'episode' : 'episodes'} to downloads.',
+            arabic: 'تمت إضافة $queued حلقة إلى التنزيلات',
+          ),
+        );
       } else {
-        notifications.showError('تمت إضافة $queued حلقة، وتعذر إضافة $failed');
+        notifications.showError(
+          appText(
+            context,
+            english:
+                'Added $queued ${queued == 1 ? 'episode' : 'episodes'}. Could not add $failed.',
+            arabic: 'تمت إضافة $queued حلقة، وتعذر إضافة $failed',
+          ),
+        );
       }
     } catch (error) {
       notifications.showError(_friendlyErrorMessage(l10n, error));
@@ -496,7 +544,15 @@ class DownloadLauncher {
     if (provider == null) {
       _ref
           .read(notificationServiceProvider)
-          .showError(l10n.errorPrefix('لا يوجد مزود تشغيل نشط'));
+          .showError(
+            l10n.errorPrefix(
+              appText(
+                context,
+                english: 'No active playback provider',
+                arabic: 'لا يوجد مزود تشغيل نشط',
+              ),
+            ),
+          );
       return;
     }
     bool isCanceled = false;
@@ -526,7 +582,13 @@ class DownloadLauncher {
               error is! ProviderRateLimitException || error.canTryNextSource,
         );
         if (selected == null) {
-          throw Exception('لم يتم العثور على مصادر تشغيل.');
+          throw Exception(
+            appText(
+              context,
+              english: 'No playback sources found.',
+              arabic: 'لم يتم العثور على مصادر تشغيل.',
+            ),
+          );
         }
       } else {
         selected = await showStreamSourcePicker(
@@ -534,7 +596,7 @@ class DownloadLauncher {
           const <StreamResult>[],
           sourcesFuture: sourceFuture,
           forDownload: true,
-          episodeLabel: episodePickerTitle(resolvedEpisode),
+          episodeLabel: episodePickerTitle(resolvedEpisode, context: context),
         );
       }
       if (selected == null || !_downloadOriginIsCurrent(context)) return;
@@ -554,7 +616,13 @@ class DownloadLauncher {
           return;
         }
         if (resolved.isEmpty) {
-          throw Exception('تعذر استخراج رابط صالح من هذا المصدر.');
+          throw Exception(
+            appText(
+              context,
+              english: 'Could not get a playable link from this source.',
+              arabic: 'تعذر استخراج رابط صالح من هذا المصدر.',
+            ),
+          );
         }
         streams = [
           for (final stream in resolved)

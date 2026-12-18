@@ -2,9 +2,22 @@
 // See docs/third_party/MANGAYOMI_READER_NOTICE.md.
 import 'package:flutter/material.dart';
 
-String mangaReaderPageSemantics(String label, int count) => label.contains('-')
-    ? 'الصفحتان ${label.replaceFirst('-', ' إلى ')} من $count'
-    : 'الصفحة $label من $count';
+import '../../../../core/utils/localized_text.dart';
+
+String mangaReaderPageSemantics(
+  String label,
+  int count, {
+  bool english = false,
+}) {
+  if (english) {
+    return label.contains('-')
+        ? 'Pages ${label.replaceFirst('-', ' to ')} of $count'
+        : 'Page $label of $count';
+  }
+  return label.contains('-')
+      ? 'الصفحتان ${label.replaceFirst('-', ' إلى ')} من $count'
+      : 'الصفحة $label من $count';
+}
 
 class MangaReaderPageIndicator extends StatelessWidget {
   const MangaReaderPageIndicator({
@@ -33,8 +46,14 @@ class MangaReaderPageIndicator extends StatelessWidget {
         child: Align(
           alignment: Alignment.bottomCenter,
           child: Semantics(
-            label: mangaReaderPageSemantics(label, totalPages),
-            textDirection: TextDirection.rtl,
+            label: mangaReaderPageSemantics(
+              label,
+              totalPages,
+              english: appUsesEnglish(context),
+            ),
+            textDirection: appUsesEnglish(context)
+                ? TextDirection.ltr
+                : TextDirection.rtl,
             excludeSemantics: true,
             child: Directionality(
               textDirection: TextDirection.ltr,

@@ -158,12 +158,36 @@ class _MangaDetailsScreenState extends ConsumerState<MangaDetailsScreen>
 
   String _categoryLabel(BuildContext context, LibraryCategory category) {
     return switch (category) {
-      LibraryCategory.favorite => 'المفضلة',
-      LibraryCategory.watching => 'أقرأها حاليًا',
-      LibraryCategory.continueLater => 'أكملها لاحقًا',
-      LibraryCategory.planToWatch => 'أرغب بقراءتها',
-      LibraryCategory.completed => 'تمت قراءتها',
-      LibraryCategory.notInterested => 'لا أرغب بقراءتها',
+      LibraryCategory.favorite => appText(
+        context,
+        english: 'Favorites',
+        arabic: 'المفضلة',
+      ),
+      LibraryCategory.watching => appText(
+        context,
+        english: 'Reading',
+        arabic: 'أقرأها حاليًا',
+      ),
+      LibraryCategory.continueLater => appText(
+        context,
+        english: 'Read later',
+        arabic: 'أكملها لاحقًا',
+      ),
+      LibraryCategory.planToWatch => appText(
+        context,
+        english: 'Plan to read',
+        arabic: 'أرغب بقراءتها',
+      ),
+      LibraryCategory.completed => appText(
+        context,
+        english: 'Completed',
+        arabic: 'تمت قراءتها',
+      ),
+      LibraryCategory.notInterested => appText(
+        context,
+        english: 'Not interested',
+        arabic: 'لا أرغب بقراءتها',
+      ),
     };
   }
 
@@ -203,7 +227,11 @@ class _MangaDetailsScreenState extends ConsumerState<MangaDetailsScreen>
       items.add(
         AppleNativeMenuItem(
           value: _removeLibraryAction,
-          label: 'إزالة من القائمة',
+          label: appText(
+            context,
+            english: 'Remove from list',
+            arabic: 'إزالة من القائمة',
+          ),
           systemImage: 'trash',
           icon: Icons.delete_outline_rounded,
           destructive: true,
@@ -345,7 +373,11 @@ class _MangaDetailsScreenState extends ConsumerState<MangaDetailsScreen>
     ref
         .read(notificationServiceProvider)
         .showInfo(
-          librarySignInRequiredMessage(),
+          appText(
+            context,
+            english: 'Sign in to add titles to favorites and lists.',
+            arabic: librarySignInRequiredMessage(),
+          ),
           icon: Icons.lock_outline_rounded,
           duration: const Duration(seconds: 3),
         );
@@ -361,7 +393,15 @@ class _MangaDetailsScreenState extends ConsumerState<MangaDetailsScreen>
   Future<void> _rateManga(MultimediaItem item) async {
     final service = _accountServiceOrNull();
     if (service == null || !service.isSignedIn) {
-      ref.read(notificationServiceProvider).showInfo('يجب تسجيل الدخول');
+      ref
+          .read(notificationServiceProvider)
+          .showInfo(
+            appText(
+              context,
+              english: 'Sign in to rate',
+              arabic: 'يجب تسجيل الدخول',
+            ),
+          );
       return;
     }
 
@@ -396,7 +436,16 @@ class _MangaDetailsScreenState extends ConsumerState<MangaDetailsScreen>
         });
       }
     } catch (_) {
-      ref.read(notificationServiceProvider).showError('تعذر حفظ التقييم');
+      if (!mounted) return;
+      ref
+          .read(notificationServiceProvider)
+          .showError(
+            appText(
+              context,
+              english: 'Could not save your rating',
+              arabic: 'تعذر حفظ التقييم',
+            ),
+          );
     }
   }
 

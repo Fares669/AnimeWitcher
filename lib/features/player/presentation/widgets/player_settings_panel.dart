@@ -294,6 +294,7 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
     List<PlayerPanelChoice> choices,
     Color accent,
     double maxHeight,
+    bool english,
     PlayerPanelChoice? selection,
     Widget body,
   })?
@@ -595,7 +596,10 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
                           arabic: 'الجودة',
                         ),
                         value: widget.qualityLabel!.isNotEmpty
-                            ? widget.qualityLabel!
+                            ? sourceQualityDisplayLabel(
+                                context,
+                                widget.qualityLabel!,
+                              )
                             : appText(
                                 context,
                                 english: 'Unknown',
@@ -863,7 +867,7 @@ extension on _PlayerSettingsPanelState {
                 for (final option in languages)
                   ChoiceChip(
                     key: ValueKey('player-source-language-${option.name}'),
-                    label: Text(option.label),
+                    label: Text(option.labelFor(context)),
                     selected: option == language,
                     onSelected: (selected) {
                       if (selected) _selectSourceLanguage(option);
@@ -884,7 +888,7 @@ extension on _PlayerSettingsPanelState {
                   for (final option in modes)
                     ChoiceChip(
                       key: ValueKey('player-source-mode-${option.name}'),
-                      label: Text(option.label),
+                      label: Text(option.labelFor(context)),
                       materialTapTargetSize: MaterialTapTargetSize.padded,
                       visualDensity: VisualDensity.standard,
                       labelPadding: const EdgeInsets.symmetric(horizontal: 1),
@@ -919,6 +923,7 @@ extension on _PlayerSettingsPanelState {
     PlayerPanelChoice? selection,
   }) {
     final maxHeight = _qualityListMaxHeight;
+    final english = appUsesEnglish(context);
     // Only the grouped, app-owned completed snapshot is reused. Keep one
     // current list with the same focusable rows and callbacks.
     final previous = retainQualityRows ? _qualityRows : null;
@@ -926,7 +931,8 @@ extension on _PlayerSettingsPanelState {
         previous.selection == selection &&
         identical(previous.choices, list) &&
         previous.accent == accent &&
-        previous.maxHeight == maxHeight) {
+        previous.maxHeight == maxHeight &&
+        previous.english == english) {
       return previous.body;
     }
 
@@ -965,11 +971,12 @@ extension on _PlayerSettingsPanelState {
       return [
         name(index),
         if (number > 0) '$number',
-        ?item.sectionLabel,
+        if (item.sectionLabel case final section?)
+          sourceQualityDisplayLabel(context, section),
         if (item.language != null &&
             item.language != StreamSourceLanguage.unknown)
-          item.language!.label,
-        ?item.audioType?.label,
+          item.language!.labelFor(context),
+        ?item.audioType?.labelFor(context),
       ].join(', ');
     }
 
@@ -1019,7 +1026,10 @@ extension on _PlayerSettingsPanelState {
                   child: Semantics(
                     header: true,
                     child: Text(
-                      list[index].sectionLabel!,
+                      sourceQualityDisplayLabel(
+                        context,
+                        list[index].sectionLabel!,
+                      ),
                       style: const TextStyle(
                         color: AppTheme.darkWarmOnSurface,
                         fontSize: 15,
@@ -1130,6 +1140,7 @@ extension on _PlayerSettingsPanelState {
         choices: list,
         accent: accent,
         maxHeight: maxHeight,
+        english: english,
         selection: selection,
         body: body,
       );

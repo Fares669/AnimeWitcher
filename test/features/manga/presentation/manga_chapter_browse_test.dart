@@ -1,11 +1,11 @@
 import 'dart:async';
 
-import 'package:animewitcher/core/account/account_providers.dart';
 import 'package:animewitcher/core/domain/entity/manga.dart';
 import 'package:animewitcher/core/storage/manga_reading_repository.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/features/manga/presentation/widgets/manga_chapter_browse.dart';
 import 'package:animewitcher/features/manga/presentation/widgets/manga_chapter_list.dart';
+import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -85,6 +85,63 @@ Future<void> _openSearch(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets(
+    'open chapter catalogue switches controls and civil dates in place',
+    (tester) async {
+      final language = ValueNotifier(const Locale('ar'));
+      addTearDown(language.dispose);
+      const sourceTitle = 'فصل خاص من المصدر';
+      final rows = [
+        MangaChapter(
+          id: 'm-locale-special',
+          mangaId: 'm1',
+          url: 'https://fixture.invalid/m1/special',
+          name: sourceTitle,
+          publishedAt: DateTime.utc(2025, 12, 2),
+        ),
+      ];
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            storageServiceProvider.overrideWithValue(_Storage()),
+            mangaReadingRepositoryProvider.overrideWithValue(
+              MangaReadingRepository(_Storage()),
+            ),
+          ],
+          child: ValueListenableBuilder<Locale>(
+            valueListenable: language,
+            child: MangaChapterList(chapters: rows),
+            builder: (_, locale, chapters) => MaterialApp(
+              locale: locale,
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              home: Scaffold(body: chapters),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('غير المقروءة'), findsOneWidget);
+      expect(find.text('2025-12-02'), findsOneWidget);
+      language.value = const Locale('en');
+      await tester.pumpAndSettle();
+      expect(find.text('Unread'), findsOneWidget);
+      expect(find.text('Downloaded'), findsOneWidget);
+      expect(find.text('Dec 2, 2025'), findsOneWidget);
+      expect(
+        find.textContaining(sourceTitle, findRichText: true),
+        findsOneWidget,
+      );
+      await tester.tap(find.text('Downloaded'));
+      await tester.pumpAndSettle();
+      expect(find.text('No chapters here'), findsOneWidget);
+      language.value = const Locale('ar');
+      await tester.pumpAndSettle();
+      expect(find.text('لا توجد فصول هنا'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   group('ranges and go-to', () {
     test(
       'descending chapter groups never require a full temporary catalog',

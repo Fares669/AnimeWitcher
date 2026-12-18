@@ -1,4 +1,7 @@
 import 'package:flutter/material.dart';
+
+import '../../../../core/utils/media_display_labels.dart';
+
 import 'package:flutter/rendering.dart' show RenderAbstractViewport;
 
 import '../../../../core/domain/entity/manga.dart';
@@ -56,7 +59,7 @@ class MangaReaderChapterPicker extends StatelessWidget {
 
     Widget row(int i) {
       final chapter = chapters[i];
-      final title = chapter.displayName;
+      final title = localizedChapterLabel(context, chapter);
       final selected = i == currentIndex;
       return ListTile(
         selected: selected,

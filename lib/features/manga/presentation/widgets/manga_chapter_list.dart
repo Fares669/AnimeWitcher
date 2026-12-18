@@ -1,5 +1,9 @@
 import 'package:background_downloader/background_downloader.dart';
 import 'package:flutter/material.dart';
+import 'package:intl/intl.dart' show DateFormat;
+
+import '../../../../core/utils/localized_text.dart';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../core/domain/entity/manga.dart';
@@ -238,13 +242,16 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
   static const _publishedDaySlots = 24;
   List<(int, String)?>? _recentPublishedDays;
 
-  String? _publishedDayLabel(DateTime? publishedAt) {
+  DateFormat? _englishPublishedDayFormat;
+
+  String? _publishedDayLabel(DateTime? publishedAt, {required bool english}) {
     if (publishedAt == null) return null;
     // Use the supplied civil fields, not the epoch or local time zone.
     final year = publishedAt.year;
     final month = publishedAt.month;
     final day = publishedAt.day;
-    final key = year * 372 + (month - 1) * 31 + day - 1;
+    final key =
+        (year * 372 + (month - 1) * 31 + day - 1) * 2 + (english ? 1 : 0);
     // Direct slots avoid map churn when scrolling new days. A collision can
     // only replace a label, not give a different date's answer.
     final recent = _recentPublishedDays ??= List<(int, String)?>.filled(
@@ -254,10 +261,13 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
     final slot = key % _publishedDaySlots;
     final previous = recent[slot];
     if (previous != null && previous.$1 == key) return previous.$2;
-    final label =
-        '${year.toString().padLeft(4, '0')}-'
-        '${month.toString().padLeft(2, '0')}-'
-        '${day.toString().padLeft(2, '0')}';
+    final label = english
+        ? (_englishPublishedDayFormat ??= DateFormat.yMMMd(
+            'en',
+          )).format(publishedAt)
+        : '${year.toString().padLeft(4, '0')}-'
+              '${month.toString().padLeft(2, '0')}-'
+              '${day.toString().padLeft(2, '0')}';
     recent[slot] = (key, label);
     return label;
   }
@@ -468,9 +478,17 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final labels = <MangaChapterFilter, String>{
-      MangaChapterFilter.all: 'الكل',
-      MangaChapterFilter.unread: 'غير المقروءة',
-      MangaChapterFilter.downloaded: 'المنزّلة',
+      MangaChapterFilter.all: appText(context, english: 'All', arabic: 'الكل'),
+      MangaChapterFilter.unread: appText(
+        context,
+        english: 'Unread',
+        arabic: 'غير المقروءة',
+      ),
+      MangaChapterFilter.downloaded: appText(
+        context,
+        english: 'Downloaded',
+        arabic: 'المنزّلة',
+      ),
     };
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -655,9 +673,14 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
     }
     if (!mounted) return;
     final added = chapters.length - failed;
-    final message =
-        'تمت إضافة $added فصل، وتم تجاوز $skipped'
-        '${failed > 0 ? '، وفشل $failed' : ''}';
+    final message = appText(
+      context,
+      english:
+          'Added $added. Skipped $skipped.${failed > 0 ? ' Failed: $failed.' : ''}',
+      arabic:
+          'تمت إضافة $added فصل، وتم تجاوز $skipped'
+          '${failed > 0 ? '، وفشل $failed' : ''}',
+    );
     final notifications = ref.read(notificationServiceProvider);
     if (failed > 0) {
       notifications.showError(message);
@@ -673,7 +696,11 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
     final largeType = scaledLabel > 20;
 
     final count = _selectedChapterIds.length;
-    final selectedLabel = 'تم تحديد $count';
+    final selectedLabel = appText(
+      context,
+      english: 'Selected: $count',
+      arabic: 'تم تحديد $count',
+    );
 
     Widget actionButton({
       required String label,
@@ -704,7 +731,11 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
     }
 
     final selectAll = IconButton.filledTonal(
-      tooltip: 'تحديد جميع الفصول',
+      tooltip: appText(
+        context,
+        english: 'Select all chapters',
+        arabic: 'تحديد جميع الفصول',
+      ),
       onPressed: _selectAll,
       icon: const Icon(Icons.select_all_rounded),
       style: IconButton.styleFrom(
@@ -730,7 +761,11 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
         ),
         if (largeType) selectAll,
         IconButton(
-          tooltip: 'إلغاء التحديد',
+          tooltip: appText(
+            context,
+            english: 'Clear selection',
+            arabic: 'إلغاء التحديد',
+          ),
           visualDensity: VisualDensity.compact,
           onPressed: _clearSelection,
           icon: const Icon(Icons.close_rounded),
@@ -738,13 +773,13 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
       ],
     );
     final read = actionButton(
-      label: 'تمت قراءته',
+      label: appText(context, english: 'Mark as read', arabic: 'تمت قراءته'),
       icon: Icons.visibility_rounded,
       outlined: false,
       onPressed: () => _setSelectedRead(true),
     );
     final unread = actionButton(
-      label: 'غير مقروء',
+      label: appText(context, english: 'Mark as unread', arabic: 'غير مقروء'),
       icon: Icons.visibility_off_rounded,
       outlined: true,
       onPressed: () => _setSelectedRead(false),
@@ -758,7 +793,14 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
               key: const ValueKey('batch-download-chapters'),
               onPressed: _downloadSelected,
               icon: const Icon(Icons.download_rounded),
-              label: Text('تنزيل $count فصل'),
+              label: Text(
+                appText(
+                  context,
+                  english:
+                      'Download $count ${count == 1 ? 'chapter' : 'chapters'}',
+                  arabic: 'تنزيل $count فصل',
+                ),
+              ),
             ),
           );
 
@@ -894,7 +936,11 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
 
       if (status == TaskStatus.paused) {
         return EpisodeActionChip(
-          tooltip: 'التنزيل متوقف مؤقتًا',
+          tooltip: appText(
+            context,
+            english: 'Download paused',
+            arabic: 'التنزيل متوقف مؤقتًا',
+          ),
           onPressed: showProgress,
           child: Icon(
             Icons.pause_rounded,
@@ -905,7 +951,11 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
       }
       final value = action.progress.clamp(0.0, 1.0);
       return EpisodeActionChip(
-        tooltip: 'جارٍ تنزيل الفصل',
+        tooltip: appText(
+          context,
+          english: 'Downloading chapter',
+          arabic: 'جارٍ تنزيل الفصل',
+        ),
         onPressed: showProgress,
         child: Padding(
           padding: const EdgeInsets.all(4),
@@ -1016,7 +1066,11 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
       padding: const EdgeInsets.symmetric(vertical: 32),
       child: Center(
         child: Text(
-          'لا توجد فصول هنا',
+          appText(
+            context,
+            english: 'No chapters here',
+            arabic: 'لا توجد فصول هنا',
+          ),
           key: const ValueKey<String>('manga-chapter-filter-empty'),
           style: TextStyle(
             color: Theme.of(context).colorScheme.onSurfaceVariant,
@@ -1026,7 +1080,10 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
     );
 
     Widget row(MangaChapter chapter) {
-      final publishedLabel = _publishedDayLabel(chapter.publishedAt);
+      final publishedLabel = _publishedDayLabel(
+        chapter.publishedAt,
+        english: appUsesEnglish(context),
+      );
       final progress = repository.get(chapter.mangaId, chapter.id);
       final selecting = _selecting;
       final action = _chapterDownloadAction(context, chapter);

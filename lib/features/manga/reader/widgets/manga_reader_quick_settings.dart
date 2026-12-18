@@ -1,6 +1,9 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+
+import '../../../../core/utils/localized_text.dart';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../manga_reader_settings.dart';
@@ -33,7 +36,7 @@ class _MangaReaderQuickSettingsState
 
   bool get _continuous => _mode.isContinuous;
 
-  String _t(String en, String ar) => ar;
+  String _t(String en, String ar) => appText(context, english: en, arabic: ar);
 
   String _modeLabel(MangaReaderMode mode) => switch (mode) {
     MangaReaderMode.vertical => _t('Vertical', 'عمودي'),

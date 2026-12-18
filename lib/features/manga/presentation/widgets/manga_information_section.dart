@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../../../../core/utils/localized_text.dart';
+
 import '../../../../core/domain/entity/multimedia_item.dart';
 import '../../../../shared/widgets/details_information_grid.dart';
 
@@ -27,21 +29,37 @@ class MangaInformationSection extends StatelessWidget {
     final raw = _clean(item.syncData?['awState']);
     if (raw != null) return raw;
     return switch (item.status) {
-      ShowStatus.ongoing => 'مستمر',
-      ShowStatus.completed => 'مكتمل',
-      ShowStatus.upcoming => 'قادم',
+      ShowStatus.ongoing => appText(
+        context,
+        english: 'Ongoing',
+        arabic: 'مستمر',
+      ),
+      ShowStatus.completed => appText(
+        context,
+        english: 'Completed',
+        arabic: 'مكتمل',
+      ),
+      ShowStatus.upcoming => appText(
+        context,
+        english: 'Upcoming',
+        arabic: 'قادم',
+      ),
     };
   }
 
   @override
   Widget build(BuildContext context) {
     final sync = item.syncData ?? const <String, String>{};
-    final entries = <({String label, String value})>[];
+    final entries = <({String label, String value, bool wrapValue})>[];
 
-    void add(String ar, String en, Object? raw) {
+    void add(String ar, String en, Object? raw, {bool wrapValue = false}) {
       final value = _clean(raw);
       if (value == null) return;
-      entries.add((label: ar, value: value));
+      entries.add((
+        label: appText(context, english: en, arabic: ar),
+        value: value,
+        wrapValue: wrapValue,
+      ));
     }
 
     add('النوع', 'Type', item.catalogType ?? sync['awType']);
@@ -51,6 +69,7 @@ class MangaInformationSection extends StatelessWidget {
       'العنوان الإنجليزي',
       'English title',
       _clean(sync['englishTitle']) ?? sync['awEnglishTitle'],
+      wrapValue: true,
     );
 
     if (entries.isEmpty) return const SizedBox.shrink();
@@ -75,8 +94,8 @@ class MangaInformationSection extends StatelessWidget {
           const SizedBox(height: 4),
           Text(
             entry.value,
-            maxLines: entry.label == 'العنوان الإنجليزي' ? null : 2,
-            overflow: entry.label == 'العنوان الإنجليزي'
+            maxLines: entry.wrapValue ? null : 2,
+            overflow: entry.wrapValue
                 ? TextOverflow.visible
                 : TextOverflow.ellipsis,
             style: textTheme.bodyMedium?.copyWith(

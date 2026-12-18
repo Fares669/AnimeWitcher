@@ -5,12 +5,15 @@ import 'dart:ui' as ui;
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:clock/clock.dart';
 import 'package:flutter/material.dart';
+
+import '../../../../core/utils/media_display_labels.dart';
+import '../../../../core/utils/localized_text.dart';
+
 import 'package:intl/intl.dart' show Bidi;
 
 import 'package:flutter/services.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/core/utils/artwork_quality.dart';
-import 'package:animewitcher/core/utils/episode_label.dart';
 import 'package:animewitcher/shared/widgets/thumbnail_error_placeholder.dart';
 
 import 'hotstar_player_style.dart';
@@ -289,46 +292,8 @@ class _NextEpisodeOverlayState extends State<NextEpisodeOverlay>
   TextDirection _paragraphDirection(String text) =>
       Bidi.startsWithRtl(text) ? TextDirection.rtl : TextDirection.ltr;
 
-  Widget _durationLabel(int seconds, TextStyle style) => Semantics(
-    container: true,
-    excludeSemantics: true,
-    textDirection: TextDirection.rtl,
-    label: _spokenRuntime(seconds),
-    child: Text(
-      _formatRuntime(seconds),
-      textDirection: TextDirection.ltr,
-      style: style,
-    ),
-  );
-
-  String _formatRuntime(int seconds) {
-    final h = seconds ~/ 3600;
-    final m = (seconds % 3600) ~/ 60;
-    if (h > 0) return m == 0 ? '${h}h' : '${h}h ${m}m';
-    return '${m}m';
-  }
-
-  String _spokenRuntime(int seconds) {
-    final hours = seconds ~/ 3600;
-    final minutes = (seconds % 3600) ~/ 60;
-    final parts = [
-      if (hours > 0)
-        switch (hours) {
-          1 => 'ساعة واحدة',
-          2 => 'ساعتان',
-          <= 10 => '$hours ساعات',
-          _ => '$hours ساعة',
-        },
-      if (minutes > 0)
-        switch (minutes) {
-          1 => 'دقيقة واحدة',
-          2 => 'دقيقتان',
-          <= 10 => '$minutes دقائق',
-          _ => '$minutes دقيقة',
-        },
-    ];
-    return 'المدة: ${parts.join(" و")}';
-  }
+  Widget _durationLabel(int seconds, TextStyle style) =>
+      _NextEpisodeRuntimeLabel(seconds: seconds, style: style);
 
   @override
   Widget build(BuildContext context) {
@@ -614,7 +579,8 @@ class _NextEpisodeOverlayState extends State<NextEpisodeOverlay>
   Widget _buildInfo(bool isCompact, {required bool showRuntime}) {
     final score = widget.nextEpisodeRating;
     final hasRating = score != null && score > 0 && score <= 10;
-    final labels = resolveEpisodeLabel(
+    final labels = localizedEpisodeLabel(
+      context,
       episode: widget.nextEpisodeNumber ?? 0,
       title: widget.nextEpisodeTitle.trim(),
       isFinal: widget.nextEpisodeIsFinal,
@@ -623,7 +589,7 @@ class _NextEpisodeOverlayState extends State<NextEpisodeOverlay>
     final episodeTitle = labels.secondary.trim();
     final primary = labels.primary.trim();
     final episodeNumberLabel = primary.isEmpty && episodeTitle.isEmpty
-        ? 'الحلقة التالية'
+        ? appText(context, english: 'Next episode', arabic: 'الحلقة التالية')
         : primary;
     final hasPrimaryLabel = episodeNumberLabel.isNotEmpty;
     final hasTitle = episodeTitle.isNotEmpty && episodeTitle != primary;
@@ -744,7 +710,7 @@ class _NextEpisodeOverlayState extends State<NextEpisodeOverlay>
             borderRadius: BorderRadius.circular(6),
           ),
           child: Text(
-            'فلر',
+            appText(context, english: 'Filler', arabic: 'فلر'),
             style: TextStyle(
               color: Colors.white,
               fontSize: isCompact ? 10 : 11,
@@ -767,8 +733,14 @@ class _NextEpisodeOverlayState extends State<NextEpisodeOverlay>
                     vertical: 8,
                   ),
                   child: Text(
-                    'تخطي إلى $destination',
-                    textDirection: TextDirection.rtl,
+                    appText(
+                      context,
+                      english: 'Skip to $destination',
+                      arabic: 'تخطي إلى $destination',
+                    ),
+                    textDirection: appUsesEnglish(context)
+                        ? TextDirection.ltr
+                        : TextDirection.rtl,
                     style: TextStyle(
                       color: Colors.white,
                       fontSize: isCompact ? 11 : 12,
@@ -792,8 +764,14 @@ class _NextEpisodeOverlayState extends State<NextEpisodeOverlay>
     return Semantics(
       container: true,
       excludeSemantics: true,
-      label: 'التقييم $numeric من 10',
-      textDirection: TextDirection.rtl,
+      label: appText(
+        context,
+        english: 'Rating $numeric out of 10',
+        arabic: 'التقييم $numeric من 10',
+      ),
+      textDirection: appUsesEnglish(context)
+          ? TextDirection.ltr
+          : TextDirection.rtl,
       child: Wrap(
         spacing: 4,
         crossAxisAlignment: WrapCrossAlignment.center,
@@ -1266,5 +1244,66 @@ class _CancelButtonState extends State<_CancelButton> {
       );
     }
     return button;
+  }
+}
+
+// The thumbnail above retains its artwork and layout. Let the badge depend
+// on locale itself so only this child refreshes the spoken label.
+class _NextEpisodeRuntimeLabel extends StatelessWidget {
+  const _NextEpisodeRuntimeLabel({required this.seconds, required this.style});
+
+  final int seconds;
+  final TextStyle style;
+
+  @override
+  Widget build(BuildContext context) {
+    final english = appUsesEnglish(context);
+    return Semantics(
+      container: true,
+      excludeSemantics: true,
+      textDirection: english ? TextDirection.ltr : TextDirection.rtl,
+      label: _spokenRuntime(seconds, english: english),
+      child: Text(
+        _formatRuntime(seconds),
+        textDirection: TextDirection.ltr,
+        style: style,
+      ),
+    );
+  }
+
+  String _formatRuntime(int seconds) {
+    final h = seconds ~/ 3600;
+    final m = (seconds % 3600) ~/ 60;
+    if (h > 0) return m == 0 ? '${h}h' : '${h}h ${m}m';
+    return '${m}m';
+  }
+
+  String _spokenRuntime(int seconds, {required bool english}) {
+    final hours = seconds ~/ 3600;
+    final minutes = (seconds % 3600) ~/ 60;
+    if (english) {
+      final parts = [
+        if (hours > 0) '$hours ${hours == 1 ? 'hour' : 'hours'}',
+        if (minutes > 0) '$minutes ${minutes == 1 ? 'minute' : 'minutes'}',
+      ];
+      return 'Runtime: ${parts.join(' and ')}';
+    }
+    final parts = [
+      if (hours > 0)
+        switch (hours) {
+          1 => 'ساعة واحدة',
+          2 => 'ساعتان',
+          <= 10 => '$hours ساعات',
+          _ => '$hours ساعة',
+        },
+      if (minutes > 0)
+        switch (minutes) {
+          1 => 'دقيقة واحدة',
+          2 => 'دقيقتان',
+          <= 10 => '$minutes دقائق',
+          _ => '$minutes دقيقة',
+        },
+    ];
+    return 'المدة: ${parts.join(" و")}';
   }
 }

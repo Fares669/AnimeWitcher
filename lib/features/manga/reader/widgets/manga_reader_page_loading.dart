@@ -2,6 +2,8 @@ import 'dart:ui' show SemanticsRole;
 
 import 'package:flutter/material.dart';
 
+import '../../../../core/utils/localized_text.dart';
+
 double mangaReaderPageLoadingExtent(Size viewport) => viewport.height * 0.8;
 
 double? mangaReaderChunkProgress(ImageChunkEvent? progress) {
@@ -17,10 +19,13 @@ class MangaReaderPageLoadingPlaceholder extends StatelessWidget {
 
   final double? progress;
 
-  static const _loadingLabel = 'جارٍ تحميل الصفحة';
-
   @override
   Widget build(BuildContext context) {
+    final loadingLabel = appText(
+      context,
+      english: 'Loading page',
+      arabic: 'جارٍ تحميل الصفحة',
+    );
     // When progress is unknown, keep the same named loading status without
     // running a repeating ticker for readers who prefer less movement.
     final stillPending =
@@ -37,7 +42,7 @@ class MangaReaderPageLoadingPlaceholder extends StatelessWidget {
                 container: true,
                 excludeSemantics: true,
                 role: SemanticsRole.loadingSpinner,
-                label: _loadingLabel,
+                label: loadingLabel,
                 child: Icon(
                   Icons.hourglass_top_rounded,
                   color:
@@ -49,7 +54,7 @@ class MangaReaderPageLoadingPlaceholder extends StatelessWidget {
                 value: progress,
                 // Avoid broadcasting each update while the reader scrolls
                 // past several pending pages.
-                semanticsLabel: _loadingLabel,
+                semanticsLabel: loadingLabel,
               ),
       ),
     );

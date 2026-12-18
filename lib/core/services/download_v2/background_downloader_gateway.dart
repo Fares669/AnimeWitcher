@@ -358,40 +358,44 @@ bool _hasPositiveMangaPageSuffix(String id, int start) {
 
 Future<void> configurePackageNotificationsV2(
   FileDownloader downloader,
-  DownloadNotificationPrefs prefs,
-) async {
+  DownloadNotificationPrefs prefs, {
+  bool english = false,
+  bool? isIos,
+}) async {
   if (prefs.noneEnabled) return;
+  final ios = isIos ?? Platform.isIOS;
   const title = '{displayName}';
+  final parked = english ? 'Download paused' : kDownloadParkedNotificationBody;
   downloader.configureNotificationForGroup(
     kDownloadV2PackageGroup,
     running: downloadNotificationIfEnabled(
       enabled: prefs.running,
       title: title,
-      body: Platform.isIOS
-          ? kDownloadRunningNotificationBodyIos
+      body: ios
+          ? (english ? 'Downloading…' : kDownloadRunningNotificationBodyIos)
           : kDownloadRunningNotificationBodyAndroid,
     ),
     complete: downloadNotificationIfEnabled(
       enabled: prefs.complete,
       title: title,
-      body: kDownloadCompleteNotificationBody,
+      body: english ? 'Download complete' : kDownloadCompleteNotificationBody,
     ),
     error: downloadNotificationIfEnabled(
       enabled: prefs.error,
       title: title,
-      body: kDownloadParkedNotificationBody,
+      body: parked,
     ),
     paused: downloadNotificationIfEnabled(
       enabled: prefs.paused,
       title: title,
-      body: kDownloadParkedNotificationBody,
+      body: parked,
     ),
     canceled: downloadNotificationIfEnabled(
       enabled: prefs.canceled,
       title: title,
-      body: kDownloadCanceledNotificationBody,
+      body: english ? 'Download canceled' : kDownloadCanceledNotificationBody,
     ),
-    progressBar: !Platform.isIOS && prefs.running,
+    progressBar: !ios && prefs.running,
   );
 }
 
@@ -437,6 +441,7 @@ final class PackageBackgroundDownloaderGateway
     Future<void> Function(String taskId)? retireDurableResumeCheckpoint,
     Future<void> Function(String taskId)? discardDurableResumeCheckpoint,
     DownloadNotificationPrefs Function()? notificationPreferences,
+    bool Function()? englishNotifications,
     Future<void> Function()? initializePackage,
     bool Function()? isIOS,
     Future<DownloadRangeCapabilityV2> Function(DownloadTaskSpecV2 spec)?
@@ -449,6 +454,7 @@ final class PackageBackgroundDownloaderGateway
            (downloader == null ? discardConfiguredResumeCheckpointV2 : null),
        _notificationPreferences =
            notificationPreferences ?? (() => const DownloadNotificationPrefs()),
+       _englishNotifications = englishNotifications ?? (() => false),
        _initializePackage = initializePackage,
        _isIOS = isIOS ?? (() => Platform.isIOS),
        _rangeCapabilityProbe = rangeCapabilityProbe,
@@ -459,6 +465,7 @@ final class PackageBackgroundDownloaderGateway
   final Future<void> Function(String taskId)? _discardDurableResumeCheckpoint;
   final _deletingDurableParents = <String>{};
   final DownloadNotificationPrefs Function() _notificationPreferences;
+  final bool Function() _englishNotifications;
   final Future<void> Function()? _initializePackage;
   final bool Function() _isIOS;
   final Future<DownloadRangeCapabilityV2> Function(DownloadTaskSpecV2 spec)?
@@ -516,6 +523,7 @@ final class PackageBackgroundDownloaderGateway
     await configurePackageNotificationsV2(
       _downloader,
       _notificationPreferences(),
+      english: _englishNotifications(),
     );
     // Subscribe before even configure(): live URLSession callbacks need not
     // wait for start(). A listener alone cannot consume them until restoration.
@@ -659,6 +667,7 @@ final class PackageBackgroundDownloaderGateway
     await configurePackageNotificationsV2(
       _downloader,
       _notificationPreferences(),
+      english: _englishNotifications(),
     );
     final transport = MangaChapterTransportV2(
       startPage: _startMangaPageTaskV2,
@@ -721,7 +730,11 @@ final class PackageBackgroundDownloaderGateway
   Future<DownloadTransportHandle> start(DownloadTaskSpecV2 spec) async {
     await initialize();
     final prefs = _notificationPreferences();
-    await configurePackageNotificationsV2(_downloader, prefs);
+    await configurePackageNotificationsV2(
+      _downloader,
+      prefs,
+      english: _englishNotifications(),
+    );
 
     if (_isIOS()) {
       final capability =

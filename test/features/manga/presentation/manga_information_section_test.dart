@@ -1,9 +1,51 @@
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/features/manga/presentation/widgets/manga_information_section.dart';
+import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  testWidgets('native language switch keeps source metadata and full title', (
+    tester,
+  ) async {
+    final language = ValueNotifier(const Locale('ar'));
+    addTearDown(language.dispose);
+    const title = 'An English title that should not be shortened';
+    await tester.pumpWidget(
+      ValueListenableBuilder<Locale>(
+        valueListenable: language,
+        child: MangaInformationSection(
+          item: MultimediaItem(
+            title: 'العنوان',
+            url: 'https://example.test/manga',
+            posterUrl: '',
+            status: ShowStatus.ongoing,
+            syncData: const {'englishTitle': title, 'awType': 'مانهوا'},
+          ),
+        ),
+        builder: (_, locale, section) => MaterialApp(
+          locale: locale,
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Scaffold(body: section),
+        ),
+      ),
+    );
+    expect(find.text('العنوان الإنجليزي'), findsOneWidget);
+    expect(find.text('مستمر'), findsOneWidget);
+    language.value = const Locale('en');
+    await tester.pumpAndSettle();
+    expect(find.text('English title'), findsOneWidget);
+    expect(find.text('Ongoing'), findsOneWidget);
+    expect(
+      find.text('مانهوا'),
+      findsOneWidget,
+      reason: 'source value is unchanged',
+    );
+    expect(tester.widget<Text>(find.text(title)).maxLines, isNull);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('Arabic metadata labels preserve the full English source title', (
     tester,
   ) async {

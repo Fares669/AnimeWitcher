@@ -25,6 +25,7 @@ import 'downloaded_file_provider.dart';
 import '../../../shared/widgets/loading_dialog.dart';
 import '../../../core/utils/app_utils.dart';
 import '../../../core/utils/episode_label.dart';
+import '../../../core/utils/localized_text.dart';
 import '../../../core/utils/resume_episode.dart';
 
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
@@ -91,7 +92,13 @@ class PlaybackLauncher {
       if (launch.isCurrent) {
         _ref
             .read(notificationServiceProvider)
-            .showError('تعذر بدء التشغيل الآن. حاول مرة أخرى.');
+            .showError(
+              appText(
+                context,
+                english: 'Could not start playback. Try again.',
+                arabic: 'تعذر بدء التشغيل الآن. حاول مرة أخرى.',
+              ),
+            );
       }
     } finally {
       _pendingOrigins[origin] = null;
@@ -172,7 +179,13 @@ class PlaybackLauncher {
         if (selected == null) {
           _ref
               .read(notificationServiceProvider)
-              .showError('لم يتم العثور على مصادر تشغيل.');
+              .showError(
+                appText(
+                  context,
+                  english: 'No playback sources found.',
+                  arabic: 'لم يتم العثور على مصادر تشغيل.',
+                ),
+              );
         }
         return selected;
       } catch (error) {
@@ -193,7 +206,7 @@ class PlaybackLauncher {
       const <StreamResult>[],
       sourcesFuture: future,
       forDownload: false,
-      episodeLabel: episodePickerTitle(episode),
+      episodeLabel: episodePickerTitle(episode, context: context),
     );
   }
 
@@ -263,7 +276,13 @@ class PlaybackLauncher {
     if (provider == null) {
       _ref
           .read(notificationServiceProvider)
-          .showError('لم يتم العثور على مزود التشغيل.');
+          .showError(
+            appText(
+              context,
+              english: 'Playback provider not found.',
+              arabic: 'لم يتم العثور على مزود التشغيل.',
+            ),
+          );
       return;
     }
 
@@ -284,7 +303,13 @@ class PlaybackLauncher {
       if (episode == null) {
         _ref
             .read(notificationServiceProvider)
-            .showError('لم يتم العثور على الحلقة المحفوظة.');
+            .showError(
+              appText(
+                context,
+                english: 'The saved episode could not be found.',
+                arabic: 'لم يتم العثور على الحلقة المحفوظة.',
+              ),
+            );
         return;
       }
       await _play(
@@ -394,7 +419,13 @@ class PlaybackLauncher {
     if (provider == null) {
       _ref
           .read(notificationServiceProvider)
-          .showError('لم يتم العثور على مزود التشغيل.');
+          .showError(
+            appText(
+              context,
+              english: 'Playback provider not found.',
+              arabic: 'لم يتم العثور على مزود التشغيل.',
+            ),
+          );
       return null;
     }
 
@@ -436,7 +467,13 @@ class PlaybackLauncher {
       if (streams.isEmpty) {
         _ref
             .read(notificationServiceProvider)
-            .showError('تعذر استخراج رابط صالح من هذا المصدر.');
+            .showError(
+              appText(
+                context,
+                english: 'Could not get a playable link from this source.',
+                arabic: 'تعذر استخراج رابط صالح من هذا المصدر.',
+              ),
+            );
         return null;
       }
       return streams.first;
@@ -631,7 +668,9 @@ class PlaybackLauncher {
     final savedEpisodes = <Episode>[...?catalogueItem.episodes];
     final episodeToAdd = currentEpisode;
     if (episodeToAdd != null &&
-        !savedEpisodes.any((value) => samePlaybackEpisode(value, episodeToAdd))) {
+        !savedEpisodes.any(
+          (value) => samePlaybackEpisode(value, episodeToAdd),
+        )) {
       savedEpisodes.add(episodeToAdd);
     }
     final playerItem = savedEpisodes.isEmpty
@@ -681,14 +720,26 @@ class PlaybackLauncher {
       if (entry?.watch == null || work != entry?.work) {
         _ref
             .read(notificationServiceProvider)
-            .showError('تعذر تحديد صفحة المشاهدة على Witanime.');
+            .showError(
+              appText(
+                context,
+                english: 'Could not find the playback page on Witanime.',
+                arabic: 'تعذر تحديد صفحة المشاهدة على Witanime.',
+              ),
+            );
         return;
       }
     }
     if (provider == null) {
       _ref
           .read(notificationServiceProvider)
-          .showError('لم يتم العثور على مزود التشغيل.');
+          .showError(
+            appText(
+              context,
+              english: 'Playback provider not found.',
+              arabic: 'لم يتم العثور على مزود التشغيل.',
+            ),
+          );
       return;
     }
 

@@ -78,7 +78,7 @@ class DownloadManagementDialog extends HookConsumerWidget {
     );
     final currentItem = detailsState.item ?? item;
 
-    final episodeLabel = episodePickerTitle(episode) ?? '';
+    final episodeLabel = episodePickerTitle(episode, context: context) ?? '';
     final title = episodeLabel.isEmpty
         ? currentItem.title
         : '${currentItem.title} - $episodeLabel';

@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
+
 import 'package:flutter/gestures.dart' show kDoubleTapSlop, kDoubleTapTimeout;
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons_200.dart';
@@ -25,8 +26,8 @@ import '../../../../core/domain/entity/multimedia_item.dart';
 import '../../../settings/presentation/player_settings_provider.dart';
 import '../../../../core/providers/device_info_provider.dart';
 import '../../../../core/utils/responsive_breakpoints.dart';
-import '../../../../core/utils/episode_label.dart';
 import '../../../../core/utils/localized_text.dart';
+import '../../../../core/utils/media_display_labels.dart';
 import 'episode_chrome_motion.dart';
 import 'player_stream_widgets.dart';
 import 'player_control_components.dart';
@@ -170,26 +171,37 @@ class AnimeWitcherPlayerControlsState
     return neighbors;
   }
 
-  ({Episode episode, String label})? _episodeHeading;
+  ({Episode episode, String label, bool english})? _episodeHeading;
 
   String? _episodeHeadingFor(Episode? episode) {
     if (episode == null) {
       _episodeHeading = null;
       return null;
     }
+    final english = appUsesEnglish(context);
     final previous = _episodeHeading;
     // The same URL can receive new metadata. Only reuse the label for the
     // same immutable episode, not another episode judged equal by URL.
-    if (previous != null && identical(previous.episode, episode)) {
+    if (previous != null &&
+        identical(previous.episode, episode) &&
+        previous.english == english) {
       return previous.label;
     }
-    final label = formatPlayerEpisodeLabel(
+    final episodeLabel = localizedEpisodeLabel(
+      context,
       episode: episode.episode,
       title: episode.name,
       isFinal: episode.isFinal,
       serverName: episode.serverName,
     );
-    _episodeHeading = (episode: episode, label: label);
+    final primary = episodeLabel.primary.trim();
+    final title = episodeLabel.secondary.trim();
+    final label = primary.isEmpty
+        ? title
+        : title.isEmpty || primary == title
+        ? primary
+        : '$primary : $title';
+    _episodeHeading = (episode: episode, label: label, english: english);
     return label;
   }
 
@@ -2143,7 +2155,11 @@ class AnimeWitcherPlayerControlsState
         ? null
         : storyEpisode.serverName.trim().isNotEmpty
         ? storyEpisode.serverName
-        : 'الحلقة ${storyEpisode.episode}';
+        : appText(
+            context,
+            english: 'Episode ${storyEpisode.episode}',
+            arabic: 'الحلقة ${storyEpisode.episode}',
+          );
     final hasEpisodePicker = playerNotifier.hasEpisodePicker;
     final episodeLabel = _episodeHeadingFor(episode);
     final skipSegments = ref.watch(

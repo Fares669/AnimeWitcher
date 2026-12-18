@@ -1,6 +1,9 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+
+import '../../../core/utils/localized_text.dart';
+
 import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -138,8 +141,12 @@ class _MangaHomeScreenState extends ConsumerState<MangaHomeScreen> {
     if (provider == null) return;
     Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (_) => MangaViewAllScreen<MangaLatestChapter>(
-          title: 'فصول جديدة',
+        builder: (routeContext) => MangaViewAllScreen<MangaLatestChapter>(
+          title: appText(
+            routeContext,
+            english: 'New chapters',
+            arabic: 'فصول جديدة',
+          ),
           load: (offset) async {
             final page = await provider.getLatestMangaPage(
               offset: offset,
@@ -168,8 +175,12 @@ class _MangaHomeScreenState extends ConsumerState<MangaHomeScreen> {
     if (provider == null) return;
     Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (_) => MangaViewAllScreen<MultimediaItem>(
-          title: 'الأكثر قراءة',
+        builder: (routeContext) => MangaViewAllScreen<MultimediaItem>(
+          title: appText(
+            routeContext,
+            english: 'Most read',
+            arabic: 'الأكثر قراءة',
+          ),
           load: (offset) async {
             final page = await provider.searchMangaPage(
               '',
@@ -281,7 +292,7 @@ class _MangaHomeScreenState extends ConsumerState<MangaHomeScreen> {
                     const SizedBox(width: 10),
                     Expanded(
                       child: Text(
-                        'المانجا',
+                        appText(context, english: 'Manga', arabic: 'المانجا'),
                         style: theme.textTheme.headlineSmall?.copyWith(
                           fontWeight: FontWeight.bold,
                         ),
@@ -295,17 +306,27 @@ class _MangaHomeScreenState extends ConsumerState<MangaHomeScreen> {
             ),
             if (_latest.isNotEmpty)
               _latestRail ??= SliverToBoxAdapter(
-                child: LatestMangaChaptersSection(
-                  title: 'فصول جديدة',
-                  items: _latest,
-                  onTap: (latest) => _open(context, latest.manga),
-                  onViewAll: _openLatest,
+                child: Builder(
+                  builder: (context) => LatestMangaChaptersSection(
+                    title: appText(
+                      context,
+                      english: 'New chapters',
+                      arabic: 'فصول جديدة',
+                    ),
+                    items: _latest,
+                    onTap: (latest) => _open(context, latest.manga),
+                    onViewAll: _openLatest,
+                  ),
                 ),
               ),
             SliverToBoxAdapter(
               child: HomeSectionHeader(
                 key: const ValueKey<String>('manga-popular-header'),
-                title: 'الأكثر قراءة',
+                title: appText(
+                  context,
+                  english: 'Most read',
+                  arabic: 'الأكثر قراءة',
+                ),
                 action: _popular.isEmpty
                     ? null
                     : HomeViewAllButton(onTap: _openPopular),
@@ -324,7 +345,13 @@ class _MangaHomeScreenState extends ConsumerState<MangaHomeScreen> {
                         child: FilledButton.tonalIcon(
                           onPressed: _reload,
                           icon: const Icon(Icons.refresh_rounded),
-                          label: Text('إعادة المحاولة'),
+                          label: Text(
+                            appText(
+                              context,
+                              english: 'Retry',
+                              arabic: 'إعادة المحاولة',
+                            ),
+                          ),
                         ),
                       ),
                     )

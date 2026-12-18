@@ -7,6 +7,7 @@ import 'package:screen_brightness/screen_brightness.dart';
 
 import '../../settings/presentation/player_settings_provider.dart';
 import 'playback_chrome_deadline.dart';
+import 'player_display_text.dart';
 
 part 'player_gesture_handler.g.dart';
 
@@ -258,13 +259,24 @@ class PlayerGestureHandler extends _$PlayerGestureHandler {
             currentGesture: null,
           );
           var message = type == PlayerGesture.brightness
-              ? 'تعذّر تغيير سطوع الجهاز'
-              : 'تعذّر تغيير صوت الجهاز';
+              ? playerDisplayText(
+                  ref,
+                  english: 'Could not change device brightness',
+                  arabic: 'تعذّر تغيير سطوع الجهاز',
+                )
+              : playerDisplayText(
+                  ref,
+                  english: 'Could not change device volume',
+                  arabic: 'تعذّر تغيير صوت الجهاز',
+                );
           if (type == PlayerGesture.brightness && error is PlatformException) {
             try {
               if (!await ScreenBrightness().canChangeSystemBrightness) {
-                message =
-                    'اسمح بتعديل إعدادات النظام، ثم اسحب لتغيير السطوع مجددًا';
+                message = playerDisplayText(
+                  ref,
+                  english: 'Allow changes to system settings, then swipe again to adjust brightness',
+                  arabic: 'اسمح بتعديل إعدادات النظام، ثم اسحب لتغيير السطوع مجددًا',
+                );
               }
             } catch (_) {
               // An unsupported platform still shows the original failure.
@@ -367,7 +379,14 @@ class PlayerGestureHandler extends _$PlayerGestureHandler {
       }
     } catch (_) {
       if (session == _deviceSession && drag == _dragSerial) {
-        showToast('تعذّر قراءة مستوى الجهاز', Icons.error_outline);
+        showToast(
+          playerDisplayText(
+            ref,
+            english: 'Could not read the device level',
+            arabic: 'تعذّر قراءة مستوى الجهاز',
+          ),
+          Icons.error_outline,
+        );
       }
       return;
     }
@@ -561,7 +580,14 @@ class PlayerGestureHandler extends _$PlayerGestureHandler {
       settings = await readSettings();
     } catch (_) {
       if (session == _deviceSession && input == _dragSerial) {
-        showToast('تعذّرت قراءة إعدادات التخطّي', Icons.error_outline);
+        showToast(
+          playerDisplayText(
+            ref,
+            english: 'Could not read the seek settings',
+            arabic: 'تعذّرت قراءة إعدادات التخطّي',
+          ),
+          Icons.error_outline,
+        );
       }
       return;
     }
@@ -593,7 +619,14 @@ class PlayerGestureHandler extends _$PlayerGestureHandler {
       _showVolumeOsd(value);
     } catch (_) {
       if (session == _deviceSession) {
-        showToast('تعذّر تغيير صوت الجهاز', Icons.error_outline);
+        showToast(
+          playerDisplayText(
+            ref,
+            english: 'Could not change device volume',
+            arabic: 'تعذّر تغيير صوت الجهاز',
+          ),
+          Icons.error_outline,
+        );
       }
     }
   }
@@ -606,7 +639,14 @@ class PlayerGestureHandler extends _$PlayerGestureHandler {
       _showVolumeOsd(value);
     } catch (_) {
       if (session == _deviceSession) {
-        showToast('تعذّر تغيير صوت الجهاز', Icons.error_outline);
+        showToast(
+          playerDisplayText(
+            ref,
+            english: 'Could not change device volume',
+            arabic: 'تعذّر تغيير صوت الجهاز',
+          ),
+          Icons.error_outline,
+        );
       }
     }
   }

@@ -56,6 +56,7 @@ import '../../../core/storage/settings_repository.dart';
 import 'playback_recovery_policy.dart';
 import 'playback_resume.dart';
 import 'player_platform_service.dart';
+import 'player_display_text.dart';
 import 'player_shortcuts.dart' show minPlaybackSpeed;
 import 'skip_duration_wait.dart';
 import '../data/anime4k.dart';
@@ -474,9 +475,8 @@ class PlayerController extends Notifier<PlayerState> {
     );
   }
 
-  String _playerText({required String english, required String arabic}) {
-    return arabic;
-  }
+  String _playerText({required String english, required String arabic}) =>
+      playerDisplayText(ref, english: english, arabic: arabic);
 
   bool _streamRequiresNativeDrm(StreamResult stream) {
     return stream.drmKey != null ||
@@ -4404,7 +4404,7 @@ class PlayerController extends Notifier<PlayerState> {
       if (isRevert) {
         state = state.copyWith(
           errorMessage: _playerText(
-            english: 'Revert failed: $e',
+            english: 'Could not restore the previous source.',
             arabic: 'فشل الرجوع: $e',
           ),
         );

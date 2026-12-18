@@ -1,5 +1,8 @@
 import 'package:flutter/material.dart';
 
+import '../../../../core/utils/media_display_labels.dart';
+import '../../../../core/utils/localized_text.dart';
+
 import '../../../../core/domain/entity/manga.dart';
 import '../../../../core/storage/manga_reading_repository.dart';
 import '../../../../shared/widgets/card_flight.dart';
@@ -88,7 +91,13 @@ class MangaChapterRow extends StatelessWidget {
                         ? Icons.check_circle_outline_rounded
                         : Icons.menu_book_rounded,
                     color: foreground,
-                    semanticLabel: isRead ? 'تمت قراءته' : null,
+                    semanticLabel: isRead
+                        ? appText(
+                            context,
+                            english: 'Read',
+                            arabic: 'تمت قراءته',
+                          )
+                        : null,
                   ),
                   const SizedBox(width: 14),
                   Expanded(
@@ -100,14 +109,17 @@ class MangaChapterRow extends StatelessWidget {
                           TextSpan(
                             children: <InlineSpan>[
                               TextSpan(
-                                text: chapter.displayName,
+                                text: localizedChapterLabel(context, chapter),
                                 style: TextStyle(color: foreground),
                               ),
                               if (label != null)
                                 TextSpan(
                                   text: ' • $label',
-                                  semanticsLabel:
-                                      '، الصفحة $pagesRead من $pageCount',
+                                  semanticsLabel: appText(
+                                    context,
+                                    english: ', Page $pagesRead of $pageCount',
+                                    arabic: '، الصفحة $pagesRead من $pageCount',
+                                  ),
                                   style: TextStyle(color: secondary),
                                 ),
                             ],
@@ -141,7 +153,11 @@ class MangaChapterRow extends StatelessWidget {
                               // a plain label when the fraction is hidden.
                               excludeSemantics: true,
                               label: label == null
-                                  ? 'الصفحة $pagesRead من $pageCount'
+                                  ? appText(
+                                      context,
+                                      english: 'Page $pagesRead of $pageCount',
+                                      arabic: 'الصفحة $pagesRead من $pageCount',
+                                    )
                                   : null,
                               child: ClipRRect(
                                 borderRadius: BorderRadius.circular(2),

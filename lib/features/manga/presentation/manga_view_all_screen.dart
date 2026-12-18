@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../../../core/utils/localized_text.dart';
+
 import '../../../core/utils/offset_pager.dart';
 import '../../../core/utils/responsive_breakpoints.dart';
 import '../../../shared/widgets/anime_catalog_shimmer.dart';
@@ -136,7 +138,13 @@ class _MangaViewAllScreenState<T> extends State<MangaViewAllScreen<T>> {
                           child: FilledButton.tonalIcon(
                             onPressed: _reload,
                             icon: const Icon(Icons.refresh_rounded),
-                            label: Text('إعادة المحاولة'),
+                            label: Text(
+                              appText(
+                                context,
+                                english: 'Retry',
+                                arabic: 'إعادة المحاولة',
+                              ),
+                            ),
                           ),
                         ),
                       )

@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:flutter/material.dart';
 
+import '../../../../core/utils/localized_text.dart';
+
 import '../../../../shared/widgets/custom_widgets.dart';
 import '../player_shortcuts.dart' show minPlaybackSpeed, playbackSpeedLabel;
 import 'hotstar_player_style.dart';
@@ -476,8 +478,16 @@ class _SpeedStepButtonState extends State<_SpeedStepButton> {
         curve: Curves.easeOut,
         child: IconButton(
           tooltip: widget.icon == Icons.add
-              ? 'زيادة سرعة التشغيل'
-              : 'تقليل سرعة التشغيل',
+              ? appText(
+                  context,
+                  english: 'Increase playback speed',
+                  arabic: 'زيادة سرعة التشغيل',
+                )
+              : appText(
+                  context,
+                  english: 'Decrease playback speed',
+                  arabic: 'تقليل سرعة التشغيل',
+                ),
           onPressed: widget.onPressed,
           icon: Icon(widget.icon, size: widget.compact ? 20 : 24),
           color: HotstarPlayerStyle.primaryText,

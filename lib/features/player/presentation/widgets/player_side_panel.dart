@@ -1,6 +1,9 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+
+import '../../../../core/utils/media_display_labels.dart';
+
 import 'package:flutter/rendering.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 
@@ -68,14 +71,20 @@ DownloadItem? _activeEpisodeDownload(
   });
 }
 
-String _playerEpisodeDownloadTitle(MultimediaItem item, Episode episode) =>
-    formatEpisodeLabel(
-      episode: episode.episode,
-      title: episode.name,
-      isFinal: episode.isFinal,
-      serverName: episode.serverName,
-      whenEmpty: () => item.title,
-    );
+String _playerEpisodeDownloadTitle(
+  BuildContext context,
+  MultimediaItem item,
+  Episode episode,
+) {
+  final label = localizedEpisodeLabel(
+    context,
+    episode: episode.episode,
+    title: episode.name,
+    isFinal: episode.isFinal,
+    serverName: episode.serverName,
+  );
+  return label.isEmpty ? item.title : label.full;
+}
 
 void _showPendingEpisodeDownloadProgress(
   BuildContext context,
@@ -147,7 +156,7 @@ void _showPendingEpisodeDownloadProgress(
             }),
           ],
           child: DownloadProgressDialog(
-            title: _playerEpisodeDownloadTitle(parentItem, episode),
+            title: _playerEpisodeDownloadTitle(context, parentItem, episode),
             trackingUrl: logicalId,
           ),
         );
@@ -947,7 +956,11 @@ class _EpisodeRowState extends ConsumerState<_EpisodeRow> {
     if (isDownloaded && !isDownloading) {
       return EpisodeActionChip(
         size: targetSize,
-        tooltip: 'حذف الحلقة',
+        tooltip: appText(
+          context,
+          english: 'Delete episode',
+          arabic: 'حذف الحلقة',
+        ),
         icon: Icons.delete_outline_rounded,
         color: Theme.of(context).colorScheme.error,
         onPressed: onPressed,
@@ -1005,7 +1018,11 @@ class _EpisodeRowState extends ConsumerState<_EpisodeRow> {
 
     return EpisodeActionChip(
       size: targetSize,
-      tooltip: 'تنزيل الحلقة',
+      tooltip: appText(
+        context,
+        english: 'Download episode',
+        arabic: 'تنزيل الحلقة',
+      ),
       icon: Icons.save_alt_rounded,
       color: HotstarPlayerStyle.secondaryText,
       onPressed: onPressed,
@@ -1105,7 +1122,7 @@ class _EpisodeRowState extends ConsumerState<_EpisodeRow> {
         } else if (selectedProgress != null) {
           DownloadProgressDialog.show(
             context,
-            _playerEpisodeDownloadTitle(widget.parentItem, ep),
+            _playerEpisodeDownloadTitle(context, widget.parentItem, ep),
             ep.url,
           );
         }
@@ -1126,7 +1143,8 @@ class _EpisodeRowState extends ConsumerState<_EpisodeRow> {
     final accent = Theme.of(context).colorScheme.primary;
 
     const rowDirection = TextDirection.rtl;
-    final label = resolveEpisodeLabel(
+    final label = localizedEpisodeLabel(
+      context,
       episode: ep.episode,
       title: ep.name,
       serverName: ep.serverName,
@@ -1290,9 +1308,9 @@ class _FillerBadge extends StatelessWidget {
         color: const Color(0xFFD32F2F),
         borderRadius: BorderRadius.circular(4),
       ),
-      child: const Text(
-        'فلر',
-        style: TextStyle(
+      child: Text(
+        appText(context, english: 'Filler', arabic: 'فلر'),
+        style: const TextStyle(
           color: Colors.white,
           fontSize: 9,
           fontWeight: FontWeight.w800,
