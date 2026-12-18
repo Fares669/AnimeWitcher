@@ -40,7 +40,7 @@ import '../download_progress_v2_provider.dart';
 import '../download_delete_confirmation.dart';
 import '../downloads_provider.dart';
 import '../history_provider.dart';
-import '../library_lists.dart' show libraryTabStrip;
+import '../library_lists.dart' show libraryForegroundAccent, libraryTabStrip;
 import '../download_playback_catalog.dart';
 import '../../../../core/services/download_v2/download_v2_identity.dart';
 import '../download_episode_artwork.dart';
@@ -2502,7 +2502,7 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
                 catalogDisplayTitle(context, item.item),
                 style: theme.textTheme.titleMedium?.copyWith(
                   fontWeight: FontWeight.bold,
-                  color: theme.colorScheme.primary,
+                  color: libraryForegroundAccent(theme.colorScheme),
                 ),
                 maxLines: nameLines,
                 overflow: nameOverflow,

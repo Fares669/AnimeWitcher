@@ -79,16 +79,16 @@ class _Queue extends DownloadsNotifier {
 Finder _inRow(String id, Finder matching) =>
     find.descendant(of: find.byKey(ValueKey(id)), matching: matching);
 
-/// The paragraph supplies the actual 12sp ink (including opacity), while
-/// straight-edge pixels inside its card supply the painted opaque backdrop.
-Future<double> _subtitleContrast(
+/// Read each paragraph’s actual ink (including opacity) against an opaque
+/// card pixel sampled beside its line, clear of glyphs and the selection ring.
+Future<double> _queueTextContrast(
   WidgetTester t,
   Key surface,
-  Finder subtitle,
+  Finder label,
 ) async {
-  final card = find.ancestor(of: subtitle, matching: find.byType(Card));
-  final scaffold = find.ancestor(of: subtitle, matching: find.byType(Scaffold));
-  final theme = Theme.of(t.element(subtitle));
+  final card = find.ancestor(of: label, matching: find.byType(Card));
+  final scaffold = find.ancestor(of: label, matching: find.byType(Scaffold));
+  final theme = Theme.of(t.element(label));
   final background = Color.alphaBlend(
     t.widget<Card>(card).color!,
     t.widget<Scaffold>(scaffold).backgroundColor ??
@@ -96,7 +96,7 @@ Future<double> _subtitleContrast(
   );
   final boundary = t.renderObject<RenderRepaintBoundary>(find.byKey(surface));
   final sample = boundary.globalToLocal(
-    Offset(t.getRect(card).right - 8, t.getCenter(subtitle).dy),
+    Offset(t.getRect(card).right - 8, t.getCenter(label).dy),
   );
   final painted = (await t.runAsync(() async {
     final image = await boundary.toImage();
@@ -123,7 +123,7 @@ Future<double> _subtitleContrast(
   ]) {
     expect(actual, closeTo(expected, 1.01 / 255));
   }
-  final ink = t.renderObject<RenderParagraph>(subtitle).text.style!.color!;
+  final ink = t.renderObject<RenderParagraph>(label).text.style!.color!;
   final textLum = Color.alphaBlend(ink, painted).computeLuminance();
   final bgLum = painted.computeLuminance();
   final (lighter, darker) = textLum > bgLum
@@ -131,7 +131,7 @@ Future<double> _subtitleContrast(
       : (bgLum, textLum);
   final ratio = (lighter + .05) / (darker + .05);
   debugPrint(
-    'DOWNLOAD_QUEUE_SUBTITLE ink=$ink backdrop=$painted contrast=${ratio.toStringAsFixed(2)}:1',
+    'DOWNLOAD_QUEUE_TEXT ${t.widget<Text>(label).data}: ink=$ink backdrop=$painted contrast=${ratio.toStringAsFixed(2)}:1',
   );
   return ratio;
 }
@@ -147,7 +147,7 @@ void main() {
     ('ocean', AppTheme.createPaletteTheme(AppTheme.oceanPalette), false),
   ]) {
     testWidgets(
-      'Queue episode label is readable on $palette (${english ? 'en' : 'ar'}) before and after selection',
+      'Queue work title and episode label stay readable on $palette (${english ? 'en' : 'ar'}) before and after selection',
       (t) async {
         t.view.physicalSize = const Size(390, 844);
         t.view.devicePixelRatio = 1;
@@ -243,7 +243,8 @@ void main() {
             (w) => w is Semantics && w.properties.selected == true,
           ),
         );
-        final shots = 'downloads-episode-label-$palette-${locale.languageCode}';
+        final shots =
+            'downloads-queue-contrast-$palette-${locale.languageCode}';
 
         expect(subtitle.hitTestable(), findsOneWidget);
         // Arabic text and tabs remain localized; queue cards intentionally keep
@@ -259,12 +260,24 @@ void main() {
           (12, FontWeight.w600, 1),
         );
         expect(t.getTopLeft(subtitle).dy, greaterThan(t.getTopLeft(title).dy));
-        final titleStyle = t.widget<Text>(title).style;
+        final titleStyle = t.widget<Text>(title).style!;
+        expect(
+          (
+            titleStyle.fontSize,
+            titleStyle.fontWeight,
+            t.widget<Text>(title).maxLines,
+          ),
+          (16, FontWeight.bold, 1),
+        );
+        if (theme.brightness == Brightness.dark) {
+          expect(titleStyle.color, theme.colorScheme.primary);
+        }
         final statusStyle = t.widget<Text>(status).style;
         final speedStyle = t.widget<Text>(speed).style;
         expect(pause.hitTestable(), findsOneWidget);
         expect(delete.hitTestable(), findsOneWidget);
-        final ordinary = await _subtitleContrast(t, surface, subtitle);
+        final ordinary = await _queueTextContrast(t, surface, subtitle);
+        final ordinaryTitle = await _queueTextContrast(t, surface, title);
         await captureArabicSurface(t, surface, '$shots-normal');
 
         await t.longPress(title.hitTestable());
@@ -280,7 +293,8 @@ void main() {
         expect(t.widget<Text>(speed).style, speedStyle);
         expect(pause, findsNothing);
         expect(delete, findsNothing);
-        final tinted = await _subtitleContrast(t, surface, subtitle);
+        final tinted = await _queueTextContrast(t, surface, subtitle);
+        final tintedTitle = await _queueTextContrast(t, surface, title);
         await captureArabicSurface(t, surface, '$shots-selected');
 
         await t.tap(find.byKey(_clearSelection).hitTestable());
@@ -298,6 +312,11 @@ void main() {
           [ordinary, tinted],
           everyElement(greaterThanOrEqualTo(4.5)),
           reason: 'Unselected and selected 12sp episode label',
+        );
+        expect(
+          [ordinaryTitle, tintedTitle],
+          everyElement(greaterThanOrEqualTo(4.5)),
+          reason: 'Unselected and selected 16sp work title',
         );
       },
       variant: const TargetPlatformVariant(<TargetPlatform>{
