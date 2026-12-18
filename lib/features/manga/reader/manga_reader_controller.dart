@@ -9,6 +9,7 @@ import '../../../core/extensions/base_provider.dart';
 import '../../../core/services/download_v2/manga_chapter_manifest_v2.dart';
 import '../../../core/services/download_v2/manga_chapter_transport_v2.dart';
 import '../../../core/storage/manga_reading_repository.dart';
+import '../../../core/utils/digit_normalization.dart';
 import '../presentation/widgets/manga_chapter_browse.dart';
 import 'manga_reader_offline_pages.dart';
 import 'manga_reader_page_cache.dart';
@@ -493,21 +494,42 @@ class MangaReaderController extends ChangeNotifier {
     );
   }
 
-  double? _recognizedChapterNumber(MangaChapter chapter) {
-    if (chapter.number != null) return chapter.number;
-    final match = RegExp(r'\d+(?:[.,]\d+)?').firstMatch(chapter.name);
-    return double.tryParse((match?.group(0) ?? '').replaceAll(',', '.'));
+  static final _bareDuplicateChapterLabel = RegExp(r'^\d+(?:[.,٫]\d+)?$');
+  static final _namedDuplicateChapterLabel = RegExp(
+    r'^(?:(?:volume|vol\.?|المجلد|مجلد)\s*[:#]?\s*\d+\s*(?:[,،:–—-]\s*)?)?'
+    r'(?:chapter|ch\.?|الفصل|فصل)\s*[:#]?\s*(\d+(?:[.,٫]\d+)?)'
+    r'(?:\s*(?::|[-–—]\s+)\s*\P{Nd}+)?$',
+    caseSensitive: false,
+    unicode: true,
+  );
+
+  // Unlike browsing/search, this lookup can mark another chapter as read.
+  // With no structured number, require a whole numeric label or an explicit
+  // chapter label (optionally after a volume), not a year, range or first digit.
+  static double? _duplicateReadChapterNumber(MangaChapter chapter) {
+    final structured = chapter.number;
+    if (structured != null) return structured.isFinite ? structured : null;
+
+    final label = normalizeLocalizedDigits(chapter.name.trim());
+    final number =
+        _namedDuplicateChapterLabel.firstMatch(label)?.group(1) ??
+        (_bareDuplicateChapterLabel.hasMatch(label) ? label : null);
+    if (number == null) return null;
+    final parsed = double.tryParse(
+      number.replaceAll(',', '.').replaceAll('٫', '.'),
+    );
+    return parsed != null && parsed.isFinite ? parsed : null;
   }
 
   Future<void> _markDuplicateChaptersRead(
     String mangaId,
     MangaChapter chapter,
   ) async {
-    final currentNumber = _recognizedChapterNumber(chapter);
+    final currentNumber = _duplicateReadChapterNumber(chapter);
     if (currentNumber == null) return;
     for (final sibling in chapters) {
       if (sibling.id == chapter.id ||
-          _recognizedChapterNumber(sibling) != currentNumber) {
+          _duplicateReadChapterNumber(sibling) != currentNumber) {
         continue;
       }
       final current = progressRepository.get(mangaId, sibling.id);
