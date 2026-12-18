@@ -33,7 +33,7 @@ class CommentPager {
   FirestoreDocument? cursor;
   bool loadingInitial = true;
   bool loadingMore = false;
-  bool hasMore = true;
+  bool hasMore = false;
   Object? initialLoadError;
   Object? appendError;
   Object? get loadError => initialLoadError ?? appendError;
@@ -59,7 +59,9 @@ class CommentPager {
     final generation = _generation.begin();
     loadingInitial = true;
     loadingMore = false;
-    hasMore = true;
+    // Old rows may remain visible if the new first page fails. They cannot
+    // be paginated with a cursor from the uncommitted request generation.
+    hasMore = false;
     cursor = null;
     initialLoadError = null;
     appendError = null;

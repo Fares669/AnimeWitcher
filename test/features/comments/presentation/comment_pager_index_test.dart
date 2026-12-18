@@ -134,6 +134,43 @@ void main() {
     },
   );
 
+  test('failed first page cannot append to the retained collection', () async {
+    final pager = CommentPager();
+    await pager.loadInitial((_) async => _page([_row('old')], 'a'));
+    final retained = pager.items;
+    final oldAppend = Completer<AnimeWitcherCommentPage>();
+    final stale = pager.loadMore((_) => oldAppend.future);
+
+    final failure = StateError('new order unavailable');
+    await pager.loadInitial((cursor) async {
+      expect(cursor, isNull);
+      throw failure;
+    });
+    expect(pager.items, same(retained));
+    expect(pager.initialLoadError, same(failure));
+    expect(pager.cursor, isNull);
+    expect(
+      await pager.loadMore((_) async => fail('Cannot append before retrying')),
+      isFalse,
+    );
+
+    oldAppend.complete(_page([_row('stale')], 'stale'));
+    expect(await stale, isFalse);
+    expect(_texts(pager), ['old']);
+
+    await pager.loadInitial((cursor) async {
+      expect(cursor, isNull);
+      return _page([_row('new')], 'new-a');
+    });
+    expect(pager.loadError, isNull);
+    await pager.loadMore((cursor) async {
+      expect(cursor?.id, 'new-a');
+      return _page([_row('new-next')], 'end', more: false);
+    });
+    expect(_texts(pager), ['new', 'new-next']);
+    expect(pager.hasMore, isFalse);
+  });
+
   test(
     'iterator failure leaves cursor and committed dedupe state intact',
     () async {

@@ -71,15 +71,26 @@ AnimeWitcherCommentPage _page(int start, int end, FirestoreDocument? cursor) =>
       hasMore: cursor != null,
     );
 
+typedef _ReplyPageFixture = Future<AnimeWitcherCommentPage> Function(
+  AnimeWitcherCommentSort sort,
+  FirestoreDocument? cursor,
+);
+
 class _FixtureAccount extends AnimeWitcherAccountService {
-  _FixtureAccount()
+  _FixtureAccount({this.pageFor})
     : super(
         storage: StorageService(),
         secureStorage: SecureTokenStorage(StorageService()),
       );
 
+  final _ReplyPageFixture? pageFor;
   final replyCursors = <String?>[];
   final replySorts = <AnimeWitcherCommentSort>[];
+
+  List<(AnimeWitcherCommentSort, String?)> get replyRequests => [
+    for (var i = 0; i < replyCursors.length; i++)
+      (replySorts[i], replyCursors[i]),
+  ];
   final firstAttemptAtB = Completer<AnimeWitcherCommentPage>();
   final retryAtB = Completer<AnimeWitcherCommentPage>();
   int clicks = 0;
@@ -132,6 +143,7 @@ class _FixtureAccount extends AnimeWitcherAccountService {
     expect(limit, 20);
     replyCursors.add(cursor?.id);
     replySorts.add(sort);
+    if (pageFor case final page?) return page(sort, cursor);
     switch (cursor?.id) {
       case null:
         return _page(0, 20, _a);
@@ -346,6 +358,112 @@ void main() {
     expect(account.replyCursors, [null, 'a', 'b', 'b']);
     expect(tester.takeException(), isNull);
   }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+  testWidgets(
+    'retrying failed sort starts fresh from the notification thread',
+    (tester) async {
+      const locale = Locale('ar');
+      const oldest = AnimeWitcherCommentSort.oldest;
+      const newest = AnimeWitcherCommentSort.newest;
+      const newCursor = FirestoreDocument(
+        id: 'new-a',
+        path: 'fixture/replies/new-a',
+        fields: {},
+      );
+      final retry = Completer<AnimeWitcherCommentPage>();
+      var newestInitials = 0;
+      final account = _FixtureAccount(
+        pageFor: (sort, cursor) async {
+          if (sort == oldest && cursor == null) return _page(0, 3, _a);
+          if (sort == oldest && cursor?.id == 'a') {
+            // A full server page can be filtered down to no new visible rows.
+            return _page(2, 3, _b);
+          }
+          if (sort == newest && cursor == null) {
+            if (newestInitials++ == 0) throw StateError('fixture sort offline');
+            return retry.future;
+          }
+          if (sort == newest && cursor?.id == newCursor.id) {
+            return _page(84, 88, null);
+          }
+          throw StateError('Unexpected fixture sort or cursor');
+        },
+      );
+      await _openThroughNotification(tester, account, locale: locale, scale: 2);
+      final composer = find.descendant(
+        of: _replies,
+        matching: find.byType(TextField),
+      );
+      await tester.enterText(composer, _draft);
+      const draft = TextEditingValue(
+        text: _draft,
+        selection: TextSelection(baseOffset: 2, extentOffset: 5),
+      );
+      tester.testTextInput.updateEditingValue(draft);
+      await _paint(tester);
+      final scroll = _position(tester);
+      final composerElement = tester.element(composer);
+      final focus = tester.widget<TextField>(composer).focusNode;
+
+      void expectPreserved() {
+        expect(_position(tester), same(scroll));
+        expect(tester.element(composer), same(composerElement));
+        final field = tester.widget<TextField>(composer);
+        expect(field.controller?.value, draft);
+        expect(field.focusNode, same(focus));
+      }
+
+      expect(scroll.maxScrollExtent, inExclusiveRange(30, 520));
+      scroll.jumpTo(30);
+      await _paint(tester);
+      expect(scroll.pixels, 30);
+      expect(account.replyRequests, [(oldest, null), (oldest, 'a')]);
+      await tester.tap(find.byTooltip('ترتيب الردود').hitTestable());
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('الأحدث').hitTestable().first);
+      await tester.pumpAndSettle();
+
+      final beforeRetry = [(oldest, null), (oldest, 'a'), (newest, null)];
+      expect(
+        account.replyRequests,
+        beforeRetry,
+        reason: 'Moving the short list to the top must not use the old cursor.',
+      );
+      expectPreserved();
+      await _moveToTail(tester);
+      expect(_row(2), findsOneWidget);
+      expect(account.replyRequests, beforeRetry);
+
+      scroll.jumpTo(0);
+      await _paint(tester);
+      expect(find.text(_parent.text).hitTestable(), findsOneWidget);
+      final retryButton = _retry(locale);
+      expect(retryButton, findsOneWidget);
+      expect(Directionality.of(tester.element(retryButton)), TextDirection.rtl);
+      await tester.tap(retryButton);
+      await _paint(tester);
+      expect(account.replyRequests, [...beforeRetry, (newest, null)]);
+      expect(find.byType(CommentListSkeleton), findsOneWidget);
+      expect(_retry(locale), findsNothing);
+      expectPreserved();
+
+      retry.complete(_page(80, 84, newCursor));
+      await _paint(tester);
+      expect(_row(80), findsOneWidget);
+      expect(_row(0), findsNothing);
+      expect(_retry(locale), findsNothing);
+      expectPreserved();
+      await _moveToTail(tester);
+      expect(_row(87), findsOneWidget);
+      expect(account.replyRequests, [
+        ...beforeRetry,
+        (newest, null),
+        (newest, newCursor.id),
+      ]);
+      expect(tester.takeException(), isNull);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.android),
+  );
 
   testWidgets('recovering the append removes the stale English error', (
     tester,

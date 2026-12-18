@@ -80,9 +80,11 @@ abstract class CommentThreadState<T extends ConsumerStatefulWidget>
     final selected = AnimeWitcherCommentSort.fromNameOr(value, _sort);
     if (selected == _sort || !mounted) return;
     setState(() => _sort = selected);
+    // Retire the old cursor before this jump can notify the scroll listener.
+    final reload = reloadThread();
     if (threadScroll.hasClients) {
       threadScroll.jumpTo(0);
     }
-    await reloadThread();
+    await reload;
   }
 }

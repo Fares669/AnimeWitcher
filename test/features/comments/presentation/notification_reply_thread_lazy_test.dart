@@ -35,6 +35,7 @@ const _parent = AnimeWitcherComment(
   mangaName: 'عمل للاختبار',
 );
 const _rowLabel = 'محتوى الرد';
+const _newestRow = 'نتيجة الترتيب الجديد';
 const _skeleton = 'تعليق يحتوي على حرق — اضغط للعرض';
 const _retry = 'تعذر تحميل الردود. إعادة المحاولة';
 const _boundary = ValueKey('notification replies pixels');
@@ -80,14 +81,19 @@ class _Controller extends AnimeWitcherAccountController {
 }
 
 class _Account extends AnimeWitcherAccountService {
-  _Account({required this.pageCount, this.failFirst = false})
-    : super(
-        storage: StorageService(),
-        secureStorage: SecureTokenStorage(StorageService()),
-      );
+  _Account({
+    required this.pageCount,
+    this.failFirst = false,
+    this.failFirstNewest = false,
+  }) : super(
+         storage: StorageService(),
+         secureStorage: SecureTokenStorage(StorageService()),
+       );
 
   final int pageCount;
   final bool failFirst;
+  final bool failFirstNewest;
+  int _newestCalls = 0;
   final initial = Completer<void>();
   final probe = _ReadProbe();
   final cursors = <String?>[];
@@ -123,8 +129,11 @@ class _Account extends AnimeWitcherAccountService {
       if (failFirst) throw StateError('offline first page');
     }
     if (sort == AnimeWitcherCommentSort.newest) {
+      if (_newestCalls++ == 0 && failFirstNewest) {
+        throw StateError('offline first page for newest sort');
+      }
       return AnimeWitcherCommentPage(
-        items: [_Reply(probe, 200, text: 'نتيجة الترتيب الجديد')],
+        items: [_Reply(probe, 200, text: _newestRow)],
         cursor: null,
         hasMore: false,
       );
@@ -319,6 +328,66 @@ void main() {
       await _pixels(tester, 'new_sort');
     },
   );
+
+  testWidgets('a failed sort cannot append new-order replies to old rows', (
+    tester,
+  ) async {
+    // The old collection is terminal. Any subsequent cursor-less request
+    // caused only by scrolling would belong to the still uncommitted sort.
+    final account = _Account(pageCount: 1, failFirstNewest: true);
+    await _mount(tester, account);
+    account.initial.complete();
+    await tester.pumpAndSettle();
+    expect(find.text('$_rowLabel 0').hitTestable(), findsOneWidget);
+    expect(account.cursors, [null]);
+
+    Future<void> chooseNewest() async {
+      await tester.tap(find.byTooltip('ترتيب الردود').hitTestable());
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('الأحدث').hitTestable().first);
+      await tester.pumpAndSettle();
+    }
+
+    await chooseNewest();
+    expect(account.cursors, [null, null]);
+    expect(account.sorts, [
+      AnimeWitcherCommentSort.oldest,
+      AnimeWitcherCommentSort.newest,
+    ]);
+    expect(find.text('$_rowLabel 0').hitTestable(), findsOneWidget);
+    expect(find.text(_newestRow), findsNothing);
+
+    for (var i = 0; i < 50; i++) {
+      final position = _position(tester);
+      if (position.extentAfter < 1) break;
+      position.jumpTo(
+        math.min(position.maxScrollExtent, position.pixels + 420),
+      );
+      await _step(tester);
+    }
+    expect(_position(tester).extentAfter, lessThan(1));
+    expect(find.text('$_rowLabel 19').hitTestable(), findsOneWidget);
+    expect(
+      find.text(_newestRow),
+      findsNothing,
+      reason: 'Scroll must not mix an uncommitted order into the old rows.',
+    );
+    expect(account.cursors, [null, null]);
+
+    // Explicit recovery must replace, not append to, the prior collection.
+    _position(tester).jumpTo(0);
+    await _step(tester);
+    final retry = find.text(_retry).hitTestable();
+    expect(retry, findsOneWidget);
+    await tester.tap(retry);
+    await tester.pumpAndSettle();
+    expect(account.cursors, [null, null, null]);
+    expect(account.sorts.last, AnimeWitcherCommentSort.newest);
+    expect(find.text(_newestRow).hitTestable(), findsOneWidget);
+    expect(find.text('$_rowLabel 0'), findsNothing);
+    expect(find.text(_retry), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets('short notification thread keeps retry and empty states', (
     tester,
