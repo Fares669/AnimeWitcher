@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -38,6 +39,7 @@ class CompletedDownloadEpisodeCard extends ConsumerStatefulWidget {
     required this.item,
     required this.onPlay,
     required this.onDelete,
+    this.deletePending,
     this.focusNode,
     this.selecting = false,
     this.selected = false,
@@ -46,6 +48,7 @@ class CompletedDownloadEpisodeCard extends ConsumerStatefulWidget {
   final DownloadItem item;
   final VoidCallback onPlay;
   final VoidCallback onDelete;
+  final ValueListenable<bool>? deletePending;
   final FocusNode? focusNode;
   final bool selecting;
   final bool selected;
@@ -341,17 +344,7 @@ class _CompletedDownloadEpisodeCardState
                               color: theme.colorScheme.primary,
                               size: 30,
                             )
-                          : EpisodeActionChip(
-                              size: kMinInteractiveDimension,
-                              tooltip: appText(
-                                context,
-                                english: 'Delete episode',
-                                arabic: 'حذف الحلقة',
-                              ),
-                              icon: Icons.delete_outline_rounded,
-                              color: theme.colorScheme.error,
-                              onPressed: widget.onDelete,
-                            ),
+                          : _deleteAction(context),
                     ),
                   ),
                 ],
@@ -379,6 +372,29 @@ class _CompletedDownloadEpisodeCardState
       ),
     );
     return CardFlightSource(child: surface);
+  }
+
+  Widget _deleteAction(BuildContext context) {
+    final tooltip = appText(
+      context,
+      english: 'Delete episode',
+      arabic: 'حذف الحلقة',
+    );
+    final color = Theme.of(context).colorScheme.error;
+    Widget buildChip(bool busy) => EpisodeActionChip(
+      size: kMinInteractiveDimension,
+      tooltip: tooltip,
+      icon: Icons.delete_outline_rounded,
+      color: color,
+      onPressed: widget.onDelete,
+      enabled: !busy,
+    );
+    final pending = widget.deletePending;
+    if (pending == null) return buildChip(false);
+    return ValueListenableBuilder<bool>(
+      valueListenable: pending,
+      builder: (_, busy, _) => buildChip(busy),
+    );
   }
 
   Widget _buildThumbnail(

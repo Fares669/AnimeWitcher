@@ -1174,10 +1174,13 @@ const _largeDownloadGroupLimit = 64;
 
 typedef _ArchivePosition = (String, String?);
 
-// Shared by the series and its visible (possibly virtualized) episodes. Only
-// the header action needs rebuilding when an individual removal starts/ends.
+// Shared by the series and its visible (possibly virtualized) downloads.
 class _ArchiveDeleteGuard extends ValueNotifier<bool> {
   _ArchiveDeleteGuard() : super(false);
+
+  // Leaf actions observe actual single-file removal, not its confirmation.
+  // Canceling the dialog must return focus to the unchanged opener.
+  late final singleRemovalPending = ValueNotifier(false);
 }
 
 String _archiveGroupKey(DownloadItem item) {
@@ -2117,13 +2120,18 @@ class _ArchiveDownloadRow extends ConsumerStatefulWidget {
         context,
         ref,
         item,
-        canRemove: () => tab._canConfirmRemoval([item]),
+        canRemove: () {
+          if (!tab._canConfirmRemoval([item])) return false;
+          deleteGuard.singleRemovalPending.value = true;
+          return true;
+        },
         canShowFailure: () =>
             tab.mounted &&
             tab._tabIndex == 1 &&
             _canShowDownloadFeedback(tab.context, origin),
       );
     } finally {
+      deleteGuard.singleRemovalPending.value = false;
       deleteGuard.value = false;
     }
   }
@@ -2172,6 +2180,7 @@ class _ArchiveDownloadRow extends ConsumerStatefulWidget {
                         selected: selected,
                         onOpen: open,
                         onDelete: remove,
+                        deletePending: deleteGuard.singleRemovalPending,
                       )
                     : CompletedDownloadEpisodeCard(
                         key: ValueKey(item.id),
@@ -2181,6 +2190,7 @@ class _ArchiveDownloadRow extends ConsumerStatefulWidget {
                         selected: selected,
                         onPlay: open,
                         onDelete: remove,
+                        deletePending: deleteGuard.singleRemovalPending,
                       ),
               ),
             ),

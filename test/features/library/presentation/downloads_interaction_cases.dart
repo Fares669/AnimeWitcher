@@ -31,6 +31,34 @@ class _JourneyDownloads extends _StubDownloadsNotifier {
   );
 }
 
+class _ArchiveHoldDownloads extends _JourneyDownloads {
+  _ArchiveHoldDownloads(super.items, {required super.removeAction});
+
+  final removedItems = <String>[];
+
+  @override
+  Future<void> removeDownload(DownloadItem item) async {
+    removedItems.add(item.id);
+    await super.removeDownload(item);
+  }
+}
+
+class _ArchivePlaybackObserver extends PlaybackLauncher {
+  _ArchivePlaybackObserver(super.ref, this.opened);
+
+  final List<(String, String?)> opened;
+
+  @override
+  Future<void> playDownloaded(
+    BuildContext context,
+    String url, {
+    required MultimediaItem Function() prepareBaseItem,
+    required Future<String?> Function() resolveUrl,
+    Episode? episode,
+    Future<void> Function()? onMissingFile,
+  }) async => opened.add((url, episode?.url));
+}
+
 class _ArchiveArtworkPaths extends _ArtworkPaths {
   _ArchiveArtworkPaths(super.root, {this.hold});
 
@@ -70,6 +98,8 @@ Future<void> _openDownloadJourney(
   bool chapters = false,
   Map<String, DownloadProgressData> metrics = const {},
   NotificationService? notifications,
+  Locale locale = const Locale('ar'),
+  PlaybackLauncher Function(Ref)? playbackLauncher,
 }) async {
   t.view.physicalSize = size;
   t.view.devicePixelRatio = 1;
@@ -81,6 +111,8 @@ Future<void> _openDownloadJourney(
     ProviderScope(
       overrides: [
         downloadsProvider.overrideWith(() => n),
+        if (playbackLauncher != null)
+          playbackLauncherProvider.overrideWith(playbackLauncher),
         if (notifications != null)
           notificationServiceProvider.overrideWithValue(notifications),
         if (chapters)
@@ -94,7 +126,7 @@ Future<void> _openDownloadJourney(
         key: _routeFrame,
         child: MaterialApp(
           debugShowCheckedModeBanner: false,
-          locale: const Locale('ar'),
+          locale: locale,
           localizationsDelegates: AppLocalizations.localizationsDelegates,
           supportedLocales: AppLocalizations.supportedLocales,
           theme: AppTheme.createDarkTheme(null),
@@ -1202,6 +1234,241 @@ void downloadsInteractionCases() {
           expect(t.takeException(), isNull);
         } finally {
           if (!gate.isCompleted) gate.complete();
+        }
+      });
+    }
+
+    for (final (label, locale, manga, damaged) in [
+      ('Arabic episode', const Locale('ar'), false, false),
+      ('English chapter', const Locale('en'), true, false),
+      ('Arabic missing chapter', const Locale('ar'), true, true),
+    ]) {
+      testWidgets('C23 $label only disables busy archive Delete', (t) async {
+        final loading = Completer<void>();
+        final chapters = _longMangaArchive(2);
+        final first = manga
+            ? chapters.first
+            : _item(taskId: 'busy-episode-1', timestamp: 2);
+        final second = manga
+            ? !damaged
+                  ? chapters.last
+                  : DownloadItem(
+                      task: chapters.last.task,
+                      status: TaskStatus.complete,
+                      progress: 1,
+                      timestamp: 2,
+                      logicalId: chapters.last.logicalId,
+                      item: chapters.last.item,
+                      mediaKind: DownloadMediaKind.mangaChapter,
+                    )
+            : _itemTen(
+                taskId: 'busy-episode-2',
+                timestamp: 3,
+                status: TaskStatus.complete,
+              );
+        final other = _item(
+          taskId: 'independent-archive',
+          timestamp: 0,
+          media: _blackTorch().copyWith(
+            title: 'Separate saved work',
+            url: 'https://animewitcher.test/another-work',
+          ),
+          episode: Episode(
+            name: 'Separate episode',
+            url: 'https://animewitcher.test/another-work/1',
+            episode: 1,
+          ),
+          logicalId: 'independent-archive-key',
+        );
+        final all = [first, second, other];
+        final n = _ArchiveHoldDownloads(
+          all,
+          removeAction: () => loading.future,
+        );
+        final played = <(String, String?)>[];
+        final messages = NotificationService();
+        addTearDown(() {
+          messages.clearToasts();
+          messages.dispose();
+        });
+        await _openDownloadJourney(
+          t,
+          n,
+          locale: locale,
+          chapters: manga,
+          size: const Size(840, 960),
+          scale: 2,
+          notifications: messages,
+          playbackLauncher: (ref) => _ArchivePlaybackObserver(ref, played),
+        );
+        final screen = find.byType(DownloadsScreen);
+        final l10n = AppLocalizations.of(t.element(screen))!;
+        await t.tap(find.text(l10n.downloadsTabCompleted).hitTestable());
+        await t.pumpAndSettle();
+        await t.tap(find.text(first.item.title).hitTestable());
+        await t.pumpAndSettle();
+        final episodeDelete = locale.languageCode == 'en'
+            ? 'Delete episode'
+            : 'حذف الحلقة';
+        final deleteLabel = manga ? l10n.mangaDeleteChapter : episodeDelete;
+        Finder row(DownloadItem item) => find.byKey(ValueKey(item.id));
+        Finder remove(DownloadItem item, [String? tooltip]) => find.descendant(
+          of: row(item),
+          matching: find.byTooltip(tooltip ?? deleteLabel),
+        );
+        final firstDelete = remove(first);
+        final secondDelete = remove(second);
+        final otherGroupDelete = find.byTooltip(
+          locale.languageCode == 'en'
+              ? 'Delete downloads for ${other.item.title}'
+              : 'حذف تنزيلات ${other.item.title}',
+        );
+        final dialog = find.byType(AlertDialog);
+        final semantics = t.ensureSemantics();
+        try {
+          await focusChapterByTab(t, firstDelete);
+          await t.sendKeyEvent(LogicalKeyboardKey.enter);
+          await t.pumpAndSettle();
+          final confirm = find.widgetWithText(FilledButton, l10n.delete);
+          await focusChapterByTab(t, confirm);
+          await t.sendKeyEvent(LogicalKeyboardKey.enter);
+          await t.pumpAndSettle();
+          expect(dialog, findsNothing);
+          expect(n.removedItems, [first.id]);
+          // Real deletion optimistically hides the approved row. Its sibling
+          // and the independent group survive on their original keys.
+          n.publish([second, other]);
+          await t.pumpAndSettle();
+          expect(row(first), findsNothing);
+          expect(row(second).hitTestable(), findsOneWidget);
+          final actionElement = t.element(secondDelete.hitTestable());
+          final data = t.semantics
+              .simulatedAccessibilityTraversal()
+              .map((node) => node.getSemanticsData())
+              .singleWhere(
+                (node) =>
+                    node.flagsCollection.isButton &&
+                    (node.label == deleteLabel || node.tooltip == deleteLabel),
+              );
+          final hasTap = data.hasAction(ui.SemanticsAction.tap);
+          var deleteWasTabbed = false;
+          var separateWasTabbed = false;
+          final visited = <FocusNode>{};
+          for (var i = 0; i < 35; i++) {
+            await t.sendKeyEvent(LogicalKeyboardKey.tab);
+            await t.pump();
+            deleteWasTabbed |= focusedWithin(actionElement);
+            separateWasTabbed |= focusedWithin(t.element(otherGroupDelete));
+            final focus = FocusManager.instance.primaryFocus;
+            if (focus != null && !visited.add(focus)) break;
+          }
+          if (deleteWasTabbed) {
+            await focusChapterByTab(t, secondDelete);
+            await t.sendKeyEvent(LogicalKeyboardKey.enter);
+            await t.pumpAndSettle();
+            expect(
+              dialog,
+              findsNothing,
+              reason: 'busy delete silently refused',
+            );
+          }
+          // A disabled nested glyph must not activate the outer play/reader.
+          await t.tap(secondDelete.hitTestable());
+          await t.pumpAndSettle();
+          expect(played, isEmpty);
+          expect(t.takeException(), isNull);
+          expect(n.removedItems, [first.id]);
+          expect(messages.toasts, isEmpty);
+          debugPrint(
+            'C23_BUSY $label tap=$hasTap tab=$deleteWasTabbed '
+            'enabled=${data.flagsCollection.isEnabled} '
+            'other=$separateWasTabbed label=${data.label} tooltip=${data.tooltip}',
+          );
+          if (!manga) await _journeyShot(t, 'c23-archive-busy-episode');
+          expect([data.label, data.tooltip], contains(deleteLabel));
+          expect(hasTap, isFalse);
+          expect(data.flagsCollection.isEnabled, ui.Tristate.isFalse);
+          expect(deleteWasTabbed, isFalse);
+          expect(separateWasTabbed, isTrue);
+
+          if (!manga) {
+            await focusChapterByTab(t, row(second));
+            expect(
+              t
+                  .widget<CompletedDownloadEpisodeCard>(row(second))
+                  .focusNode!
+                  .hasPrimaryFocus,
+              isTrue,
+            );
+            await t.sendKeyEvent(LogicalKeyboardKey.enter);
+            await t.pumpAndSettle();
+            expect(played, [(second.trackingUrl, second.episode!.url)]);
+          }
+          final dock = find.byKey(const ValueKey('downloads-selection-bar'));
+          final rowSurface = t.getRect(row(second).hitTestable());
+          await t.longPressAt(rowSurface.center);
+          await t.pumpAndSettle();
+          expect(dock, findsOneWidget);
+          if (damaged) {
+            await t.tap(remove(second, 'تبديل التحديد').hitTestable());
+          } else {
+            await t.tapAt(rowSurface.center);
+          }
+          await t.pumpAndSettle();
+          expect(dock, findsNothing);
+
+          final cancel = find.widgetWithText(TextButton, l10n.cancel);
+          await focusChapterByTab(t, otherGroupDelete);
+          await t.sendKeyEvent(LogicalKeyboardKey.enter);
+          await t.pumpAndSettle();
+          expect(dialog, findsOneWidget);
+          expect(
+            find.descendant(
+              of: dialog,
+              matching: find.textContaining(other.item.title),
+            ),
+            findsOneWidget,
+          );
+          await focusChapterByTab(t, cancel);
+          await t.sendKeyEvent(LogicalKeyboardKey.enter);
+          await t.pumpAndSettle();
+          expect(dialog, findsNothing);
+          expect(n.removedItems, [first.id]);
+          await focusChapterByTab(t, otherGroupDelete);
+          final peerFocus = FocusManager.instance.primaryFocus;
+          if (manga) {
+            n.publish(all);
+            loading.completeError(StateError('File still in use'));
+          } else {
+            loading.complete();
+          }
+          await t.pumpAndSettle();
+          expect(FocusManager.instance.primaryFocus, same(peerFocus));
+          expect(
+            messages.toasts.map((toast) => toast.message),
+            manga ? ['File still in use'] : isEmpty,
+          );
+          await focusChapterByTab(t, secondDelete);
+          await t.sendKeyEvent(LogicalKeyboardKey.enter);
+          await t.pumpAndSettle();
+          expect(dialog, findsOneWidget);
+          expect(
+            find.descendant(
+              of: dialog,
+              matching: find.textContaining(second.item.title),
+            ),
+            findsOneWidget,
+          );
+          await focusChapterByTab(t, cancel);
+          await t.sendKeyEvent(LogicalKeyboardKey.enter);
+          await t.pumpAndSettle();
+          expect(dialog, findsNothing);
+          expect(n.removedItems, [first.id]);
+          expect(screen, findsOneWidget);
+          expect(t.takeException(), isNull);
+        } finally {
+          semantics.dispose();
+          if (!loading.isCompleted) loading.complete();
         }
       });
     }
