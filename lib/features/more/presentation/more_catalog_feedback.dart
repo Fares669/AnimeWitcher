@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../../../core/utils/localized_text.dart';
+
 /// Keep the recovery action inside short panes and system gesture insets.
 /// Do not scroll the entire page away when only the message needs more room.
 class CatalogRecoveryNotice extends StatelessWidget {
@@ -35,7 +37,11 @@ class CatalogRecoveryNotice extends StatelessWidget {
               ),
               const SizedBox(width: 8),
               IconButton(
-                tooltip: 'إعادة المحاولة',
+                tooltip: appText(
+                  context,
+                  english: 'Try again',
+                  arabic: 'إعادة المحاولة',
+                ),
                 onPressed: onRetry,
                 icon: const Icon(Icons.refresh_rounded),
               ),
@@ -79,7 +85,14 @@ class CatalogFirstPageError extends StatelessWidget {
             FilledButton.tonalIcon(
               onPressed: onRetry,
               icon: const Icon(Icons.refresh_rounded),
-              label: const Text('إعادة المحاولة', textAlign: TextAlign.center),
+              label: Text(
+                appText(
+                  context,
+                  english: 'Try again',
+                  arabic: 'إعادة المحاولة',
+                ),
+                textAlign: TextAlign.center,
+              ),
             ),
           ],
         ),

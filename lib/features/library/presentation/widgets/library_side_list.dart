@@ -113,7 +113,11 @@ class LibrarySideList extends StatelessWidget {
             trailing: listKind == LibraryMediaKind.values.first
                 ? IconButton(
                     key: const ValueKey<String>('library-side-filter'),
-                    tooltip: 'تصفية',
+                    tooltip: appText(
+                      context,
+                      english: 'Filter',
+                      arabic: 'تصفية',
+                    ),
                     icon: Icon(
                       Icons.tune_rounded,
                       color: libraryForegroundAccent(colors),
@@ -136,11 +140,7 @@ class LibrarySideList extends StatelessWidget {
           if (listKind == LibraryMediaKind.manga &&
               onMangaRecent != null &&
               libraryKindHasRecent(listKind) &&
-              shown(
-                prefs.showsRecent(),
-                mangaRecentCount,
-                mangaRecentSelected,
-              ))
+              shown(prefs.showsRecent(), mangaRecentCount, mangaRecentSelected))
             LibrarySideRow(
               key: const ValueKey<String>('library-side-manga-recent'),
               icon: libraryRecentIcon,
@@ -170,7 +170,7 @@ class LibrarySideList extends StatelessWidget {
               ),
         ],
         if (onCharacters != null) ...[
-          heading('الشخصيات'),
+          heading(appText(context, english: 'Characters', arabic: 'الشخصيات')),
           LibrarySideRow(
             key: const ValueKey<String>('library-side-characters'),
             icon: Icons.face_rounded,

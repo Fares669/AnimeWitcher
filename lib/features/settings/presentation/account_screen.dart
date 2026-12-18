@@ -306,8 +306,12 @@ class _AnimeWitcherAccountScreenState
                         onChanged: (_) => _editSignInDraft(),
                         autofillHints: [AutofillHints.nickname],
 
-                        decoration: const InputDecoration(
-                          labelText: 'اسم المستخدم',
+                        decoration: InputDecoration(
+                          labelText: appText(
+                            context,
+                            english: 'Username',
+                            arabic: 'اسم المستخدم',
+                          ),
                         ),
                         textInputAction: TextInputAction.next,
                       ),
@@ -321,8 +325,12 @@ class _AnimeWitcherAccountScreenState
                       textDirection: TextDirection.ltr,
                       autocorrect: false,
                       enableSuggestions: false,
-                      decoration: const InputDecoration(
-                        labelText: 'البريد الإلكتروني',
+                      decoration: InputDecoration(
+                        labelText: appText(
+                          context,
+                          english: 'Email address',
+                          arabic: 'البريد الإلكتروني',
+                        ),
                       ),
                       keyboardType: TextInputType.emailAddress,
                       textInputAction: TextInputAction.next,
@@ -340,8 +348,12 @@ class _AnimeWitcherAccountScreenState
 
                       autocorrect: false,
                       enableSuggestions: false,
-                      decoration: const InputDecoration(
-                        labelText: 'كلمة المرور',
+                      decoration: InputDecoration(
+                        labelText: appText(
+                          context,
+                          english: 'Password',
+                          arabic: 'كلمة المرور',
+                        ),
                       ),
                       obscureText: true,
                       textInputAction: isCreate
@@ -361,8 +373,12 @@ class _AnimeWitcherAccountScreenState
 
                         autocorrect: false,
                         enableSuggestions: false,
-                        decoration: const InputDecoration(
-                          labelText: 'تأكيد كلمة المرور',
+                        decoration: InputDecoration(
+                          labelText: appText(
+                            context,
+                            english: 'Confirm password',
+                            arabic: 'تأكيد كلمة المرور',
+                          ),
                         ),
                         obscureText: true,
                         onSubmitted: (_) {
@@ -387,7 +403,13 @@ class _AnimeWitcherAccountScreenState
                         alignment: AlignmentDirectional.centerStart,
                         child: TextButton(
                           onPressed: busy ? null : _resendVerification,
-                          child: const Text('إعادة إرسال رسالة التحقق'),
+                          child: Text(
+                            appText(
+                              context,
+                              english: 'Resend verification email',
+                              arabic: 'إعادة إرسال رسالة التحقق',
+                            ),
+                          ),
                         ),
                       ),
                     if (_verificationMessage case final message?)
@@ -1165,7 +1187,12 @@ class _AnimeWitcherAccountScreenState
     );
     if (requested == true && mounted) {
       _showMessage(
-        'إذا كان البريد مرتبطًا بحساب، فسيصلك رابط استعادة كلمة المرور.',
+        appText(
+          context,
+          english: 'If this address is linked to an account, you’ll receive a password reset link.',
+          arabic:
+              'إذا كان البريد مرتبطًا بحساب، فسيصلك رابط استعادة كلمة المرور.',
+        ),
       );
     }
   }
@@ -1178,7 +1205,11 @@ class _AnimeWitcherAccountScreenState
     if (password.isEmpty) return;
     setState(() {
       _submitting = true;
-      _verificationMessage = 'جارٍ إعادة إرسال رسالة التحقق…';
+      _verificationMessage = appText(
+        context,
+        english: 'Resending verification email…',
+        arabic: 'جارٍ إعادة إرسال رسالة التحقق…',
+      );
     });
     try {
       await ref
@@ -1187,7 +1218,11 @@ class _AnimeWitcherAccountScreenState
       if (!mounted) return;
       setState(() {
         _verificationEmail = null;
-        _verificationMessage = 'تم إرسال رسالة التحقق مرة ثانية.';
+        _verificationMessage = appText(
+          context,
+          english: 'Verification email resent.',
+          arabic: 'تم إرسال رسالة التحقق مرة ثانية.',
+        );
       });
     } catch (error) {
       if (mounted)
@@ -1332,7 +1367,13 @@ class _PasswordResetRequestDialogState
     if (_sending) return;
     final email = _email.text.trim();
     if (!_accountEmailPattern.hasMatch(email)) {
-      setState(() => _error = 'أدخل بريدًا إلكترونيًا صحيحًا.');
+      setState(
+        () => _error = appText(
+          context,
+          english: 'Enter a valid email address.',
+          arabic: 'أدخل بريدًا إلكترونيًا صحيحًا.',
+        ),
+      );
       return;
     }
     setState(() {
@@ -1356,7 +1397,13 @@ class _PasswordResetRequestDialogState
     canPop: !_sending,
     child: AlertDialog(
       scrollable: true,
-      title: const Text('استعادة كلمة المرور'),
+      title: Text(
+        appText(
+          context,
+          english: 'Reset password',
+          arabic: 'استعادة كلمة المرور',
+        ),
+      ),
       content: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1368,7 +1415,13 @@ class _PasswordResetRequestDialogState
             autocorrect: false,
             enableSuggestions: false,
             enabled: !_sending,
-            decoration: const InputDecoration(labelText: 'البريد الإلكتروني'),
+            decoration: InputDecoration(
+              labelText: appText(
+                context,
+                english: 'Email address',
+                arabic: 'البريد الإلكتروني',
+              ),
+            ),
             onSubmitted: (_) => _send(),
             onChanged: (_) {
               if (_error != null) setState(() => _error = null);
@@ -1383,11 +1436,15 @@ class _PasswordResetRequestDialogState
       actions: [
         TextButton(
           onPressed: _sending ? null : () => Navigator.of(context).pop(false),
-          child: const Text('إلغاء'),
+          child: Text(appText(context, english: 'Cancel', arabic: 'إلغاء')),
         ),
         FilledButton(
           onPressed: _sending ? null : _send,
-          child: Text(_sending ? 'جارٍ الإرسال…' : 'إرسال'),
+          child: Text(
+            _sending
+                ? appText(context, english: 'Sending…', arabic: 'جارٍ الإرسال…')
+                : appText(context, english: 'Send', arabic: 'إرسال'),
+          ),
         ),
       ],
     ),

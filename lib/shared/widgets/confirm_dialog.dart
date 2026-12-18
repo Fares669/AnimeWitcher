@@ -1,8 +1,11 @@
 import 'package:flutter/material.dart';
 
+import '../../l10n/generated/app_localizations.dart';
+
 /// The app's one confirmation dialog: a title, a message, a cancel
 /// button and a confirm button — filled red when [destructive], a
 /// plain filled button otherwise. Resolves true only when confirmed.
+/// The Cancel action follows the locale unless [cancelLabel] is supplied.
 /// Provide [subject] when the person needs to verify the exact item. In that
 /// case the body can scroll at large text sizes while the actions stay usable.
 Future<bool> showConfirmDialog(
@@ -11,7 +14,7 @@ Future<bool> showConfirmDialog(
   required String message,
   required String confirmLabel,
   String? subject,
-  String cancelLabel = 'إلغاء',
+  String? cancelLabel,
   bool destructive = true,
 }) async {
   final confirmed = await showDialog<bool>(
@@ -38,7 +41,11 @@ Future<bool> showConfirmDialog(
         actions: <Widget>[
           TextButton(
             onPressed: () => Navigator.pop(dialogContext, false),
-            child: Text(cancelLabel),
+            child: Text(
+              cancelLabel ??
+                  AppLocalizations.of(dialogContext)?.cancel ??
+                  'إلغاء',
+            ),
           ),
           FilledButton(
             style: destructive

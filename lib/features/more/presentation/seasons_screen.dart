@@ -1,6 +1,9 @@
 import 'more_sidebar_shell.dart';
 
 import 'package:flutter/material.dart';
+
+import '../../../core/utils/localized_text.dart';
+
 import 'package:animewitcher/shared/widgets/mouse_drag_refresh_indicator.dart';
 import 'package:animewitcher/shared/widgets/app_page_header.dart';
 import 'package:animewitcher/shared/widgets/underline_segment_tabs.dart';
@@ -129,7 +132,7 @@ class _SeasonsScreenState extends ConsumerState<SeasonsScreen>
     return Scaffold(
       extendBodyBehindAppBar: true,
       appBar: AppPageAppBar(
-        title: 'المواسم',
+        title: appText(context, english: 'Seasons', arabic: 'المواسم'),
         canPop: !embedded && Navigator.of(context).canPop(),
         onBack: () => Navigator.of(context).pop(),
       ),
@@ -157,7 +160,11 @@ class _SeasonsScreenState extends ConsumerState<SeasonsScreen>
             }
             if (snapshot.hasError || !snapshot.hasData) {
               return CatalogFirstPageError(
-                message: 'تعذر تحميل بيانات المواسم',
+                message: appText(
+                  context,
+                  english: 'Could not load seasons.',
+                  arabic: 'تعذر تحميل بيانات المواسم',
+                ),
                 onRetry: _refreshSeasons,
               );
             }
@@ -200,7 +207,11 @@ class _SeasonsScreenState extends ConsumerState<SeasonsScreen>
     };
     if (label != null && label.trim().isEmpty) {
       return CatalogFirstPageError(
-        message: 'تعذر تحميل بيانات الموسم',
+        message: appText(
+          context,
+          english: 'Could not load this season.',
+          arabic: 'تعذر تحميل بيانات الموسم',
+        ),
         onRetry: _refreshSeasons,
       );
     }
@@ -210,21 +221,33 @@ class _SeasonsScreenState extends ConsumerState<SeasonsScreen>
           key: ValueKey('past-${data.config.past}-$_reloadGeneration'),
           catalog: data.catalog(index, data.config.past),
           showSeasonTitle: true,
-          emptyLabel: 'لا توجد أعمال في الموسم السابق',
+          emptyLabel: appText(
+            context,
+            english: 'No anime from the previous season.',
+            arabic: 'لا توجد أعمال في الموسم السابق',
+          ),
         );
       case 1:
         return _SeasonGrid(
           key: ValueKey('current-${data.config.current}-$_reloadGeneration'),
           catalog: data.catalog(index, data.config.current),
           showSeasonTitle: true,
-          emptyLabel: 'لا توجد أعمال في الموسم الحالي',
+          emptyLabel: appText(
+            context,
+            english: 'No anime this season.',
+            arabic: 'لا توجد أعمال في الموسم الحالي',
+          ),
         );
       case 2:
         return _SeasonGrid(
           key: ValueKey('next-${data.config.next}-$_reloadGeneration'),
           catalog: data.catalog(index, data.config.next),
           showSeasonTitle: true,
-          emptyLabel: 'لا توجد أعمال في الموسم القادم',
+          emptyLabel: appText(
+            context,
+            english: 'No anime announced for next season.',
+            arabic: 'لا توجد أعمال في الموسم القادم',
+          ),
         );
       default:
         return FutureBuilder<List<_SeasonArchiveYear>>(
@@ -236,7 +259,11 @@ class _SeasonsScreenState extends ConsumerState<SeasonsScreen>
             }
             if (snapshot.hasError || !snapshot.hasData) {
               return CatalogFirstPageError(
-                message: 'تعذر تحميل بيانات المواسم',
+                message: appText(
+                  context,
+                  english: 'Could not load seasons.',
+                  arabic: 'تعذر تحميل بيانات المواسم',
+                ),
                 onRetry: () => _refreshSeasons(waitForArchive: true).ignore(),
               );
             }
@@ -255,14 +282,15 @@ class SeasonListTitle extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final displayTitle = _seasonDisplayLabel(context, title);
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
       child: Align(
         alignment: Alignment.center,
         child: Text(
-          title,
+          displayTitle,
           textDirection: catalogTextDirection(
-            title,
+            displayTitle,
             fallback: Directionality.of(context),
           ),
           textAlign: TextAlign.center,
@@ -359,12 +387,9 @@ class _SeasonTabs extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final labels = const <String>[
-      'السابق',
-      'الحالي',
-      'القادم',
-      'المواسم الأخرى',
-    ];
+    final labels = appUsesEnglish(context)
+        ? const <String>['Previous', 'Current', 'Upcoming', 'Other seasons']
+        : const <String>['السابق', 'الحالي', 'القادم', 'المواسم الأخرى'];
     const icons = <IconData>[
       Icons.history_rounded,
       Icons.play_circle_outline_rounded,
@@ -382,6 +407,20 @@ class _SeasonTabs extends StatelessWidget {
 }
 
 const _archiveSeasonNames = <String>['شتاء', 'ربيع', 'صيف', 'خريف'];
+const _englishArchiveSeasonNames = <String>[
+  'Winter',
+  'Spring',
+  'Summer',
+  'Autumn',
+];
+
+String _seasonDisplayLabel(BuildContext context, String season) {
+  if (!appUsesEnglish(context)) return season;
+  final parts = _archiveSeasonKey(season);
+  if (parts == null) return season;
+  final (index, year) = parts;
+  return '${_englishArchiveSeasonNames[index]} $year';
+}
 
 final _archiveSeasonPattern = RegExp(r'^(شتاء|ربيع|صيف|خريف)\s+عام\s+(\d{4})$');
 
@@ -470,12 +509,20 @@ class _OtherSeasonsList extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (years.isEmpty) {
-      return const CustomScrollView(
-        physics: AlwaysScrollableScrollPhysics(),
+      return CustomScrollView(
+        physics: const AlwaysScrollableScrollPhysics(),
         slivers: [
           SliverFillRemaining(
             hasScrollBody: false,
-            child: Center(child: Text('لا توجد مواسم أخرى')),
+            child: Center(
+              child: Text(
+                appText(
+                  context,
+                  english: 'No other seasons.',
+                  arabic: 'لا توجد مواسم أخرى',
+                ),
+              ),
+            ),
           ),
         ],
       );
@@ -547,7 +594,9 @@ class _OtherSeasonsList extends StatelessWidget {
                           if (i > start) const SizedBox(width: 8),
                           Expanded(
                             child: _SeasonYearButton(
-                              label: _archiveSeasonNames[i],
+                              label: (appUsesEnglish(context)
+                                  ? _englishArchiveSeasonNames
+                                  : _archiveSeasonNames)[i],
                               year: year,
                               season: group.seasonAt(i),
                               style: buttonStyle,
@@ -596,7 +645,13 @@ class _SeasonYearButton extends StatelessWidget {
       style: style,
       child: FittedBox(
         fit: BoxFit.scaleDown,
-        child: Text(label, maxLines: 1, semanticsLabel: '$label عام $year'),
+        child: Text(
+          label,
+          maxLines: 1,
+          semanticsLabel: appUsesEnglish(context)
+              ? '$label $year'
+              : '$label عام $year',
+        ),
       ),
     );
   }
@@ -627,12 +682,20 @@ class _SeasonResultsScreen extends ConsumerWidget {
     return Scaffold(
       extendBodyBehindAppBar: true,
       appBar: AppPageAppBar(
-        title: season,
+        title: _seasonDisplayLabel(context, season),
         canPop: !MorePaneScope.of(context) && Navigator.of(context).canPop(),
         onBack: () => Navigator.of(context).pop(),
       ),
       body: source == null
-          ? const Center(child: Text('تعذر تحميل بيانات المواسم'))
+          ? Center(
+              child: Text(
+                appText(
+                  context,
+                  english: 'Could not load seasons.',
+                  arabic: 'تعذر تحميل بيانات المواسم',
+                ),
+              ),
+            )
           : _ArchiveResults(
               key: ValueKey((ObjectKey(source), filtered)),
               provider: source,
@@ -704,13 +767,21 @@ class _ArchiveResultsState extends State<_ArchiveResults> {
             key: ObjectKey(_catalog),
             catalog: _catalog,
             topPadding: widget.headerTop,
-            emptyLabel: 'لا توجد أعمال في هذا الموسم',
+            emptyLabel: appText(
+              context,
+              english: 'No anime in this season.',
+              arabic: 'لا توجد أعمال في هذا الموسم',
+            ),
           ),
         ),
       ),
       if (_refreshFailed)
         CatalogRecoveryNotice(
-          message: 'تعذر تحديث الموسم، يتم عرض النتائج السابقة',
+          message: appText(
+            context,
+            english: 'Could not refresh this season. Showing previous results.',
+            arabic: 'تعذر تحديث الموسم، يتم عرض النتائج السابقة',
+          ),
           onRetry: _refresh,
         ),
     ],
@@ -858,7 +929,11 @@ class _SeasonGridState extends State<_SeasonGrid> {
               hasScrollBody: false,
               child: _pager.error != null
                   ? CatalogFirstPageError(
-                      message: 'تعذر تحميل أعمال الموسم',
+                      message: appText(
+                        context,
+                        english: 'Could not load anime for this season.',
+                        arabic: 'تعذر تحميل أعمال الموسم',
+                      ),
                       onRetry: _loadNext,
                     )
                   : Center(
@@ -866,8 +941,12 @@ class _SeasonGridState extends State<_SeasonGrid> {
                           ? TextButton.icon(
                               icon: const Icon(Icons.expand_more_rounded),
                               onPressed: _loadNext,
-                              label: const Text(
-                                'تحميل المزيد',
+                              label: Text(
+                                appText(
+                                  context,
+                                  english: 'Load more',
+                                  arabic: 'تحميل المزيد',
+                                ),
                                 textAlign: TextAlign.center,
                               ),
                             )
@@ -917,14 +996,34 @@ class _SeasonGridState extends State<_SeasonGrid> {
                         container: true,
                         excludeSemantics: true,
                         label: initialLoading
-                            ? 'جارٍ تحميل أعمال $_season'
-                            : 'جارٍ تحميل المزيد من أعمال $_season',
+                            ? appText(
+                                context,
+                                english:
+                                    'Loading ${_seasonDisplayLabel(context, _season)} anime',
+                                arabic: 'جارٍ تحميل أعمال $_season',
+                              )
+                            : appText(
+                                context,
+                                english:
+                                    'Loading more ${_seasonDisplayLabel(context, _season)} anime',
+                                arabic: 'جارٍ تحميل المزيد من أعمال $_season',
+                              ),
                         child: poster,
                       );
                     }
                     if (index >= _pager.items.length) {
                       final retry = _pager.error != null;
-                      final label = retry ? 'إعادة المحاولة' : 'تحميل المزيد';
+                      final label = retry
+                          ? appText(
+                              context,
+                              english: 'Try again',
+                              arabic: 'إعادة المحاولة',
+                            )
+                          : appText(
+                              context,
+                              english: 'Load more',
+                              arabic: 'تحميل المزيد',
+                            );
                       return Center(
                         child: IconButton(
                           tooltip: label,
@@ -933,7 +1032,12 @@ class _SeasonGridState extends State<_SeasonGrid> {
                             retry
                                 ? Icons.refresh_rounded
                                 : Icons.expand_more_rounded,
-                            semanticLabel: '$label، $_season',
+                            semanticLabel: appText(
+                              context,
+                              english:
+                                  '$label, ${_seasonDisplayLabel(context, _season)}',
+                              arabic: '$label، $_season',
+                            ),
                           ),
                         ),
                       );

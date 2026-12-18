@@ -111,16 +111,34 @@ class _AnimeWitcherProfileEditScreenState
       context: context,
       builder: (context) => AlertDialog(
         scrollable: true,
-        title: const Text('تجاهل التغييرات؟'),
-        content: const Text('التعديلات على ملفك الشخصي لم تُحفظ بعد.'),
+        title: Text(
+          appText(
+            context,
+            english: 'Discard changes?',
+            arabic: 'تجاهل التغييرات؟',
+          ),
+        ),
+        content: Text(
+          appText(
+            context,
+            english: 'Your profile changes haven’t been saved.',
+            arabic: 'التعديلات على ملفك الشخصي لم تُحفظ بعد.',
+          ),
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
-            child: const Text('متابعة التعديل'),
+            child: Text(
+              appText(
+                context,
+                english: 'Keep editing',
+                arabic: 'متابعة التعديل',
+              ),
+            ),
           ),
           FilledButton(
             onPressed: () => Navigator.pop(context, true),
-            child: const Text('تجاهل'),
+            child: Text(appText(context, english: 'Discard', arabic: 'تجاهل')),
           ),
         ],
       ),
@@ -173,15 +191,26 @@ class _AnimeWitcherProfileEditScreenState
       });
       if (_currentProfile == null) {
         return Scaffold(
-          appBar: AppPageAppBar.adaptive(context, title: 'تعديل الملف الشخصي'),
+          appBar: AppPageAppBar.adaptive(
+            context,
+            title: appText(
+              context,
+              english: 'Edit profile',
+              arabic: 'تعديل الملف الشخصي',
+            ),
+          ),
           body: SafeArea(
             child: Center(
               child: SingleChildScrollView(
                 padding: const EdgeInsets.all(24),
                 child: Semantics(
                   liveRegion: true,
-                  child: const Text(
-                    'تغيّر الحساب. افتح تعديل الملف الشخصي من جديد.',
+                  child: Text(
+                    appText(
+                      context,
+                      english: 'Your account changed. Reopen Edit profile to continue.',
+                      arabic: 'تغيّر الحساب. افتح تعديل الملف الشخصي من جديد.',
+                    ),
                     textAlign: TextAlign.center,
                   ),
                 ),
@@ -615,13 +644,23 @@ class _AnimeWitcherProfileEditScreenState
     );
     if (name.length < 5 || name.length > 25) {
       setState(
-        () => _saveFailure = 'يجب أن يتكون اسم المستخدم من 5 إلى 25 حرفًا.',
+        () => _saveFailure = appText(
+          context,
+          english: 'Use 5 to 25 characters for your username.',
+          arabic: 'يجب أن يتكون اسم المستخدم من 5 إلى 25 حرفًا.',
+        ),
       );
       return;
     }
     final number = int.tryParse(year);
     if (year.isNotEmpty && (number == null || number < 1970 || number > 2020)) {
-      setState(() => _saveFailure = 'يجب أن تكون سنة الميلاد بين 1970 و2020.');
+      setState(
+        () => _saveFailure = appText(
+          context,
+          english: 'Enter a birth year between 1970 and 2020.',
+          arabic: 'يجب أن تكون سنة الميلاد بين 1970 و2020.',
+        ),
+      );
       return;
     }
     setState(() {
@@ -775,12 +814,24 @@ class _AnimeWitcherChangeEmailScreenState
     final email = _emailController.text.trim();
     String? inputError;
     if (!RegExp(r'^[^\s@]+@[^\s@]+\.[^\s@]+$').hasMatch(email)) {
-      inputError = 'أدخل بريدًا إلكترونيًا صحيحًا.';
+      inputError = appText(
+        context,
+        english: 'Enter a valid email address.',
+        arabic: 'أدخل بريدًا إلكترونيًا صحيحًا.',
+      );
     } else if (email.toLowerCase() ==
         widget.profile.email?.trim().toLowerCase()) {
-      inputError = 'هذا هو بريدك الإلكتروني الحالي.';
+      inputError = appText(
+        context,
+        english: 'This is already your current email address.',
+        arabic: 'هذا هو بريدك الإلكتروني الحالي.',
+      );
     } else if (_passwordController.text.isEmpty) {
-      inputError = 'أدخل كلمة المرور الحالية.';
+      inputError = appText(
+        context,
+        english: 'Enter your current password.',
+        arabic: 'أدخل كلمة المرور الحالية.',
+      );
     }
     if (inputError != null) {
       _reportFailure(inputError);
@@ -954,15 +1005,33 @@ class _AnimeWitcherChangePasswordScreenState
   Future<void> _submit() async {
     if (_submitting) return;
     if (_currentController.text.isEmpty) {
-      _reportFailure('أدخل كلمة المرور الحالية.');
+      _reportFailure(
+        appText(
+          context,
+          english: 'Enter your current password.',
+          arabic: 'أدخل كلمة المرور الحالية.',
+        ),
+      );
       return;
     }
     if (_newController.text.length < 6) {
-      _reportFailure('يجب أن تحتوي كلمة المرور على 6 أحرف على الأقل.');
+      _reportFailure(
+        appText(
+          context,
+          english: 'Use at least 6 characters for your password.',
+          arabic: 'يجب أن تحتوي كلمة المرور على 6 أحرف على الأقل.',
+        ),
+      );
       return;
     }
     if (_newController.text != _confirmController.text) {
-      _reportFailure('كلمتا المرور غير متطابقتين.');
+      _reportFailure(
+        appText(
+          context,
+          english: 'The passwords do not match.',
+          arabic: 'كلمتا المرور غير متطابقتين.',
+        ),
+      );
       return;
     }
 

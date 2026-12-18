@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../../core/navigation/taskbar_destination.dart';
+import '../../core/utils/localized_text.dart';
 import '../../core/utils/responsive_breakpoints.dart';
 import '../../l10n/generated/app_localizations.dart';
 import 'account_avatar_button.dart';
@@ -65,7 +66,7 @@ class AppSideRail extends StatelessWidget {
           const SizedBox(height: 8),
           _RailItem(
             icon: Icons.newspaper_rounded,
-            label: 'الأخبار',
+            label: appText(context, english: 'News', arabic: 'الأخبار'),
             selected: false,
             accent: accent,
             onTap: onNews,
@@ -249,7 +250,7 @@ class AppTopBar extends StatelessWidget {
                 AccountAvatarButton(onTap: onAccount, size: touch ? 38 : 32),
                 const SizedBox(width: 4),
                 IconButton(
-                  tooltip: 'الأخبار',
+                  tooltip: appText(context, english: 'News', arabic: 'الأخبار'),
                   onPressed: onNews,
                   icon: Icon(
                     Icons.newspaper_rounded,

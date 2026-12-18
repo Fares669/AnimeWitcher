@@ -472,14 +472,22 @@ class _ShelfPagerState extends State<_ShelfPager> {
       valueListenable: _status,
       builder: (context, status, _) {
         final retry = widget.failed || status.failed;
-        const loadingLabel = 'جارٍ تحميل المزيد';
+        final loadingLabel = appText(
+          context,
+          english: 'Loading more',
+          arabic: 'جارٍ تحميل المزيد',
+        );
         final announcement =
             widget.onLoadMore == null || !libraryControlsActive(context)
             ? null
             : status.pending
             ? loadingLabel
             : retry
-            ? 'تعذّر تحميل المزيد'
+            ? appText(
+                context,
+                english: 'Could not load more',
+                arabic: 'تعذّر تحميل المزيد',
+              )
             : null;
         return Semantics(
           label: announcement,
@@ -519,8 +527,11 @@ class _ShelfPagerState extends State<_ShelfPager> {
                   Text(
                     '${widget.loadedCount} / $total',
                     textDirection: TextDirection.ltr,
-                    semanticsLabel:
-                        'تم تحميل ${widget.loadedCount} من أصل $total',
+                    semanticsLabel: appText(
+                      context,
+                      english: 'Loaded ${widget.loadedCount} of $total',
+                      arabic: 'تم تحميل ${widget.loadedCount} من أصل $total',
+                    ),
                     textAlign: TextAlign.center,
                     style: Theme.of(context).textTheme.bodySmall,
                   ),
@@ -616,7 +627,9 @@ class LibraryEmptyState extends ConsumerWidget {
                             ? 'لا توجد مانجا في هذه القائمة بعد'
                             : 'لا توجد أعمال في هذه القائمة بعد',
                       )
-                    : librarySignInRequiredMessage(),
+                    : librarySignInRequiredMessage(
+                        english: appUsesEnglish(context),
+                      ),
                 textAlign: TextAlign.center,
                 style: Theme.of(context).textTheme.bodyLarge,
               ),

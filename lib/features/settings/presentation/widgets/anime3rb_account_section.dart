@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:animewitcher/core/utils/localized_text.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -39,10 +40,18 @@ class Anime3rbAccountSection extends ConsumerWidget {
           (ctx, act) => Anime3rbAuthWebViewScreen.open(ctx, action: act);
       final result = await launcher(context, action);
       if (!context.mounted || result == null) return;
-      unawaited(ref.read(anime3rbLibraryServiceProvider).refreshListsFromServer());
+      unawaited(
+        ref.read(anime3rbLibraryServiceProvider).refreshListsFromServer(),
+      );
       ref
           .read(notificationServiceProvider)
-          .showSuccess('تم ربط حساب Anime3rb: ${result.profile.displayName}');
+          .showSuccess(
+            appText(
+              context,
+              english: 'Anime3rb account linked: ${result.profile.displayName}',
+              arabic: 'تم ربط حساب Anime3rb: ${result.profile.displayName}',
+            ),
+          );
       return;
     }
 
@@ -52,7 +61,15 @@ class Anime3rbAccountSection extends ConsumerWidget {
     );
     if (!context.mounted) return;
     if (!opened) {
-      ref.read(notificationServiceProvider).showError('تعذر فتح موقع Anime3rb.');
+      ref
+          .read(notificationServiceProvider)
+          .showError(
+            appText(
+              context,
+              english: 'Could not open the Anime3rb website.',
+              arabic: 'تعذر فتح موقع Anime3rb.',
+            ),
+          );
       return;
     }
     await _showSessionVerificationDialog(context, ref);
@@ -68,20 +85,34 @@ class Anime3rbAccountSection extends ConsumerWidget {
       context: context,
       builder: (dialogContext) => StatefulBuilder(
         builder: (dialogContext, setState) => AlertDialog(
-          title: const Text('تأكيد جلسة Anime3rb'),
+          title: Text(
+            appText(
+              context,
+              english: 'Confirm Anime3rb session',
+              arabic: 'تأكيد جلسة Anime3rb',
+            ),
+          ),
           content: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              const Text(
-                'بعد تسجيل الدخول إلى Anime3rb، أدخل ملفات تعريف الارتباط لربط حسابك.',
+              Text(
+                appText(
+                  context,
+                  english: 'After signing in to Anime3rb, enter the cookie to link your account.',
+                  arabic: 'بعد تسجيل الدخول إلى Anime3rb، أدخل ملفات تعريف الارتباط لربط حسابك.',
+                ),
               ),
               const SizedBox(height: 12),
               TextField(
                 controller: cookieController,
                 enabled: !busy,
-                decoration: const InputDecoration(
-                  labelText: 'جلسة Anime3rb (Cookie)',
+                decoration: InputDecoration(
+                  labelText: appText(
+                    context,
+                    english: 'Anime3rb session (cookie)',
+                    arabic: 'جلسة Anime3rb (Cookie)',
+                  ),
                   border: OutlineInputBorder(),
                 ),
               ),
@@ -90,7 +121,7 @@ class Anime3rbAccountSection extends ConsumerWidget {
           actions: [
             TextButton(
               onPressed: busy ? null : () => Navigator.of(dialogContext).pop(),
-              child: const Text('لاحقًا'),
+              child: Text(appText(context, english: 'Later', arabic: 'لاحقًا')),
             ),
             FilledButton(
               onPressed: busy
@@ -113,7 +144,13 @@ class Anime3rbAccountSection extends ConsumerWidget {
                         ref
                             .read(notificationServiceProvider)
                             .showSuccess(
-                              'تم ربط حساب Anime3rb: ${result.profile.displayName}',
+                              appText(
+                                context,
+                                english:
+                                    'Anime3rb account linked: ${result.profile.displayName}',
+                                arabic:
+                                    'تم ربط حساب Anime3rb: ${result.profile.displayName}',
+                              ),
                             );
                       } catch (error) {
                         if (!dialogContext.mounted) return;
@@ -128,7 +165,13 @@ class Anime3rbAccountSection extends ConsumerWidget {
                       dimension: 18,
                       child: CircularProgressIndicator(strokeWidth: 2),
                     )
-                  : const Text('تأكيد الربط'),
+                  : Text(
+                      appText(
+                        context,
+                        english: 'Link account',
+                        arabic: 'تأكيد الربط',
+                      ),
+                    ),
             ),
           ],
         ),
@@ -149,7 +192,13 @@ class Anime3rbAccountSection extends ConsumerWidget {
       context: context,
       builder: (dialogContext) => StatefulBuilder(
         builder: (dialogContext, setState) => AlertDialog(
-          title: const Text('تعديل حساب Anime3rb'),
+          title: Text(
+            appText(
+              context,
+              english: 'Edit Anime3rb account',
+              arabic: 'تعديل حساب Anime3rb',
+            ),
+          ),
           content: SingleChildScrollView(
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -157,8 +206,12 @@ class Anime3rbAccountSection extends ConsumerWidget {
                 TextField(
                   controller: nameController,
                   enabled: !busy,
-                  decoration: const InputDecoration(
-                    labelText: 'الاسم',
+                  decoration: InputDecoration(
+                    labelText: appText(
+                      context,
+                      english: 'Name',
+                      arabic: 'الاسم',
+                    ),
                     border: OutlineInputBorder(),
                   ),
                 ),
@@ -167,8 +220,12 @@ class Anime3rbAccountSection extends ConsumerWidget {
                   controller: emailController,
                   enabled: !busy,
                   keyboardType: TextInputType.emailAddress,
-                  decoration: const InputDecoration(
-                    labelText: 'البريد الإلكتروني',
+                  decoration: InputDecoration(
+                    labelText: appText(
+                      context,
+                      english: 'Email address',
+                      arabic: 'البريد الإلكتروني',
+                    ),
                     border: OutlineInputBorder(),
                   ),
                 ),
@@ -178,7 +235,7 @@ class Anime3rbAccountSection extends ConsumerWidget {
           actions: [
             TextButton(
               onPressed: busy ? null : () => Navigator.of(dialogContext).pop(),
-              child: const Text('إلغاء'),
+              child: Text(appText(context, english: 'Cancel', arabic: 'إلغاء')),
             ),
             FilledButton(
               onPressed: busy
@@ -196,7 +253,13 @@ class Anime3rbAccountSection extends ConsumerWidget {
                         Navigator.of(dialogContext).pop();
                         ref
                             .read(notificationServiceProvider)
-                            .showSuccess('تم تحديث بيانات حساب Anime3rb.');
+                            .showSuccess(
+                              appText(
+                                context,
+                                english: 'Anime3rb account updated.',
+                                arabic: 'تم تحديث بيانات حساب Anime3rb.',
+                              ),
+                            );
                       } catch (error) {
                         if (!dialogContext.mounted) return;
                         setState(() => busy = false);
@@ -205,7 +268,7 @@ class Anime3rbAccountSection extends ConsumerWidget {
                             .showError(error.toString());
                       }
                     },
-              child: const Text('حفظ'),
+              child: Text(appText(context, english: 'Save', arabic: 'حفظ')),
             ),
           ],
         ),
@@ -227,7 +290,13 @@ class Anime3rbAccountSection extends ConsumerWidget {
       context: context,
       builder: (dialogContext) => StatefulBuilder(
         builder: (dialogContext, setState) => AlertDialog(
-          title: const Text('تغيير كلمة مرور Anime3rb'),
+          title: Text(
+            appText(
+              context,
+              english: 'Change Anime3rb password',
+              arabic: 'تغيير كلمة مرور Anime3rb',
+            ),
+          ),
           content: SingleChildScrollView(
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -236,8 +305,12 @@ class Anime3rbAccountSection extends ConsumerWidget {
                   controller: currentController,
                   enabled: !busy,
                   obscureText: true,
-                  decoration: const InputDecoration(
-                    labelText: 'كلمة المرور الحالية',
+                  decoration: InputDecoration(
+                    labelText: appText(
+                      context,
+                      english: 'Current password',
+                      arabic: 'كلمة المرور الحالية',
+                    ),
                     border: OutlineInputBorder(),
                   ),
                 ),
@@ -246,8 +319,12 @@ class Anime3rbAccountSection extends ConsumerWidget {
                   controller: nextController,
                   enabled: !busy,
                   obscureText: true,
-                  decoration: const InputDecoration(
-                    labelText: 'كلمة المرور الجديدة',
+                  decoration: InputDecoration(
+                    labelText: appText(
+                      context,
+                      english: 'New password',
+                      arabic: 'كلمة المرور الجديدة',
+                    ),
                     border: OutlineInputBorder(),
                   ),
                 ),
@@ -256,8 +333,12 @@ class Anime3rbAccountSection extends ConsumerWidget {
                   controller: confirmController,
                   enabled: !busy,
                   obscureText: true,
-                  decoration: const InputDecoration(
-                    labelText: 'تأكيد كلمة المرور الجديدة',
+                  decoration: InputDecoration(
+                    labelText: appText(
+                      context,
+                      english: 'Confirm new password',
+                      arabic: 'تأكيد كلمة المرور الجديدة',
+                    ),
                     border: OutlineInputBorder(),
                   ),
                 ),
@@ -267,7 +348,7 @@ class Anime3rbAccountSection extends ConsumerWidget {
           actions: [
             TextButton(
               onPressed: busy ? null : () => Navigator.of(dialogContext).pop(),
-              child: const Text('إلغاء'),
+              child: Text(appText(context, english: 'Cancel', arabic: 'إلغاء')),
             ),
             FilledButton(
               onPressed: busy
@@ -286,7 +367,13 @@ class Anime3rbAccountSection extends ConsumerWidget {
                         Navigator.of(dialogContext).pop();
                         ref
                             .read(notificationServiceProvider)
-                            .showSuccess('تم تحديث كلمة مرور Anime3rb.');
+                            .showSuccess(
+                              appText(
+                                context,
+                                english: 'Anime3rb password updated.',
+                                arabic: 'تم تحديث كلمة مرور Anime3rb.',
+                              ),
+                            );
                       } catch (error) {
                         if (!dialogContext.mounted) return;
                         setState(() => busy = false);
@@ -295,7 +382,7 @@ class Anime3rbAccountSection extends ConsumerWidget {
                             .showError(error.toString());
                       }
                     },
-              child: const Text('تحديث'),
+              child: Text(appText(context, english: 'Update', arabic: 'تحديث')),
             ),
           ],
         ),
@@ -316,20 +403,30 @@ class Anime3rbAccountSection extends ConsumerWidget {
       context: context,
       builder: (dialogContext) => StatefulBuilder(
         builder: (dialogContext, setState) => AlertDialog(
-          title: const Text('إغلاق جلسات المتصفحات الأخرى'),
+          title: Text(
+            appText(
+              context,
+              english: 'Sign out of other browsers',
+              arabic: 'إغلاق جلسات المتصفحات الأخرى',
+            ),
+          ),
           content: TextField(
             controller: passwordController,
             enabled: !busy,
             obscureText: true,
-            decoration: const InputDecoration(
-              labelText: 'تأكيد كلمة المرور',
+            decoration: InputDecoration(
+              labelText: appText(
+                context,
+                english: 'Confirm password',
+                arabic: 'تأكيد كلمة المرور',
+              ),
               border: OutlineInputBorder(),
             ),
           ),
           actions: [
             TextButton(
               onPressed: busy ? null : () => Navigator.of(dialogContext).pop(),
-              child: const Text('إلغاء'),
+              child: Text(appText(context, english: 'Cancel', arabic: 'إلغاء')),
             ),
             FilledButton(
               onPressed: busy
@@ -339,12 +436,20 @@ class Anime3rbAccountSection extends ConsumerWidget {
                       try {
                         await ref
                             .read(anime3rbAccountServiceProvider)
-                            .logoutOtherBrowserSessions(passwordController.text);
+                            .logoutOtherBrowserSessions(
+                              passwordController.text,
+                            );
                         if (!dialogContext.mounted) return;
                         Navigator.of(dialogContext).pop();
                         ref
                             .read(notificationServiceProvider)
-                            .showSuccess('تم تسجيل الخروج من الجلسات الأخرى.');
+                            .showSuccess(
+                              appText(
+                                context,
+                                english: 'Signed out of other sessions.',
+                                arabic: 'تم تسجيل الخروج من الجلسات الأخرى.',
+                              ),
+                            );
                       } catch (error) {
                         if (!dialogContext.mounted) return;
                         setState(() => busy = false);
@@ -353,7 +458,9 @@ class Anime3rbAccountSection extends ConsumerWidget {
                             .showError(error.toString());
                       }
                     },
-              child: const Text('تأكيد'),
+              child: Text(
+                appText(context, english: 'Confirm', arabic: 'تأكيد'),
+              ),
             ),
           ],
         ),
@@ -369,7 +476,8 @@ class Anime3rbAccountSection extends ConsumerWidget {
     final service = ref.read(anime3rbAccountServiceProvider);
     await showDialog<void>(
       context: context,
-      builder: (dialogContext) => _Anime3rbNotificationsDialog(service: service),
+      builder: (dialogContext) =>
+          _Anime3rbNotificationsDialog(service: service),
     );
   }
 
@@ -386,17 +494,27 @@ class Anime3rbAccountSection extends ConsumerWidget {
             children: [
               SettingsTile(
                 icon: Icons.login_rounded,
-                title: 'تسجيل الدخول إلى Anime3rb',
-                subtitle: 'مزامنة المكتبة والتقييمات والتعليقات وتقدّم المشاهدة',
-                onTap: () => _startOfficialAuth(
+                title: appText(
                   context,
-                  ref,
-                  Anime3rbAuthAction.signIn,
+                  english: 'Sign in to Anime3rb',
+                  arabic: 'تسجيل الدخول إلى Anime3rb',
                 ),
+                subtitle: appText(
+                  context,
+                  english: 'Sync your library, ratings, comments, and watch progress.',
+                  arabic:
+                      'مزامنة المكتبة والتقييمات والتعليقات وتقدّم المشاهدة',
+                ),
+                onTap: () =>
+                    _startOfficialAuth(context, ref, Anime3rbAuthAction.signIn),
               ),
               SettingsTile(
                 icon: Icons.person_add_alt_1_rounded,
-                title: 'إنشاء حساب Anime3rb',
+                title: appText(
+                  context,
+                  english: 'Create a Anime3rb account',
+                  arabic: 'إنشاء حساب Anime3rb',
+                ),
                 onTap: () => _startOfficialAuth(
                   context,
                   ref,
@@ -405,7 +523,11 @@ class Anime3rbAccountSection extends ConsumerWidget {
               ),
               SettingsTile(
                 icon: Icons.lock_reset_rounded,
-                title: 'استعادة كلمة مرور Anime3rb',
+                title: appText(
+                  context,
+                  english: 'Reset Anime3rb password',
+                  arabic: 'استعادة كلمة مرور Anime3rb',
+                ),
                 onTap: () => _startOfficialAuth(
                   context,
                   ref,
@@ -414,7 +536,11 @@ class Anime3rbAccountSection extends ConsumerWidget {
               ),
               SettingsTile(
                 icon: Icons.public_rounded,
-                title: 'حساب Anime3rb على الموقع',
+                title: appText(
+                  context,
+                  english: 'Anime3rb account on the website',
+                  arabic: 'حساب Anime3rb على الموقع',
+                ),
                 subtitle: Anime3rbProvider.originUrl,
                 onTap: () => launchUrl(
                   Anime3rbProvider.websiteUri('/user/profile'),
@@ -427,9 +553,11 @@ class Anime3rbAccountSection extends ConsumerWidget {
         }
 
         final counts = profile.counts;
-        final countsSummary =
-            'أشاهده ${counts.watching} · أنهيته ${counts.completed} · '
-            'لاحقًا ${counts.planToWatch} · تقييماتي ${counts.ratings}';
+        final countsSummary = appUsesEnglish(context)
+            ? 'Watching ${counts.watching} · Completed ${counts.completed} · '
+                  'Plan to watch ${counts.planToWatch} · Ratings ${counts.ratings}'
+            : 'أشاهده ${counts.watching} · أنهيته ${counts.completed} · '
+                  'لاحقًا ${counts.planToWatch} · تقييماتي ${counts.ratings}';
         return SettingsGroup(
           title: 'Anime3rb',
           children: [
@@ -437,7 +565,11 @@ class Anime3rbAccountSection extends ConsumerWidget {
               icon: Icons.account_circle_rounded,
               title: '${profile.displayName} (@${profile.userSlug})',
               subtitle: service.usingInMemorySessionFallback
-                  ? '$countsSummary (جلسة مؤقتة بالذاكرة)'
+                  ? appText(
+                      context,
+                      english: '$countsSummary (temporary session)',
+                      arabic: '$countsSummary (جلسة مؤقتة بالذاكرة)',
+                    )
                   : countsSummary,
               trailing: const Icon(Icons.refresh_rounded, size: 18),
               onTap: () async {
@@ -449,18 +581,44 @@ class Anime3rbAccountSection extends ConsumerWidget {
             ),
             SettingsTile(
               icon: Icons.notifications_outlined,
-              title: 'إشعارات Anime3rb',
+              title: appText(
+                context,
+                english: 'Anime3rb notifications',
+                arabic: 'إشعارات Anime3rb',
+              ),
               subtitle: profile.unreadNotifications > 0
-                  ? '${profile.unreadNotifications} إشعار غير مقروء'
-                  : 'عرض إشعارات الحساب',
+                  ? appText(
+                      context,
+                      english: 'Unread: ${profile.unreadNotifications}',
+                      arabic: '${profile.unreadNotifications} إشعار غير مقروء',
+                    )
+                  : appText(
+                      context,
+                      english: 'View account notifications',
+                      arabic: 'عرض إشعارات الحساب',
+                    ),
               onTap: () => _showNotificationsDialog(context, ref),
             ),
             SettingsTile(
               icon: Icons.sync_rounded,
-              title: 'مزامنة مكتبة وتقييمات Anime3rb',
+              title: appText(
+                context,
+                english: 'Sync Anime3rb library and ratings',
+                arabic: 'مزامنة مكتبة وتقييمات Anime3rb',
+              ),
               subtitle: profile.watchingProgress.isNotEmpty
-                  ? 'يشمل «أكمل المشاهدة» (${profile.watchingProgress.length})'
-                  : 'تحديث القوائم والتقييمات',
+                  ? appText(
+                      context,
+                      english:
+                          'Includes Continue watching (${profile.watchingProgress.length})',
+                      arabic:
+                          'يشمل «أكمل المشاهدة» (${profile.watchingProgress.length})',
+                    )
+                  : appText(
+                      context,
+                      english: 'Refresh lists and ratings',
+                      arabic: 'تحديث القوائم والتقييمات',
+                    ),
               onTap: () async {
                 await ref
                     .read(anime3rbLibraryServiceProvider)
@@ -468,27 +626,49 @@ class Anime3rbAccountSection extends ConsumerWidget {
                 if (!context.mounted) return;
                 ref
                     .read(notificationServiceProvider)
-                    .showSuccess('تمت مزامنة مكتبة Anime3rb.');
+                    .showSuccess(
+                      appText(
+                        context,
+                        english: 'Anime3rb library synced.',
+                        arabic: 'تمت مزامنة مكتبة Anime3rb.',
+                      ),
+                    );
               },
             ),
             SettingsTile(
               icon: Icons.edit_outlined,
-              title: 'تعديل الاسم والبريد في Anime3rb',
+              title: appText(
+                context,
+                english: 'Edit Anime3rb name and email',
+                arabic: 'تعديل الاسم والبريد في Anime3rb',
+              ),
               onTap: () => _showEditProfileDialog(context, ref, profile),
             ),
             SettingsTile(
               icon: Icons.password_rounded,
-              title: 'تغيير كلمة مرور Anime3rb',
+              title: appText(
+                context,
+                english: 'Change Anime3rb password',
+                arabic: 'تغيير كلمة مرور Anime3rb',
+              ),
               onTap: () => _showChangePasswordDialog(context, ref),
             ),
             SettingsTile(
               icon: Icons.devices_outlined,
-              title: 'إغلاق الجلسات الأخرى في Anime3rb',
+              title: appText(
+                context,
+                english: 'Sign out of other Anime3rb sessions',
+                arabic: 'إغلاق الجلسات الأخرى في Anime3rb',
+              ),
               onTap: () => _showLogoutOtherSessionsDialog(context, ref),
             ),
             SettingsTile(
               icon: Icons.bookmarks_outlined,
-              title: 'ملفي ومكتبتي على الموقع',
+              title: appText(
+                context,
+                english: 'My profile and library on the website',
+                arabic: 'ملفي ومكتبتي على الموقع',
+              ),
               onTap: () => launchUrl(
                 Anime3rbProvider.websiteUri(
                   '/titles/${profile.userSlug}/watching',
@@ -498,7 +678,11 @@ class Anime3rbAccountSection extends ConsumerWidget {
             ),
             SettingsTile(
               icon: Icons.logout_rounded,
-              title: 'تسجيل الخروج من Anime3rb',
+              title: appText(
+                context,
+                english: 'Sign out of Anime3rb',
+                arabic: 'تسجيل الخروج من Anime3rb',
+              ),
               onTap: () async {
                 final oldId = service.accountId;
                 await service.signOut();
@@ -540,7 +724,13 @@ class _Anime3rbNotificationsDialogState
   @override
   Widget build(BuildContext context) {
     return AlertDialog(
-      title: const Text('إشعارات Anime3rb'),
+      title: Text(
+        appText(
+          context,
+          english: 'Anime3rb notifications',
+          arabic: 'إشعارات Anime3rb',
+        ),
+      ),
       content: SizedBox(
         width: 420,
         child: FutureBuilder<List<Anime3rbNotificationItem>>(
@@ -553,11 +743,23 @@ class _Anime3rbNotificationsDialogState
               );
             }
             if (snapshot.hasError) {
-              return Text('تعذر تحميل الإشعارات: ${snapshot.error}');
+              return Text(
+                appText(
+                  context,
+                  english: 'Could not load notifications.',
+                  arabic: 'تعذر تحميل الإشعارات: ${snapshot.error}',
+                ),
+              );
             }
             final items = snapshot.data ?? const <Anime3rbNotificationItem>[];
             if (items.isEmpty) {
-              return const Text('لا توجد إشعارات حاليًا.');
+              return Text(
+                appText(
+                  context,
+                  english: 'No notifications.',
+                  arabic: 'لا توجد إشعارات حاليًا.',
+                ),
+              );
             }
             return ListView.separated(
               shrinkWrap: true,
@@ -599,11 +801,17 @@ class _Anime3rbNotificationsDialogState
             await widget.service.markNotificationsRead();
             if (mounted) Navigator.of(context).pop();
           },
-          child: const Text('تحديد الكل كمقروء'),
+          child: Text(
+            appText(
+              context,
+              english: 'Mark all as read',
+              arabic: 'تحديد الكل كمقروء',
+            ),
+          ),
         ),
         TextButton(
           onPressed: () => Navigator.of(context).pop(),
-          child: const Text('إغلاق'),
+          child: Text(appText(context, english: 'Close', arabic: 'إغلاق')),
         ),
       ],
     );

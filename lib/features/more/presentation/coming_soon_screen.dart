@@ -4,6 +4,9 @@ import 'dart:async';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
+
+import '../../../core/utils/localized_text.dart';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/account/account_providers.dart';
@@ -170,22 +173,36 @@ class _ComingSoonScreenState extends ConsumerState<ComingSoonScreen> {
     final hasError = _pager.error != null;
     final retry = _pager.offset == 0 ? _refresh : _loadNext;
     return CatalogPage(
-      title: 'القادم قريبًا',
+      title: appText(context, english: 'Coming soon', arabic: 'القادم قريبًا'),
       canPop: !embedded && Navigator.of(context).canPop(),
       onBack: () => Navigator.of(context).pop(),
       builder: (context, topInset) {
         final body = CatalogBody(
           topInset: topInset,
           isLoading: _pager.loading,
-          errorMessage: hasError ? 'تعذر تحميل الأعمال القادمة' : null,
+          errorMessage: hasError
+              ? appText(
+                  context,
+                  english: 'Could not load upcoming anime.',
+                  arabic: 'تعذر تحميل الأعمال القادمة',
+                )
+              : null,
           errorWidget: hasError && items.isEmpty
               ? CatalogFirstPageError(
-                  message: 'تعذر تحميل الأعمال القادمة',
+                  message: appText(
+                    context,
+                    english: 'Could not load upcoming anime.',
+                    arabic: 'تعذر تحميل الأعمال القادمة',
+                  ),
                   onRetry: retry,
                 )
               : null,
           onRetry: retry,
-          emptyMessage: 'لا توجد أعمال قادمة حاليًا',
+          emptyMessage: appText(
+            context,
+            english: 'No upcoming anime right now.',
+            arabic: 'لا توجد أعمال قادمة حاليًا',
+          ),
           emptyWidget:
               _pager.items.isEmpty &&
                   !_pager.loading &&
@@ -196,8 +213,12 @@ class _ComingSoonScreenState extends ConsumerState<ComingSoonScreen> {
                   child: TextButton.icon(
                     onPressed: _loadNext,
                     icon: const Icon(Icons.expand_more_rounded),
-                    label: const Text(
-                      'تحميل المزيد',
+                    label: Text(
+                      appText(
+                        context,
+                        english: 'Load more',
+                        arabic: 'تحميل المزيد',
+                      ),
                       textAlign: TextAlign.center,
                     ),
                   ),
@@ -219,8 +240,16 @@ class _ComingSoonScreenState extends ConsumerState<ComingSoonScreen> {
               : Center(
                   child: IconButton(
                     tooltip: _pager.error != null
-                        ? 'إعادة المحاولة'
-                        : 'تحميل المزيد',
+                        ? appText(
+                            context,
+                            english: 'Try again',
+                            arabic: 'إعادة المحاولة',
+                          )
+                        : appText(
+                            context,
+                            english: 'Load more',
+                            arabic: 'تحميل المزيد',
+                          ),
                     onPressed: _loadNext,
                     icon: Icon(
                       _pager.error != null
@@ -246,7 +275,11 @@ class _ComingSoonScreenState extends ConsumerState<ComingSoonScreen> {
             container: true,
             liveRegion: true,
             excludeSemantics: true,
-            label: 'جارٍ تحميل الأعمال القادمة',
+            label: appText(
+              context,
+              english: 'Loading upcoming anime',
+              arabic: 'جارٍ تحميل الأعمال القادمة',
+            ),
             child: body,
           );
         }
@@ -255,7 +288,11 @@ class _ComingSoonScreenState extends ConsumerState<ComingSoonScreen> {
             Expanded(child: body),
             if (_lastGoodItems != null && hasError)
               CatalogRecoveryNotice(
-                message: 'تعذر تحديث الأعمال القادمة، يتم عرض النتائج السابقة',
+                message: appText(
+                  context,
+                  english: 'Could not refresh upcoming anime. Showing previous results.',
+                  arabic: 'تعذر تحديث الأعمال القادمة، يتم عرض النتائج السابقة',
+                ),
                 onRetry: _refresh,
               ),
           ],

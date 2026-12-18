@@ -172,6 +172,37 @@ typedef _RowParts = ({Text message, Text time, CircleAvatar avatar, Card card});
 const _stockReplay = bool.fromEnvironment('AW_C19_NOTIFICATIONS_STOCK');
 
 void main() {
+  testWidgets('notification bell announces unread count in the chosen locale', (
+    tester,
+  ) async {
+    final service = _Service();
+    const screen = Scaffold(body: AccountNotificationsButton());
+    await tester.pumpWidget(
+      _app(service, home: screen, locale: const Locale('en')),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Notifications, 7 unread'), findsOneWidget);
+    expect(find.byTooltip('الإشعارات، 7 غير مشاهدة'), findsNothing);
+
+    await tester.pumpWidget(
+      _app(service, home: screen, locale: const Locale('ar')),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('الإشعارات، 7 غير مشاهدة'), findsOneWidget);
+    expect(find.byTooltip('Notifications, 7 unread'), findsNothing);
+
+    service.badge = 0;
+    ProviderScope.containerOf(
+      tester.element(find.byType(AccountNotificationsButton)),
+    ).invalidate(accountNotificationCountProvider);
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(
+      _app(service, home: screen, locale: const Locale('en')),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Notifications'), findsOneWidget);
+  });
+
   testWidgets(
     'notification status and actions switch languages without changing actor',
     (tester) async {

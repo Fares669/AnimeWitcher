@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:animewitcher/core/utils/localized_text.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:webview_cookie_manager_flutter/webview_cookie_manager.dart';
 import 'package:webview_flutter/webview_flutter.dart';
@@ -74,12 +75,13 @@ class WitanimeAuthWebViewScreen extends ConsumerStatefulWidget {
   static Future<WitanimeBrowserAuthResult?> open(
     BuildContext context, {
     required WitanimeAuthAction action,
-  }) => Navigator.of(context, rootNavigator: true).push<WitanimeBrowserAuthResult>(
-    MaterialPageRoute<WitanimeBrowserAuthResult>(
-      fullscreenDialog: true,
-      builder: (_) => WitanimeAuthWebViewScreen(action: action),
-    ),
-  );
+  }) => Navigator.of(context, rootNavigator: true)
+      .push<WitanimeBrowserAuthResult>(
+        MaterialPageRoute<WitanimeBrowserAuthResult>(
+          fullscreenDialog: true,
+          builder: (_) => WitanimeAuthWebViewScreen(action: action),
+        ),
+      );
 
   @override
   ConsumerState<WitanimeAuthWebViewScreen> createState() =>
@@ -98,9 +100,21 @@ class _WitanimeAuthWebViewScreenState
   Timer? _urlChangeTimer;
 
   String get _title => switch (widget.action) {
-    WitanimeAuthAction.signIn => 'تسجيل الدخول إلى Witanime',
-    WitanimeAuthAction.register => 'إنشاء حساب Witanime',
-    WitanimeAuthAction.forgotPassword => 'استعادة كلمة مرور Witanime',
+    WitanimeAuthAction.signIn => appText(
+      context,
+      english: 'Sign in to Witanime',
+      arabic: 'تسجيل الدخول إلى Witanime',
+    ),
+    WitanimeAuthAction.register => appText(
+      context,
+      english: 'Create a Witanime account',
+      arabic: 'إنشاء حساب Witanime',
+    ),
+    WitanimeAuthAction.forgotPassword => appText(
+      context,
+      english: 'Reset Witanime password',
+      arabic: 'استعادة كلمة مرور Witanime',
+    ),
   };
 
   @override
@@ -285,14 +299,18 @@ class _WitanimeAuthWebViewScreenState
     return Scaffold(
       appBar: AppBar(
         leading: IconButton(
-          tooltip: 'إغلاق',
+          tooltip: appText(context, english: 'Close', arabic: 'إغلاق'),
           icon: const Icon(Icons.close_rounded),
           onPressed: () => Navigator.of(context).pop(),
         ),
         title: Text(_title),
         actions: [
           IconButton(
-            tooltip: 'إعادة التحميل',
+            tooltip: appText(
+              context,
+              english: 'Reload',
+              arabic: 'إعادة التحميل',
+            ),
             icon: const Icon(Icons.refresh_rounded),
             onPressed: () => _controller.reload(),
           ),
@@ -317,8 +335,11 @@ class _WitanimeAuthWebViewScreenState
                   elevation: 4,
                   color: colors.surfaceContainerHighest,
                   borderRadius: BorderRadius.circular(12),
-                  child: const Padding(
-                    padding: EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 12,
+                    ),
                     child: Row(
                       children: [
                         SizedBox.square(
@@ -328,7 +349,11 @@ class _WitanimeAuthWebViewScreenState
                         SizedBox(width: 12),
                         Expanded(
                           child: Text(
-                            'جارٍ ربط جلسة Witanime تلقائيًا...',
+                            appText(
+                              context,
+                              english: 'Linking your Witanime account…',
+                              arabic: 'جارٍ ربط جلسة Witanime تلقائيًا...',
+                            ),
                             style: TextStyle(fontWeight: FontWeight.w600),
                           ),
                         ),

@@ -4,6 +4,9 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
+
+import '../../../core/utils/localized_text.dart';
+
 import 'package:animewitcher/shared/widgets/mouse_drag_refresh_indicator.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:animewitcher/shared/widgets/underline_segment_tabs.dart';
@@ -164,10 +167,16 @@ class _GlobalStatisticsScreenState extends ConsumerState<GlobalStatisticsScreen>
 
     return buildMoreCatalogTabs(
       context,
-      title: 'الإحصائيات العالمية',
+      title: appText(
+        context,
+        english: 'Global rankings',
+        arabic: 'الإحصائيات العالمية',
+      ),
       controller: _tabController,
       tabLabels: AnimeWitcherGlobalRanking.values.map(
-        (ranking) => ranking.arabicTitle,
+        (ranking) => appUsesEnglish(context)
+            ? ranking.englishTitle
+            : ranking.arabicTitle,
       ),
       tabChildren: () => [
         for (
@@ -465,15 +474,28 @@ class _RankingPageState extends State<_RankingPage>
             liveRegion: true,
             excludeSemantics: true,
             label: _initialLoading
-                ? 'جارٍ تحميل ${widget.ranking.arabicTitle}'
-                : 'جارٍ تحميل المزيد من ${widget.ranking.arabicTitle}',
+                ? appText(
+                    context,
+                    english: 'Loading ${widget.ranking.englishTitle}',
+                    arabic: 'جارٍ تحميل ${widget.ranking.arabicTitle}',
+                  )
+                : appText(
+                    context,
+                    english: 'Loading more from ${widget.ranking.englishTitle}',
+                    arabic:
+                        'جارٍ تحميل المزيد من ${widget.ranking.arabicTitle}',
+                  ),
             child: const AnimeCatalogShimmer(),
           ),
         );
       }
       if (_initialError != null || _loadMoreError != null) {
         return CatalogFirstPageError(
-          message: 'تعذر تحميل هذا التصنيف',
+          message: appText(
+            context,
+            english: 'Could not load this ranking.',
+            arabic: 'تعذر تحميل هذا التصنيف',
+          ),
           onRetry: _initialError != null ? _loadInitial : _loadMore,
         );
       }
@@ -489,13 +511,21 @@ class _RankingPageState extends State<_RankingPage>
                     ? TextButton.icon(
                         onPressed: _loadMore,
                         icon: const Icon(Icons.expand_more_rounded),
-                        label: const Text(
-                          'تحميل المزيد',
+                        label: Text(
+                          appText(
+                            context,
+                            english: 'Load more',
+                            arabic: 'تحميل المزيد',
+                          ),
                           textAlign: TextAlign.center,
                         ),
                       )
-                    : const Text(
-                        'لا توجد نتائج في هذا التصنيف حاليًا',
+                    : Text(
+                        appText(
+                          context,
+                          english: 'No results in this ranking right now.',
+                          arabic: 'لا توجد نتائج في هذا التصنيف حاليًا',
+                        ),
                         textAlign: TextAlign.center,
                       ),
               ),
@@ -522,7 +552,12 @@ class _RankingPageState extends State<_RankingPage>
         ),
         if (_initialError != null)
           CatalogRecoveryNotice(
-            message: 'تعذر تحديث التصنيف، يتم عرض النتائج السابقة',
+            message: appText(
+              context,
+              english:
+                  'Could not refresh this ranking. Showing previous results.',
+              arabic: 'تعذر تحديث التصنيف، يتم عرض النتائج السابقة',
+            ),
             onRetry: _loadInitial,
           ),
       ],
@@ -598,7 +633,13 @@ class _RankingGrid extends StatelessWidget {
                           container: true,
                           liveRegion: true,
                           excludeSemantics: true,
-                          label: 'جارٍ تحميل المزيد من ${ranking.arabicTitle}',
+                          label: appText(
+                            context,
+                            english:
+                                'Loading more from ${ranking.englishTitle}',
+                            arabic:
+                                'جارٍ تحميل المزيد من ${ranking.arabicTitle}',
+                          ),
                           child: shimmer,
                         )
                       : shimmer,
@@ -613,7 +654,17 @@ class _RankingGrid extends StatelessWidget {
                         : Icons.expand_more_rounded,
                   ),
                   label: Text(
-                    loadMoreError ? 'إعادة المحاولة' : 'تحميل المزيد',
+                    loadMoreError
+                        ? appText(
+                            context,
+                            english: 'Try again',
+                            arabic: 'إعادة المحاولة',
+                          )
+                        : appText(
+                            context,
+                            english: 'Load more',
+                            arabic: 'تحميل المزيد',
+                          ),
                     textAlign: TextAlign.center,
                   ),
                 ),

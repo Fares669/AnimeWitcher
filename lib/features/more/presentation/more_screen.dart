@@ -57,7 +57,7 @@ class MoreScreen extends ConsumerWidget {
         usableWidth >= twoPaneMinimumWidth &&
         size.height >= twoPaneMinimumShortestSide;
     final headerTop = appPageAdaptiveHeaderContentTopInset(context);
-    final pageTitle = 'المزيد';
+    final pageTitle = appText(context, english: 'More', arabic: 'المزيد');
     if (twoPane) {
       return Scaffold(
         extendBodyBehindAppBar: true,
@@ -78,7 +78,11 @@ class MoreScreen extends ConsumerWidget {
                 items: <MoreDestination>[
                   MoreDestination(
                     icon: Icons.person_rounded,
-                    label: 'الحساب',
+                    label: appText(
+                      context,
+                      english: 'Account',
+                      arabic: 'الحساب',
+                    ),
                     builder: (_) => const AnimeWitcherAccountScreen(),
                   ),
                 ],
@@ -93,17 +97,29 @@ class MoreScreen extends ConsumerWidget {
                   ),
                   MoreDestination(
                     icon: Icons.upcoming_rounded,
-                    label: 'القادم قريبًا',
+                    label: appText(
+                      context,
+                      english: 'Coming soon',
+                      arabic: 'القادم قريبًا',
+                    ),
                     builder: (_) => const ComingSoonScreen(),
                   ),
                   MoreDestination(
                     icon: Icons.query_stats_rounded,
-                    label: 'الإحصائيات العالمية',
+                    label: appText(
+                      context,
+                      english: 'Global rankings',
+                      arabic: 'الإحصائيات العالمية',
+                    ),
                     builder: (_) => const GlobalStatisticsScreen(),
                   ),
                   MoreDestination(
                     icon: Icons.calendar_month_rounded,
-                    label: 'المواسم',
+                    label: appText(
+                      context,
+                      english: 'Seasons',
+                      arabic: 'المواسم',
+                    ),
                     builder: (_) => const SeasonsScreen(),
                   ),
                   MoreDestination(
@@ -126,7 +142,11 @@ class MoreScreen extends ConsumerWidget {
                 items: [
                   MoreDestination(
                     icon: Icons.support_agent_rounded,
-                    label: 'الحساب والدعم على الموقع',
+                    label: appText(
+                      context,
+                      english: 'Account and support on the website',
+                      arabic: 'الحساب والدعم على الموقع',
+                    ),
                     builder: (_) => const WitanimeWebsiteScreen(),
                   ),
                 ],
@@ -201,13 +221,33 @@ class MoreScreen extends ConsumerWidget {
                           color: theme.colorScheme.onPrimaryContainer,
                         ),
                       ),
-                title: account.name ?? 'تسجيل الدخول أو إنشاء حساب',
+                title:
+                    account.name ??
+                    appText(
+                      context,
+                      english: 'Sign in or create an account',
+                      arabic: 'تسجيل الدخول أو إنشاء حساب',
+                    ),
                 subtitle: account.loading
-                    ? 'جارٍ التحقق من الحساب...'
+                    ? appText(
+                        context,
+                        english: 'Checking your account…',
+                        arabic: 'جارٍ التحقق من الحساب...',
+                      )
                     : !signedIn
-                    ? 'مزامنة القوائم والحلقات المشاهدة '
-                          'وتقدم التشغيل'
-                    : account.email ?? 'المزامنة مفعلة',
+                    ? appText(
+                        context,
+                        english: 'Sync your lists, watched episodes, and playback progress',
+                        arabic:
+                            'مزامنة القوائم والحلقات المشاهدة '
+                            'وتقدم التشغيل',
+                      )
+                    : account.email ??
+                          appText(
+                            context,
+                            english: 'Sync is on',
+                            arabic: 'المزامنة مفعلة',
+                          ),
                 subtitleDirection: account.email == null
                     ? null
                     : TextDirection.ltr,
@@ -239,8 +279,17 @@ class MoreScreen extends ConsumerWidget {
               ),
               _MoreTile(
                 icon: Icons.upcoming_rounded,
-                title: 'القادم قريبًا',
-                subtitle: 'أنميات لم يتم بثها بعد حسب بيانات $catalogLabel',
+                title: appText(
+                  context,
+                  english: 'Coming soon',
+                  arabic: 'القادم قريبًا',
+                ),
+                subtitle: appText(
+                  context,
+                  english:
+                      'Anime that has not aired yet, according to $catalogLabel',
+                  arabic: 'أنميات لم يتم بثها بعد حسب بيانات $catalogLabel',
+                ),
                 onTap: () => Navigator.of(context, rootNavigator: true).push(
                   MaterialPageRoute<void>(
                     builder: (_) => const ComingSoonScreen(),
@@ -249,8 +298,16 @@ class MoreScreen extends ConsumerWidget {
               ),
               _MoreTile(
                 icon: Icons.query_stats_rounded,
-                title: 'الإحصائيات العالمية',
-                subtitle: 'إحصائيات المشاهدات والحلقات والأفلام',
+                title: appText(
+                  context,
+                  english: 'Global rankings',
+                  arabic: 'الإحصائيات العالمية',
+                ),
+                subtitle: appText(
+                  context,
+                  english: 'Rankings for anime series, movies, and more',
+                  arabic: 'إحصائيات المشاهدات والحلقات والأفلام',
+                ),
                 onTap: () => Navigator.of(context, rootNavigator: true).push(
                   MaterialPageRoute<void>(
                     builder: (_) => const GlobalStatisticsScreen(),
@@ -259,8 +316,12 @@ class MoreScreen extends ConsumerWidget {
               ),
               _MoreTile(
                 icon: Icons.calendar_month_rounded,
-                title: 'المواسم',
-                subtitle: 'الموسم السابق والحالي والقادم وجميع المواسم',
+                title: appText(context, english: 'Seasons', arabic: 'المواسم'),
+                subtitle: appText(
+                  context,
+                  english: 'Browse previous, current, upcoming, and archived seasons',
+                  arabic: 'الموسم السابق والحالي والقادم وجميع المواسم',
+                ),
                 onTap: () => Navigator.of(context, rootNavigator: true).push(
                   MaterialPageRoute<void>(
                     builder: (_) => const SeasonsScreen(),
@@ -288,8 +349,16 @@ class MoreScreen extends ConsumerWidget {
             children: [
               _MoreTile(
                 icon: Icons.settings_rounded,
-                title: 'الإعدادات',
-                subtitle: 'إعدادات التطبيق والمشغل',
+                title: appText(
+                  context,
+                  english: 'Settings',
+                  arabic: 'الإعدادات',
+                ),
+                subtitle: appText(
+                  context,
+                  english: 'App and player settings',
+                  arabic: 'إعدادات التطبيق والمشغل',
+                ),
                 onTap: () => Navigator.of(context, rootNavigator: true).push(
                   MaterialPageRoute<void>(
                     builder: (_) => const SettingsScreen(),
@@ -299,7 +368,11 @@ class MoreScreen extends ConsumerWidget {
               _MoreTile(
                 icon: Icons.support_agent_rounded,
                 title: 'Witanime',
-                subtitle: 'الحساب والدعم على الموقع',
+                subtitle: appText(
+                  context,
+                  english: 'Account and support on the website',
+                  arabic: 'الحساب والدعم على الموقع',
+                ),
                 onTap: () => Navigator.of(context, rootNavigator: true).push(
                   MaterialPageRoute<void>(
                     builder: (_) => const WitanimeWebsiteScreen(),

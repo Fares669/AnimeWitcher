@@ -27,7 +27,11 @@ class RecentWatchedScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     final embedded = MorePaneScope.of(context);
     return CatalogPage(
-      title: 'آخر المشاهدات',
+      title: appText(
+        context,
+        english: 'Watch history',
+        arabic: 'آخر المشاهدات',
+      ),
       canPop: !embedded && Navigator.of(context).canPop(),
       onBack: () => Navigator.of(context).maybePop(),
       builder: (context, topInset) => RecentWatchedBody(topPadding: topInset),
@@ -55,8 +59,7 @@ _HistoryOwner _historyOwner(WidgetRef ref) {
 /// This coordinator belongs to a single Library route, never a global cache.
 class RecentHistorySync {
   final Map<LibraryMediaKind?, ({_HistoryOwner owner, Future<void> task})>
-  _running =
-      <LibraryMediaKind?, ({_HistoryOwner owner, Future<void> task})>{};
+  _running = <LibraryMediaKind?, ({_HistoryOwner owner, Future<void> task})>{};
 
   Future<void> warm(
     WidgetRef ref, {
@@ -67,15 +70,16 @@ class RecentHistorySync {
     final pending = _running[mediaKind];
     if (pending != null && pending.owner == owner) return pending.task;
     late final Future<void> task;
-    task = Future<void>.sync(
-      mediaKind == LibraryMediaKind.manga
-          ? owner.history.refreshMangaFromServer
-          : owner.history.refreshFromServer,
-    ).whenComplete(() {
-      if (identical(_running[mediaKind]?.task, task)) {
-        _running.remove(mediaKind);
-      }
-    });
+    task =
+        Future<void>.sync(
+          mediaKind == LibraryMediaKind.manga
+              ? owner.history.refreshMangaFromServer
+              : owner.history.refreshFromServer,
+        ).whenComplete(() {
+          if (identical(_running[mediaKind]?.task, task)) {
+            _running.remove(mediaKind);
+          }
+        });
     _running[mediaKind] = (owner: owner, task: task);
     return task;
   }
@@ -131,7 +135,7 @@ class _RecentWatchedBodyState extends ConsumerState<RecentWatchedBody> {
 
   bool get _isManga => widget.mediaKind == LibraryMediaKind.manga;
 
-  String get _sectionTitle => _isManga ? 'آخر القراءة' : 'آخر المشاهدات';
+  String get _arabicSectionTitle => _isManga ? 'آخر القراءة' : 'آخر المشاهدات';
 
   bool get _foreground =>
       mounted && widget.isActive && libraryControlsActive(context);
@@ -216,7 +220,14 @@ class _RecentWatchedBodyState extends ConsumerState<RecentWatchedBody> {
         ref
             .read(notificationServiceProvider)
             .showError(
-              'تعذّر تحديث $_sectionTitle. السجل المحفوظ لا يزال متاحًا.',
+              appText(
+                context,
+                english: _isManga
+                    ? 'Could not refresh reading history. Your saved history is still available.'
+                    : 'Could not refresh watch history. Your saved history is still available.',
+                arabic:
+                    'تعذّر تحديث $_arabicSectionTitle. السجل المحفوظ لا يزال متاحًا.',
+              ),
             );
       }
     } finally {
@@ -294,7 +305,7 @@ class _RecentWatchedBodyState extends ConsumerState<RecentWatchedBody> {
       scopeLabel: appText(
         context,
         english: _isManga ? 'Recently read' : 'Recently watched',
-        arabic: _sectionTitle,
+        arabic: _arabicSectionTitle,
       ),
       isActive: widget.isActive,
       captureOwner: (bulk) => bulk.captureOwner(),
@@ -381,11 +392,27 @@ class _EmptyRecentWatched extends StatelessWidget {
               child: Text(
                 retry == null
                     ? (isManga
-                          ? 'لا توجد قراءات حتى الآن'
-                          : 'لا توجد مشاهدات حتى الآن')
+                          ? appText(
+                              context,
+                              english: 'No reading history yet',
+                              arabic: 'لا توجد قراءات حتى الآن',
+                            )
+                          : appText(
+                              context,
+                              english: 'No watch history yet',
+                              arabic: 'لا توجد مشاهدات حتى الآن',
+                            ))
                     : (isManga
-                          ? 'تعذّر تحميل آخر القراءة'
-                          : 'تعذّر تحميل آخر المشاهدات'),
+                          ? appText(
+                              context,
+                              english: 'Could not load reading history',
+                              arabic: 'تعذّر تحميل آخر القراءة',
+                            )
+                          : appText(
+                              context,
+                              english: 'Could not load watch history',
+                              arabic: 'تعذّر تحميل آخر المشاهدات',
+                            )),
                 style: Theme.of(context).textTheme.titleMedium,
                 textAlign: TextAlign.center,
               ),
@@ -395,7 +422,13 @@ class _EmptyRecentWatched extends StatelessWidget {
               FilledButton.tonalIcon(
                 onPressed: retry,
                 icon: const Icon(Icons.refresh_rounded),
-                label: const Text('إعادة المحاولة'),
+                label: Text(
+                  appText(
+                    context,
+                    english: 'Try again',
+                    arabic: 'إعادة المحاولة',
+                  ),
+                ),
               ),
             ],
           ],
