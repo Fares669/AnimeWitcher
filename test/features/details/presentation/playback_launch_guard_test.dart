@@ -19,9 +19,13 @@ import 'package:animewitcher/features/details/presentation/playback_launcher.dar
 import 'package:animewitcher/features/details/presentation/widgets/episode_action_chip.dart';
 import 'package:animewitcher/features/library/presentation/history_provider.dart';
 import 'package:animewitcher/features/home/presentation/widgets/continue_watching_card.dart';
+import 'package:animewitcher/core/services/download_v2/download_v2_identity.dart';
 import 'package:animewitcher/core/services/download_v2/download_v2_models.dart';
+import 'package:animewitcher/core/services/download_v2/download_v2_provider.dart';
+import 'package:animewitcher/core/services/download_v2/logical_download_store_v2.dart';
 import 'package:animewitcher/features/library/presentation/downloads_provider.dart';
 import 'package:animewitcher/features/library/presentation/download_progress_v2_provider.dart';
+import 'package:animewitcher/features/library/presentation/downloads_screen.dart';
 import 'package:animewitcher/features/library/presentation/widgets/downloads_tab.dart';
 import 'package:animewitcher/features/library/presentation/widgets/completed_download_episode_card.dart';
 import 'package:animewitcher/features/settings/presentation/general_settings_provider.dart';
@@ -242,6 +246,7 @@ class _Harness {
     Future<List<DownloadItem>>? pendingRows,
     bool requireEpisode = false,
     String? requireArchiveLookup,
+    LogicalDownloadStoreV2? archiveStore,
     AnimeWitcherProvider? provider,
     bool auto = true,
     bool tv = false,
@@ -262,7 +267,10 @@ class _Harness {
           ref.onDispose(notifications.clearToasts);
           return notifications;
         }),
-        downloadedFilesProvider.overrideWith(() => files),
+        if (archiveStore == null)
+          downloadedFilesProvider.overrideWith(() => files)
+        else
+          logicalDownloadStoreV2Provider.overrideWithValue(archiveStore),
         detailsControllerProvider(_item.url).overrideWith(_Details.new),
         downloadsProvider.overrideWith(
           () => _Downloads(pendingRows ?? Future.value(rows ?? const [])),
@@ -313,13 +321,16 @@ class _Harness {
   late BuildContext origin;
   PlayerRouteExtra? opened;
 
-  Future<void> mount(WidgetTester tester) async {
+  Future<void> mount(
+    WidgetTester tester, {
+    Locale locale = const Locale('ar'),
+  }) async {
     await tester.pumpWidget(
       UncontrolledProviderScope(
         container: container,
         child: MaterialApp.router(
           routerConfig: router,
-          locale: const Locale('ar'),
+          locale: locale,
           localizationsDelegates: AppLocalizations.localizationsDelegates,
           supportedLocales: AppLocalizations.supportedLocales,
         ),
@@ -1370,8 +1381,182 @@ void main() {
     return app;
   }
 
+  for (final (fault, language) in [
+    ('size mismatch', 'ar'),
+    ('missing file', 'en'),
+    ('unmatched durable record', 'en'),
+  ]) {
+    testWidgets(
+      'Completed keeps the selected record after a local $fault and retries',
+      (t) async {
+        final root = (await t.runAsync(
+          () => Directory.systemTemp.createTemp('aw-archive-real-integrity-'),
+        ))!;
+        final previousPaths = PathProviderPlatform.instance;
+        PathProviderPlatform.instance = _Paths(root.path);
+        final file = File('${root.path}/episode.mp4');
+        const validBytes = <int>[
+          0,
+          0,
+          0,
+          12,
+          102,
+          116,
+          121,
+          112,
+          105,
+          115,
+          111,
+          109,
+        ];
+        final sourceEpisode = _episode(1).copyWith(season: 2);
+        const tracking = 'episode://saved-origin-key';
+        final logical = logicalDownloadIdFor(
+          animeId: _item.url,
+          episodeKey: tracking,
+          variantKey: 'fixture',
+        );
+        final record = LogicalDownloadRecordV2(
+          schemaVersion: kLogicalDownloadSchemaVersionV2,
+          logicalId: logical,
+          mediaId: _item.url,
+          unitKey: tracking,
+          variantKey: 'fixture',
+          generation: 1,
+          taskId: taskIdForGeneration(logical, 1),
+          intent: DownloadUserIntent.active,
+          destinationPath: file.path,
+          sourceDescriptor: const {},
+          updatedAtMillis: 1,
+          expectedBytes: validBytes.length,
+          completedAtMillis: 1,
+        );
+        final store = InMemoryLogicalDownloadStoreV2();
+        await t.runAsync(() async {
+          await file.writeAsBytes(validBytes);
+          await store.put(record);
+        });
+        final row = DownloadItem(
+          task: DownloadTask(
+            taskId: record.taskId,
+            url: 'https://downloads.invalid/fixture.mp4',
+          ),
+          status: TaskStatus.complete,
+          progress: 1,
+          item: _item,
+          episode: sourceEpisode,
+          timestamp: 1,
+          logicalId: logical.value,
+          trackingUrl: tracking,
+          destinationPath: file.path,
+        );
+        final app = _Harness(
+          rows: [row],
+          archiveStore: store,
+          home: const DownloadsScreen(),
+        );
+        try {
+          t.view.physicalSize = const Size(430, 940);
+          t.view.devicePixelRatio = 1;
+          addTearDown(t.view.reset);
+          await app.mount(t, locale: Locale(language));
+          final l10n = AppLocalizations.of(
+            t.element(find.byType(DownloadsScreen)),
+          )!;
+          await t.tap(find.text(l10n.downloadsTabCompleted).hitTestable());
+          await t.pumpAndSettle();
+          await t.tap(find.text('Saved show').hitTestable());
+          await t.pumpAndSettle();
+          final surface = _downloadPlaybackSurface(row.id);
+          expect(surface.hitTestable(), findsOneWidget);
+          // Change the file or metadata after the UI has published Complete.
+          final changedBytes = validBytes.take(8).toList();
+          switch (fault) {
+            case 'size mismatch':
+              await t.runAsync(() => file.writeAsBytes(changedBytes));
+            case 'missing file':
+              await t.runAsync(file.delete);
+            case 'unmatched durable record':
+              await store.remove(logical);
+          }
+          await t.tap(surface.hitTestable());
+          await pumpUntil(
+            t,
+            () => app.notifications.messages.isNotEmpty,
+            'unplayable archive feedback',
+          );
+          final downloads =
+              app.container.read(downloadsProvider.notifier) as _Downloads;
+          final contents = await t.runAsync(() async {
+            return await file.exists() ? await file.readAsBytes() : null;
+          });
+          debugPrint(
+            'C22_ARCHIVE_OPEN $fault bytes=${contents?.length} '
+            'removals=${downloads.removedIds.length} launches=${app.pushes.count} '
+            'message=${app.notifications.messages.single}',
+          );
+          expect(contents, switch (fault) {
+            'size mismatch' => changedBytes,
+            'missing file' => isNull,
+            _ => validBytes,
+          });
+          expect(downloads.removedIds, isEmpty);
+          expect(app.pushes.count, 0);
+          expect(app.watchHistory.calls, 0);
+          expect(app.notifications.messages, [
+            language == 'en'
+                ? 'Could not open the saved file. Try again.'
+                : 'تعذّر فتح الملف المحفوظ. حاول مجددًا.',
+          ]);
+          expect(surface.hitTestable(), findsOneWidget);
+          expect(
+            (await store.get(logical))?.toJson(),
+            fault == 'unmatched durable record' ? isNull : record.toJson(),
+          );
+
+          await t.runAsync(() async {
+            await file.writeAsBytes(validBytes);
+            await store.put(record);
+          });
+          await t.tap(surface.hitTestable());
+          await pumpUntil(
+            t,
+            () => app.opened != null,
+            'same archived file retry',
+          );
+          expect(app.pushes.count, 1);
+          expect(Uri.parse(app.opened!.videoUrl).toFilePath(), file.path);
+          expect(app.opened?.episode?.season, 2);
+          expect(app.opened?.progressUrl, sourceEpisode.url);
+          expect(app.watchHistory.calls, 1);
+          expect(downloads.removedIds, isEmpty);
+          expect(t.takeException(), isNull);
+          app.router.pop();
+          await t.pumpAndSettle();
+
+          if (fault == 'missing file') {
+            // Explicit deletion still confirms and reaches the exact row.
+            await t.tap(find.byTooltip('Delete episode').hitTestable());
+            await t.pumpAndSettle();
+            expect(downloads.removedIds, isEmpty);
+            await t.tap(
+              find.widgetWithText(FilledButton, l10n.delete).hitTestable(),
+            );
+            await t.pumpAndSettle();
+            expect(downloads.removedIds, [row.id]);
+          }
+        } finally {
+          await app.dispose(t);
+          await t.pump(const Duration(seconds: 10));
+          PathProviderPlatform.instance = previousPaths;
+          await t.runAsync(() => root.delete(recursive: true));
+        }
+      },
+    );
+  }
+
   testWidgets(
-    'UI679 choosing a missing archived file explains and removes only its fake record',
+    'UI679 an unresolved archive lookup reports failure and keeps both records',
     (t) async {
       final app = await mountArchiveFiles(t, Future.value(null));
       await t.tap(_downloadPlaybackSurface('missing-saved-item'));
@@ -1380,11 +1565,12 @@ void main() {
           app.container.read(downloadsProvider.notifier) as _Downloads;
       expect(app.pushes.count, 0);
       expect(app.files.calls, 1);
-      expect(downloads.removedIds, ['missing-saved-item']);
+      expect(downloads.removedIds, isEmpty);
       expect(
         app.notifications.messages.single,
-        'الملف غير موجود على القرص. جارٍ إزالة السجل.',
+        'تعذّر فتح الملف المحفوظ. حاول مجددًا.',
       );
+      expect(_downloadPlaybackSurface('missing-saved-item'), findsOneWidget);
       expect(_downloadPlaybackSurface('separate-saved-item'), findsOneWidget);
       await app.dispose(t);
     },

@@ -2066,8 +2066,20 @@ class _ArchiveDownloadRow extends ConsumerStatefulWidget {
   }
 
   Future<void> _openVideo(BuildContext context, WidgetRef ref) async {
-    final l10n = AppLocalizations.of(context)!;
     final origin = ModalRoute.of(context);
+    void showOpenFailure() {
+      if (!_canShowDownloadFeedback(context, origin)) return;
+      ref
+          .read(notificationServiceProvider)
+          .showError(
+            appText(
+              context,
+              english: 'Could not open the saved file. Try again.',
+              arabic: 'تعذّر فتح الملف المحفوظ. حاول مجددًا.',
+            ),
+          );
+    }
+
     try {
       await ref
           .read(playbackLauncherProvider)
@@ -2081,21 +2093,12 @@ class _ArchiveDownloadRow extends ConsumerStatefulWidget {
             ),
             episode: item.episode,
             resolveUrl: () => _resolveArchivedVideo(ref),
-            onMissingFile: () =>
-                _removeMissingDownload(context, ref, item, l10n),
+            // A null lookup can mean invalid or unavailable bytes, not a
+            // missing file. Opening never authorizes archive removal.
+            onMissingFile: () async => showOpenFailure(),
           );
     } catch (_) {
-      if (_canShowDownloadFeedback(context, origin)) {
-        ref
-            .read(notificationServiceProvider)
-            .showError(
-              appText(
-                context,
-                english: 'Could not open the saved file. Try again.',
-                arabic: 'تعذّر فتح الملف المحفوظ. حاول مجددًا.',
-              ),
-            );
-      }
+      showOpenFailure();
     }
   }
 
