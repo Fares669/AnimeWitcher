@@ -40,6 +40,7 @@ import 'package:cached_network_image/cached_network_image.dart';
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -1636,6 +1637,55 @@ void main() {
     expect(initial, [first]);
     expect(scope.read(details).chapters.requireValue, [replacement]);
     expect(source.chaptersCalls, 2);
+  });
+
+  testWidgets('Arabic manga synopsis reveals its clipped text at large sizes', (
+    tester,
+  ) async {
+    _usePhoneWindow(tester);
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    const story = 'رحلة إلى مدن الساحل.\nعودة إلى بيت قديم.\nسر بين الأصدقاء.';
+    final source = _MangaProvider()..description = story;
+    await tester.pumpWidget(_app(source));
+    await _pumpUntil(tester, () => source.detailsFinished);
+    await tester.pumpAndSettle();
+
+    final screen = tester.element(find.byType(MangaDetailsScreen));
+    final paragraph = find.descendant(
+      of: find.text(story),
+      matching: find.byType(RichText),
+    );
+    bool clipped() =>
+        tester.renderObject<RenderParagraph>(paragraph).didExceedMaxLines;
+    final more = find.text('عرض المزيد');
+    final less = find.text('عرض أقل');
+    expect(clipped(), isFalse);
+    expect(more, findsNothing);
+
+    tester.platformDispatcher.textScaleFactorTestValue = 2;
+    await tester.pumpAndSettle();
+    expect(clipped(), isTrue);
+    expect(more, findsOneWidget);
+    await tester.ensureVisible(more);
+    await tester.pumpAndSettle();
+    await tester.tap(more);
+    await tester.pumpAndSettle();
+    expect(clipped(), isFalse);
+    expect(less, findsOneWidget);
+
+    await tester.ensureVisible(less);
+    await tester.pumpAndSettle();
+    await tester.tap(less);
+    await tester.pumpAndSettle();
+    expect(clipped(), isTrue);
+    tester.platformDispatcher.textScaleFactorTestValue = 1;
+    await tester.pumpAndSettle();
+    expect(clipped(), isFalse);
+    expect(more, findsNothing);
+    expect(tester.element(find.byType(MangaDetailsScreen)), same(screen));
+    expect(source.detailsCalls, 1);
+    expect(source.chaptersCalls, 0);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('Manga Details reuses civil date labels for mounted revisions', (

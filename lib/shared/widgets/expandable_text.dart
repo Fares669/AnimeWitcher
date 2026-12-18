@@ -31,41 +31,51 @@ class _ExpandableTextState extends State<ExpandableText> {
 
   void _toggle() => setState(() => _isExpanded = !_isExpanded);
 
-  // Cached `TextPainter.didExceedMaxLines` result. Recomputed only when the
-  // input that affects it (text, maxLines, style, max width) actually
-  // changes — not on every parent rebuild. Without this, scrolling /
-  // theming / locale change can re-run a full TextPainter.layout() for
-  // multi-hundred-character synopses every frame.
+  // Keep the overflow probe cached: the story does not need to be laid
+  // out again on every parent rebuild. The key must match the text's actual
+  // layout inputs, including accessibility settings inherited by Text.
   bool _didExceedMaxLines = false;
   String? _cachedText;
   int? _cachedMaxLines;
   double? _cachedMaxWidth;
   TextStyle? _cachedStyle;
   TextDirection? _cachedTextDirection;
+  TextScaler? _cachedTextScaler;
+  Locale? _cachedLocale;
 
   bool _recomputeIfNeeded(
-    BoxConstraints constraints,
-    TextDirection textDirection,
-  ) {
+    BoxConstraints constraints, {
+    required TextDirection textDirection,
+    required TextScaler textScaler,
+    required TextStyle style,
+    required Locale? locale,
+  }) {
     if (_cachedText == widget.text &&
         _cachedMaxLines == widget.maxLines &&
         _cachedMaxWidth == constraints.maxWidth &&
-        _cachedStyle == widget.style &&
-        _cachedTextDirection == textDirection) {
+        _cachedStyle == style &&
+        _cachedTextDirection == textDirection &&
+        _cachedTextScaler == textScaler &&
+        _cachedLocale == locale) {
       return _didExceedMaxLines;
     }
     final textPainter = TextPainter(
-      text: TextSpan(text: widget.text, style: widget.style),
+      text: TextSpan(text: widget.text, style: style),
       maxLines: widget.maxLines,
+      ellipsis: '…',
       textDirection: textDirection,
+      textScaler: textScaler,
+      locale: locale,
     )..layout(maxWidth: constraints.maxWidth);
     _didExceedMaxLines = textPainter.didExceedMaxLines;
     textPainter.dispose();
     _cachedText = widget.text;
     _cachedMaxLines = widget.maxLines;
     _cachedMaxWidth = constraints.maxWidth;
-    _cachedStyle = widget.style;
+    _cachedStyle = style;
     _cachedTextDirection = textDirection;
+    _cachedTextScaler = textScaler;
+    _cachedLocale = locale;
     return _didExceedMaxLines;
   }
 
@@ -74,10 +84,30 @@ class _ExpandableTextState extends State<ExpandableText> {
     final colorScheme = Theme.of(context).colorScheme;
     final l10n = AppLocalizations.of(context)!;
     final textDirection = Directionality.of(context);
+    final locale = Localizations.maybeLocaleOf(context);
+    final textScaler = MediaQuery.textScalerOf(context);
+    final inheritedStyle = DefaultTextStyle.of(context).style
+        .merge(widget.style);
+    final bold = MediaQuery.boldTextOf(context);
+    final letterSpacing = MediaQuery.maybeLetterSpacingOverrideOf(context);
+    final wordSpacing = MediaQuery.maybeWordSpacingOverrideOf(context);
+    final measuringStyle = bold || letterSpacing != null || wordSpacing != null
+        ? inheritedStyle.copyWith(
+            fontWeight: bold ? FontWeight.bold : null,
+            letterSpacing: letterSpacing,
+            wordSpacing: wordSpacing,
+          )
+        : inheritedStyle;
 
     return LayoutBuilder(
       builder: (context, constraints) {
-        final isTruncated = _recomputeIfNeeded(constraints, textDirection);
+        final isTruncated = _recomputeIfNeeded(
+          constraints,
+          textDirection: textDirection,
+          textScaler: textScaler,
+          style: measuringStyle,
+          locale: locale,
+        );
 
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,

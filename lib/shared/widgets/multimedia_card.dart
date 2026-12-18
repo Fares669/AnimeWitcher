@@ -1147,6 +1147,9 @@ String _englishCatalogCornerBadge(String raw) => switch (raw) {
   'تجميعة' => 'Compilation',
   'اقتباس مرتبط' => 'Adaptation',
   'عمل مرتبط بالشخصيات' || 'عمل مرتبط' => 'Related',
+  'شخصية رئيسية' => 'Main',
+  'شخصية ثانوية' => 'Supporting',
+  'شخصية' => 'Character',
   'مدبلج' => 'Dubbed',
   _ => catalogEnglishLabel('types', raw),
 };

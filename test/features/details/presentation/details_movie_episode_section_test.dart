@@ -3408,6 +3408,7 @@ void main() {
         ],
         child: MaterialApp(
           navigatorObservers: [observer],
+          locale: const Locale('ar'),
           localizationsDelegates: AppLocalizations.localizationsDelegates,
           supportedLocales: AppLocalizations.supportedLocales,
           home: Scaffold(

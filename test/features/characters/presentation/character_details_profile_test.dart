@@ -6,11 +6,13 @@ import 'package:animewitcher/core/account/firestore_rest_client.dart';
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/extensions/extension_manager.dart';
 import 'package:animewitcher/core/extensions/providers/animewitcher_native_provider.dart';
+import 'package:animewitcher/core/providers/locale_provider.dart';
 import 'package:animewitcher/core/storage/secure_token_storage.dart';
 import 'package:animewitcher/core/storage/settings_repository.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/core/theme/app_theme.dart';
 import 'package:animewitcher/features/characters/presentation/anime_characters_screen.dart';
+import 'package:animewitcher/features/characters/presentation/character_animes_grid.dart';
 import 'package:animewitcher/features/characters/presentation/character_card.dart';
 import 'package:animewitcher/features/characters/presentation/character_details_screen.dart';
 import 'package:animewitcher/features/characters/presentation/character_profile_panel.dart';
@@ -39,8 +41,16 @@ final _arabicBio = List.filled(
   'ينطلق مع طاقمه لاستكشاف البحار والبحث عن كنز ون بيس.',
 ).join(' ');
 
+class _CharacterSettings extends MemoryStorageService {
+  @override
+  String getLanguage() => getString('language') ?? 'ar';
+
+  @override
+  Future<void> setLanguage(String value) => setString('language', value);
+}
+
 class _Native extends AnimeWitcherNativeProvider {
-  _Native(MemoryStorageService storage, this.includeProfile)
+  _Native(MemoryStorageService storage, this.includeProfile, this.animeRoles)
     : super(
         Dio()
           ..interceptors.add(
@@ -53,6 +63,7 @@ class _Native extends AnimeWitcherNativeProvider {
       );
 
   final bool includeProfile;
+  final List<String> animeRoles;
   final calls = <String>[];
 
   @override
@@ -98,16 +109,19 @@ class _Native extends AnimeWitcherNativeProvider {
   ) async {
     calls.add('anime:${character.id}');
     return [
-      AnimeWitcherCharacterShow(
-        item: MultimediaItem(
-          title: 'One Piece',
-          url: 'https://example.invalid/watch/one-piece',
-          posterUrl: '',
-          contentType: MultimediaContentType.anime,
-          year: 1999,
+      for (final (index, role) in animeRoles.indexed)
+        AnimeWitcherCharacterShow(
+          item: MultimediaItem(
+            title: index == 0 ? 'One Piece' : 'Original appearance $index',
+            url: index == 0
+                ? 'https://example.invalid/watch/one-piece'
+                : 'https://example.invalid/watch/appearance-$index',
+            posterUrl: '',
+            contentType: MultimediaContentType.anime,
+            year: 1999,
+          ),
+          role: role,
         ),
-        role: 'Main',
-      ),
     ];
   }
 }
@@ -169,6 +183,7 @@ Future<(_Account, _Launcher)> _openFromCast(
   bool includeProfile = true,
   bool light = false,
   bool reduceMotion = false,
+  List<String> animeRoles = const ['Main'],
 }) async {
   tester.view.physicalSize = viewport;
   tester.view.devicePixelRatio = 1;
@@ -177,8 +192,9 @@ Future<(_Account, _Launcher)> _openFromCast(
   final launcher = _Launcher();
   UrlLauncherPlatform.instance = launcher;
   addTearDown(() => UrlLauncherPlatform.instance = oldLauncher);
-  final storage = MemoryStorageService();
-  final native = _Native(storage, includeProfile);
+  final storage = _CharacterSettings();
+  await storage.setLanguage(locale.languageCode);
+  final native = _Native(storage, includeProfile, animeRoles);
   final account = _Account(storage);
   await tester.pumpWidget(
     ProviderScope(
@@ -187,23 +203,25 @@ Future<(_Account, _Launcher)> _openFromCast(
         activeProviderProvider.overrideWithValue(native),
         animeWitcherAccountServiceProvider.overrideWithValue(account),
       ],
-      child: MaterialApp(
-        locale: locale,
-        localizationsDelegates: AppLocalizations.localizationsDelegates,
-        supportedLocales: AppLocalizations.supportedLocales,
-        theme: light
-            ? AppTheme.createLightTheme(null)
-            : AppTheme.createPaletteTheme(AppTheme.oceanPalette),
-        builder: (context, child) => MediaQuery(
-          data: MediaQuery.of(context).copyWith(
-            textScaler: TextScaler.linear(textScale),
-            disableAnimations: reduceMotion,
+      child: Consumer(
+        builder: (context, ref, _) => MaterialApp(
+          locale: ref.watch(localeProvider).localeOverride,
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          theme: light
+              ? AppTheme.createLightTheme(null)
+              : AppTheme.createPaletteTheme(AppTheme.oceanPalette),
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(context).copyWith(
+              textScaler: TextScaler.linear(textScale),
+              disableAnimations: reduceMotion,
+            ),
+            child: child!,
           ),
-          child: child!,
-        ),
-        home: const AnimeCharactersScreen(
-          animeId: 'original-series',
-          characterType: 'Main',
+          home: const AnimeCharactersScreen(
+            animeId: 'original-series',
+            characterType: 'Main',
+          ),
         ),
       ),
     ),
@@ -229,6 +247,87 @@ Future<void> _tapVisible(WidgetTester tester, Finder target) async {
 }
 
 void main() {
+  testWidgets(
+    'Character Details role badges follow the live app language',
+    (tester) async {
+      const roles = ['Main', 'Supporting', '', 'ضيف خاص'];
+      await _openFromCast(
+        tester,
+        locale: const Locale('en'),
+        animeRoles: roles,
+        includeProfile: false,
+      );
+      final route = find.byType(CharacterDetailsScreen);
+      final routeElement = tester.element(route);
+      final pageRoute = ModalRoute.of(routeElement)!;
+      final isIOS = Theme.of(routeElement).platform == TargetPlatform.iOS;
+      final container = ProviderScope.containerOf(routeElement, listen: false);
+      final source = container.read(activeProviderProvider)! as _Native;
+      final requests = List<String>.of(source.calls);
+      final grid = find.byType(CharacterAnimesGrid);
+      final originalGrid = tester.widget<CharacterAnimesGrid>(grid);
+
+      Finder card(int index) =>
+          find.byKey(ValueKey('character-animes-grid-$index'));
+      void expectRoles(List<String> labels, TextDirection direction) {
+        final currentElement = tester.element(route);
+        final currentGrid = tester.widget<CharacterAnimesGrid>(grid);
+        expect(ModalRoute.of(currentElement), same(pageRoute));
+        // CardFlight's iOS-only RTL back-gesture wrapper may remount the
+        // subtree even though the same route stays open.
+        if (!isIOS) {
+          expect(currentElement, same(routeElement));
+          expect(currentGrid, same(originalGrid));
+          expect(source.calls, requests);
+        }
+        expect(currentGrid.items.map((item) => item.relationLabel), [
+          'شخصية رئيسية',
+          'شخصية ثانوية',
+          'شخصية',
+          'ضيف خاص',
+        ]);
+        expect(Directionality.of(currentElement), direction);
+        expect(
+          tester.getTopLeft(card(0)).dx,
+          greaterThan(tester.getTopLeft(card(1)).dx),
+        );
+        for (final (index, label) in labels.indexed) {
+          expect(
+            find.descendant(of: card(index), matching: find.text(label)),
+            findsOneWidget,
+          );
+          expect(
+            find.descendant(
+              of: card(index),
+              matching: find.byWidgetPredicate(
+                (widget) =>
+                    widget is Semantics &&
+                    (widget.properties.label?.contains(label) ?? false),
+              ),
+            ),
+            findsOneWidget,
+          );
+        }
+        expect(tester.takeException(), isNull);
+      }
+
+      const english = ['Main', 'Supporting', 'Character', 'ضيف خاص'];
+      const arabic = ['شخصية رئيسية', 'شخصية ثانوية', 'شخصية', 'ضيف خاص'];
+      expectRoles(english, TextDirection.ltr);
+      final language = container.read(localeProvider.notifier);
+      await language.select(AppLanguage.arabic);
+      await tester.pumpAndSettle();
+      expectRoles(arabic, TextDirection.rtl);
+      await language.select(AppLanguage.english);
+      await tester.pumpAndSettle();
+      expectRoles(english, TextDirection.ltr);
+    },
+    variant: TargetPlatformVariant({
+      TargetPlatform.android,
+      TargetPlatform.iOS,
+    }),
+  );
+
   testWidgets(
     'Arabic iOS cast opens content shortcuts, real actions and profile',
     (tester) async {

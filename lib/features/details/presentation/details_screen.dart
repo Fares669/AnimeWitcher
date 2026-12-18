@@ -1289,10 +1289,12 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
             padding: const EdgeInsets.symmetric(vertical: 8),
             child: Row(
               children: <Widget>[
-                Text(
-                  AppLocalizations.of(context)!.episodes,
-                  style: theme.textTheme.headlineSmall?.copyWith(
-                    fontWeight: FontWeight.bold,
+                Flexible(
+                  child: Text(
+                    AppLocalizations.of(context)!.episodes,
+                    style: theme.textTheme.headlineSmall?.copyWith(
+                      fontWeight: FontWeight.bold,
+                    ),
                   ),
                 ),
                 const SizedBox(width: 6),
@@ -1300,7 +1302,6 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
                   icon: Icons.keyboard_arrow_down_rounded,
                   flipped: _episodesExpanded,
                 ),
-                const Spacer(),
               ],
             ),
           ),

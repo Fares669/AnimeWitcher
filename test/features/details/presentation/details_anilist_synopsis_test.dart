@@ -20,6 +20,7 @@ import 'package:animewitcher/features/library/presentation/library_state.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -249,6 +250,96 @@ void main() {
       await t.pumpAndSettle();
       expect(find.text(_sourceStory), findsOneWidget);
       expect(find.text('Run!'), findsNothing);
+      expect(find.text(_sourceLabel), findsNothing);
+      expect(transport.requests, hasLength(1));
+      expect(t.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'the English Details synopsis can be opened when system text grows',
+    (t) async {
+      const english =
+          'The last train reaches the coast, where the friends uncover a secret.';
+      final language = ValueNotifier(const Locale('en'));
+      addTearDown(language.dispose);
+      addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+      final transport = _Transport();
+      final item = _item();
+      await _mount(
+        t,
+        body: DetailsScreen(item: item),
+        routeItem: item,
+        language: language,
+        transport: transport,
+      );
+      transport.requests.single.complete(description: english);
+      await t.pumpAndSettle();
+      final synopsis = find.byType(DetailsHeroSynopsis, skipOffstage: false);
+      final paragraph = find.descendant(
+        of: find.text(english, skipOffstage: false),
+        matching: find.byType(RichText, skipOffstage: false),
+        skipOffstage: false,
+      );
+      final more = find.descendant(
+        of: synopsis,
+        matching: find.text('Show more', skipOffstage: false),
+        skipOffstage: false,
+      );
+      final less = find.descendant(
+        of: synopsis,
+        matching: find.text('Show less', skipOffstage: false),
+        skipOffstage: false,
+      );
+      bool clipped() =>
+          t.renderObject<RenderParagraph>(paragraph).didExceedMaxLines;
+      expect(clipped(), isFalse);
+      expect(more, findsNothing);
+
+      // Change the real platform setting without remounting the route or
+      // replacing the already-resolved text from AniList.
+      t.platformDispatcher.textScaleFactorTestValue = 2;
+      await t.pumpAndSettle();
+      expect(clipped(), isTrue);
+      expect(
+        more,
+        findsOneWidget,
+        reason: 'The last lines cannot otherwise be read',
+      );
+      await t.ensureVisible(more);
+      await t.pumpAndSettle();
+      await t.tap(more);
+      await t.pumpAndSettle();
+      expect(clipped(), isFalse);
+      expect(less, findsOneWidget);
+      await t.ensureVisible(less);
+      await t.pumpAndSettle();
+      await t.tap(less);
+      await t.pumpAndSettle();
+      expect(clipped(), isTrue);
+
+      // At large sizes this lazy section may be below the fold. Scroll
+      // down to lay out the heading and back to the same synopsis.
+      final episodes = find.byKey(const ValueKey('details-episodes-toggle'));
+      final scrollable = find.byType(Scrollable).first;
+      await t.scrollUntilVisible(episodes, 160, scrollable: scrollable);
+      await t.pumpAndSettle();
+      final arrow = find.descendant(
+        of: episodes,
+        matching: find.byIcon(Icons.keyboard_arrow_down_rounded),
+      );
+      expect(t.getRect(episodes).contains(t.getCenter(arrow)), isTrue);
+      await t.ensureVisible(more);
+      await t.pumpAndSettle();
+
+      t.platformDispatcher.textScaleFactorTestValue = 1;
+      await t.pumpAndSettle();
+      expect(clipped(), isFalse);
+      expect(more, findsNothing);
+      expect(transport.requests, hasLength(1));
+      language.value = const Locale('ar');
+      await t.pumpAndSettle();
+      expect(find.text(_sourceStory, skipOffstage: false), findsOneWidget);
       expect(find.text(_sourceLabel), findsNothing);
       expect(transport.requests, hasLength(1));
       expect(t.takeException(), isNull);
