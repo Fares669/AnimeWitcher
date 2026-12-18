@@ -11,6 +11,7 @@ import 'package:animewitcher/core/extensions/extension_manager.dart';
 import 'package:animewitcher/core/extensions/provider_stream_exception.dart';
 import 'package:animewitcher/core/providers/anime_data_source_settings_provider.dart';
 import 'package:animewitcher/core/providers/device_info_provider.dart';
+import 'package:animewitcher/core/router/app_router.dart';
 import 'package:animewitcher/core/storage/history_repository.dart';
 import 'package:animewitcher/core/storage/settings_repository.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
@@ -26,6 +27,8 @@ import 'package:animewitcher/features/player/presentation/player_episode_rows.da
 import 'package:animewitcher/features/library/presentation/history_provider.dart';
 import 'package:animewitcher/features/player/presentation/player_controller_base.dart';
 import 'package:animewitcher/features/player/presentation/player_platform_service.dart';
+import 'package:animewitcher/features/player/presentation/player_screen.dart';
+import 'package:animewitcher/shared/widgets/app_back_button.dart';
 import 'package:animewitcher/features/settings/presentation/general_settings_provider.dart';
 import 'package:animewitcher/features/settings/presentation/player_settings_provider.dart';
 import 'package:animewitcher/core/storage/episode_watch_repository.dart';
@@ -37,6 +40,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
 import 'package:http/http.dart' as http;
 import 'package:media_kit/media_kit.dart' as media;
 import 'package:video_view/video_view.dart' as vv;
@@ -45,6 +49,7 @@ import '../../../support/arabic_surface_capture.dart';
 import '../../../support/memory_storage_service.dart';
 
 part 'player_seek_controller_cases.dart';
+part 'player_silent_start_cases.dart';
 
 class _ProbeFixture {
   final clients = <_ProbeClient>[];
@@ -947,6 +952,18 @@ void main() {
         }
         expect(catalog.sourceRequests, isEmpty);
       },
+    );
+
+    _silentStartupControllerCases(
+      () => (
+        catalog: catalog,
+        player: player,
+        controller: controller,
+        history: history,
+        container: container,
+      ),
+      startAutomatic,
+      fixtureClip,
     );
 
     test(

@@ -1,12 +1,14 @@
 import 'dart:async';
 
+import 'playback_recovery_policy.dart';
+
 /// The startup deadline exists only until the first frame or route exit.
 final class PlayerStartupWatchdog {
   PlayerStartupWatchdog({
     required void Function() Function(void Function()) listen,
     required bool Function() hasConfirmed,
     required void Function() onTimeout,
-    Duration timeout = const Duration(seconds: 30),
+    Duration timeout = PlaybackRecoveryPolicy.startupResponseWindow,
   }) {
     _timer = Timer(timeout, () {
       final needsTimeout = !hasConfirmed();

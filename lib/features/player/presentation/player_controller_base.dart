@@ -445,6 +445,18 @@ class _AutomaticEpisodeStartup {
   int next = 0;
   bool retrying = false;
   bool failedOpen = false;
+  bool openedRemoteVod = false;
+  Timer? silenceDeadline;
+
+  void cancelSilenceDeadline() {
+    silenceDeadline?.cancel();
+    silenceDeadline = null;
+  }
+
+  void retireOpen() {
+    cancelSilenceDeadline();
+    openedRemoteVod = false;
+  }
 
   bool get hasRemaining => next < ranked.length;
 }
@@ -741,7 +753,9 @@ class PlayerController extends Notifier<PlayerState> {
   }
 
   void setAppBackgrounded(bool backgrounded) {
+    final changed = _isAppBackgrounded != backgrounded;
     _isAppBackgrounded = backgrounded;
+    if (changed) _refreshAutomaticStartupSilenceWatch();
     if (backgrounded && !_isInPip) {
       _midPlaybackErrorTimer?.cancel();
       _midPlaybackErrorTimer = null;
@@ -807,7 +821,7 @@ class PlayerController extends Notifier<PlayerState> {
   }
 
   void _enterAllSourcesFailedPhase() {
-    _automaticEpisodeStartup = null;
+    _replaceAutomaticEpisodeStartup(null);
     _setUiPhase(
       _composeUiPhase(
         kind: PlaybackUiPhaseKind.error,
@@ -825,7 +839,7 @@ class PlayerController extends Notifier<PlayerState> {
     _cancelBufferOverlayTimers();
     final nextSessionId = ++_sourceSessionSerial;
     _sourceExtraction = null;
-    _automaticEpisodeStartup = automaticEpisode;
+    _replaceAutomaticEpisodeStartup(automaticEpisode);
     automaticEpisode?.session = nextSessionId;
     _retireHealthProbeBatches();
     _cancelHlsMasterRequests();
@@ -909,7 +923,7 @@ class PlayerController extends Notifier<PlayerState> {
   void _confirmPlaybackStarted() {
     // Position advancing confirms the timeline, not that a frame was rendered.
     _hasConfirmedPlaybackFrame = true;
-    _automaticEpisodeStartup = null;
+    _replaceAutomaticEpisodeStartup(null);
     _manualSelectionPending = false; // source played — no longer pending
     // Do NOT reset _suppressNextEpisodeDetection here. At the moment position
     // first exceeds zero, _player.state.duration may still hold the previous
@@ -950,6 +964,7 @@ class PlayerController extends Notifier<PlayerState> {
       _cancelAutoSubtitleSelection();
       _disableAnime4kMetal();
       ++_sourceSessionSerial;
+      _replaceAutomaticEpisodeStartup(null);
       _retireHealthProbeBatches();
       _cancelHlsMasterRequests();
       _stallTimer?.cancel();
@@ -1046,7 +1061,7 @@ class PlayerController extends Notifier<PlayerState> {
     // The provider survives routes. Never reuse a previous route's source ID.
     final initialSourceSessionId = ++_sourceSessionSerial;
     _sourceExtraction = null;
-    _automaticEpisodeStartup = null;
+    _replaceAutomaticEpisodeStartup(null);
     _retireHealthProbeBatches();
     _cancelHlsMasterRequests();
     state = PlayerState(sourceSessionId: initialSourceSessionId);
@@ -2652,8 +2667,12 @@ class PlayerController extends Notifier<PlayerState> {
     _connectivitySub?.cancel();
     _connectivitySub = Connectivity().onConnectivityChanged.listen((results) {
       final isConnected = results.any((r) => r != ConnectivityResult.none);
-      final restored = _wasNetworkOffline && isConnected;
+      final wasOffline = _wasNetworkOffline;
+      final restored = wasOffline && isConnected;
       _wasNetworkOffline = !isConnected;
+      if (wasOffline != _wasNetworkOffline) {
+        _refreshAutomaticStartupSilenceWatch();
+      }
       // A Wi-Fi/mobile notification is not evidence of a broken media request.
       // Only accelerate an existing retry after an actual offline transition.
       if (restored &&
@@ -3125,7 +3144,7 @@ class PlayerController extends Notifier<PlayerState> {
       manualChoice: manualChoice,
       episodeChoice: episodeChoice,
     );
-    _automaticEpisodeStartup = startup;
+    _replaceAutomaticEpisodeStartup(startup);
     StreamResult? selected;
     try {
       selected = await _nextAutomaticEpisodeSource(
@@ -3135,9 +3154,56 @@ class PlayerController extends Notifier<PlayerState> {
       return selected == null ? const [] : [selected];
     } finally {
       if (selected == null && identical(_automaticEpisodeStartup, startup)) {
-        _automaticEpisodeStartup = null;
+        _replaceAutomaticEpisodeStartup(null);
       }
     }
+  }
+
+  void _replaceAutomaticEpisodeStartup(_AutomaticEpisodeStartup? startup) {
+    _automaticEpisodeStartup?.retireOpen();
+    _automaticEpisodeStartup = startup;
+  }
+
+  void _refreshAutomaticStartupSilenceWatch() {
+    final startup = _automaticEpisodeStartup;
+    if (startup == null) return;
+    startup.cancelSilenceDeadline();
+    final session = startup.session;
+    bool stillWaiting() =>
+        identical(_automaticEpisodeStartup, startup) &&
+        _isCurrentSourceSession(session) &&
+        startup.openedRemoteVod &&
+        startup.hasRemaining &&
+        startup.manualChoice == _manualChoice &&
+        startup.episodeChoice == _episodeChoice &&
+        !_hasConfirmedPlaybackFrame &&
+        !_isAppBackgrounded &&
+        !_wasNetworkOffline &&
+        _pausedAt == null &&
+        !state.isLive &&
+        state.errorMessage == null;
+    if (!stillWaiting()) return;
+
+    // Opening the renderer only dispatches the media. Give the same automatic
+    // candidate time to produce playback or grow its demuxer buffer. Sampling
+    // only at the deadline avoids a new per-frame/buffering subscription.
+    final bufferedThrough = _player.state.buffer;
+    startup.silenceDeadline = Timer(
+      PlaybackRecoveryPolicy.startupResponseWindow,
+      () {
+        startup.silenceDeadline = null;
+        if (!stillWaiting()) return;
+        if (_player.state.buffer > bufferedThrough) {
+          _refreshAutomaticStartupSilenceWatch();
+          return;
+        }
+        _markSourceAttempt(
+          state.currentStreamIndex,
+          SourceAttemptStatus.failed,
+        );
+        unawaited(_retryNextStream(sourceSessionId: session));
+      },
+    );
   }
 
   Future<StreamResult?> _nextAutomaticEpisodeSource(
@@ -3291,6 +3357,7 @@ class PlayerController extends Notifier<PlayerState> {
     if (!_isCurrentSourceSession(sourceSessionId)) return false;
     if (source.url.trim().isEmpty) return false;
     final choice = ++_manualChoice;
+    _automaticEpisodeStartup?.cancelSilenceDeadline();
     bool rejectChoice() {
       // A deliberately selected but unusable server must not leave the
       // abandoned automatic retry looking as if it were still in progress.
@@ -3465,6 +3532,8 @@ class PlayerController extends Notifier<PlayerState> {
   }) async {
     if (!_isCurrentSourceSession(sourceSessionId)) return;
     _cancelAutoSubtitleSelection();
+    final automatic = _automaticEpisodeStartup;
+    automatic?.retireOpen();
     final retiring = beforeUpscalingSourceChange();
     if (retiring != null) {
       await retiring;
@@ -3485,6 +3554,16 @@ class PlayerController extends Notifier<PlayerState> {
         play: play,
         preservePause: preservePause,
       );
+      if (automatic != null &&
+          identical(_automaticEpisodeStartup, automatic) &&
+          _rendererOpen == opening &&
+          _isCurrentSourceSession(sourceSessionId) &&
+          !useVideoView &&
+          !state.isLive) {
+        final scheme = Uri.tryParse(playUrl)?.scheme;
+        automatic.openedRemoteVod = scheme == 'https' || scheme == 'http';
+        _refreshAutomaticStartupSilenceWatch();
+      }
     } finally {
       if (_rendererOpen == opening) _openingVideoView = null;
     }
@@ -4020,18 +4099,18 @@ class PlayerController extends Notifier<PlayerState> {
       await _triggerMidPlaybackReconnect(consumeRetryBudget: false);
       // A failed restore must stay paused, not fall through to play at zero.
       return;
-    } else {
-      _pausedAt = null;
     }
+    final wasPaused = _pausedAt != null;
+    _pausedAt = null;
     if (state.useExoPlayer && _videoViewController != null) {
       _videoViewController!.play();
     } else {
       if (!await _waitForNativePlayerReady(player, sourceSessionId)) return;
       await player.play();
     }
-    if (_isCurrentSourceSession(sourceSessionId) && _backendIsBuffering) {
-      _onBufferingChanged(true);
-    }
+    if (!_isCurrentSourceSession(sourceSessionId)) return;
+    if (wasPaused) _refreshAutomaticStartupSilenceWatch();
+    if (_backendIsBuffering) _onBufferingChanged(true);
   }
 
   Future<void> pause({
@@ -4055,13 +4134,18 @@ class PlayerController extends Notifier<PlayerState> {
         !(onlyWhileBackgrounded &&
             _recoveryPositionMs != null &&
             _pausedAt == null);
+    void recordExplicitPause() {
+      if (!recordPause) return;
+      _pausedAt = DateTime.now();
+      _automaticEpisodeStartup?.cancelSilenceDeadline();
+    }
     if (state.useExoPlayer && _videoViewController != null) {
-      if (recordPause) _pausedAt = DateTime.now();
+      recordExplicitPause();
       _videoViewController!.pause();
     } else {
       if (!await _waitForNativePlayerReady(player, sourceSessionId)) return;
       if (onlyWhileBackgrounded && !_isAppBackgrounded) return;
-      if (recordPause) _pausedAt = DateTime.now();
+      recordExplicitPause();
       await player.pause();
     }
   }
@@ -5167,7 +5251,7 @@ class PlayerController extends Notifier<PlayerState> {
     _userSeek = null;
     final closingSession = ++_sourceSessionSerial;
     _sourceExtraction = null;
-    _automaticEpisodeStartup = null;
+    _replaceAutomaticEpisodeStartup(null);
     _retireHealthProbeBatches();
     _cancelHlsMasterRequests();
     _nextEpisodeOverlayLookup = null;
