@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:animewitcher/core/utils/localized_text.dart';
 
 import '../../../../core/account/animewitcher_character_models.dart';
 import '../../../../core/domain/entity/multimedia_item.dart';
@@ -210,7 +211,11 @@ class DetailsShowMoreTile extends StatelessWidget {
               ),
               const SizedBox(height: 8),
               Text(
-                animeWitcherShowMoreLabel,
+                appText(
+                  context,
+                  english: 'Show more',
+                  arabic: animeWitcherShowMoreLabel,
+                ),
                 textAlign: TextAlign.center,
                 style: theme.textTheme.bodySmall?.copyWith(
                   fontWeight: FontWeight.w800,

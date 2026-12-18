@@ -20,6 +20,7 @@ import 'premium_details_widgets.dart';
 
 import 'package:animewitcher/core/utils/localized_text.dart';
 import 'package:animewitcher/core/services/notification_service.dart';
+import 'package:animewitcher/core/utils/catalog_title.dart';
 
 /// Immersive desktop/TV hero for non-TMDB details.
 ///
@@ -211,7 +212,7 @@ class DetailsDesktopHero extends ConsumerWidget {
 
         final artworkMalId = displayItem.artworkLookupMalId;
         final artworkTitle = displayItem.artworkLookupTitle;
-        final artworkLabel = displayItem.title;
+        final artworkLabel = catalogDisplayTitle(context, displayItem);
         final artworkIsManga = manga;
         final artworkWidth = viewport.width;
         final artworkPlaceholder = theme.colorScheme.surfaceContainerHighest;
@@ -398,7 +399,7 @@ class DetailsDesktopHero extends ConsumerWidget {
                                 behavior: HitTestBehavior.opaque,
                                 onLongPress: () => _copyAnimeTitle(context),
                                 child: logoUrl == null
-                                    ? _buildTitle(textColor)
+                                    ? _buildTitle(context, textColor)
                                     : _stableLogo(logoUrl, textColor),
                               ),
                               SizedBox(height: compact ? 8 : 16),
@@ -521,7 +522,7 @@ class DetailsDesktopHero extends ConsumerWidget {
     final artworkUrl = posterUrl ?? '';
     final artworkMalId = displayItem.artworkLookupMalId;
     final artworkTitle = displayItem.artworkLookupTitle;
-    final artworkLabel = displayItem.title;
+    final artworkLabel = catalogDisplayTitle(context, displayItem);
     final artworkIsManga = manga;
     final artworkPlaceholder = colors.surfaceContainerHighest;
     final poster = GestureDetector(
@@ -593,7 +594,9 @@ class DetailsDesktopHero extends ConsumerWidget {
   }
 
   Future<void> _copyAnimeTitle(BuildContext context) async {
-    await Clipboard.setData(ClipboardData(text: displayItem.title));
+    await Clipboard.setData(
+      ClipboardData(text: catalogDisplayTitle(context, displayItem)),
+    );
     await HapticFeedback.selectionClick();
 
     if (!context.mounted) {
@@ -610,11 +613,12 @@ class DetailsDesktopHero extends ConsumerWidget {
       final dpr = MediaQuery.devicePixelRatioOf(context);
       // Metadata, sync events and synopsis layout need not recreate OctoImage
       // or its image handler. Retain every input used by its text fallback.
+      final name = catalogDisplayTitle(context, displayItem);
       return useMemoized(() => _buildLogo(url, textColor, dpr), [
         url,
         textColor,
         compact,
-        displayItem.title,
+        name,
         _rightAlignedHeader,
         dpr,
       ]);
@@ -637,18 +641,18 @@ class DetailsDesktopHero extends ConsumerWidget {
       // The fallback remains unconstrained by the logo's height so a long
       // title never loses its last line. Do not use CachedNetworkImage's
       // imageBuilder: it hands back the original, not the resized image.
-      placeholderBuilder: (_) => _buildTitle(textColor),
-      errorBuilder: (_, _, _) => _buildTitle(textColor),
+      placeholderBuilder: (context) => _buildTitle(context, textColor),
+      errorBuilder: (context, _, _) => _buildTitle(context, textColor),
     );
   }
 
-  Widget _buildTitle(Color textColor) {
+  Widget _buildTitle(BuildContext context, Color textColor) {
+    final name = catalogDisplayTitle(context, displayItem);
     return Text(
-      displayItem.title,
+      name,
       maxLines: compact ? 3 : 2,
       overflow: TextOverflow.ellipsis,
-      textDirection:
-          _rightAlignedHeader && Bidi.detectRtlDirectionality(displayItem.title)
+      textDirection: _rightAlignedHeader && Bidi.detectRtlDirectionality(name)
           ? TextDirection.rtl
           : TextDirection.ltr,
       textAlign: _rightAlignedHeader ? TextAlign.right : TextAlign.start,

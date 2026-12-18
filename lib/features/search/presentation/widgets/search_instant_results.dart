@@ -6,6 +6,7 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:animewitcher/core/utils/catalog_title.dart';
 
 import '../../../../core/domain/entity/multimedia_item.dart';
 import '../../../../core/utils/localized_text.dart';
@@ -827,9 +828,9 @@ class _TopMatch extends StatelessWidget {
                     ),
                     const SizedBox(height: 4),
                     Text(
-                      item.title,
+                      catalogDisplayTitle(context, item),
                       textDirection: searchTextDirection(
-                        item.title,
+                        catalogDisplayTitle(context, item),
                         fallback: Directionality.of(context),
                       ),
                       maxLines: 2,
@@ -953,10 +954,11 @@ class _RelatedSearchRail extends StatelessWidget {
 
     var requiredCaptions = 0.0;
     for (final item in items) {
+      final name = catalogDisplayTitle(context, item);
       final title = measure(
-        item.title,
+        name,
         titleStyle,
-        searchTextDirection(item.title, fallback: direction),
+        searchTextDirection(name, fallback: direction),
       );
       final meta = measure(_metaLine(context, item), metaStyle, direction);
       requiredCaptions = math.max(requiredCaptions, title + meta);
@@ -998,9 +1000,9 @@ class _RelatedPoster extends StatelessWidget {
             _Poster(item: item, width: _RelatedSearchRail._posterWidth),
             const SizedBox(height: _RelatedSearchRail._captionGap),
             Text(
-              item.title,
+              catalogDisplayTitle(context, item),
               textDirection: searchTextDirection(
-                item.title,
+                catalogDisplayTitle(context, item),
                 fallback: Directionality.of(context),
               ),
               maxLines: captionLines,
@@ -1066,9 +1068,9 @@ class _Section extends StatelessWidget {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            item.title,
+                            catalogDisplayTitle(context, item),
                             textDirection: searchTextDirection(
-                              item.title,
+                              catalogDisplayTitle(context, item),
                               fallback: Directionality.of(context),
                             ),
                             maxLines: 1,

@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart' show listEquals, setEquals;
 import 'package:flutter/material.dart';
+import 'package:animewitcher/features/search/presentation/search_filter_display_label.dart';
 
 import '../../../../core/extensions/base_provider.dart';
 import '../../../../core/navigation/app_layout_style.dart';
@@ -103,7 +104,8 @@ class _ProviderSearchFilterDialogState
   final Map<String, Future<ProviderSearchFilterOptions>> _optionsByCategory =
       {};
 
-  String _t(String english, String arabic) => arabic;
+  String _t(String english, String arabic) =>
+      appText(context, english: english, arabic: arabic);
 
   bool _seasonRequiresYear(ProviderSearchFilterOptions options) {
     final draft = _draft;
@@ -436,6 +438,7 @@ class _ProviderSearchFilterDialogState
         title: _t('Status', 'الحالة'),
         child: _ChipWrap(
           values: options.statuses,
+          group: 'statuses',
           selected: draft.statuses,
           onToggle: (value) =>
               _toggle(draft.statuses, value, single: options.singleSelection),
@@ -448,6 +451,7 @@ class _ProviderSearchFilterDialogState
         title: _t('Type', 'النوع'),
         child: _ChipWrap(
           values: options.types,
+          group: 'types',
           selected: draft.types,
           onToggle: (value) =>
               _toggle(draft.types, value, single: options.singleSelection),
@@ -463,6 +467,7 @@ class _ProviderSearchFilterDialogState
             : null,
         child: _ChipWrap(
           values: options.seasons,
+          group: 'seasons',
           selected: draft.seasons,
           onToggle: (value) => _toggle(draft.seasons, value, single: true),
         ),
@@ -474,6 +479,7 @@ class _ProviderSearchFilterDialogState
         title: _t('Country of origin', 'بلد المنشأ'),
         child: _ChipWrap(
           values: options.countries,
+          group: 'countries',
           selected: draft.countries,
           onToggle: (value) => _toggle(draft.countries, value, single: true),
         ),
@@ -485,6 +491,7 @@ class _ProviderSearchFilterDialogState
         title: _t('Age rating', 'التصنيف العمري'),
         child: _ChipWrap(
           values: options.ageRatings,
+          group: 'ageRatings',
           selected: draft.ageRatings,
           onToggle: (value) => _toggle(draft.ageRatings, value),
         ),
@@ -628,8 +635,18 @@ class _ProviderSearchFilterDialogState
               ),
             ],
             for (final (key, title, values, selected) in [
-              ('source', 'المصدر', options.sources, draft.sources),
-              ('version', 'النسخة', options.versions, draft.versions),
+              (
+                'source',
+                _t('Source', 'المصدر'),
+                options.sources,
+                draft.sources,
+              ),
+              (
+                'version',
+                _t('Version', 'النسخة'),
+                options.versions,
+                draft.versions,
+              ),
             ])
               if (values.isNotEmpty) ...[
                 const SizedBox(height: 8),
@@ -651,6 +668,7 @@ class _ProviderSearchFilterDialogState
                 multiple: true,
                 child: _ChipWrap(
                   values: options.genres,
+                  group: 'genres',
                   selected: draft.genres,
                   onToggle: (value) => _toggle(draft.genres, value),
                 ),
@@ -667,6 +685,7 @@ class _ProviderSearchFilterDialogState
                   children: [
                     _ChipWrap(
                       values: tagValues,
+                      group: 'tags',
                       selected: draft.tags,
                       onToggle: (value) => _toggle(draft.tags, value),
                     ),
@@ -726,6 +745,11 @@ class _ProviderSearchFilterDialogState
         _expandableChoices(
           child: _ChipWrap(
             values: shown,
+            group: switch (cardKey) {
+              'source' => 'sources',
+              'version' => 'versions',
+              _ => cardKey,
+            },
             selected: selected,
             inferLabelDirection: inferLabelDirection,
             onToggle: (value) => _toggle(selected, value, single: single),
@@ -884,8 +908,11 @@ class _ProviderSearchFilterDialogState
                             child: Column(
                               mainAxisSize: MainAxisSize.min,
                               children: [
-                                const Text(
-                                  'تعذر تحميل الفلاتر',
+                                Text(
+                                  _t(
+                                    'Could not load filters',
+                                    'تعذر تحميل الفلاتر',
+                                  ),
                                   textAlign: TextAlign.center,
                                 ),
                                 const SizedBox(height: 8),
@@ -895,7 +922,7 @@ class _ProviderSearchFilterDialogState
                                     _optionsByCategory.remove(_category);
                                   }),
                                   icon: const Icon(Icons.refresh_rounded),
-                                  label: const Text('إعادة المحاولة'),
+                                  label: Text(_t('Retry', 'إعادة المحاولة')),
                                 ),
                               ],
                             ),
@@ -1082,7 +1109,7 @@ class _FilterCard extends StatelessWidget {
                     borderRadius: BorderRadius.circular(50),
                   ),
                   child: Text(
-                    'متعدد',
+                    appText(context, english: 'Multiple', arabic: 'متعدد'),
                     style: TextStyle(
                       fontSize: 11,
                       color: colors.primary,
@@ -1202,6 +1229,7 @@ class _ChipWrap extends StatefulWidget {
     required this.selected,
     required this.onToggle,
     this.columns,
+    this.group = '',
     this.inferLabelDirection = false,
   });
 
@@ -1209,6 +1237,7 @@ class _ChipWrap extends StatefulWidget {
   final Set<String> selected;
   final ValueChanged<String> onToggle;
   final bool inferLabelDirection;
+  final String group;
 
   /// Equal-width rows of this many instead of wrapping by length.
   final int? columns;
@@ -1233,6 +1262,8 @@ class _ChipWrapState extends State<_ChipWrap> {
     ColorScheme colors,
     int? columns,
     TextDirection? labelFallback,
+    bool english,
+    String group,
   })?
   _previous;
 
@@ -1248,11 +1279,15 @@ class _ChipWrapState extends State<_ChipWrap> {
     final colors = Theme.of(context).colorScheme;
     final cache = values.length >= _cacheThreshold;
     final previous = _previous;
+    final english = appUsesEnglish(context);
+    final group = widget.group;
     final reusable =
         cache &&
         previous != null &&
         perRow == previous.columns &&
         labelFallback == previous.labelFallback &&
+        english == previous.english &&
+        group == previous.group &&
         colors == previous.colors &&
         listEquals(values, previous.values);
     if (reusable && setEquals(selected, previous.selected)) {
@@ -1281,15 +1316,16 @@ class _ChipWrapState extends State<_ChipWrap> {
           );
 
     Widget chip(String value, bool on) {
+      final display = searchFilterDisplayLabel(context, group, value);
       final label = Text(
-        value,
+        display,
         // Studios and other names can share a long prefix. Keep the
         // distinguishing suffix visible even without hover or long press.
         maxLines: perRow == null ? null : 1,
         textAlign: TextAlign.center,
         textDirection: labelFallback == null
             ? null
-            : catalogTextDirection(value, fallback: labelFallback),
+            : catalogTextDirection(display, fallback: labelFallback),
         overflow: perRow == null ? TextOverflow.visible : TextOverflow.ellipsis,
         style: on ? activeLabel : inactiveLabel,
       );
@@ -1368,6 +1404,8 @@ class _ChipWrapState extends State<_ChipWrap> {
       colors: colors,
       columns: perRow,
       labelFallback: labelFallback,
+      english: english,
+      group: group,
     );
     return layout;
   }

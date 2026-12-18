@@ -31,6 +31,7 @@ import 'package:animewitcher/shared/widgets/apple_liquid_glass.dart';
 import 'package:animewitcher/core/providers/device_info_provider.dart';
 import 'package:animewitcher/core/utils/responsive_breakpoints.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
+import 'package:animewitcher/core/utils/localized_text.dart';
 
 // A selection changes the individual cards, not the list projection.
 class _EpisodeListInputs {
@@ -655,7 +656,11 @@ class _EpisodeSearchEmpty extends StatelessWidget {
         child: Semantics(
           liveRegion: true,
           child: Text(
-            'لا توجد حلقة تطابق "$query"',
+            appText(
+              context,
+              english: 'No episode matches “$query”',
+              arabic: 'لا توجد حلقة تطابق "$query"',
+            ),
             textAlign: TextAlign.center,
             style: TextStyle(
               color: Theme.of(context).colorScheme.onSurfaceVariant,
@@ -886,44 +891,59 @@ Widget buildDetailsSortToggle(
   required bool ascending,
   required Key inkWellKey,
   required VoidCallback onTap,
-}) => Tooltip(
-  message: ascending ? 'التبديل إلى الأحدث أولاً' : 'التبديل إلى الأقدم أولاً',
-  excludeFromSemantics: true,
-  child: Semantics(
-    button: true,
-    label: 'ترتيب العرض',
-    value: ascending ? 'الأقدم أولاً' : 'الأحدث أولاً',
-    hint: ascending ? 'التبديل إلى الأحدث أولاً' : 'التبديل إلى الأقدم أولاً',
-    child: SizedBox(
-      height: 40,
-      child: AppleLiquidGlassSurface(
-        borderRadius: BorderRadius.circular(20),
-        interactive: true,
-        fallbackColor: kDetailsHeroGlassFallback,
-        fallbackBorder: BorderSide(
-          color: Theme.of(context).colorScheme.onSurfaceVariant
-              .withValues(alpha: 0.12),
-        ),
-        child: Material(
-          color: Colors.transparent,
-          child: InkWell(
-            key: inkWellKey,
-            borderRadius: BorderRadius.circular(20),
-            onTap: onTap,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-              child: DetailsRotatingArrow(
-                icon: Icons.arrow_upward_rounded,
-                flipped: ascending,
-                size: 22,
+}) {
+  final next = ascending
+      ? appText(
+          context,
+          english: 'Switch to newest first',
+          arabic: 'التبديل إلى الأحدث أولاً',
+        )
+      : appText(
+          context,
+          english: 'Switch to oldest first',
+          arabic: 'التبديل إلى الأقدم أولاً',
+        );
+  return Tooltip(
+    message: next,
+    excludeFromSemantics: true,
+    child: Semantics(
+      button: true,
+      label: appText(context, english: 'Sort order', arabic: 'ترتيب العرض'),
+      value: ascending
+          ? appText(context, english: 'Oldest first', arabic: 'الأقدم أولاً')
+          : appText(context, english: 'Newest first', arabic: 'الأحدث أولاً'),
+      hint: next,
+      child: SizedBox(
+        height: 40,
+        child: AppleLiquidGlassSurface(
+          borderRadius: BorderRadius.circular(20),
+          interactive: true,
+          fallbackColor: kDetailsHeroGlassFallback,
+          fallbackBorder: BorderSide(
+            color: Theme.of(context).colorScheme.onSurfaceVariant
+                .withValues(alpha: 0.12),
+          ),
+          child: Material(
+            color: Colors.transparent,
+            child: InkWell(
+              key: inkWellKey,
+              borderRadius: BorderRadius.circular(20),
+              onTap: onTap,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                child: DetailsRotatingArrow(
+                  icon: Icons.arrow_upward_rounded,
+                  flipped: ascending,
+                  size: 22,
+                ),
               ),
             ),
           ),
         ),
       ),
     ),
-  ),
-);
+  );
+}
 
 class DetailsEpisodeSortButton extends ConsumerWidget {
   const DetailsEpisodeSortButton({super.key, required this.itemUrl});

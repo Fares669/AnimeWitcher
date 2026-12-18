@@ -14,6 +14,9 @@ import '../../core/utils/artwork_quality.dart';
 import '../../core/utils/catalog_rating.dart';
 import '../../core/utils/airing_time.dart';
 import '../../core/utils/catalog_label.dart';
+import '../../core/utils/catalog_title.dart';
+import '../../core/utils/catalog_vocabulary.dart';
+import '../../core/utils/catalog_episode_display.dart';
 import '../../core/utils/image_fallbacks.dart';
 import '../../core/utils/localized_text.dart';
 import '../../core/utils/responsive_breakpoints.dart';
@@ -257,6 +260,9 @@ class _RenderPosterAndCaption extends RenderBox
 class MultimediaCard extends StatelessWidget {
   final String? imageUrl;
   final String title;
+  final String? _englishTitle;
+  final DateTime? _publishedAt;
+  final bool _isProviderCard;
   final VoidCallback onTap;
   final VoidCallback? onLongPress;
 
@@ -334,7 +340,10 @@ class MultimediaCard extends StatelessWidget {
     this.manga = false,
     this.highlightWatching = false,
     this.isCurrentWork = false,
-  }) : _flightIdentity = null,
+  }) : _englishTitle = null,
+       _publishedAt = null,
+       _isProviderCard = false,
+       _flightIdentity = null,
        flightSourceRegistry = null,
        _airingTiming = null,
        _airingClock = DateTime.now;
@@ -364,6 +373,9 @@ class MultimediaCard extends StatelessWidget {
        lookupTitle = item.artworkLookupTitle,
        manga = item.contentType == MultimediaContentType.manga,
        title = item.title,
+       _englishTitle = catalogEnglishTitle(item),
+       _publishedAt = item.publishedAt,
+       _isProviderCard = true,
        episodeBadge = item.episodeBadge,
        subtitle = multimediaCardSubtitle(item),
        catalogRating = preferredCatalogRating(item),
@@ -396,16 +408,29 @@ class MultimediaCard extends StatelessWidget {
       context,
       isPortrait: isPortrait,
     );
+    final english = appUsesEnglish(context);
+    final displayTitle = english ? _englishTitle ?? title : title;
     final badgeText = episodeBadge == null || episodeBadge!.trim().isEmpty
         ? null
+        : english
+        ? englishCatalogEpisodeLabel(episodeBadge!)
         : episodeBadge;
     final normalizedPosterBadge = posterBadge?.trim();
     final cornerBadge = isCurrentWork
         ? appText(context, english: 'Current title', arabic: 'العمل الحالي')
         : normalizedPosterBadge == null || normalizedPosterBadge.isEmpty
         ? null
+        : english
+        ? _englishCatalogCornerBadge(normalizedPosterBadge)
         : normalizedPosterBadge;
-    final normalizedSubtitle = subtitle?.trim();
+    final rawSubtitle = subtitle?.trim();
+    final normalizedSubtitle = !english || !_isProviderCard
+        ? rawSubtitle
+        : badgeText != null
+        ? _englishCatalogueReleaseTime(context, _publishedAt)
+        : rawSubtitle == null
+        ? null
+        : catalogEnglishLabel('types', rawSubtitle);
     final airingDirection = AppLocalizations.of(context)?.localeName == 'en'
         ? TextDirection.ltr
         : TextDirection.rtl;
@@ -435,6 +460,7 @@ class MultimediaCard extends StatelessWidget {
           builder: (BuildContext context, int? decodeWidth) => _buildPoster(
             context,
             normalizedImageUrl ?? '',
+            displayTitle: displayTitle,
             decodeWidth: decodeWidth,
           ),
         ),
@@ -462,7 +488,7 @@ class MultimediaCard extends StatelessWidget {
     );
 
     final semanticParts = <String>[
-      title,
+      displayTitle,
       if (highlightWatching)
         appText(
           context,
@@ -479,16 +505,21 @@ class MultimediaCard extends StatelessWidget {
       final source = switch (rating.source) {
         CatalogRatingSource.mal => 'MAL',
         CatalogRatingSource.imdb => 'IMDb',
-        CatalogRatingSource.animeWitcher => 'تقييم انمي ويتشر',
+        CatalogRatingSource.animeWitcher => appText(
+          context,
+          english: 'AnimeWitcher rating',
+          arabic: 'تقييم انمي ويتشر',
+        ),
       };
       semanticParts.add('$source ${formatCatalogRatingScore(rating.score)}');
     }
-    final semanticLabel = semanticParts.join('، ');
+    final semanticLabel = semanticParts.join(english ? ', ' : '، ');
     final card = SizedBox(
       width: cardWidth,
       child: _buildCard(
         context,
         imageWidget: imageWidget,
+        displayTitle: displayTitle,
         titleTextStyle: titleTextStyle,
         subtitleTextStyle: subtitleTextStyle,
         badgeText: badgeText,
@@ -549,6 +580,7 @@ class MultimediaCard extends StatelessWidget {
   Widget _buildPoster(
     BuildContext context,
     String imageUrl, {
+    required String displayTitle,
     required int? decodeWidth,
   }) {
     return FallbackPosterImage(
@@ -572,7 +604,7 @@ class MultimediaCard extends StatelessWidget {
       placeholder: (context) => showImageLoadingShimmer
           ? PosterPlate(seed: title)
           : _buildImageLoadingCard(context),
-      errorWidget: (context) => ThumbnailErrorPlaceholder(label: title),
+      errorWidget: (context) => ThumbnailErrorPlaceholder(label: displayTitle),
     );
   }
 
@@ -842,6 +874,7 @@ class MultimediaCard extends StatelessWidget {
   }
 
   Widget _buildCaption({
+    required String displayTitle,
     required TextStyle titleTextStyle,
     required TextStyle subtitleTextStyle,
     required String? caption,
@@ -900,7 +933,7 @@ class MultimediaCard extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              title,
+              displayTitle,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               textDirection: TextDirection.ltr,
@@ -932,6 +965,7 @@ class MultimediaCard extends StatelessWidget {
   Widget _buildCard(
     BuildContext context, {
     required Widget imageWidget,
+    required String displayTitle,
     required TextStyle titleTextStyle,
     required TextStyle subtitleTextStyle,
     required String? badgeText,
@@ -958,6 +992,7 @@ class MultimediaCard extends StatelessWidget {
       poster: poster,
       caption: LayoutBuilder(
         builder: (context, constraints) => _buildCaption(
+          displayTitle: displayTitle,
           titleTextStyle: titleTextStyle,
           subtitleTextStyle: subtitleTextStyle,
           caption: caption,
@@ -1099,4 +1134,33 @@ class _AiringCardClockState extends State<_AiringCardClock>
     };
     return widget.builder(context, countdown);
   }
+}
+
+String _englishCatalogCornerBadge(String raw) => switch (raw) {
+  'السابق' || 'موسم سابق' => 'Previous',
+  'التالي' || 'موسم لاحق' => 'Next',
+  'قصة جانبية' => 'Side story',
+  'عمل مشتق' => 'Spin-off',
+  'نسخة بديلة' => 'Alternative',
+  'ملخص' => 'Summary',
+  'العمل الأصلي' => 'Parent story',
+  'تجميعة' => 'Compilation',
+  'اقتباس مرتبط' => 'Adaptation',
+  'عمل مرتبط بالشخصيات' || 'عمل مرتبط' => 'Related',
+  'مدبلج' => 'Dubbed',
+  _ => catalogEnglishLabel('types', raw),
+};
+
+String? _englishCatalogueReleaseTime(BuildContext context, DateTime? date) {
+  if (date == null) return null;
+  final elapsed = DateTime.now().difference(date);
+  if (elapsed.inMinutes < 1) return 'Just now';
+  final labels = MaterialLocalizations.of(context);
+  if (elapsed.inDays >= 30) return labels.formatShortDate(date.toLocal());
+  final (amount, unit) = elapsed.inHours < 1
+      ? (elapsed.inMinutes, 'minute')
+      : elapsed.inDays < 1
+      ? (elapsed.inHours, 'hour')
+      : (elapsed.inDays, 'day');
+  return '${labels.formatDecimal(amount)} $unit${amount == 1 ? '' : 's'} ago';
 }

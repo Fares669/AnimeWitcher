@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:animewitcher/core/utils/catalog_title.dart';
 
 import '../../../../core/domain/entity/multimedia_item.dart';
 import '../../../../core/utils/localized_text.dart';
@@ -289,6 +290,7 @@ class _PhoneSuggestionRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
+    final displayTitle = catalogDisplayTitle(context, item);
     const titleSize = 14.5;
     final titleScale =
         MediaQuery.textScalerOf(context).scale(titleSize) / titleSize;
@@ -339,9 +341,9 @@ class _PhoneSuggestionRow extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    item.title,
+                    displayTitle,
                     textDirection: searchTextDirection(
-                      item.title,
+                      displayTitle,
                       fallback: Directionality.of(context),
                     ),
                     maxLines: titleLines,

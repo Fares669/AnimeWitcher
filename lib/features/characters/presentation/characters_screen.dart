@@ -5,6 +5,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:animewitcher/shared/widgets/mouse_drag_refresh_indicator.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:animewitcher/core/utils/localized_text.dart';
 
 import '../../../core/account/account_providers.dart';
 import '../../../core/account/animewitcher_character_models.dart';
@@ -331,9 +332,19 @@ class _CharactersScreenState extends ConsumerState<CharactersScreen>
 
   String _catalogErrorMessage(Object error) {
     if (error is AnimeWitcherSearchDisabledException) {
-      return error.message.isEmpty ? 'لا يوجد بيانات' : error.message;
+      return error.message.isEmpty || error.message == 'لا يوجد بيانات'
+          ? appText(
+              context,
+              english: 'No data available',
+              arabic: 'لا يوجد بيانات',
+            )
+          : error.message;
     }
-    return 'تعذر تحميل الشخصيات';
+    return appText(
+      context,
+      english: 'Could not load characters',
+      arabic: 'تعذر تحميل الشخصيات',
+    );
   }
 
   @override
@@ -365,7 +376,13 @@ class _CharactersScreenState extends ConsumerState<CharactersScreen>
     if (widget.favoritesOnly && widget.embedded) {
       return _buildFavoritesTab();
     }
-    final title = widget.favoritesOnly ? 'الشخصيات المفضلة' : 'الشخصيات';
+    final title = widget.favoritesOnly
+        ? appText(
+            context,
+            english: 'Favorite Characters',
+            arabic: 'الشخصيات المفضلة',
+          )
+        : appText(context, english: 'Characters', arabic: 'الشخصيات');
     final embedded = MorePaneScope.of(context);
     final headerTop = appPageHeaderContentTopInset(context);
     return Scaffold(
@@ -387,7 +404,11 @@ class _CharactersScreenState extends ConsumerState<CharactersScreen>
                       controller: _searchController,
                       focusNode: _searchFocusNode,
                       searching: _searching,
-                      hintText: 'من الذي ترغب بالبحث عنه؟',
+                      hintText: appText(
+                        context,
+                        english: 'Search characters',
+                        arabic: 'من الذي ترغب بالبحث عنه؟',
+                      ),
                       onChanged: _onSearchChanged,
                       onSubmitted: (value) {
                         _searchDebounceTimer?.cancel();
@@ -406,11 +427,19 @@ class _CharactersScreenState extends ConsumerState<CharactersScreen>
                     isScrollable: false,
                     tabs: [
                       FilterStyleTab(
-                        label: 'الشخصيات',
+                        label: appText(
+                          context,
+                          english: 'Characters',
+                          arabic: 'الشخصيات',
+                        ),
                         icon: Icons.groups_rounded,
                       ),
                       FilterStyleTab(
-                        label: 'المفضلة',
+                        label: appText(
+                          context,
+                          english: 'Favorites',
+                          arabic: 'المفضلة',
+                        ),
                         icon: Icons.favorite_rounded,
                       ),
                     ],
@@ -440,7 +469,13 @@ class _CharactersScreenState extends ConsumerState<CharactersScreen>
     }
     if (_catalog.isEmpty) {
       return _CharactersStatus(
-        message: _activeQuery.isEmpty ? 'لا يوجد بيانات' : 'لا توجد نتائج',
+        message: _activeQuery.isEmpty
+            ? appText(
+                context,
+                english: 'No data available',
+                arabic: 'لا يوجد بيانات',
+              )
+            : appText(context, english: 'No results', arabic: 'لا توجد نتائج'),
         icon: _activeQuery.isEmpty
             ? Icons.person_off_rounded
             : Icons.search_off_rounded,
@@ -479,9 +514,17 @@ class _CharactersScreenState extends ConsumerState<CharactersScreen>
         ref.read(animeWitcherAccountServiceProvider).isSignedIn;
     if (!signedIn) {
       return _CharactersStatus(
-        message: 'يجب تسجيل الدخول',
+        message: appText(
+          context,
+          english: 'Sign in required',
+          arabic: 'يجب تسجيل الدخول',
+        ),
         icon: Icons.lock_outline_rounded,
-        actionLabel: 'تسجيل الدخول',
+        actionLabel: appText(
+          context,
+          english: 'Sign In',
+          arabic: 'تسجيل الدخول',
+        ),
         onRetry: () async {
           await Navigator.of(context, rootNavigator: true).push(
             MaterialPageRoute<void>(
@@ -497,14 +540,22 @@ class _CharactersScreenState extends ConsumerState<CharactersScreen>
     }
     if (_favorites.isEmpty && _favoritesError != null) {
       return _CharactersStatus(
-        message: 'تعذر تحميل الشخصيات المفضلة',
+        message: appText(
+          context,
+          english: 'Could not load favorite characters',
+          arabic: 'تعذر تحميل الشخصيات المفضلة',
+        ),
         icon: Icons.cloud_off_rounded,
         onRetry: () => _loadFavorites(reset: true),
       );
     }
     if (_favorites.isEmpty) {
       return _CharactersStatus(
-        message: 'لا توجد شخصيات في المفضلة',
+        message: appText(
+          context,
+          english: 'No favorite characters',
+          arabic: 'لا توجد شخصيات في المفضلة',
+        ),
         icon: Icons.favorite_border_rounded,
       );
     }
@@ -609,7 +660,7 @@ class _CharacterSearchBar extends StatelessWidget {
           );
         } else if (value.text.isNotEmpty) {
           suffix = IconButton(
-            tooltip: 'Clear',
+            tooltip: appText(context, english: 'Clear', arabic: 'مسح'),
             icon: Icon(
               Icons.clear_rounded,
               size: 18,
@@ -642,7 +693,9 @@ class _CharacterSearchBar extends StatelessWidget {
               onSubmitted: onSubmitted,
               textDirection: searchTextDirection(
                 value.text,
-                fallback: TextDirection.rtl,
+                fallback: appUsesEnglish(context)
+                    ? TextDirection.ltr
+                    : TextDirection.rtl,
               ),
               textAlign: TextAlign.start,
               textAlignVertical: TextAlignVertical.center,
@@ -717,7 +770,14 @@ class _CharactersStatus extends StatelessWidget {
               FilledButton.tonalIcon(
                 onPressed: () => onRetry!(),
                 icon: const Icon(Icons.refresh_rounded),
-                label: Text(actionLabel ?? 'إعادة المحاولة'),
+                label: Text(
+                  actionLabel ??
+                      appText(
+                        context,
+                        english: 'Retry',
+                        arabic: 'إعادة المحاولة',
+                      ),
+                ),
               ),
             ],
           ],

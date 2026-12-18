@@ -8,6 +8,7 @@ import 'package:animewitcher/core/account/animewitcher_account_config.dart';
 import 'package:animewitcher/core/navigation/app_layout_style.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/core/theme/theme_provider.dart';
+import 'package:animewitcher/core/utils/localized_text.dart';
 import 'package:animewitcher/features/player/data/anime4k.dart';
 import 'package:animewitcher/features/player/data/anime4k_download.dart';
 import 'package:animewitcher/features/player/presentation/widgets/anime4k_player_sheet.dart';
@@ -252,27 +253,45 @@ class _FirstRunSetupScreenState extends ConsumerState<FirstRunSetupScreen> {
       stepNumber: index + 1,
       stepCount: steps.length,
       title: switch (step) {
-        _Step.appearance => 'المظهر',
-        _Step.player => 'المشغل',
-        _Step.account => 'الحساب',
+        _Step.appearance => appText(
+          context,
+          english: 'Appearance',
+          arabic: 'المظهر',
+        ),
+        _Step.player => appText(context, english: 'Player', arabic: 'المشغل'),
+        _Step.account => appText(context, english: 'Account', arabic: 'الحساب'),
       },
       description: switch (step) {
-        _Step.appearance => 'ألوان التطبيق ومكان قائمة التنقل.',
-        _Step.player => 'تحسين الصورة وتخطي المقدمة والخاتمة.',
-        _Step.account => 'تسجيل الدخول اختياري لمزامنة المكتبة وسجل المشاهدة.',
+        _Step.appearance => appText(
+          context,
+          english: 'Choose app colors and where navigation appears.',
+          arabic: 'ألوان التطبيق ومكان قائمة التنقل.',
+        ),
+        _Step.player => appText(
+          context,
+          english: 'Improve video quality and skip intros and credits.',
+          arabic: 'تحسين الصورة وتخطي المقدمة والخاتمة.',
+        ),
+        _Step.account => appText(
+          context,
+          english: 'Sign in to sync your library and watch history. This is optional.',
+          arabic: 'تسجيل الدخول اختياري لمزامنة المكتبة وسجل المشاهدة.',
+        ),
       },
       onBack: index == 0 ? null : () => _goTo(steps[index - 1]),
       onNext: isLast ? _finish : () => _goTo(steps[index + 1]),
       busy: _finishing,
       finishFailed: _finishFailed,
-      nextLabel: isLast ? 'ابدأ المشاهدة' : 'التالي',
+      nextLabel: isLast
+          ? appText(context, english: 'Start watching', arabic: 'ابدأ المشاهدة')
+          : appText(context, english: 'Next', arabic: 'التالي'),
       children: switch (step) {
         _Step.appearance => [
-          _Heading('الألوان'),
+          _Heading(appText(context, english: 'Colors', arabic: 'الألوان')),
           SettingsChoices<AppThemeStyle>.onboarding(
             values: AppThemeStyle.values,
             selected: themeStyle,
-            label: (style) => style.label(),
+            label: (style) => style.label(english: appUsesEnglish(context)),
             swatch: (style) => style.swatch,
             // Applied at once, so the app around the setup changes too.
             onSelected: (style) =>
@@ -280,7 +299,9 @@ class _FirstRunSetupScreenState extends ConsumerState<FirstRunSetupScreen> {
           ),
           // Phones have no layout to choose: the bar and the side menu.
           if (_isDesktop) ...[
-            _Heading('شكل التطبيق'),
+            _Heading(
+              appText(context, english: 'App layout', arabic: 'شكل التطبيق'),
+            ),
             for (final style in appLayoutChoices(wide: true))
               _OptionTile(
                 selected: style == _effectiveLayout,
@@ -289,8 +310,8 @@ class _FirstRunSetupScreenState extends ConsumerState<FirstRunSetupScreen> {
                   AppLayoutStyle.sideRail => Icons.view_sidebar_rounded,
                   AppLayoutStyle.topBar => Icons.web_asset_rounded,
                 },
-                title: style.label(),
-                subtitle: style.description(),
+                title: style.label(english: appUsesEnglish(context)),
+                subtitle: style.description(english: appUsesEnglish(context)),
                 onTap: () => setState(() => _layout = style),
               ),
           ],
@@ -305,14 +326,22 @@ class _FirstRunSetupScreenState extends ConsumerState<FirstRunSetupScreen> {
               dense: true,
               secondary: const Icon(Icons.menu_book_rounded),
               title: Text(
-                'قسم خاص للمانجا في الشريط',
+                appText(
+                  context,
+                  english: 'Show Manga in navigation',
+                  arabic: 'قسم خاص للمانجا في الشريط',
+                ),
                 style: const TextStyle(
                   color: Colors.white,
                   fontWeight: FontWeight.w600,
                 ),
               ),
               subtitle: Text(
-                'بدونه تظهر الفصول الجديدة في الرئيسية.',
+                appText(
+                  context,
+                  english: 'When off, new chapters appear on Home.',
+                  arabic: 'بدونه تظهر الفصول الجديدة في الرئيسية.',
+                ),
                 style: TextStyle(color: Colors.white.withValues(alpha: 0.55)),
               ),
               value: _mangaTab,
@@ -323,8 +352,16 @@ class _FirstRunSetupScreenState extends ConsumerState<FirstRunSetupScreen> {
         _Step.player => [
           _SwitchTile(
             value: _anime4k,
-            title: 'Anime4K · تحسين الصورة',
-            subtitle: 'يتطلّب تنزيلًا لمرة واحدة ومعالج رسوميات مناسبًا.',
+            title: appText(
+              context,
+              english: 'Anime4K · Video enhancement',
+              arabic: 'Anime4K · تحسين الصورة',
+            ),
+            subtitle: appText(
+              context,
+              english: 'Requires a one-time download and a compatible GPU.',
+              arabic: 'يتطلّب تنزيلًا لمرة واحدة ومعالج رسوميات مناسبًا.',
+            ),
             onChanged: (value) => setState(() => _anime4k = value),
           ),
           if (_anime4k)
@@ -356,8 +393,16 @@ class _FirstRunSetupScreenState extends ConsumerState<FirstRunSetupScreen> {
             ),
           _SwitchTile(
             value: _skipSegments,
-            title: 'تخطي المقدمة والخاتمة',
-            subtitle: 'يعرض زر التخطي عند بدء كل منهما.',
+            title: appText(
+              context,
+              english: 'Skip intros and credits',
+              arabic: 'تخطي المقدمة والخاتمة',
+            ),
+            subtitle: appText(
+              context,
+              english: 'Show a Skip button when the intro or credits begin.',
+              arabic: 'يعرض زر التخطي عند بدء كل منهما.',
+            ),
             onChanged: (value) => setState(() => _skipSegments = value),
           ),
           // The automatic versions only mean something once skipping is on.
@@ -365,34 +410,77 @@ class _FirstRunSetupScreenState extends ConsumerState<FirstRunSetupScreen> {
             _SwitchTile(
               nested: true,
               value: _skipIntro,
-              title: 'تخطي المقدمة تلقائيًا',
-              subtitle: 'بدون الضغط على الزر.',
+              title: appText(
+                context,
+                english: 'Automatically skip intros',
+                arabic: 'تخطي المقدمة تلقائيًا',
+              ),
+              subtitle: appText(
+                context,
+                english: 'No need to press Skip.',
+                arabic: 'بدون الضغط على الزر.',
+              ),
               onChanged: (value) => setState(() => _skipIntro = value),
             ),
             _SwitchTile(
               nested: true,
               value: _skipCredits,
-              title: 'تخطي الخاتمة تلقائيًا',
-              subtitle: 'ينتقل مباشرة عند بدء الخاتمة.',
+              title: appText(
+                context,
+                english: 'Automatically skip credits',
+                arabic: 'تخطي الخاتمة تلقائيًا',
+              ),
+              subtitle: appText(
+                context,
+                english: 'Skip as soon as the credits begin.',
+                arabic: 'ينتقل مباشرة عند بدء الخاتمة.',
+              ),
               onChanged: (value) => setState(() => _skipCredits = value),
             ),
           ],
-          _Heading('حلقات الفلر'),
+          _Heading(
+            appText(context, english: 'Filler episodes', arabic: 'حلقات الفلر'),
+          ),
           SettingsChoices<FillerBehaviour>.onboarding(
             values: FillerBehaviour.values,
             selected: _filler,
             label: (option) => switch (option) {
-              FillerBehaviour.off => 'تشغيلها',
-              FillerBehaviour.note => 'تنبيه مع زر تخطي',
-              FillerBehaviour.skip => 'تخطيها',
+              FillerBehaviour.off => appText(
+                context,
+                english: 'Play',
+                arabic: 'تشغيلها',
+              ),
+              FillerBehaviour.note => appText(
+                context,
+                english: 'Show a Skip button',
+                arabic: 'تنبيه مع زر تخطي',
+              ),
+              FillerBehaviour.skip => appText(
+                context,
+                english: 'Skip',
+                arabic: 'تخطيها',
+              ),
             },
             onSelected: (option) => setState(() => _filler = option),
           ),
           Text(
             switch (_filler) {
-              FillerBehaviour.off => 'تُشغّل حلقات الفلر كغيرها.',
-              FillerBehaviour.note => 'يعرض تنبيهًا وخيار تخطي حلقة الفلر.',
-              FillerBehaviour.skip => 'يستمر التشغيل من حلقة القصة التالية.',
+              FillerBehaviour.off => appText(
+                context,
+                english: 'Play filler episodes normally.',
+                arabic: 'تُشغّل حلقات الفلر كغيرها.',
+              ),
+              FillerBehaviour.note => appText(
+                context,
+                english:
+                    'Show a notice and a button to skip the filler episode.',
+                arabic: 'يعرض تنبيهًا وخيار تخطي حلقة الفلر.',
+              ),
+              FillerBehaviour.skip => appText(
+                context,
+                english: 'Continue with the next story episode.',
+                arabic: 'يستمر التشغيل من حلقة القصة التالية.',
+              ),
             },
             style: TextStyle(
               color: Colors.white.withValues(alpha: 0.6),
@@ -404,7 +492,11 @@ class _FirstRunSetupScreenState extends ConsumerState<FirstRunSetupScreen> {
           if (!AnimeWitcherAccountConfig.firebaseConfigured)
             Text(
               key: const ValueKey<String>('setup-account-unavailable'),
-              'تسجيل الدخول غير متاح في هذه النسخة. استخدم نسخة GitHub لتسجيل الدخول.',
+              appText(
+                context,
+                english: 'Sign-in is unavailable in this build. Use the GitHub version to sign in.',
+                arabic: 'تسجيل الدخول غير متاح في هذه النسخة. استخدم نسخة GitHub لتسجيل الدخول.',
+              ),
               style: TextStyle(
                 color: Colors.white.withValues(alpha: 0.7),
                 height: 1.5,
@@ -417,7 +509,11 @@ class _FirstRunSetupScreenState extends ConsumerState<FirstRunSetupScreen> {
               icon: Icons.account_circle_rounded,
               title: profile.userName?.trim().isNotEmpty == true
                   ? profile.userName!.trim()
-                  : 'تم تسجيل الدخول',
+                  : appText(
+                      context,
+                      english: 'Signed in',
+                      arabic: 'تم تسجيل الدخول',
+                    ),
               subtitle: profile.email ?? '',
               onTap: _finishing ? null : _openSignIn,
             )
@@ -425,7 +521,9 @@ class _FirstRunSetupScreenState extends ConsumerState<FirstRunSetupScreen> {
             FilledButton.tonalIcon(
               onPressed: _finishing ? null : _openSignIn,
               icon: const Icon(Icons.login_rounded),
-              label: Text('تسجيل الدخول'),
+              label: Text(
+                appText(context, english: 'Sign in', arabic: 'تسجيل الدخول'),
+              ),
               style: FilledButton.styleFrom(
                 padding: const EdgeInsets.symmetric(vertical: 14),
                 shape: RoundedRectangleBorder(
@@ -434,7 +532,11 @@ class _FirstRunSetupScreenState extends ConsumerState<FirstRunSetupScreen> {
               ),
             ),
             Text(
-              'يمكنك تسجيل الدخول لاحقًا من الإعدادات.',
+              appText(
+                context,
+                english: 'You can sign in later in Settings.',
+                arabic: 'يمكنك تسجيل الدخول لاحقًا من الإعدادات.',
+              ),
               textAlign: TextAlign.center,
               style: TextStyle(
                 color: Colors.white.withValues(alpha: 0.55),
@@ -449,10 +551,18 @@ class _FirstRunSetupScreenState extends ConsumerState<FirstRunSetupScreen> {
     // A phone sees its own home: upright, in the layout it picked.
     final phoneHome = !_isDesktop && step == _Step.appearance;
     final preview = LivePreviewFrame(
-      caption: 'معاينة مباشرة',
+      caption: appText(
+        context,
+        english: 'Live preview',
+        arabic: 'معاينة مباشرة',
+      ),
       designSize: phoneHome ? LivePreviewFrame.phoneSize : null,
       note: step == _Step.player && _skipSegments && _skipIntro
-          ? 'تبدأ الحلقة بعد المقدمة دون إظهار زر التخطي.'
+          ? appText(
+              context,
+              english: 'Playback starts after the intro without showing the Skip button.',
+              arabic: 'تبدأ الحلقة بعد المقدمة دون إظهار زر التخطي.',
+            )
           : null,
       child: AnimatedSwitcher(
         duration: reducedMotion
@@ -495,7 +605,7 @@ class _FirstRunSetupScreenState extends ConsumerState<FirstRunSetupScreen> {
                 child: Container(
                   color: const Color(0xFF161615),
                   padding: const EdgeInsets.fromLTRB(20, 10, 20, 12),
-                  child: options.buttons(),
+                  child: options.buttons(context),
                 ),
               ),
         body: SafeArea(
@@ -517,7 +627,7 @@ class _FirstRunSetupScreenState extends ConsumerState<FirstRunSetupScreen> {
                             ),
                             Padding(
                               padding: const EdgeInsets.fromLTRB(28, 8, 28, 24),
-                              child: options.buttons(),
+                              child: options.buttons(context),
                             ),
                           ],
                         ),
@@ -580,7 +690,7 @@ class _StepPanel extends StatelessWidget {
 
   /// Back and Next, kept apart from the choices so the screen can pin them
   /// to its foot: a long step must never push Next out of sight.
-  Widget buttons() {
+  Widget buttons(BuildContext context) {
     return Row(
       children: [
         if (onBack != null) ...[
@@ -594,7 +704,7 @@ class _StepPanel extends StatelessWidget {
                 borderRadius: BorderRadius.circular(99),
               ),
             ),
-            child: Text('رجوع'),
+            child: Text(appText(context, english: 'Back', arabic: 'رجوع')),
           ),
           const SizedBox(width: 10),
         ],
@@ -665,7 +775,11 @@ class _StepPanel extends StatelessWidget {
           ),
           const SizedBox(height: 26),
           Text(
-            'الخطوة $stepNumber من $stepCount',
+            appText(
+              context,
+              english: 'Step $stepNumber of $stepCount',
+              arabic: 'الخطوة $stepNumber من $stepCount',
+            ),
             style: TextStyle(color: muted, fontSize: 12),
           ),
           const SizedBox(height: 4),
@@ -692,8 +806,16 @@ class _StepPanel extends StatelessWidget {
                 padding: const EdgeInsets.only(top: 12),
                 child: Text(
                   busy
-                      ? 'جارٍ حفظ خياراتك…'
-                      : 'تعذّر حفظ الخيارات. جرّب مرة ثانية.',
+                      ? appText(
+                          context,
+                          english: 'Saving your choices…',
+                          arabic: 'جارٍ حفظ خياراتك…',
+                        )
+                      : appText(
+                          context,
+                          english: 'Couldn’t save your choices. Try again.',
+                          arabic: 'تعذّر حفظ الخيارات. جرّب مرة ثانية.',
+                        ),
                   style: TextStyle(
                     color: busy ? Colors.white70 : Colors.orangeAccent,
                   ),
@@ -869,21 +991,47 @@ class _AccountPreview extends StatelessWidget {
   Widget build(BuildContext context) {
     final accent = Theme.of(context).colorScheme.primary;
     final rows = <(IconData, String, String)>[
-      (Icons.video_library_rounded, 'مكتبتك وقوائمك', 'نفسها على كل أجهزتك.'),
+      (
+        Icons.video_library_rounded,
+        appText(
+          context,
+          english: 'Your library and lists',
+          arabic: 'مكتبتك وقوائمك',
+        ),
+        appText(
+          context,
+          english: 'Keep them in sync across devices.',
+          arabic: 'نفسها على كل أجهزتك.',
+        ),
+      ),
       (
         Icons.history_rounded,
-        'سجل المشاهدة',
-        'تكمل من حيث توقفت، حتى على جهاز آخر.',
+        appText(context, english: 'Watch history', arabic: 'سجل المشاهدة'),
+        appText(
+          context,
+          english: 'Pick up where you left off, even on another device.',
+          arabic: 'تكمل من حيث توقفت، حتى على جهاز آخر.',
+        ),
       ),
       (
         Icons.forum_rounded,
-        'التعليقات والتقييمات',
-        'شارك رأيك في الحلقات والأنميات.',
+        appText(
+          context,
+          english: 'Comments and ratings',
+          arabic: 'التعليقات والتقييمات',
+        ),
+        appText(
+          context,
+          english: 'Share your thoughts on episodes and anime.',
+          arabic: 'شارك رأيك في الحلقات والأنميات.',
+        ),
       ),
     ];
 
     return Directionality(
-      textDirection: TextDirection.rtl,
+      textDirection: appUsesEnglish(context)
+          ? TextDirection.ltr
+          : TextDirection.rtl,
       child: Container(
         color: const Color(0xFF141413),
         padding: const EdgeInsets.symmetric(horizontal: 90, vertical: 60),

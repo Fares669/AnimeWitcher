@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
+import 'package:animewitcher/core/utils/localized_text.dart';
 
 import 'search_glass_surface.dart';
 
@@ -180,9 +181,18 @@ class _ActionIcon extends StatelessWidget {
         enabled: onPressed != null,
         label: tooltip,
         value: isLoading
-            ? 'جارٍ تحميل الفلاتر'
+            ? appText(
+                context,
+                english: 'Loading filters',
+                arabic: 'جارٍ تحميل الفلاتر',
+              )
             : showBadge
-            ? 'عدد الفلاتر المفعّلة: $badgeCount'
+            ? appText(
+                context,
+                english:
+                    '$badgeCount active ${badgeCount == 1 ? 'filter' : 'filters'}',
+                arabic: 'عدد الفلاتر المفعّلة: $badgeCount',
+              )
             : null,
         onTap: onPressed,
         child: AbsorbPointer(
@@ -297,10 +307,12 @@ class SearchFieldClearButton extends StatelessWidget {
     final button = MergeSemantics(
       child: Semantics(
         liveRegion: searching,
-        value: searching ? 'جارٍ البحث' : null,
+        value: searching
+            ? appText(context, english: 'Searching', arabic: 'جارٍ البحث')
+            : null,
         child: IconButton(
           focusNode: focusNode,
-          tooltip: 'مسح',
+          tooltip: appText(context, english: 'Clear', arabic: 'مسح'),
           icon: const Icon(Icons.close_rounded, size: 18),
           onPressed: onPressed,
         ),

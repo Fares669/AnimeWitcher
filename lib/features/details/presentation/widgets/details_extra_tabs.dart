@@ -322,7 +322,11 @@ class _DetailsExtraTabsState extends State<DetailsExtraTabs>
                 onTap: _notifyTab,
                 tabs: [
                   FilterStyleTab(
-                    label: animeWitcherSimilarTabLabel,
+                    label: appText(
+                      context,
+                      english: 'Similar anime',
+                      arabic: animeWitcherSimilarTabLabel,
+                    ),
                     fitLabelHeight: largeLabels,
                   ),
                   FilterStyleTab(
@@ -334,7 +338,11 @@ class _DetailsExtraTabsState extends State<DetailsExtraTabs>
                     fitLabelHeight: largeLabels,
                   ),
                   FilterStyleTab(
-                    label: animeWitcherCharactersTabLabel,
+                    label: appText(
+                      context,
+                      english: 'Characters',
+                      arabic: animeWitcherCharactersTabLabel,
+                    ),
                     fitLabelHeight: largeLabels,
                   ),
                 ],
@@ -436,9 +444,17 @@ class _SimilarTab extends StatelessWidget {
     }
     if (state.hasError) {
       final error = state.error;
-      final message = error is AnimeWitcherSearchDisabledException
+      final disabled = error is AnimeWitcherSearchDisabledException;
+      final message =
+          disabled && error.message != animeWitcherSimilarSearchDisabledMessage
           ? error.message
-          : animeWitcherSimilarSearchDisabledMessage;
+          : appText(
+              context,
+              english: disabled
+                  ? 'Anime recommendations are temporarily unavailable.'
+                  : 'Could not load similar anime.',
+              arabic: animeWitcherSimilarSearchDisabledMessage,
+            );
       return _ExtraTabMessage(
         message: message,
         onRetry: error is AnimeWitcherSearchDisabledException ? null : onRetry,
@@ -446,7 +462,13 @@ class _SimilarTab extends StatelessWidget {
     }
     final items = state.value ?? const <MultimediaItem>[];
     if (items.isEmpty) {
-      return const _ExtraTabMessage(message: animeWitcherSimilarEmptyMessage);
+      return _ExtraTabMessage(
+        message: appText(
+          context,
+          english: 'No similar anime found.',
+          arabic: animeWitcherSimilarEmptyMessage,
+        ),
+      );
     }
     final preview = extraTabGridPreview(items, hasMore: hasMore);
     return Align(
@@ -555,14 +577,22 @@ class _CharactersTab extends StatelessWidget {
     }
     if (state.hasError) {
       return _ExtraTabMessage(
-        message: animeWitcherCharactersDataEmptyMessage,
+        message: appText(
+          context,
+          english: 'Could not load characters.',
+          arabic: animeWitcherCharactersDataEmptyMessage,
+        ),
         onRetry: onRetry,
       );
     }
     final cast = state.value ?? const <Actor>[];
     if (cast.isEmpty) {
-      return const _ExtraTabMessage(
-        message: animeWitcherCharactersEmptyMessage,
+      return _ExtraTabMessage(
+        message: appText(
+          context,
+          english: 'No characters available.',
+          arabic: animeWitcherCharactersEmptyMessage,
+        ),
       );
     }
     return Align(
@@ -606,7 +636,13 @@ class _ExtraTabMessage extends StatelessWidget {
                 FilledButton.tonalIcon(
                   onPressed: onRetry,
                   icon: const Icon(Icons.refresh_rounded),
-                  label: const Text('إعادة المحاولة'),
+                  label: Text(
+                    appText(
+                      context,
+                      english: 'Retry',
+                      arabic: 'إعادة المحاولة',
+                    ),
+                  ),
                 ),
               ],
             ],

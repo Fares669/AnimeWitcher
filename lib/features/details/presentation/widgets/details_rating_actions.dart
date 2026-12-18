@@ -5,6 +5,7 @@ import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/material.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
+import 'package:animewitcher/core/utils/localized_text.dart';
 
 import '../../../../core/account/account_providers.dart';
 import '../../../../core/account/anime3rb_account_service.dart';
@@ -51,7 +52,14 @@ Future<AnimeRatingOutcome> openAnimeRatingDialog(
       item != null) {
     final a3Account = ref.read(anime3rbAccountServiceProvider);
     if (!a3Account.isSignedIn) {
-      _toast(ref, 'سجّل الدخول إلى حساب Anime3rb أولًا للتقييم.');
+      _toast(
+        ref,
+        appText(
+          context,
+          english: 'Sign in to Anime3rb to rate.',
+          arabic: 'سجّل الدخول إلى حساب Anime3rb أولًا للتقييم.',
+        ),
+      );
       return _unchanged;
     }
     if (!ratings.canRate) return _unchanged;
@@ -66,14 +74,28 @@ Future<AnimeRatingOutcome> openAnimeRatingDialog(
           .setUserRating(item, selected == 0 ? null : selected);
       return (changed: true, rating: saved);
     } catch (error) {
-      _toast(ref, error.toString(), info: false);
+      if (!context.mounted) return _unchanged;
+      _toast(
+        ref,
+        appUsesEnglish(context)
+            ? 'Could not save your rating'
+            : error.toString(),
+        info: false,
+      );
       return _unchanged;
     }
   }
 
   final service = ref.read(animeWitcherAccountServiceProvider);
   if (!service.isSignedIn) {
-    _toast(ref, kRateLoginRequiredToast);
+    _toast(
+      ref,
+      appText(
+        context,
+        english: 'Sign in required',
+        arabic: kRateLoginRequiredToast,
+      ),
+    );
     return _unchanged;
   }
   if (!ratings.canRate) return _unchanged;
@@ -92,11 +114,27 @@ Future<AnimeRatingOutcome> openAnimeRatingDialog(
     final saved = await service.saveAnimeUserRating(ratings.animeId, selected);
     return (changed: true, rating: saved);
   } catch (error) {
+    if (!context.mounted) return _unchanged;
     if (error is AnimeWitcherAccountException &&
         error.code == 'not-signed-in') {
-      _toast(ref, kRateLoginRequiredToast);
+      _toast(
+        ref,
+        appText(
+          context,
+          english: 'Sign in required',
+          arabic: kRateLoginRequiredToast,
+        ),
+      );
     } else {
-      _toast(ref, 'تعذر حفظ التقييم', info: false);
+      _toast(
+        ref,
+        appText(
+          context,
+          english: 'Could not save your rating',
+          arabic: 'تعذر حفظ التقييم',
+        ),
+        info: false,
+      );
     }
     return _unchanged;
   }
@@ -194,7 +232,7 @@ Widget _ratingDialogBody(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Text(
-          'قيّم',
+          appText(context, english: 'Rate this', arabic: 'قيّم'),
           textAlign: TextAlign.center,
           style: Theme.of(context).textTheme.titleMedium
               ?.copyWith(fontWeight: FontWeight.w700),
@@ -251,7 +289,17 @@ Widget _ratingDialogBody(
       Semantics(
         liveRegion: true,
         excludeSemantics: true,
-        label: rating == 0 ? 'لم تحدد تقييمًا بعد' : 'التقييم: $rating من 10',
+        label: rating == 0
+            ? appText(
+                context,
+                english: 'No rating selected',
+                arabic: 'لم تحدد تقييمًا بعد',
+              )
+            : appText(
+                context,
+                english: 'Rating: $rating out of 10',
+                arabic: 'التقييم: $rating من 10',
+              ),
         child: Text(
           '$rating /10',
           textDirection: TextDirection.ltr,
@@ -279,7 +327,9 @@ Widget _ratingDialogBody(
             tapTargetSize: MaterialTapTargetSize.shrinkWrap,
           ),
           onPressed: guard(() => Navigator.pop(dialogContext, 0)),
-          child: const Text('مسح التقييم'),
+          child: Text(
+            appText(context, english: 'Clear rating', arabic: 'مسح التقييم'),
+          ),
         ),
       TextButton(
         style: TextButton.styleFrom(
@@ -288,7 +338,7 @@ Widget _ratingDialogBody(
           tapTargetSize: MaterialTapTargetSize.shrinkWrap,
         ),
         onPressed: guard(() => Navigator.pop(dialogContext)),
-        child: const Text('إلغاء'),
+        child: Text(appText(context, english: 'Cancel', arabic: 'إلغاء')),
       ),
       FilledButton(
         style: FilledButton.styleFrom(
@@ -297,7 +347,7 @@ Widget _ratingDialogBody(
           tapTargetSize: MaterialTapTargetSize.shrinkWrap,
         ),
         onPressed: rating <= 0 ? null : guard(onConfirm),
-        child: const Text('تأكيد'),
+        child: Text(appText(context, english: 'Confirm', arabic: 'تأكيد')),
       ),
     ],
   );

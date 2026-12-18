@@ -436,19 +436,7 @@ class _SettingsSectionView extends ConsumerWidget {
     SettingsGroup appearance() {
       final currentTheme = sectionRef.watch(appThemeStyleProvider);
       final english = appUsesEnglish(context);
-      String themeLabel(AppThemeStyle style) => !english
-          ? style.label()
-          : switch (style) {
-              AppThemeStyle.dark => l10n.dark,
-              AppThemeStyle.light => l10n.light,
-              AppThemeStyle.amber => 'Amber',
-              AppThemeStyle.amoled => 'AMOLED black',
-              AppThemeStyle.ocean => 'Ocean',
-              AppThemeStyle.forest => 'Forest',
-              AppThemeStyle.sakura => 'Sakura',
-              AppThemeStyle.violet => 'Violet',
-              AppThemeStyle.crimson => 'Crimson',
-            };
+      String themeLabel(AppThemeStyle style) => style.label(english: english);
       return SettingsGroup(
         title: title,
         children: [
@@ -795,7 +783,7 @@ class _SettingsSectionView extends ConsumerWidget {
               subtitle:
                   (sectionRef.watch(appLayoutStyleProvider) ??
                           AppLayoutStyle.dock)
-                      .label(),
+                      .label(english: appUsesEnglish(context)),
               onTap: () => showAppLayoutPicker(routeContext, ref),
               isLast: true,
             ),

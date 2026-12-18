@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:animewitcher/core/utils/localized_text.dart';
 
 import '../../../../core/account/animewitcher_character_models.dart';
 import '../../../../core/domain/entity/multimedia_item.dart';
@@ -167,7 +168,11 @@ class _DetailsCharacterRailsState extends State<DetailsCharacterRails> {
       children: [
         if (main.isNotEmpty)
           _CharacterRoleRail(
-            title: animeWitcherMainCharactersHeader,
+            title: appText(
+              context,
+              english: 'Main Characters',
+              arabic: animeWitcherMainCharactersHeader,
+            ),
             characters: main,
             fetchedCount: mainCount,
             role: 'Main',
@@ -179,7 +184,11 @@ class _DetailsCharacterRailsState extends State<DetailsCharacterRails> {
           const SizedBox(height: detailsCharacterRailSectionGap),
         if (supporting.isNotEmpty)
           _CharacterRoleRail(
-            title: animeWitcherSupportingCharactersHeader,
+            title: appText(
+              context,
+              english: 'Supporting Characters',
+              arabic: animeWitcherSupportingCharactersHeader,
+            ),
             characters: supporting,
             fetchedCount: supportingCount,
             role: 'Supporting',

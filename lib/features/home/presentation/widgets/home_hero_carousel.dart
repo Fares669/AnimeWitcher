@@ -24,6 +24,7 @@ import '../../../../shared/widgets/cards_wrapper.dart';
 import '../../../../core/utils/responsive_breakpoints.dart';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:animewitcher/core/utils/catalog_title.dart';
 
 import '../../../../core/providers/device_info_provider.dart';
 
@@ -1049,7 +1050,7 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
     required BuildContext context,
   }) {
     final logoUrl = movie.logoUrl?.trim();
-    final name = movie.title.trim();
+    final name = catalogDisplayTitle(context, movie).trim();
     final fallback = name.isEmpty ? movie.artworkLookupTitle.trim() : name;
     final title = fallback.isEmpty
         ? AppLocalizations.of(context)!.unknown

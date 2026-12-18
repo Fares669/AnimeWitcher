@@ -41,6 +41,8 @@ import '../../../shared/widgets/glass_dialog.dart';
 
 import 'package:animewitcher/core/utils/localized_text.dart';
 
+import 'search_filter_display_label.dart';
+
 import '../data/recent_searches.dart';
 import 'widgets/search_start_page.dart';
 import 'widgets/search_instant_results.dart';
@@ -1222,19 +1224,20 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     );
   }
 
-  Widget _buildResultsContinuation(SearchAggregateState state) =>
-      SliverToBoxAdapter(
-        // Skeleton cards inside the grid already signal active pagination.
-        child: state.isLoadingMore && !state.loadMoreFailed
-            ? const SizedBox.shrink()
-            : Center(
-                // Short nonempty pages may not scroll far enough to trigger the
-                // listener. Keep an explicit action without adding any requests.
-                child: state.loadMoreFailed
-                    ? _buildAppendRetryAction()
-                    : _buildNextPageAction(loading: false),
-              ),
-      );
+  Widget _buildResultsContinuation(
+    SearchAggregateState state,
+  ) => SliverToBoxAdapter(
+    // Skeleton cards inside the grid already signal active pagination.
+    child: state.isLoadingMore && !state.loadMoreFailed
+        ? const SizedBox.shrink()
+        : Center(
+            // Short nonempty pages may not scroll far enough to trigger the
+            // listener. Keep an explicit action without adding any requests.
+            child: state.loadMoreFailed
+                ? _buildAppendRetryAction()
+                : _buildNextPageAction(loading: false),
+          ),
+  );
 
   Widget _buildNextPageAction({required bool loading, bool primary = false}) {
     final label = Text(
@@ -1269,16 +1272,24 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
 
   Widget _buildAppendRetryAction() => Semantics(
     liveRegion: true,
-    // Posters retain their LTR grid; the Arabic recovery control does not.
+    // The recovery control follows the app, not the poster grid.
     child: Directionality(
-      textDirection: TextDirection.rtl,
+      textDirection: appUsesEnglish(context)
+          ? TextDirection.ltr
+          : TextDirection.rtl,
       child: Center(
         child: TextButton.icon(
           onPressed: () => ref
               .read(searchPagedResultsProvider.notifier)
               .loadMore(retry: true),
           icon: const Icon(Icons.refresh_rounded),
-          label: const Text('إعادة محاولة تحميل المزيد'),
+          label: Text(
+            appText(
+              context,
+              english: 'Retry loading more',
+              arabic: 'إعادة محاولة تحميل المزيد',
+            ),
+          ),
         ),
       ),
     ),
@@ -1321,7 +1332,11 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
         mainAxisSize: MainAxisSize.min,
         children: [
           Text(
-            'لم تظهر نتائج في هذه الصفحة.',
+            appText(
+              context,
+              english: 'No results on this page.',
+              arabic: 'لم تظهر نتائج في هذه الصفحة.',
+            ),
             textAlign: TextAlign.center,
             style: Theme.of(context).textTheme.bodyLarge,
           ),
@@ -2056,10 +2071,11 @@ class _ActiveSearchFilterChips extends StatelessWidget {
             duplicates.contains(value)
                 ? appText(
                     context,
-                    english: '$english: $value',
+                    english:
+                        '$english: ${searchFilterDisplayLabel(context, group, value)}',
                     arabic: '$arabic: $value',
                   )
-                : value,
+                : searchFilterDisplayLabel(context, group, value),
           ),
     ];
   }

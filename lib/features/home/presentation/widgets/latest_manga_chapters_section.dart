@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import 'package:animewitcher/core/utils/localized_text.dart';
+import 'package:animewitcher/core/utils/catalog_title.dart';
 
 import '../../../../core/domain/entity/manga.dart';
 import '../../../../core/utils/image_fallbacks.dart';
@@ -10,13 +12,30 @@ import 'home_shelf_rail.dart';
 
 /// Keep the relative month/year captions on older entries and use the same
 /// Arabic grammar as the anime catalogue for recent releases.
-String mangaChapterReleaseTime(DateTime? publishedAt) {
+String mangaChapterReleaseTime(
+  DateTime? publishedAt, {
+  bool english = false,
+  DateTime? now,
+}) {
   if (publishedAt == null) return '';
-  final now = DateTime.now();
-  final elapsed = now.difference(publishedAt);
+  final reference = now ?? DateTime.now();
+  final elapsed = reference.difference(publishedAt);
+  if (english) {
+    if (elapsed.inMinutes < 1) return 'Just now';
+    final (amount, unit) = elapsed.inHours < 1
+        ? (elapsed.inMinutes, 'minute')
+        : elapsed.inDays < 1
+        ? (elapsed.inHours, 'hour')
+        : elapsed.inDays < 30
+        ? (elapsed.inDays, 'day')
+        : elapsed.inDays < 360
+        ? (elapsed.inDays ~/ 30, 'month')
+        : (elapsed.inDays ~/ 360, 'year');
+    return '$amount $unit${amount == 1 ? '' : 's'} ago';
+  }
   if (elapsed.inMinutes < 1) return 'منذ لحظات';
   if (elapsed.inDays < 30) {
-    return formatArabicRelativeTime(publishedAt, now: now);
+    return formatArabicRelativeTime(publishedAt, now: reference);
   }
 
   final months = elapsed.inDays ~/ 30;
@@ -38,17 +57,36 @@ String mangaChapterReleaseTime(DateTime? publishedAt) {
 }
 
 final _numberedBadge = RegExp(r'\p{Nd}', unicode: true);
+final _genericArabicChapter = RegExp(
+  r'^(?:ال)?فصل\s+(\p{Nd}+(?:[.,٫]\p{Nd}+)?)$',
+  unicode: true,
+);
 
-String _chapterBadge(MangaChapter chapter) {
+String _chapterBadge(BuildContext context, MangaChapter chapter) {
   final number = chapter.number;
   final name = chapter.name.trim();
   if (number == null || !number.isFinite || number < 0) {
-    return name.isEmpty ? 'الفصل' : chapter.name;
+    return name.isEmpty
+        ? appText(context, english: 'Chapter', arabic: 'الفصل')
+        : chapter.name;
   }
-  if (_numberedBadge.hasMatch(name)) return chapter.name;
-  final label = number == number.truncateToDouble()
-      ? 'الفصل ${number.toInt()}'
-      : 'الفصل $number';
+  if (_numberedBadge.hasMatch(name)) {
+    if (appUsesEnglish(context) && _genericArabicChapter.hasMatch(name)) {
+      final shown = number == number.truncateToDouble()
+          ? '${number.toInt()}'
+          : '$number';
+      return 'Chapter $shown';
+    }
+    return chapter.name;
+  }
+  final shown = number == number.truncateToDouble()
+      ? '${number.toInt()}'
+      : '$number';
+  final label = appText(
+    context,
+    english: 'Chapter $shown',
+    arabic: 'الفصل $shown',
+  );
   return name.isEmpty || name == 'الفصل' ? label : '$label · $name';
 }
 
@@ -71,9 +109,12 @@ class LatestMangaChapterCard extends StatelessWidget {
     final manga = entry.manga;
     return MultimediaCard(
       imageUrl: AppImageFallbacks.poster(manga.posterUrl),
-      title: manga.title,
-      episodeBadge: _chapterBadge(entry.chapter),
-      subtitle: mangaChapterReleaseTime(entry.chapter.publishedAt),
+      title: catalogDisplayTitle(context, manga),
+      episodeBadge: _chapterBadge(context, entry.chapter),
+      subtitle: mangaChapterReleaseTime(
+        entry.chapter.publishedAt,
+        english: appUsesEnglish(context),
+      ),
       heroTag: heroTag,
       lookupTitle: manga.artworkLookupTitle,
       malId: manga.artworkLookupMalId,

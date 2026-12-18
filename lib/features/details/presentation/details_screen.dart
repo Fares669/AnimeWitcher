@@ -78,6 +78,8 @@ import 'details_ratings.dart';
 import 'widgets/details_rating_actions.dart';
 
 import 'package:url_launcher/url_launcher.dart';
+import 'package:animewitcher/core/utils/catalog_title.dart';
+import 'package:animewitcher/core/utils/catalog_vocabulary.dart';
 
 class _SliverStageGate extends StatelessWidget {
   const _SliverStageGate({
@@ -314,7 +316,18 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
         favorite: true,
       );
     } on WitanimePermanentRejectionException catch (error) {
-      ref.read(notificationServiceProvider).showError(error.message);
+      if (!mounted) return;
+      ref
+          .read(notificationServiceProvider)
+          .showError(
+            appText(
+              context,
+              english: error.statusCode == 401 || error.statusCode == 403
+                  ? 'Sign in to WitAnime again.'
+                  : 'Could not update your WitAnime list.',
+              arabic: error.message,
+            ),
+          );
     }
   }
 
@@ -353,7 +366,7 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
           readableLabel: readableMembership,
           label: category == null
               ? addToList
-              : '${_libraryCategoryLabel(context, category)}${pending ? ' · معلّق' : ''}',
+              : '${_libraryCategoryLabel(context, category)}${pending ? appText(context, english: ' · Pending', arabic: ' · معلّق') : ''}',
           icon: category == null
               ? Icons.bookmark_border_rounded
               : _libraryCategoryIcon(category),
@@ -430,21 +443,29 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
     VoidCallback? onPressed;
     String? tooltip;
     if (item.provider == WitanimeProvider.id) {
-      tooltip = 'الإبلاغ عن مشكلة';
+      tooltip = appText(
+        context,
+        english: 'Report an issue',
+        arabic: 'الإبلاغ عن مشكلة',
+      );
       onPressed = () => showWitanimeReportDialog(
         context,
         ref,
-        title: item.title,
+        title: catalogDisplayTitle(context, item),
         targetUrl: item.url,
       );
     } else if (AnimeWitcherTitleReportTarget.fromItem(item)
         case final report?) {
-      tooltip = animeWitcherReportLabel;
+      tooltip = appText(
+        context,
+        english: 'Report an issue',
+        arabic: animeWitcherReportLabel,
+      );
       onPressed = () => showAnimeWitcherReportDialog(
         context,
         ref,
         target: report,
-        title: item.title,
+        title: catalogDisplayTitle(context, item),
       );
     }
     if (onPressed == null || tooltip == null) return null;
@@ -607,7 +628,18 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
           favorite: false,
         );
       } on WitanimePermanentRejectionException catch (error) {
-        ref.read(notificationServiceProvider).showError(error.message);
+        if (!mounted) return;
+        ref
+            .read(notificationServiceProvider)
+            .showError(
+              appText(
+                context,
+                english: error.statusCode == 401 || error.statusCode == 403
+                    ? 'Sign in to WitAnime again.'
+                    : 'Could not update your WitAnime list.',
+                arabic: error.message,
+              ),
+            );
       }
       return;
     }
@@ -626,7 +658,18 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
           favorite: false,
         );
       } on WitanimePermanentRejectionException catch (error) {
-        ref.read(notificationServiceProvider).showError(error.message);
+        if (!mounted) return;
+        ref
+            .read(notificationServiceProvider)
+            .showError(
+              appText(
+                context,
+                english: error.statusCode == 401 || error.statusCode == 403
+                    ? 'Sign in to WitAnime again.'
+                    : 'Could not update your WitAnime list.',
+                arabic: error.message,
+              ),
+            );
       }
     }
   }
@@ -643,7 +686,11 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
     ref
         .read(notificationServiceProvider)
         .showInfo(
-          librarySignInRequiredMessage(),
+          appText(
+            context,
+            english: 'Sign in to add titles to favorites and lists.',
+            arabic: librarySignInRequiredMessage(),
+          ),
           icon: Icons.lock_outline_rounded,
           duration: const Duration(seconds: 3),
         );
@@ -1451,7 +1498,7 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
       MaterialPageRoute<void>(
         builder: (_) => AnimeCharactersScreen(
           animeId: animeId,
-          animeTitle: item.title,
+          animeTitle: catalogDisplayTitle(context, item),
           characterType: characterType,
         ),
       ),
@@ -1729,7 +1776,14 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
       );
     }
 
-    return const Text('لا توجد حلقات متاحة', textAlign: TextAlign.center);
+    return Text(
+      appText(
+        context,
+        english: 'No episodes available',
+        arabic: 'لا توجد حلقات متاحة',
+      ),
+      textAlign: TextAlign.center,
+    );
   }
 
   String _detailsRecoveryMessage(BuildContext context) {
@@ -1776,7 +1830,9 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
     Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => ViewAllScreen(
-          title: genre,
+          title: appUsesEnglish(context)
+              ? catalogEnglishLabel('genres', genre)
+              : genre,
           initialMediaList: const <MultimediaItem>[],
           category: ViewAllCategory.providerContent,
           forcePortrait: true,
@@ -1845,7 +1901,9 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
                         vertical: 7,
                       ),
                       child: Text(
-                        genre,
+                        appUsesEnglish(context)
+                            ? catalogEnglishLabel('genres', genre)
+                            : genre,
                         style: theme.textTheme.labelMedium?.copyWith(
                           color: colors.onSurface,
                           fontWeight: FontWeight.w600,

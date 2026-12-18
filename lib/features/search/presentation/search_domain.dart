@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../l10n/generated/app_localizations.dart';
+import '../../../core/utils/localized_text.dart';
 
 /// What search looks through. [all] searches the other four at once and
 /// shows a few of each, with a way into the full list of any of them.
@@ -75,7 +76,7 @@ String searchDomainLabel(BuildContext context, SearchDomain domain) {
   final l10n = AppLocalizations.of(context);
 
   return switch (domain) {
-    SearchDomain.all => 'الكل',
+    SearchDomain.all => appText(context, english: 'All', arabic: 'الكل'),
     SearchDomain.anime => l10n?.searchDomainAnime ?? 'أنمي',
     SearchDomain.animation => l10n?.searchDomainAnimation ?? 'انميشن',
     SearchDomain.manga => l10n?.searchDomainManga ?? 'مانجا',
@@ -94,10 +95,30 @@ IconData searchDomainIcon(SearchDomain domain) => switch (domain) {
 /// The search field's hint, naming what is being searched.
 String searchDomainHint(BuildContext context, SearchDomain domain) {
   return switch (domain) {
-    SearchDomain.all => 'ابحث عن الكل',
-    SearchDomain.anime => 'ابحث عن انمي',
-    SearchDomain.animation => 'ابحث عن انميشن',
-    SearchDomain.manga => 'ابحث عن مانجا',
-    SearchDomain.characters => 'ابحث عن شخصيات',
+    SearchDomain.all => appText(
+      context,
+      english: 'Search all',
+      arabic: 'ابحث عن الكل',
+    ),
+    SearchDomain.anime => appText(
+      context,
+      english: 'Search anime',
+      arabic: 'ابحث عن انمي',
+    ),
+    SearchDomain.animation => appText(
+      context,
+      english: 'Search animation',
+      arabic: 'ابحث عن انميشن',
+    ),
+    SearchDomain.manga => appText(
+      context,
+      english: 'Search manga',
+      arabic: 'ابحث عن مانجا',
+    ),
+    SearchDomain.characters => appText(
+      context,
+      english: 'Search characters',
+      arabic: 'ابحث عن شخصيات',
+    ),
   };
 }

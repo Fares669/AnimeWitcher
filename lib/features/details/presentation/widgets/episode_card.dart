@@ -3,6 +3,7 @@ import 'dart:math' as math;
 
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
+import 'package:animewitcher/core/utils/catalog_episode_display.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -20,6 +21,7 @@ import 'package:animewitcher/core/utils/responsive_breakpoints.dart';
 import 'package:animewitcher/shared/widgets/card_flight.dart';
 import 'package:animewitcher/shared/widgets/episode_filler_badge.dart';
 import 'package:animewitcher/shared/widgets/episode_watch_presentation.dart';
+import 'package:animewitcher/core/utils/localized_text.dart';
 
 import '../../../../shared/widgets/thumbnail_error_placeholder.dart';
 import '../../../../shared/widgets/shimmer_placeholder.dart';
@@ -353,7 +355,7 @@ class EpisodeCard extends HookConsumerWidget {
     final episodeTitle = useMemoized(() => realEpisodeTitle(episode.name), [
       episode.name,
     ]);
-    final episodeNumberLabel = useMemoized(
+    final rawEpisodeNumberLabel = useMemoized(
       () => formatEpisodePrimaryLabel(
         episode: episode.episode,
         isFinal: episode.isFinal,
@@ -361,6 +363,9 @@ class EpisodeCard extends HookConsumerWidget {
       ),
       [episode.episode, episode.isFinal, episode.serverName],
     );
+    final episodeNumberLabel = appUsesEnglish(context)
+        ? englishCatalogEpisodeLabel(rawEpisodeNumberLabel)
+        : rawEpisodeNumberLabel;
     final hasPrimaryLabel = episodeNumberLabel.isNotEmpty;
     final hasServerName = episodeTitle.isNotEmpty;
     final historyRepo = ref.watch(historyRepositoryProvider);
@@ -724,7 +729,11 @@ class EpisodeCard extends HookConsumerWidget {
           const SizedBox(height: _actionSpacing),
           ExcludeFocus(
             child: EpisodeActionChip(
-              tooltip: 'تعليقات الحلقة',
+              tooltip: appText(
+                context,
+                english: 'Episode comments',
+                arabic: 'تعليقات الحلقة',
+              ),
               icon: Icons.chat_bubble_outline_rounded,
               onPressed: openComments,
             ),
@@ -734,7 +743,11 @@ class EpisodeCard extends HookConsumerWidget {
           const SizedBox(height: _actionSpacing),
           ExcludeFocus(
             child: EpisodeActionChip(
-              tooltip: 'الإبلاغ عن مشكلة',
+              tooltip: appText(
+                context,
+                english: 'Report an issue',
+                arabic: 'الإبلاغ عن مشكلة',
+              ),
               icon: Icons.flag_outlined,
               onPressed: () => unawaited(
                 showWitanimeReportDialog(

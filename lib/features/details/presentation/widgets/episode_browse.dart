@@ -6,6 +6,7 @@ library;
 import 'package:flutter/material.dart';
 
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
+import 'package:animewitcher/core/utils/localized_text.dart';
 
 import 'episode_ranges.dart';
 
@@ -106,7 +107,7 @@ class EpisodeBrowseBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    String t(String en, String ar) => ar;
+    String t(String en, String ar) => appText(context, english: en, arabic: ar);
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final choices = state ?? defaultEpisodeBrowseState;
@@ -235,7 +236,11 @@ class EpisodeBrowseEmpty extends StatelessWidget {
       padding: const EdgeInsets.symmetric(vertical: 28),
       child: Center(
         child: Text(
-          'لا توجد حلقات هنا',
+          appText(
+            context,
+            english: 'No episodes here',
+            arabic: 'لا توجد حلقات هنا',
+          ),
           key: const ValueKey<String>('episode-browse-empty'),
           style: TextStyle(
             color: Theme.of(context).colorScheme.onSurfaceVariant,

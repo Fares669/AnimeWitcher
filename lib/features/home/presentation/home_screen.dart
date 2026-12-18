@@ -492,7 +492,11 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     }
     if (hasNews) {
       insert(entries.isEmpty ? 0 : newsAfterIndex + 1, [
-        _buildNewsRail(context, provider, 'الأخبار'),
+        _buildNewsRail(
+          context,
+          provider,
+          appText(context, english: 'News', arabic: 'الأخبار'),
+        ),
       ]);
     }
     // Keep observing all three ranking seeds from Home rather than starting
@@ -699,7 +703,11 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
           source,
           entry.key,
           entry.value,
-          title: 'أحدث الحلقات (${source.name})',
+          title: appText(
+            context,
+            english: 'Latest Episodes (${source.name})',
+            arabic: 'أحدث الحلقات (${source.name})',
+          ),
           forcePortrait: isLatestAddedSectionTitle(entry.key),
         ),
       );
@@ -1156,14 +1164,22 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
             Semantics(
               header: true,
               child: Text(
-                'لا توجد أعمال معروضة الآن',
+                appText(
+                  context,
+                  english: 'Nothing to show right now',
+                  arabic: 'لا توجد أعمال معروضة الآن',
+                ),
                 textAlign: TextAlign.center,
                 style: theme.textTheme.titleLarge,
               ),
             ),
             const SizedBox(height: 8),
             Text(
-              'حدّث الصفحة لعرض أحدث الأعمال.',
+              appText(
+                context,
+                english: 'Refresh to see the latest titles.',
+                arabic: 'حدّث الصفحة لعرض أحدث الأعمال.',
+              ),
               textAlign: TextAlign.center,
               style: theme.textTheme.bodyMedium,
             ),
@@ -1171,7 +1187,9 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
             FilledButton.icon(
               onPressed: _refresh,
               icon: const Icon(Icons.refresh_rounded),
-              label: const Text('تحديث'),
+              label: Text(
+                appText(context, english: 'Refresh', arabic: 'تحديث'),
+              ),
             ),
           ],
         ),

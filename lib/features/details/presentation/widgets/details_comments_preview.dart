@@ -424,12 +424,20 @@ class _DetailsCommentsPreviewState
         ),
       ),
       (_, true, _) => _PreviewNotice(
-        text: 'تعذر تحديث المراجعات',
+        text: appText(
+          context,
+          english: 'Could not refresh reviews',
+          arabic: 'تعذر تحديث المراجعات',
+        ),
         onTap: _retry,
         retry: true,
       ),
       (_, _, true) => _PreviewNotice(
-        text: 'تعذر تحميل المزيد من المراجعات',
+        text: appText(
+          context,
+          english: 'Could not load more reviews',
+          arabic: 'تعذر تحميل المزيد من المراجعات',
+        ),
         onTap: _loadMore,
         retry: true,
       ),
@@ -437,7 +445,9 @@ class _DetailsCommentsPreviewState
       _ when _hasMore => Center(
         child: TextButton(
           onPressed: _loadMore,
-          child: const Text('عرض المزيد'),
+          child: Text(
+            appText(context, english: 'Show more', arabic: 'عرض المزيد'),
+          ),
         ),
       ),
       _ => null,
@@ -515,7 +525,11 @@ class _CommentRow extends StatelessWidget {
                   _CommentTally(
                     icon: Icons.favorite_rounded,
                     count: comment.likes,
-                    label: 'الإعجابات',
+                    label: appText(
+                      context,
+                      english: 'Likes',
+                      arabic: 'الإعجابات',
+                    ),
                   ),
                   _CommentTally(
                     icon: Icons.mode_comment_outlined,
@@ -640,7 +654,13 @@ class _PreviewNotice extends StatelessWidget {
                   Text(text, style: TextStyle(color: colors.onSurfaceVariant)),
                   TextButton(
                     onPressed: onTap,
-                    child: const Text('إعادة المحاولة'),
+                    child: Text(
+                      appText(
+                        context,
+                        english: 'Retry',
+                        arabic: 'إعادة المحاولة',
+                      ),
+                    ),
                   ),
                 ],
               ),

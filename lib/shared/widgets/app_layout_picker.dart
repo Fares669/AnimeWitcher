@@ -32,8 +32,16 @@ Future<void> showAppLayoutPicker(
     maxWidth: 760,
     // A short phone scrolls rather than running the cards into the buttons.
     scrollable: true,
-    title: firstRun ? 'اختر شكل التطبيق' : 'شكل التطبيق',
-    description: 'اختر مكان قائمة التنقل.',
+    title: appText(
+      context,
+      english: firstRun ? 'Choose your app layout' : 'App layout',
+      arabic: firstRun ? 'اختر شكل التطبيق' : 'شكل التطبيق',
+    ),
+    description: appText(
+      context,
+      english: 'Choose where navigation appears.',
+      arabic: 'اختر مكان قائمة التنقل.',
+    ),
     onConfirm: () => unawaited(_applyLayout(context, ref, selected)),
     // A phone's two side by side, each an upright phone: a row shares the width
     // out exactly, where two halves in a wrap could round over and fold.
@@ -163,7 +171,7 @@ class AppLayoutOptionCard extends StatelessWidget {
                 children: [
                   Expanded(
                     child: Text(
-                      style.label(),
+                      style.label(english: appUsesEnglish(context)),
                       style: theme.textTheme.titleSmall?.copyWith(
                         fontWeight: FontWeight.w700,
                       ),
@@ -179,7 +187,7 @@ class AppLayoutOptionCard extends StatelessWidget {
               ),
               const SizedBox(height: 2),
               Text(
-                style.description(),
+                style.description(english: appUsesEnglish(context)),
                 // The picker already scrolls. Let the explanation grow
                 // instead of hiding most of it at accessibility sizes.
                 maxLines: largeText ? null : (phone ? 3 : 2),

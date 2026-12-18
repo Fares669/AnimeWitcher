@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:animewitcher/core/utils/localized_text.dart';
 
 import '../../../core/account/animewitcher_character_models.dart';
 import '../../../core/domain/entity/multimedia_item.dart';
@@ -126,19 +127,33 @@ class _AnimeCharactersScreenState extends ConsumerState<AnimeCharactersScreen> {
   Widget build(BuildContext context) {
     final role = _roleLabel(widget.characterType);
     final title = role == 'Main'
-        ? animeWitcherMainCharactersHeader
+        ? appText(
+            context,
+            english: 'Main Characters',
+            arabic: animeWitcherMainCharactersHeader,
+          )
         : role == 'Supporting'
-        ? animeWitcherSupportingCharactersHeader
+        ? appText(
+            context,
+            english: 'Supporting Characters',
+            arabic: animeWitcherSupportingCharactersHeader,
+          )
         : (widget.animeTitle?.trim().isNotEmpty == true
               ? widget.animeTitle!
-              : 'الشخصيات');
+              : appText(context, english: 'Characters', arabic: 'الشخصيات'));
     return CatalogPage(
       title: title,
       onBack: () => Navigator.of(context).pop(),
       builder: (context, topInset) => CatalogBody(
         topInset: topInset,
         isLoading: _loading,
-        errorMessage: _failed ? 'تعذر تحميل الشخصيات' : null,
+        errorMessage: _failed
+            ? appText(
+                context,
+                english: 'Could not load characters',
+                arabic: 'تعذر تحميل الشخصيات',
+              )
+            : null,
         footer: _failed && _cast.isNotEmpty
             ? CatalogFooter.retry
             : CatalogFooter.none,
@@ -147,16 +162,24 @@ class _AnimeCharactersScreenState extends ConsumerState<AnimeCharactersScreen> {
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    const Flexible(
+                    Flexible(
                       child: Text(
-                        'تعذر تحديث الشخصيات',
+                        appText(
+                          context,
+                          english: 'Could not refresh characters',
+                          arabic: 'تعذر تحديث الشخصيات',
+                        ),
                         textAlign: TextAlign.center,
                         maxLines: 3,
                         overflow: TextOverflow.ellipsis,
                       ),
                     ),
                     IconButton(
-                      tooltip: 'إعادة محاولة تحديث الشخصيات',
+                      tooltip: appText(
+                        context,
+                        english: 'Retry refreshing characters',
+                        arabic: 'إعادة محاولة تحديث الشخصيات',
+                      ),
                       icon: const Icon(Icons.refresh_rounded),
                       onPressed: _load,
                     ),
@@ -165,7 +188,11 @@ class _AnimeCharactersScreenState extends ConsumerState<AnimeCharactersScreen> {
               )
             : null,
         onRetry: _load,
-        emptyMessage: animeWitcherCharactersEmptyMessage,
+        emptyMessage: appText(
+          context,
+          english: 'No characters available',
+          arabic: animeWitcherCharactersEmptyMessage,
+        ),
         onRefresh: _load,
         characterTiles: true,
         maxCrossAxisExtent: 140,

@@ -27,6 +27,8 @@ import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/core/services/notification_service.dart';
 
 import 'package:animewitcher/core/utils/localized_text.dart';
+import 'package:animewitcher/core/utils/catalog_title.dart';
+import 'package:animewitcher/core/utils/catalog_episode_display.dart';
 import 'package:animewitcher/core/utils/artwork_quality.dart';
 import 'package:animewitcher/core/utils/episode_label.dart';
 
@@ -188,7 +190,7 @@ class _ContinueWatchingCardState extends ConsumerState<ContinueWatchingCard> {
   }
 
   String _displayTitle(MultimediaItem item) {
-    final name = item.title.trim();
+    final name = catalogDisplayTitle(context, item).trim();
     if (name.isNotEmpty) return name;
     final alternate = item.artworkLookupTitle.trim();
     return alternate.isEmpty
@@ -325,7 +327,10 @@ class _ContinueWatchingCardState extends ConsumerState<ContinueWatchingCard> {
     final direction = Directionality.of(context);
     // Stale episode fields on a migrated movie entry are not a film name.
     final labels = hasEpisodes ? _labelsFor(history) : null;
-    final primaryLabel = labels?.primary ?? '';
+    final rawPrimary = labels?.primary ?? '';
+    final primaryLabel = appUsesEnglish(context)
+        ? englishCatalogEpisodeLabel(rawPrimary)
+        : rawPrimary;
     final secondaryTitle = labels?.secondary ?? '';
     final hasPrimaryLabel = primaryLabel.trim().isNotEmpty;
     final hasSecondaryTitle =

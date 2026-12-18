@@ -13,6 +13,7 @@ import 'package:lucide_icons_flutter/lucide_icons_200.dart';
 import 'package:animewitcher/core/navigation/app_layout_style.dart';
 import 'package:animewitcher/core/theme/app_theme.dart';
 import 'package:animewitcher/core/theme/theme_provider.dart';
+import 'package:animewitcher/core/utils/localized_text.dart';
 import 'package:animewitcher/features/details/presentation/widgets/details_seasons_bar.dart';
 import 'package:animewitcher/features/player/data/anime4k.dart';
 import 'package:animewitcher/features/player/presentation/widgets/player_control_components.dart';
@@ -317,7 +318,9 @@ class HomeLayoutPreview extends StatelessWidget {
     );
 
     return Directionality(
-      textDirection: TextDirection.rtl,
+      textDirection: appUsesEnglish(context)
+          ? TextDirection.ltr
+          : TextDirection.rtl,
       child: switch (layout) {
         AppLayoutStyle.dock => Stack(
           children: [
@@ -431,7 +434,7 @@ class SeasonsBarPagePreview extends StatelessWidget {
   /// The theme to draw in.
   final AppThemeStyle theme;
 
-  static const _seasons = <String>[
+  static const _arabicSeasons = <String>[
     'الموسم 1',
     'الموسم 2',
     'الموسم 2 - الجزء 2',
@@ -439,14 +442,26 @@ class SeasonsBarPagePreview extends StatelessWidget {
     'اوفا',
   ];
 
+  static const _englishSeasons = <String>[
+    'Season 1',
+    'Season 2',
+    'Season 2 – Part 2',
+    'Movie',
+    'OVA',
+  ];
+
   @override
   Widget build(BuildContext context) {
+    final english = appUsesEnglish(context);
+    final seasons = english ? _englishSeasons : _arabicSeasons;
     final accent = Theme.of(context).colorScheme.primary;
     final p = _Palette.of(theme);
     final text = theme == AppThemeStyle.light ? Colors.black87 : Colors.white;
 
     return Directionality(
-      textDirection: TextDirection.rtl,
+      textDirection: appUsesEnglish(context)
+          ? TextDirection.ltr
+          : TextDirection.rtl,
       child: Container(
         color: p.screen,
         padding: const EdgeInsets.all(24),
@@ -511,17 +526,22 @@ class SeasonsBarPagePreview extends StatelessWidget {
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    for (var i = 0; i < _seasons.length; i++) ...[
+                    for (var i = 0; i < seasons.length; i++) ...[
                       if (i > 0) const SizedBox(width: 8),
                       style == SeasonsBarStyle.cards
-                          ? SizedBox(width: 150, child: _card(i, accent, p))
-                          : _pill(i, accent, p, text),
+                          ? SizedBox(
+                              width: 150,
+                              child: _card(i, seasons[i], accent, p),
+                            )
+                          : _pill(i, seasons[i], accent, p, text),
                     ],
                     if (style == SeasonsBarStyle.pills) ...[
                       const SizedBox(width: 10),
                       Center(
                         child: Text(
-                          '${_seasons.length} أجزاء',
+                          english
+                              ? '${seasons.length} parts'
+                              : '${seasons.length} أجزاء',
                           style: TextStyle(
                             color: text.withValues(alpha: 0.5),
                             fontSize: 11,
@@ -577,7 +597,7 @@ class SeasonsBarPagePreview extends StatelessWidget {
     );
   }
 
-  Widget _card(int i, Color accent, _Palette p) {
+  Widget _card(int i, String label, Color accent, _Palette p) {
     final current = i == 0;
     final colors = [p.banner, ...p.wide];
     return Container(
@@ -592,7 +612,7 @@ class SeasonsBarPagePreview extends StatelessWidget {
       padding: const EdgeInsets.all(8),
       alignment: AlignmentDirectional.bottomStart,
       child: Text(
-        _seasons[i],
+        label,
         style: TextStyle(
           color: current ? accent : Colors.white,
           fontSize: 12,
@@ -603,7 +623,7 @@ class SeasonsBarPagePreview extends StatelessWidget {
     );
   }
 
-  Widget _pill(int i, Color accent, _Palette p, Color text) {
+  Widget _pill(int i, String label, Color accent, _Palette p, Color text) {
     final current = i == 0;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -613,7 +633,7 @@ class SeasonsBarPagePreview extends StatelessWidget {
         borderRadius: BorderRadius.circular(99),
       ),
       child: Text(
-        _seasons[i],
+        label,
         style: TextStyle(
           color: current ? Colors.black : text,
           fontSize: 12,
@@ -896,7 +916,11 @@ class _PlayerSettingsPreviewState extends State<PlayerSettingsPreview> {
               child: showButton
                   ? SkipPill(
                       key: const ValueKey('skip'),
-                      label: 'تخطي المقدمة',
+                      label: appText(
+                        context,
+                        english: 'Skip intro',
+                        arabic: 'تخطي المقدمة',
+                      ),
                       focusNode: _skipFocus,
                       isTv: false,
                       isCompact: false,

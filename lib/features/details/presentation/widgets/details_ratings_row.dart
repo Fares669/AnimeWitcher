@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:url_launcher/url_launcher.dart';
+import 'package:animewitcher/core/utils/localized_text.dart';
 
 import '../../../../core/account/account_providers.dart';
 import '../../../../core/account/anime3rb_account_service.dart';
@@ -49,10 +50,24 @@ const Key kDetailsRatingsCompactExternalBadgeKey = Key(
 const Color kMalBadgeBlue = Color(0xFF2E51A2);
 const Color kImdbBadgeYellow = Color(0xFFF5C518);
 
-String _providerRatingLabel(AnimeDetailsRatings ratings) {
-  if (ratings.isAnime3rb) return 'تقييم أنمي عرب';
-  if (ratings.isWitanime) return 'تقييم WitAnime';
-  return 'تقييم انمي ويتشر';
+String _providerRatingLabel(BuildContext context, AnimeDetailsRatings ratings) {
+  if (ratings.isAnime3rb)
+    return appText(
+      context,
+      english: 'Anime3rb rating',
+      arabic: 'تقييم أنمي عرب',
+    );
+  if (ratings.isWitanime)
+    return appText(
+      context,
+      english: 'WitAnime rating',
+      arabic: 'تقييم WitAnime',
+    );
+  return appText(
+    context,
+    english: 'AnimeWitcher rating',
+    arabic: 'تقييم انمي ويتشر',
+  );
 }
 
 bool hasDetailsRatingsSummary(MultimediaItem item) =>
@@ -82,8 +97,17 @@ class DetailsRatingsSummary extends StatelessWidget {
       // Some devices don't have a browser that can handle the link.
     }
     if (context.mounted) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text('تعذّر فتح $name')));
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            appText(
+              context,
+              english: 'Could not open $name',
+              arabic: 'تعذّر فتح $name',
+            ),
+          ),
+        ),
+      );
     }
   }
 
@@ -151,7 +175,11 @@ class DetailsRatingsSummary extends StatelessWidget {
         child: uri == null
             ? badge
             : Tooltip(
-                message: 'فتح صفحة المانغا في $name',
+                message: appText(
+                  context,
+                  english: 'Open manga on $name',
+                  arabic: 'فتح صفحة المانغا في $name',
+                ),
                 child: InkWell(
                   borderRadius: BorderRadius.circular(5),
                   onTap: () => _openReference(context, uri, name),
@@ -166,7 +194,7 @@ class DetailsRatingsSummary extends StatelessWidget {
       if (ratings.witcherScore case final score?)
         Semantics(
           key: kDetailsRatingsCompactWitcherKey,
-          label: _providerRatingLabel(ratings),
+          label: _providerRatingLabel(context, ratings),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -404,7 +432,13 @@ class _DetailsRatingsRowState extends ConsumerState<DetailsRatingsRow> {
 
     final service = ref.read(animeWitcherAccountServiceProvider);
     if (!service.isSignedIn) {
-      _toast(kRateLoginRequiredToast);
+      _toast(
+        appText(
+          context,
+          english: 'Sign in required',
+          arabic: kRateLoginRequiredToast,
+        ),
+      );
       return;
     }
     if (!ratings.canRate) return;
@@ -430,9 +464,20 @@ class _DetailsRatingsRowState extends ConsumerState<DetailsRatingsRow> {
       if (!_isCurrent(generation)) return;
       if (error is AnimeWitcherAccountException &&
           error.code == 'not-signed-in') {
-        _toast(kRateLoginRequiredToast);
+        _toast(
+          appText(
+            context,
+            english: 'Sign in required',
+            arabic: kRateLoginRequiredToast,
+          ),
+        );
       } else {
-        _toast(error.toString(), info: false);
+        _toast(
+          appUsesEnglish(context)
+              ? 'Could not save your rating'
+              : error.toString(),
+          info: false,
+        );
       }
     }
   }
@@ -468,7 +513,13 @@ class _DetailsRatingsRowState extends ConsumerState<DetailsRatingsRow> {
     }
     final ratings = _ratings;
     if (ratings.reviewsClosed) {
-      _toast(kReviewsClosedToast);
+      _toast(
+        appText(
+          context,
+          english: 'Reviews are closed for this anime',
+          arabic: kReviewsClosedToast,
+        ),
+      );
       return;
     }
     final service = ref.read(animeWitcherAccountServiceProvider);
@@ -477,7 +528,13 @@ class _DetailsRatingsRowState extends ConsumerState<DetailsRatingsRow> {
         final closed = await service.isAnimeReviewsClosed(ratings.animeId);
         if (!_isCurrentReviewOrigin(generation)) return;
         if (closed) {
-          _toast(kReviewsClosedToast);
+          _toast(
+            appText(
+              context,
+              english: 'Reviews are closed for this anime',
+              arabic: kReviewsClosedToast,
+            ),
+          );
           return;
         }
       } catch (_) {
@@ -577,7 +634,13 @@ class _DetailsRatingsRowState extends ConsumerState<DetailsRatingsRow> {
                         iconColor: shownRating > 0
                             ? AppTheme.animeWitcherAccent
                             : null,
-                        label: shownRating > 0 ? '$shownRating/10' : 'قيّم',
+                        label: shownRating > 0
+                            ? '$shownRating/10'
+                            : appText(
+                                context,
+                                english: 'Rate this',
+                                arabic: 'قيّم',
+                              ),
                         onPressed: _onRatePressed,
                       ),
                     ),
@@ -587,7 +650,17 @@ class _DetailsRatingsRowState extends ConsumerState<DetailsRatingsRow> {
                     child: _RatingsActionButton(
                       key: kDetailsRatingsReviewsButtonKey,
                       icon: Icons.rate_review_outlined,
-                      label: ratings.isAnime3rb ? 'التعليقات' : 'المراجعات',
+                      label: ratings.isAnime3rb
+                          ? appText(
+                              context,
+                              english: 'Comments',
+                              arabic: 'التعليقات',
+                            )
+                          : appText(
+                              context,
+                              english: 'Reviews',
+                              arabic: 'المراجعات',
+                            ),
                       onPressed: _onReviewsPressed,
                     ),
                   ),
@@ -614,7 +687,7 @@ class _DetailsRatingsRowState extends ConsumerState<DetailsRatingsRow> {
         child: Column(
           children: [
             Text(
-              _providerRatingLabel(ratings),
+              _providerRatingLabel(context, ratings),
               textAlign: TextAlign.center,
               style: theme.textTheme.labelLarge?.copyWith(
                 color: AppTheme.animeWitcherAccent,
@@ -641,10 +714,15 @@ class _DetailsRatingsRowState extends ConsumerState<DetailsRatingsRow> {
                 ),
               ],
             ),
-            if (ratings.witcherVoteCount != null) ...[
+            if (ratings.witcherVoteCount case final count?) ...[
               const SizedBox(height: 4),
               Text(
-                '${ratings.witcherVoteCount} تصويت',
+                appText(
+                  context,
+                  english:
+                      "${MaterialLocalizations.of(context).formatDecimal(count)} ${count == 1 ? 'vote' : 'votes'}",
+                  arabic: '$count تصويت',
+                ),
                 style: theme.textTheme.bodySmall?.copyWith(
                   color: theme.colorScheme.onSurfaceVariant,
                 ),
@@ -824,7 +902,7 @@ Future<int?> showAnimeRatingDialog(
               availableHeight < 150 + media.textScaler.scale(56);
           return AlertDialog(
             scrollable: true,
-            title: const Text('قيّم'),
+            title: Text(appText(context, english: 'Rate this', arabic: 'قيّم')),
             content: SizedBox(
               width: 420,
               child: Column(
