@@ -148,7 +148,36 @@ void main() {
       );
     });
 
+    test('a real zero reset never reveals 2–5 second bookmarks', () {
+      for (final bookmark in [2000, 4000, 5000]) {
+        expect(
+          PlaybackResume.canRevealVideo(
+            pendingResumeMs: bookmark,
+            applyingResume: false,
+            currentMs: 0,
+          ),
+          isFalse,
+        );
+        expect(
+          PlaybackResume.canRevealVideo(
+            pendingResumeMs: bookmark,
+            applyingResume: false,
+            currentMs: bookmark - 500,
+          ),
+          isTrue,
+        );
+      }
+    });
+
     test('reveals a fresh start as soon as playback advances', () {
+      expect(
+        PlaybackResume.canRevealVideo(
+          pendingResumeMs: null,
+          applyingResume: false,
+          currentMs: 0,
+        ),
+        isFalse,
+      );
       expect(
         PlaybackResume.canRevealVideo(
           pendingResumeMs: null,

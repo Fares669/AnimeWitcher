@@ -6105,7 +6105,7 @@ class PlayerController extends Notifier<PlayerState> {
       );
     }
 
-    bool near() => PlaybackResume.isNear(
+    bool near() => PlaybackResume.confirmsResumePosition(
       currentMs: _currentPosition.inMilliseconds,
       targetMs: targetMs,
     );

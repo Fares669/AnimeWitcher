@@ -4,6 +4,8 @@ part of 'player_nonblocking_start_test.dart';
 // streamer URLs are a test-only loopback endpoint and a generated local clip.
 class _SilentRoutePlayback extends app_player.PlayerController {
   bool initialOpenReturned = false;
+  int realZeroPositionEvents = 0;
+  bool observePositionResets = false;
 
   @override
   Future<void> init({
@@ -23,26 +25,37 @@ class _SilentRoutePlayback extends app_player.PlayerController {
     // The test messenger registers a Flutter texture, not a Linux GL context.
     // Use mpv's supported headless output so the fixture really decodes.
     await native.setProperty('vo', 'null');
-    await super.init(
-      player: player,
-      item: item,
-      videoUrl: videoUrl,
-      progressUrl: progressUrl,
-      episode: episode,
-      selectedSource: selectedSource,
-      sourceResolution: sourceResolution,
-      autoSelectEpisodeSource: autoSelectEpisodeSource,
-      videoViewController: videoViewController,
-      localPlaybackReady: localPlaybackReady,
-    );
-    initialOpenReturned = true;
+    final positions = observePositionResets
+        ? player.stream.position.listen((position) {
+            if (position == Duration.zero) realZeroPositionEvents++;
+          })
+        : null;
+    try {
+      await super.init(
+        player: player,
+        item: item,
+        videoUrl: videoUrl,
+        progressUrl: progressUrl,
+        episode: episode,
+        selectedSource: selectedSource,
+        sourceResolution: sourceResolution,
+        autoSelectEpisodeSource: autoSelectEpisodeSource,
+        videoViewController: videoViewController,
+        localPlaybackReady: localPlaybackReady,
+      );
+      initialOpenReturned = true;
+    } finally {
+      if (positions != null) await positions.cancel();
+    }
   }
 }
 
-void registerNativeSilentStartupRouteTests() {
+void registerNativeSilentStartupRouteTests({bool shortBookmark = false}) {
   final library = Platform.environment['ANIMEWITCHER_TEST_LIBMPV'];
   testWidgets(
-    'silent accepted automatic source falls back in the same Episode route',
+    shortBookmark
+        ? 'Continue Watching keeps loading on a real native zero reset and recovers'
+        : 'silent accepted automatic source falls back in the same Episode route',
     (tester) async {
       final nativeTest = media.NativePlayer.test;
       media.NativePlayer.test = true;
@@ -177,7 +190,18 @@ void registerNativeSilentStartupRouteTests() {
           .copyWith(name: 'المحطة التالية', season: 2);
       final item = _item([episode, nextEpisode])
           .copyWith(title: 'مدينة النجوم');
-      final playback = _SilentRoutePlayback();
+      final playback = _SilentRoutePlayback()
+        ..observePositionResets = shortBookmark;
+      final history = _HistoryRepository()..position = shortBookmark ? 4000 : 0;
+      final bookmark = HistoryItem(
+        item: item,
+        position: history.position,
+        duration: 60000,
+        lastEpisodeUrl: episode.url,
+        season: episode.season,
+        episode: episode.episode,
+        timestamp: 1,
+      );
       final account = _Account();
       addTearDown(() => account.pending.complete());
       final scope = ProviderContainer(
@@ -189,13 +213,16 @@ void registerNativeSilentStartupRouteTests() {
           continueWatchingProvider.overrideWith(_ContinueWatching.new),
           downloadsProvider.overrideWith(_RowDownloads.new),
           downloadedFilesProvider.overrideWith(() => _Files()..saved = false),
+          logicalDownloadStoreV2Provider.overrideWithValue(
+            InMemoryLogicalDownloadStoreV2(),
+          ),
           extensionManagerProvider.overrideWith(() => _Extensions(catalog)),
           activeProviderProvider.overrideWithValue(catalog),
           animeDataSourceSettingsProvider.overrideWith(_ArtworkSettings.new),
           playerSettingsProvider.overrideWith(_Settings.new),
           generalSettingsProvider.overrideWith(_Automatic.new),
           settingsRepositoryProvider.overrideWithValue(_SettingsRepository()),
-          historyRepositoryProvider.overrideWithValue(_HistoryRepository()),
+          historyRepositoryProvider.overrideWithValue(history),
           animeWitcherAccountServiceProvider.overrideWithValue(account),
           deviceProfileProvider.overrideWithValue(
             const AsyncData(DeviceProfile()),
@@ -214,25 +241,35 @@ void registerNativeSilentStartupRouteTests() {
           autoSelectEpisodeSource: true,
         ),
       );
+      PlayerRouteExtra? opened;
       final router = GoRouter(
         routes: [
           GoRoute(
             path: '/',
             builder: (context, _) => Scaffold(
               body: Center(
-                child: TextButton(
-                  key: entry,
-                  onPressed: () => route.push<void>(context),
-                  child: const Text('تشغيل الحلقة'),
-                ),
+                child: shortBookmark
+                    ? SizedBox(
+                        height: 190,
+                        child: ContinueWatchingCard(
+                          key: entry,
+                          historyItem: bookmark,
+                        ),
+                      )
+                    : TextButton(
+                        key: entry,
+                        onPressed: () => route.push<void>(context),
+                        child: const Text('تشغيل الحلقة'),
+                      ),
               ),
             ),
           ),
           GoRoute(
             path: '/player',
-            pageBuilder: (context, state) =>
-                PlayerRoute($extra: state.extra! as PlayerRouteExtra)
-                    .buildPage(context, state),
+            pageBuilder: (context, state) {
+              opened = state.extra! as PlayerRouteExtra;
+              return PlayerRoute($extra: opened!).buildPage(context, state);
+            },
           ),
         ],
       );
@@ -267,22 +304,40 @@ void registerNativeSilentStartupRouteTests() {
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 540));
         await pumpBackendUntil(
-          () => playback.initialOpenReturned && requested.isNotEmpty,
+          () =>
+              requested.isNotEmpty &&
+              (shortBookmark
+                  ? playback.realZeroPositionEvents > 0
+                  : playback.initialOpenReturned),
         );
         final screen = tester.element(find.byType(PlayerScreen));
         final episodeRoute = ModalRoute.of(screen)!;
         expect(episodeRoute.isCurrent, isTrue);
-        // Native open succeeded (playlist has A and init returned); there is
-        // still neither a first position/frame nor a terminal source error.
-        expect(playback.initialOpenReturned, isTrue);
+        // Native A is requesting media but the test server has not delivered
+        // one byte. Its reset is a real native event, not a decoded frame.
+        expect(opened?.progressUrl, episode.url);
+        expect(opened?.episode?.season, 2);
+        if (shortBookmark) {
+          expect(playback.realZeroPositionEvents, greaterThan(0));
+          expect(playback.initialOpenReturned, isFalse);
+          expect(playback.player.state.playing, isFalse);
+          await tester.pump(const Duration(milliseconds: 220));
+          await captureArabicSurface(tester, boundary, 'short-resume-zero-reset');
+          debugPrintSynchronously(
+            'SHORT_RESUME native reset events=${playback.realZeroPositionEvents} '
+            'position=${playback.player.state.position.inMilliseconds} '
+            'confirmed=${playback.hasConfirmedPlaybackFrame} '
+            'phase=${playback.currentState.uiPhase.kind.name} '
+            'buffer=${playback.player.state.buffer.inMilliseconds}',
+          );
+        } else {
+          expect(playback.initialOpenReturned, isTrue);
+        }
         expect(requested, ['/waiting.mp4']);
         expect(playback.player.state.playlist.medias.single.uri, a);
         expect(playback.player.state.position, Duration.zero);
-        expect(playback.hasConfirmedPlaybackFrame, isFalse);
-        expect(
-          playback.currentState.uiPhase.kind,
-          PlaybackUiPhaseKind.bufferingInitial,
-        );
+        final confirmedAtReset = playback.hasConfirmedPlaybackFrame;
+        final phaseAtReset = playback.currentState.uiPhase.kind;
         expect(playback.currentState.errorMessage, isNull);
         expect(
           find.byKey(const Key('playerSettingsButton')).hitTestable(),
@@ -292,15 +347,32 @@ void registerNativeSilentStartupRouteTests() {
         await tester.pump(const Duration(seconds: 28));
         expect(catalog.extractions, [firstLink]);
         await tester.pump(const Duration(seconds: 3));
-        await pumpBackendUntil(() => playback.hasConfirmedPlaybackFrame);
+        await pumpBackendUntil(
+          () =>
+              playback.currentState.currentStream?.source == 'Second' &&
+              playback.hasConfirmedPlaybackFrame,
+        );
         await tester.pump(const Duration(milliseconds: 240));
-        await captureArabicSurface(tester, boundary, 'silent-auto-episode');
+        await captureArabicSurface(
+          tester,
+          boundary,
+          shortBookmark ? 'short-resume-recovery-window' : 'silent-auto-episode',
+        );
         debugPrintSynchronously(
           'SILENT_START actual route current=${episodeRoute.isCurrent} accepted=${playback.initialOpenReturned} position=${playback.player.state.position.inMilliseconds} phase=${playback.currentState.uiPhase.kind.name} source=${playback.currentState.currentStream?.source} extractions=${catalog.extractions.length}',
         );
+        expect(confirmedAtReset, isFalse);
+        expect(phaseAtReset, PlaybackUiPhaseKind.bufferingInitial);
         expect(catalog.sourceRequests, [episode.url]);
         expect(catalog.extractions, [firstLink, nextLink]);
         expect(playback.currentState.currentStream?.url, b);
+        if (shortBookmark) {
+          expect(
+            playback.player.state.position.inMilliseconds,
+            greaterThanOrEqualTo(3000),
+            reason: 'Working source should seek to the short bookmark',
+          );
+        }
         expect(playback.hasConfirmedPlaybackFrame, isTrue);
         expect(playback.currentState.uiPhase.isIdle, isTrue);
         expect(

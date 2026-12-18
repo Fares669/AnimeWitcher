@@ -33,6 +33,7 @@ import 'package:animewitcher/features/player/presentation/widgets/episode_watch_
 import 'package:animewitcher/features/player/presentation/widgets/animewitcher_player_controls.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/features/player/presentation/player_episode_rows.dart';
+import 'package:animewitcher/features/home/presentation/widgets/continue_watching_card.dart';
 import 'package:animewitcher/features/library/presentation/history_provider.dart';
 import 'package:animewitcher/features/player/presentation/player_controller_base.dart';
 import 'package:animewitcher/features/player/presentation/player_platform_service.dart';
@@ -3784,6 +3785,40 @@ void main() {
       expect(account.calls, 0);
     },
   );
+
+  test('a short seek needs a landing but an explicit restart still seeks to zero', () async {
+    final episode = _episode(1);
+    history.position = 4000;
+    player.settleSeek = false;
+    player.value = player.value.copyWith(
+      duration: const Duration(minutes: 20),
+    );
+    final startup = controller.init(
+      player: player,
+      item: _item([episode]),
+      videoUrl: '/saved/episode.mp4',
+      episode: episode,
+    );
+    await player.seekSignal.future.timeout(const Duration(seconds: 1));
+    await flush();
+    final wasHeldAtZero = !player.state.playing &&
+        !controller.hasConfirmedPlaybackFrame &&
+        controller.currentState.uiPhase.fullscreenBlocking;
+    player.advance(const Duration(milliseconds: 3900));
+    await startup.timeout(const Duration(seconds: 1));
+    expect(wasHeldAtZero, isTrue);
+    expect(player.seeks, [const Duration(seconds: 4)]);
+    expect(player.state.playing, isTrue);
+    expect(controller.currentState.uiPhase.isIdle, isTrue);
+
+    player.settleSeek = true;
+    await controller.seekTo(Duration.zero);
+    expect(player.seeks, [const Duration(seconds: 4), Duration.zero]);
+    expect(player.state.position, Duration.zero);
+    expect(controller.currentState.uiPhase.isIdle, isTrue);
+    expect(player.opened, ['/saved/episode.mp4']);
+    expect(catalog.sourceRequests, isEmpty);
+  });
 
   Future<void> startCatalog(
     List<Episode> episodes, {

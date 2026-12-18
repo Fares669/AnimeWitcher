@@ -84,6 +84,62 @@ void main() {
     });
   });
 
+  test('short resume settles only after zero resets and stale seek echoes', () {
+    fakeAsync((clock) {
+      final positions = StreamController<Duration>.broadcast(sync: true);
+      var snapshot = Duration.zero;
+      bool? result;
+      unawaited(
+        waitForPlaybackSeekToSettle(
+          positions: positions.stream,
+          readPosition: () => snapshot,
+          isCurrent: () => true,
+          targetMs: 4000,
+        ).then((value) => result = value),
+      );
+      clock.flushMicrotasks();
+      expect(result, isNull);
+      positions.add(Duration.zero);
+      // The late event alone cannot confirm a near landing while the
+      // current source snapshot is still at its initial reset.
+      positions.add(const Duration(seconds: 4));
+      clock.elapse(const Duration(milliseconds: 50));
+      expect(result, isNull);
+      snapshot = const Duration(milliseconds: 3800);
+      positions.add(snapshot);
+      clock.flushMicrotasks();
+      expect(result, isTrue);
+      expect(positions.hasListener, isFalse);
+      expect(clock.periodicTimerCount, 0);
+      expect(clock.nonPeriodicTimerCount, 0);
+      unawaited(positions.close());
+    });
+  });
+
+  test('a resume clamped to a short clip accepts its positive endpoint', () {
+    fakeAsync((clock) {
+      final positions = StreamController<Duration>.broadcast(sync: true);
+      var snapshot = Duration.zero;
+      bool? result;
+      unawaited(
+        waitForPlaybackSeekToSettle(
+          positions: positions.stream,
+          readPosition: () => snapshot,
+          isCurrent: () => true,
+          targetMs: 600,
+        ).then((value) => result = value),
+      );
+      clock.flushMicrotasks();
+      expect(result, isNull);
+      snapshot = const Duration(milliseconds: 600);
+      positions.add(snapshot);
+      clock.flushMicrotasks();
+      expect(result, isTrue);
+      expect(positions.hasListener, isFalse);
+      unawaited(positions.close());
+    });
+  });
+
   test(
     'resume settles on a real position event before the next snapshot poll',
     () {
@@ -116,7 +172,9 @@ void main() {
         clock.flushMicrotasks();
         expect(result, isTrue);
         expect(completed, const Duration(milliseconds: 18));
-        debugPrintSynchronously('PLAYBACK0869_SETTLE_MS ${completed!.inMilliseconds}');
+        debugPrintSynchronously(
+          'PLAYBACK0869_SETTLE_MS ${completed!.inMilliseconds}',
+        );
         expect(positions.hasListener, isFalse);
         expect(clock.periodicTimerCount, 0);
         expect(clock.nonPeriodicTimerCount, 0);
