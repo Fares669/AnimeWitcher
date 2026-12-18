@@ -1314,14 +1314,21 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
 
   Widget _buildLoading(BuildContext context, {bool hasFeatured = true}) =>
       _withGradientEdgeHint(
-        CustomScrollView(
-          controller: _scrollController,
-          slivers: [
-            if (hasFeatured)
-              SliverToBoxAdapter(child: _buildCarouselShimmer(context)),
-            for (var i = 0; i < 3; i++)
-              SliverToBoxAdapter(child: _buildListShimmer(context)),
-          ],
+        Semantics(
+          // Announce the whole placeholder once, not its decorative rails.
+          container: true,
+          liveRegion: true,
+          excludeSemantics: true,
+          label: AppLocalizations.of(context)!.loading,
+          child: CustomScrollView(
+            controller: _scrollController,
+            slivers: [
+              if (hasFeatured)
+                SliverToBoxAdapter(child: _buildCarouselShimmer(context)),
+              for (var i = 0; i < 3; i++)
+                SliverToBoxAdapter(child: _buildListShimmer(context)),
+            ],
+          ),
         ),
       );
 
