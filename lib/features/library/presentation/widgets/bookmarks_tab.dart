@@ -265,6 +265,7 @@ class LibraryItemsGrid extends StatelessWidget {
               item: item,
               heroTag: heroTagWithUrl(heroPrefix, item, index),
               selection: selection,
+              enableKeyboardSelection: controls != null,
               onTap: selection == null
                   ? () => openLibraryItem(context, item)
                   : () => controls!.toggle(item),

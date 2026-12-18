@@ -340,6 +340,7 @@ class _RecentWatchedBodyState extends ConsumerState<RecentWatchedBody> {
             item: item,
             heroTag: heroTagWithId('recent', item, index, dashed: true),
             selection: controls.stateFor(item),
+            enableKeyboardSelection: true,
             onTap: () {
               if (!ownsRow() || !context.mounted) return;
               if (controls.selecting) {

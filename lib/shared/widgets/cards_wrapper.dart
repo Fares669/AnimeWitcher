@@ -8,6 +8,9 @@ class CardsWrapper extends StatefulWidget {
   final Widget child;
   final VoidCallback onTap;
   final VoidCallback? onLongPress;
+
+  /// An optional focused-card action on Context Menu or Shift+F10.
+  final VoidCallback? onKeyboardContextAction;
   final double scaleFactor;
   final bool openWithCardFlight;
 
@@ -26,6 +29,7 @@ class CardsWrapper extends StatefulWidget {
     required this.child,
     required this.onTap,
     this.onLongPress,
+    this.onKeyboardContextAction,
     this.scaleFactor = 1.03,
     this.openWithCardFlight = true,
     this.retainChildOnScale = false,
@@ -229,6 +233,25 @@ class _CardsWrapperState extends State<CardsWrapper>
       focusNode: _node,
       onFocusChange: _onFocusChange,
       onKeyEvent: (node, event) {
+        final contextAction = widget.onKeyboardContextAction;
+        if (contextAction != null) {
+          final shortcut = switch (event.logicalKey) {
+            LogicalKeyboardKey.contextMenu => const SingleActivator(
+              LogicalKeyboardKey.contextMenu,
+              includeRepeats: false,
+            ),
+            LogicalKeyboardKey.f10 => const SingleActivator(
+              LogicalKeyboardKey.f10,
+              shift: true,
+              includeRepeats: false,
+            ),
+            _ => null,
+          };
+          if (shortcut?.accepts(event, HardwareKeyboard.instance) ?? false) {
+            contextAction();
+            return KeyEventResult.handled;
+          }
+        }
         if (event.logicalKey == LogicalKeyboardKey.select ||
             event.logicalKey == LogicalKeyboardKey.enter ||
             event.logicalKey == LogicalKeyboardKey.space) {

@@ -28,6 +28,7 @@ import 'package:animewitcher/shared/widgets/multimedia_card.dart';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show RenderParagraph;
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -418,7 +419,64 @@ double _contrast(Color foreground, Color background) {
   return bg > fg ? (bg + 0.05) / (fg + 0.05) : (fg + 0.05) / (bg + 0.05);
 }
 
+Future<void> _focusSelectionPoster(WidgetTester t, Finder target) async {
+  final element = t.element(target);
+  bool hasPrimaryFocus() {
+    var found = false;
+    FocusManager.instance.primaryFocus?.context?.visitAncestorElements((e) {
+      if (identical(element, e)) found = true;
+      return !found;
+    });
+    return found;
+  }
+
+  for (var i = 0; i < 32 && !hasPrimaryFocus(); i++) {
+    await t.sendKeyEvent(LogicalKeyboardKey.tab);
+    await t.pumpAndSettle();
+  }
+  expect(
+    hasPrimaryFocus(),
+    isTrue,
+    reason: 'Tab must reach the visible poster',
+  );
+}
+
 void main() {
+  testWidgets('Desktop custom list keyboard selection — Shift+F10', (t) async {
+    final fx = await _open(
+      t,
+      size: const Size(1280, 770),
+      locale: const Locale('en'),
+    );
+    await _tap(t, _action('open-custom-lists'));
+    await _newList(t, _listName);
+    await _tap(t, find.text(_listName));
+    await _tap(t, _action('custom-list-add-title'));
+    await t.enterText(_action('custom-list-title-query'), 'mountain');
+    await t.pump(const Duration(milliseconds: 310));
+    await t.pumpAndSettle();
+    await _tap(t, find.widgetWithText(FilledButton, 'Add'));
+    await _tap(t, find.byTooltip('Close'));
+    final poster = _posterCard(_animeName).hitTestable();
+    final initialWrites = fx.memory.writes;
+    await _focusSelectionPoster(t, poster);
+    final posterFocus = FocusManager.instance.primaryFocus;
+    await t.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+    await t.sendKeyEvent(LogicalKeyboardKey.f10);
+    await t.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+    await t.pumpAndSettle();
+
+    expect(find.byType(CustomListContentsScreen), findsOneWidget);
+    expect(_action('library-selection-bar'), findsOneWidget);
+    expect(t.widget<MultimediaCard>(poster).selection, isTrue);
+    await t.sendKeyEvent(LogicalKeyboardKey.escape);
+    await t.pumpAndSettle();
+    expect(_action('library-selection-bar'), findsNothing);
+    expect(FocusManager.instance.primaryFocus, same(posterFocus));
+    expect(fx.memory.writes, initialWrites);
+    expect(t.takeException(), isNull);
+  }, variant: const TargetPlatformVariant({TargetPlatform.windows}));
+
   setUpAll(loadArabicSurfaceFonts);
 
   for (final (locale, light, name, draft, error) in [

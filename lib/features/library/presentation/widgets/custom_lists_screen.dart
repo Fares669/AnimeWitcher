@@ -594,6 +594,7 @@ class _CustomListContentsScreenState
                       dashed: true,
                     ),
                     selection: controls?.stateFor(item),
+                    enableKeyboardSelection: controls != null,
                     onTap: () {
                       if (!_ownsScope(
                         ref.read(customListScopeProvider),

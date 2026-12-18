@@ -269,6 +269,10 @@ class MultimediaCard extends StatelessWidget {
   /// Non-null while selecting titles. Taps then toggle selection rather than
   /// opening details, and semantics report selected and unselected states.
   final bool? selection;
+
+  /// Exposes the selection long press as a discrete keyboard action only in
+  /// a shelf with selection controls.
+  final bool enableKeyboardSelection;
   final String heroTag;
   final bool isPortrait;
   final FocusNode? focusNode;
@@ -340,7 +344,8 @@ class MultimediaCard extends StatelessWidget {
     this.manga = false,
     this.highlightWatching = false,
     this.isCurrentWork = false,
-  }) : _englishTitle = null,
+  }) : enableKeyboardSelection = false,
+       _englishTitle = null,
        _publishedAt = null,
        _isProviderCard = false,
        _flightIdentity = null,
@@ -355,6 +360,7 @@ class MultimediaCard extends StatelessWidget {
     required this.onTap,
     this.onLongPress,
     this.selection,
+    this.enableKeyboardSelection = false,
     this.focusNode,
     this.compact = false,
     this.isPortrait = true,
@@ -562,6 +568,9 @@ class MultimediaCard extends StatelessWidget {
           child: CardsWrapper(
             onTap: onTap,
             onLongPress: onLongPress,
+            onKeyboardContextAction: enableKeyboardSelection
+                ? onLongPress
+                : null,
             openWithCardFlight: selection == null,
             focusNode: focusNode,
             scaleFactor: 1.05,

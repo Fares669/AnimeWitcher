@@ -216,6 +216,55 @@ void main() {
   );
 
   testWidgets(
+    'Library short Activate keys still open details, while holding Select selects',
+    (t) async {
+      await _open(t);
+      final poster = _poster(4);
+      final dock = find.byKey(const ValueKey('library-selection-bar'));
+      await _focusPoster(t, poster);
+      final focus = FocusManager.instance.primaryFocus;
+      for (final key in [
+        LogicalKeyboardKey.enter,
+        LogicalKeyboardKey.space,
+        LogicalKeyboardKey.select,
+      ]) {
+        // Flutter's Windows test scan-code map does not include Select.
+        await t.sendKeyEvent(
+          key,
+          platform: key == LogicalKeyboardKey.select ? 'android' : null,
+        );
+        await t.pumpAndSettle();
+        expect(t.widget<Text>(find.byKey(_detailKey)).data, 'fixture:layout-4');
+        expect(dock, findsNothing);
+        await t.binding.handlePopRoute();
+        await t.pumpAndSettle();
+        expect(_isFocused(t, poster), isTrue);
+        expect(FocusManager.instance.primaryFocus, same(focus));
+      }
+
+      await t.sendKeyDownEvent(LogicalKeyboardKey.select, platform: 'android');
+      await t.pumpAndSettle();
+      expect(dock, findsNothing);
+      await t.sendKeyRepeatEvent(
+        LogicalKeyboardKey.select,
+        platform: 'android',
+      );
+      await t.pumpAndSettle();
+      expect(dock, findsOneWidget);
+      await t.sendKeyUpEvent(LogicalKeyboardKey.select, platform: 'android');
+      await t.pumpAndSettle();
+      expect(find.byKey(_detailKey), findsNothing);
+      expect(FocusManager.instance.primaryFocus, same(focus));
+      await t.sendKeyEvent(LogicalKeyboardKey.escape);
+      await t.pumpAndSettle();
+      expect(dock, findsNothing);
+      expect(_isFocused(t, poster), isTrue);
+      expect(t.takeException(), isNull);
+    },
+    variant: const TargetPlatformVariant({TargetPlatform.windows}),
+  );
+
+  testWidgets(
     'Library grid keeps twelve items and three ordinary right-to-left columns',
     (t) async {
       await _open(t);
