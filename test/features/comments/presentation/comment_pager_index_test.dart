@@ -149,6 +149,8 @@ void main() {
       );
       expect(error, isA<StateError>());
       expect(pager.loadError, error);
+      expect(pager.appendError, error);
+      expect(pager.initialLoadError, isNull);
       expect(pager.cursor?.id, 'first');
       expect(pager.loadingMore, isFalse);
       expect(_texts(pager), ['a']);
@@ -160,6 +162,8 @@ void main() {
         isTrue,
       );
       expect(_texts(pager), ['a', 'b']);
+      expect(pager.appendError, isNull);
+      expect(pager.loadError, isNull);
     },
   );
 }

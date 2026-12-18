@@ -48,8 +48,23 @@ abstract class CommentThreadState<T extends ConsumerStatefulWidget>
     if (await future && mounted) setState(() {});
   }
 
+  // A retry only resumes a committed cursor. In particular, a stale
+  // footer callback cannot start an initial load after a refresh or sort.
+  bool get canRetryThreadAppend =>
+      pager.appendError != null && pager.cursor != null;
+
+  Future<void> retryThreadAppend() async {
+    if (!canRetryThreadAppend) return;
+    await _loadMore();
+  }
+
   Future<void> _loadMore() async {
-    if (pager.loadingInitial || pager.loadingMore || !pager.hasMore) return;
+    if (!mounted ||
+        pager.loadingInitial ||
+        pager.loadingMore ||
+        !pager.hasMore) {
+      return;
+    }
     final future = pager.loadMore(
       fetchThreadPage,
       onError: (error) {

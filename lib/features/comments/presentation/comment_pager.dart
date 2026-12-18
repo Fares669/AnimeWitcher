@@ -34,7 +34,9 @@ class CommentPager {
   bool loadingInitial = true;
   bool loadingMore = false;
   bool hasMore = true;
-  Object? loadError;
+  Object? initialLoadError;
+  Object? appendError;
+  Object? get loadError => initialLoadError ?? appendError;
 
   final RequestGeneration _generation = RequestGeneration();
 
@@ -59,7 +61,8 @@ class CommentPager {
     loadingMore = false;
     hasMore = true;
     cursor = null;
-    loadError = null;
+    initialLoadError = null;
+    appendError = null;
     try {
       final page = await fetch(null);
       if (!_generation.isCurrent(generation)) return false;
@@ -73,14 +76,14 @@ class CommentPager {
       return true;
     } catch (error) {
       if (!_generation.isCurrent(generation)) return false;
-      loadError = error;
+      initialLoadError = error;
       loadingInitial = false;
       return true;
     }
   }
 
   /// Appends the next page, skipping comments already shown. A failed
-  /// page records [loadError] and reports through [onError] so the
+  /// page records [appendError] and reports through [onError] so the
   /// screen can toast it with its own wording.
   Future<bool> loadMore(
     Future<AnimeWitcherCommentPage> Function(FirestoreDocument? cursor) fetch, {
@@ -89,6 +92,7 @@ class CommentPager {
     if (loadingInitial || loadingMore || !hasMore) return false;
     final generation = _generation.current;
     loadingMore = true;
+    appendError = null;
     try {
       final page = await fetch(cursor);
       if (!_generation.isCurrent(generation)) return false;
@@ -101,7 +105,7 @@ class CommentPager {
     } catch (error) {
       if (!_generation.isCurrent(generation)) return false;
       loadingMore = false;
-      loadError = error;
+      appendError = error;
       onError?.call(error);
       return true;
     }

@@ -391,7 +391,7 @@ class _AnimeWitcherRepliesScreenState
       const SizedBox(height: 16),
       if (pager.loadingInitial)
         const CommentListSkeleton.footer()
-      else if (pager.loadError != null)
+      else if (pager.initialLoadError != null)
         TextButton(
           onPressed: reloadThread,
           child: Text(
@@ -416,7 +416,8 @@ class _AnimeWitcherRepliesScreenState
     // Keep the same individual sliver children (including the final gap),
     // without building offscreen reply cards whenever the thread changes.
     final replySlots = pager.loadingInitial ? 0 : replies.length * 2;
-    final hasFooter = !pager.loadingInitial && pager.loadingMore;
+    final hasFooter =
+        !pager.loadingInitial && (pager.loadingMore || canRetryThreadAppend);
     return MouseDragRefreshIndicator(
       onRefresh: reloadThread,
       child: ListView.builder(
@@ -433,7 +434,23 @@ class _AnimeWitcherRepliesScreenState
           if (index < header.length) return header[index];
           final slot = index - header.length;
           if (slot >= replySlots) {
-            return const CommentListSkeleton.footer();
+            if (pager.loadingMore) return const CommentListSkeleton.footer();
+            return Center(
+              child: Semantics(
+                liveRegion: true,
+                child: TextButton(
+                  onPressed: retryThreadAppend,
+                  child: Text(
+                    appText(
+                      context,
+                      english: 'Could not load more replies. Try again',
+                      arabic: 'تعذر تحميل المزيد من الردود. إعادة المحاولة',
+                    ),
+                    textAlign: TextAlign.center,
+                  ),
+                ),
+              ),
+            );
           }
           if (slot.isOdd) return const SizedBox(height: 8);
           return _buildReplyCard(context, replies[slot ~/ 2]);
