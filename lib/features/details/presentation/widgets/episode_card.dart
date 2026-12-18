@@ -33,6 +33,19 @@ import 'episode_actions.dart';
 import 'witanime_report_dialog.dart';
 import '../../../../l10n/generated/app_localizations.dart';
 
+extension _EpisodeContentTrack on Widget {
+  Widget withEpisodeTrackWidth(double? maxWidth) {
+    if (maxWidth == null) return this;
+    return Align(
+      alignment: AlignmentDirectional.topStart,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxWidth: maxWidth),
+        child: this,
+      ),
+    );
+  }
+}
+
 class EpisodeLoadingRow extends StatelessWidget {
   const EpisodeLoadingRow({
     super.key,
@@ -41,6 +54,7 @@ class EpisodeLoadingRow extends StatelessWidget {
     this.plain = true,
     this.showDescription = true,
     this.showComments = true,
+    this.maxContentWidth,
   });
 
   final int index;
@@ -48,6 +62,7 @@ class EpisodeLoadingRow extends StatelessWidget {
   final bool plain;
   final bool showDescription;
   final bool showComments;
+  final double? maxContentWidth;
 
   @override
   Widget build(BuildContext context) {
@@ -108,7 +123,7 @@ class EpisodeLoadingRow extends StatelessWidget {
               ),
             Positioned.fill(child: ShimmerPlaceholder(shapeBorder: shape)),
           ],
-        ),
+        ).withEpisodeTrackWidth(maxContentWidth),
       ),
     );
   }
@@ -334,6 +349,10 @@ class EpisodeCard extends HookConsumerWidget {
   /// of the card, with the title underneath it.
   final bool vertical;
 
+  /// Limit the inner still, caption and actions while keeping the full row
+  /// interactive and preserving its existing CardFlight surface.
+  final double? maxContentWidth;
+
   const EpisodeCard({
     super.key,
     required this.episode,
@@ -345,6 +364,7 @@ class EpisodeCard extends HookConsumerWidget {
     this.isCurrent = false,
     this.onPlay,
     this.selection,
+    this.maxContentWidth,
   });
 
   @override
@@ -677,7 +697,7 @@ class EpisodeCard extends HookConsumerWidget {
                         bodyFocusNode,
                       ),
                   ],
-                ),
+                ).withEpisodeTrackWidth(maxContentWidth),
                 if (showDescription &&
                     episode.description != null &&
                     episode.description!.isNotEmpty) ...[

@@ -1064,6 +1064,7 @@ class DetailsDesktopEpisodeColumn extends HookConsumerWidget {
     int crossAxisCount, {
     bool plain = false,
     bool vertical = false,
+    double? maxContentWidth,
   }) {
     final startIndex = rowIndex * crossAxisCount;
     final endIndex = (startIndex + crossAxisCount).clamp(0, episodes.length);
@@ -1076,6 +1077,7 @@ class DetailsDesktopEpisodeColumn extends HookConsumerWidget {
         parentItem: parentItem,
         plain: plain,
         vertical: vertical,
+        maxContentWidth: maxContentWidth,
       );
     }
 
@@ -1216,6 +1218,9 @@ class DetailsDesktopEpisodeColumn extends HookConsumerWidget {
                     mode,
                     constraints.maxWidth,
                   );
+                  final maxContentWidth = mode == EpisodeViewMode.list
+                      ? DesktopEpisodeGeometry.listContentWidth(context)
+                      : null;
                   final rowCount = (displayedEpisodes.length / crossAxisCount)
                       .ceil();
 
@@ -1241,6 +1246,7 @@ class DetailsDesktopEpisodeColumn extends HookConsumerWidget {
                               crossAxisCount,
                               plain: true,
                               vertical: mode == EpisodeViewMode.grid,
+                              maxContentWidth: maxContentWidth,
                             ),
                           ),
                       ],
@@ -1278,6 +1284,7 @@ class DetailsDesktopEpisodeColumn extends HookConsumerWidget {
                           crossAxisCount,
                           plain: true,
                           vertical: mode == EpisodeViewMode.grid,
+                          maxContentWidth: maxContentWidth,
                         ),
                       ),
                     ),

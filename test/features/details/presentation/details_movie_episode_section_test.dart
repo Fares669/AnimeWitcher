@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:animewitcher/core/providers/episode_sort_provider.dart';
+import 'package:animewitcher/core/router/app_router.dart';
 import 'package:animewitcher/core/storage/episode_watch_repository.dart';
 import 'package:animewitcher/core/theme/app_theme.dart';
 import 'package:animewitcher/features/details/presentation/downloaded_file_provider.dart';
@@ -59,6 +60,7 @@ import 'package:animewitcher/features/news/presentation/news_list_screen.dart';
 import 'package:animewitcher/shared/widgets/app_back_button.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 
 import '../../../support/retained_row_slide.dart';
@@ -349,6 +351,38 @@ final class _PendingEpisodeDetails extends _ReadyDetailsController {
       episodes: AsyncData(episodes),
       seasonMap: {1: episodes},
     );
+  }
+}
+
+final class _ListTrackDetails extends _PendingEpisodeDetails {
+  _ListTrackDetails(super.item);
+
+  final plays = <Episode?>[];
+
+  @override
+  Future<void> handlePlayPress(
+    BuildContext context,
+    MultimediaItem details, {
+    Episode? specificEpisode,
+    String? overrideUrl,
+  }) async {
+    plays.add(specificEpisode);
+  }
+}
+
+final class _ListTrackDownloads extends DownloadLauncher {
+  _ListTrackDownloads(super.ref);
+
+  final launches = <(MultimediaItem, String?, Episode?)>[];
+
+  @override
+  Future<void> launch(
+    BuildContext context,
+    MultimediaItem item, {
+    String? episodeUrl,
+    Episode? episode,
+  }) async {
+    launches.add((item, episodeUrl, episode));
   }
 }
 
@@ -3939,6 +3973,277 @@ void main() {
       TargetPlatform.android,
     }),
   );
+
+  for (final (width, language) in [
+    (1120.0, 'ar'),
+    (1360.0, 'ar'),
+    (1360.0, 'en'),
+  ]) {
+    testWidgets('wide Details List groups episode actions ($width $language)', (
+      tester,
+    ) async {
+      tester.view.physicalSize = Size(width, 960);
+      tester.view.devicePixelRatio = 1;
+      tester.platformDispatcher.textScaleFactorTestValue = 1;
+      addTearDown(tester.view.reset);
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      final cache = episodeArtworkCache ??= Directory.systemTemp.createTempSync(
+        'episode-loading-artwork-',
+      );
+      const paths = MethodChannel('plugins.flutter.io/path_provider');
+      const secure = MethodChannel(
+        'plugins.it_nomads.com/flutter_secure_storage',
+      );
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(paths, (_) async => cache.path);
+      messenger.setMockMethodCallHandler(secure, (_) async => null);
+      addTearDown(() {
+        messenger.setMockMethodCallHandler(paths, null);
+        messenger.setMockMethodCallHandler(secure, null);
+      });
+      await tester.runAsync(loadArabicSurfaceFonts);
+
+      // Real episode artwork from a bundled sample; no fixture makes a remote
+      // image request or downloads video bytes.
+      const banner = 'https://example.test/episode-list-track.jpg';
+      final image = (await tester.runAsync(() async {
+        final bytes = await rootBundle.load('assets/images/anime4k_sample.jpg');
+        final codec = await ui.instantiateImageCodec(
+          bytes.buffer.asUint8List(),
+        );
+        try {
+          return (await codec.getNextFrame()).image;
+        } finally {
+          codec.dispose();
+        }
+      }))!;
+      for (final width in <int?>[null, 192, 576, 1408]) {
+        final key = await ResizeImage.resizeIfNeeded(
+          width,
+          null,
+          const CachedNetworkImageProvider(banner),
+        ).obtainKey(ImageConfiguration.empty);
+        imageCache.putIfAbsent(
+          key,
+          () => OneFrameImageStreamCompleter(
+            SynchronousFuture(ImageInfo(image: image.clone())),
+          ),
+        );
+        addTearDown(() => imageCache.evict(key));
+      }
+      image.dispose();
+      final english = language == 'en';
+      final item = MultimediaItem(
+        title: english ? 'A voyage to the sea' : 'رحلة إلى البحر',
+        url: 'https://example.test/episode-list-track',
+        posterUrl: '',
+        bannerUrl: banner,
+        description: english
+            ? 'A new journey begins.'
+            : 'تبدأ رحلة جديدة إلى البحر.',
+        contentType: MultimediaContentType.anime,
+      );
+      final episodes = [
+        for (final (number, ar, en) in [
+          (1, 'الرحيل', 'Departure'),
+          (2, 'جسر المدينة', 'The city bridge'),
+          (3, 'بعد العاصفة', 'After the storm'),
+        ])
+          Episode(
+            name: english ? en : ar,
+            serverName: 'الحلقة $number',
+            url: 'episode://list-track/$number',
+            season: 1,
+            episode: number,
+          ),
+      ];
+      final controller = _ListTrackDetails(item);
+      late _ListTrackDownloads downloads;
+      final surface = GlobalKey();
+      const entry = ValueKey('open-episode-list-track');
+      final router = GoRouter(
+        routes: [
+          GoRoute(
+            path: '/',
+            builder: (context, _) => Scaffold(
+              body: TextButton(
+                key: entry,
+                onPressed: () => item.openDetails(context),
+                child: Text(item.title),
+              ),
+            ),
+          ),
+          GoRoute(
+            path: '/details',
+            builder: (context, state) =>
+                DetailsRoute($extra: state.extra as DetailsRouteExtra?)
+                    .build(context, state),
+          ),
+        ],
+      );
+      addTearDown(router.dispose);
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            storageServiceProvider.overrideWithValue(_Storage()),
+            detailsControllerProvider(item.url).overrideWith(() => controller),
+            libraryProvider.overrideWith(_EmptyLibrary.new),
+            episodeWatchRepositoryProvider.overrideWithValue(
+              _ProjectionWatch(),
+            ),
+            episodeSortAscendingProvider.overrideWith(_ProjectionSort.new),
+            logicalDownloadStoreV2Provider.overrideWithValue(
+              InMemoryLogicalDownloadStoreV2(),
+            ),
+            downloadsProvider.overrideWith(_EmptyDownloads.new),
+            downloadedFilesProvider.overrideWith(_ProjectionFiles.new),
+            downloadLauncherProvider.overrideWith(
+              (ref) => downloads = _ListTrackDownloads(ref),
+            ),
+          ],
+          child: RepaintBoundary(
+            key: surface,
+            child: MaterialApp.router(
+              routerConfig: router,
+              debugShowCheckedModeBanner: false,
+              locale: Locale(language),
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              theme: AppTheme.createPaletteTheme(AppTheme.oceanPalette)
+                  .copyWith(platform: TargetPlatform.linux),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.byKey(entry));
+      await tester.pumpAndSettle();
+      final details = find.byType(DetailsScreen);
+      expect(details, findsOneWidget);
+      expect(controller.requests, 0);
+      final screen = tester.state(details);
+      final section = _projectionKey('details-episodes-toggle');
+      await Scrollable.ensureVisible(tester.element(section), alignment: .15);
+      await tester.pumpAndSettle();
+      await _tapProjection(tester, section, pending: true);
+      expect(controller.requests, 1);
+      expect(_episodeView(tester), EpisodeViewMode.list);
+
+      final pending = find.byType(EpisodeLoadingRow).first;
+      final shimmer = find.descendant(
+        of: pending,
+        matching: find.byType(ShimmerPlaceholder),
+      );
+      final pendingSurface = tester.getRect(shimmer);
+      final pendingCard = tester.getRect(pending);
+      final rtl =
+          Directionality.of(tester.element(pending)) == TextDirection.rtl;
+      expect(rtl, !english);
+      const actionInset = EpisodeActionChip.defaultSize / 2;
+      final pendingAction = Offset(
+        rtl
+            ? pendingSurface.left + actionInset
+            : pendingSurface.right - actionInset,
+        pendingSurface.top + actionInset,
+      );
+      final shape = tester.widget<ShimmerPlaceholder>(shimmer).shapeBorder;
+      expect(
+        shape.getOuterPath(pendingSurface).contains(pendingAction),
+        isTrue,
+      );
+      expect(find.byType(EpisodeActionChip), findsNothing);
+      final shots = 'desktop-episode-track-${width.toInt()}-$language';
+      await captureArabicSurface(tester, surface, '$shots-skeleton');
+
+      controller.response.complete(episodes);
+      await tester.pumpAndSettle();
+      expect(find.byType(EpisodeLoadingRow), findsNothing);
+      final cards = find.byType(EpisodeCard);
+      expect(cards, findsNWidgets(3));
+      Finder inRow(Finder card, Finder item) =>
+          find.descendant(of: card, matching: item);
+      Finder download(Finder card) => inRow(
+        card,
+        find.byTooltip(english ? 'Download episode' : 'تنزيل الحلقة'),
+      );
+      Finder title(Finder card) {
+        final number = tester.widget<EpisodeCard>(card).episode.episode;
+        return inRow(
+          card,
+          find.text(english ? 'Episode $number' : 'الحلقة $number'),
+        );
+      }
+
+      final firstHit = tester.getRect(download(cards.first));
+      final firstTitle = tester.getRect(title(cards.first));
+      final gap = rtl
+          ? firstTitle.left - firstHit.right
+          : firstHit.left - firstTitle.right;
+      await captureArabicSurface(tester, surface, '$shots-ready');
+      debugPrint(
+        'C38_EPISODE_TRACK $width $language direction=${rtl ? 'rtl' : 'ltr'} '
+        'gap=${gap.toStringAsFixed(1)} title=${firstTitle.center.dx.toStringAsFixed(1)} '
+        'download=${firstHit.center.dx.toStringAsFixed(1)} pending=${pendingAction.dx.toStringAsFixed(1)} '
+        'rowY=${tester.getTopLeft(cards.first).dy.toStringAsFixed(1)}/${pendingCard.top.toStringAsFixed(1)}',
+      );
+      expect(
+        tester.getSize(cards.first).width,
+        closeTo(pendingCard.width, .01),
+      );
+      expect(tester.getTopLeft(cards.first).dy, closeTo(pendingCard.top, .01));
+      expect(firstHit.center.dx, closeTo(pendingAction.dx, .01));
+      expect(firstHit.size, const Size.square(EpisodeActionChip.defaultSize));
+      expect(gap, greaterThan(0));
+
+      await _tapProjection(tester, _projectionKey('episode-sort-toggle'));
+      expect(
+        tester.widget<EpisodeCard>(cards.first).episode,
+        same(episodes.last),
+      );
+      final second = find.byKey(ValueKey(episodes[1].url));
+      await _tapProjection(tester, download(second));
+      final launch = downloads.launches.single;
+      expect(launch.$1.url, item.url);
+      expect(launch.$2, episodes[1].url);
+      expect(launch.$3, same(episodes[1]));
+      expect(controller.plays, isEmpty);
+      final rowFocus = tester
+          .widget<Focus>(
+            inRow(
+              second,
+              find.byWidgetPredicate(
+                (widget) =>
+                    widget is Focus &&
+                    widget.focusNode?.debugLabel == 'ep_body',
+              ),
+            ),
+          )
+          .focusNode!;
+      rowFocus.requestFocus();
+      await tester.pumpAndSettle();
+      await tester.sendKeyEvent(LogicalKeyboardKey.contextMenu);
+      await tester.pumpAndSettle();
+      expect(rowFocus.hasPrimaryFocus, isTrue);
+      expect(downloads.launches.last.$3, same(episodes[1]));
+      expect(controller.plays, isEmpty);
+      final secondBox = tester.getRect(second);
+      final wholeRowPoint = Offset(
+        rtl ? secondBox.left + 12 : secondBox.right - 12,
+        secondBox.center.dy,
+      );
+      await tester.tapAt(wholeRowPoint);
+      await tester.pumpAndSettle();
+      expect(controller.plays.single, same(episodes[1]));
+      expect(downloads.launches, hasLength(2));
+      expect(tester.state(details), same(screen));
+      expect(controller.requests, 1);
+      expect(tester.takeException(), isNull);
+      expect(
+        gap,
+        lessThan(315),
+        reason: 'The title and its action should read as one row.',
+      );
+    }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
+  }
 
   testWidgets(
     'wide Details keeps loading and loaded cards on matching tracks',

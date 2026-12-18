@@ -13,6 +13,15 @@ abstract final class DesktopEpisodeGeometry {
   static const railExtent = railCardWidth + spacing;
   static const railPadding = EdgeInsets.only(right: spacing);
 
+  // On wide lists keep each button near its caption without reducing the
+  // whole-row hit area. Larger text gets proportionally more space.
+  static double listContentWidth(BuildContext context) =>
+      480.0 *
+      (MediaQuery.textScalerOf(context).scale(13) / 13).clamp(
+        1.0,
+        double.infinity,
+      );
+
   static int crossAxisCount(EpisodeViewMode mode, double width) =>
       mode == EpisodeViewMode.grid && width.isFinite
       ? (width / 330).ceil().clamp(1, 6)
@@ -34,6 +43,9 @@ class DesktopEpisodeLoading extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final mode = ref.watch(episodeViewModeProvider);
+    final maxContentWidth = mode == EpisodeViewMode.list
+        ? DesktopEpisodeGeometry.listContentWidth(context)
+        : null;
     return Semantics(
       container: true,
       liveRegion: true,
@@ -46,7 +58,7 @@ class DesktopEpisodeLoading extends ConsumerWidget {
           spacing: DesktopEpisodeGeometry.spacing,
           children: [
             for (var index = 0; index < _cardBudget; index++)
-              EpisodeLoadingRow(index: index),
+              EpisodeLoadingRow(index: index, maxContentWidth: maxContentWidth),
           ],
         ),
         EpisodeViewMode.rail => const _DesktopLoadingRail(),
