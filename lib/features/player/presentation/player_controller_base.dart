@@ -424,6 +424,31 @@ final class _UserSeek {
       !state.useExoPlayer;
 }
 
+// Only the auto selector retains untried inventory, and only until a source
+// confirms playback, a better user intent wins, or the inventory is exhausted.
+class _AutomaticEpisodeStartup {
+  _AutomaticEpisodeStartup({
+    required this.provider,
+    required this.offered,
+    required this.ranked,
+    required this.session,
+    required this.manualChoice,
+    required this.episodeChoice,
+  });
+
+  final AnimeWitcherProvider provider;
+  final List<StreamResult> offered;
+  final List<StreamResult> ranked;
+  int session;
+  final int manualChoice;
+  final int episodeChoice;
+  int next = 0;
+  bool retrying = false;
+  bool failedOpen = false;
+
+  bool get hasRemaining => next < ranked.length;
+}
+
 class PlayerController extends Notifier<PlayerState> {
   PlaybackLogRedactor _logRedactor = PlaybackLogRedactor();
 
@@ -666,11 +691,11 @@ class PlayerController extends Notifier<PlayerState> {
   bool _manualSelectionPending = false;
   int _manualChoice = 0;
   int _episodeChoice = 0;
-  // The renderer still reports the old episode while the new list resolves.
+  // Ignore events from the old media until the new episode or source opens.
   bool _awaitingEpisodeMedia = false;
   int _previousStreamIndex = -1;
   int? _manualOpenSession;
-  List<StreamResult>? _startupSourceChoices;
+  _AutomaticEpisodeStartup? _automaticEpisodeStartup;
   ({int session, String link, Future<List<StreamResult>> request})?
   _sourceExtraction;
 
@@ -782,6 +807,7 @@ class PlayerController extends Notifier<PlayerState> {
   }
 
   void _enterAllSourcesFailedPhase() {
+    _automaticEpisodeStartup = null;
     _setUiPhase(
       _composeUiPhase(
         kind: PlaybackUiPhaseKind.error,
@@ -790,13 +816,17 @@ class PlayerController extends Notifier<PlayerState> {
     );
   }
 
-  int _beginSourceSession({bool resetAttempts = false}) {
+  int _beginSourceSession({
+    bool resetAttempts = false,
+    _AutomaticEpisodeStartup? automaticEpisode,
+  }) {
     _cancelAutoSubtitleSelection();
     _openingVideoView = null;
     _cancelBufferOverlayTimers();
     final nextSessionId = ++_sourceSessionSerial;
     _sourceExtraction = null;
-    _startupSourceChoices = null;
+    _automaticEpisodeStartup = automaticEpisode;
+    automaticEpisode?.session = nextSessionId;
     _retireHealthProbeBatches();
     _cancelHlsMasterRequests();
     if (_skipSourceSession != null) _resetSkipDuration();
@@ -879,6 +909,7 @@ class PlayerController extends Notifier<PlayerState> {
   void _confirmPlaybackStarted() {
     // Position advancing confirms the timeline, not that a frame was rendered.
     _hasConfirmedPlaybackFrame = true;
+    _automaticEpisodeStartup = null;
     _manualSelectionPending = false; // source played — no longer pending
     // Do NOT reset _suppressNextEpisodeDetection here. At the moment position
     // first exceeds zero, _player.state.duration may still hold the previous
@@ -1015,7 +1046,7 @@ class PlayerController extends Notifier<PlayerState> {
     // The provider survives routes. Never reuse a previous route's source ID.
     final initialSourceSessionId = ++_sourceSessionSerial;
     _sourceExtraction = null;
-    _startupSourceChoices = null;
+    _automaticEpisodeStartup = null;
     _retireHealthProbeBatches();
     _cancelHlsMasterRequests();
     state = PlayerState(sourceSessionId: initialSourceSessionId);
@@ -3073,32 +3104,133 @@ class PlayerController extends Notifier<PlayerState> {
     return false;
   }
 
-  // The episode page owns auto-selection. A manual selection or another
-  // episode retires this session, including any remaining fallback requests.
   Future<List<StreamResult>> _preferredEpisodeStreams(
     AnimeWitcherProvider provider,
     int session,
   ) async {
     final settings = ref.read(generalSettingsProvider);
+    final manualChoice = _manualChoice;
+    final episodeChoice = _episodeChoice;
     final choices = await provider.loadStreamSources(_currentProgressUrl);
     if (!_isCurrentSourceSession(session)) return const [];
-    _startupSourceChoices = choices;
-    try {
-      final selected = await resolvePreferredStreamSource(
+    final startup = _AutomaticEpisodeStartup(
+      provider: provider,
+      offered: choices,
+      ranked: orderStreamSourcesByPreference(
         choices,
         qualityPriority: settings.streamQualityPriority,
         serverPriority: settings.streamServerPriority,
-        resolveCandidate: (candidate) async {
-          if (!_isCurrentSourceSession(session)) return const [];
-          return _extractSource(provider, candidate.url, session);
-        },
-        tryNextOnError: (error) =>
-            error is! ProviderRateLimitException || error.canTryNextSource,
+      ),
+      session: session,
+      manualChoice: manualChoice,
+      episodeChoice: episodeChoice,
+    );
+    _automaticEpisodeStartup = startup;
+    StreamResult? selected;
+    try {
+      selected = await _nextAutomaticEpisodeSource(
+        startup,
+        isCurrent: () => _isCurrentSourceSession(session),
       );
       return selected == null ? const [] : [selected];
     } finally {
-      if (_isCurrentSourceSession(session)) _startupSourceChoices = null;
+      if (selected == null && identical(_automaticEpisodeStartup, startup)) {
+        _automaticEpisodeStartup = null;
+      }
     }
+  }
+
+  Future<StreamResult?> _nextAutomaticEpisodeSource(
+    _AutomaticEpisodeStartup startup, {
+    required bool Function() isCurrent,
+  }) async {
+    final session = startup.session;
+    while (isCurrent() && startup.hasRemaining) {
+      final candidate = startup.ranked[startup.next++];
+      if (candidate.url.trim().isEmpty) continue;
+      if (!candidate.requiresResolution) return candidate;
+      try {
+        final resolved = await _extractSource(
+          startup.provider,
+          candidate.url,
+          session,
+        );
+        if (!isCurrent()) return null;
+        final playable = resolved.firstWhereOrNull(
+          (row) => !row.requiresResolution && row.url.trim().isNotEmpty,
+        );
+        if (playable == null) continue;
+        return (playable.refreshUrl?.trim().isNotEmpty ?? false)
+            ? playable
+            : playable.copyWith(refreshUrl: candidate.url);
+      } catch (error) {
+        if (!isCurrent()) return null;
+        if (error is ProviderRateLimitException && !error.canTryNextSource) {
+          rethrow;
+        }
+      }
+    }
+    return null;
+  }
+
+  Future<void> _retryAutomaticEpisodeStartup(
+    _AutomaticEpisodeStartup startup,
+  ) async {
+    if (startup.retrying) return;
+    startup.failedOpen = true;
+    // While an explicit choice resolves, another automatic candidate must not
+    // open, even though the controller has not yet changed the source session.
+    if (startup.manualChoice != _manualChoice ||
+        startup.episodeChoice != _episodeChoice) {
+      return;
+    }
+    bool canContinue() =>
+        !_wasNetworkOffline && !(_isAppBackgrounded && !_isInPip);
+    if (!startup.hasRemaining || state.isLive || !canContinue()) {
+      _enterAllSourcesFailedPhase();
+      return;
+    }
+
+    startup.retrying = true;
+    _awaitingEpisodeMedia = true;
+    _pendingResumeSeekPosition = null;
+    _pendingResumeSeekFuture = null;
+    _isApplyingPendingResumeSeek = false;
+    // Retire the rejected backend operation. Keep the same episode, offered
+    // servers and cursor, but give its replacement a fresh transport ID.
+    final session = _beginSourceSession(
+      resetAttempts: true,
+      automaticEpisode: startup,
+    );
+    _enterStartupPhase(kind: PlaybackUiPhaseKind.fetchingSources);
+    bool owns() =>
+        _isCurrentSourceSession(session) &&
+        identical(_automaticEpisodeStartup, startup) &&
+        startup.manualChoice == _manualChoice &&
+        startup.episodeChoice == _episodeChoice;
+    StreamResult? source;
+    try {
+      source = await _nextAutomaticEpisodeSource(
+        startup,
+        isCurrent: () => owns() && canContinue(),
+      );
+    } on ProviderRateLimitException catch (error) {
+      if (owns()) {
+        state = state.copyWith(errorMessage: error.toString());
+        _enterAllSourcesFailedPhase();
+      }
+      return;
+    } finally {
+      startup.retrying = false;
+    }
+    if (!owns()) return;
+    if (source == null || !canContinue()) {
+      _enterAllSourcesFailedPhase();
+      return;
+    }
+    final player = _player;
+    await _openStartupSource(source, session);
+    await _applyStartupSettings(session, player);
   }
 
   AnimeWitcherProvider? get _episodeSourceProvider {
@@ -3121,7 +3253,7 @@ class PlayerController extends Notifier<PlayerState> {
     final provider = _episodeSourceProvider;
     if (provider == null) return const [];
     final url = _currentProgressUrl;
-    final pending = _startupSourceChoices;
+    final pending = _automaticEpisodeStartup?.offered;
     if (pending != null && pending.isNotEmpty) return pending;
     if (!_hasConfirmedPlaybackFrame ||
         state.errorMessage != null ||
@@ -3157,18 +3289,29 @@ class PlayerController extends Notifier<PlayerState> {
     if (!_hasTransport) return false;
     var sourceSessionId = state.sourceSessionId;
     if (!_isCurrentSourceSession(sourceSessionId)) return false;
-    final choice = ++_manualChoice;
     if (source.url.trim().isEmpty) return false;
+    final choice = ++_manualChoice;
+    bool rejectChoice() {
+      // A deliberately selected but unusable server must not leave the
+      // abandoned automatic retry looking as if it were still in progress.
+      if (_isCurrentSourceSession(sourceSessionId) &&
+          choice == _manualChoice &&
+          (_automaticEpisodeStartup?.failedOpen ?? false)) {
+        _enterAllSourcesFailedPhase();
+      }
+      return false;
+    }
+
     var playable = source;
     if (source.requiresResolution) {
       final provider = _resolveProvider();
-      if (provider == null) return false;
+      if (provider == null) return rejectChoice();
       final List<StreamResult> streams;
       try {
         streams = await _extractSource(provider, source.url, sourceSessionId);
       } catch (error) {
         if (kDebugMode) _debugPrint('Error switching streams: $error');
-        return false;
+        return rejectChoice();
       }
       if (!_isCurrentSourceSession(sourceSessionId) ||
           choice != _manualChoice) {
@@ -3179,7 +3322,7 @@ class PlayerController extends Notifier<PlayerState> {
       final candidate = streams.firstWhereOrNull(
         (row) => !row.requiresResolution && row.url.trim().isNotEmpty,
       );
-      if (candidate == null) return false;
+      if (candidate == null) return rejectChoice();
       playable = candidate;
     }
     // A failed or pending first open has no playing stream to revert to.
@@ -4469,6 +4612,15 @@ class PlayerController extends Notifier<PlayerState> {
     _resetBufferWatchdog();
     _resetMidPlaybackReconnect();
 
+    final startup = _automaticEpisodeStartup;
+    if (startup != null &&
+        !_hasConfirmedPlaybackFrame &&
+        startup.session == state.sourceSessionId &&
+        state.currentStream != null) {
+      await _retryAutomaticEpisodeStartup(startup);
+      return;
+    }
+
     // Find the next index that isn't already failed
     int nextIndex = state.currentStreamIndex + 1;
     SourceAttemptEntry? nextAttempt;
@@ -5015,7 +5167,7 @@ class PlayerController extends Notifier<PlayerState> {
     _userSeek = null;
     final closingSession = ++_sourceSessionSerial;
     _sourceExtraction = null;
-    _startupSourceChoices = null;
+    _automaticEpisodeStartup = null;
     _retireHealthProbeBatches();
     _cancelHlsMasterRequests();
     _nextEpisodeOverlayLookup = null;
