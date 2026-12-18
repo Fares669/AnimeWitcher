@@ -18,6 +18,7 @@ import 'package:animewitcher/features/settings/presentation/widgets/settings_wid
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/shared/widgets/account_notifications_button.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -123,6 +124,61 @@ class _Account extends AnimeWitcherAccountService {
   );
 }
 
+class _BusyAccount extends _Account {
+  _BusyAccount(super.store);
+
+  final firstUpdate = Completer<void>();
+  final edits = <(String, String)>[];
+  final deletes = <String>[];
+
+  static String path(bool reviews, int index) =>
+      'anime_list/fixture-$index/${reviews ? 'reviews' : 'comments'}/shared';
+
+  @override
+  Future<AnimeWitcherCommentPage> _page(
+    bool reviews,
+    AnimeWitcherCommentSort sort,
+    FirestoreDocument? cursor,
+    int limit,
+  ) async {
+    requests.add((reviews, sort, cursor?.id, limit));
+    return AnimeWitcherCommentPage(
+      items: [
+        for (var index = 0; index < 2; index++)
+          if (!deletes.contains(path(reviews, index)))
+            AnimeWitcherComment(
+              id: 'shared',
+              path: path(reviews, index),
+              text: _label(index),
+              userId: 'offline-reader',
+              userName: 'قارئ',
+              likes: 1,
+              replies: 3,
+              spoiler: false,
+            ),
+      ],
+      cursor: null,
+      hasMore: false,
+    );
+  }
+
+  @override
+  Future<AnimeWitcherComment> updateOwnComment(
+    AnimeWitcherComment comment,
+    String rawText, {
+    required bool spoiler,
+  }) async {
+    edits.add((comment.path, rawText));
+    if (edits.length == 1) await firstUpdate.future;
+    return comment.copyWith(text: rawText, spoiler: spoiler);
+  }
+
+  @override
+  Future<void> deleteOwnComment(AnimeWitcherComment comment) async {
+    deletes.add(comment.path);
+  }
+}
+
 String _label(int index) => 'نص الاختبار $index';
 Finder _list() => find.descendant(of: _mine, matching: find.byType(ListView));
 Finder _scroll() =>
@@ -143,8 +199,9 @@ Future<void> _openFromSettings(
   _Account service,
   MemoryStorageService store,
   NotificationService notifications,
-  bool reviews,
-) async {
+  bool reviews, {
+  Locale locale = const Locale('ar'),
+}) async {
   t.view
     ..devicePixelRatio = 1
     ..physicalSize = const Size(390, 844);
@@ -168,7 +225,7 @@ Future<void> _openFromSettings(
         notificationServiceProvider.overrideWithValue(notifications),
       ],
       child: MaterialApp(
-        locale: const Locale('ar'),
+        locale: locale,
         localizationsDelegates: AppLocalizations.localizationsDelegates,
         supportedLocales: AppLocalizations.supportedLocales,
         theme: ThemeData(fontFamily: 'Readex Pro'),
@@ -198,10 +255,15 @@ Future<void> _openFromSettings(
   expect(find.byType(AnimeWitcherAccountScreen), findsOneWidget);
   expect(find.byType(AccountNotificationsButton), findsOneWidget);
 
-  final tile = find.widgetWithText(
-    SettingsTile,
-    reviews ? 'مراجعاتي' : 'تعليقاتي',
-  );
+  final tile = find.widgetWithText(SettingsTile, switch ((
+    locale.languageCode == 'en',
+    reviews,
+  )) {
+    (true, true) => 'My reviews',
+    (true, false) => 'My comments',
+    (false, true) => 'مراجعاتي',
+    (false, false) => 'تعليقاتي',
+  });
   await Scrollable.ensureVisible(t.element(tile), alignment: 0.5);
   await t.pumpAndSettle();
   expect(t.widget<SettingsTile>(tile).onTap, isNotNull);
@@ -211,7 +273,243 @@ Future<void> _openFromSettings(
   expect(_row(0), findsOneWidget);
 }
 
+Finder _ownCard(String text) =>
+    find.ancestor(of: find.text(text), matching: find.byType(Material)).first;
+
+Finder _manage(String text, String tooltip) =>
+    find.descendant(of: _ownCard(text), matching: find.byTooltip(tooltip));
+
+FocusNode _controlFocus(WidgetTester t, Finder button) => Focus.of(
+  t.element(find.descendant(of: button, matching: find.byType(Icon)).first),
+);
+
+Future<bool> _tabTo(WidgetTester t, FocusNode node) async {
+  for (var count = 0; count < 24 && !node.hasPrimaryFocus; count++) {
+    await t.sendKeyEvent(LogicalKeyboardKey.tab);
+    await t.pump();
+  }
+  return node.hasPrimaryFocus;
+}
+
+Future<void> _press(WidgetTester t, LogicalKeyboardKey key) async {
+  await t.sendKeyEvent(key);
+  await _paint(t);
+}
+
+Future<void> _edit(
+  WidgetTester t, {
+  required String edit,
+  required String save,
+  required String text,
+}) async {
+  await t.tap(find.text(edit).hitTestable());
+  await _paint(t);
+  final dialog = find.byType(AlertDialog);
+  expect(dialog, findsOneWidget);
+  await t.enterText(
+    find.descendant(of: dialog, matching: find.byType(TextField)),
+    text,
+  );
+  await t.pump();
+  await t.tap(
+    find.descendant(of: dialog, matching: find.text(save)).hitTestable(),
+  );
+  await _paint(t);
+  expect(dialog, findsNothing);
+}
+
 void main() {
+  for (final (label, reviews) in [
+    ('My Comments', false),
+    ('My Reviews', true),
+  ]) {
+    testWidgets(
+      '$label keyboard cannot reopen a busy card while other controls work',
+      (t) async {
+        final store = MemoryStorageService();
+        final service = _BusyAccount(store);
+        final english = reviews;
+        final manage = english ? 'Manage comment' : 'إدارة التعليق';
+        final edit = english ? 'Edit' : 'تعديل';
+        final save = english ? 'Save' : 'حفظ';
+        final delete = english ? 'Delete' : 'حذف';
+        final first = _label(0);
+        final second = _label(1);
+        final firstPath = _BusyAccount.path(reviews, 0);
+        final secondPath = _BusyAccount.path(reviews, 1);
+        const changed = 'نص محدّث Arc 12';
+        const redundant = 'تعديل مكرر غير مقصود';
+
+        try {
+          await _openFromSettings(
+            t,
+            service,
+            store,
+            NotificationService(),
+            reviews,
+            locale: Locale(english ? 'en' : 'ar'),
+          );
+          expect(_row(1), findsOneWidget);
+          final a = _controlFocus(t, _manage(first, manage));
+          final popup = find.descendant(
+            of: _ownCard(first),
+            matching: find.byWidgetPredicate(
+              (widget) =>
+                  widget is PopupMenuButton<Object?> &&
+                  widget.tooltip == manage,
+            ),
+          );
+          final previousMenu = t.widget<PopupMenuButton<Object?>>(popup);
+          final previousEditChoice = previousMenu
+              .itemBuilder(t.element(popup))
+              .whereType<PopupMenuItem<Object?>>()
+              .first
+              .value;
+          expect(await _tabTo(t, a), isTrue);
+          await _press(t, LogicalKeyboardKey.enter);
+          expect(find.text(edit).hitTestable(), findsOneWidget);
+          await _edit(t, edit: edit, save: save, text: changed);
+
+          Finder pending() => find.descendant(
+            of: _ownCard(first),
+            matching: find.byType(LinearProgressIndicator),
+          );
+          expect(service.edits, [(firstPath, changed)]);
+          expect(pending(), findsOneWidget);
+          expect(_manage(first, manage).hitTestable(), findsNothing);
+          // IgnorePointer is supposed to prevent hit-testing, not erase the
+          // visible and spoken comment while an update is pending.
+          expect(find.text(first), findsOneWidget);
+          expect(
+            t.getRect(_list()).overlaps(t.getRect(find.text(first))),
+            isTrue,
+          );
+          final semantics = t.ensureSemantics();
+          try {
+            await t.pump();
+            expect(t.getSemantics(find.text(first)).label, contains(first));
+          } finally {
+            semantics.dispose();
+          }
+
+          final busyFocused = await _tabTo(
+            t,
+            _controlFocus(t, _manage(first, manage)),
+          );
+          var busyMenuOpened = false;
+          if (busyFocused) {
+            await _press(t, LogicalKeyboardKey.enter);
+            busyMenuOpened = find
+                .text(edit)
+                .hitTestable()
+                .evaluate()
+                .isNotEmpty;
+            if (busyMenuOpened) {
+              await _edit(t, edit: edit, save: save, text: redundant);
+            }
+          }
+          debugPrint(
+            '$label busy focus=$busyFocused menu=$busyMenuOpened '
+            'edit calls=${service.edits.length}',
+          );
+          expect(
+            (busyFocused, busyMenuOpened, service.edits.length),
+            (false, false, 1),
+            reason: 'Keyboard must not reopen or edit the same busy card.',
+          );
+
+          // Already captured popup callbacks cannot bypass the busy gate.
+          // The production popup's action enum is private. Keep the actual
+          // enum value above without widening the callback parameter type.
+          final onSelected = (previousMenu as dynamic).onSelected as Function;
+          Function.apply(onSelected, [previousEditChoice]);
+          await _paint(t);
+          expect(find.byType(AlertDialog), findsNothing);
+          expect(service.edits, [(firstPath, changed)]);
+
+          final sort = _controlFocus(t, find.byKey(kMyCommentsSortButtonKey));
+          expect(await _tabTo(t, sort), isTrue);
+          await _press(t, LogicalKeyboardKey.enter);
+          expect(
+            find.text(english ? 'Oldest' : 'الأقدم').hitTestable(),
+            findsOneWidget,
+          );
+          await _press(t, LogicalKeyboardKey.escape);
+          expect(sort.hasPrimaryFocus, isTrue);
+          expect(service.requests, [
+            (
+              reviews,
+              _newest,
+              null,
+              reviews ? kAnimeWitcherReviewsPageSize : 20,
+            ),
+          ]);
+
+          final b = _controlFocus(t, _manage(second, manage));
+          expect(await _tabTo(t, b), isTrue);
+          await _press(t, LogicalKeyboardKey.enter);
+          expect(find.text(edit).hitTestable(), findsOneWidget);
+          await _press(t, LogicalKeyboardKey.escape);
+          expect(b.hasPrimaryFocus, isTrue);
+          expect(pending(), findsOneWidget);
+          expect(service.edits, [(firstPath, changed)]);
+          expect(service.deletes, isEmpty);
+
+          if (reviews) {
+            service.firstUpdate.completeError(StateError('fixture offline'));
+          } else {
+            service.firstUpdate.complete();
+          }
+          await _paint(t);
+          expect(find.byType(LinearProgressIndicator), findsNothing);
+          expect(
+            b.hasPrimaryFocus,
+            isTrue,
+            reason: 'Finishing A must not steal focus from B.',
+          );
+
+          final readyA = reviews ? first : changed;
+          final ready = _controlFocus(t, _manage(readyA, manage));
+          expect(await _tabTo(t, ready), isTrue);
+          await _press(t, LogicalKeyboardKey.enter);
+          expect(find.text(edit).hitTestable(), findsOneWidget);
+          if (reviews) {
+            await _edit(t, edit: edit, save: save, text: changed);
+            expect(service.edits, [(firstPath, changed), (firstPath, changed)]);
+          } else {
+            await _press(t, LogicalKeyboardKey.escape);
+          }
+          expect(find.text(changed).hitTestable(), findsOneWidget);
+
+          // The second row shares A's document ID but has a different path.
+          // Its confirmed delete must not affect A's edited row.
+          expect(await _tabTo(t, b), isTrue);
+          await _press(t, LogicalKeyboardKey.enter);
+          await t.tap(find.text(delete).hitTestable());
+          await _paint(t);
+          final confirm = find.descendant(
+            of: find.byType(AlertDialog),
+            matching: find.text(delete),
+          );
+          expect(service.deletes, isEmpty);
+          expect(confirm.hitTestable(), findsOneWidget);
+          await t.tap(confirm.hitTestable());
+          await _paint(t);
+          expect(service.deletes, [secondPath]);
+          expect(_row(1), findsNothing);
+          expect(find.text(changed).hitTestable(), findsOneWidget);
+          expect(t.takeException(), isNull);
+        } finally {
+          await t.pumpWidget(const SizedBox.shrink());
+          if (!service.firstUpdate.isCompleted) service.firstUpdate.complete();
+          await t.pump();
+        }
+      },
+      skip: !AnimeWitcherAccountConfig.firebaseConfigured,
+      variant: TargetPlatformVariant.only(TargetPlatform.android),
+    );
+  }
+
   for (final (label, reviews) in [
     ('My Comments', false),
     ('My Reviews', true),

@@ -147,6 +147,7 @@ class _AnimeWitcherMyCommentsScreenState
     AnimeWitcherComment comment,
     _MyCommentAction action,
   ) async {
+    if (!mounted || _busyComments.contains(comment.path)) return;
     switch (action) {
       case _MyCommentAction.edit:
         await _editComment(comment);
@@ -172,8 +173,7 @@ class _AnimeWitcherMyCommentsScreenState
       initialSpoiler: comment.spoiler,
       isReview: _isReviews,
     );
-    if (draft == null || !_currentPager(pager)) return;
-    _setBusy(comment.path, true);
+    if (draft == null || !_beginCommentUpdate(pager, comment.path)) return;
     try {
       final updated = await ref
           .read(animeWitcherAccountServiceProvider)
@@ -185,7 +185,7 @@ class _AnimeWitcherMyCommentsScreenState
       if (_currentPager(pager))
         showCommentMessage(_errorText(error), isError: true);
     } finally {
-      if (_currentPager(pager)) _setBusy(comment.path, false);
+      _endCommentUpdate(pager, comment.path);
     }
   }
 
@@ -206,9 +206,7 @@ class _AnimeWitcherMyCommentsScreenState
       cancelLabel: appText(context, english: 'Cancel', arabic: 'إلغاء'),
       confirmLabel: appText(context, english: 'Delete', arabic: 'حذف'),
     );
-    if (!confirmed || !_currentPager(pager)) return;
-
-    _setBusy(comment.path, true);
+    if (!confirmed || !_beginCommentUpdate(pager, comment.path)) return;
     try {
       await ref
           .read(animeWitcherAccountServiceProvider)
@@ -228,7 +226,7 @@ class _AnimeWitcherMyCommentsScreenState
       if (_currentPager(pager))
         showCommentMessage(_errorText(error), isError: true);
     } finally {
-      if (_currentPager(pager)) _setBusy(comment.path, false);
+      _endCommentUpdate(pager, comment.path);
     }
   }
 
@@ -251,9 +249,7 @@ class _AnimeWitcherMyCommentsScreenState
       confirmLabel: appText(context, english: 'Turn off', arabic: 'منع'),
       destructive: false,
     );
-    if (!confirmed || !_currentPager(pager)) return;
-
-    _setBusy(comment.path, true);
+    if (!confirmed || !_beginCommentUpdate(pager, comment.path)) return;
     try {
       final updated = await ref
           .read(animeWitcherAccountServiceProvider)
@@ -271,7 +267,7 @@ class _AnimeWitcherMyCommentsScreenState
       if (_currentPager(pager))
         showCommentMessage(_errorText(error), isError: true);
     } finally {
-      if (_currentPager(pager)) _setBusy(comment.path, false);
+      _endCommentUpdate(pager, comment.path);
     }
   }
 
@@ -301,14 +297,16 @@ class _AnimeWitcherMyCommentsScreenState
     setState(() => _pager.replaceAt(index, updated));
   }
 
-  void _setBusy(String path, bool busy) {
-    setState(() {
-      if (busy) {
-        _busyComments.add(path);
-      } else {
-        _busyComments.remove(path);
-      }
-    });
+  bool _beginCommentUpdate(CommentPager pager, String path) {
+    // Recheck after the dialog: a stale choice must not start another write
+    // or clear the busy state owned by the request already on this path.
+    if (!_currentPager(pager) || _busyComments.contains(path)) return false;
+    setState(() => _busyComments.add(path));
+    return true;
+  }
+
+  void _endCommentUpdate(CommentPager pager, String path) {
+    if (_currentPager(pager)) setState(() => _busyComments.remove(path));
   }
 
   String _sortTooltip() => _isReviews
@@ -440,7 +438,7 @@ class _AnimeWitcherMyCommentsScreenState
     final photo = comment.userPhotoUrl?.trim() ?? '';
     final tags = _commentTags(comment);
 
-    return Material(
+    final card = Material(
       color: colors.surfaceContainerLow,
       borderRadius: BorderRadius.circular(16),
       clipBehavior: Clip.antiAlias,
@@ -664,6 +662,9 @@ class _AnimeWitcherMyCommentsScreenState
         ],
       ),
     );
+    // IgnorePointer blocks touch/mouse but not keyboard or remote actions.
+    // Keep the text readable, and don't move focus back here after the save.
+    return ExcludeFocus(excluding: busy, child: card);
   }
 
   Widget _actionRow(IconData icon, String label) {
