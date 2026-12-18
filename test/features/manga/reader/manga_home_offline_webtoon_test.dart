@@ -185,11 +185,15 @@ final class _Settings extends MangaReaderSettingsNotifier {
 }
 
 final class _Downloads extends DownloadsNotifier {
-  _Downloads(this.rows);
+  _Downloads(this.rows, {this.pending});
   final List<DownloadItem> rows;
+  final Future<List<DownloadItem>>? Function()? pending;
 
   @override
-  Future<List<DownloadItem>> build() async => rows;
+  Future<List<DownloadItem>> build() async {
+    final refresh = pending?.call();
+    return refresh == null ? rows : await refresh;
+  }
 }
 
 const _readerProfile = AnimeWitcherProfile(
@@ -331,6 +335,7 @@ Widget _offlineApp({
   MangaReaderMode mode = MangaReaderMode.webtoon,
   AnimeWitcherAccountService? account,
   bool useProductionTheme = false,
+  Future<List<DownloadItem>>? Function()? downloadsPending,
 }) => ProviderScope(
   overrides: [
     extensionManagerProvider.overrideWith(() => _Manager(source)),
@@ -355,7 +360,9 @@ Widget _offlineApp({
     mangaReaderSettingsProvider.overrideWith(() => _Settings(mode)),
     mangaReaderCustomCoversProvider.overrideWith(_NoCovers.new),
     artworkFallbackServiceProvider.overrideWithValue(_NoArtwork(storage)),
-    downloadsProvider.overrideWith(() => _Downloads(downloads)),
+    downloadsProvider.overrideWith(
+      () => _Downloads(downloads, pending: downloadsPending),
+    ),
     // These are completed files; no fixture relies on the native queue.
     downloadProgressProvider.overrideWithValue(const {}),
   ],
@@ -1587,6 +1594,304 @@ void main() {
         expect(ModalRoute.of(tester.element(details)), same(parentRoute));
         expect(tester.takeException(), isNull);
       } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump(const Duration(milliseconds: 500));
+      }
+    });
+  }
+
+  for (final (label, corrupt, relocate, repairBeforeArchive) in [
+    (
+      'paints the exact local page while the archive projection is pending',
+      false,
+      false,
+      false,
+    ),
+    (
+      'rejects a damaged original and can retry the repaired chapter',
+      true,
+      false,
+      false,
+    ),
+    (
+      'uses an authoritative relocation when its archive is ready',
+      false,
+      true,
+      false,
+    ),
+    (
+      'recognizes the original repaired before the pending archive returns',
+      true,
+      false,
+      true,
+    ),
+  ]) {
+    testWidgets('Offline reader refresh $label', (tester) async {
+      tester.view.physicalSize = const Size(390, 640);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.runAsync(loadArabicSurfaceFonts);
+      final root = Directory.systemTemp.createTempSync(
+        'aw_offline_reader_refresh_',
+      );
+      addTearDown(() => root.delete(recursive: true));
+      final storage = _Storage();
+      final source = _Source(storage, chapters: const [_second]);
+      final progress = MangaReadingRepository(storage);
+      final download = (await tester.runAsync(
+        () => _download(
+          Directory('${root.path}/${_second.id}'),
+          _second,
+          source.work,
+          pageCount: 4,
+          sealManifest: true,
+        ),
+      ))!;
+      final rows = [download];
+      final originalPage = File('${download.destinationPath}/0002.png');
+      final originalBytes = originalPage.readAsBytesSync();
+      const savedPage = 1;
+      await progress.save(
+        const MangaReadingProgress(
+          mangaId: 'offline-manga',
+          chapterId: 'offline-c2',
+          pageIndex: savedPage,
+          pageCount: 4,
+          updatedAt: 1,
+          isBookmarked: true,
+        ),
+      );
+      final pending = Completer<List<DownloadItem>>();
+      int pendingBuilds = 0;
+      var holdArchive = false;
+      final boundary = GlobalKey();
+      final router = _offlineRouter();
+      addTearDown(router.dispose);
+      await tester.pumpWidget(
+        _offlineApp(
+          router: router,
+          storage: storage,
+          source: source,
+          downloads: rows,
+          boundaryKey: boundary,
+          mode: MangaReaderMode.pagedRtl,
+          useProductionTheme: true,
+          downloadsPending: () {
+            if (!holdArchive) return null;
+            pendingBuilds++;
+            return pending.future;
+          },
+        ),
+      );
+
+      Future<void> diskFrame() async {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 12)),
+        );
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+
+      Future<void> waitFor(String stage, bool Function() ready) async {
+        for (var i = 0; i < 80 && !ready(); i++) {
+          await diskFrame();
+        }
+        expect(ready(), isTrue, reason: stage);
+      }
+
+      Future<List<int>?> paintedColor() async {
+        final surface = tester.renderObject<RenderRepaintBoundary>(
+          find.byKey(boundary),
+        );
+        if (surface.debugNeedsPaint) return null;
+        return tester.runAsync(() async {
+          final image = await surface.toImage();
+          try {
+            final bytes = (await image.toByteData(
+              format: ui.ImageByteFormat.rawRgba,
+            ))!;
+            final offset =
+                (image.height ~/ 2 * image.width + image.width ~/ 2) * 4;
+            return [
+              for (var index = 0; index < 4; index++)
+                bytes.getUint8(offset + index),
+            ];
+          } finally {
+            image.dispose();
+          }
+        });
+      }
+
+      final details = find.byType(MangaDetailsScreen);
+      final reader = find.byType(MangaReaderScreen);
+      final paged = find.byType(MangaPagedReader);
+      final expectedBytes = _color(_second, savedPage);
+      Future<List<int>?> pageColor({int frames = 32}) async {
+        List<int>? pixel;
+        for (var index = 0; index < frames; index++) {
+          await diskFrame();
+          pixel = await paintedColor();
+          if (listEquals(pixel, expectedBytes)) return pixel;
+        }
+        return pixel;
+      }
+
+      void expectPage(DownloadItem expectedDownload) {
+        expect(paged, findsOneWidget);
+        final pages = tester.widget<MangaPagedReader>(paged).pages;
+        expect(
+          Uri.parse(pages[savedPage].imageUrl).toFilePath(),
+          '${expectedDownload.destinationPath}/0002.png',
+        );
+        expect(
+          tester
+              .widget<MangaReaderPageScrubber>(
+                find.byType(MangaReaderPageScrubber),
+              )
+              .index,
+          savedPage,
+        );
+      }
+
+      try {
+        final cover = find.text(source.work.title);
+        await waitFor('home work', () => cover.evaluate().isNotEmpty);
+        await tester.tap(cover.hitTestable().first);
+        final toggle = find.byKey(const ValueKey('manga-chapters-toggle'));
+        await waitFor(
+          'typed Manga Details',
+          () => toggle.evaluate().isNotEmpty,
+        );
+        await Scrollable.ensureVisible(tester.element(toggle), alignment: .25);
+        await tester.pump();
+        await tester.tap(toggle.hitTestable());
+        final parent = tester.state(details);
+        final parentRoute = ModalRoute.of(tester.element(details));
+        await _openChapterRow(tester, _second, waitFor);
+        await waitFor(
+          'first exact local chapter',
+          () => paged.evaluate().isNotEmpty,
+        );
+        expect(await pageColor(frames: 80), expectedBytes);
+        expectPage(download);
+        final readerState = tester.state(reader);
+        final readerRoute = ModalRoute.of(tester.element(reader));
+        expect(
+          tester.widget<MangaReaderScreen>(reader).localChapterDirectory,
+          download.destinationPath,
+        );
+
+        final container = ProviderScope.containerOf(
+          tester.element(reader),
+          listen: false,
+        );
+        holdArchive = true;
+        unawaited(container.refresh(downloadsProvider.future));
+        await waitFor('refreshed projection entered', () => pendingBuilds == 1);
+        expect(container.read(downloadsProvider).isLoading, isTrue);
+        expect(pending.isCompleted, isFalse);
+        var expectedDownload = download;
+        if (relocate) {
+          expectedDownload = (await tester.runAsync(
+            () => _download(
+              Directory('${root.path}/relocated'),
+              _second,
+              source.work,
+              pageCount: 4,
+              sealManifest: true,
+            ),
+          ))!;
+          pending.complete([expectedDownload]);
+          await waitFor(
+            'authoritative relocation is now available',
+            () => !container.read(downloadsProvider).isLoading,
+          );
+        }
+        if (corrupt) {
+          // A different valid PNG fails the matching manifest's page digest.
+          final different = File('${download.destinationPath}/0003.png');
+          originalPage.writeAsBytesSync(different.readAsBytesSync());
+        }
+        final refresh = find.byTooltip('تحديث الصفحات').hitTestable();
+        expect(refresh, findsOneWidget);
+        await tester.tap(refresh);
+        // Keep the mock projection held through the same bounded checkpoint
+        // in both trees; waiting for the shimmer to settle would hide the bug.
+        for (var index = 0; index < 32; index++) {
+          await diskFrame();
+        }
+        expect(pending.isCompleted, relocate);
+        expect(container.read(downloadsProvider).isLoading, !relocate);
+        expect(tester.state(reader), same(readerState));
+        expect(ModalRoute.of(tester.element(reader)), same(readerRoute));
+        if (corrupt) {
+          expect(paged, findsNothing);
+          expect(source.remotePageRequests, isEmpty);
+          if (repairBeforeArchive) originalPage.writeAsBytesSync(originalBytes);
+          pending.complete(rows);
+          if (!repairBeforeArchive) {
+            final retry = find.text('إعادة المحاولة').hitTestable();
+            await waitFor(
+              'strict offline failure offers Retry',
+              () => retry.evaluate().isNotEmpty,
+            );
+            expect(paged, findsNothing);
+            expect(source.remotePageRequests, [_second.id]);
+            originalPage.writeAsBytesSync(originalBytes);
+            await tester.tap(retry);
+          }
+          expect(await pageColor(frames: 80), expectedBytes);
+        } else {
+          final pixel = await paintedColor();
+          if (!relocate) {
+            debugPrint(
+              'C39 pendingBuilds=$pendingBuilds '
+              'paged=${paged.evaluate().length} center=$pixel remote=${source.remotePageRequests}',
+            );
+            await captureArabicSurface(
+              tester,
+              boundary,
+              'offline-reader-refresh',
+            );
+          }
+          expect(
+            pixel,
+            expectedBytes,
+            reason: 'Validated local page 2 remains available without the archive blocking it.',
+          );
+        }
+        expectPage(expectedDownload);
+        expect(originalPage.readAsBytesSync(), originalBytes);
+        expect(
+          source.remotePageRequests,
+          corrupt && !repairBeforeArchive ? [_second.id] : isEmpty,
+        );
+
+        // Leaving does not need the archive result, and a late replacement
+        // cannot re-open the old route or write a different chapter bookmark.
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await waitFor(
+          'back to Manga Details',
+          () => reader.evaluate().isEmpty && details.evaluate().isNotEmpty,
+        );
+        expect(tester.state(details), same(parent));
+        expect(ModalRoute.of(tester.element(details)), same(parentRoute));
+        if (!pending.isCompleted) pending.complete(rows);
+        for (var index = 0; index < 4; index++) {
+          await diskFrame();
+        }
+        expect(reader, findsNothing);
+        final saved = progress.get(_second.mangaId, _second.id)!;
+        expect(
+          (saved.pageIndex, saved.pageCount, saved.isBookmarked, saved.isRead),
+          (savedPage, 4, true, false),
+        );
+        expect(
+          source.remotePageRequests,
+          corrupt && !repairBeforeArchive ? [_second.id] : isEmpty,
+        );
+        expect(tester.takeException(), isNull);
+      } finally {
+        if (!pending.isCompleted) pending.complete(rows);
         await tester.pumpWidget(const SizedBox.shrink());
         await tester.pump(const Duration(milliseconds: 500));
       }

@@ -238,6 +238,8 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
           preferExactIdentity: true,
         )?.destinationPath;
       },
+      localChapterDirectoryLookupPending: () =>
+          ref.read(downloadsProvider).isLoading,
       initialMode: settings.modeForManga(_readerMangaId),
     );
     ref.listenManual(

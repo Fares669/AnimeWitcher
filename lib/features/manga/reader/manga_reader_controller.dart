@@ -33,6 +33,7 @@ class MangaReaderController extends ChangeNotifier {
     required List<MangaChapter> chapters,
     this.localChapterDirectory,
     this.localChapterDirectoryFor,
+    this.localChapterDirectoryLookupPending,
     MangaReaderPageCache? pageCache,
     MangaReaderMode? initialMode,
   }) : _providerForRequest = providerForRequest ?? (() => provider),
@@ -64,6 +65,11 @@ class MangaReaderController extends ChangeNotifier {
   final MangaChapter _initialLocalChapter;
   final Future<String?> Function(MangaChapter chapter)?
   localChapterDirectoryFor;
+
+  /// Whether the archive has not yet supplied its current local paths.
+  /// A refresh may revalidate the original route's exact directory meanwhile.
+  final bool Function()? localChapterDirectoryLookupPending;
+
   final MangaReaderPageCache _pageCache;
 
   // The concrete disk cache returns List.unmodifiable. Embedding callers
@@ -196,6 +202,9 @@ class MangaReaderController extends ChangeNotifier {
         chapter,
         superseded: stale,
         preferExplicit: firstLoad,
+        preferExplicitWhile: resumePageIndex == null
+            ? null
+            : localChapterDirectoryLookupPending,
       );
       if (stale()) return;
       if (forceSourceReload && localPages.isEmpty) {
@@ -408,6 +417,7 @@ class MangaReaderController extends ChangeNotifier {
     MangaChapter chapter, {
     bool Function()? superseded,
     bool preferExplicit = false,
+    bool Function()? preferExplicitWhile,
   }) async {
     bool shouldAbort() => _disposed || (superseded?.call() ?? false);
     if (shouldAbort()) return const <MangaPage>[];
@@ -422,6 +432,19 @@ class MangaReaderController extends ChangeNotifier {
     if (triedExplicit) {
       final pages = await _validateLocalPath(explicit, chapter, shouldAbort);
       if (shouldAbort() || pages.isNotEmpty) return pages;
+    } else if (explicit.isNotEmpty && preferExplicitWhile?.call() == true) {
+      // Revalidate the exact route files during a pending archive refresh.
+      // Stop if the authoritative path becomes available; it may have moved
+      // or been repaired, so its normal validation below must still run.
+      bool shouldYield() =>
+          shouldAbort() || preferExplicitWhile?.call() != true;
+      try {
+        final pages = await _validateLocalPath(explicit, chapter, shouldYield);
+        if (!shouldYield() && pages.isNotEmpty) return pages;
+      } on FileSystemException {
+        // The old folder may be retiring while the archive finds its new path.
+      }
+      if (shouldAbort()) return const <MangaPage>[];
     }
 
     String? resolvedDirectory;
