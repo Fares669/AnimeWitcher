@@ -1,0 +1,450 @@
+part of 'player_nonblocking_start_test.dart';
+
+class _MigratedStorage extends _RowStorage {
+  final sidecars = <String, Map<String, dynamic>>{};
+
+  @override
+  Future<Map<String, Map<String, dynamic>>> getAllDownloadMetadata() async =>
+      Map.of(sidecars);
+}
+
+class _MigratedPaths extends PathProviderPlatform {
+  _MigratedPaths(this.root);
+
+  final String root;
+
+  @override
+  Future<String?> getApplicationSupportPath() async => root;
+  @override
+  Future<String?> getApplicationDocumentsPath() async => root;
+  @override
+  Future<String?> getTemporaryPath() async => root;
+}
+
+class _ArchiveNoTransport implements BackgroundDownloaderGateway {
+  int starts = 0;
+  final removals = <String>[];
+
+  @override
+  Future<void> initialize() async {}
+  @override
+  Future<List<DownloadTransportHandle>> rehydrate() async => const [];
+  @override
+  Future<DownloadTransportHandle?> attach(String taskId) async => null;
+  @override
+  Future<void> removeTracking(String taskId) async => removals.add(taskId);
+  @override
+  Future<DownloadTransportHandle> start(DownloadTaskSpecV2 spec) async {
+    starts++;
+    throw StateError('A saved episode must not start a download');
+  }
+}
+
+class _MigratedHistoryRepository extends _HistoryRepository {
+  _MigratedHistoryRepository(this.episodeUrl);
+  final String episodeUrl;
+  final reads = <String>[];
+
+  @override
+  int getEpisodePosition(
+    String url, {
+    String? mainUrl,
+    int? season,
+    int? episode,
+  }) {
+    reads.add(url);
+    return url == episodeUrl && season == 1 && episode == 2 ? 4000 : 0;
+  }
+}
+
+/// Real DownloadsScreen and its V2 projection route into the real PlayerScreen.
+/// Only OS services, account and catalogue calls are synthetic.
+void registerMigratedSavedEpisodeRouteTest() {
+  final library = Platform.environment['ANIMEWITCHER_TEST_LIBMPV'];
+  testWidgets(
+    'Completed and the episode page resolve the same migrated episode offline',
+    (tester) async {
+      final nativeTest = media.NativePlayer.test;
+      media.NativePlayer.test = true;
+      addTearDown(() => media.NativePlayer.test = nativeTest);
+      media.MediaKit.ensureInitialized(libmpv: library);
+      tester.view
+        ..devicePixelRatio = 1
+        ..physicalSize = const Size(428, 926);
+      addTearDown(tester.view.reset);
+      final messenger = tester.binding.defaultBinaryMessenger;
+      final channels = <MethodChannel>[];
+      void mock(
+        MethodChannel channel,
+        Future<Object?> Function(MethodCall) fn,
+      ) {
+        channels.add(channel);
+        messenger.setMockMethodCallHandler(channel, fn);
+      }
+
+      mock(const MethodChannel('VideoViewPlugin'), (call) async {
+        return call.method == 'create' ? {'id': 87} : null;
+      });
+      mock(const MethodChannel('VideoViewPlugin/87'), (_) async => null);
+      mock(
+        const MethodChannel('dev.fluttercommunity.plus/connectivity_status'),
+        (_) async => null,
+      );
+      mock(
+        const MethodChannel('dev.fluttercommunity.plus/connectivity'),
+        (_) async => <String>['none'],
+      );
+      for (final name in const [
+        'com.yosemiteyss.flutter_volume_controller/method',
+        'com.yosemiteyss.flutter_volume_controller/event',
+      ]) {
+        mock(MethodChannel(name), (_) async => null);
+      }
+      const wakelock =
+          'dev.flutter.pigeon.wakelock_plus_platform_interface.WakelockPlusApi.toggle';
+      messenger.setMockMessageHandler(
+        wakelock,
+        (_) async => const StandardMessageCodec().encodeMessage([null]),
+      );
+      const texture = MethodChannel('com.alexmercerind/media_kit_video');
+      mock(texture, (call) async {
+        if (call.method == 'VideoOutputManager.Create') {
+          final args = call.arguments as Map<dynamic, dynamic>;
+          await messenger.handlePlatformMessage(
+            texture.name,
+            const StandardMethodCodec().encodeMethodCall(
+              MethodCall('VideoOutput.Resize', {
+                'handle': int.parse(args['handle'] as String),
+                'id': 119,
+                'rect': {'left': 0, 'top': 0, 'width': 320, 'height': 180},
+              }),
+            ),
+            (_) {},
+          );
+        }
+        return null;
+      });
+      addTearDown(() {
+        for (final channel in channels) {
+          messenger.setMockMethodCallHandler(channel, null);
+        }
+        messenger.setMockMessageHandler(wakelock, null);
+      });
+
+      final folder = (await tester.runAsync(() async {
+        await loadArabicSurfaceFonts();
+        if (Platform.environment['ANIMEWITCHER_TEST_SHOTS'] != null) {
+          await (FontLoader('packages/lucide_icons_flutter/Lucide200')..addFont(
+                rootBundle.load(
+                  'packages/lucide_icons_flutter/assets/build_font/LucideVariable-w200.ttf',
+                ),
+              ))
+              .load();
+        }
+        return Directory.systemTemp.createTemp('aw-migrated-episode-');
+      }))!;
+      final oldPaths = PathProviderPlatform.instance;
+      PathProviderPlatform.instance = _MigratedPaths(folder.path);
+      addTearDown(() => PathProviderPlatform.instance = oldPaths);
+      addTearDown(() => folder.delete(recursive: true));
+
+      final source = _Catalog();
+      final first = _episode(1).copyWith(name: 'الرحلة الأولى');
+      final next = _episode(2).copyWith(name: 'وصول القطار');
+      const savedKey = 'catalog-before-migration/2';
+      final work = _item([first, next])
+          .copyWith(title: 'مدينة النجوم', tmdbId: 45671);
+      final storage = _MigratedStorage()
+        ..settings['player_skip_segments'] = false;
+      final store = InMemoryLogicalDownloadStoreV2();
+      final gateway = _ArchiveNoTransport();
+      final resolver = StaticSourceResolverV2();
+      final manager = DownloadManagerV2(
+        store: store,
+        gateway: gateway,
+        sourceResolver: resolver,
+      );
+      final records = <LogicalDownloadRecordV2>[];
+      final originalBytes = <List<int>>[];
+      await tester.runAsync(() async {
+        for (final (index, episode) in [first, next].indexed) {
+          final bytes = [
+            ...ascii.encode('YUV4MPEG2 W16 H16 F10:1 Ip A1:1 C420jpeg\n'),
+            for (var i = 0; i < 600; i++) ...[
+              ...ascii.encode('FRAME\n'),
+              ...List.filled(256, 45 + index * 75 + i % 20),
+              ...List.filled(128, 128),
+            ],
+          ];
+          final file = await File('${folder.path}/saved-$index.y4m')
+              .writeAsBytes(bytes);
+          final unit = index == 0 ? episode.url : savedKey;
+          final mediaId = work.tmdbId.toString();
+          final logical = logicalDownloadIdFor(
+            animeId: mediaId,
+            episodeKey: unit,
+            variantKey: 'fixture',
+            providerId: work.provider,
+          );
+          final record = LogicalDownloadRecordV2(
+            schemaVersion: kLogicalDownloadSchemaVersionV2,
+            logicalId: logical,
+            mediaId: mediaId,
+            unitKey: unit,
+            variantKey: 'fixture',
+            generation: 1,
+            taskId: taskIdForGeneration(logical, 1),
+            intent: DownloadUserIntent.active,
+            destinationPath: file.path,
+            sourceDescriptor: {'providerId': work.provider},
+            updatedAtMillis: index + 1,
+            expectedBytes: bytes.length,
+            completedAtMillis: index + 1,
+          );
+          await store.put(record);
+          storage.sidecars[logical.value] = {
+            'logicalId': logical.value,
+            'trackingUrl': unit,
+            'timestamp': index + 1,
+            'item': work.toJson(),
+            'episode': episode.toJson(),
+          };
+          originalBytes.add(bytes);
+          records.add(record);
+        }
+      });
+      final journal = _History();
+      final history = _MigratedHistoryRepository(next.url);
+      final bookmarks = _ContinueWatching();
+      final notices = NotificationService();
+      final account = _Account();
+      final holdJournal = Completer<void>();
+      final scope = ProviderContainer(
+        overrides: [
+          app_player.playerControllerProvider.overrideWith(
+            _SilentRoutePlayback.new,
+          ),
+          storageServiceProvider.overrideWithValue(storage),
+          episodeWatchRepositoryProvider.overrideWithValue(_RowWatched()),
+          watchHistoryProvider.overrideWith(() => journal),
+          continueWatchingProvider.overrideWith(() => bookmarks),
+          downloadManagerV2Provider.overrideWithValue(manager),
+          logicalDownloadStoreV2Provider.overrideWithValue(store),
+          extensionManagerProvider.overrideWith(() => _Extensions(source)),
+          activeProviderProvider.overrideWithValue(source),
+          animeDataSourceSettingsProvider.overrideWith(_ArtworkSettings.new),
+          playerSettingsProvider.overrideWith(_Settings.new),
+          generalSettingsProvider.overrideWith(_Automatic.new),
+          settingsRepositoryProvider.overrideWithValue(_SettingsRepository()),
+          historyRepositoryProvider.overrideWithValue(history),
+          animeWitcherAccountServiceProvider.overrideWithValue(account),
+          notificationServiceProvider.overrideWithValue(notices),
+          deviceProfileProvider.overrideWithValue(
+            const AsyncData(DeviceProfile()),
+          ),
+        ],
+      );
+      const boundary = ValueKey('migrated-saved-episode-surface');
+      final entries = <PlayerRouteExtra>[];
+      final router = GoRouter(
+        routes: [
+          GoRoute(path: '/', builder: (_, _) => const DownloadsScreen()),
+          GoRoute(
+            path: '/player',
+            pageBuilder: (context, state) {
+              final extra = state.extra! as PlayerRouteExtra;
+              if (!entries.contains(extra)) entries.add(extra);
+              return PlayerRoute($extra: extra).buildPage(context, state);
+            },
+          ),
+        ],
+      );
+      Future<void> waitFor(String stage, bool Function() condition) async {
+        for (var i = 0; i < 150; i++) {
+          if (condition()) return;
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 25)),
+          );
+          await tester.pump(const Duration(milliseconds: 16));
+        }
+        fail(
+          '$stage not reached: entries=${entries.length}, '
+          'sources=${source.sourceRequests}, extractions=${source.extractions}',
+        );
+      }
+
+      final playerFinder = find.byType(PlayerScreen);
+      _SilentRoutePlayback playback() =>
+          scope.read(app_player.playerControllerProvider.notifier)
+              as _SilentRoutePlayback;
+      bool playable(Episode episode) =>
+          playerFinder.evaluate().isNotEmpty &&
+          playback().currentEpisode == episode &&
+          playback().hasConfirmedPlaybackFrame;
+      String physicalPath(String uri) =>
+          uri.startsWith('file:') ? Uri.parse(uri).toFilePath() : uri;
+      String? backendPath() {
+        final media = playback().player.state.playlist.medias;
+        return media.length == 1 ? physicalPath(media.single.uri) : null;
+      }
+
+      bool settled(Episode episode, int fileIndex) {
+        if (!playable(episode)) return false;
+        final player = playback();
+        final clock = player.player.state;
+        return backendPath() == records[fileIndex].destinationPath &&
+            player.currentState.uiPhase.isIdle &&
+            clock.position > Duration.zero &&
+            clock.duration >= const Duration(seconds: 30);
+      }
+
+      Finder archive(Episode episode) => find.byWidgetPredicate(
+        (w) => w is CompletedDownloadEpisodeCard && w.item.episode == episode,
+      );
+
+      try {
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: scope,
+            child: RepaintBoundary(
+              key: boundary,
+              child: MaterialApp.router(
+                debugShowCheckedModeBanner: false,
+                routerConfig: router,
+                locale: const Locale('ar'),
+                theme: AppTheme.createPaletteTheme(AppTheme.oceanPalette),
+                localizationsDelegates: AppLocalizations.localizationsDelegates,
+                supportedLocales: AppLocalizations.supportedLocales,
+              ),
+            ),
+          ),
+        );
+        final l10n = AppLocalizations.of(
+          tester.element(find.byType(DownloadsScreen)),
+        )!;
+        await tester.tap(find.text(l10n.downloadsTabCompleted).hitTestable());
+        await waitFor(
+          'Completed series',
+          () => find.text(work.title).hitTestable().evaluate().isNotEmpty,
+        );
+        final projected = scope.read(downloadsProvider).requireValue;
+        final savedB = projected.singleWhere((row) => row.episode == next);
+        expect(savedB.status, TaskStatus.complete);
+        expect(savedB.trackingUrl, savedKey);
+        expect(savedB.logicalId, records[1].logicalId.value);
+        await tester.tap(find.text(work.title).hitTestable());
+        await tester.pump(const Duration(milliseconds: 300));
+        await waitFor(
+          'Expanded Completed B',
+          () => archive(next).hitTestable().evaluate().isNotEmpty,
+        );
+        await tester.tap(archive(next).hitTestable());
+        await waitFor(
+          'Completed B plays real local bytes',
+          () => settled(next, 1),
+        );
+        expect(backendPath(), records[1].destinationPath);
+        expect(entries.single.progressUrl, next.url);
+        expect(entries.single.episode, next);
+        expect(source.sourceRequests, isEmpty);
+        expect(source.extractions, isEmpty);
+
+        await tester.tap(find.byType(AppBackButton).hitTestable().first);
+        await waitFor(
+          'Back to expanded Completed',
+          () => archive(first).hitTestable().evaluate().isNotEmpty,
+        );
+        await tester.tap(archive(first).hitTestable());
+        await waitFor('Completed A plays', () => settled(first, 0));
+        expect(entries, hasLength(2));
+        expect(backendPath(), records[0].destinationPath);
+        // Startup clears two stale transport entries for already-complete
+        // files. Opening B must not perform any additional cleanup.
+        final trackingAtA = List.of(gateway.removals);
+        final screen = tester.element(playerFinder);
+        final activeRoute = ModalRoute.of(screen);
+        final nextCard = find.byWidgetPredicate(
+          (w) => w is EpisodeCard && w.episode == next,
+        );
+        await waitFor(
+          'Next episode card',
+          () => nextCard.evaluate().isNotEmpty,
+        );
+        await tester.ensureVisible(nextCard);
+        await tester.pump(const Duration(milliseconds: 220));
+        journal.pendingOpenWrite = holdJournal.future;
+        await tester.tap(nextCard.hitTestable());
+        await waitFor(
+          'Next either plays B or reaches network fallback',
+          () =>
+              settled(next, 1) ||
+              source.sourceRequests.isNotEmpty ||
+              source.extractions.isNotEmpty ||
+              notices.toasts.isNotEmpty,
+        );
+        await tester.pump(const Duration(milliseconds: 220));
+        await captureArabicSurface(tester, boundary, 'migrated-saved-next');
+        debugPrintSynchronously(
+          'MIGRATED_SAVED_NEXT directB=${entries.first.videoUrl} '
+          'actual=${playback().currentEpisode?.url} '
+          'path=${backendPath()} requests=${source.sourceRequests} '
+          'extractions=${source.extractions} journal=${journal.openedEpisodes}',
+        );
+        expect(playable(next), isTrue);
+        expect(backendPath(), records[1].destinationPath);
+        expect(playback().currentState.activeEpisodeUrl, next.url);
+        expect(playback().currentEpisode?.season, next.season);
+        expect(settled(next, 1), isTrue);
+        expect(
+          tester
+              .widget<AnimeWitcherPlayerControls>(
+                find.byType(AnimeWitcherPlayerControls),
+              )
+              .waitingForEpisodeFrame,
+          isFalse,
+        );
+        expect(history.reads, contains(next.url));
+        expect(history.reads, isNot(contains(savedKey)));
+        expect(journal.openedEpisodes, [next.url, first.url, next.url]);
+        expect(holdJournal.isCompleted, isFalse);
+        expect(tester.element(playerFinder), same(screen));
+        expect(activeRoute?.isCurrent, isTrue);
+        expect(entries, hasLength(2));
+        expect(source.sourceRequests, isEmpty);
+        expect(source.extractions, isEmpty);
+        expect(notices.toasts, isEmpty);
+        playback().saveProgress();
+        expect(bookmarks.savedLastEpisodeUrl, next.url);
+        expect(bookmarks.savedSeason, next.season);
+        expect(bookmarks.savedEpisode, next.episode);
+        expect(gateway.starts, 0);
+        expect(gateway.removals, trackingAtA);
+        expect(resolver.calls, 0);
+        for (final (index, record) in records.indexed) {
+          expect(
+            (await store.get(record.logicalId))?.toJson(),
+            record.toJson(),
+          );
+          final bytes = await tester.runAsync(
+            () => File(record.destinationPath).readAsBytes(),
+          );
+          expect(bytes, originalBytes[index]);
+        }
+        expect(tester.takeException(), isNull);
+      } finally {
+        holdJournal.complete();
+        if (!account.pending.isCompleted) account.pending.complete();
+        for (final pending in [...source.episodes, ...source.artwork]) {
+          if (!pending.isCompleted) pending.complete(const []);
+        }
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump(const Duration(seconds: 6));
+        router.dispose();
+        scope.dispose();
+        notices.dispose();
+        await tester.runAsync(manager.dispose);
+      }
+    },
+    skip: !Platform.isLinux || library == null,
+  );
+}

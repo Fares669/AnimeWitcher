@@ -12,6 +12,13 @@ import 'package:animewitcher/core/extensions/provider_stream_exception.dart';
 import 'package:animewitcher/core/providers/anime_data_source_settings_provider.dart';
 import 'package:animewitcher/core/providers/device_info_provider.dart';
 import 'package:animewitcher/core/router/app_router.dart';
+import 'package:animewitcher/core/services/download_v2/background_downloader_gateway.dart';
+import 'package:animewitcher/core/services/download_v2/download_manager_v2.dart';
+import 'package:animewitcher/core/services/download_v2/download_v2_identity.dart';
+import 'package:animewitcher/core/services/download_v2/download_v2_models.dart';
+import 'package:animewitcher/core/services/download_v2/download_v2_provider.dart';
+import 'package:animewitcher/core/services/download_v2/logical_download_store_v2.dart';
+import 'package:animewitcher/core/services/notification_service.dart';
 import 'package:animewitcher/core/storage/history_repository.dart';
 import 'package:animewitcher/core/storage/settings_repository.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
@@ -20,6 +27,8 @@ import 'package:animewitcher/features/details/presentation/downloaded_file_provi
 import 'package:animewitcher/features/details/presentation/playback_launcher.dart';
 import 'package:animewitcher/features/details/presentation/widgets/episode_card.dart';
 import 'package:animewitcher/features/library/presentation/downloads_provider.dart';
+import 'package:animewitcher/features/library/presentation/downloads_screen.dart';
+import 'package:animewitcher/features/library/presentation/widgets/completed_download_episode_card.dart';
 import 'package:animewitcher/features/player/presentation/widgets/episode_watch_page.dart';
 import 'package:animewitcher/features/player/presentation/widgets/animewitcher_player_controls.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
@@ -34,6 +43,7 @@ import 'package:animewitcher/features/settings/presentation/player_settings_prov
 import 'package:animewitcher/core/storage/episode_watch_repository.dart';
 import 'package:animewitcher/features/player/presentation/player_controller.dart'
     as app_player;
+import 'package:background_downloader/background_downloader.dart' show TaskStatus;
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -43,10 +53,14 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 import 'package:http/http.dart' as http;
 import 'package:media_kit/media_kit.dart' as media;
+import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:video_view/video_view.dart' as vv;
 
 import '../../../support/arabic_surface_capture.dart';
 import '../../../support/memory_storage_service.dart';
+import '../../../core/services/download_v2/download_v2_test_support.dart';
+
+part 'player_migrated_saved_cases.dart';
 
 part 'player_seek_controller_cases.dart';
 part 'player_silent_start_cases.dart';
@@ -1921,6 +1935,41 @@ void main() {
       expect(catalog.sourceRequests, isEmpty);
       expect(catalog.extractions, isEmpty);
     });
+
+    test(
+      'a saved choice cannot open a path that later fails validation',
+      () async {
+        await startSource(local: true);
+        final next = _episode(2);
+        final files =
+            container.read(downloadedFilesProvider.notifier) as _Files;
+        final previous = controller.currentState.sourceSessionId;
+        final notices = container.read(notificationServiceProvider);
+        addTearDown(notices.clearToasts);
+        final saved = await files.resolveEpisodeFileForPlayback(
+          controller.multimediaItem!,
+          episode: next,
+        );
+        final choice = SavedEpisodePlaybackSource(saved!.path);
+        files.saved = false;
+        await controller.replaceEpisode(next, choice);
+        expect(controller.currentEpisode, _episode(1));
+        expect(controller.currentState.sourceSessionId, previous);
+        expect(player.opened, ['/saved/episode.mp4']);
+        expect(catalog.sourceRequests, isEmpty);
+        expect(catalog.extractions, isEmpty);
+        expect(notices.toasts, hasLength(1));
+        final journal =
+            container.read(watchHistoryProvider.notifier) as _History;
+        expect(journal.openedEpisodes, isEmpty);
+
+        files.saved = true;
+        await controller.replaceEpisode(next, choice);
+        expect(controller.currentEpisode, next);
+        expect(player.opened, ['/saved/episode.mp4', saved.path]);
+        expect(journal.openedEpisodes, [next.url]);
+      },
+    );
   });
 
   group('quality controller', () {

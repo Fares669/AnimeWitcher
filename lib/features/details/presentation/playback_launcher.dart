@@ -406,14 +406,11 @@ class PlaybackLauncher {
         launch.isCurrent && identical(_inPlayerSourceIntents[origin], intent);
     final localFile = await _ref
         .read(downloadedFilesProvider.notifier)
-        .resolveFile(item, episode: episode);
+        .resolveEpisodeFileForPlayback(item, episode: episode);
     if (!context.mounted || !ownsSelection()) return null;
 
     if (localFile != null) {
-      return StreamResult(
-        url: AppUtils.normalizeUrl(localFile.path),
-        source: 'محلي',
-      );
+      return SavedEpisodePlaybackSource(AppUtils.normalizeUrl(localFile.path));
     }
 
     final provider = _ref.read(itemSourceProvider(item.provider));

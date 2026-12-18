@@ -29,6 +29,7 @@ import '../../../core/extensions/providers/animewitcher_episode_intro.dart';
 import '../../../core/extensions/providers/animewitcher_native_provider.dart';
 import '../../../core/extensions/providers/witanime_provider.dart';
 import '../../../core/extensions/provider_stream_exception.dart';
+import '../../../core/services/notification_service.dart';
 import '../../../core/storage/history_repository.dart';
 import '../../../core/storage/episode_watch_repository.dart';
 import '../../library/presentation/history_provider.dart';
@@ -4970,9 +4971,23 @@ class PlayerController extends Notifier<PlayerState> {
 
     final localFile = await ref
         .read(downloadedFilesProvider.notifier)
-        .resolveFile(_item, episode: episode);
+        .resolveEpisodeFileForPlayback(_item, episode: episode);
 
     if (!ownsChoice()) return;
+    if (selectedSource is SavedEpisodePlaybackSource && localFile == null) {
+      // The exact file was removed or failed integrity after the chooser.
+      // Do not open its old path or replace the current episode with a source
+      // the viewer did not choose.
+      ref
+          .read(notificationServiceProvider)
+          .showError(
+            _playerText(
+              english: 'Could not open the saved file. Try again.',
+              arabic: 'تعذّر فتح الملف المحفوظ. حاول مجددًا.',
+            ),
+          );
+      return;
+    }
     final bool isLocal = localFile != null;
     final automatic = autoSelectEpisodeSource && !isLocal;
     final bool useDirectSelectedSource =
@@ -4984,7 +4999,7 @@ class PlayerController extends Notifier<PlayerState> {
         ((selectedSource?.requiresResolution ?? false)
             ? selectedSource!.url
             : episode.url);
-    final sourceResolution = automatic
+    final sourceResolution = automatic || isLocal
         ? null
         : _startDeferredSourceResolution(finalUrl);
 

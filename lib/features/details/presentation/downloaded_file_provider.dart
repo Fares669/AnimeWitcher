@@ -10,6 +10,8 @@ import '../../../core/services/download_v2/download_file_planner_v2.dart';
 import '../../../core/services/download_v2/download_v2_identity.dart';
 import '../../../core/services/download_v2/download_v2_models.dart';
 import '../../../core/services/download_v2/download_v2_provider.dart';
+import '../../library/presentation/download_playback_catalog.dart';
+import '../../library/presentation/downloads_provider.dart';
 
 part 'downloaded_file_provider.g.dart';
 
@@ -21,6 +23,13 @@ String downloadedFileKey(MultimediaItem item, {Episode? episode}) {
 
 String downloadedFileKeyInScope(String url, {required String? providerScope}) =>
     providerScope == null ? url : jsonEncode([providerScope, url]);
+
+/// A checked file selected for this episode, not a provider fallback. The
+/// controller must still find a valid local file when it commits the switch.
+final class SavedEpisodePlaybackSource extends StreamResult {
+  const SavedEpisodePlaybackSource(String url)
+    : super(url: url, source: 'محلي');
+}
 
 /// Tracks completed files from V2 logical records only.
 @Riverpod(keepAlive: true)
@@ -61,6 +70,54 @@ class DownloadedFiles extends _$DownloadedFiles {
       providerId: item.provider,
       implicitWork: item,
     );
+  }
+
+  /// Resolve an in-player choice using its original episode identity. Older
+  /// saved files may have a different durable unit key in the archive.
+  Future<File?> resolveEpisodeFileForPlayback(
+    MultimediaItem item, {
+    Episode? episode,
+  }) async {
+    final owner = ref;
+    final canonical = await resolveFile(item, episode: episode);
+    if (canonical != null ||
+        episode == null ||
+        !owner.mounted ||
+        !owner.read(downloadsProvider.exists)) {
+      return canonical;
+    }
+
+    // The archive that launched the player already has this sidecar
+    // projection. Do not start the download manager or wait for hydration.
+    final snapshot = owner.read(downloadsProvider);
+    final downloads = snapshot.asData?.value;
+    if (downloads == null || snapshot.isLoading || snapshot.hasError) {
+      return null;
+    }
+    final row = savedEpisodeAliasForPlayback(item, episode, downloads);
+    if (row == null) return null;
+
+    final id = DownloadLogicalId(row.logicalId!.trim());
+    final record = await owner.read(logicalDownloadStoreV2Provider).get(id);
+    if (record == null ||
+        !owner.mounted ||
+        record.taskId != row.id ||
+        record.intent == DownloadUserIntent.canceled ||
+        !_matchesPlaybackWork(record.mediaId, item) ||
+        !_matchesPlaybackWork(record.mediaId, row.item) ||
+        !owner.read(downloadManagerV2Provider.exists) ||
+        !owner
+            .read(downloadManagerV2Provider)
+            .canAccessSourceDescriptor(record.sourceDescriptor)) {
+      return null;
+    }
+    final file = await _resolveFileForKey(
+      row.trackingUrl,
+      logicalId: id.value,
+      providerId: item.provider,
+      sharedRecords: [record],
+    );
+    return owner.mounted ? file : null;
   }
 
   Future<File?> _resolveFileForKey(
@@ -226,6 +283,14 @@ class DownloadedFiles extends _$DownloadedFiles {
     _generation++;
     if (state[key] != null) state = {...state, key: null};
   }
+}
+
+bool _matchesPlaybackWork(String mediaId, MultimediaItem item) {
+  final key = mediaId.trim();
+  return key.isNotEmpty &&
+      (key == item.tmdbId?.toString() ||
+          key == item.imdbId?.trim() ||
+          key == item.url.trim());
 }
 
 Iterable<List<LogicalDownloadRecordV2>> _resumeWorkGroups(
