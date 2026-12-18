@@ -3405,6 +3405,39 @@ void main() {
     expect(enriched[6], same(imported[6]));
   });
 
+  test('canonical player catalog keeps a verified title until artwork refresh',
+      () async {
+    final episode = _episode(1).copyWith(name: 'رحلة البداية');
+    final fromDetails = episode.copyWith(
+      posterUrl: 'https://image.test/first.jpg',
+      aniZipEnglishTitle: 'The First Journey',
+    );
+    final second = _episode(2);
+    await startCatalog([fromDetails, second]);
+    final session = controller.currentState.sourceSessionId;
+
+    catalog.episodes.single.complete([episode, second]);
+    await flush();
+    expect(controller.currentEpisode?.aniZipEnglishTitle, 'The First Journey');
+    expect(controller.currentState.episodes.last, same(second));
+
+    catalog.artwork.single.complete([
+      episode.copyWith(
+        posterUrl: 'https://image.test/first.jpg',
+        aniZipEnglishTitle: 'A New Journey',
+      ),
+    ]);
+    await flush();
+    final active = controller.currentEpisode!;
+    expect(active.aniZipEnglishTitle, 'A New Journey');
+    expect(active.name, 'رحلة البداية');
+    expect(active.url, episode.url);
+    expect(controller.currentState.sourceSessionId, session);
+    expect(catalog.artwork, hasLength(1));
+    expect(catalog.episodes, hasLength(1));
+    expect(player.opened, ['/saved/episode.mp4']);
+  });
+
   test('artwork arriving first is retained when the catalog follows', () async {
     final first = _episode(1);
     final second = _episode(2);

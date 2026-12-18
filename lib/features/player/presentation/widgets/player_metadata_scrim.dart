@@ -575,12 +575,23 @@ class PlayerMetadataScrimState extends State<PlayerMetadataScrim>
   bool _hasEpisodeText(Episode? episode, bool series) =>
       episode != null &&
       (series && episode.episode > 0 ||
+          _aniZipTitle(episode).isNotEmpty ||
           formatEpisodeLabel(
             episode: episode.episode,
             title: episode.name,
             isFinal: episode.isFinal,
             serverName: episode.serverName,
           ).trim().isNotEmpty);
+
+  String _aniZipTitle(Episode episode) {
+    final title = episode.aniZipEnglishTitle;
+    return title == null
+        ? ''
+        : episodeCreativeDisplayTitle(
+            english: appUsesEnglish(context),
+            aniZipEnglishTitle: title,
+          );
+  }
 
   String _episodeText(Episode? episode, bool series) {
     if (episode == null) return '';
@@ -592,12 +603,15 @@ class PlayerMetadataScrimState extends State<PlayerMetadataScrim>
       final suffix = episode.isFinal
           ? appText(context, english: ' (Final)', arabic: ' والأخيرة')
           : '';
-      return '${season}E$number$suffix';
+      final primary = '${season}E$number$suffix';
+      final creative = _aniZipTitle(episode);
+      return creative.isEmpty ? primary : '$primary: $creative';
     }
     return localizedEpisodeLabel(
       context,
       episode: episode.episode,
       title: episode.name,
+      aniZipEnglishTitle: episode.aniZipEnglishTitle,
       isFinal: episode.isFinal,
       serverName: episode.serverName,
     ).full.trim();

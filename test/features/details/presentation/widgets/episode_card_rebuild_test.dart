@@ -147,6 +147,7 @@ void main() {
       UncontrolledProviderScope(
         container: container,
         child: MaterialApp(
+          locale: const Locale('ar'),
           localizationsDelegates: AppLocalizations.localizationsDelegates,
           supportedLocales: AppLocalizations.supportedLocales,
           home: Scaffold(
@@ -198,6 +199,64 @@ void main() {
         expect(find.text('Episode 7'), findsNothing);
       }
     }
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('the existing card displays a native AniZip alias only in English', (
+    tester,
+  ) async {
+    final container = ProviderContainer(
+      overrides: [
+        storageServiceProvider.overrideWithValue(_Storage()),
+        downloadsProvider.overrideWith(_Downloads.new),
+        watchHistoryProvider.overrideWith(_History.new),
+        downloadedFilesProvider.overrideWith(_Files.new),
+        detailsControllerProvider.overrideWith2((_) => _Details()),
+      ],
+    );
+    addTearDown(container.dispose);
+    final locale = ValueNotifier(const Locale('ar'));
+    addTearDown(locale.dispose);
+    final show = MultimediaItem(title: 'Anime', url: 'show://labels', posterUrl: '');
+    final episode = Episode(
+      name: 'رحلة البداية',
+      url: 'episode://stable-alias',
+      episode: 2,
+      aniZipEnglishTitle: 'The First Journey',
+    );
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: ValueListenableBuilder<Locale>(
+          valueListenable: locale,
+          builder: (_, value, page) => MaterialApp(
+            locale: value,
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: page,
+          ),
+          child: Scaffold(
+            body: EpisodeCard(episode: episode, parentItem: show),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final card = tester.element(find.byType(EpisodeCard));
+    expect(find.text('رحلة البداية'), findsOneWidget);
+    expect(find.text('The First Journey'), findsNothing);
+    locale.value = const Locale('en');
+    await tester.pumpAndSettle();
+    expect(tester.element(find.byType(EpisodeCard)), same(card));
+    expect(find.text('Episode 2'), findsOneWidget);
+    expect(find.text('The First Journey'), findsOneWidget);
+    expect(find.text('رحلة البداية'), findsNothing);
+    locale.value = const Locale('ar');
+    await tester.pumpAndSettle();
+    expect(tester.element(find.byType(EpisodeCard)), same(card));
+    expect(find.text('حلقة 2'), findsOneWidget);
+    expect(find.text('رحلة البداية'), findsOneWidget);
+    expect(episode.url, 'episode://stable-alias');
     expect(tester.takeException(), isNull);
   });
 

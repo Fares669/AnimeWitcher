@@ -22,6 +22,7 @@ import 'player_prompt_placement.dart';
 
 class NextEpisodeOverlay extends StatefulWidget {
   final String nextEpisodeTitle;
+  final String? nextEpisodeAniZipEnglishTitle;
   final String? animeTitle;
   final String? nextEpisodePosterUrl;
   final double? nextEpisodeRating;
@@ -57,6 +58,7 @@ class NextEpisodeOverlay extends StatefulWidget {
   const NextEpisodeOverlay({
     super.key,
     required this.nextEpisodeTitle,
+    this.nextEpisodeAniZipEnglishTitle,
     this.animeTitle,
     this.nextEpisodePosterUrl,
     this.nextEpisodeRating,
@@ -583,6 +585,7 @@ class _NextEpisodeOverlayState extends State<NextEpisodeOverlay>
       context,
       episode: widget.nextEpisodeNumber ?? 0,
       title: widget.nextEpisodeTitle.trim(),
+      aniZipEnglishTitle: widget.nextEpisodeAniZipEnglishTitle,
       isFinal: widget.nextEpisodeIsFinal,
       serverName: widget.nextEpisodeServerName?.trim(),
     );

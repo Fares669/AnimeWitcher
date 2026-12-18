@@ -56,7 +56,6 @@ import "widgets/witanime_report_dialog.dart";
 import "widgets/animewitcher_report_dialog.dart";
 import "../../../core/account/animewitcher_title_report.dart";
 import "adult_content_warning.dart";
-import "../../../shared/widgets/expandable_text.dart";
 import "../../../shared/widgets/loading_indicator.dart";
 
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
@@ -66,6 +65,7 @@ import 'package:animewitcher/core/services/notification_service.dart';
 
 import 'widgets/details_hero_actions.dart';
 import 'widgets/details_hero_library_actions.dart';
+import 'widgets/details_hero_synopsis.dart';
 import 'widgets/details_rotating_arrow.dart';
 import 'widgets/next_airing_chip.dart';
 import 'widgets/details_comments_preview.dart';
@@ -1173,7 +1173,7 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
         ),
         story: detailsAsync.hasError
             ? null
-            : _buildHeroStory(context, item, l10n),
+            : _buildHeroStory(context, item, detailsAsync.asData?.value),
         nextAiring: NextAiringChip.forSchedule(item.nextAiring),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -1705,7 +1705,7 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
         ),
         story: detailsState.hasError
             ? null
-            : _buildHeroStory(context, item, l10n),
+            : _buildHeroStory(context, item, detailsState.asData?.value),
         nextAiring: NextAiringChip.forSchedule(item.nextAiring),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -1856,7 +1856,7 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
   Widget _buildHeroStory(
     BuildContext context,
     MultimediaItem item,
-    AppLocalizations l10n,
+    MultimediaItem? resolved,
   ) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
@@ -1865,15 +1865,9 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        ExpandableText(
-          text: item.description ?? l10n.noDescription,
-          maxLines: 4,
-          // Over artwork, among white words: the accent shouted.
-          toggleColor: colors.onSurface,
-          style: theme.textTheme.bodyLarge?.copyWith(
-            color: colors.onSurface.withValues(alpha: 0.86),
-            height: 1.6,
-          ),
+        DetailsHeroSynopsis(
+          original: item.description,
+          resolved: resolved,
         ),
         if (genres.isNotEmpty) ...[
           const SizedBox(height: 16),

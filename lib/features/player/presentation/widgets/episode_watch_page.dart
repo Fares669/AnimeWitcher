@@ -8,7 +8,6 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 import '../../../../core/domain/entity/multimedia_item.dart';
 import '../../../../core/providers/episode_sort_provider.dart';
 import '../../../../core/storage/episode_watch_repository.dart';
-import '../../../../core/utils/episode_label.dart';
 import '../../../../core/utils/episode_order.dart';
 import '../../../../core/utils/layout_constants.dart';
 import '../../../../core/utils/catalog_title.dart';
@@ -717,7 +716,11 @@ String _episodeHeading(BuildContext context, Episode episode) {
       serverName: episode.serverName,
     ).primary;
   }
-  final title = realEpisodeTitle(episode.name).trim();
+  final title = episodeCreativeDisplayTitle(
+    english: appUsesEnglish(context),
+    title: episode.name,
+    aniZipEnglishTitle: episode.aniZipEnglishTitle,
+  ).trim();
   if (primary.isEmpty) return title;
   return title.isEmpty ? primary : '$primary: $title';
 }

@@ -1,8 +1,8 @@
 import '../../../core/domain/entity/multimedia_item.dart';
+import '../../../core/utils/episode_artwork_projection.dart';
 
-/// Match provider artwork by canonical URL. Identity and every non-artwork
-/// field still come from the episode catalog. Only allocate a replacement
-/// list after the first real artwork update; unchanged rows keep identity.
+/// Match provider artwork by canonical URL. Copy display-only alias data
+/// only for the same episode and edition; unchanged rows keep identity.
 List<Episode>? mergeDetailsEpisodeArtwork(
   List<Episode> current,
   List<Episode> metadata,
@@ -33,14 +33,16 @@ List<Episode>? mergeDetailsEpisodeArtwork(
   List<Episode>? changed;
   for (var index = 0; index < current.length; index++) {
     final episode = current[index];
-    final replacement = byUrl[episode.url]?.posterUrl?.trim();
-    if (replacement == null ||
-        replacement.isEmpty ||
-        replacement == episode.posterUrl) {
+    final metadata = byUrl[episode.url];
+    final replacement = metadata?.posterUrl?.trim();
+    if (metadata == null || replacement == null || replacement.isEmpty) {
       continue;
     }
-    (changed ??= List<Episode>.of(current, growable: false))[index] = episode
-        .copyWith(posterUrl: replacement);
+    final projected = projectEpisodeArtwork(episode, metadata, replacement);
+    if (!identical(projected, episode)) {
+      (changed ??= List<Episode>.of(current, growable: false))[index] =
+          projected;
+    }
   }
   return changed;
 }
@@ -56,4 +58,42 @@ bool _hasMostlyPresentStills(List<Episode> metadata) {
     }
   }
   return false;
+}
+
+/// A generic artwork request can finish after verified native metadata. Carry
+/// the latest alias forward only when the canonical episode and edition
+/// still agree; an older still must not erase a later native title.
+List<Episode> retainLatestAniZipEpisodeTitles(
+  List<Episode> artworkRows,
+  List<Episode> latestRows,
+) {
+  if (identical(artworkRows, latestRows) ||
+      (!artworkRows.any((row) => row.aniZipEnglishTitle != null) &&
+          !latestRows.any((row) => row.aniZipEnglishTitle != null))) {
+    return artworkRows;
+  }
+
+  (String, int, int, DubStatus) identity(Episode row) =>
+      (row.url, row.season, row.episode, row.dubStatus);
+
+  final latest = <(String, int, int, DubStatus), Episode?>{};
+  for (final row in latestRows) {
+    final key = identity(row);
+    latest[key] = latest.containsKey(key) ? null : row;
+  }
+
+  List<Episode>? output;
+  for (var index = 0; index < artworkRows.length; index++) {
+    final row = artworkRows[index];
+    final current = latest[identity(row)];
+    final title = current?.aniZipEnglishTitle;
+    if (row.aniZipEnglishTitle != title) {
+      (output ??= List<Episode>.of(artworkRows, growable: false))[index] = row
+          .copyWith(
+            aniZipEnglishTitle: title,
+            clearAniZipEnglishTitle: title == null,
+          );
+    }
+  }
+  return output ?? artworkRows;
 }

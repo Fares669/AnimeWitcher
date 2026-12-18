@@ -16,6 +16,7 @@ import 'package:animewitcher/core/utils/artwork_quality.dart';
 import 'package:animewitcher/core/utils/episode_label.dart';
 import 'package:animewitcher/core/utils/image_fallbacks.dart';
 import 'package:animewitcher/core/utils/layout_constants.dart';
+import 'package:animewitcher/core/utils/media_display_labels.dart';
 import 'package:animewitcher/core/utils/responsive_breakpoints.dart';
 
 import 'package:animewitcher/shared/widgets/card_flight.dart';
@@ -352,9 +353,15 @@ class EpisodeCard extends HookConsumerWidget {
 
     // Progress, focus and selection can rebuild a card without changing its
     // raw episode labels. The two display lines have independent inputs.
-    final episodeTitle = useMemoized(() => realEpisodeTitle(episode.name), [
-      episode.name,
-    ]);
+    final english = appUsesEnglish(context);
+    final episodeTitle = useMemoized(
+      () => episodeCreativeDisplayTitle(
+        english: english,
+        title: episode.name,
+        aniZipEnglishTitle: episode.aniZipEnglishTitle,
+      ),
+      [english, episode.name, episode.aniZipEnglishTitle],
+    );
     final rawEpisodeNumberLabel = useMemoized(
       () => formatEpisodePrimaryLabel(
         episode: episode.episode,
@@ -363,7 +370,7 @@ class EpisodeCard extends HookConsumerWidget {
       ),
       [episode.episode, episode.isFinal, episode.serverName],
     );
-    final episodeNumberLabel = appUsesEnglish(context)
+    final episodeNumberLabel = english
         ? englishCatalogEpisodeLabel(rawEpisodeNumberLabel)
         : rawEpisodeNumberLabel;
     final hasPrimaryLabel = episodeNumberLabel.isNotEmpty;

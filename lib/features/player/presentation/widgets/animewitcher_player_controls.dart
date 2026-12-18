@@ -192,6 +192,7 @@ class AnimeWitcherPlayerControlsState
       context,
       episode: episode.episode,
       title: episode.name,
+      aniZipEnglishTitle: episode.aniZipEnglishTitle,
       isFinal: episode.isFinal,
       serverName: episode.serverName,
     );
@@ -2106,6 +2107,7 @@ class AnimeWitcherPlayerControlsState
             ? null
             : (
                 title: s.nextEpisodeTitle,
+                aniZipEnglishTitle: s.nextEpisodeAniZipEnglishTitle,
                 posterUrl: s.nextEpisodePosterUrl,
                 rating: s.nextEpisodeRating,
                 number: s.nextEpisodeNumber,
@@ -2483,6 +2485,8 @@ class AnimeWitcherPlayerControlsState
                             focusNode: _nextEpFocusNode,
                             animeTitle: displayTitle,
                             nextEpisodeTitle: nextEpTitle,
+                            nextEpisodeAniZipEnglishTitle:
+                                nextEpisode.aniZipEnglishTitle,
                             nextEpisodePosterUrl: nextEpisode.posterUrl,
                             nextEpisodeRating: nextEpisode.rating,
                             nextEpisodeNumber: nextEpisode.number,

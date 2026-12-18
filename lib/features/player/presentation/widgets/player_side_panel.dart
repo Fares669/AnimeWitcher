@@ -80,6 +80,7 @@ String _playerEpisodeDownloadTitle(
     context,
     episode: episode.episode,
     title: episode.name,
+    aniZipEnglishTitle: episode.aniZipEnglishTitle,
     isFinal: episode.isFinal,
     serverName: episode.serverName,
   );
@@ -1147,6 +1148,7 @@ class _EpisodeRowState extends ConsumerState<_EpisodeRow> {
       context,
       episode: ep.episode,
       title: ep.name,
+      aniZipEnglishTitle: ep.aniZipEnglishTitle,
       serverName: ep.serverName,
       isFinal: ep.isFinal,
     );

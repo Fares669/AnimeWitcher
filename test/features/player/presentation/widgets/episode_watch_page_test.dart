@@ -314,11 +314,20 @@ void main() {
     ) async {
       final language = ValueNotifier(const Locale('ar'));
       addTearDown(language.dispose);
-      final originalEpisode = current.value;
+      final originalEpisode = current.value.copyWith(
+        name: 'الأفق البعيد',
+        aniZipEnglishTitle: 'The Far Horizon',
+      );
+      final currentWithAlias = ValueNotifier(originalEpisode);
+      addTearDown(currentWithAlias.dispose);
+      void expectEpisodeHeading(String text) => expect(
+        find.descendant(of: heading, matching: find.text(text)),
+        findsOneWidget,
+      );
       await _showRatingPage(
         tester,
         account,
-        current,
+        currentWithAlias,
         locale: language,
         englishTitle: 'City of Stars',
       );
@@ -327,19 +336,22 @@ void main() {
       final originalPage = tester.element(watchPage);
       expect(find.text('مدينة النجوم'), findsOneWidget);
       expect(find.text('City of Stars'), findsNothing);
+      expectEpisodeHeading('حلقة 12: الأفق البعيد');
       expect(account.reads, [(episode, 'first')]);
 
       language.value = const Locale('en');
       await tester.pumpAndSettle();
       expect(find.text('City of Stars'), findsOneWidget);
       expect(find.text('مدينة النجوم'), findsNothing);
+      expectEpisodeHeading('Episode 12: The Far Horizon');
       expect(tester.element(watchPage), same(originalPage));
       expect(
         tester.widget<EpisodeWatchPage>(watchPage).item,
         same(originalItem),
       );
-      expect(current.value, same(originalEpisode));
+      expect(currentWithAlias.value, same(originalEpisode));
       expect(originalItem.title, 'مدينة النجوم');
+      expect(originalEpisode.name, 'الأفق البعيد');
       expect(account.reads, [(episode, 'first')]);
       expect(account.writes, isEmpty);
 
@@ -347,6 +359,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('مدينة النجوم'), findsOneWidget);
       expect(find.text('City of Stars'), findsNothing);
+      expectEpisodeHeading('حلقة 12: الأفق البعيد');
       expect(account.reads, [(episode, 'first')]);
       expect(account.writes, isEmpty);
       expect(tester.takeException(), isNull);

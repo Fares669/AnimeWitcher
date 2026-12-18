@@ -13,9 +13,11 @@ import '../../network/next_airing_timeout.dart';
 import '../../network/stale_connection_retry.dart';
 import '../../storage/settings_repository.dart';
 import '../../utils/franchise_works.dart';
+import '../../utils/native_anime_catalogue_ids.dart';
 import '../../utils/airing_time.dart';
 import '../../utils/digit_normalization.dart';
 import '../../utils/storyblok_image.dart';
+import '../../utils/anizip_episode_titles.dart';
 import '../../utils/episode_label.dart';
 import '../../utils/artwork_host_fallback.dart';
 import '../../utils/safe_uri.dart';
@@ -4643,6 +4645,24 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     if (key.isNotEmpty) _preparedCatalogReads[key] = fields;
   }
 
+  final _verifiedNativeCatalogueIdsBySource = Expando<NativeAnimeCatalogueIds>();
+
+  Map<String, dynamic> _mergeDetailCatalogue(
+    _AnimeRoute route,
+    Map<String, dynamic> authoritative, {
+    bool verifiedWork = true,
+  }) {
+    final merged = _mergeMaps(route.hit, authoritative);
+    if (verifiedWork) {
+      final ids = verifyNativeAnimeCatalogueIds(
+        authoritative,
+        _map(authoritative['details']),
+      );
+      if (ids != null) _verifiedNativeCatalogueIdsBySource[merged] = ids;
+    }
+    return merged;
+  }
+
   Future<Map<String, dynamic>> _detailSource(String url) async {
     final route = _parseAnimeUrl(url);
     if (route.animeId.isEmpty) {
@@ -4664,7 +4684,7 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
       if (batch != null) {
         final document = _firestoreFields(await batch);
         if (document.isNotEmpty) {
-          final source = _mergeMaps(route.hit, document);
+          final source = _mergeDetailCatalogue(route, document);
           _detailSourceCache[key] = source;
           _detailSourceExpiresAt[key] = DateTime.now().add(_detailDataTtl);
           return source;
@@ -4677,13 +4697,18 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
         path: '/1/indexes/series/${Uri.encodeComponent(key)}',
       );
       if (_isAlgoliaSeriesObject(algolia)) {
-        final source = _mergeMaps(route.hit, algolia!);
+        final canonicalId = _text(algolia!['objectID'] ?? algolia['anime_id']);
+        final source = _mergeDetailCatalogue(
+          route,
+          algolia,
+          verifiedWork: canonicalId == key,
+        );
         _detailSourceCache[key] = source;
         _detailSourceExpiresAt[key] = DateTime.now().add(_detailDataTtl);
         return source;
       }
       final document = await _fetchAnimeDocument(key);
-      final source = _mergeMaps(route.hit, document);
+      final source = _mergeDetailCatalogue(route, document);
       if (source.isEmpty) {
         throw StateError('AnimeWitcher anime was not found');
       }
@@ -4939,6 +4964,7 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
       contentRating: age.isEmpty ? null : age,
       imdbId: imdbId.isEmpty ? null : imdbId,
       syncData: syncData.isEmpty ? null : syncData,
+      nativeCatalogueIds: _verifiedNativeCatalogueIdsBySource[source],
       source: 'AnimeWitcher',
       catalogType: _catalogTypeFromHit(source),
       isDubbed: _isDubbedHit(source),
@@ -6035,17 +6061,18 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
       item['image_url'] ??
       item['thumbnail'];
 
-  Object? Function(int) _aniZipEpisodeArtworkLookup(
-    Map<String, dynamic> episodes,
-  ) {
+  ({Object? artwork, Map<String, dynamic>? exactRow}) Function(int)
+  _aniZipEpisodeArtworkLookup(Map<String, dynamic> episodes) {
     Map<int, Object?>? byAbsolute;
     Iterator<dynamic>? remaining;
 
     return (number) {
-      if (number <= 0) return null;
+      if (number <= 0) return (artwork: null, exactRow: null);
       final direct = _map(episodes['$number']);
       // A nonempty exact key wins even if it has no usable artwork.
-      if (direct.isNotEmpty) return _aniZipArtworkValue(direct);
+      if (direct.isNotEmpty) {
+        return (artwork: _aniZipArtworkValue(direct), exactRow: direct);
+      }
 
       // All-hit payloads never allocate the index or scan absolute numbers.
       // Resume a scan only as far as a miss needs, keeping the first entry
@@ -6055,10 +6082,11 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
         remaining = episodes.values.iterator;
       }
       final index = byAbsolute!;
-      if (index.containsKey(number)) return index[number];
-
+      if (index.containsKey(number)) {
+        return (artwork: index[number], exactRow: null);
+      }
       final entries = remaining;
-      if (entries == null) return null;
+      if (entries == null) return (artwork: null, exactRow: null);
       while (entries.moveNext()) {
         final item = _map(entries.current);
         final absolute = _positiveInt(
@@ -6066,10 +6094,10 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
         );
         if (absolute <= 0 || index.containsKey(absolute)) continue;
         final image = index[absolute] = _aniZipArtworkValue(item);
-        if (absolute == number) return image;
+        if (absolute == number) return (artwork: image, exactRow: null);
       }
       remaining = null;
-      return null;
+      return (artwork: null, exactRow: null);
     };
   }
 
@@ -6127,10 +6155,42 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
       if (episodes.isEmpty) {
         return _animeWitcherEpisodeMetadata(route, resolvedRecords);
       }
+      // Old lookup fallbacks still help artwork, but must not give a different
+      // anime's English episode heading to this current work.
+      final declaredMalId = _map(payload['mappings'])['mal_id'];
+      final hasVerifiedTitleWork =
+          _verifiedNativeCatalogueIdsBySource[source]?.malId == malId &&
+          (declaredMalId == null ||
+              int.tryParse(_text(declaredMalId).trim()) == malId);
       final artworkFor = _aniZipEpisodeArtworkLookup(episodes);
       final output = <Episode>[];
+      AniZipEnglishEpisodeTitles? titles;
+      Set<int>? duplicates;
       for (final record in resolvedRecords) {
-        final image = _text(artworkFor(record.number));
+        final match = artworkFor(record.number);
+        final image = _text(match.artwork);
+        final useArtwork = _useAniZipEpisodeImages && image.isNotEmpty;
+        String? englishTitle;
+        final row = match.exactRow;
+        if (hasVerifiedTitleWork &&
+            useArtwork &&
+            match.artwork is String &&
+            row != null &&
+            AniZipEnglishEpisodeTitles.containsEnglishField(row)) {
+          // A missing/fractional number derived from a document id or a
+          // truncated season special is not proof of title correspondence.
+          if (aniZipMatchesSourceEpisodeNumber(
+                record.serverNumber,
+                record.number,
+              ) &&
+              !(duplicates ??= duplicateAniZipSourceEpisodeNumbers(
+                resolvedRecords.map((record) => record.number),
+              )).contains(record.number)) {
+            englishTitle = (titles ??= AniZipEnglishEpisodeTitles(
+              episodes,
+            )).forEpisode(record.number, sourceSeason: 1);
+          }
+        }
         output.add(
           Episode(
             name: record.title,
@@ -6140,9 +6200,10 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
                 safeEncodeUriComponent(record.id),
             season: 1,
             episode: record.number,
-            posterUrl: _useAniZipEpisodeImages && image.isNotEmpty
+            posterUrl: useArtwork
                 ? image
                 : (record.image.isEmpty ? null : record.image),
+            aniZipEnglishTitle: englishTitle,
             isFiller: record.isFiller,
             isFinal: record.isFinal,
             serverName: record.serverName,

@@ -1,0 +1,91 @@
+import 'package:dio/dio.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../../../core/domain/entity/multimedia_item.dart';
+import '../../../../core/services/anilist_franchise_service.dart';
+import '../../../../core/utils/anilist_synopsis.dart';
+import '../../../../core/utils/localized_text.dart';
+import '../../../../l10n/generated/app_localizations.dart';
+import '../../../../shared/widgets/expandable_text.dart';
+
+final _englishSynopsisProvider = FutureProvider.autoDispose
+    .family<String?, AniListSynopsisLookup>((ref, lookup) {
+      final service = ref.watch(aniListFranchiseServiceProvider);
+      final cancel = CancelToken();
+      ref.onDispose(cancel.cancel);
+      return service.fetchEnglishSynopsis(lookup, cancelToken: cancel);
+    });
+
+/// The catalogue story is usable from the first paint. The optional AniList
+/// story lives only in this open Details view, not in the title or its cache.
+class DetailsHeroSynopsis extends ConsumerStatefulWidget {
+  const DetailsHeroSynopsis({
+    super.key,
+    required this.original,
+    required this.resolved,
+  });
+
+  final String? original;
+  final MultimediaItem? resolved;
+
+  @override
+  ConsumerState<DetailsHeroSynopsis> createState() =>
+      _DetailsHeroSynopsisState();
+}
+
+class _DetailsHeroSynopsisState extends ConsumerState<DetailsHeroSynopsis> {
+  AniListSynopsisLookup? _started;
+
+  @override
+  Widget build(BuildContext context) {
+    final resolved = widget.resolved;
+    final lookup = resolved != null && appUsesEnglish(context)
+        ? aniListSynopsisLookup(resolved)
+        : null;
+    if (lookup != _started) {
+      // Keep results for an already active page if a sheet covers it, but
+      // don't turn an offstage page into a prefetch during a locale switch.
+      _started =
+          lookup != null &&
+              TickerMode.valuesOf(context).enabled &&
+              ModalRoute.isCurrentOf(context) != false
+          ? lookup
+          : null;
+    }
+    final started = _started;
+    final english = started == null
+        ? null
+        : ref.watch(_englishSynopsisProvider(started)).asData?.value;
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        ExpandableText(
+          text:
+              english ??
+              widget.original ??
+              AppLocalizations.of(context)!.noDescription,
+          maxLines: 4,
+          // Over artwork, among white words: the accent shouted.
+          toggleColor: colors.onSurface,
+          style: theme.textTheme.bodyLarge?.copyWith(
+            color: colors.onSurface.withValues(alpha: 0.86),
+            height: 1.6,
+          ),
+        ),
+        if (english != null) ...[
+          const SizedBox(height: 4),
+          Text(
+            'Synopsis: AniList',
+            style: theme.textTheme.labelSmall?.copyWith(
+              color: colors.onSurfaceVariant,
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+}

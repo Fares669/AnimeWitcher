@@ -9,7 +9,6 @@ import 'package:animewitcher/core/account/account_providers.dart';
 import 'package:animewitcher/core/storage/episode_watch_repository.dart';
 import 'package:animewitcher/core/storage/history_repository.dart';
 import 'package:animewitcher/core/utils/artwork_quality.dart';
-import 'package:animewitcher/core/utils/episode_label.dart';
 import 'package:animewitcher/core/utils/image_fallbacks.dart';
 import 'package:animewitcher/core/utils/layout_constants.dart';
 import 'package:animewitcher/core/utils/localized_text.dart';
@@ -206,7 +205,13 @@ class _CompletedDownloadEpisodeCardState
     final theme = Theme.of(context);
     final episode = widget.item.episode;
 
-    final episodeTitle = episode == null ? '' : realEpisodeTitle(episode.name);
+    final episodeTitle = episode == null
+        ? ''
+        : episodeCreativeDisplayTitle(
+            english: appUsesEnglish(context),
+            title: episode.name,
+            aniZipEnglishTitle: episode.aniZipEnglishTitle,
+          );
     final episodeNumberLabel = episode == null
         ? catalogDisplayTitle(context, widget.item.item)
         : localizedEpisodeLabel(

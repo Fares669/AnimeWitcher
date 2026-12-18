@@ -15,6 +15,60 @@ final class _ArtworkUrlProbe extends Episode {
 }
 
 void main() {
+  test(
+    'same still can gain a display title without rewriting catalog data',
+    () {
+      final current = Episode(
+        name: 'العنوان الأصلي',
+        serverName: 'حلقة 4',
+        url: 'ep://4',
+        episode: 4,
+        season: 1,
+        posterUrl: 'same-picture',
+        dubStatus: DubStatus.subbed,
+      );
+      final enriched = current.copyWith(aniZipEnglishTitle: 'The Lantern');
+      final projected = mergeDetailsEpisodeArtwork(
+        [current],
+        [enriched],
+      )!.single;
+      expect(projected.aniZipEnglishTitle, 'The Lantern');
+      expect(projected.toJson(), current.toJson());
+      expect(projected, current);
+      expect(mergeDetailsEpisodeArtwork([projected], [enriched]), isNull);
+      final wrongEdition = enriched.copyWith(dubStatus: DubStatus.dubbed);
+      expect(mergeDetailsEpisodeArtwork([current], [wrongEdition]), isNull);
+      final legacy = mergeDetailsEpisodeArtwork([projected], [current])!.single;
+      expect(legacy.aniZipEnglishTitle, isNull);
+      expect(legacy.name, current.name);
+    },
+  );
+
+  test('late generic still retains only the latest verified match', () {
+    final original = Episode(
+      name: 'العنوان الأصلي',
+      url: 'ep://4',
+      season: 1,
+      episode: 4,
+      dubStatus: DubStatus.subbed,
+      posterUrl: 'native-picture',
+    );
+    final artwork = original.copyWith(posterUrl: 'generic-picture');
+    final latest = original.copyWith(aniZipEnglishTitle: 'The Lantern');
+    final variant = artwork.copyWith(dubStatus: DubStatus.dubbed);
+    final mixed = retainLatestAniZipEpisodeTitles([artwork, variant], [latest]);
+    expect(mixed.first.aniZipEnglishTitle, 'The Lantern');
+    expect(mixed.first.toJson(), artwork.toJson());
+    expect(mixed.last, same(variant));
+    final unchanged = [artwork];
+    expect(
+      retainLatestAniZipEpisodeTitles(unchanged, [latest, latest]),
+      same(unchanged),
+    );
+    final cleared = retainLatestAniZipEpisodeTitles(mixed, [original]);
+    expect(cleared.first.aniZipEnglishTitle, isNull);
+  });
+
   test('provider metadata without any still never walks the catalog', () {
     var catalogReads = 0;
     var metadataReads = 0;

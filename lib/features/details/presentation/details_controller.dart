@@ -1092,13 +1092,20 @@ class DetailsController extends _$DetailsController {
       // AniZip returns the input list when artwork and season are unchanged.
       // Keep late no-ops from rebuilding Details or replacing newer artwork.
       if (!identical(enriched, currentEpisodes)) {
-        final merged = currentItem.copyWith(episodes: enriched);
+        final latestEpisodes =
+            state.episodes.asData?.value ??
+            currentItem.episodes ??
+            currentEpisodes;
+        final artwork = identical(latestEpisodes, currentEpisodes)
+            ? enriched
+            : retainLatestAniZipEpisodeTitles(enriched, latestEpisodes);
+        final merged = currentItem.copyWith(episodes: artwork);
         state = state.copyWith(
           details: state.details.hasValue ? AsyncData(merged) : null,
-          episodes: AsyncData(enriched),
+          episodes: AsyncData(artwork),
           item: merged,
         );
-        _processEpisodes(enriched, merged, isInitial: false);
+        _processEpisodes(artwork, merged, isInitial: false);
       }
 
       unawaited(

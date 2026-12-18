@@ -3,6 +3,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../domain/entity/multimedia_item.dart';
 import '../network/dio_client_provider.dart';
+import '../network/stale_connection_retry.dart';
+import '../utils/anilist_synopsis.dart';
 import '../utils/franchise_works.dart';
 
 final aniListFranchiseServiceProvider = Provider<AniListFranchiseService>((
@@ -27,6 +29,51 @@ class AniListFranchiseService {
       <int, AniListFranchiseNode?>{};
 
   final Dio _dio;
+
+  /// On-demand Details text. Never put this in the franchise/cover caches or
+  /// request descriptions during bulk metadata or relationship lookups.
+  Future<String?> fetchEnglishSynopsis(
+    AniListSynopsisLookup lookup, {
+    required CancelToken cancelToken,
+  }) async {
+    if (lookup.aniListId == null && lookup.malId == null) return null;
+    const query = r'''
+query AnimeSynopsis($id: Int, $malId: Int) {
+  Media(id: $id, idMal: $malId, type: ANIME) {
+    id
+    idMal
+    type
+    format
+    startDate { year }
+    seasonYear
+    description(asHtml: true)
+  }
+}
+''';
+    try {
+      final response = await _dio.post<Map<String, dynamic>>(
+        _endpoint,
+        data: <String, dynamic>{
+          'query': query,
+          'variables': <String, int>{
+            'id': ?lookup.aniListId,
+            'malId': ?lookup.malId,
+          },
+        },
+        options: Options(
+          contentType: Headers.jsonContentType,
+          followRedirects: false,
+          receiveTimeout: const Duration(seconds: 5),
+          // Optional copy should quietly fall back after one attempt.
+          extra: const {kStaleConnectionRetriedExtra: true},
+        ),
+        cancelToken: cancelToken,
+      );
+      return anilistSynopsisFromGraphQl(response.data, lookup);
+    } on DioException {
+      return null;
+    }
+  }
 
   Future<AniListFranchiseNode?> fetchByMalId(int malId) async {
     if (malId <= 0) return null;

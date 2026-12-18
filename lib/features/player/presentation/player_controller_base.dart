@@ -36,6 +36,7 @@ import '../../../core/providers/device_info_provider.dart';
 import '../../../core/utils/app_utils.dart';
 import '../../../core/utils/local_video_payload_probe.dart';
 import '../../../core/utils/playback_log_redaction.dart';
+import '../../../core/utils/episode_artwork_projection.dart';
 import '../../../core/utils/episode_label.dart';
 import 'episode_navigation.dart';
 import '../../details/presentation/stream_source_prefetch.dart';
@@ -157,6 +158,7 @@ class PlayerState {
   final List<SubtitleFile> externalSubtitles;
   final bool showNextEpisodeOverlay;
   final String? nextEpisodeTitle;
+  final String? nextEpisodeAniZipEnglishTitle;
   final String? nextEpisodePosterUrl;
   final double? nextEpisodeRating;
   final int? nextEpisodeNumber;
@@ -199,6 +201,7 @@ class PlayerState {
     this.externalSubtitles = const [],
     this.showNextEpisodeOverlay = false,
     this.nextEpisodeTitle,
+    this.nextEpisodeAniZipEnglishTitle,
     this.nextEpisodePosterUrl,
     this.nextEpisodeRating,
     this.nextEpisodeNumber,
@@ -260,6 +263,7 @@ class PlayerState {
     List<SubtitleFile>? externalSubtitles,
     bool? showNextEpisodeOverlay,
     String? nextEpisodeTitle,
+    String? nextEpisodeAniZipEnglishTitle,
     String? nextEpisodePosterUrl,
     double? nextEpisodeRating,
     int? nextEpisodeNumber,
@@ -309,6 +313,9 @@ class PlayerState {
           showNextEpisodeOverlay ?? this.showNextEpisodeOverlay,
       nextEpisodeTitle:
           nextEpisodeTitle ?? (retainPrompt ? this.nextEpisodeTitle : null),
+      nextEpisodeAniZipEnglishTitle:
+          nextEpisodeAniZipEnglishTitle ??
+          (retainPrompt ? this.nextEpisodeAniZipEnglishTitle : null),
       nextEpisodePosterUrl:
           nextEpisodePosterUrl ??
           (retainPrompt ? this.nextEpisodePosterUrl : null),
@@ -1169,21 +1176,27 @@ class PlayerController extends Notifier<PlayerState> {
     if (isSeries && episodes.every((row) => row.isResumeHint)) {
       state = state.copyWith(isEpisodeCatalogLoading: true);
     }
-    final posters = <String, String>{};
+    final artwork = <String, ({String poster, Episode episode})>{};
     bool isCurrent() => !_isDisposed && generation == _catalogGeneration;
 
     void publish({Episode? resolvedHint, bool catalogLoaded = false}) {
       if (!isCurrent()) return;
       var updated = episodes;
-      if (posters.isNotEmpty) {
+      if (artwork.isNotEmpty) {
         for (var i = 0; i < episodes.length; i++) {
           final episode = episodes[i];
-          final poster = posters[episode.url];
-          if (poster == null || poster == episode.posterUrl) continue;
+          final metadata = artwork[episode.url];
+          if (metadata == null) continue;
+          final projected = projectEpisodeArtwork(
+            episode,
+            metadata.episode,
+            metadata.poster,
+          );
+          if (identical(projected, episode)) continue;
           if (identical(updated, episodes)) {
             updated = List.of(episodes, growable: false);
           }
-          updated[i] = episode.copyWith(posterUrl: poster);
+          updated[i] = projected;
         }
       }
       if (!identical(updated, _item.episodes)) {
@@ -1230,6 +1243,23 @@ class PlayerController extends Notifier<PlayerState> {
         final fetched = await provider.getEpisodes(url);
         if (!isCurrent() || fetched.isEmpty) return;
         Map<String, Episode>? saved;
+        // A verified alias from Details remains until the same episode's
+        // existing artwork response supersedes it. The plain catalog fetch
+        // does not carry titles and must not blank one mid-playback.
+        Map<(Type, String, int, int, DubStatus), String?>? visibleAliases;
+        for (final episode in episodes) {
+          final title = episode.aniZipEnglishTitle;
+          if (title == null || episode.isResumeHint) continue;
+          final aliases = visibleAliases ??= {};
+          final key = (
+            episode.runtimeType,
+            episode.url,
+            episode.season,
+            episode.episode,
+            episode.dubStatus,
+          );
+          aliases[key] = aliases.containsKey(key) ? null : title;
+        }
         // Keep Episode equality and the edition dimension, but cache the
         // fields so repeated hash lookups do not reread each URL.
         final merged = <(Type, String, int, int, DubStatus), Episode>{};
@@ -1246,15 +1276,22 @@ class PlayerController extends Notifier<PlayerState> {
           }
           // The provider already supplies an immutable episode object.
           // Only a missing poster needs a replacement.
-          merged[(
+          final key = (
             episode.runtimeType,
             episodeUrl,
             episode.season,
             episode.episode,
             episode.dubStatus,
-          )] = fallback == null
+          );
+          final retainedTitle =
+              episode.aniZipEnglishTitle ?? visibleAliases?[key];
+          merged[key] =
+              fallback == null && retainedTitle == episode.aniZipEnglishTitle
               ? episode
-              : episode.copyWith(posterUrl: fallback);
+              : episode.copyWith(
+                  posterUrl: fallback,
+                  aniZipEnglishTitle: retainedTitle,
+                );
         }
         // Keep saved editions that the server no longer lists. An untagged
         // history hint for a fetched episode is replaced by its catalog entry.
@@ -1315,10 +1352,10 @@ class PlayerController extends Notifier<PlayerState> {
         for (final episode in metadata) {
           final poster = episode.posterUrl?.trim() ?? '';
           if (episode.url.isNotEmpty && poster.isNotEmpty) {
-            posters[episode.url] = poster;
+            artwork[episode.url] = (poster: poster, episode: episode);
           }
         }
-        if (posters.isNotEmpty) publish();
+        if (artwork.isNotEmpty) publish();
       } catch (error) {
         if (kDebugMode) _debugPrint('Player artwork refresh skipped: $error');
       }
@@ -2073,6 +2110,7 @@ class PlayerController extends Notifier<PlayerState> {
     state = state.copyWith(
       showNextEpisodeOverlay: true,
       nextEpisodeTitle: next.name,
+      nextEpisodeAniZipEnglishTitle: next.aniZipEnglishTitle,
       nextEpisodePosterUrl: _episodeArtwork(next),
       nextEpisodeRating: next.rating,
       nextEpisodeNumber: next.episode,

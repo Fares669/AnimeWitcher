@@ -77,6 +77,8 @@ class _ProviderFixture {
     List<Map<String, dynamic>> documents,
     this.aniZipRows, {
     this.malId = 425,
+    this.malDocumentValue,
+    this.aniZipDeclaredMalId,
   }) {
     final dio = Dio();
     addTearDown(() => dio.close(force: true));
@@ -98,7 +100,9 @@ class _ProviderFixture {
             data = {
               'fields': {
                 'name': {'stringValue': 'Fixture Anime'},
-                'mal_id': {'integerValue': '$malId'},
+                'mal_id': malDocumentValue == null
+                    ? {'integerValue': '$malId'}
+                    : {'stringValue': malDocumentValue},
               },
             };
           } else if (uri.host == 'firestore.googleapis.com' &&
@@ -112,7 +116,11 @@ class _ProviderFixture {
               uri.queryParameters['mal_id'] == '$malId') {
             aniZipRequests++;
             beforeAniZipResponse?.call();
-            data = {'episodes': aniZipRows};
+            data = {
+              'episodes': aniZipRows,
+              if (aniZipDeclaredMalId != null)
+                'mappings': {'mal_id': aniZipDeclaredMalId},
+            };
           } else {
             unexpected.add(uri);
             handler.reject(
@@ -137,6 +145,8 @@ class _ProviderFixture {
   late final AnimeWitcherNativeProvider provider;
   final settings = _Settings();
   final int malId;
+  final String? malDocumentValue;
+  final int? aniZipDeclaredMalId;
   Object? aniZipRows;
   void Function()? beforeAniZipResponse;
   int aniZipRequests = 0;
@@ -157,6 +167,140 @@ Object _identity(Episode row) => (
 );
 
 void main() {
+  test('explicit English titles ride the one existing artwork request', () async {
+    final fixture = _ProviderFixture(
+      [
+        _document('ep-1', 1, 1),
+        _document('ep-2', 2, 2),
+        _document('ep-1180', 1180, 3),
+      ],
+      {
+        '1': {
+          'episode': '1',
+          'seasonNumber': 1,
+          'episodeNumber': 1,
+          'absoluteEpisodeNumber': 1,
+          'image': 'art/one.png',
+          'title': {'en': 'The Old Station', 'x-jat': 'Furui Eki'},
+        },
+        '2': {'image': 'art/two.png'},
+        '1180': {
+          'episode': '1180',
+          'seasonNumber': 23,
+          'episodeNumber': 25,
+          'absoluteEpisodeNumber': 1180,
+          'image': 'art/end.png',
+          'title': {'en': 'The Last Crossing'},
+        },
+      },
+      aniZipDeclaredMalId: 425,
+    );
+    final rows = await fixture.provider.getEpisodeMetadata(_route);
+    expect(fixture.aniZipRequests, 1);
+    expect(rows.map((row) => row.posterUrl), [
+      'art/one.png', 'art/two.png', 'art/end.png',
+    ]);
+    expect(rows.map((row) => row.aniZipEnglishTitle), [
+      'The Old Station', null, 'The Last Crossing',
+    ]);
+    final canonical = await fixture.provider.getEpisodes(_route);
+    expect(fixture.aniZipRequests, 1);
+    expect(rows.map(_identity), canonical.map(_identity));
+    expect(rows.first.toJson(), isNot(contains('aniZipEnglishTitle')));
+    expect(Episode.fromJson(rows.first.toJson()).aniZipEnglishTitle, isNull);
+
+    // An older artwork-only response never reuses a former alias.
+    fixture.aniZipRows = {'1': {'image': 'legacy/one.png'}};
+    final legacy = await fixture.provider.getEpisodeMetadata(_route);
+    expect(fixture.aniZipRequests, 2);
+    expect(legacy.first.posterUrl, 'legacy/one.png');
+    expect(legacy.map((row) => row.aniZipEnglishTitle), everyElement(isNull));
+    expect(legacy.map(_identity), canonical.map(_identity));
+  });
+
+  test('art can still load when title match is ambiguous or unverified', () async {
+    Map<String, dynamic> row(
+      int number, {
+      int season = 1,
+      int? absolute,
+      String? image = 'art.png',
+      Map<String, String> titles = const {'en': 'Across the Water'},
+    }) => {
+      'seasonNumber': season,
+      'episodeNumber': number,
+      if (absolute != null) 'absoluteEpisodeNumber': absolute,
+      if (image != null) 'image': image,
+      'title': titles,
+    };
+    final fixture = _ProviderFixture(
+      [
+        for (var n = 0; n < 9; n++) _document('ep-$n', n, n + 1),
+        _document('dub-6', 6, 10, label: 'مدبلج'),
+      ],
+      {
+        '0': row(1, season: 0),
+        '1': row(2), // exact art key, wrong regular episode
+        '2': row(2, season: 3), // TVDB season, no verified absolute match
+        '3': row(3, titles: const {'x-jat': 'Umi no Mukou'}),
+        '4': row(4, titles: const {'en': 'Umi no Mukou', 'x-jat': 'Umi-no-Mukou'}),
+        '5': row(5, image: null),
+        '6': row(6), // native catalog has two editions with this number
+        '7': row(7, absolute: 7),
+        'S1': row(7, absolute: 7), // alternate AniZip row claims same slot
+        '08': row(8, absolute: 8), // existing absolute artwork fallback
+      },
+    );
+    final rows = await fixture.provider.getEpisodeMetadata(_route);
+    expect(fixture.aniZipRequests, 1);
+    expect(rows, hasLength(10));
+    expect(rows.map((row) => row.aniZipEnglishTitle), everyElement(isNull));
+    expect(rows.first.posterUrl, 'native/ep-0.png');
+    expect(rows[1].posterUrl, 'art.png');
+    expect(rows[5].posterUrl, 'native/ep-5.png');
+    expect(rows[8].posterUrl, 'art.png');
+  });
+
+  test('unverified work IDs keep artwork but never assign a title', () async {
+    const payload = {
+      '1': {
+        'image': 'existing-still.png',
+        'seasonNumber': 1,
+        'episodeNumber': 1,
+        'title': {'en': 'One Step Forward'},
+      },
+    };
+    final documents = [_document('ep-1', 1, 1)];
+    for (final fixture in [
+      _ProviderFixture(documents, payload, malDocumentValue: 'MAL 425'),
+      _ProviderFixture(documents, payload, aniZipDeclaredMalId: 99),
+    ]) {
+      final rows = await fixture.provider.getEpisodeMetadata(_route);
+      expect(fixture.aniZipRequests, 1);
+      expect(rows.single.posterUrl, 'existing-still.png');
+      expect(rows.single.aniZipEnglishTitle, isNull);
+      expect(rows.single.name, 'قصة ep-1');
+    }
+  });
+
+  test('fractional source episode retains the still but never borrows a title',
+      () async {
+    final document = _document('ep-5', 5, 1);
+    (document['fields'] as Map)['episode_number'] = {'doubleValue': 5.5};
+    final fixture = _ProviderFixture([document], const {
+      '5': {
+        'image': 'existing-still.png',
+        'seasonNumber': 1,
+        'episodeNumber': 5,
+        'title': {'en': 'Wrong Episode'},
+      },
+    });
+    final rows = await fixture.provider.getEpisodeMetadata(_route);
+    expect(fixture.aniZipRequests, 1);
+    expect(rows.single.posterUrl, 'existing-still.png');
+    expect(rows.single.aniZipEnglishTitle, isNull);
+    expect(rows.single.name, 'قصة ep-5');
+  });
+
   test(
     'short exact-key AniZip response does not scan absolute matches',
     () async {
@@ -349,17 +493,24 @@ void main() {
   test('disabled, changed in-flight, no MAL ID and invalid payload keep native art', () async {
     final documents = [_document('ep-1', 1, 1)];
     final fixture = _ProviderFixture(documents, {
-      '1': {'image': 'ani.zip.png'},
+      '1': {
+        'image': 'ani.zip.png',
+        'seasonNumber': 1,
+        'episodeNumber': 1,
+        'title': {'en': 'No Title When Images Are Disabled'},
+      },
     });
     fixture.settings.aniZipEnabled = false;
     final disabled = await fixture.provider.getEpisodeMetadata(_route);
     expect(disabled.single.posterUrl, 'native/ep-1.png');
+    expect(disabled.single.aniZipEnglishTitle, isNull);
     expect(fixture.aniZipRequests, 0);
 
     fixture.settings.aniZipEnabled = true;
     fixture.beforeAniZipResponse = () => fixture.settings.aniZipEnabled = false;
     final turnedOff = await fixture.provider.getEpisodeMetadata(_route);
     expect(turnedOff.single.posterUrl, 'native/ep-1.png');
+    expect(turnedOff.single.aniZipEnglishTitle, isNull);
     expect(fixture.aniZipRequests, 1);
 
     fixture.settings.aniZipEnabled = true;
