@@ -128,9 +128,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   bool _isTv = false;
   bool _isTablet = false;
   bool _wasPlayingBeforeBackground = false;
-  bool _spaceHeldForSpeed = false;
+  int? _spacePressSession;
   double? _speedBeforeSpaceHold;
   Timer? _spaceHoldTimer;
+  bool _discardSpaceUntilRelease = false;
   late final PlayerStartupWatchdog _startupWatchdog;
 
   late final PlayerController _playerController;
@@ -273,6 +274,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     );
 
     _playerController = ref.read(playerControllerProvider.notifier);
+    _rootFocusNode.addListener(_onRootFocusChanged);
     // Geometry notifications, not a frame callback or a playback-position
     // observer. The plugin may recreate its source-sized surface on ABR.
     _displayParams = _player.stream.videoParams
@@ -476,20 +478,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
           : _player.state.playing;
       _playerController.saveProgress();
 
-      // Tear down any in-flight space-hold speed boost. If the user is
-      // holding space (2Ã speed) and the OS backgrounds the app, the
-      // KeyUp event is lost â leaving the state machine stuck with
-      // _spaceHeldForSpeed=true forever. Subsequent space taps would
-      // see the wrong branch. Reset speed back to whatever the user had
-      // before the hold so we resume at the right rate.
-      _spaceHoldTimer?.cancel();
-      _spaceHoldTimer = null;
-      if (_spaceHeldForSpeed) {
-        final previousSpeed = _speedBeforeSpaceHold ?? 1.0;
-        _spaceHeldForSpeed = false;
-        _speedBeforeSpaceHold = null;
-        unawaited(_playerController.setPlaybackSpeed(previousSpeed));
-      }
+      // A backgrounded mobile app may never receive the matching key-up.
+      _finishSpacePress(cancelled: true);
 
       if (_playerController.isInPip) {
         return;
@@ -585,18 +575,14 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     windowControlsHidden.value = false;
     _controlsVisible.dispose();
     _videoFit.dispose();
-    _rootFocusNode.dispose();
+    _rootFocusNode
+      ..removeListener(_onRootFocusChanged)
+      ..dispose();
 
     WakelockPlus.disable();
 
+    // A departing player should not schedule a rate write into its teardown.
     _spaceHoldTimer?.cancel();
-    if (_spaceHeldForSpeed) {
-      // The long-press boost is intentionally non-persistent. Both engines
-      // were disposed above, so a late rate change can only fail while the
-      // screen is leaving and must not be scheduled.
-      _spaceHeldForSpeed = false;
-      _speedBeforeSpaceHold = null;
-    }
     if (!Platform.isAndroid && !Platform.isIOS && !_isExiting) {
       // Normal Back already releases the window if necessary. Only a
       // direct route removal needs this legacy cleanup.
@@ -613,6 +599,95 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       event.logicalKey == LogicalKeyboardKey.select ||
       event.logicalKey == LogicalKeyboardKey.enter ||
       event.logicalKey == LogicalKeyboardKey.mediaPlayPause;
+
+  void _onRootFocusChanged() {
+    // A descendant can become primary while the root still has focus.
+    if (!_rootFocusNode.hasPrimaryFocus) {
+      _finishSpacePress(cancelled: true);
+    }
+  }
+
+  KeyEventResult _handleSpaceKey(KeyEvent event, {required bool rootHasFocus}) {
+    if (!rootHasFocus) _finishSpacePress(cancelled: true);
+
+    if (event is KeyDownEvent && !event.synthesized) {
+      // A fresh physical press can activate a focused control, even if a
+      // different route received the release of the previous press.
+      _discardSpaceUntilRelease = false;
+      if (!rootHasFocus) return KeyEventResult.ignored;
+      if (_spacePressSession == null && !_isExiting) {
+        _spacePressSession = ref.read(playerControllerProvider).sourceSessionId;
+        _spaceHoldTimer = Timer(
+          const Duration(milliseconds: 260),
+          _boostOwnedSpacePress,
+        );
+      }
+      return KeyEventResult.handled;
+    }
+
+    // Do not let a repeat from the cancelled press activate a focused button
+    // or re-arm the speed boost when focus returns before the key is released.
+    if (_discardSpaceUntilRelease) {
+      if (event is KeyUpEvent) _discardSpaceUntilRelease = false;
+      return KeyEventResult.handled;
+    }
+    if (!rootHasFocus) return KeyEventResult.ignored;
+    if (event is KeyRepeatEvent) _boostOwnedSpacePress();
+    if (event is KeyUpEvent) {
+      _finishSpacePress(cancelled: event.synthesized);
+    }
+    return KeyEventResult.handled;
+  }
+
+  void _boostOwnedSpacePress() {
+    final session = _spacePressSession;
+    if (!mounted || session == null || _speedBeforeSpaceHold != null) return;
+    final playback = ref.read(playerControllerProvider);
+    if (_isExiting ||
+        !_rootFocusNode.hasPrimaryFocus ||
+        playback.sourceSessionId != session) {
+      _finishSpacePress(cancelled: true);
+      return;
+    }
+    _spaceHoldTimer?.cancel();
+    _spaceHoldTimer = null;
+    _speedBeforeSpaceHold = playback.playbackSpeed;
+    unawaited(_playerController.setPlaybackSpeed(2.0));
+    ref
+        .read(playerGestureHandlerProvider.notifier)
+        .showToast('2.0x', Icons.fast_forward_rounded);
+  }
+
+  void _finishSpacePress({required bool cancelled}) {
+    final session = _spacePressSession;
+    if (session == null) return;
+    final previous = _speedBeforeSpaceHold;
+    _spacePressSession = null;
+    _speedBeforeSpaceHold = null;
+    _spaceHoldTimer?.cancel();
+    _spaceHoldTimer = null;
+    _discardSpaceUntilRelease = cancelled;
+
+    if (!mounted ||
+        _isExiting ||
+        ref.read(playerControllerProvider).sourceSessionId != session) {
+      return;
+    }
+    if (previous != null) {
+      unawaited(_playerController.setPlaybackSpeed(previous));
+      if (!cancelled) {
+        final speed = previous
+            .toStringAsFixed(1)
+            .replaceAll(RegExp(r'\.0$'), '');
+        ref
+            .read(playerGestureHandlerProvider.notifier)
+            .showToast('${speed}x', Icons.play_arrow_rounded);
+      }
+    } else if (!cancelled) {
+      _controlsKeyFinal.currentState?.togglePlayPause();
+      _controlsKeyFinal.currentState?.onUserInteraction();
+    }
+  }
 
   /// Root key handler. Deliberately small: when a control is focused it stays
   /// out of the way so native directional traversal + the focused control's
@@ -641,68 +716,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       return KeyEventResult.ignored;
     }
 
-    // Space-hold â 2Ã speed (non-TV). Only when no control is focused, so
-    // Space still activates a focused button normally.
-    if (!_isTv &&
-        rootHasFocus &&
-        event.logicalKey == LogicalKeyboardKey.space) {
-      if (event is KeyDownEvent) {
-        _spaceHoldTimer ??= Timer(const Duration(milliseconds: 260), () {
-          if (!mounted || _spaceHeldForSpeed) return;
-          _spaceHeldForSpeed = true;
-          _speedBeforeSpaceHold = ref
-              .read(playerControllerProvider)
-              .playbackSpeed;
-          unawaited(
-            ref.read(playerControllerProvider.notifier).setPlaybackSpeed(2.0),
-          );
-          ref
-              .read(playerGestureHandlerProvider.notifier)
-              .showToast("2.0x", Icons.fast_forward_rounded);
-        });
-        return KeyEventResult.handled;
-      }
-      if (event is KeyRepeatEvent) {
-        if (!_spaceHeldForSpeed) {
-          _spaceHoldTimer?.cancel();
-          _spaceHoldTimer = null;
-          _spaceHeldForSpeed = true;
-          _speedBeforeSpaceHold = ref
-              .read(playerControllerProvider)
-              .playbackSpeed;
-          unawaited(
-            ref.read(playerControllerProvider.notifier).setPlaybackSpeed(2.0),
-          );
-          ref
-              .read(playerGestureHandlerProvider.notifier)
-              .showToast("2.0x", Icons.fast_forward_rounded);
-        }
-        return KeyEventResult.handled;
-      }
-      if (event is KeyUpEvent) {
-        _spaceHoldTimer?.cancel();
-        _spaceHoldTimer = null;
-        if (!_spaceHeldForSpeed) {
-          _controlsKeyFinal.currentState?.togglePlayPause();
-          _controlsKeyFinal.currentState?.onUserInteraction();
-          return KeyEventResult.handled;
-        }
-        final previousSpeed = _speedBeforeSpaceHold ?? 1.0;
-        _spaceHeldForSpeed = false;
-        _speedBeforeSpaceHold = null;
-        unawaited(
-          ref
-              .read(playerControllerProvider.notifier)
-              .setPlaybackSpeed(previousSpeed),
-        );
-        ref
-            .read(playerGestureHandlerProvider.notifier)
-            .showToast(
-              "${previousSpeed.toStringAsFixed(1).replaceAll(RegExp(r'\.0$'), '')}x",
-              Icons.play_arrow_rounded,
-            );
-        return KeyEventResult.handled;
-      }
+    if (!_isTv && event.logicalKey == LogicalKeyboardKey.space) {
+      return _handleSpaceKey(event, rootHasFocus: rootHasFocus);
     }
 
     if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
