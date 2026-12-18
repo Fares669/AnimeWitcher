@@ -1911,33 +1911,37 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
       enabled: false,
       child: super.buildContent(context),
     );
-    if (!detailPage ||
-        Theme.of(context).platform != TargetPlatform.iOS ||
-        Directionality.of(context) != TextDirection.rtl) {
+    if (!detailPage || Theme.of(context).platform != TargetPlatform.iOS) {
       return content;
     }
 
-    // The normal Cupertino drag remains on the physical left. In Arabic a
-    // quick inward flick from the opposite edge acts exactly like Back.
-    // Register behind the content, never above its own horizontal gestures.
-    final width = MediaQuery.sizeOf(context).width;
+    // Keep the content mounted if the app language changes on this route.
+    // The regular Cupertino left-edge drag stays in both directions. Only
+    // RTL registers the additional right-edge Back, behind child gestures.
+    final rtlWidth = Directionality.of(context) == TextDirection.rtl
+        ? MediaQuery.sizeOf(context).width
+        : null;
     return RawGestureDetector(
       excludeFromSemantics: true,
-      gestures: {
-        _RightEdgeFling: GestureRecognizerFactoryWithHandlers<_RightEdgeFling>(
-          _RightEdgeFling.new,
-          (gesture) => gesture
-            ..edge = width - 20
-            ..minFlingVelocity = width
-            ..minFlingDistance = 32
-            ..onEnd = (details) {
-              if ((details.primaryVelocity ?? 0) < 0 && _canFlingBack) {
-                unawaited(navigator!.maybePop());
-              }
-            }
-            ..canStart = () => _canFlingBack,
-        ),
-      },
+      gestures: rtlWidth == null
+          ? const {}
+          : {
+              _RightEdgeFling:
+                  GestureRecognizerFactoryWithHandlers<_RightEdgeFling>(
+                    _RightEdgeFling.new,
+                    (gesture) => gesture
+                      ..edge = rtlWidth - 20
+                      ..minFlingVelocity = rtlWidth
+                      ..minFlingDistance = 32
+                      ..onEnd = (details) {
+                        if ((details.primaryVelocity ?? 0) < 0 &&
+                            _canFlingBack) {
+                          unawaited(navigator!.maybePop());
+                        }
+                      }
+                      ..canStart = () => _canFlingBack,
+                  ),
+            },
       child: content,
     );
   }

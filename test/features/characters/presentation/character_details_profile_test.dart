@@ -19,6 +19,8 @@ import 'package:animewitcher/features/characters/presentation/character_profile_
 import 'package:animewitcher/features/comments/presentation/animewitcher_comments_screen.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/shared/widgets/app_page_header.dart';
+import 'package:animewitcher/shared/widgets/card_flight.dart';
+import 'package:animewitcher/shared/widgets/multimedia_card.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -179,6 +181,7 @@ Future<(_Account, _Launcher)> _openFromCast(
   WidgetTester tester, {
   Size viewport = const Size(390, 844),
   Locale locale = const Locale('ar'),
+  bool followSystemLanguage = false,
   double textScale = 1,
   bool includeProfile = true,
   bool light = false,
@@ -193,7 +196,13 @@ Future<(_Account, _Launcher)> _openFromCast(
   UrlLauncherPlatform.instance = launcher;
   addTearDown(() => UrlLauncherPlatform.instance = oldLauncher);
   final storage = _CharacterSettings();
-  await storage.setLanguage(locale.languageCode);
+  if (followSystemLanguage) {
+    tester.platformDispatcher.localesTestValue = [locale];
+    addTearDown(tester.platformDispatcher.clearLocalesTestValue);
+  }
+  await storage.setLanguage(
+    followSystemLanguage ? AppLanguage.system.preference : locale.languageCode,
+  );
   final native = _Native(storage, includeProfile, animeRoles);
   final account = _Account(storage);
   await tester.pumpWidget(
@@ -206,6 +215,7 @@ Future<(_Account, _Launcher)> _openFromCast(
       child: Consumer(
         builder: (context, ref, _) => MaterialApp(
           locale: ref.watch(localeProvider).localeOverride,
+          localeListResolutionCallback: resolveAppLocale,
           localizationsDelegates: AppLocalizations.localizationsDelegates,
           supportedLocales: AppLocalizations.supportedLocales,
           theme: light
@@ -247,6 +257,144 @@ Future<void> _tapVisible(WidgetTester tester, Finder target) async {
 }
 
 void main() {
+  for (final reduceMotion in [false, true]) {
+    testWidgets(
+      'iOS Character Details preserves scroll on system language change '
+      '(reduceMotion: $reduceMotion)',
+      (tester) async {
+        await _openFromCast(
+          tester,
+          locale: const Locale('en'),
+          followSystemLanguage: true,
+          includeProfile: false,
+          reduceMotion: reduceMotion,
+          animeRoles: List<String>.filled(30, 'Supporting'),
+        );
+        final page = find.byType(CharacterDetailsScreen);
+        final pageElement = tester.element(page);
+        final route = ModalRoute.of(pageElement)!;
+        expect(CardFlight.isFlightRoute(route), isTrue);
+        final source =
+            ProviderScope.containerOf(
+                  pageElement,
+                  listen: false,
+                ).read(activeProviderProvider)!
+                as _Native;
+        final scroll = find
+            .descendant(of: page, matching: find.byType(Scrollable))
+            .first;
+        double offset() =>
+            tester.state<ScrollableState>(scroll).position.pixels;
+
+        const leftEdge = Offset(1, 400);
+        const rightEdge = Offset(389, 400);
+        const inwardFling = Offset(-100, 0);
+        await tester.flingFrom(rightEdge, inwardFling, 1800);
+        await tester.pumpAndSettle();
+        expect(page, findsOneWidget, reason: 'English has no right-edge Back');
+        await tester.dragFrom(rightEdge, const Offset(-8, -565));
+        await tester.pumpAndSettle();
+        final before = offset();
+        expect(
+          before,
+          greaterThan(250),
+          reason: 'Scroll works at the English right edge',
+        );
+        final requests = List<String>.of(source.calls);
+        final work = List.generate(
+          30,
+          (index) => find
+              .byKey(ValueKey('character-animes-grid-$index'))
+              .hitTestable(),
+        ).firstWhere((card) => card.evaluate().isNotEmpty);
+        final workTitle = tester.widget<MultimediaCard>(work).title;
+        final workCenter = tester.getCenter(work);
+
+        void expectViewport() {
+          expect(page, findsOneWidget);
+          expect(ModalRoute.of(tester.element(page)), same(route));
+          expect(
+            offset(),
+            closeTo(before, 0.5),
+            reason: 'Character reads before: $requests; after: ${source.calls}',
+          );
+          expect(work, findsOneWidget);
+          expect(tester.widget<MultimediaCard>(work).title, workTitle);
+          expect(tester.getCenter(work).dx, closeTo(workCenter.dx, 0.5));
+          expect(tester.getCenter(work).dy, closeTo(workCenter.dy, 0.5));
+          expect(source.calls, requests);
+        }
+
+        Future<void> switchLocale(
+          Locale locale,
+          TextDirection direction,
+        ) async {
+          tester.platformDispatcher.localesTestValue = [locale];
+          await tester.pumpAndSettle();
+          expectViewport();
+          expect(Directionality.of(tester.element(page)), direction);
+        }
+
+        Future<void> cancelNativeBack() async {
+          final gesture = await tester.startGesture(leftEdge);
+          await gesture.moveBy(
+            const Offset(44, 0),
+            timeStamp: const Duration(milliseconds: 140),
+          );
+          await tester.pump(const Duration(milliseconds: 140));
+          await gesture.moveBy(
+            const Offset(42, 0),
+            timeStamp: const Duration(milliseconds: 280),
+          );
+          await tester.pump(const Duration(milliseconds: 140));
+          if (!reduceMotion) {
+            expect(route.popGestureInProgress, isTrue);
+            expect(route.animation!.value, inExclusiveRange(0.5, 1));
+          }
+          // Stop moving before cancel: the native recognizer can end an
+          // accepted PointerCancel with the last drag velocity.
+          await tester.pump(const Duration(milliseconds: 60));
+          await gesture.cancel(timeStamp: const Duration(milliseconds: 340));
+          await tester.pumpAndSettle();
+          expectViewport();
+          expect(route.popGestureInProgress, isFalse);
+        }
+
+        await switchLocale(const Locale('ar'), TextDirection.rtl);
+        await cancelNativeBack();
+        final canceledRtlFling = await tester.startGesture(rightEdge);
+        for (var index = 1; index <= 5; index++) {
+          await canceledRtlFling.moveBy(
+            const Offset(-24, 0),
+            timeStamp: Duration(milliseconds: index * 10),
+          );
+        }
+        await canceledRtlFling.cancel(
+          timeStamp: const Duration(milliseconds: 51),
+        );
+        await tester.pumpAndSettle();
+        expectViewport();
+        await switchLocale(const Locale('en'), TextDirection.ltr);
+        await cancelNativeBack();
+        await tester.flingFrom(rightEdge, inwardFling, 1800);
+        await tester.pumpAndSettle();
+        expect(
+          page,
+          findsOneWidget,
+          reason: 'Right-edge Back must turn off in English',
+        );
+        await switchLocale(const Locale('ar'), TextDirection.rtl);
+
+        await tester.flingFrom(rightEdge, inwardFling, 1800);
+        await tester.pumpAndSettle();
+        expect(page, findsNothing, reason: 'Arabic keeps right-edge Back');
+        expect(find.byType(CharacterPosterCard).hitTestable(), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+    );
+  }
+
   testWidgets(
     'Character Details role badges follow the live app language',
     (tester) async {
@@ -260,7 +408,6 @@ void main() {
       final route = find.byType(CharacterDetailsScreen);
       final routeElement = tester.element(route);
       final pageRoute = ModalRoute.of(routeElement)!;
-      final isIOS = Theme.of(routeElement).platform == TargetPlatform.iOS;
       final container = ProviderScope.containerOf(routeElement, listen: false);
       final source = container.read(activeProviderProvider)! as _Native;
       final requests = List<String>.of(source.calls);
@@ -273,13 +420,9 @@ void main() {
         final currentElement = tester.element(route);
         final currentGrid = tester.widget<CharacterAnimesGrid>(grid);
         expect(ModalRoute.of(currentElement), same(pageRoute));
-        // CardFlight's iOS-only RTL back-gesture wrapper may remount the
-        // subtree even though the same route stays open.
-        if (!isIOS) {
-          expect(currentElement, same(routeElement));
-          expect(currentGrid, same(originalGrid));
-          expect(source.calls, requests);
-        }
+        expect(currentElement, same(routeElement));
+        expect(currentGrid, same(originalGrid));
+        expect(source.calls, requests);
         expect(currentGrid.items.map((item) => item.relationLabel), [
           'شخصية رئيسية',
           'شخصية ثانوية',
@@ -322,7 +465,7 @@ void main() {
       await tester.pumpAndSettle();
       expectRoles(english, TextDirection.ltr);
     },
-    variant: TargetPlatformVariant({
+    variant: const TargetPlatformVariant({
       TargetPlatform.android,
       TargetPlatform.iOS,
     }),
