@@ -137,8 +137,10 @@ class _AnimeWitcherMyCommentsScreenState
     final sort = AnimeWitcherCommentSort.fromNameOr(value, _sort);
     if (sort == _sort) return;
     setState(() => _sort = sort);
+    // Retire the old cursor before the jump notifies the pagination listener.
+    final load = _loadInitial();
     if (_scrollController.hasClients) _scrollController.jumpTo(0);
-    await _loadInitial();
+    await load;
   }
 
   Future<void> _handleAction(
