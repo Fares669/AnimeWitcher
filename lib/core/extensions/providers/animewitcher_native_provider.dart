@@ -3949,67 +3949,13 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     if (cached == null ||
         !_latestMangaExpiresAt.isAfter(now) ||
         cached.length < needed) {
-      final sections = await _fetchOfficialHomeSections();
-      AnimeWitcherHomeSection? recentMangaSection;
-      for (final section in sections) {
-        final type = section.type.trim().toLowerCase();
-        final text = '${section.title} ${section.type} ${section.indexName}'
-            .toLowerCase();
-        if (type == 'manga_recent' ||
-            text.contains('manga_recent') ||
-            text.contains('فصول المانجا') ||
-            text.contains('فصول جديدة')) {
-          recentMangaSection = section;
-          break;
-        }
-      }
-      if (recentMangaSection == null ||
-          recentMangaSection.indexName.trim().isEmpty) {
-        throw StateError(
-          'AnimeWitcher Manga recent home section is unavailable.',
-        );
-      }
-
-      // v1.4.9 does not read a Firestore manga_recent collection here.
-      // HomeFragment.setupRecentMangaSection passes the remote home section's
-      // index_name to the normal Algolia search path and requests these fields.
+      final section = await _latestMangaHomeSection();
+      // Keep requests for the compact shelf bounded by its remote preview
+      // limit. Opening View All uses that same index, but a separate load.
       final fetchLimit = (needed + 1)
-          .clamp(1, recentMangaSection.hitsPerPage.clamp(1, 100))
+          .clamp(1, section.hitsPerPage.clamp(1, 100))
           .toInt();
-      final payload = await _algoliaQuery(
-        recentMangaSection.indexName,
-        query: '',
-        page: 0,
-        hitsPerPage: fetchLimit,
-        maxHitsPerPage: 100,
-        attributes: const <String>[
-          'poster_url',
-          'poster_url_aniList',
-          'date',
-          'objectID',
-          'manga_id',
-          'manga_name',
-          'chapter_id',
-          'chapter_name',
-          'type',
-        ],
-        throwOnFailure: true,
-      );
-
-      final items = <MangaLatestChapter>[];
-      final seen = <String>{};
-      for (final raw in _list(payload['hits'])) {
-        final hit = _map(raw);
-        if (hit.isEmpty) continue;
-        final latest = mapAnimeWitcherRecentMangaHit(
-          Map<String, Object?>.from(hit),
-        );
-        if (latest == null) continue;
-        final key = '${latest.manga.url}|${latest.chapter.id}';
-        if (seen.add(key)) items.add(latest);
-      }
-
-      cached = List<MangaLatestChapter>.unmodifiable(items);
+      cached = await _loadLatestManga(section.indexName, hitsPerPage: fetchLimit);
       _latestMangaCache = cached;
       _latestMangaExpiresAt = now.add(_episodeDataTtl);
     }
@@ -4029,6 +3975,91 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
       nextOffset: end,
       hasMore: end < cached.length,
     );
+  }
+
+  @override
+  Future<MangaLatestChapterPage> getLatestMangaViewAllPage({
+    int offset = 0,
+  }) async {
+    if (offset > 0) {
+      return MangaLatestChapterPage(
+        items: const <MangaLatestChapter>[],
+        nextOffset: offset,
+        hasMore: false,
+      );
+    }
+    final section = await _latestMangaHomeSection();
+    // Android 1.5.2's New Chapters View More requests page zero with 200 hits
+    // and does not append another page on scroll. Leave the shelf cache alone.
+    final items = await _loadLatestManga(
+      section.indexName,
+      hitsPerPage: _homeViewMoreHitsPerPage,
+      viewAll: true,
+    );
+    return MangaLatestChapterPage(
+      items: items,
+      nextOffset: items.length,
+      hasMore: false,
+    );
+  }
+
+  Future<AnimeWitcherHomeSection> _latestMangaHomeSection() async {
+    final sections = await _fetchOfficialHomeSections();
+    for (final section in sections) {
+      final type = section.type.trim().toLowerCase();
+      final text = '${section.title} ${section.type} ${section.indexName}'
+          .toLowerCase();
+      if (type == 'manga_recent' ||
+          text.contains('manga_recent') ||
+          text.contains('فصول المانجا') ||
+          text.contains('فصول جديدة')) {
+        if (section.indexName.trim().isNotEmpty) return section;
+        break;
+      }
+    }
+    throw StateError('AnimeWitcher Manga recent home section is unavailable.');
+  }
+
+  Future<List<MangaLatestChapter>> _loadLatestManga(
+    String index, {
+    required int hitsPerPage,
+    bool viewAll = false,
+  }) async {
+    final payload = await _algoliaQuery(
+      index,
+      query: '',
+      page: 0,
+      hitsPerPage: hitsPerPage,
+      maxHitsPerPage: viewAll ? _homeViewMoreHitsPerPage : 100,
+      attributes: <String>[
+        'poster_url',
+        'poster_url_aniList',
+        'date',
+        'objectID',
+        'manga_id',
+        'manga_name',
+        'chapter_id',
+        'chapter_name',
+        'type',
+        if (viewAll) 'title',
+      ],
+      throwOnFailure: true,
+    );
+
+    final items = <MangaLatestChapter>[];
+    final seen = <String>{};
+    final hits = _list(payload['hits']);
+    for (final raw in viewAll ? hits.take(hitsPerPage) : hits) {
+      final hit = _map(raw);
+      if (hit.isEmpty) continue;
+      final latest = mapAnimeWitcherRecentMangaHit(
+        Map<String, Object?>.from(hit),
+      );
+      if (latest == null) continue;
+      final key = '${latest.manga.url}|${latest.chapter.id}';
+      if (seen.add(key)) items.add(latest);
+    }
+    return List<MangaLatestChapter>.unmodifiable(items);
   }
 
   AnimeWitcherHomeSection _officialHomeSection(dynamic raw) {

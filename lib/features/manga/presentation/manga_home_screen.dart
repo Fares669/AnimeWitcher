@@ -22,9 +22,8 @@ import 'manga_home_prefetch.dart';
 import 'manga_view_all_screen.dart';
 
 /// Manga on a tab of its own, for a viewer who turned that tab on: the new
-/// chapters along the top, then two rows of the most read. Each has its
-/// "عرض الكل" for the rest, a page that loads more as it is scrolled. While
-/// this tab is on, home leaves manga out.
+/// chapters along the top, then two rows of the most read. Each opens its
+/// own "عرض الكل" feed.
 class MangaHomeScreen extends ConsumerStatefulWidget {
   const MangaHomeScreen({super.key});
 
@@ -148,9 +147,8 @@ class _MangaHomeScreenState extends ConsumerState<MangaHomeScreen> {
             arabic: 'فصول جديدة',
           ),
           load: (offset) async {
-            final page = await provider.getLatestMangaPage(
+            final page = await provider.getLatestMangaViewAllPage(
               offset: offset,
-              limit: 30,
             );
             return (
               items: page.items,

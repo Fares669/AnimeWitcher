@@ -1035,9 +1035,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
         builder: (_) => MangaViewAllScreen<MangaLatestChapter>(
           title: title,
           load: (offset) async {
-            final page = await source.getLatestMangaPage(
+            final page = await source.getLatestMangaViewAllPage(
               offset: offset,
-              limit: 30,
             );
             return (
               items: page.items,

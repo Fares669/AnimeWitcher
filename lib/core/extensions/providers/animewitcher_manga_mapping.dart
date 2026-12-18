@@ -298,6 +298,11 @@ MangaLatestChapter? mapAnimeWitcherRecentMangaHit(
   });
   if (manga.title.isEmpty) return null;
 
+  final date = source['date'] ?? source['published_at'] ?? source['publishedAt'];
+  final seconds = date is Map ? date['_seconds'] : null;
+  final timestamp = date is Map
+      ? (seconds is String ? int.tryParse(seconds) : seconds)
+      : date;
   return MangaLatestChapter(
     manga: manga,
     chapter: MangaChapter(
@@ -306,9 +311,7 @@ MangaLatestChapter? mapAnimeWitcherRecentMangaHit(
       url: '',
       name: chapterName,
       number: _chapterNumber(chapterName, chapterId),
-      publishedAt: _mangaDateTime(
-        source['date'] ?? source['published_at'] ?? source['publishedAt'],
-      ),
+      publishedAt: _mangaDateTime(timestamp),
     ),
   );
 }

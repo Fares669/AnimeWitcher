@@ -72,6 +72,10 @@ final class _MangaSource extends AnimeWitcherNativeProvider {
   }
 
   @override
+  Future<MangaLatestChapterPage> getLatestMangaViewAllPage({int offset = 0}) =>
+      getLatestMangaPage(offset: offset);
+
+  @override
   Future<MangaLatestChapterPage> getLatestMangaPage({
     int offset = 0,
     int limit = 30,

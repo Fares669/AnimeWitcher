@@ -400,6 +400,13 @@ abstract class AnimeWitcherProvider {
     );
   }
 
+  /// Loads New Chapters beyond its compact Home shelf.
+  ///
+  /// Providers without a separate full feed retain their regular pagination.
+  Future<MangaLatestChapterPage> getLatestMangaViewAllPage({int offset = 0}) {
+    return getLatestMangaPage(offset: offset, limit: 30);
+  }
+
   // Returns categorized content (Section Name -> Items)
   Future<Map<String, List<MultimediaItem>>> getHome();
 
