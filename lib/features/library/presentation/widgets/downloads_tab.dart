@@ -1925,7 +1925,7 @@ class _GroupedDownloadTileState extends ConsumerState<_GroupedDownloadTile> {
   }
 }
 
-class _ArchiveDownloadRow extends ConsumerWidget {
+class _ArchiveDownloadRow extends ConsumerStatefulWidget {
   const _ArchiveDownloadRow({
     super.key,
     required this.item,
@@ -1948,6 +1948,10 @@ class _ArchiveDownloadRow extends ConsumerWidget {
   final List<DownloadItem> episodeSource;
   final _ArchiveDeleteGuard deleteGuard;
   final bool detached;
+
+  @override
+  ConsumerState<_ArchiveDownloadRow> createState() =>
+      _ArchiveDownloadRowState();
 
   void _open(BuildContext context, WidgetRef ref) {
     if (selectedIds.isNotEmpty) {
@@ -2070,12 +2074,18 @@ class _ArchiveDownloadRow extends ConsumerWidget {
     }
   }
 
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  Widget _buildRow(BuildContext context, WidgetRef ref, FocusNode rowFocus) {
     final divider = Theme.of(context).dividerColor.withValues(alpha: 0.4);
     final selecting = selectedIds.isNotEmpty;
     final selected = selectedIds.contains(item.id);
     void toggle() => onToggleSelection(item);
+    void toggleFromKeyboard() {
+      // Selection replaces the nested Delete control with a passive icon.
+      // Keep the next key on this row by moving focus before that unmount.
+      if (!selecting && rowFocus.canRequestFocus) rowFocus.requestFocus();
+      toggle();
+    }
+
     void open() => _open(context, ref);
     void remove() => unawaited(_remove(context, ref));
     final row = Column(
@@ -2089,9 +2099,10 @@ class _ArchiveDownloadRow extends ConsumerWidget {
           ),
           child: CallbackShortcuts(
             bindings: {
-              const SingleActivator(LogicalKeyboardKey.contextMenu): toggle,
+              const SingleActivator(LogicalKeyboardKey.contextMenu):
+                  toggleFromKeyboard,
               const SingleActivator(LogicalKeyboardKey.f10, shift: true):
-                  toggle,
+                  toggleFromKeyboard,
             },
             child: Semantics(
               selected: selecting ? selected : null,
@@ -2102,6 +2113,7 @@ class _ArchiveDownloadRow extends ConsumerWidget {
                     ? CompletedDownloadChapterCard(
                         key: ValueKey(item.id),
                         item: item,
+                        focusNode: rowFocus,
                         selecting: selecting,
                         selected: selected,
                         onOpen: open,
@@ -2110,6 +2122,7 @@ class _ArchiveDownloadRow extends ConsumerWidget {
                     : CompletedDownloadEpisodeCard(
                         key: ValueKey(item.id),
                         item: item,
+                        focusNode: rowFocus,
                         selecting: selecting,
                         selected: selected,
                         onPlay: open,
@@ -2134,6 +2147,20 @@ class _ArchiveDownloadRow extends ConsumerWidget {
       color: colors.surfaceContainerHighest.withValues(alpha: 0.2),
       child: row,
     );
+  }
+}
+
+class _ArchiveDownloadRowState extends ConsumerState<_ArchiveDownloadRow> {
+  final _rowFocus = FocusNode(debugLabel: 'Archive download row');
+
+  @override
+  Widget build(BuildContext context) =>
+      widget._buildRow(context, ref, _rowFocus);
+
+  @override
+  void dispose() {
+    _rowFocus.dispose();
+    super.dispose();
   }
 }
 

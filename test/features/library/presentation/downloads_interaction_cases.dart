@@ -865,6 +865,117 @@ void downloadsInteractionCases() {
       },
     );
 
+    for (final manga in [false, true]) {
+      testWidgets(
+        'C20 completed ${manga ? 'chapter' : 'episode'} selection retains keyboard owner after Delete chip disappears',
+        (t) async {
+          final firstId = manga ? 'virtual-chapter-1' : 'focus-stock-episode-a';
+          final secondId = manga
+              ? 'virtual-chapter-2'
+              : 'focus-stock-episode-b';
+          final rows = manga
+              ? _longMangaArchive(2)
+              : [
+                  _item(taskId: firstId, timestamp: 1),
+                  _itemTen(
+                    taskId: secondId,
+                    timestamp: 2,
+                    status: TaskStatus.complete,
+                  ),
+                ];
+          final n = _JourneyDownloads(rows);
+          await _openDownloadJourney(t, n, chapters: manga, scale: 1.3);
+          if (manga) {
+            await openGroupedChapters(t);
+          } else {
+            await openArchive(t);
+            await t.tap(find.text('Black Torch').hitTestable());
+            await t.pumpAndSettle();
+          }
+          Finder card(String id) => find.byWidgetPredicate(
+            (w) =>
+                (manga
+                    ? w is CompletedDownloadChapterCard
+                    : w is CompletedDownloadEpisodeCard) &&
+                w.key == ValueKey(id),
+          );
+          bool selected(String id) => switch (t.widget(card(id))) {
+            CompletedDownloadChapterCard(:final selected) => selected,
+            CompletedDownloadEpisodeCard(:final selected) => selected,
+            _ => false,
+          };
+          final a = card(firstId);
+          final b = card(secondId);
+          final action = find.descendant(
+            of: a,
+            matching: find.byTooltip(manga ? 'حذف الفصل' : 'حذف الحلقة'),
+          );
+          final actionNode = t.element(action.hitTestable());
+          await focusChapterByTab(t, b);
+          for (var i = 0; i < 10 && !focusedWithin(actionNode); i++) {
+            await t.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+            await t.sendKeyEvent(LogicalKeyboardKey.tab);
+            await t.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+            await t.pump();
+          }
+          expect(focusedWithin(actionNode), isTrue);
+          await t.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+          await t.sendKeyEvent(LogicalKeyboardKey.f10);
+          await t.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+          await t.pumpAndSettle();
+
+          final aSelected = selected(firstId);
+          final bSelected = selected(secondId);
+          final stillOnA = focusedWithin(t.element(a));
+          debugPrint(
+            'C20_SELECTION ${manga ? 'manga' : 'episode'} '
+            'selected=($aSelected,$bSelected) focus-on-A=$stillOnA',
+          );
+          expect(aSelected, isTrue);
+          expect(bSelected, isFalse);
+          expect(action, findsNothing);
+          expect(stillOnA, isTrue);
+          final semantics = t.ensureSemantics();
+          try {
+            await t.pump();
+            final selectedA = find
+                .ancestor(
+                  of: a,
+                  matching: find.byWidgetPredicate(
+                    (w) => w is Semantics && w.properties.selected != null,
+                  ),
+                )
+                .first;
+            expect(
+              t.getSemantics(selectedA).flagsCollection.isSelected,
+              ui.Tristate.isTrue,
+            );
+          } finally {
+            semantics.dispose();
+          }
+          expect(find.text('1 محدد'), findsOneWidget);
+          await t.sendKeyEvent(LogicalKeyboardKey.contextMenu);
+          await t.pumpAndSettle();
+          expect(
+            find.byKey(const ValueKey('downloads-selection-bar')),
+            findsNothing,
+          );
+          expect(focusedWithin(t.element(a)), isTrue);
+          expect(find.byType(AlertDialog), findsNothing);
+          await focusChapterByTab(t, action);
+          await t.sendKeyEvent(LogicalKeyboardKey.enter);
+          await t.pumpAndSettle();
+          expect(find.byType(AlertDialog), findsOneWidget);
+          await t.sendKeyEvent(LogicalKeyboardKey.escape);
+          await t.pumpAndSettle();
+          expect(find.byType(AlertDialog), findsNothing);
+          expect(find.byType(DownloadsScreen), findsOneWidget);
+          expect(n.removeCalls, 0);
+          expect(t.takeException(), isNull);
+        },
+      );
+    }
+
     testWidgets(
       'UI655 a late failure of one archived file does not reach the next route',
       (t) async {

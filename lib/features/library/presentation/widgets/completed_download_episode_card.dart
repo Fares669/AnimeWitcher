@@ -38,6 +38,7 @@ class CompletedDownloadEpisodeCard extends ConsumerStatefulWidget {
     required this.item,
     required this.onPlay,
     required this.onDelete,
+    this.focusNode,
     this.selecting = false,
     this.selected = false,
   });
@@ -45,6 +46,7 @@ class CompletedDownloadEpisodeCard extends ConsumerStatefulWidget {
   final DownloadItem item;
   final VoidCallback onPlay;
   final VoidCallback onDelete;
+  final FocusNode? focusNode;
   final bool selecting;
   final bool selected;
 
@@ -239,6 +241,7 @@ class _CompletedDownloadEpisodeCardState
     final surface = Directionality(
       textDirection: TextDirection.rtl,
       child: InkWell(
+        focusNode: widget.focusNode,
         onTap: widget.selecting
             ? widget.onPlay
             : () => CardFlight.run(

@@ -15,6 +15,7 @@ class MangaChapterRow extends StatelessWidget {
     this.publishedLabel,
     this.action,
     this.onTap,
+    this.focusNode,
     this.onLongPress,
     this.selected = false,
     this.selecting = false,
@@ -25,6 +26,7 @@ class MangaChapterRow extends StatelessWidget {
   final String? publishedLabel;
   final Widget? action;
   final VoidCallback? onTap;
+  final FocusNode? focusNode;
   final VoidCallback? onLongPress;
   final bool selected;
   final bool selecting;
@@ -71,6 +73,7 @@ class MangaChapterRow extends StatelessWidget {
         child: Semantics(
           selected: selecting || selected ? selected : null,
           child: InkWell(
+            focusNode: focusNode,
             borderRadius: BorderRadius.circular(10),
             onTap: selecting || open == null
                 ? open

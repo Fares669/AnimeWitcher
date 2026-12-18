@@ -14,6 +14,7 @@ class CompletedDownloadChapterCard extends ConsumerWidget {
     required this.item,
     required this.onOpen,
     required this.onDelete,
+    this.focusNode,
     this.selecting = false,
     this.selected = false,
   });
@@ -21,6 +22,7 @@ class CompletedDownloadChapterCard extends ConsumerWidget {
   final DownloadItem item;
   final VoidCallback onOpen;
   final VoidCallback onDelete;
+  final FocusNode? focusNode;
   final bool selecting;
   final bool selected;
 
@@ -32,6 +34,7 @@ class CompletedDownloadChapterCard extends ConsumerWidget {
       // A damaged index row must not hide a saved folder or make it
       // impossible to manage. No reader route can be built without a chapter.
       return ListTile(
+        focusNode: focusNode,
         leading: const Icon(Icons.info_outline_rounded),
         title: Text(
           appText(
@@ -69,6 +72,7 @@ class CompletedDownloadChapterCard extends ConsumerWidget {
     return MangaChapterRow(
       chapter: chapter,
       progress: progress,
+      focusNode: focusNode,
       onTap: onOpen,
       selected: selected,
       selecting: selecting,
