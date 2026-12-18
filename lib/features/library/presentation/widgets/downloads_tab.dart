@@ -1849,7 +1849,23 @@ class _GroupedDownloadTileState extends ConsumerState<_GroupedDownloadTile> {
     final tab = context.findAncestorStateOfType<_DownloadsTabState>();
     if (tab == null || !tab._canStartArchiveDelete) return;
     final hadActionFocus = _deleteButtonFocus.hasPrimaryFocus;
+    final originScope = hadActionFocus ? FocusScope.of(context) : null;
+    final focusManager = FocusManager.instance;
     var restoreOnCancel = false;
+    var restoreOnRefusal = false;
+    var watchingRetryFocus = false;
+    var retryFocusMoved = false;
+    FocusNode? retryFallback;
+    void observeRetryFocus() {
+      final current = focusManager.primaryFocus;
+      if (retryFallback == null) {
+        // Ignore the dialog's focus until it returns to the underlying route.
+        if (originScope?.hasFocus == true) retryFallback = current;
+      } else if (!identical(retryFallback, current)) {
+        retryFocusMoved = true;
+      }
+    }
+
     guard.value = true;
     final l10n = AppLocalizations.of(context)!;
     final selected = List<DownloadItem>.of(items);
@@ -1884,11 +1900,23 @@ class _GroupedDownloadTileState extends ConsumerState<_GroupedDownloadTile> {
         restoreOnCancel = !confirmed && hadActionFocus;
         return;
       }
-      if (!tab._canConfirmRemoval(selected)) return;
+      if (originScope != null) {
+        // The confirmation may complete before the Navigator's queued focus
+        // change. Track the returned owner, not the dialog's Confirm button.
+        watchingRetryFocus = true;
+        focusManager.addListener(observeRetryFocus);
+        focusManager.applyFocusChangesIfNeeded();
+        observeRetryFocus();
+      }
+      if (!tab._canConfirmRemoval(selected)) {
+        restoreOnRefusal = true;
+        return;
+      }
       final removed = await ref
           .read(downloadsProvider.notifier)
           .removeDownloads(selected);
       if (!removed && tab.mounted && tab._tabIndex == 1 && tab._inForeground) {
+        restoreOnRefusal = true;
         notifications.showError(
           appText(
             tab.context,
@@ -1899,6 +1927,7 @@ class _GroupedDownloadTileState extends ConsumerState<_GroupedDownloadTile> {
       }
     } catch (error) {
       if (tab._tabIndex == 1 && tab._inForeground) {
+        restoreOnRefusal = true;
         showDownloadActionError(
           tab.context,
           notifications,
@@ -1920,6 +1949,28 @@ class _GroupedDownloadTileState extends ConsumerState<_GroupedDownloadTile> {
             _deleteButtonFocus.requestFocus();
           }
         });
+      }
+      if (watchingRetryFocus) {
+        try {
+          if (mounted && restoreOnRefusal) {
+            // Let the same group's action re-enable before requesting focus.
+            await WidgetsBinding.instance.endOfFrame;
+            if (mounted &&
+                context.mounted &&
+                tab._canStartArchiveDelete &&
+                identical(guard, _deleteGuard) &&
+                !guard.value &&
+                _deleteButtonFocus.canRequestFocus) {
+              focusManager.applyFocusChangesIfNeeded();
+              observeRetryFocus();
+              if (!retryFocusMoved && retryFallback?.hasPrimaryFocus == true) {
+                _deleteButtonFocus.requestFocus();
+              }
+            }
+          }
+        } finally {
+          focusManager.removeListener(observeRetryFocus);
+        }
       }
     }
   }

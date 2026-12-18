@@ -977,6 +977,236 @@ void downloadsInteractionCases() {
     }
 
     testWidgets(
+      'C21 changed approval restores the mounted group action without writing',
+      (t) async {
+        final first = _item(taskId: 'stale-approval-first', timestamp: 1);
+        final second = _itemTen(
+          taskId: 'stale-approval-second',
+          timestamp: 2,
+          status: TaskStatus.complete,
+        );
+        final n = _JourneyDownloads([first, second]);
+        final notices = NotificationService();
+        addTearDown(() {
+          notices.clearToasts();
+          notices.dispose();
+        });
+        await _openDownloadJourney(t, n, notifications: notices, scale: 2);
+        await openArchive(t);
+        final button = find.byWidgetPredicate(
+          (w) => w is IconButton && w.tooltip == 'حذف تنزيلات Black Torch',
+        );
+        await focusChapterByTab(t, button);
+        final origin = t.widget<IconButton>(button).focusNode!;
+        await t.sendKeyEvent(LogicalKeyboardKey.enter);
+        await t.pumpAndSettle();
+        final labels = AppLocalizations.of(
+          t.element(find.byType(DownloadsScreen)),
+        )!;
+        final confirm = find.widgetWithText(FilledButton, labels.deleteAll);
+
+        // A refresh removed part of what was approved. This is the actual
+        // route guard, before the fake storage operation is called at all.
+        n.publish([second]);
+        await t.pumpAndSettle();
+        expect(t.widget<IconButton>(button).focusNode, same(origin));
+        await focusChapterByTab(t, confirm);
+        await t.sendKeyEvent(LogicalKeyboardKey.enter);
+        await t.pumpAndSettle();
+        expect(find.byType(AlertDialog), findsNothing);
+        expect(n.removedBatches, isEmpty);
+        expect(
+          notices.toasts.single.message,
+          'تغيّرت قائمة التنزيلات. راجع اختيارك وحاول مجددًا.',
+        );
+        expect(t.widget<IconButton>(button).onPressed, isNotNull);
+        debugPrint(
+          'C21_APPROVAL_GUARD restored=${origin.hasPrimaryFocus} writes=${n.removeCalls}',
+        );
+        expect(origin.hasPrimaryFocus, isTrue);
+
+        await t.sendKeyEvent(LogicalKeyboardKey.enter);
+        await t.pumpAndSettle();
+        final dialog = t.widget<AlertDialog>(find.byType(AlertDialog));
+        expect(
+          (dialog.content as Text).data,
+          labels.confirmDeleteAllEpisodes(1, 'Black Torch'),
+        );
+        await focusChapterByTab(
+          t,
+          find.widgetWithText(TextButton, labels.cancel),
+        );
+        await t.sendKeyEvent(LogicalKeyboardKey.enter);
+        await t.pumpAndSettle();
+        expect(find.byType(AlertDialog), findsNothing);
+        expect(origin.hasPrimaryFocus, isTrue);
+        expect(n.removeCalls, 0);
+        expect(t.takeException(), isNull);
+      },
+    );
+
+    for (final (label, failsWithError, movesFocus, disappears, succeeds) in [
+      ('a refused batch still mounted', false, false, false, false),
+      ('a throwing batch still mounted', true, false, false, false),
+      ('a refusal after keyboard movement', false, true, false, false),
+      ('an opener that unmounted and returned', false, false, true, false),
+      (
+        'a failure after optimistic removal and peer focus',
+        false,
+        true,
+        true,
+        false,
+      ),
+      ('a successful removal', false, true, true, true),
+      ('a success with an unapproved survivor', false, false, false, true),
+    ]) {
+      testWidgets('C21 Completed group focus: $label', (t) async {
+        final gate = Completer<void>();
+        DownloadItem episode(int number) {
+          final url = 'https://animewitcher.test/black-torch/$number';
+          return _item(
+            taskId: 'group-focus-a-$number',
+            timestamp: number,
+            filename: 'group-focus-$number.mp4',
+            metaData: url,
+            episode: Episode(name: 'الحلقة $number', url: url, episode: number),
+            logicalId: 'group-focus-unit-a-$number',
+          );
+        }
+
+        final a = episode(9);
+        final survivor = episode(10);
+        final lateEpisode = episode(11);
+        final b = _item(
+          taskId: 'group-focus-b-9',
+          timestamp: 3,
+          logicalId: 'group-focus-unit-b-9',
+          media: MultimediaItem(
+            title: 'Blue Lantern',
+            url: 'fixture:blue-lantern',
+            posterUrl: '',
+            contentType: MultimediaContentType.anime,
+          ),
+        );
+        late final _JourneyDownloads n;
+        n = _JourneyDownloads(
+          [a, survivor, b],
+          removeAction: () async {
+            // Mirror the real notifier: hide only the exact approved
+            // entries during the write. A newly finished, unapproved
+            // episode can keep this same logical group alive.
+            n.publish([if (!disappears) lateEpisode, b]);
+            await gate.future;
+            if (!succeeds) {
+              n.publish([
+                if (failsWithError) a,
+                survivor,
+                if (!disappears) lateEpisode,
+                b,
+              ]);
+            }
+            if (failsWithError) throw StateError('File still in use');
+          },
+          removeResult: succeeds,
+        );
+        final notifications = NotificationService();
+        addTearDown(() {
+          notifications.clearToasts();
+          notifications.dispose();
+        });
+        try {
+          await _openDownloadJourney(t, n, notifications: notifications);
+          await openArchive(t);
+          Finder control(String title) => find.byWidgetPredicate(
+            (w) => w is IconButton && w.tooltip == 'حذف تنزيلات $title',
+          );
+          final aButton = control('Black Torch');
+          final bButton = control('Blue Lantern');
+          await focusChapterByTab(t, aButton);
+          final origin = t.widget<IconButton>(aButton).focusNode!;
+          expect(origin.hasPrimaryFocus, isTrue);
+          await t.sendKeyEvent(LogicalKeyboardKey.enter);
+          await t.pumpAndSettle();
+          final labels = AppLocalizations.of(
+            t.element(find.byType(DownloadsScreen)),
+          )!;
+          final confirm = find.widgetWithText(FilledButton, labels.deleteAll);
+          expect(confirm.hitTestable(), findsOneWidget);
+          if (!disappears) {
+            n.publish([a, survivor, b, lateEpisode]);
+            await t.pumpAndSettle();
+          }
+          await focusChapterByTab(t, confirm);
+          await t.sendKeyEvent(LogicalKeyboardKey.enter);
+          await t.pumpAndSettle();
+          expect(find.byType(AlertDialog), findsNothing);
+          expect(n.removedBatches.single, unorderedEquals([a.id, survivor.id]));
+          if (disappears) {
+            expect(aButton, findsNothing);
+          } else {
+            expect(t.widget<IconButton>(aButton).onPressed, isNull);
+            expect(t.widget<IconButton>(aButton).focusNode, same(origin));
+          }
+          FocusNode? peerFocus;
+          if (movesFocus) {
+            await focusChapterByTab(t, bButton);
+            peerFocus = t.widget<IconButton>(bButton).focusNode;
+            expect(peerFocus?.hasPrimaryFocus, isTrue);
+          }
+          gate.complete();
+          await t.pumpAndSettle();
+          expect(n.removeCalls, 1);
+          expect(find.byType(AlertDialog), findsNothing);
+          if (succeeds) {
+            expect(aButton, disappears ? findsNothing : findsOneWidget);
+            if (!disappears) expect(origin.hasPrimaryFocus, isFalse);
+            expect(notifications.toasts, isEmpty);
+          } else {
+            final aAction = t.widget<IconButton>(aButton);
+            expect(aAction.onPressed, isNotNull);
+            expect(
+              notifications.toasts.single.message,
+              failsWithError
+                  ? 'File still in use'
+                  : 'لم يكتمل حذف التنزيلات. حاول مجددًا.',
+            );
+            final restored = aAction.focusNode!.hasPrimaryFocus;
+            debugPrint('C21_GROUP $label restored=$restored');
+            expect(restored, !movesFocus && !disappears);
+            if (!disappears) expect(aAction.focusNode, same(origin));
+            if (!movesFocus && !disappears) {
+              await t.sendKeyEvent(LogicalKeyboardKey.enter);
+              await t.pumpAndSettle();
+              final dialog = t.widget<AlertDialog>(find.byType(AlertDialog));
+              expect(
+                (dialog.content as Text).data,
+                labels.confirmDeleteAllEpisodes(
+                  failsWithError ? 3 : 2,
+                  'Black Torch',
+                ),
+              );
+              await focusChapterByTab(
+                t,
+                find.widgetWithText(TextButton, labels.cancel),
+              );
+              await t.sendKeyEvent(LogicalKeyboardKey.enter);
+              await t.pumpAndSettle();
+              expect(find.byType(AlertDialog), findsNothing);
+              expect(origin.hasPrimaryFocus, isTrue);
+            }
+          }
+          if (peerFocus != null) {
+            expect(FocusManager.instance.primaryFocus, same(peerFocus));
+          }
+          expect(n.removeCalls, 1);
+          expect(t.takeException(), isNull);
+        } finally {
+          if (!gate.isCompleted) gate.complete();
+        }
+      });
+    }
+
+    testWidgets(
       'UI655 a late failure of one archived file does not reach the next route',
       (t) async {
         final saved = _item(taskId: 'file-feedback-late', timestamp: 1);
