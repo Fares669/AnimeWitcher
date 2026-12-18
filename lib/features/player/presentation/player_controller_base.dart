@@ -4776,7 +4776,9 @@ class PlayerController extends Notifier<PlayerState> {
         fullscreenBlocking: true,
       ),
     );
-    await _recordEpisodeOpened(episode);
+    // A playable source should not wait for the local history write, just
+    // as when opening the player. A failed write must not strand loading.
+    _recordEpisodeOpened(episode).ignore();
     if (!_isCurrentSourceSession(episodeSession)) return;
 
     if (useDirectSelectedSource) {
