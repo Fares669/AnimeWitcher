@@ -15,7 +15,6 @@ import 'package:animewitcher/shared/widgets/shimmer_placeholder.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:shimmer/shimmer.dart';
 
 import '../../../support/comment_skeleton_actions.dart';
 import '../../home/presentation/discovery/phone_render.dart';
@@ -149,16 +148,14 @@ void main() {
           bounds.first.top,
           greaterThan(t.getBottomLeft(find.text(label)).dy),
         );
-        expect(find.byType(Shimmer), findsNWidgets(bounds.length));
-        final shimmer = t.widget<Shimmer>(find.byType(Shimmer).first);
-        expect(
-          (shimmer.gradient as LinearGradient).colors.first,
-          AppTheme.oceanPalette.surfaceHighest,
-        );
+        expect(find.byType(ShimmerSweep), findsNWidgets(bounds.length));
+        final shimmer = t.widget<ShimmerSweep>(find.byType(ShimmerSweep).first);
+        expect(shimmer.baseColor, AppTheme.oceanPalette.surfaceHighest);
         expect(find.byType(TextField), mine ? findsNothing : findsOneWidget);
         await captureDiscovery(t, 'after-$id');
-        await t.pump(const Duration(seconds: 3));
-        expect(find.byType(Shimmer), findsNothing);
+        await t.pump(const Duration(seconds: 4));
+        expect(find.byType(ShimmerSweep), findsNWidgets(bounds.length));
+        expect(t.binding.transientCallbackCount, 1);
         expect(
           masks.evaluate().map((e) => t.getRect(find.byWidget(e.widget))),
           bounds,
@@ -295,7 +292,7 @@ void main() {
           .map((w) => w.shapeBorder)
           .toList();
       await render(AppTheme.createLightTheme(null), true);
-      expect(find.byType(Shimmer), findsNothing);
+      expect(find.byType(ShimmerSweep), findsNothing);
       expect(find.bySemanticsLabel('Loading…'), findsOneWidget);
       final original = silhouettes();
       expect(original.length, greaterThanOrEqualTo(6));
@@ -324,11 +321,8 @@ void main() {
       await render(AppTheme.createAmberTheme(), false);
       await t.pump();
       expect(silhouettes(), original);
-      final shimmer = t.widget<Shimmer>(find.byType(Shimmer).first);
-      expect(
-        (shimmer.gradient as LinearGradient).colors.first,
-        AppTheme.amberPalette.surfaceHighest,
-      );
+      final shimmer = t.widget<ShimmerSweep>(find.byType(ShimmerSweep).first);
+      expect(shimmer.baseColor, AppTheme.amberPalette.surfaceHighest);
       await t.pumpWidget(const SizedBox.shrink());
       expect(t.takeException(), isNull);
     },

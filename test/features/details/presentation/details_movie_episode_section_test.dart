@@ -64,6 +64,7 @@ import 'package:hive_flutter/hive_flutter.dart';
 import '../../../support/retained_row_slide.dart';
 import '../../../support/arabic_surface_capture.dart';
 import '../../../support/memory_storage_service.dart';
+import '../../../support/settle_loading_layout.dart';
 
 EpisodeViewMode _episodeView(WidgetTester tester) =>
     ProviderScope.containerOf(
@@ -416,21 +417,37 @@ Finder _projectionScrollView() => find
     )
     .first;
 
-Future<void> _positionProjection(WidgetTester tester, Finder target) async {
+Future<void> _positionProjection(
+  WidgetTester tester,
+  Finder target, {
+  bool pending = false,
+}) async {
   expect(target, findsOneWidget);
   if (target.hitTestable().evaluate().isEmpty) {
     // The actual Details chrome floats above the scroll view. Aligning at
     // zero puts the control behind it instead of making it tappable.
     await Scrollable.ensureVisible(tester.element(target), alignment: 0.35);
-    await tester.pumpAndSettle();
+    if (pending) {
+      await settleLoadingLayout(tester);
+    } else {
+      await tester.pumpAndSettle();
+    }
   }
   expect(target.hitTestable(), findsOneWidget);
 }
 
-Future<void> _tapProjection(WidgetTester tester, Finder button) async {
-  await _positionProjection(tester, button);
+Future<void> _tapProjection(
+  WidgetTester tester,
+  Finder button, {
+  bool pending = false,
+}) async {
+  await _positionProjection(tester, button, pending: pending);
   await tester.tap(button.hitTestable());
-  await tester.pumpAndSettle();
+  if (pending) {
+    await settleLoadingLayout(tester);
+  } else {
+    await tester.pumpAndSettle();
+  }
 }
 
 final class _StableProgressDetails extends _ReadyDetailsController {
@@ -864,15 +881,21 @@ void main() {
         findsNothing,
       );
 
-      await _tapProjection(tester, unwatched);
+      await _tapProjection(tester, unwatched, pending: true);
       expect(tester.widget<FilterChip>(unwatched).selected, isTrue);
-      await _tapProjection(tester, sort);
-      await _tapProjection(tester, search);
+      await _tapProjection(tester, sort, pending: true);
+      // The focused caret may tick alongside the pending skeleton. Advance
+      // the finite search reveal explicitly rather than settling either loop.
+      await _positionProjection(tester, search, pending: true);
+      await tester.tap(search.hitTestable());
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
       final field = find.byType(TextField);
       final searchState = tester.state(find.byType(EpisodeSearchButton));
       final focus = tester.widget<TextField>(field).focusNode;
       await tester.enterText(field, '١');
-      await tester.pumpAndSettle();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 250));
       expect(focus!.hasFocus, isTrue);
       expect(rows, findsOneWidget);
       if (!wide) {
@@ -3909,7 +3932,7 @@ void main() {
       await tester.pumpAndSettle();
       final section = _projectionKey('details-episodes-toggle');
       expect(controller.requests, 0);
-      await _tapProjection(tester, section);
+      await _tapProjection(tester, section, pending: true);
 
       final rows = _projectionKey('details-episode-loading-rows');
       final placeholders = find.descendant(
@@ -3926,13 +3949,14 @@ void main() {
         await _tapProjection(
           tester,
           find.descendant(of: view, matching: find.byIcon(icon)),
+          pending: placeholders.evaluate().isNotEmpty,
         );
         expect(_episodeView(tester), mode);
       }
 
       // Set a predictable scroll position for all three real RTL captures.
       await Scrollable.ensureVisible(tester.element(section), alignment: 0.15);
-      await tester.pumpAndSettle();
+      await settleLoadingLayout(tester);
       expect(placeholders, findsNWidgets(10));
       final list = tester.getRect(placeholders.first);
       expect(
@@ -3967,7 +3991,7 @@ void main() {
       // Keep the request pending while making the actual desktop window
       // smaller. A grid based on the old width would still have four cards.
       tester.view.physicalSize = const Size(1000, 960);
-      await tester.pumpAndSettle();
+      await settleLoadingLayout(tester);
       expect(countTopRow(placeholders), 3);
       await captureArabicSurface(
         tester,

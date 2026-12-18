@@ -8,7 +8,6 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
 import 'package:flutter_test/flutter_test.dart';
-import 'package:shimmer/shimmer.dart';
 
 Future<void> _pumpCatalog(
   WidgetTester tester, {
@@ -76,12 +75,13 @@ void main() {
     );
     await tester.pump();
 
-    final shimmer = tester.widget<Shimmer>(find.byType(Shimmer).first);
-    final gradient = shimmer.gradient as LinearGradient;
-    expect(gradient.colors.first, skeletonSurface);
+    final shimmer = tester.widget<ShimmerSweep>(
+      find.byType(ShimmerSweep).first,
+    );
+    expect(shimmer.baseColor, skeletonSurface);
   });
 
-  testWidgets('long skeleton keeps its layout and stops scheduling frames', (
+  testWidgets('a long load keeps ticking in place, then stops at ready', (
     tester,
   ) async {
     const key = ValueKey('bounded-catalog-shimmer');
@@ -99,13 +99,17 @@ void main() {
       ),
     );
     final box = find.byKey(key);
-    expect(find.byType(Shimmer), findsOneWidget);
+    expect(find.byType(ShimmerSweep), findsOneWidget);
     final geometry = tester.getRect(box);
-    await tester.pump(const Duration(milliseconds: 1000));
-    expect(find.byType(Shimmer), findsOneWidget);
-    await tester.pump(const Duration(seconds: 2));
-    expect(find.byType(Shimmer), findsNothing);
+    await tester.pump(const Duration(seconds: 4));
+    expect(find.byType(ShimmerSweep), findsOneWidget);
     expect(tester.getRect(box), geometry);
+    expect(tester.binding.transientCallbackCount, 1);
+    await tester.pump(const Duration(seconds: 4));
+    expect(find.byType(ShimmerSweep), findsOneWidget);
+    expect(tester.getRect(box), geometry);
+    expect(tester.binding.transientCallbackCount, 1);
+    await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump();
     expect(tester.binding.transientCallbackCount, 0);
     expect(tester.binding.hasScheduledFrame, isFalse);
@@ -123,15 +127,14 @@ void main() {
       ),
     );
     expect(find.byType(ShimmerPlaceholder), findsOneWidget);
-    expect(find.byType(Shimmer), findsNothing);
+    expect(find.byType(ShimmerSweep), findsNothing);
   });
 
   testWidgets(
-    'shimmer parent rebuilds preserve accessibility and timer behavior',
+    'shimmer parent rebuilds preserve accessibility and one frame clock',
     (tester) async {
       final changes = ValueNotifier<(double, bool)>((40, false));
       addTearDown(changes.dispose);
-      debugPrint('ARTWORK_0038_MOUNT_BEGIN');
       await tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
@@ -154,24 +157,25 @@ void main() {
           ),
         ),
       );
-      expect(find.byType(Shimmer), findsNWidgets(18));
+      expect(find.byType(ShimmerSweep), findsNWidgets(18));
+      expect(tester.binding.transientCallbackCount, 1);
       for (final width in [52.0, 60.0, 68.0]) {
         changes.value = (width, false);
         await tester.pump();
         expect(tester.getSize(find.byKey(const ValueKey(0))).width, width);
-        expect(find.byType(Shimmer), findsNWidgets(18));
+        expect(find.byType(ShimmerSweep), findsNWidgets(18));
       }
-      debugPrint('ARTWORK_0038_MOUNT_END');
       changes.value = (68, true);
       await tester.pump();
-      expect(find.byType(Shimmer), findsNothing);
+      expect(find.byType(ShimmerSweep), findsNothing);
       changes.value = (68, false);
       await tester.pump();
-      expect(find.byType(Shimmer), findsNWidgets(18));
+      expect(find.byType(ShimmerSweep), findsNWidgets(18));
       await tester.pump(const Duration(milliseconds: 2900));
-      expect(find.byType(Shimmer), findsNWidgets(18));
-      await tester.pump(const Duration(milliseconds: 100));
-      expect(find.byType(Shimmer), findsNothing);
+      expect(find.byType(ShimmerSweep), findsNWidgets(18));
+      await tester.pump(const Duration(milliseconds: 1100));
+      expect(find.byType(ShimmerSweep), findsNWidgets(18));
+      expect(tester.binding.transientCallbackCount, 1);
       expect(tester.getSize(find.byKey(const ValueKey(0))), const Size(68, 20));
     },
   );
@@ -320,8 +324,8 @@ void main() {
     }))!;
     Future<void> advance([int ms = 100]) =>
         tester.pump(Duration(milliseconds: ms));
-    List<Shimmer> wrappers() =>
-        tester.widgetList<Shimmer>(find.byType(Shimmer)).toList();
+    List<ShimmerSweep> wrappers() =>
+        tester.widgetList<ShimmerSweep>(find.byType(ShimmerSweep)).toList();
     await advance();
     final initialGeometry = tester.getRect(_posterInCard(0));
     var prior = wrappers();
@@ -348,8 +352,8 @@ void main() {
     expect(changed, hasLength(18));
     expect(changed.first, isNot(same(prior.first)));
     expect(
-      (changed.first.gradient as LinearGradient).colors,
-      contains(Color.alphaBlend(gold.withValues(alpha: 0.16), surface)),
+      changed.first.highlightColor,
+      Color.alphaBlend(gold.withValues(alpha: 0.16), surface),
     );
     pixels.add(await viewportDigest());
     input.value = (14, gold, true);
@@ -362,8 +366,9 @@ void main() {
     expect(wrappers(), hasLength(18));
     await advance(2900);
     expect(wrappers(), hasLength(18));
-    await advance(100);
-    expect(wrappers(), isEmpty);
+    await advance(1100);
+    expect(wrappers(), hasLength(18));
+    expect(tester.binding.transientCallbackCount, 1);
     expect(tester.getRect(_posterInCard(0)), initialGeometry);
     expect(tester.takeException(), isNull);
     debugPrint('ARTWORK08_MOTION replacements=$replacements');

@@ -55,6 +55,7 @@ import 'package:path_provider_platform_interface/path_provider_platform_interfac
 import '../../../support/memory_storage_service.dart';
 import '../../../support/arabic_surface_capture.dart';
 import '../../../support/debug_shots.dart';
+import '../../../support/settle_loading_layout.dart';
 
 const _url = 'https://animewitcher.com/watch/source-anime';
 const _sourceTitle = 'مغامرة الاختبار';
@@ -365,7 +366,8 @@ final class _Catalog {
 }
 
 Future<void> _settle(WidgetTester tester) async {
-  await tester.pumpAndSettle(
+  await settleLoadingLayout(
+    tester,
     const Duration(milliseconds: 40),
     EnginePhase.sendSemanticsUpdate,
     const Duration(seconds: 4),

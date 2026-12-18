@@ -13,6 +13,7 @@ import 'package:animewitcher/features/comments/presentation/animewitcher_comment
 import 'package:animewitcher/core/storage/library_category.dart';
 import 'package:animewitcher/core/services/download_v2/download_v2_models.dart';
 import 'package:animewitcher/features/library/presentation/downloads_provider.dart';
+import 'package:animewitcher/shared/widgets/shimmer_placeholder.dart';
 import 'package:background_downloader/background_downloader.dart';
 import 'package:animewitcher/core/storage/secure_token_storage.dart';
 import 'package:animewitcher/features/library/presentation/library_media_kind.dart';
@@ -45,7 +46,6 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
-import 'package:shimmer/shimmer.dart';
 
 import '../../../support/retained_row_slide.dart';
 import '../../../support/details_hero_controls.dart';
@@ -622,10 +622,10 @@ void main() {
       expect(editing.focusNode!.hasFocus, isTrue);
       final shimmer = find.descendant(
         of: skeleton,
-        matching: find.byType(Shimmer),
+        matching: find.byType(ShimmerSweep),
       );
-      await tester.pump(const Duration(seconds: 3, milliseconds: 50));
-      expect(shimmer, findsNothing, reason: 'Motion has a fixed budget');
+      await tester.pump(const Duration(seconds: 4));
+      expect(shimmer, findsWidgets, reason: 'Still showing pending chapters');
       expect(skeleton, findsWidgets, reason: 'Still waiting for the catalogue');
 
       MangaChapter chapter(int n) => MangaChapter(

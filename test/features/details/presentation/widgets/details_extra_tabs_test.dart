@@ -8,6 +8,7 @@ import 'package:animewitcher/features/details/presentation/widgets/details_extra
 import 'package:animewitcher/features/details/presentation/widgets/details_poster_grid.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/shared/widgets/paged_rail.dart';
+import 'package:animewitcher/shared/widgets/shimmer_placeholder.dart';
 import 'package:animewitcher/shared/widgets/underline_segment_tabs.dart';
 import 'package:flutter/foundation.dart'
     show debugDefaultTargetPlatformOverride, debugPrintSynchronously;
@@ -15,10 +16,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:shimmer/shimmer.dart';
 
 import '../../../../support/test_fonts.dart';
 import '../../../../support/debug_shots.dart';
+import '../../../../support/settle_loading_layout.dart';
 
 MultimediaItem _item(String title, String id, {String? relation}) {
   return MultimediaItem(
@@ -1980,7 +1981,8 @@ void main() {
     addTearDown(() => tester.binding.setSurfaceSize(null));
     final visited = <int>[];
     await tester.pumpWidget(loadingRail(visited));
-    await tester.pumpAndSettle();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
     final pager = tester.getRect(
       find.byKey(const ValueKey('details-extra-tab-view')),
     );
@@ -1996,12 +1998,14 @@ void main() {
       inExclusiveRange(0, pager.width),
     );
     expect(visited, [detailsExtraSimilarTabIndex]);
-    expect(find.byType(Shimmer), findsNothing);
+    final sweep = find.byType(ShimmerSweep);
+    expect(sweep, findsOneWidget);
+    expect(find.descendant(of: sweep, matching: grid), findsNothing);
     await swipe.cancel();
-    await tester.pumpAndSettle();
+    await settleLoadingLayout(tester, const Duration(milliseconds: 40));
     expect(visited, [detailsExtraSimilarTabIndex]);
     expect(grid, findsNothing);
-    expect(tester.binding.hasScheduledFrame, isFalse);
+    expect(tester.binding.transientCallbackCount, 1);
   });
 
   testWidgets('all three sweeps change pixels without moving the card', (
@@ -2039,7 +2043,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 350));
       final silhouette = find.byKey(ValueKey(slot));
       final rect = tester.getRect(silhouette);
-      expect(find.byType(Shimmer), findsOneWidget);
+      expect(find.byType(ShimmerSweep), findsOneWidget);
       final samples = <int>{};
       for (var i = 0; i < 3; i++) {
         samples.add(await sample(rect.center));
@@ -2048,8 +2052,11 @@ void main() {
       }
       expect(samples.length, greaterThan(1), reason: label);
     }
-    await tester.pumpAndSettle();
-    expect(find.byType(Shimmer), findsNothing);
+    await tester.pump(const Duration(seconds: 4));
+    expect(find.byType(ShimmerSweep), findsOneWidget);
+    expect(tester.binding.transientCallbackCount, 1);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
     expect(tester.binding.hasScheduledFrame, isFalse);
   });
 
@@ -2061,12 +2068,12 @@ void main() {
     final visited = <int>[];
     await tester.pumpWidget(loadingRail(visited));
     await tester.pump();
-    final shine = find.byType(Shimmer);
+    final shine = find.byType(ShimmerSweep);
     expect(shine, findsOneWidget);
     final scheme = Theme.of(tester.element(shine)).colorScheme;
-    final gradient = tester.widget<Shimmer>(shine).gradient as LinearGradient;
-    expect(gradient.colors.first, scheme.surfaceContainerHighest);
-    expect(gradient.colors[2], isNot(gradient.colors.first));
+    final sweep = tester.widget<ShimmerSweep>(shine);
+    expect(sweep.baseColor, scheme.surfaceContainerHighest);
+    expect(sweep.highlightColor, isNot(sweep.baseColor));
     for (final (label, key) in [
       (animeWitcherCharactersTabLabel, 'characters-loading-main'),
       (animeWitcherRelatedTabLabel, 'related-loading-grid'),
@@ -2098,10 +2105,10 @@ void main() {
       expect(rect.overlaps(pager), isTrue);
       await tester.pump(const Duration(milliseconds: 120));
     }
-    await tester.pumpAndSettle();
-    expect(shine, findsNothing);
+    await tester.pump(const Duration(seconds: 4));
+    expect(shine, findsOneWidget);
     expect(find.byKey(const ValueKey('similar-loading-grid')), findsOneWidget);
-    expect(tester.binding.transientCallbackCount, 0);
+    expect(tester.binding.transientCallbackCount, 1);
     expect(tester.takeException(), isNull);
   });
 
@@ -2116,7 +2123,7 @@ void main() {
     addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
     await tester.pumpWidget(loadingRail(visited));
     await tester.pump();
-    expect(find.byType(Shimmer), findsNothing);
+    expect(find.byType(ShimmerSweep), findsNothing);
     for (final label in [
       animeWitcherRelatedTabLabel,
       animeWitcherCharactersTabLabel,
@@ -2124,9 +2131,9 @@ void main() {
       await tester.tap(find.text(label));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 32));
-      expect(find.byType(Shimmer), findsNothing);
+      expect(find.byType(ShimmerSweep), findsNothing);
       await tester.pumpAndSettle();
-      expect(find.byType(Shimmer), findsNothing);
+      expect(find.byType(ShimmerSweep), findsNothing);
       expect(tester.binding.hasScheduledFrame, isFalse);
     }
     expect(
@@ -2151,25 +2158,28 @@ void main() {
     await tester.pump();
     expect(visited, <int>[detailsExtraSimilarTabIndex]);
     expect(find.byKey(const ValueKey('similar-loading-grid')), findsOneWidget);
-    expect(find.byType(Shimmer), findsOneWidget);
-    await tester.pumpAndSettle();
-    expect(tester.binding.hasScheduledFrame, isFalse);
+    expect(find.byType(ShimmerSweep), findsOneWidget);
+    expect(tester.binding.transientCallbackCount, 1);
   });
 
-  testWidgets('a loading grid is accessible and stops ticking', (tester) async {
+  testWidgets('a loading grid is accessible and repaints without the section', (
+    tester,
+  ) async {
     await tester.binding.setSurfaceSize(const Size(390, 920));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     final semantics = tester.ensureSemantics();
     final visited = <int>[];
     try {
       await tester.pumpWidget(loadingRail(visited));
-      await tester.pumpAndSettle();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
       expect(visited, <int>[detailsExtraSimilarTabIndex]);
       expect(find.bySemanticsLabel('جارٍ التحميل...'), findsOneWidget);
     } finally {
       semantics.dispose();
     }
-    await tester.pumpAndSettle();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
     expect(find.byType(CircularProgressIndicator), findsNothing);
     for (var index = 0; index < 6; index++) {
       final card = find.byKey(ValueKey('similar-loading-$index'));
@@ -2186,7 +2196,7 @@ void main() {
     } finally {
       debugOnProfilePaint = previous;
     }
-    expect(tester.binding.hasScheduledFrame, isFalse);
+    expect(tester.binding.transientCallbackCount, 1);
     expect(painted, isNot(contains(section)));
   });
 
@@ -2216,7 +2226,7 @@ void main() {
         find.byKey(const ValueKey('similar-loading-grid')),
         findsOneWidget,
       );
-      expect(find.byType(Shimmer), findsOneWidget);
+      expect(find.byType(ShimmerSweep), findsOneWidget);
 
       final verticalScrollable = find.byWidgetPredicate((widget) {
         return widget is Scrollable &&
@@ -2224,7 +2234,7 @@ void main() {
       });
       await tester.drag(verticalScrollable.first, const Offset(0, 1600));
       await tester.pump();
-      expect(find.byType(Shimmer), findsNothing);
+      expect(find.byType(ShimmerSweep), findsNothing);
       await tester.ensureVisible(find.byType(DetailsExtraTabs));
       await tester.pump();
       await tester.pump();
@@ -2283,9 +2293,11 @@ void main() {
       addTearDown(tester.view.reset);
       final visited = <int>[];
       await tester.pumpWidget(loadingRail(visited));
-      await tester.pumpAndSettle();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
       await tester.tap(find.text(animeWitcherCharactersTabLabel));
-      await tester.pumpAndSettle();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
       final main = find.byKey(const ValueKey('characters-loading-main'));
       final supporting = find.byKey(
         const ValueKey('characters-loading-supporting'),
@@ -2303,7 +2315,8 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 120));
       expect(tester.takeException(), isNull);
-      await tester.pumpAndSettle();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
       expect(
         find.byKey(const ValueKey('related-loading-grid')),
         findsOneWidget,
