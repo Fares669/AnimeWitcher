@@ -268,6 +268,7 @@ class PlaybackLauncher {
         episode: hintEpisode,
         launch: launch,
         includeDownloadedEpisodes: true,
+        missedResumeDownloadKey: localFile == null ? savedUrl : null,
       );
       return;
     }
@@ -601,6 +602,7 @@ class PlaybackLauncher {
     StreamResult? preselectedSource,
     required _PlaybackLaunch launch,
     bool includeDownloadedEpisodes = false,
+    String? missedResumeDownloadKey,
   }) async {
     final item = detailedItem ?? baseItem;
     final isWitanimeItem = item.provider == WitanimeProvider.id;
@@ -616,8 +618,15 @@ class PlaybackLauncher {
     final canonicalProgressUrl = resolvedEpisodeUrl.isNotEmpty
         ? resolvedEpisodeUrl
         : url;
+    // The resume preflight already checked this unit for this exact work and
+    // provider. Reuse its miss only within this launch, never for a new key.
+    final repeatsResumeMiss =
+        missedResumeDownloadKey != null &&
+        identical(item, baseItem) &&
+        missedResumeDownloadKey ==
+            (resolvedEpisode == null ? item.url.trim() : resolvedEpisodeUrl);
     String? downloadedPath;
-    if (!AppUtils.isLocalFile(url)) {
+    if (!AppUtils.isLocalFile(url) && !repeatsResumeMiss) {
       downloadedPath = (await launch.wait(
         () => _ref
             .read(downloadedFilesProvider.notifier)

@@ -52,6 +52,8 @@ class _History extends WatchHistory {
   _History(this.pending);
   final Future<void> pending;
   int calls = 0;
+  final opened = <(String?, int?, int?)>[];
+
   @override
   List<HistoryItem> build() => const [];
   @override
@@ -66,6 +68,7 @@ class _History extends WatchHistory {
     String? episodePosterUrl,
   }) {
     calls++;
+    opened.add((lastEpisodeUrl, season, episode));
     return pending;
   }
 }
@@ -107,6 +110,56 @@ class _Files extends DownloadedFiles {
   }) {
     return resolveFile(item, episode: episode);
   }
+}
+
+class _ResumeArchive extends Fake implements LogicalDownloadStoreV2 {
+  final store = InMemoryLogicalDownloadStoreV2();
+  Future<List<LogicalDownloadRecordV2>> Function(int read)? onRead;
+  int reads = 0;
+
+  @override
+  Future<List<LogicalDownloadRecordV2>> all() {
+    final read = ++reads;
+    return onRead?.call(read) ?? store.all();
+  }
+}
+
+Future<File> _saveResumeRecord(
+  WidgetTester tester,
+  _ResumeArchive archive,
+  MultimediaItem item,
+  Episode episode,
+) async {
+  final saved = await tester.runAsync(() async {
+    final root = await Directory.systemTemp.createTemp('aw-resume-preflight-');
+    addTearDown(() => root.delete(recursive: true));
+    const bytes = [0, 0, 0, 12, 102, 116, 121, 112, 105, 115, 111, 109];
+    final file = await File('${root.path}/episode.mp4').writeAsBytes(bytes);
+    final id = logicalDownloadIdFor(
+      animeId: item.url,
+      episodeKey: episode.url,
+      variantKey: 'fixture',
+    );
+    await archive.store.put(
+      LogicalDownloadRecordV2(
+        schemaVersion: kLogicalDownloadSchemaVersionV2,
+        logicalId: id,
+        mediaId: item.url,
+        unitKey: episode.url,
+        variantKey: 'fixture',
+        generation: 1,
+        taskId: taskIdForGeneration(id, 1),
+        intent: DownloadUserIntent.active,
+        destinationPath: file.path,
+        sourceDescriptor: {'providerId': item.provider},
+        updatedAtMillis: 1,
+        expectedBytes: bytes.length,
+        completedAtMillis: 1,
+      ),
+    );
+    return file;
+  });
+  return saved!;
 }
 
 class _PlayerPushes extends NavigatorObserver {
@@ -196,6 +249,9 @@ class _Extensions extends ExtensionManager {
 class _Provider extends AnimeWitcherProvider {
   final sources = Completer<List<StreamResult>>();
   final catalog = Completer<List<Episode>>();
+  final catalogRequests = <String>[];
+  final sourceRequests = <String>[];
+
   @override
   String get packageName => 'test.playback';
   @override
@@ -218,9 +274,16 @@ class _Provider extends AnimeWitcherProvider {
   @override
   Future<MultimediaItem> getDetails(String url) async => _item;
   @override
-  Future<List<Episode>> getEpisodes(String url) => catalog.future;
+  Future<List<Episode>> getEpisodes(String url) {
+    catalogRequests.add(url);
+    return catalog.future;
+  }
+
   @override
-  Future<List<StreamResult>> loadStreamSources(String url) => sources.future;
+  Future<List<StreamResult>> loadStreamSources(String url) {
+    sourceRequests.add(url);
+    return sources.future;
+  }
   @override
   Future<List<StreamResult>> loadStreams(String url) async => const [];
 }
@@ -1077,6 +1140,175 @@ void main() {
       },
     );
   }
+
+  testWidgets(
+    'Continue Watching opens after one normalized same-key archive miss',
+    (t) async {
+      final provider = _Provider();
+      final episode = _episode(7).copyWith(season: 2);
+      final item = _item.copyWith(
+        contentType: MultimediaContentType.anime,
+        provider: provider.packageName,
+        episodes: [episode.copyWith(url: 'episode://season-1/7', season: 1), episode],
+      );
+      final bookmark = HistoryItem(
+        item: item,
+        timestamp: 1,
+        position: 42000,
+        duration: 1200000,
+        lastEpisodeUrl: '  ${episode.url}  ',
+        season: episode.season,
+        episode: episode.episode,
+      );
+      final first = Completer<List<LogicalDownloadRecordV2>>();
+      final duplicate = Completer<List<LogicalDownloadRecordV2>>();
+      final archive = _ResumeArchive();
+      final app = _Harness(
+        provider: provider,
+        archiveStore: archive,
+        home: Align(
+          alignment: Alignment.topCenter,
+          child: SizedBox(
+            height: 160,
+            child: ContinueWatchingCard(historyItem: bookmark),
+          ),
+        ),
+      );
+      await app.mount(t);
+      final card = find.byType(ContinueWatchingCard);
+      final original = t.element(card);
+      final baseline = archive.reads;
+      archive.onRead = (read) => switch (read - baseline) {
+        1 => first.future,
+        2 => duplicate.future,
+        _ => archive.store.all(),
+      };
+      try {
+        await t.tap(card);
+        await t.pump();
+        expect(archive.reads - baseline, 1);
+        expect(app.pushes.count, 0);
+        await t.tap(card);
+        await t.pump();
+        expect(archive.reads - baseline, 1);
+
+        first.complete(const []);
+        await t.pump();
+        await t.pump(const Duration(milliseconds: 650));
+        debugPrint(
+          'RESUME_PREFLIGHT C31 reads=${archive.reads - baseline} '
+          'held=${!duplicate.isCompleted} pushes=${app.pushes.count}',
+        );
+        expect(duplicate.isCompleted, isFalse);
+        expect(
+          app.pushes.count,
+          1,
+          reason: 'One completed negative lookup should not wait for a repeat',
+        );
+        expect(archive.reads - baseline, 1);
+        expect(app.opened?.episode, same(episode));
+        expect(app.opened?.videoUrl, episode.url);
+        expect(app.opened?.progressUrl, episode.url);
+        expect(app.opened?.autoSelectEpisodeSource, isTrue);
+        final expectedOpen = (episode.url, 2, 7);
+        expect(app.watchHistory.opened, [expectedOpen]);
+
+        app.router.pop();
+        await t.pumpAndSettle();
+        expect(card.hitTestable(), findsOneWidget);
+        expect(t.element(card), same(original));
+        expect(t.widget<ContinueWatchingCard>(card).historyItem.position, 42000);
+
+        // A failed read is not a cache miss. This user action still produces
+        // an error without launching or silently falling back to the network.
+        archive.onRead = (_) => Future.error(StateError('archive unavailable'));
+        final beforeError = archive.reads;
+        await t.tap(card);
+        await t.pumpAndSettle();
+        expect(archive.reads - beforeError, 1);
+        expect(app.pushes.count, 1);
+        expect(app.notifications.messages, [
+          'تعذّر استئناف المشاهدة. حاول مرة أخرى.',
+        ]);
+        expect(app.watchHistory.opened, [expectedOpen]);
+
+        // A true later tap must revalidate the now present exact local file,
+        // not inherit the previous launch's miss or its failed-read result.
+        archive.onRead = null;
+        final localFile = await _saveResumeRecord(t, archive, item, episode);
+        final beforeRetry = archive.reads;
+        await t.tap(card);
+        await pumpUntil(t, () => app.pushes.count == 2, 'verified local resume');
+        expect(archive.reads - beforeRetry, 1);
+        expect(Uri.parse(app.opened!.videoUrl).toFilePath(), localFile.path);
+        expect(app.opened?.progressUrl, episode.url);
+        expect(app.opened?.episode, same(episode));
+        expect(app.opened?.autoSelectEpisodeSource, isFalse);
+        expect(app.watchHistory.opened, [expectedOpen, expectedOpen]);
+        expect(provider.catalogRequests, isEmpty);
+        expect(provider.sourceRequests, isEmpty);
+        app.router.pop();
+        await t.pumpAndSettle();
+      } finally {
+        if (!first.isCompleted) first.complete(const []);
+        if (!duplicate.isCompleted) duplicate.complete(const []);
+        await t.pump();
+        await app.dispose(t);
+      }
+    },
+  );
+
+  testWidgets(
+    'Continue Watching still probes a catalogue key mapped from a legacy bookmark',
+    (t) async {
+      final provider = _Provider();
+      final episode = _episode(7).copyWith(season: 2);
+      provider.catalog.complete([episode.copyWith(season: 1), episode]);
+      final item = _item.copyWith(
+        contentType: MultimediaContentType.anime,
+        provider: provider.packageName,
+      );
+      final archive = _ResumeArchive();
+      final localFile = await _saveResumeRecord(t, archive, item, episode);
+      final app = _Harness(
+        provider: provider,
+        archiveStore: archive,
+        home: Align(
+          alignment: Alignment.topCenter,
+          child: SizedBox(
+            height: 160,
+            child: ContinueWatchingCard(
+              historyItem: HistoryItem(
+                item: item,
+                timestamp: 1,
+                position: 42000,
+                duration: 1200000,
+                lastEpisodeUrl: '  ',
+                season: 2,
+                episode: 7,
+              ),
+            ),
+          ),
+        ),
+      );
+      try {
+        await app.mount(t);
+        final baseline = archive.reads;
+        await t.tap(find.byType(ContinueWatchingCard));
+        await pumpUntil(t, () => app.pushes.count == 1, 'mapped local resume');
+        expect(provider.catalogRequests, [item.url]);
+        expect(archive.reads - baseline, 1);
+        expect(Uri.parse(app.opened!.videoUrl).toFilePath(), localFile.path);
+        expect(app.opened?.progressUrl, episode.url);
+        expect(app.opened?.episode, same(episode));
+        expect(provider.sourceRequests, isEmpty);
+        app.router.pop();
+        await t.pumpAndSettle();
+      } finally {
+        await app.dispose(t);
+      }
+    },
+  );
 
   testWidgets(
     'Continue Watching card opens the same saved episode list as Downloads',
