@@ -179,6 +179,52 @@ class _BusyAccount extends _Account {
   }
 }
 
+class _DeleteRaceAccount extends _Account {
+  _DeleteRaceAccount(super.store);
+
+  final settleDelete = Completer<void>();
+  final settleRead = Completer<void>();
+  final deleteRequests = <String>[];
+  final deleted = <String>{};
+  AnimeWitcherCommentPage? sortedSnapshot;
+
+  @override
+  Future<AnimeWitcherCommentPage> _page(
+    bool reviews,
+    AnimeWitcherCommentSort sort,
+    FirestoreDocument? cursor,
+    int limit,
+  ) async {
+    requests.add((reviews, sort, cursor?.id, limit));
+    if (sort == _newest && cursor == null) {
+      return _Account.page(reviews, 0, 5, null);
+    }
+    if (sort == _oldest && cursor == null && sortedSnapshot == null) {
+      final page = _Account.page(reviews, 0, 5, _n);
+      // The response contains the snapshot captured before delete commits,
+      // not a re-read of this fake store when the response is released.
+      final captured = sortedSnapshot = AnimeWitcherCommentPage(
+        items: page.items.where((row) => !deleted.contains(row.path)).toList(),
+        cursor: page.cursor,
+        hasMore: page.hasMore,
+      );
+      await settleRead.future;
+      return captured;
+    }
+    if (sort == _oldest && cursor?.id == _n.id) {
+      return _Account.page(reviews, 10, 14, null);
+    }
+    throw StateError('Unexpected fixture sort or cursor');
+  }
+
+  @override
+  Future<void> deleteOwnComment(AnimeWitcherComment comment) async {
+    deleteRequests.add(comment.path);
+    await settleDelete.future;
+    deleted.add(comment.path);
+  }
+}
+
 String _label(int index) => 'نص الاختبار $index';
 Finder _list() => find.descendant(of: _mine, matching: find.byType(ListView));
 Finder _scroll() =>
@@ -319,6 +365,118 @@ Future<void> _edit(
 }
 
 void main() {
+  for (final deleteFirst in [true, false]) {
+    final order = deleteFirst ? 'delete then stale sort' : 'sort then delete';
+    testWidgets(
+      'My Comments mutation race: $order',
+      (t) async {
+        final store = MemoryStorageService();
+        final service = _DeleteRaceAccount(store);
+        const initialRead = (false, _newest, null, 20);
+        const sortRead = (false, _oldest, null, 20);
+        const target = 'anime_list/fixture/comments/row-0';
+        try {
+          await _openFromSettings(
+            t,
+            service,
+            store,
+            NotificationService(),
+            false,
+          );
+          expect(_row(1), findsOneWidget);
+          expect(service.requests, [initialRead]);
+          final manage = _manage(_label(0), 'إدارة التعليق').hitTestable();
+          Future<Finder> openDelete() async {
+            await t.tap(manage);
+            await t.pumpAndSettle();
+            await t.tap(find.text('حذف').hitTestable());
+            await _paint(t);
+            return find.byType(AlertDialog);
+          }
+
+          final cancelled = await openDelete();
+          await t.tap(
+            find
+                .descendant(of: cancelled, matching: find.text('إلغاء'))
+                .hitTestable(),
+          );
+          await _paint(t);
+          expect(service.deleteRequests, isEmpty);
+          expect(_row(0), findsOneWidget);
+
+          final confirmed = await openDelete();
+          await t.tap(
+            find
+                .descendant(of: confirmed, matching: find.text('حذف'))
+                .hitTestable(),
+          );
+          await _paint(t);
+          expect(service.deleteRequests, [target]);
+          expect(service.deleted, isEmpty);
+          expect(find.byType(LinearProgressIndicator), findsOneWidget);
+
+          await t.tap(find.byKey(kMyCommentsSortButtonKey).hitTestable());
+          await _paint(t);
+          await t.tap(find.text('الأقدم').hitTestable().first);
+          await _paint(t);
+          expect(service.requests, [initialRead, sortRead]);
+          expect(service.sortedSnapshot!.items.first.path, target);
+          expect(find.byType(CommentListSkeleton), findsOneWidget);
+
+          if (deleteFirst) {
+            service.settleDelete.complete();
+            await _paint(t);
+            expect(service.deleted, {target});
+            expect(find.byType(CommentListSkeleton), findsOneWidget);
+          }
+          service.settleRead.complete();
+          await _paint(t);
+          if (!deleteFirst) {
+            final busyRow = find.text(_label(0));
+            expect(busyRow, findsOneWidget);
+            expect(t.getRect(_list()).overlaps(t.getRect(busyRow)), isTrue);
+            expect(find.byType(LinearProgressIndicator), findsOneWidget);
+            service.settleDelete.complete();
+            await _paint(t);
+          }
+
+          expect(service.deleted, {target});
+          expect(service.deleteRequests, [target]);
+          expect(
+            find.text(_label(0)),
+            findsNothing,
+            reason: 'A read captured before deletion must not resurrect the deleted row.',
+          );
+          expect(_row(1), findsOneWidget);
+          expect(service.requests, [initialRead, sortRead]);
+          expect(find.byType(CommentListSkeleton), findsNothing);
+
+          for (var step = 0; step < 12; step++) {
+            final position = _position(t);
+            if (position.extentAfter <= 1) break;
+            position.jumpTo(position.maxScrollExtent);
+            await _paint(t);
+          }
+          expect(service.requests, [
+            initialRead,
+            sortRead,
+            (false, _oldest, _n.id, 20),
+          ]);
+          expect(_row(13), findsOneWidget);
+          expect(service.deleteRequests, [target]);
+          expect(t.takeException(), isNull);
+        } finally {
+          await t.pumpWidget(const SizedBox.shrink());
+          if (!service.settleRead.isCompleted) service.settleRead.complete();
+          if (!service.settleDelete.isCompleted)
+            service.settleDelete.complete();
+          await t.pump();
+        }
+      },
+      skip: !AnimeWitcherAccountConfig.firebaseConfigured,
+      variant: TargetPlatformVariant.only(TargetPlatform.android),
+    );
+  }
   for (final (label, reviews) in [
     ('My Comments', false),
     ('My Reviews', true),

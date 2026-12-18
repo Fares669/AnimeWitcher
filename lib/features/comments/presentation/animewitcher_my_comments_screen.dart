@@ -50,6 +50,8 @@ class _AnimeWitcherMyCommentsScreenState
 
   CommentPager _pager = CommentPager();
   AnimeWitcherCommentSort _sort = AnimeWitcherCommentSort.newest;
+  Future<bool>? _activePageRead;
+  Set<String>? _deletedDuringPageRead;
 
   String get _editDialogTitle => _isReviews
       ? appText(context, english: 'Edit review', arabic: 'تعديل المراجعة')
@@ -86,6 +88,7 @@ class _AnimeWitcherMyCommentsScreenState
 
   @override
   void dispose() {
+    _clearPageRead();
     _scrollController
       ..removeListener(_onScroll)
       ..dispose();
@@ -108,10 +111,7 @@ class _AnimeWitcherMyCommentsScreenState
     if (!mounted) return;
     final pager = _pager;
     final future = pager.loadInitial(_fetchPage);
-    setState(() {});
-    if (await future && _currentPager(pager)) {
-      setState(() {});
-    }
+    await _publishPageRead(pager, future);
   }
 
   Future<void> _loadMore() async {
@@ -127,10 +127,33 @@ class _AnimeWitcherMyCommentsScreenState
         }
       },
     );
+    await _publishPageRead(pager, future);
+  }
+
+  Future<void> _publishPageRead(CommentPager pager, Future<bool> read) async {
+    _activePageRead = read;
+    _deletedDuringPageRead = null;
     setState(() {});
-    if (await future && _currentPager(pager)) {
-      setState(() {});
-    }
+    final applied = await read;
+    if (!identical(_activePageRead, read)) return;
+    final deleted = _deletedDuringPageRead;
+    _clearPageRead();
+    if (!applied || !_currentPager(pager)) return;
+
+    // A held response can predate a deletion that has already succeeded.
+    // Reconcile that read before showing it without discarding its cursor.
+    setState(() {
+      if (deleted != null) {
+        for (final path in deleted) {
+          pager.removePath(path);
+        }
+      }
+    });
+  }
+
+  void _clearPageRead() {
+    _activePageRead = null;
+    _deletedDuringPageRead = null;
   }
 
   Future<void> _changeSort(String value) async {
@@ -213,7 +236,10 @@ class _AnimeWitcherMyCommentsScreenState
           .deleteOwnComment(comment);
       if (!_currentPager(pager)) return;
       setState(() {
-        _pager.removePath(comment.path);
+        pager.removePath(comment.path);
+        if (_activePageRead != null) {
+          (_deletedDuringPageRead ??= <String>{}).add(comment.path);
+        }
       });
       showCommentMessage(
         appText(
@@ -326,6 +352,7 @@ class _AnimeWitcherMyCommentsScreenState
       (previous, next) {
         if (previous == next) return;
         _pager = CommentPager();
+        _clearPageRead();
         _busyComments.clear();
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (mounted) _loadInitial();
