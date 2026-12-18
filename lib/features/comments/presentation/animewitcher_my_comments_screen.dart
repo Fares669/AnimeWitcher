@@ -28,6 +28,12 @@ import '../../../core/utils/avatar_image.dart';
 const Key kMyCommentsSortButtonKey = kAnimeWitcherCommentSortControlKey;
 const Key kMyCommentsTitleKey = Key('my-comments-title');
 
+typedef _ConfirmedCommentFields = ({
+  String? text,
+  bool? spoiler,
+  bool? repliesClosed,
+});
+
 class AnimeWitcherMyCommentsScreen extends ConsumerStatefulWidget {
   const AnimeWitcherMyCommentsScreen({super.key, this.isReviews = false});
 
@@ -52,6 +58,7 @@ class _AnimeWitcherMyCommentsScreenState
   AnimeWitcherCommentSort _sort = AnimeWitcherCommentSort.newest;
   Future<bool>? _activePageRead;
   Set<String>? _deletedDuringPageRead;
+  Map<String, _ConfirmedCommentFields>? _updatedDuringPageRead;
 
   String get _editDialogTitle => _isReviews
       ? appText(context, english: 'Edit review', arabic: 'تعديل المراجعة')
@@ -131,21 +138,27 @@ class _AnimeWitcherMyCommentsScreenState
   }
 
   Future<void> _publishPageRead(CommentPager pager, Future<bool> read) async {
+    _clearPageRead();
     _activePageRead = read;
-    _deletedDuringPageRead = null;
     setState(() {});
     final applied = await read;
     if (!identical(_activePageRead, read)) return;
     final deleted = _deletedDuringPageRead;
+    final updated = _updatedDuringPageRead;
     _clearPageRead();
     if (!applied || !_currentPager(pager)) return;
 
-    // A held response can predate a deletion that has already succeeded.
-    // Reconcile that read before showing it without discarding its cursor.
+    // A held response can predate an already confirmed write. Reconcile
+    // matching rows before painting, keeping the page's order and cursor.
     setState(() {
       if (deleted != null) {
         for (final path in deleted) {
           pager.removePath(path);
+        }
+      }
+      if (updated != null) {
+        for (final entry in updated.entries) {
+          _patchCommentFields(pager, entry.key, entry.value);
         }
       }
     });
@@ -154,6 +167,7 @@ class _AnimeWitcherMyCommentsScreenState
   void _clearPageRead() {
     _activePageRead = null;
     _deletedDuringPageRead = null;
+    _updatedDuringPageRead = null;
   }
 
   Future<void> _changeSort(String value) async {
@@ -202,7 +216,11 @@ class _AnimeWitcherMyCommentsScreenState
           .read(animeWitcherAccountServiceProvider)
           .updateOwnComment(comment, draft.text, spoiler: draft.spoiler);
       if (!_currentPager(pager)) return;
-      _replaceComment(updated);
+      _commitCommentFields(
+        updated.path,
+        text: updated.text,
+        spoiler: comment.isReview ? null : updated.spoiler,
+      );
       showCommentMessage(_editedMessage);
     } catch (error) {
       if (_currentPager(pager))
@@ -281,7 +299,7 @@ class _AnimeWitcherMyCommentsScreenState
           .read(animeWitcherAccountServiceProvider)
           .closeOwnCommentReplies(comment);
       if (!_currentPager(pager)) return;
-      _replaceComment(updated);
+      _commitCommentFields(updated.path, repliesClosed: updated.repliesClosed);
       showCommentMessage(
         appText(
           context,
@@ -317,10 +335,48 @@ class _AnimeWitcherMyCommentsScreenState
     ).push<void>(context);
   }
 
-  void _replaceComment(AnimeWitcherComment updated) {
-    final index = _pager.items.indexWhere((item) => item.path == updated.path);
+  void _commitCommentFields(
+    String path, {
+    String? text,
+    bool? spoiler,
+    bool? repliesClosed,
+  }) {
+    setState(() {
+      _patchCommentFields(_pager, path, (
+        text: text,
+        spoiler: spoiler,
+        repliesClosed: repliesClosed,
+      ));
+      if (_activePageRead == null) return;
+      // A newer read started after this write does not need this overlay.
+      final changes = _updatedDuringPageRead ??= {};
+      final previous = changes[path];
+      changes[path] = (
+        text: text ?? previous?.text,
+        spoiler: spoiler ?? previous?.spoiler,
+        repliesClosed: repliesClosed ?? previous?.repliesClosed,
+      );
+    });
+  }
+
+  void _patchCommentFields(
+    CommentPager pager,
+    String path,
+    _ConfirmedCommentFields fields,
+  ) {
+    final items = pager.items;
+    final index = items.indexWhere((item) => item.path == path);
     if (index < 0) return;
-    setState(() => _pager.replaceAt(index, updated));
+    // The mutation result otherwise carries the old action row. Keep the
+    // current page's counters, ownership and other unchanged fields.
+    pager.replaceAt(
+      index,
+      items[index].copyWith(
+        text: fields.text,
+        spoiler: fields.spoiler,
+        repliesClosed: fields.repliesClosed,
+      ),
+    );
   }
 
   bool _beginCommentUpdate(CommentPager pager, String path) {

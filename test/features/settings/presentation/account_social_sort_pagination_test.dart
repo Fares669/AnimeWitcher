@@ -225,6 +225,88 @@ class _DeleteRaceAccount extends _Account {
   }
 }
 
+class _UpdateRaceAccount extends _Account {
+  _UpdateRaceAccount(super.store, {required this.omitTarget});
+
+  final bool omitTarget;
+  final settleWrite = Completer<void>();
+  final settleRead = Completer<void>();
+  final writes = <(String path, String? text, bool? spoiler, bool? closed)>[];
+  bool writeCommitted = false;
+  AnimeWitcherCommentPage? sortedSnapshot;
+
+  AnimeWitcherComment _row(bool reviews, int index, {bool fresh = false}) =>
+      AnimeWitcherComment(
+        id: 'shared',
+        path: _BusyAccount.path(reviews, index),
+        text: _label(index),
+        userId: 'offline-reader',
+        userName: 'قارئ',
+        likes: index == 0 && fresh ? 17 : 1,
+        replies: index == 0 && fresh ? 19 : 2,
+        spoiler: false,
+      );
+
+  @override
+  Future<AnimeWitcherCommentPage> _page(
+    bool reviews,
+    AnimeWitcherCommentSort sort,
+    FirestoreDocument? cursor,
+    int limit,
+  ) async {
+    requests.add((reviews, sort, cursor?.id, limit));
+    if (sort == _newest && cursor == null) {
+      return AnimeWitcherCommentPage(
+        items: [for (var index = 0; index < 5; index++) _row(reviews, index)],
+        cursor: null,
+        hasMore: false,
+      );
+    }
+    if (sort == _oldest && cursor == null && sortedSnapshot == null) {
+      // Capture the pre-write text/replies setting but current unrelated
+      // counters, with a different order than the original displayed page.
+      final captured = sortedSnapshot = AnimeWitcherCommentPage(
+        items: [
+          _row(reviews, 1),
+          if (!omitTarget) _row(reviews, 0, fresh: true),
+          for (var index = 2; index < 5; index++) _row(reviews, index),
+        ],
+        cursor: _n,
+        hasMore: true,
+      );
+      await settleRead.future;
+      return captured;
+    }
+    if (sort == _oldest && cursor?.id == _n.id) {
+      return _Account.page(reviews, 10, 14, null);
+    }
+    throw StateError('Unexpected fixture sort or cursor');
+  }
+
+  @override
+  Future<AnimeWitcherComment> updateOwnComment(
+    AnimeWitcherComment comment,
+    String rawText, {
+    required bool spoiler,
+  }) async {
+    writes.add((comment.path, rawText, spoiler, null));
+    await settleWrite.future;
+    writeCommitted = true;
+    // Like production, this is the original action row plus edited fields.
+    return comment.copyWith(text: rawText, spoiler: spoiler);
+  }
+
+  @override
+  Future<AnimeWitcherComment> closeOwnCommentReplies(
+    AnimeWitcherComment comment,
+  ) async {
+    writes.add((comment.path, null, null, true));
+    await settleWrite.future;
+    writeCommitted = true;
+    return comment.copyWith(repliesClosed: true);
+  }
+}
+
 String _label(int index) => 'نص الاختبار $index';
 Finder _list() => find.descendant(of: _mine, matching: find.byType(ListView));
 Finder _scroll() =>
@@ -365,6 +447,170 @@ Future<void> _edit(
 }
 
 void main() {
+  for (final (reviews, writeFirst, omitTarget) in [
+    (false, true, false),
+    (false, false, false),
+    (true, true, false),
+    (true, false, false),
+    (false, true, true),
+  ]) {
+    final mutation = reviews ? 'review close replies' : 'comment edit';
+    final order = omitTarget
+        ? 'omitted target'
+        : writeFirst
+        ? 'write then stale sort'
+        : 'sort then write';
+    testWidgets('My personal update race: $mutation / $order', (t) async {
+      final store = MemoryStorageService();
+      final service = _UpdateRaceAccount(store, omitTarget: omitTarget);
+      final limit = reviews ? kAnimeWitcherReviewsPageSize : 20;
+      final initialRead = (reviews, _newest, null, limit);
+      final sortRead = (reviews, _oldest, null, limit);
+      final target = _BusyAccount.path(reviews, 0);
+      const changed = 'نص التعليق بعد التعديل';
+      final expectedWrite = reviews
+          ? (target, null, null, true)
+          : (target, changed, true, null);
+      try {
+        await _openFromSettings(
+          t,
+          service,
+          store,
+          NotificationService(),
+          reviews,
+        );
+        expect(_row(1), findsOneWidget);
+        expect(service.requests, [initialRead]);
+        await t.tap(_manage(_label(0), 'إدارة التعليق').hitTestable());
+        await _paint(t);
+        await t.tap(find.text(reviews ? 'منع الردود' : 'تعديل').hitTestable());
+        await _paint(t);
+        final dialog = find.byType(AlertDialog);
+        expect(dialog, findsOneWidget);
+        if (reviews) {
+          expect(find.text('منع الردود؟'), findsOneWidget);
+        } else {
+          expect(find.text('تعديل التعليق'), findsOneWidget);
+          final field = find.descendant(
+            of: dialog,
+            matching: find.byType(TextField),
+          );
+          expect(t.widget<TextField>(field).controller!.text, _label(0));
+          await t.enterText(field, changed);
+          final spoiler = find.widgetWithText(
+            CheckboxListTile,
+            'يحتوي على حرق',
+          );
+          await Scrollable.ensureVisible(t.element(spoiler));
+          await _paint(t);
+          await t.tap(spoiler.hitTestable());
+          await t.pump();
+        }
+        await t.tap(
+          find
+              .descendant(
+                of: dialog,
+                matching: find.text(reviews ? 'منع' : 'حفظ'),
+              )
+              .hitTestable(),
+        );
+        await _paint(t);
+        expect(dialog, findsNothing);
+        expect(service.writes, [expectedWrite]);
+        expect(service.writeCommitted, isFalse);
+        expect(find.byType(LinearProgressIndicator), findsOneWidget);
+
+        await t.tap(find.byKey(kMyCommentsSortButtonKey).hitTestable());
+        await _paint(t);
+        await t.tap(find.text('الأقدم').hitTestable().first);
+        await _paint(t);
+        expect(service.requests, [initialRead, sortRead]);
+        final snapshot = service.sortedSnapshot!;
+        expect(snapshot.items.first.path, _BusyAccount.path(reviews, 1));
+        expect(
+          snapshot.items.where((row) => row.path == target),
+          hasLength(omitTarget ? 0 : 1),
+        );
+        expect(find.byType(CommentListSkeleton), findsOneWidget);
+
+        if (writeFirst) {
+          service.settleWrite.complete();
+          await _paint(t);
+          expect(service.writeCommitted, isTrue);
+          expect(find.byType(CommentListSkeleton), findsOneWidget);
+        }
+        service.settleRead.complete();
+        await _paint(t);
+        if (!writeFirst) {
+          final busyRow = find.text(_label(0));
+          expect(busyRow, findsOneWidget);
+          expect(t.getRect(_list()).overlaps(t.getRect(busyRow)), isTrue);
+          expect(find.byType(LinearProgressIndicator), findsOneWidget);
+          service.settleWrite.complete();
+          await _paint(t);
+        }
+
+        expect(service.writeCommitted, isTrue);
+        expect(service.writes, [expectedWrite]);
+        expect(service.requests, [initialRead, sortRead]);
+        expect(find.byType(CommentListSkeleton), findsNothing);
+        expect(_row(1), findsOneWidget);
+        expect(
+          find.text(_label(0)),
+          omitTarget || !reviews ? findsNothing : findsOneWidget,
+        );
+        expect(
+          find.text(changed),
+          !omitTarget && !reviews ? findsOneWidget : findsNothing,
+        );
+        if (!omitTarget) {
+          final body = reviews ? _label(0) : changed;
+          final card = _ownCard(body);
+          expect(
+            t.getTopLeft(_row(1)).dy,
+            lessThan(t.getTopLeft(find.text(body)).dy),
+          );
+          expect(
+            find.descendant(of: card, matching: find.text('17')),
+            findsOneWidget,
+          );
+          expect(
+            find.descendant(of: card, matching: find.text('19')),
+            findsOneWidget,
+          );
+          expect(
+            find.descendant(
+              of: card,
+              matching: find.text(reviews ? 'الردود متوقفة' : 'حرق'),
+            ),
+            findsOneWidget,
+            reason: 'The confirmed update must survive the old page response.',
+          );
+        }
+
+        for (var step = 0; step < 12; step++) {
+          final position = _position(t);
+          if (position.extentAfter <= 1) break;
+          position.jumpTo(position.maxScrollExtent);
+          await _paint(t);
+        }
+        expect(service.requests, [
+          initialRead,
+          sortRead,
+          (reviews, _oldest, _n.id, limit),
+        ]);
+        expect(_row(13), findsOneWidget);
+        expect(service.writes, [expectedWrite]);
+        expect(t.takeException(), isNull);
+      } finally {
+        await t.pumpWidget(const SizedBox.shrink());
+        if (!service.settleRead.isCompleted) service.settleRead.complete();
+        if (!service.settleWrite.isCompleted) service.settleWrite.complete();
+        await t.pump();
+      }
+    }, skip: !AnimeWitcherAccountConfig.firebaseConfigured);
+  }
+
   for (final deleteFirst in [true, false]) {
     final order = deleteFirst ? 'delete then stale sort' : 'sort then delete';
     testWidgets(
