@@ -12,6 +12,8 @@ import 'package:animewitcher/core/utils/artwork_quality.dart';
 import 'package:animewitcher/core/utils/episode_label.dart';
 import 'package:animewitcher/core/utils/image_fallbacks.dart';
 import 'package:animewitcher/core/utils/layout_constants.dart';
+import 'package:animewitcher/core/utils/localized_text.dart';
+import 'package:animewitcher/core/utils/media_display_labels.dart';
 import 'package:animewitcher/features/details/presentation/widgets/episode_action_chip.dart';
 import 'package:animewitcher/features/library/presentation/history_provider.dart'
     show watchHistoryProvider;
@@ -166,11 +168,17 @@ class _CompletedDownloadEpisodeCardState
     final history = episode.historyProgress(historyRepo, widget.item.item);
     final progress = history.progress;
 
-    final explicitWatchState = episodeWatchRepo == null ? null : episodeExplicitStateFor(
-      episodeWatchRepo, widget.item.item, episode,
-    );
+    final explicitWatchState = episodeWatchRepo == null
+        ? null
+        : episodeExplicitStateFor(episodeWatchRepo, widget.item.item, episode);
     final isWatched =
-        (episodeWatchRepo == null ? null : episodeIsWatchedFor(episodeWatchRepo, widget.item.item, episode)) ??
+        (episodeWatchRepo == null
+            ? null
+            : episodeIsWatchedFor(
+                episodeWatchRepo,
+                widget.item.item,
+                episode,
+              )) ??
         (history.duration > 0 && progress >= 0.90);
     return episode.watchPresentation(
       AppLocalizations.of(context)!,
@@ -184,9 +192,9 @@ class _CompletedDownloadEpisodeCardState
   HistoryItem? _historyItemForSeries() {
     try {
       ref.watch(watchHistoryProvider);
-      return ref.watch(historyRepositoryProvider).getWatchHistoryItem(
-        widget.item.item,
-      );
+      return ref
+          .watch(historyRepositoryProvider)
+          .getWatchHistoryItem(widget.item.item);
     } catch (_) {
       return null;
     }
@@ -200,11 +208,12 @@ class _CompletedDownloadEpisodeCardState
     final episodeTitle = episode == null ? '' : realEpisodeTitle(episode.name);
     final episodeNumberLabel = episode == null
         ? widget.item.item.title
-        : formatEpisodePrimaryLabel(
+        : localizedEpisodeLabel(
+            context,
             episode: episode.episode,
             isFinal: episode.isFinal,
             serverName: episode.serverName,
-          );
+          ).primary;
     final description = episode?.description?.trim() ?? '';
     final watchState = _watchPresentation(context, _historyItemForSeries());
     final normalCardColor = theme.colorScheme.surfaceContainerLow;
@@ -325,7 +334,11 @@ class _CompletedDownloadEpisodeCardState
                             )
                           : EpisodeActionChip(
                               size: kMinInteractiveDimension,
-                              tooltip: 'حذف الحلقة',
+                              tooltip: appText(
+                                context,
+                                english: 'Delete episode',
+                                arabic: 'حذف الحلقة',
+                              ),
                               icon: Icons.delete_outline_rounded,
                               color: theme.colorScheme.error,
                               onPressed: widget.onDelete,

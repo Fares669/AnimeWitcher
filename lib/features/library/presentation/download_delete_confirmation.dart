@@ -7,7 +7,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../l10n/generated/app_localizations.dart';
 import '../../../core/services/notification_service.dart';
-import '../../../core/utils/episode_label.dart';
+import '../../../core/utils/localized_text.dart';
+import '../../../core/utils/media_display_labels.dart';
 import 'downloads_provider.dart';
 
 Future<void> confirmAndRemoveDownload(
@@ -19,15 +20,16 @@ Future<void> confirmAndRemoveDownload(
 }) async {
   final l10n = AppLocalizations.of(context)!;
   final episode = item.episode;
-  final unit =
-      item.chapter?.displayName ??
-      (episode == null
-          ? null
-          : formatEpisodePrimaryLabel(
-              episode: episode.episode,
-              isFinal: episode.isFinal,
-              serverName: episode.serverName,
-            ));
+  final unit = item.chapter != null
+      ? localizedChapterLabel(context, item.chapter!)
+      : episode == null
+      ? null
+      : localizedEpisodeLabel(
+          context,
+          episode: episode.episode,
+          isFinal: episode.isFinal,
+          serverName: episode.serverName,
+        ).primary;
   final subject = [
     item.item.title.trim(),
     if (unit != null) unit.trim(),
@@ -42,14 +44,21 @@ Future<void> confirmAndRemoveDownload(
   );
   if (confirmed && context.mounted && (canRemove?.call() ?? true)) {
     final notifications = ref.read(notificationServiceProvider);
+    // An optimistic delete can unmount this row before it fails. The
+    // foreground tab still owns the feedback; don't read the row's locale
+    // after awaiting or suppress feedback because that row disappeared.
+    final english = appUsesEnglish(context);
     try {
       await ref.read(downloadsProvider.notifier).removeDownload(item);
     } catch (error) {
       if (canShowFailure?.call() ?? true) {
-        showDownloadActionError(
+        _showDownloadActionError(
           notifications,
           error,
-          fallbackMessage: 'تعذّر حذف التنزيل. حاول مرة أخرى.',
+          english: english,
+          fallbackMessage: english
+              ? 'Couldn’t delete the download. Try again.'
+              : 'تعذّر حذف التنزيل. حاول مرة أخرى.',
         );
       }
     }
@@ -77,15 +86,29 @@ Future<void> toggleDownloadPlayback(
 final _downloadReason = RegExp(
   r"^[A-Za-z0-9\u0621-\u065F\u0660-\u0669\u0670-\u06D3 ،؛؟,'!-]+[.]?$",
 );
+final _arabicDownloadReason = RegExp(r'[\u0621-\u06D3]');
 final _sensitiveDownloadField = RegExp(
   r'\b(?:token|bearer|cookie|secret|password|signature|authorization|apikey)\b',
   caseSensitive: false,
 );
 
 void showDownloadActionError(
+  BuildContext context,
   NotificationService notifications,
   Object error, {
-  String fallbackMessage = 'تعذّر التحكم في التنزيل. حاول مرة أخرى.',
+  String? fallbackMessage,
+}) => _showDownloadActionError(
+  notifications,
+  error,
+  english: appUsesEnglish(context),
+  fallbackMessage: fallbackMessage,
+);
+
+void _showDownloadActionError(
+  NotificationService notifications,
+  Object error, {
+  required bool english,
+  String? fallbackMessage,
 }) {
   final reason = error is StateError ? error.message.trim() : '';
   final readable =
@@ -93,5 +116,14 @@ void showDownloadActionError(
       reason.length <= 120 &&
       _downloadReason.hasMatch(reason) &&
       !_sensitiveDownloadField.hasMatch(reason);
-  notifications.showError(readable ? reason : fallbackMessage);
+  final useReason =
+      readable && (!english || !_arabicDownloadReason.hasMatch(reason));
+  notifications.showError(
+    useReason
+        ? reason
+        : fallbackMessage ??
+              (english
+                  ? 'Couldn’t update the download. Try again.'
+                  : 'تعذّر التحكم في التنزيل. حاول مرة أخرى.'),
+  );
 }

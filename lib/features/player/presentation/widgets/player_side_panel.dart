@@ -924,7 +924,11 @@ class _EpisodeRowState extends ConsumerState<_EpisodeRow> {
           .checkFile(widget.parentItem, episode: widget.episode);
     } catch (error) {
       if (mounted) {
-        showDownloadActionError(ref.read(notificationServiceProvider), error);
+        showDownloadActionError(
+          context,
+          ref.read(notificationServiceProvider),
+          error,
+        );
       }
     } finally {
       _deletingDownload = false;

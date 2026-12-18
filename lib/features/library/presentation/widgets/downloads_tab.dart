@@ -15,7 +15,9 @@ import 'package:animewitcher/shared/widgets/app_side_menu.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:animewitcher/core/utils/artwork_quality.dart';
 import 'package:animewitcher/core/utils/image_fallbacks.dart';
-import 'package:animewitcher/core/utils/episode_label.dart';
+
+import '../../../../core/utils/media_display_labels.dart';
+
 import 'package:animewitcher/core/utils/episode_order.dart';
 import 'package:animewitcher/core/providers/episode_sort_provider.dart';
 
@@ -368,7 +370,13 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
       if (action == 'delete') {
         final complete = await notifier.removeDownloads(items);
         if (!complete && canShowFeedback()) {
-          notifications.showError('لم يكتمل حذف التنزيلات. حاول مجددًا.');
+          notifications.showError(
+            appText(
+              context,
+              english: 'Some downloads could not be deleted. Try again.',
+              arabic: 'لم يكتمل حذف التنزيلات. حاول مجددًا.',
+            ),
+          );
         }
         if (mounted) {
           final latest = ref.read(downloadsProvider);
@@ -423,16 +431,30 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
       }
       if (unverified > 0 && canShowFeedback()) {
         notifications.showError(
-          'تعذّر التحقق من حالة $unverified من التنزيلات. افتح القائمة وحاول مجددًا.',
+          appText(
+            context,
+            english: unverified == 1
+                ? 'Couldn’t check 1 download. Open the list and try again.'
+                : 'Couldn’t check $unverified downloads. Open the list and try again.',
+            arabic:
+                'تعذّر التحقق من حالة $unverified من التنزيلات. افتح القائمة وحاول مجددًا.',
+          ),
         );
       } else if (failed > 0 && canShowFeedback()) {
         final failedAction = action == 'pause' ? 'إيقاف' : 'إكمال';
         notifications.showError(
-          'تعذّر $failedAction $failed من التنزيلات. حاول مجددًا من صف التنزيل.',
+          appText(
+            context,
+            english:
+                'Couldn’t ${action == 'pause' ? 'pause' : 'resume'} $failed ${failed == 1 ? 'download' : 'downloads'}. Try again from the download row.',
+            arabic:
+                'تعذّر $failedAction $failed من التنزيلات. حاول مجددًا من صف التنزيل.',
+          ),
         );
       }
     } catch (error) {
-      if (canShowFeedback()) showDownloadActionError(notifications, error);
+      if (canShowFeedback())
+        showDownloadActionError(context, notifications, error);
     }
   }
 
@@ -1160,7 +1182,9 @@ class _ArchiveDeleteGuard extends ValueNotifier<bool> {
 String _archiveGroupKey(DownloadItem item) {
   final mediaIdentity =
       downloadTmdbIdentity(item.item) ??
-      (item.item.url.trim().isNotEmpty ? item.item.url.trim() : item.item.title);
+      (item.item.url.trim().isNotEmpty
+          ? item.item.url.trim()
+          : item.item.title);
   final source = item.mediaKind == DownloadMediaKind.videoEpisode
       ? downloadProviderScopeV2(item.item.provider) ?? ''
       : '';
@@ -1875,9 +1899,14 @@ class _GroupedDownloadTileState extends ConsumerState<_GroupedDownloadTile> {
     } catch (error) {
       if (tab._tabIndex == 1 && tab._inForeground) {
         showDownloadActionError(
+          tab.context,
           notifications,
           error,
-          fallbackMessage: 'تعذّر حذف التنزيلات. حاول مرة أخرى.',
+          fallbackMessage: appText(
+            tab.context,
+            english: 'Couldn’t delete the downloads. Try again.',
+            arabic: 'تعذّر حذف التنزيلات. حاول مرة أخرى.',
+          ),
         );
       }
     } finally {
@@ -2344,19 +2373,23 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
 
     final episodeLabel = item.episode == null
         ? null
-        : formatEpisodeLabel(
+        : localizedEpisodeLabel(
+            context,
             episode: item.episode!.episode,
             title: item.episode!.name,
             isFinal: item.episode!.isFinal,
             serverName: item.episode!.serverName,
-          );
+          ).full;
     final isChapter = item.mediaKind == DownloadMediaKind.mangaChapter;
     final totalPages = progressData?.$5 ?? item.totalPages;
     final progress = isChapter && (totalPages ?? 0) <= 0
         ? null
         : visibleDownloadFraction(progressData?.$1 ?? -1) ??
               visibleDownloadFraction(item.progress);
-    final unitLabel = isChapter ? item.chapter?.displayName : episodeLabel;
+    final chapter = item.chapter;
+    final unitLabel = isChapter
+        ? (chapter == null ? null : localizedChapterLabel(context, chapter))
+        : episodeLabel;
 
     final poster = _posterFor(
       AppImageFallbacks.poster(item.item.posterUrl) ?? '',
@@ -2630,13 +2663,25 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
     } catch (error) {
       if (mounted && _canShowDownloadFeedback(context, origin)) {
         showDownloadActionError(
+          context,
           notifications,
           error,
           fallbackMessage: switch (status) {
-            TaskStatus.paused => 'تعذّر استئناف التنزيل. حاول مرة أخرى.',
-            TaskStatus.failed ||
-            TaskStatus.notFound => 'تعذّرت إعادة التنزيل. حاول مرة أخرى.',
-            _ => 'تعذّر إيقاف التنزيل مؤقتًا. حاول مرة أخرى.',
+            TaskStatus.paused => appText(
+              context,
+              english: 'Couldn’t resume the download. Try again.',
+              arabic: 'تعذّر استئناف التنزيل. حاول مرة أخرى.',
+            ),
+            TaskStatus.failed || TaskStatus.notFound => appText(
+              context,
+              english: 'Couldn’t retry the download. Try again.',
+              arabic: 'تعذّرت إعادة التنزيل. حاول مرة أخرى.',
+            ),
+            _ => appText(
+              context,
+              english: 'Couldn’t pause the download. Try again.',
+              arabic: 'تعذّر إيقاف التنزيل مؤقتًا. حاول مرة أخرى.',
+            ),
           },
         );
       }
@@ -2663,7 +2708,13 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
       pages == null
           ? _downloadedByteSizeText(progress, totalBytes)
           : pages.compactLabel(
-              appText(context, english: 'pages', arabic: 'صفحة'),
+              appText(
+                context,
+                english: (pages.total ?? pages.completed) == 1
+                    ? 'page'
+                    : 'pages',
+                arabic: 'صفحة',
+              ),
             ),
       textDirection: TextDirection.ltr,
       textAlign: TextAlign.start,
@@ -2671,13 +2722,19 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
     );
     if (pages == null || pages.total != null) return text;
 
-    // Keep the compact visual ratio, but explain the unknown total in its
-    // own RTL node instead of merging '?' into the LTR row announcement.
+    // Explain the unknown total instead of announcing the raw visual ratio.
     return Semantics(
       container: true,
       excludeSemantics: true,
-      label: 'الصفحات المنزّلة: ${pages.completed}، العدد الإجمالي غير معروف',
-      textDirection: TextDirection.rtl,
+      label: appText(
+        context,
+        english: 'Pages downloaded: ${pages.completed}. Total unknown.',
+        arabic:
+            'الصفحات المنزّلة: ${pages.completed}، العدد الإجمالي غير معروف',
+      ),
+      textDirection: appUsesEnglish(context)
+          ? TextDirection.ltr
+          : TextDirection.rtl,
       child: text,
     );
   }
