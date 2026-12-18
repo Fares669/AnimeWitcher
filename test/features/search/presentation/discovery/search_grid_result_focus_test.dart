@@ -38,13 +38,19 @@ class _OfflineGrid {
   }
 }
 
-Future<_OfflineGrid> _showGrid(WidgetTester t) async {
+Future<_OfflineGrid> _showGrid(
+  WidgetTester t, {
+  TargetPlatform platform = TargetPlatform.android,
+  Size size = const Size(390, 740),
+  bool reduceMotion = false,
+  FocusNode? queryControl,
+}) async {
   final priorFallback = artworkFallbackEnabled.value;
   final priorPlatform = debugDefaultTargetPlatformOverride;
   artworkFallbackEnabled.value = false; // Blank posters stay local.
-  debugDefaultTargetPlatformOverride = TargetPlatform.android;
+  debugDefaultTargetPlatformOverride = platform;
   t.view.devicePixelRatio = 1;
-  t.view.physicalSize = const Size(390, 740);
+  t.view.physicalSize = size;
   addTearDown(() {
     artworkFallbackEnabled.value = priorFallback;
     debugDefaultTargetPlatformOverride = priorPlatform;
@@ -59,10 +65,18 @@ Future<_OfflineGrid> _showGrid(WidgetTester t) async {
         locale: const Locale('ar'),
         localizationsDelegates: AppLocalizations.localizationsDelegates,
         supportedLocales: AppLocalizations.supportedLocales,
+        builder: reduceMotion
+            ? (context, navigator) => MediaQuery(
+                data: MediaQuery.of(context).copyWith(disableAnimations: true),
+                child: navigator!,
+              )
+            : null,
         home: Scaffold(
           body: CatalogDirection(
             child: CustomScrollView(
               slivers: [
+                if (queryControl != null)
+                  SliverToBoxAdapter(child: TextField(focusNode: queryControl)),
                 ValueListenableBuilder<List<MultimediaItem>>(
                   valueListenable: grid.items,
                   builder: (context, results, _) => SearchResultSection(
@@ -102,6 +116,110 @@ Future<FocusNode> _focusSecond(WidgetTester t, _OfflineGrid grid) async {
 }
 
 void main() {
+  for (final (layout, size) in [
+    ('desktop grid', const Size(1280, 820)),
+    ('upright rail', const Size(820, 1200)),
+  ]) {
+    testWidgets('Search result focus: The focused first result keeps focus when reordered '
+        'in the $layout with reduced motion', (t) async {
+      final grid = await _showGrid(
+        t,
+        platform: TargetPlatform.linux,
+        size: size,
+        reduceMotion: true,
+      );
+      final original = find.byKey(ValueKey(_first.url));
+      final replacement = find.byKey(ValueKey(_second.url));
+      expect(MediaQuery.disableAnimationsOf(t.element(original)), isTrue);
+      grid.firstCard.requestFocus();
+      await t.pumpAndSettle();
+      expect(_cardNode(t, _first).hasPrimaryFocus, isTrue);
+      final before = t.getCenter(original);
+
+      grid.items.value = [_second, _first, _third, _fourth];
+      await t.pumpAndSettle();
+      expect(original.hitTestable(), findsOneWidget);
+      expect(replacement.hitTestable(), findsOneWidget);
+      expect(t.getCenter(original), isNot(before));
+      final originalFocused = _cardNode(t, _first).hasPrimaryFocus;
+      final replacementFocused = _cardNode(t, _second).hasPrimaryFocus;
+      debugPrint(
+        'First result reordered ($layout RTL, reduced motion): '
+        'stillFocused=$originalFocused, '
+        'newFirstFocused=$replacementFocused',
+      );
+      expect(originalFocused, isTrue);
+      expect(replacementFocused, isFalse);
+
+      grid.firstCard.unfocus();
+      await t.pumpAndSettle();
+      // Search's Arrow Down requests this entry node after query focus.
+      grid.firstCard.requestFocus();
+      await t.pumpAndSettle();
+      expect(_cardNode(t, _second).hasPrimaryFocus, isTrue);
+      expect(_cardNode(t, _first).hasPrimaryFocus, isFalse);
+      expect(t.takeException(), isNull);
+    });
+  }
+
+  testWidgets(
+    'Search result focus: Removing a relocated focused entry falls back to '
+    'the first remaining title',
+    (t) async {
+      final grid = await _showGrid(
+        t,
+        platform: TargetPlatform.linux,
+        size: const Size(1280, 820),
+      );
+      grid.firstCard.requestFocus();
+      await t.pumpAndSettle();
+      grid.items.value = [_second, _first, _third, _fourth];
+      await t.pumpAndSettle();
+      expect(_cardNode(t, _first).hasPrimaryFocus, isTrue);
+
+      grid.items.value = [_third, _second, _fourth];
+      await t.pumpAndSettle();
+      expect(find.byKey(ValueKey(_first.url)), findsNothing);
+      expect(_cardNode(t, _third).hasPrimaryFocus, isTrue);
+      expect(_cardNode(t, _second).hasPrimaryFocus, isFalse);
+      expect(t.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'Search result focus: Explicit query focus wins over removal fallback',
+    (t) async {
+      final queryControl = FocusNode(debugLabel: 'synthetic Search editor');
+      addTearDown(queryControl.dispose);
+      final grid = await _showGrid(
+        t,
+        platform: TargetPlatform.linux,
+        size: const Size(1280, 820),
+        queryControl: queryControl,
+      );
+      grid.firstCard.requestFocus();
+      await t.pumpAndSettle();
+      expect(_cardNode(t, _first).hasPrimaryFocus, isTrue);
+      expect(queryControl.enclosingScope, same(grid.firstCard.enclosingScope));
+
+      grid.items.value = [_third, _second, _fourth];
+      // Simulate an explicit request to edit the query during the same
+      // results frame that removes the focused card.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        queryControl.requestFocus();
+      });
+      await t.pumpAndSettle();
+      final newFirstFocused = _cardNode(t, _third).hasPrimaryFocus;
+      debugPrint(
+        'Same-route focus on removal: queryFocused=${queryControl.hasPrimaryFocus}, '
+        'newFirstFocused=$newFirstFocused',
+      );
+      expect(queryControl.hasPrimaryFocus, isTrue);
+      expect(newFirstFocused, isFalse);
+      expect(t.takeException(), isNull);
+    },
+  );
+
   testWidgets(
     'Search result focus: The same visible card keeps focus when reordered',
     (t) async {

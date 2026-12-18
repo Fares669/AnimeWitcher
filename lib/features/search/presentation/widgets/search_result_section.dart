@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:animewitcher/core/utils/responsive_breakpoints.dart';
@@ -34,20 +36,111 @@ class SearchResultSection extends ConsumerStatefulWidget {
 
 class _SearchResultSectionState extends ConsumerState<SearchResultSection> {
   final ScrollController _scrollController = ScrollController();
+  final FocusManager _focusManager = FocusManager.instance;
+  String? _entryFocusUrl;
+
+  int get _itemCount {
+    final length = widget.results.length;
+    final limit = widget.maxResults;
+    return limit == null || limit >= length ? length : limit;
+  }
+
+  String? get _firstResultUrl =>
+      _itemCount == 0 ? null : widget.results.first.url;
+
+  int? _entryIndex(int count) {
+    final url = _entryFocusUrl;
+    if (url == null) return null;
+    for (var i = 0; i < count; i++) {
+      if (widget.results[i].url == url) return i;
+    }
+    return null;
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _entryFocusUrl = _firstResultUrl;
+    if (widget.firstCardFocusNode != null) {
+      _focusManager.addListener(_resetEntryAfterBlur);
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant SearchResultSection oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final node = widget.firstCardFocusNode;
+    final previous = oldWidget.firstCardFocusNode;
+    if (node != previous) {
+      if (previous == null) _focusManager.addListener(_resetEntryAfterBlur);
+      if (node == null) _focusManager.removeListener(_resetEntryAfterBlur);
+    }
+    if (node == null || node != previous || !node.hasPrimaryFocus) {
+      _entryFocusUrl = _firstResultUrl;
+      return;
+    }
+    // The entry node belongs to the active card until focus leaves it. A
+    // refresh must not make Enter open a different title that became first.
+    if (_entryIndex(_itemCount) != null) return;
+    _entryFocusUrl = _firstResultUrl;
+    if (_entryFocusUrl != null) _restoreEntryAfterRemoval(node);
+  }
+
+  void _resetEntryAfterBlur() {
+    final node = widget.firstCardFocusNode;
+    if (node == null || node.hasFocus || _entryFocusUrl == _firstResultUrl) {
+      return;
+    }
+    // A fresh Down from the search field should enter the new first card.
+    setState(() => _entryFocusUrl = _firstResultUrl);
+  }
+
+  void _restoreEntryAfterRemoval(FocusNode node) {
+    final scope = node.enclosingScope;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      // Wait for the removed card's pending focus detach and the new card's
+      // attachment before deciding whether the route needs a fallback.
+      scheduleMicrotask(() {
+        if (!mounted ||
+            widget.firstCardFocusNode != node ||
+            node.hasFocus ||
+            !node.canRequestFocus ||
+            node.context == null ||
+            ModalRoute.isCurrentOf(context) == false) {
+          return;
+        }
+        final active = _focusManager.primaryFocus;
+        // Preserve any control that already took focus, even in this route.
+        if (active == null ||
+            active == _focusManager.rootScope ||
+            active == scope) {
+          node.requestFocus();
+        }
+      });
+    });
+  }
 
   @override
   void dispose() {
+    if (widget.firstCardFocusNode != null) {
+      _focusManager.removeListener(_resetEntryAfterBlur);
+    }
     _scrollController.dispose();
     super.dispose();
   }
 
-  Widget _resultCard(MultimediaItem item, int rIndex, {bool compact = false}) {
+  Widget _resultCard(
+    MultimediaItem item,
+    int rIndex, {
+    bool compact = false,
+    FocusNode? entryFocus,
+  }) {
     return MultimediaCard.fromItem(
       key: ValueKey(item.url),
       item: item,
       heroTag: heroTagWithUrl('search_${widget.providerId}', item, rIndex),
       compact: compact,
-      focusNode: rIndex == 0 ? widget.firstCardFocusNode : null,
+      focusNode: entryFocus,
       onTap: () {
         if (item.contentType == MultimediaContentType.manga) {
           MangaDetailsRoute($extra: MangaDetailsRouteExtra(item: item))
@@ -61,12 +154,26 @@ class _SearchResultSectionState extends ConsumerState<SearchResultSection> {
 
   @override
   Widget build(BuildContext context) {
-    final limit = widget.maxResults;
     final results = widget.results;
-    final length = results.length;
-    final itemCount = limit == null || limit >= length ? length : limit;
+    final itemCount = _itemCount;
     if (itemCount == 0) {
       return const SliverToBoxAdapter(child: SizedBox.shrink());
+    }
+    final entryNode = widget.firstCardFocusNode;
+    final entryIndex = entryNode == null ? null : _entryIndex(itemCount);
+    Map<String, int?>? resultIndexes;
+    int? findResultIndex(Key key) {
+      if (key is! ValueKey<String>) return null;
+      // Build only when a sliver reconciles existing keyed cards.
+      // A duplicated URL does not identify a unique card to move.
+      final indexes = resultIndexes ??= <String, int?>{};
+      if (indexes.isEmpty) {
+        for (var index = 0; index < itemCount; index++) {
+          final url = results[index].url;
+          indexes[url] = indexes.containsKey(url) ? null : index;
+        }
+      }
+      return indexes[key.value];
     }
 
     final isLarge =
@@ -93,21 +200,6 @@ class _SearchResultSectionState extends ConsumerState<SearchResultSection> {
       final mainSpacing = isLarge
           ? 14.0
           : MultimediaCardLayout.catalogGridMainAxisSpacing(context);
-      Map<String, int?>? resultIndexes;
-      int? findResultIndex(Key key) {
-        if (key is! ValueKey<String>) return null;
-        // Build only when the sliver reconciles existing keyed cards.
-        // A duplicated URL does not identify a unique card to move.
-        final indexes = resultIndexes ??= <String, int?>{};
-        if (indexes.isEmpty) {
-          for (var index = 0; index < itemCount; index++) {
-            final url = results[index].url;
-            indexes[url] = indexes.containsKey(url) ? null : index;
-          }
-        }
-        return indexes[key.value];
-      }
-
       // Lazy grid: only the visible posters need to rebuild on route return.
       return SliverPadding(
         padding: padding,
@@ -123,7 +215,12 @@ class _SearchResultSectionState extends ConsumerState<SearchResultSection> {
               if (rIndex >= itemCount) {
                 return const RepaintBoundary(child: AnimePosterShimmer());
               }
-              return _resultCard(results[rIndex], rIndex, compact: isLarge);
+              return _resultCard(
+                results[rIndex],
+                rIndex,
+                compact: isLarge,
+                entryFocus: rIndex == entryIndex ? entryNode : null,
+              );
             },
             // Reordering a visible result must move, not recreate, its
             // keyboard focus and the rest of the keyed card state.
@@ -152,6 +249,7 @@ class _SearchResultSectionState extends ConsumerState<SearchResultSection> {
             itemExtent: cardWidth + spacing,
             clipBehavior: Clip.none,
             itemCount: itemCount + (widget.isLoadingMore ? 3 : 0),
+            findItemIndexCallback: findResultIndex,
             itemBuilder: (context, rIndex) {
               if (rIndex >= itemCount) {
                 return Padding(
@@ -160,9 +258,15 @@ class _SearchResultSectionState extends ConsumerState<SearchResultSection> {
                 );
               }
 
+              final item = results[rIndex];
               return Padding(
+                key: _SearchRailResultKey(item.url),
                 padding: const EdgeInsets.only(right: spacing),
-                child: _resultCard(widget.results[rIndex], rIndex),
+                child: _resultCard(
+                  item,
+                  rIndex,
+                  entryFocus: rIndex == entryIndex ? entryNode : null,
+                ),
               );
             },
           ),
@@ -170,4 +274,8 @@ class _SearchResultSectionState extends ConsumerState<SearchResultSection> {
       ),
     );
   }
+}
+
+class _SearchRailResultKey extends ValueKey<String> {
+  const _SearchRailResultKey(super.value);
 }
