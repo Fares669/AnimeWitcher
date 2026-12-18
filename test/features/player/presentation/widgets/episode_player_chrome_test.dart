@@ -24,6 +24,7 @@ import 'package:animewitcher/features/skip/data/skip_service.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/shared/widgets/app_back_button.dart';
 import 'package:animewitcher/shared/widgets/app_page_header.dart';
+import 'package:animewitcher/shared/widgets/source_picker_skeleton.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
@@ -357,6 +358,23 @@ Future<void> _mount(
   );
   await tester.pump();
 }
+
+Future<void> _tabToEpisodeControl(WidgetTester tester, FocusNode node) async {
+  for (var i = 0; i < 32 && !node.hasPrimaryFocus; i++) {
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.pump(const Duration(milliseconds: 40));
+  }
+  expect(node.hasPrimaryFocus, isTrue, reason: 'Tab reaches the control');
+}
+
+FocusNode _episodeGearFocus(WidgetTester tester, Finder gear) => Focus.of(
+  tester.element(find.descendant(of: gear, matching: find.byType(Icon)).first),
+);
+
+bool _focusIsInSettings() =>
+    FocusManager.instance.primaryFocus?.context
+        ?.findAncestorWidgetOfExactType<PlayerSettingsPanel>() !=
+    null;
 
 void main() {
   for (final locale in [const Locale('ar'), const Locale('en')]) {
@@ -1427,6 +1445,196 @@ void main() {
     }
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
+  for (final recoveryCase in [
+    (locale: const Locale('en'), viewport: const Size(1280, 800), failed: true),
+    (locale: const Locale('ar'), viewport: const Size(350, 766), failed: false),
+  ]) {
+    testWidgets(
+      'episode recovery moves keyboard focus to the open source picker '
+      '(${recoveryCase.locale.languageCode}, error=${recoveryCase.failed})',
+      (tester) async {
+        await _prepare(tester);
+        tester.view.physicalSize = recoveryCase.viewport;
+        if (recoveryCase.locale.languageCode == 'ar') {
+          tester.platformDispatcher.textScaleFactorTestValue = 2;
+          addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+        }
+        final player = mk.Player(platformPlayer: _InertPlayer());
+        final phases = _Phases();
+        final fullscreen = ValueNotifier(false);
+        addTearDown(fullscreen.dispose);
+        try {
+          await _mount(
+            tester,
+            player,
+            phases,
+            expanded: fullscreen,
+            locale: recoveryCase.locale,
+          );
+          phases.show(
+            recoveryCase.failed
+                ? PlaybackUiPhaseKind.error
+                : PlaybackUiPhaseKind.fetchingSources,
+          );
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 350));
+          expect(phases.lookups, 0);
+          final gear = find.byKey(_gear);
+          expect(gear.hitTestable(), findsOneWidget);
+          final opener = _episodeGearFocus(tester, gear);
+          await _tabToEpisodeControl(tester, opener);
+          await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 150));
+          final panel = find.byType(PlayerSettingsPanel);
+          expect(panel, findsOneWidget);
+          expect(phases.lookups, 1);
+          final sourceTitle = recoveryCase.locale.languageCode == 'en'
+              ? 'Server & quality'
+              : 'السيرفر والجودة';
+          expect(
+            find.descendant(of: panel, matching: find.text(sourceTitle)),
+            findsOneWidget,
+          );
+          final insideOnEntry = _focusIsInSettings();
+          // Pressing a second Enter must activate the menu's focused action,
+          // not the covered gear button that would close the entire panel.
+          await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 120));
+          debugPrint(
+            'Episode recovery keyboard ${recoveryCase.locale}: '
+            'insideOnEntry=$insideOnEntry panelAfterSecondEnter=${panel.evaluate().isNotEmpty}',
+          );
+          expect((insideOnEntry, panel.evaluate().isNotEmpty), (true, true));
+          final picture = recoveryCase.locale.languageCode == 'en'
+              ? 'Picture'
+              : 'الصورة';
+          expect(
+            find.descendant(of: panel, matching: find.text(picture)),
+            findsOneWidget,
+          );
+          expect(_focusIsInSettings(), isTrue);
+          await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 150));
+          expect(panel, findsNothing);
+          expect(opener.hasPrimaryFocus, isTrue);
+          expect(phases.lookups, 1);
+          expect(phases.selected, isEmpty);
+          expect(tester.takeException(), isNull);
+        } finally {
+          await tester.pumpWidget(const SizedBox.shrink());
+          await player.dispose();
+        }
+      },
+    );
+  }
+
+  for (final autoFirstFrame in [false, true]) {
+    testWidgets('episode recovery keyboard retries and selects a server '
+        '(first frame during retry=$autoFirstFrame)', (tester) async {
+      await _prepare(tester);
+      tester.view.physicalSize = const Size(350, 766);
+      tester.platformDispatcher.textScaleFactorTestValue = 2;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      final player = mk.Player(platformPlayer: _InertPlayer());
+      final phases = _Phases();
+      final fullscreen = ValueNotifier(false);
+      addTearDown(fullscreen.dispose);
+      var exits = 0;
+      try {
+        await _mount(
+          tester,
+          player,
+          phases,
+          expanded: fullscreen,
+          onBack: () => exits++,
+        );
+        phases.show(PlaybackUiPhaseKind.error);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 350));
+        final gear = find.byKey(_gear).hitTestable();
+        final container = ProviderScope.containerOf(tester.element(gear));
+        final opener = _episodeGearFocus(tester, gear);
+        await _tabToEpisodeControl(tester, opener);
+        if (autoFirstFrame) {
+          await tester.sendKeyEvent(
+            LogicalKeyboardKey.select,
+            platform: 'android',
+          );
+        } else {
+          // A held Enter can repeat before the frame that transfers focus.
+          await tester.sendKeyDownEvent(LogicalKeyboardKey.enter);
+          await tester.sendKeyRepeatEvent(LogicalKeyboardKey.enter);
+          await tester.sendKeyUpEvent(LogicalKeyboardKey.enter);
+        }
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 150));
+
+        final panel = find.byType(PlayerSettingsPanel);
+        final originalPanel = tester.element(panel);
+        Finder inPanel(Finder child) =>
+            find.descendant(of: panel, matching: child);
+        final skeleton = inPanel(find.byType(SourcePickerSkeletonGroup));
+        expect(skeleton, findsNWidgets(2));
+        expect(phases.lookups, 1);
+        final backNode = Focus.of(
+          tester.element(inPanel(find.text('السيرفر والجودة'))),
+        );
+        expect(backNode.hasPrimaryFocus, isTrue);
+        await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+        await tester.pump();
+        expect(backNode.hasPrimaryFocus, isTrue);
+        expect(phases.selected, isEmpty);
+
+        phases.inventory.complete(const []);
+        await tester.pumpAndSettle();
+        expect(skeleton, findsNothing);
+        final retry = inPanel(find.text('إعادة المحاولة'));
+        final retryNode = Focus.of(tester.element(retry));
+        await _tabToEpisodeControl(tester, retryNode);
+        expect(retry.hitTestable(), findsOneWidget);
+        phases.inventory = Completer<List<StreamResult>>();
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 150));
+        expect(phases.lookups, 2);
+        expect(skeleton, findsNWidgets(2));
+        expect(retry, findsNothing);
+        expect(backNode.hasPrimaryFocus, isTrue);
+
+        if (autoFirstFrame) {
+          phases.autoSucceeded();
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 160));
+          expect(tester.element(panel), same(originalPanel));
+          expect(backNode.hasPrimaryFocus, isTrue);
+          expect(phases.lookups, 2);
+        }
+        phases.inventory.complete(const [_candidate]);
+        await tester.pumpAndSettle();
+        final alternate = inPanel(find.text('Backup'));
+        await _tabToEpisodeControl(tester, Focus.of(tester.element(alternate)));
+        expect(alternate.hitTestable(), findsOneWidget);
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.pumpAndSettle();
+        expect(phases.selected, [_candidate]);
+        expect(phases.lookups, 2);
+        expect(exits, 0);
+        expect(
+          container.read(generalSettingsProvider).autoSelectStreamSource,
+          isTrue,
+        );
+        expect(tester.takeException(), isNull);
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await player.dispose();
+      }
+    });
+  }
+
   for (final scenario in [
     'automatic loading',
     'first frame',
@@ -1474,6 +1682,7 @@ void main() {
         expect(route.popDisposition, RoutePopDisposition.doNotPop);
         expect(phases.lookups, 1);
         expect(find.byType(PlayerSettingsPanel), findsOneWidget);
+        expect(_focusIsInSettings(), isFalse);
         if (failed) {
           phases.inventory.complete(const []);
           await tester.pump();

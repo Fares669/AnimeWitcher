@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 
 import 'package:flutter/gestures.dart' show kDoubleTapSlop, kDoubleTapTimeout;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:lucide_icons_flutter/lucide_icons_200.dart';
 import 'package:go_router/go_router.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -362,6 +363,7 @@ class AnimeWitcherPlayerControlsState
 
   /// Whether the desktop ⚙ panel (picture and speed) is open.
   bool _settingsOpen = false;
+  bool _focusRecoverySettingsOnOpen = false;
   int _qualityVisit = 0;
   int _qualityRequest = 0;
   bool _anime4kSheetOpen = false;
@@ -1448,7 +1450,7 @@ class AnimeWitcherPlayerControlsState
       ref.read(playerControllerProvider.notifier).canChooseEpisodeSource;
 
   /// Opens or closes the ⚙ panel — its button, and the S key.
-  void toggleSettingsPanel() {
+  void toggleSettingsPanel({bool focusRecoveryOnOpen = false}) {
     if (!_settingsOpen) {
       final settings =
           ref.read(playerSettingsProvider).asData?.value ??
@@ -1464,7 +1466,10 @@ class AnimeWitcherPlayerControlsState
       }
     }
     _qualityVisit++;
-    setState(() => _settingsOpen = !_settingsOpen);
+    setState(() {
+      _settingsOpen = !_settingsOpen;
+      _focusRecoverySettingsOnOpen = _settingsOpen && focusRecoveryOnOpen;
+    });
     if (_settingsOpen) {
       _cancelPictureGestures();
       // Held open while a choice is being made, not hidden mid-click.
@@ -1540,6 +1545,7 @@ class AnimeWitcherPlayerControlsState
           .setPlaybackSpeed(speed, persist: true),
       qualityLabel: _currentQualityLabel(),
       recoverSource: _blockingSurfaceActive && _canRecoverSource,
+      focusRecoveryOnOpen: _focusRecoverySettingsOnOpen,
       loadQualityChoices: () => _loadQualityChoices(qualityContext),
       qualityContext: qualityContext,
       qualitySelection: _qualityDisplay?.selection,
@@ -1725,13 +1731,49 @@ class AnimeWitcherPlayerControlsState
     ];
   }
 
-  Widget _settingsButton() => PlayerIconButton(
-    key: const ValueKey<String>('playerSettingsButton'),
-    icon: LucideIcons200.settings,
-    tooltip: appText(context, english: 'Settings', arabic: 'الإعدادات'),
-    onPressed: toggleSettingsPanel,
-    highlight: _settingsOpen,
-  );
+  Widget _settingsButton({bool recovery = false}) {
+    final button = PlayerIconButton(
+      key: const ValueKey<String>('playerSettingsButton'),
+      icon: LucideIcons200.settings,
+      tooltip: appText(context, english: 'Settings', arabic: 'الإعدادات'),
+      onPressed: toggleSettingsPanel,
+      highlight: _settingsOpen,
+    );
+    if (!recovery) return button;
+    return Focus(
+      canRequestFocus: false,
+      skipTraversal: true,
+      includeSemantics: false,
+      // Know the input that opened the picker, even if a touch lands on a
+      // gear that was already focused. Leave normal button taps unchanged.
+      onKeyEvent: (_, event) {
+        final activation = switch (event.logicalKey) {
+          LogicalKeyboardKey.enter => const SingleActivator(
+            LogicalKeyboardKey.enter,
+          ),
+          LogicalKeyboardKey.numpadEnter => const SingleActivator(
+            LogicalKeyboardKey.numpadEnter,
+          ),
+          LogicalKeyboardKey.space => const SingleActivator(
+            LogicalKeyboardKey.space,
+          ),
+          LogicalKeyboardKey.select => const SingleActivator(
+            LogicalKeyboardKey.select,
+          ),
+          _ => null,
+        };
+        if (activation?.accepts(event, HardwareKeyboard.instance) != true) {
+          return KeyEventResult.ignored;
+        }
+        // A held key must not toggle the covered gear before focus settles.
+        if (event is KeyDownEvent && !_settingsOpen) {
+          toggleSettingsPanel(focusRecoveryOnOpen: true);
+        }
+        return KeyEventResult.handled;
+      },
+      child: button,
+    );
+  }
 
   Object _qualityContext() {
     final controller = ref.read(playerControllerProvider.notifier);
@@ -3160,7 +3202,7 @@ class AnimeWitcherPlayerControlsState
               textDirection: TextDirection.ltr,
               children: [
                 if (_canRotate && _showRotate) _rotationButton(),
-                if (_canRecoverSource) _settingsButton(),
+                if (_canRecoverSource) _settingsButton(recovery: true),
                 _episodeFullscreenButton(),
               ],
             ),

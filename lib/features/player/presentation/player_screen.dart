@@ -789,7 +789,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     }
     if (event.logicalKey == LogicalKeyboardKey.keyS) {
       _controlsKeyFinal.currentState?.showControls();
-      _controlsKeyFinal.currentState?.toggleSettingsPanel();
+      _controlsKeyFinal.currentState?.toggleSettingsPanel(
+        focusRecoveryOnOpen: true,
+      );
       return KeyEventResult.handled;
     }
 

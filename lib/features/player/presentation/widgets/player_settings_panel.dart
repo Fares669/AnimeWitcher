@@ -38,6 +38,7 @@ class PlayerSettingsPanel extends StatefulWidget {
     this.onAdaptiveLines,
     this.qualityLabel,
     this.recoverSource = false,
+    this.focusRecoveryOnOpen = false,
     this.loadQualityChoices,
     this.qualityContext,
     this.qualitySelection,
@@ -70,6 +71,9 @@ class PlayerSettingsPanel extends StatefulWidget {
   /// On startup or failure, open the server list in one tap. Its Back
   /// button still leads to the ordinary settings, not out of the episode.
   final bool recoverSource;
+
+  /// A keyboard-opened recovery list starts at its existing Back action.
+  final bool focusRecoveryOnOpen;
 
   /// Every source the episode has, fetched when the quality list opens —
   /// the same list the picker before playback shows.
@@ -344,9 +348,22 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
         () => widget.loadQualityChoices?.call() ?? const <PlayerPanelChoice>[],
       ).then(_QualitySources.fromChoices);
 
+  @override
+  void initState() {
+    super.initState();
+    // The direct recovery list bypasses the top-level autofocus tab and
+    // _openSub. Transfer focus once, not when the inventory/frame arrives.
+    if (widget.focusRecoveryOnOpen && _sub == _Sub.quality) {
+      _scheduleFocus(_subBackFocus, _Sub.quality);
+    }
+  }
+
   void _scheduleFocus(FocusNode node, _Sub expected) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && _sub == expected && node.context != null) {
+      if (mounted &&
+          _sub == expected &&
+          node.context != null &&
+          ModalRoute.isCurrentOf(context) != false) {
         node.requestFocus();
       }
     });
