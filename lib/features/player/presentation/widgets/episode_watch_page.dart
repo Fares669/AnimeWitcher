@@ -19,6 +19,8 @@ import '../../../../l10n/generated/app_localizations.dart';
 import '../../../../shared/widgets/artwork_status_bar_band.dart';
 import '../../../details/presentation/details_controller.dart';
 import '../../../details/presentation/download_launcher.dart';
+import '../../../details/presentation/widgets/details_hero_actions.dart'
+    show kDetailsHeroGlassFallback;
 import '../../../details/presentation/widgets/details_layout_widgets.dart'
     show buildDetailsSortToggle;
 import '../../../details/presentation/widgets/episode_actions.dart';
@@ -100,6 +102,30 @@ class EpisodeWatchPage extends HookConsumerWidget {
       [ordered, ascending],
     );
     final canSort = episodesLoading || episodes.length > 1;
+    final desktopScroll = useScrollController();
+    // The pivot belongs to a specific edition, not a row number or a raw URL.
+    // A sort or metadata refresh can re-index it without initiating a jump.
+    final desktopAnchor = useState<(Episode, DubStatus)?>(null);
+    final desktopPlatform = ResponsiveBreakpoints.isDesktopPlatform();
+    final (activeIndex, anchorIndex) = useMemoized(
+      () {
+        int indexOf(Episode? target) => target == null
+            ? -1
+            : rows.indexWhere(
+                (row) => row is Episode && samePlaybackEpisode(row, target),
+              );
+        if (!desktopPlatform || episodesLoading) return (-1, -1);
+        return (indexOf(current), indexOf(desktopAnchor.value?.$1));
+      },
+      [
+        rows,
+        desktopPlatform,
+        episodesLoading,
+        current,
+        current?.dubStatus,
+        desktopAnchor.value,
+      ],
+    );
     final selected = useState<Set<String>>(const {});
     final keys = selected.value;
     final l10n = AppLocalizations.of(context)!;
@@ -157,6 +183,7 @@ class EpisodeWatchPage extends HookConsumerWidget {
     Widget catalogHeader(bool desktop) {
       const horizontal = EdgeInsets.symmetric(horizontal: 16);
       final divider = Divider(height: 1, color: colors.outlineVariant);
+      final locate = desktop && episodes.length > 1 && activeIndex >= 0;
       final content = Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -178,6 +205,35 @@ class EpisodeWatchPage extends HookConsumerWidget {
                     ),
                   ),
                 ),
+                if (locate) ...[
+                  const SizedBox(width: 8),
+                  IconButton(
+                    key: const ValueKey('watch-episode-jump-to-current'),
+                    tooltip: appText(
+                      context,
+                      english: 'Jump to current episode',
+                      arabic: 'انتقل إلى الحلقة الحالية',
+                    ),
+                    style: IconButton.styleFrom(
+                      foregroundColor: colors.onSurfaceVariant,
+                      backgroundColor: kDetailsHeroGlassFallback,
+                      minimumSize: const Size.square(44),
+                      padding: EdgeInsets.zero,
+                      side: BorderSide(
+                        color: colors.onSurfaceVariant.withValues(alpha: 0.12),
+                      ),
+                    ),
+                    icon: const Icon(Icons.my_location_rounded, size: 22),
+                    onPressed: () {
+                      if (!desktopScroll.hasClients) return;
+                      final anchor = rows[activeIndex] as Episode;
+                      // Zero is the chosen row's position in the new viewport,
+                      // not an estimated offset through unmeasured cards.
+                      desktopScroll.jumpTo(0);
+                      desktopAnchor.value = (anchor, anchor.dubStatus);
+                    },
+                  ),
+                ],
                 if (canSort) ...[
                   const SizedBox(width: 8),
                   buildDetailsSortToggle(
@@ -196,11 +252,9 @@ class EpisodeWatchPage extends HookConsumerWidget {
         ],
       );
       return desktop
-          ? PinnedHeaderSliver(
-              child: ColoredBox(
-                color: theme.scaffoldBackgroundColor,
-                child: Padding(padding: horizontal, child: content),
-              ),
+          ? ColoredBox(
+              color: theme.scaffoldBackgroundColor,
+              child: Padding(padding: horizontal, child: content),
             )
           : SliverPadding(
               padding: horizontal,
@@ -208,87 +262,126 @@ class EpisodeWatchPage extends HookConsumerWidget {
             );
     }
 
-    final safeBottom = MediaQuery.paddingOf(context).bottom;
-    Widget buildCatalog(bool desktop) => CustomScrollView(
-      key: const PageStorageKey('watch-episode-catalog'),
-      primary: desktop ? false : null,
-      slivers: [
-        if (!desktop)
-          SliverToBoxAdapter(child: heading(iconsOnly: portraitPhone)),
-        catalogHeader(desktop),
-        if (episodesLoading)
-          SliverPadding(
-            padding: EdgeInsets.fromLTRB(
-              16,
-              0,
-              16,
-              16 + (desktop ? 0 : safeBottom),
-            ),
-            sliver: SliverSemantics(
-              key: const ValueKey('watch-episode-loading-rows'),
-              container: true,
-              liveRegion: true,
-              excludeSemantics: true,
-              label: l10n.loading,
-              sliver: SliverList.separated(
-                itemCount: 10,
-                separatorBuilder: (_, _) => const SizedBox(height: 12),
-                itemBuilder: (_, index) => EpisodeLoadingRow(index: index),
-              ),
-            ),
-          )
-        else if (rows.isEmpty)
-          SliverToBoxAdapter(
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Text(
-                l10n.noEpisodesFound,
-                style: TextStyle(color: colors.onSurfaceVariant),
-              ),
-            ),
-          )
-        else
-          SliverPadding(
-            padding: EdgeInsets.fromLTRB(
-              16,
-              0,
-              16,
-              16 + (desktop ? 0 : safeBottom),
-            ),
-            sliver: SliverList.separated(
-              itemCount: rows.length,
-              separatorBuilder: (_, _) => const SizedBox(height: 12),
-              itemBuilder: (context, index) {
-                final row = rows[index];
-                if (row is int) {
-                  return Text(
-                    l10n.seasonWithNumber(row),
-                    style: theme.textTheme.labelLarge,
-                  );
-                }
-                final episode = row as Episode;
-                final key = episodeSelectionKey(episode);
-                final active = samePlaybackEpisode(episode, current);
-                return EpisodeCard(
-                  key: ValueKey(key),
-                  parentItem: item,
-                  episode: episode,
-                  plain: true,
-                  isCurrent: active,
-                  onPlay: () {
-                    if (!active) onPlay(episode);
-                  },
-                  selection: (
-                    active: keys.isNotEmpty,
-                    selected: keys.contains(key),
-                    toggle: () => toggleEpisode(episode),
-                  ),
-                );
-              },
-            ),
-          ),
-      ],
+    Widget episodeRow(int index) {
+      final row = rows[index];
+      if (row is int) {
+        return Text(
+          l10n.seasonWithNumber(row),
+          style: theme.textTheme.labelLarge,
+        );
+      }
+      final episode = row as Episode;
+      final key = episodeSelectionKey(episode);
+      final active = samePlaybackEpisode(episode, current);
+      return EpisodeCard(
+        key: ValueKey(key),
+        parentItem: item,
+        episode: episode,
+        plain: true,
+        isCurrent: active,
+        onPlay: () {
+          if (!active) onPlay(episode);
+        },
+        selection: (
+          active: keys.isNotEmpty,
+          selected: keys.contains(key),
+          toggle: () => toggleEpisode(episode),
+        ),
+      );
+    }
+
+    const separation = SizedBox(height: 12);
+    SliverList desktopRows(int count, int Function(int) rowIndex) => SliverList(
+      delegate: SliverChildBuilderDelegate(
+        (_, index) =>
+            index.isEven ? episodeRow(rowIndex(index ~/ 2)) : separation,
+        childCount: count * 2 - 1,
+        // Both directions use the same logical indices for accessibility.
+        semanticIndexCallback: (_, index) =>
+            index.isEven ? rowIndex(index ~/ 2) : null,
+      ),
     );
+
+    final safeBottom = MediaQuery.paddingOf(context).bottom;
+    Widget buildCatalog(bool desktop) {
+      final header = catalogHeader(desktop);
+      final pivot = desktop ? math.max(0, anchorIndex) : 0;
+      const centerKey = ValueKey('watch-episode-current-center');
+      final padding = EdgeInsets.fromLTRB(
+        16,
+        0,
+        16,
+        16 + (desktop ? 0 : safeBottom),
+      );
+      final list = CustomScrollView(
+        key: const PageStorageKey('watch-episode-catalog'),
+        controller: desktop ? desktopScroll : null,
+        primary: desktop ? false : null,
+        center: pivot > 0 ? centerKey : null,
+        semanticChildCount: desktop && !episodesLoading ? rows.length : null,
+        slivers: [
+          if (!desktop) ...[
+            SliverToBoxAdapter(child: heading(iconsOnly: portraitPhone)),
+            header,
+          ],
+          if (episodesLoading)
+            SliverPadding(
+              padding: padding,
+              sliver: SliverSemantics(
+                key: const ValueKey('watch-episode-loading-rows'),
+                container: true,
+                liveRegion: true,
+                excludeSemantics: true,
+                label: l10n.loading,
+                sliver: SliverList.separated(
+                  itemCount: 10,
+                  separatorBuilder: (_, _) => separation,
+                  itemBuilder: (_, index) => EpisodeLoadingRow(index: index),
+                ),
+              ),
+            )
+          else if (rows.isEmpty)
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Text(
+                  l10n.noEpisodesFound,
+                  style: TextStyle(color: colors.onSurfaceVariant),
+                ),
+              ),
+            )
+          else ...[
+            if (pivot > 0)
+              SliverPadding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                sliver: desktopRows(pivot, (index) => pivot - index - 1),
+              ),
+            SliverPadding(
+              key: desktop ? centerKey : null,
+              padding: padding,
+              sliver: desktop
+                  ? desktopRows(rows.length - pivot, (index) => pivot + index)
+                  : SliverList.separated(
+                      itemCount: rows.length,
+                      separatorBuilder: (_, _) => separation,
+                      itemBuilder: (_, index) => episodeRow(index),
+                    ),
+            ),
+          ],
+        ],
+      );
+      // The desktop header stays pinned independently of the list's origin,
+      // including while scrolling through the rows before a chosen episode.
+      return desktop
+          ? Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                header,
+                Expanded(child: list),
+              ],
+            )
+          : list;
+    }
 
     // Keep the catalog widgets while a desktop window is resizing. Only
     // the constraints should change until we cross the layout breakpoint.

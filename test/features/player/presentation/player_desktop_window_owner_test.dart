@@ -7,7 +7,10 @@ import 'package:animewitcher/core/providers/device_info_provider.dart';
 import 'package:animewitcher/core/router/app_router.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/core/theme/app_theme.dart';
+import 'package:animewitcher/features/details/presentation/details_controller.dart'
+    show episodeSelectionKey;
 import 'package:animewitcher/features/details/presentation/downloaded_file_provider.dart';
+import 'package:animewitcher/features/details/presentation/widgets/episode_card.dart';
 import 'package:animewitcher/features/home/presentation/widgets/continue_watching_card.dart';
 import 'package:animewitcher/features/library/presentation/downloads_provider.dart';
 import 'package:animewitcher/features/library/presentation/history_provider.dart';
@@ -40,12 +43,53 @@ const _entry = ValueKey('resume-window-fixture');
 const _fullscreen = ValueKey('episode-fullscreen');
 const _video = MethodChannel('VideoViewPlugin');
 const _videoEvents = MethodChannel('VideoViewPlugin/73');
+const _locator = ValueKey('watch-episode-jump-to-current');
+const _catalogueKey = PageStorageKey('watch-episode-catalog');
+const _sort = ValueKey('watch-episode-sort-toggle');
+const _stage = ValueKey('episode-live-frame');
 final _episode = Episode(
   name: 'وصول القطار',
   url: 'fixture:episode-2',
   season: 1,
   episode: 2,
 );
+
+final _late = Episode(
+  name: 'جسر المدينة',
+  aniZipEnglishTitle: 'The City Bridge',
+  url: 'fixture:episode-96',
+  season: 2,
+  episode: 96,
+  dubStatus: DubStatus.dubbed,
+);
+final _earlierAlias = Episode(
+  name: 'فصل آخر',
+  aniZipEnglishTitle: 'Earlier Season',
+  url: _late.url,
+  season: 1,
+  episode: 3,
+);
+final _editionAlias = _late.copyWith(
+  name: 'نسخة ثانية',
+  aniZipEnglishTitle: 'Other Edition',
+  dubStatus: DubStatus.subbed,
+);
+final _catalogue = [
+  for (var n = 1; n <= 120; n++)
+    if (n == 96) ...[
+      _editionAlias,
+      _late,
+    ] else if (n == 3)
+      _earlierAlias
+    else
+      Episode(
+        name: 'الرحلة $n',
+        aniZipEnglishTitle: 'Journey $n',
+        url: 'fixture:episode-$n',
+        season: n <= 60 ? 1 : 2,
+        episode: n,
+      ),
+];
 
 class _Window extends Window {
   _Window(this.fullscreen) : super.borrowed(0);
@@ -71,6 +115,7 @@ class _Files extends DownloadedFiles {
   _Files(this.clip);
   final File clip;
   final lookups = <String>[];
+  final resolves = <Episode?>[];
 
   @override
   Map<String, File?> build() => const {};
@@ -90,7 +135,10 @@ class _Files extends DownloadedFiles {
     MultimediaItem item, {
     Episode? episode,
     String? logicalId,
-  }) async => clip;
+  }) async {
+    resolves.add(episode);
+    return clip;
+  }
 
   @override
   Future<void> checkFile(MultimediaItem item, {Episode? episode}) async {}
@@ -119,6 +167,15 @@ class _History extends WatchHistory {
 }
 
 class _Storage extends MemoryStorageService {
+  @override
+  T? getPlayerSetting<T>(String key, {T? defaultValue}) =>
+      settings[key] is T ? settings[key] as T : defaultValue;
+
+  @override
+  Future<void> setPlayerSetting(String key, dynamic value) async {
+    settings[key] = value;
+  }
+
   @override
   List<Map<String, dynamic>> getWatchHistory() => const [];
 
@@ -156,6 +213,11 @@ class _Settings extends PlayerSettingsNotifier {
 // discovery/history with an inert controller so the saved fixture cannot make
 // a provider request or write through to an account.
 class _Playback extends PlayerController {
+  _Playback({this.holdCatalogue = false});
+
+  final bool holdCatalogue;
+  int initCount = 0;
+  Episode? _current;
   late mk.Player engine;
   late MultimediaItem openedItem;
   String? openedPath;
@@ -179,6 +241,8 @@ class _Playback extends PlayerController {
     vv.VideoController? videoViewController,
     Future<void>? localPlaybackReady,
   }) async {
+    initCount++;
+    _current = episode;
     engine = player;
     openedItem = item;
     openedPath = videoUrl;
@@ -188,16 +252,21 @@ class _Playback extends PlayerController {
     videoViewController!.setAutoPlay(false);
     videoViewController.open(videoUrl);
     state = state.copyWith(
-      episodes: [_episode],
+      episodes: holdCatalogue ? const [] : [episode ?? _episode],
+      isEpisodeCatalogLoading: holdCatalogue,
       activeEpisodeUrl: episode?.url,
       useExoPlayer: true,
     );
   }
 
+  void publishCatalogue(List<Episode> catalogue) {
+    state = state.copyWith(episodes: catalogue, isEpisodeCatalogLoading: false);
+  }
+
   @override
   mk.Player get player => engine;
   @override
-  Episode get currentEpisode => _episode;
+  Episode get currentEpisode => _current ?? _episode;
   @override
   MultimediaItem? get multimediaItem => openedPath == null ? null : openedItem;
   @override
@@ -221,12 +290,23 @@ class _Playback extends PlayerController {
 }
 
 class _Journey {
-  _Journey(this.t, this.window, {this.movie = false});
+  _Journey(
+    this.t,
+    this.window, {
+    this.movie = false,
+    this.locale = const Locale('ar'),
+    this.longCatalogue = false,
+    this.viewport = const Size(1280, 800),
+  }) : playback = _Playback(holdCatalogue: longCatalogue);
 
   final WidgetTester t;
   final _Window window;
   final bool movie;
-  final playback = _Playback();
+  final Locale locale;
+  final bool longCatalogue;
+  final Size viewport;
+  final _Playback playback;
+  Episode get startingEpisode => longCatalogue ? _late : _episode;
   late final _Files files;
   late final GoRouter router;
   late final Element card;
@@ -234,7 +314,7 @@ class _Journey {
   late final ModalRoute<void> route;
 
   Future<void> open(String library) async {
-    t.view.physicalSize = const Size(1280, 800);
+    t.view.physicalSize = viewport;
     t.view.devicePixelRatio = 1;
     addTearDown(t.view.reset);
     windowManager.debugBindWindow(window);
@@ -314,19 +394,20 @@ class _Journey {
     final bookmark = HistoryItem(
       item: MultimediaItem(
         title: 'مدينة النجوم',
+        syncData: const {'englishTitle': 'City of Stars'},
         url: 'fixture:show',
         posterUrl: '',
         contentType: movie
             ? MultimediaContentType.movie
             : MultimediaContentType.anime,
-        episodes: movie ? null : [_episode],
+        episodes: movie ? null : [startingEpisode],
       ),
       position: 1000,
       duration: 5000,
-      episode: 2,
-      season: 1,
+      episode: startingEpisode.episode,
+      season: startingEpisode.season,
       timestamp: 1,
-      lastEpisodeUrl: _episode.url,
+      lastEpisodeUrl: startingEpisode.url,
     );
     router = GoRouter(
       routes: [
@@ -371,7 +452,7 @@ class _Journey {
             routerConfig: router,
             localizationsDelegates: AppLocalizations.localizationsDelegates,
             supportedLocales: AppLocalizations.supportedLocales,
-            locale: const Locale('ar'),
+            locale: locale,
             theme: AppTheme.createPaletteTheme(AppTheme.oceanPalette),
           ),
         ),
@@ -387,8 +468,8 @@ class _Journey {
     final player = find.byType(PlayerScreen);
     expect(player, findsOneWidget);
     expect(playback.openedPath, clip.uri.toString());
-    expect(playback.tracking, _episode.url);
-    expect(files.lookups, [_episode.url]);
+    expect(playback.tracking, startingEpisode.url);
+    expect(files.lookups, [startingEpisode.url]);
     route = ModalRoute.of<void>(t.element(player))!;
     expect(CardFlight.isFlightRoute(route), isTrue);
     expect(route.isCurrent, isTrue);
@@ -452,9 +533,232 @@ class _Journey {
   }
 }
 
+bool _ownsPrimaryFocus(WidgetTester t, Finder finder) {
+  final target = t.element(finder);
+  final context = FocusManager.instance.primaryFocus?.context;
+  var matches = identical(context, target);
+  context?.visitAncestorElements((element) {
+    if (identical(element, target)) matches = true;
+    return !matches;
+  });
+  return matches;
+}
+
 void main() {
   final library = Platform.environment[_libraryEnv];
   final unavailable = !Platform.isLinux || library == null;
+
+  for (final language in ['ar', 'en']) {
+    testWidgets(
+      'desktop Continue Watching can locate its late current episode ($language)',
+      skip: unavailable,
+      (t) async {
+        final j = _Journey(
+          t,
+          _Window(false),
+          locale: Locale(language),
+          longCatalogue: true,
+        );
+        final current = find.byKey(ValueKey(episodeSelectionKey(_late)));
+        final earlier = find.byKey(
+          ValueKey(episodeSelectionKey(_earlierAlias)),
+        );
+        final edition = find.byKey(
+          ValueKey(episodeSelectionKey(_editionAlias)),
+        );
+        final catalogue = find.byKey(_catalogueKey);
+        final locator = find.byKey(_locator).hitTestable();
+        final sort = find.byKey(_sort).hitTestable();
+        final stage = find.byKey(_stage);
+        final suffix = 'desktop-current-episode-$language';
+        Finder rowFor(int n) => find.byWidgetPredicate(
+          (w) => w is EpisodeCard && w.episode.episode == n,
+        );
+        ScrollPosition scroll() => t
+            .state<ScrollableState>(
+              find.descendant(of: catalogue, matching: find.byType(Scrollable)),
+            )
+            .position;
+        try {
+          await j.open(library!);
+          expect(j.playback.currentEpisode.dubStatus, DubStatus.dubbed);
+          expect(
+            find.byKey(const ValueKey('watch-episode-loading-rows')),
+            findsOneWidget,
+          );
+          expect(locator, findsNothing);
+          await j.showChrome();
+          final video = t.element(stage);
+          final videoRect = t.getRect(stage);
+          final catalogueElement = t.element(catalogue);
+          final nativePath = j.playback.openedPath;
+          j.playback.publishCatalogue(_catalogue);
+          await t.pump();
+          await t.pump(const Duration(milliseconds: 220));
+          expect(j.route.isCurrent, isTrue);
+          expect(t.element(catalogue), same(catalogueElement));
+          expect(t.element(stage), same(video));
+          expect(t.getRect(stage), videoRect);
+          expect(t.getRect(catalogue).left, greaterThan(videoRect.right));
+          expect(sort, findsOneWidget);
+          expect(rowFor(1).hitTestable(), findsOneWidget);
+          expect(earlier.hitTestable(), findsOneWidget);
+          expect(t.widget<EpisodeCard>(earlier).isCurrent, isFalse);
+          expect(current, findsNothing);
+          expect(edition, findsNothing);
+          final beforeRows = find.byType(EpisodeCard).evaluate().length;
+          expect(beforeRows, inInclusiveRange(3, 18));
+          await captureArabicSurface(t, _capture, '$suffix-browse');
+          debugPrint(
+            'C30 $language: live E96, $beforeRows lazy rows, '
+            'current in viewport=${current.hitTestable().evaluate().isNotEmpty}, '
+            'locator=${locator.evaluate().isNotEmpty}',
+          );
+
+          expect(
+            locator,
+            findsOneWidget,
+            reason: 'The existing Sort header cannot reveal the current distant row',
+          );
+          expect(
+            t.widget<IconButton>(locator).tooltip,
+            language == 'en'
+                ? 'Jump to current episode'
+                : 'انتقل إلى الحلقة الحالية',
+          );
+          expect(t.getSize(locator).width, greaterThanOrEqualTo(44));
+          expect(t.getSize(locator).height, greaterThanOrEqualTo(44));
+          expect(
+            t.getCenter(locator).dx,
+            language == 'en'
+                ? lessThan(t.getCenter(sort).dx)
+                : greaterThan(t.getCenter(sort).dx),
+          );
+          if (language == 'en') {
+            for (var i = 0; i < 36 && !_ownsPrimaryFocus(t, locator); i++) {
+              await t.sendKeyEvent(LogicalKeyboardKey.tab);
+              await t.pump();
+            }
+            expect(_ownsPrimaryFocus(t, locator), isTrue);
+            await t.sendKeyEvent(LogicalKeyboardKey.enter);
+          } else {
+            await t.tap(locator);
+          }
+          await t.pump();
+          await t.pump(const Duration(milliseconds: 220));
+          expect(current.hitTestable(), findsOneWidget);
+          expect(t.widget<EpisodeCard>(current).isCurrent, isTrue);
+          if (language == 'en') expect(_ownsPrimaryFocus(t, locator), isTrue);
+          expect(earlier.hitTestable(), findsNothing);
+          if (edition.evaluate().isNotEmpty) {
+            expect(t.widget<EpisodeCard>(edition).isCurrent, isFalse);
+          }
+          expect(locator, findsOneWidget);
+          expect(sort, findsOneWidget);
+          expect(
+            t.getRect(current).top,
+            greaterThanOrEqualTo(t.getRect(locator).bottom),
+          );
+          expect(t.element(catalogue), same(catalogueElement));
+          expect(t.element(stage), same(video));
+          expect(t.getRect(stage), videoRect);
+          expect(j.playback.openedPath, nativePath);
+          expect(j.playback.initCount, 1);
+          expect(j.files.lookups, [_late.url]);
+          expect(j.files.resolves, isEmpty);
+          expect(
+            find.byType(EpisodeCard).evaluate().length,
+            inInclusiveRange(3, 20),
+          );
+          await captureArabicSurface(t, _capture, '$suffix-located');
+
+          // A real drag away from the active item should not snap back to it.
+          final locatedPosition = scroll().pixels;
+          await t.drag(catalogue, const Offset(0, -436));
+          await t.pumpAndSettle();
+          expect(scroll().pixels, greaterThan(locatedPosition));
+          expect(current.hitTestable(), findsNothing);
+          expect(locator, findsOneWidget);
+          expect(sort, findsOneWidget);
+          await t.tap(sort);
+          await t.pumpAndSettle();
+          expect(current.hitTestable(), findsNothing);
+          await t.tap(locator);
+          await t.pumpAndSettle();
+          expect(current.hitTestable(), findsOneWidget);
+          expect(t.widget<EpisodeCard>(current).isCurrent, isTrue);
+          expect(
+            t.getRect(rowFor(95)).top,
+            greaterThan(t.getRect(current).top),
+          );
+          // The other side of the centered list is still browsable, and a
+          // nonzero position there survives the fullscreen round trip.
+          await t.timedDrag(
+            catalogue,
+            const Offset(0, 62),
+            const Duration(milliseconds: 520),
+          );
+          await t.pumpAndSettle();
+          final beforeFullscreen = scroll().pixels;
+          expect(beforeFullscreen, lessThan(0));
+          expect(current.hitTestable(), findsOneWidget);
+          await j.showChrome();
+          await t.tap(find.byKey(_fullscreen).hitTestable());
+          await t.pump();
+          await t.pump(const Duration(milliseconds: 370));
+          expect(j.expanded, isTrue);
+          expect(locator, findsNothing);
+          await t.tap(find.byKey(_fullscreen).hitTestable());
+          await t.pump();
+          await t.pump(const Duration(milliseconds: 370));
+          expect(j.expanded, isFalse);
+          expect(scroll().pixels, closeTo(beforeFullscreen, .01));
+          expect(current.hitTestable(), findsOneWidget);
+          expect(locator, findsOneWidget);
+          expect(t.element(stage), same(video));
+          expect(t.getRect(stage), videoRect);
+          expect(j.files.lookups, [_late.url]);
+          expect(j.files.resolves, isEmpty);
+          expect(j.route.isCurrent, isTrue);
+
+          await j.pressBack();
+          await t.pump(const Duration(milliseconds: 1300));
+          expect(find.byKey(_entry).hitTestable(), findsOneWidget);
+          expect(t.element(find.byKey(_entry)), same(j.card));
+          expect(t.getRect(find.byKey(_entry)), j.origin);
+          expect(t.takeException(), isNull);
+        } finally {
+          await j.close();
+        }
+      },
+    );
+  }
+
+  testWidgets(
+    'compact Episode catalogue does not get the desktop locator',
+    skip: unavailable,
+    (t) async {
+      final j = _Journey(
+        t,
+        _Window(false),
+        longCatalogue: true,
+        viewport: const Size(428, 800),
+      );
+      try {
+        await j.open(library!);
+        j.playback.publishCatalogue(_catalogue);
+        await t.pumpAndSettle();
+        expect(find.byKey(_locator), findsNothing);
+        expect(find.byKey(_sort).hitTestable(), findsOneWidget);
+        expect(find.byKey(ValueKey(episodeSelectionKey(_late))), findsNothing);
+        expect(j.files.lookups, [_late.url]);
+        expect(t.takeException(), isNull);
+      } finally {
+        await j.close();
+      }
+    },
+  );
+
   testWidgets(
     'desktop Back preserves the already-fullscreen app window before CardFlight',
     skip: unavailable,
