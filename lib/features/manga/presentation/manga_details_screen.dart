@@ -477,6 +477,7 @@ class _MangaDetailsScreenState extends ConsumerState<MangaDetailsScreen>
       final completedDownload = completedMangaChapterDownload(
         downloads,
         chapter,
+        preferExactIdentity: true,
       );
       try {
         unawaited(

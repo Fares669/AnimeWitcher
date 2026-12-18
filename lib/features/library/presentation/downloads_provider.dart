@@ -141,17 +141,24 @@ bool downloadsPointAtSameTarget(DownloadItem a, DownloadItem b) {
 
 DownloadItem? completedMangaChapterDownload(
   List<DownloadItem> downloads,
-  MangaChapter chapter,
-) {
+  MangaChapter chapter, {
+  bool preferExactIdentity = false,
+}) {
   late final query = _MangaChapterDownloadQuery(chapter);
+  DownloadItem? urlMatch;
   for (final item in downloads) {
-    if (item.status == TaskStatus.complete &&
-        item.mediaKind == DownloadMediaKind.mangaChapter &&
-        query.matches(item)) {
-      return item;
+    if (item.status != TaskStatus.complete ||
+        item.mediaKind != DownloadMediaKind.mangaChapter) {
+      continue;
     }
+    if (query.matchesIdentity(item)) return item;
+    if (urlMatch != null || !query.matchesUrl(item)) continue;
+    if (!preferExactIdentity) return item;
+    // A reused URL must not hide a later exact chapter when opening local
+    // pages. This is only a path hint; the reader still verifies the manifest.
+    urlMatch = item;
   }
-  return null;
+  return urlMatch;
 }
 
 bool mangaChapterDownloadAlreadyPresent(
@@ -195,19 +202,21 @@ final class _MangaChapterDownloadQuery {
         ).value
       : null;
 
-  bool matches(DownloadItem item) {
+  bool matches(DownloadItem item) => matchesIdentity(item) || matchesUrl(item);
+
+  bool matchesIdentity(DownloadItem item) {
     final id = logicalId;
     if (id != null && item.logicalId?.trim() == id) return true;
     final downloadedChapter = item.chapter;
-    if (downloadedChapter != null &&
+    return downloadedChapter != null &&
         downloadedChapter.mangaId.trim() == mangaId &&
-        downloadedChapter.id.trim() == chapterId) {
-      return true;
-    }
-    return chapterUrl.isNotEmpty &&
-        (item.trackingUrl.trim() == chapterUrl ||
-            downloadedChapter?.url.trim() == chapterUrl);
+        downloadedChapter.id.trim() == chapterId;
   }
+
+  bool matchesUrl(DownloadItem item) =>
+      chapterUrl.isNotEmpty &&
+      (item.trackingUrl.trim() == chapterUrl ||
+          item.chapter?.url.trim() == chapterUrl);
 }
 
 DownloadItem? completedEpisodeDownload(

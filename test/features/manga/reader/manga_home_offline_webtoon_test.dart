@@ -15,6 +15,7 @@ import 'package:animewitcher/core/extensions/extension_manager.dart';
 import 'package:animewitcher/core/extensions/providers/animewitcher_native_provider.dart';
 import 'package:animewitcher/core/router/app_router.dart';
 import 'package:animewitcher/core/services/artwork_fallback_service.dart';
+import 'package:animewitcher/core/services/download_v2/download_v2_identity.dart';
 import 'package:animewitcher/core/services/download_v2/download_v2_models.dart';
 import 'package:animewitcher/core/services/download_v2/manga_chapter_manifest_v2.dart';
 import 'package:animewitcher/core/storage/manga_reading_repository.dart';
@@ -22,6 +23,7 @@ import 'package:animewitcher/core/storage/secure_token_storage.dart';
 import 'package:animewitcher/core/storage/settings_repository.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/core/theme/app_theme.dart';
+import 'package:animewitcher/features/library/presentation/download_progress_v2_provider.dart';
 import 'package:animewitcher/features/library/presentation/downloads_provider.dart';
 import 'package:animewitcher/features/manga/presentation/manga_details_screen.dart';
 import 'package:animewitcher/features/manga/presentation/manga_home_screen.dart';
@@ -43,6 +45,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 import 'package:image/image.dart' as img;
@@ -265,14 +268,20 @@ Future<DownloadItem> _download(
   MangaChapter chapter,
   MultimediaItem work, {
   int pageCount = _pageCount,
+  bool sealManifest = false,
 }) async {
   await folder.create();
+  final digests = <int, String>{};
   for (var page = 0; page < pageCount; page++) {
     final color = _color(chapter, page);
     final picture = img.Image(width: 22, height: 26);
     img.fill(picture, color: img.ColorRgb8(color[0], color[1], color[2]));
     final prefix = (page + 1).toString().padLeft(4, '0');
-    File('${folder.path}/$prefix.png').writeAsBytesSync(img.encodePng(picture));
+    final file = File('${folder.path}/$prefix.png');
+    file.writeAsBytesSync(img.encodePng(picture));
+    if (sealManifest) {
+      digests[page] = await MangaChapterManifestV2.pageDigest(file);
+    }
   }
   await MangaChapterManifestV2(
     version: MangaChapterManifestV2.currentVersion,
@@ -281,6 +290,7 @@ Future<DownloadItem> _download(
     pageCount: pageCount,
     completedIndexes: {for (var p = 0; p < pageCount; p++) p},
     isComplete: true,
+    pageDigests: digests,
   ).writeTo(folder);
   return DownloadItem(
     task: DownloadTask(taskId: chapter.id, url: chapter.url, filename: 'manga'),
@@ -320,6 +330,7 @@ Widget _offlineApp({
   required GlobalKey boundaryKey,
   MangaReaderMode mode = MangaReaderMode.webtoon,
   AnimeWitcherAccountService? account,
+  bool useProductionTheme = false,
 }) => ProviderScope(
   overrides: [
     extensionManagerProvider.overrideWith(() => _Manager(source)),
@@ -345,13 +356,17 @@ Widget _offlineApp({
     mangaReaderCustomCoversProvider.overrideWith(_NoCovers.new),
     artworkFallbackServiceProvider.overrideWithValue(_NoArtwork(storage)),
     downloadsProvider.overrideWith(() => _Downloads(downloads)),
+    // These are completed files; no fixture relies on the native queue.
+    downloadProgressProvider.overrideWithValue(const {}),
   ],
   child: RepaintBoundary(
     key: boundaryKey,
     child: MaterialApp.router(
       routerConfig: router,
-      debugShowCheckedModeBanner: account == null,
-      theme: account == null ? null : AppTheme.createDarkTheme(null),
+      debugShowCheckedModeBanner: account == null && !useProductionTheme,
+      theme: account != null || useProductionTheme
+          ? AppTheme.createDarkTheme(null)
+          : null,
       locale: const Locale('ar'),
       localizationsDelegates: AppLocalizations.localizationsDelegates,
       supportedLocales: AppLocalizations.supportedLocales,
@@ -378,6 +393,8 @@ Future<void> _openChapterRow(
 }
 
 void main() {
+  setUp(() => FlutterSecureStorage.setMockInitialValues({}));
+
   testWidgets(
     'single-page Webtoon centers the persisted page with multiple seams',
     (tester) async {
@@ -1319,4 +1336,260 @@ void main() {
       }
     },
   );
+
+  for (final (label, inPlace, legacyOnly, brokenExact) in [
+    ('exact chapter after an earlier URL alias', false, false, false),
+    ('next chapter after an earlier URL alias', true, false, false),
+    ('one legacy archive with the correct manifest', false, true, false),
+    ('corrupt exact chapter never opens the earlier alias', false, false, true),
+  ]) {
+    testWidgets('Offline reader: $label', (tester) async {
+      await tester.runAsync(loadArabicSurfaceFonts);
+      tester.view.physicalSize = const Size(390, 640);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final root = Directory.systemTemp.createTempSync(
+        'aw_manga_exact_archive_',
+      );
+      addTearDown(() => root.delete(recursive: true));
+      // Two real saved chapters can share a provider URL. Their file and
+      // progress identities remain different, even if the labels agree.
+      const target = MangaChapter(
+        id: 'offline-c2',
+        mangaId: 'offline-manga',
+        name: 'الفصل ٢',
+        url: 'https://example.test/chapter/1',
+        number: 2,
+      );
+      const pageCount = 4;
+      final storage = _Storage();
+      final source = _Source(
+        storage,
+        chapters: inPlace ? const [_first, target] : const [target],
+      );
+      final progress = MangaReadingRepository(storage);
+      final rows = (await tester.runAsync(() async {
+        Future<DownloadItem> row(
+          MangaChapter chapter, {
+          bool legacy = false,
+        }) async {
+          final saved = await _download(
+            Directory('${root.path}/${chapter.id}'),
+            chapter,
+            source.work,
+            pageCount: pageCount,
+            sealManifest: true,
+          );
+          return DownloadItem(
+            task: saved.task,
+            status: saved.status,
+            progress: saved.progress,
+            item: saved.item,
+            mediaKind: saved.mediaKind,
+            trackingUrl: chapter.url,
+            chapter: legacy ? null : chapter,
+            logicalId: legacy
+                ? null
+                : logicalDownloadIdForMangaChapter(
+                    mangaId: chapter.mangaId,
+                    chapterId: chapter.id,
+                  ).value,
+            timestamp: saved.timestamp,
+            destinationPath: saved.destinationPath,
+          );
+        }
+
+        final firstRow = await row(_first);
+        final targetRow = await row(target, legacy: legacyOnly);
+        if (brokenExact) {
+          // A valid but different PNG at the selected path must not beat its
+          // sealed manifest. The neighboring chapter remains intact.
+          await File('${firstRow.destinationPath}/0002.png')
+              .copy('${targetRow.destinationPath}/0002.png');
+        }
+        return [if (!legacyOnly) firstRow, targetRow];
+      }))!;
+      final bPage = '${rows.last.destinationPath}/0002.png';
+      final bBytes = File(bPage).readAsBytesSync();
+      for (final (chapter, page) in [(_first, 2), (target, 1)]) {
+        await progress.save(
+          MangaReadingProgress(
+            mangaId: chapter.mangaId,
+            chapterId: chapter.id,
+            pageIndex: page,
+            pageCount: pageCount,
+            updatedAt: 1,
+            isBookmarked: true,
+          ),
+        );
+      }
+      Map<String, Object?> saved(MangaChapter chapter) =>
+          progress.get(chapter.mangaId, chapter.id)!.toJson();
+      final oldA = saved(_first);
+      final oldB = saved(target);
+
+      final router = _offlineRouter();
+      addTearDown(router.dispose);
+      final boundary = GlobalKey();
+      await tester.pumpWidget(
+        _offlineApp(
+          router: router,
+          storage: storage,
+          source: source,
+          downloads: rows,
+          boundaryKey: boundary,
+          mode: MangaReaderMode.pagedRtl,
+          useProductionTheme: true,
+        ),
+      );
+      Future<void> diskFrame() async {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 12)),
+        );
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+
+      Future<void> waitFor(String stage, bool Function() ready) async {
+        for (var i = 0; i < 80 && !ready(); i++) {
+          await diskFrame();
+        }
+        expect(ready(), isTrue, reason: '$stage: ${source.remotePageRequests}');
+      }
+
+      final details = find.byType(MangaDetailsScreen);
+      final reader = find.byType(MangaReaderScreen);
+      final paged = find.byType(MangaPagedReader);
+      final failed = find.text('تعذر تحميل صفحات الفصل');
+      MangaPagedReader pageView() => tester.widget<MangaPagedReader>(paged);
+      String? visibleChapter() => paged.evaluate().isEmpty
+          ? null
+          : (pageView().trailingPage! as MangaReaderChapterTransitionPage)
+                .currentChapter
+                .id;
+      try {
+        final cover = find.text(source.work.title);
+        await waitFor('Manga Home card', () => cover.evaluate().isNotEmpty);
+        await tester.tap(cover.hitTestable().first);
+        final toggle = find.byKey(const ValueKey('manga-chapters-toggle'));
+        await waitFor('Manga Details', () => toggle.evaluate().isNotEmpty);
+        await Scrollable.ensureVisible(tester.element(toggle), alignment: .25);
+        await tester.pump();
+        await tester.tap(toggle.hitTestable());
+        final parent = tester.state(details);
+        final parentRoute = ModalRoute.of(tester.element(details));
+
+        Object? priorReader;
+        if (inPlace) {
+          await _openChapterRow(tester, _first, waitFor);
+          await waitFor('A opens locally', () => visibleChapter() == _first.id);
+          priorReader = tester.state(reader);
+          // The arrow is the ordinary paged-reader action, not a controller
+          // method. It moves to the last page and reveals the Next button.
+          await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+          final next = find.byKey(const ValueKey('manga-reader-next-chapter'));
+          await waitFor(
+            'Next chapter action',
+            () => next.hitTestable().evaluate().isNotEmpty,
+          );
+          await tester.tap(next.hitTestable());
+        } else {
+          await _openChapterRow(tester, target, waitFor);
+        }
+        await waitFor(
+          'settled Reader result for B',
+          () => visibleChapter() == target.id || failed.evaluate().isNotEmpty,
+        );
+        await tester.pump(const Duration(milliseconds: 350));
+        if (failed.evaluate().isNotEmpty) {
+          if (!legacyOnly && !inPlace && !brokenExact) {
+            final initial = tester
+                .widget<MangaReaderScreen>(reader)
+                .localChapterDirectory;
+            // Keep the stock witness's exact route candidate and fallback
+            // in the test log even when the desired positive assertion fails.
+            debugPrint(
+              'C35 target=${target.id} initialFolder='
+              '${initial?.split(Platform.pathSeparator).last} '
+              'sourceRequests=${source.remotePageRequests}',
+            );
+            await captureArabicSurface(
+              tester,
+              boundary,
+              'offline-exact-chapter',
+            );
+          }
+          expect(
+            brokenExact,
+            isTrue,
+            reason: 'Intact exact B must open offline',
+          );
+          expect(paged, findsNothing);
+          expect(source.remotePageRequests, [target.id]);
+        } else {
+          expect(brokenExact, isFalse);
+          expect(visibleChapter(), target.id);
+          if (inPlace) expect(tester.state(reader), same(priorReader));
+          expect(
+            tester
+                .widget<MangaReaderPageScrubber>(
+                  find.byType(MangaReaderPageScrubber),
+                )
+                .index,
+            1,
+          );
+          expect(Uri.parse(pageView().pages[1].imageUrl).toFilePath(), bPage);
+          List<int>? pixel;
+          for (var i = 0; i < 80; i++) {
+            await diskFrame();
+            final surface = tester.renderObject<RenderRepaintBoundary>(
+              find.byKey(boundary),
+            );
+            if (surface.debugNeedsPaint) continue;
+            pixel = await tester.runAsync(() async {
+              final image = await surface.toImage();
+              try {
+                final rgba = (await image.toByteData(
+                  format: ui.ImageByteFormat.rawRgba,
+                ))!;
+                final offset =
+                    (image.height ~/ 2 * image.width + image.width ~/ 2) * 4;
+                return [for (var i = 0; i < 4; i++) rgba.getUint8(offset + i)];
+              } finally {
+                image.dispose();
+              }
+            });
+            if (listEquals(pixel, _color(target, 1))) break;
+          }
+          expect(pixel, _color(target, 1));
+          if (!legacyOnly && !inPlace) {
+            debugPrint(
+              'C35 target=${target.id} page=2 RGBA=$pixel '
+              'sourceRequests=${source.remotePageRequests}',
+            );
+            await captureArabicSurface(
+              tester,
+              boundary,
+              'offline-exact-chapter',
+            );
+          }
+          expect(source.remotePageRequests, isEmpty);
+        }
+        expect(saved(target), oldB);
+        if (!inPlace) expect(saved(_first), oldA);
+        expect(File(bPage).readAsBytesSync(), bBytes);
+
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await waitFor(
+          'Return to the same Manga Details',
+          () => reader.evaluate().isEmpty && details.evaluate().isNotEmpty,
+        );
+        expect(tester.state(details), same(parent));
+        expect(ModalRoute.of(tester.element(details)), same(parentRoute));
+        expect(tester.takeException(), isNull);
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump(const Duration(milliseconds: 500));
+      }
+    });
+  }
 }

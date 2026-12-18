@@ -235,6 +235,7 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
         return completedMangaChapterDownload(
           downloads,
           chapter,
+          preferExactIdentity: true,
         )?.destinationPath;
       },
       initialMode: settings.modeForManga(_readerMangaId),
