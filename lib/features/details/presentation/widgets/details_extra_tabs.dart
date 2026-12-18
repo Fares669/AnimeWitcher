@@ -14,7 +14,7 @@ import 'details_extra_tab_skeleton.dart';
 import 'details_poster_grid.dart';
 import 'details_section_visibility.dart';
 
-/// Visual RTL order: أنميات مشابهة (right), أعمال مرتبطة (center), الشخصيات (left).
+// Logical start-to-end order: Similar, Related, Characters.
 const int detailsExtraSimilarTabIndex = 0;
 const int detailsExtraRelatedTabIndex = 1;
 const int detailsExtraCharactersTabIndex = 2;
@@ -188,6 +188,11 @@ class _DetailsExtraTabsState extends State<DetailsExtraTabs>
     return true;
   }
 
+  // The tabs and swipe direction follow the UI language. Keep the
+  // established preview layout, including the character rails and skeletons.
+  static Widget _previewPane(Widget child) =>
+      Directionality(textDirection: TextDirection.rtl, child: child);
+
   Widget _buildPager({required Widget child}) {
     return PageStorage(
       bucket: _pagerStorage,
@@ -308,55 +313,54 @@ class _DetailsExtraTabsState extends State<DetailsExtraTabs>
                 _charactersTabBodyHeight(gridHeight, maxWidth: bodyWidth),
               )
             : gridHeight;
-        return Directionality(
-          textDirection: TextDirection.rtl,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              FilterStyleTabBar(
-                controller: _tabController,
-                isScrollable: largeLabels,
-                isolateFixedStrip: true,
-                padding: EdgeInsets.zero,
-                onTap: _notifyTab,
-                tabs: [
-                  FilterStyleTab(
-                    label: appText(
-                      context,
-                      english: 'Similar anime',
-                      arabic: animeWitcherSimilarTabLabel,
-                    ),
-                    fitLabelHeight: largeLabels,
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            FilterStyleTabBar(
+              controller: _tabController,
+              isScrollable: largeLabels,
+              isolateFixedStrip: true,
+              padding: EdgeInsets.zero,
+              onTap: _notifyTab,
+              tabs: [
+                FilterStyleTab(
+                  label: appText(
+                    context,
+                    english: 'Similar anime',
+                    arabic: animeWitcherSimilarTabLabel,
                   ),
-                  FilterStyleTab(
-                    label: appText(
-                      context,
-                      english: 'Related works',
-                      arabic: animeWitcherRelatedTabLabel,
-                    ),
-                    fitLabelHeight: largeLabels,
+                  fitLabelHeight: largeLabels,
+                ),
+                FilterStyleTab(
+                  label: appText(
+                    context,
+                    english: 'Related works',
+                    arabic: animeWitcherRelatedTabLabel,
                   ),
-                  FilterStyleTab(
-                    label: appText(
-                      context,
-                      english: 'Characters',
-                      arabic: animeWitcherCharactersTabLabel,
-                    ),
-                    fitLabelHeight: largeLabels,
+                  fitLabelHeight: largeLabels,
+                ),
+                FilterStyleTab(
+                  label: appText(
+                    context,
+                    english: 'Characters',
+                    arabic: animeWitcherCharactersTabLabel,
                   ),
-                ],
-              ),
-              const SizedBox(height: 16),
-              Padding(
-                padding: widget.contentPadding,
-                child: SizedBox(
-                  height: bodyHeight,
-                  child: _buildPager(
-                    child: TabBarView(
-                      key: const ValueKey('details-extra-tab-view'),
-                      controller: _tabController,
-                      children: [
+                  fitLabelHeight: largeLabels,
+                ),
+              ],
+            ),
+            const SizedBox(height: 16),
+            Padding(
+              padding: widget.contentPadding,
+              child: SizedBox(
+                height: bodyHeight,
+                child: _buildPager(
+                  child: TabBarView(
+                    key: const ValueKey('details-extra-tab-view'),
+                    controller: _tabController,
+                    children: [
+                      _previewPane(
                         _SimilarTab(
                           state: widget.similar,
                           visibleTab: _visibleTab,
@@ -365,6 +369,8 @@ class _DetailsExtraTabsState extends State<DetailsExtraTabs>
                           onShowMore: widget.onShowMoreSimilar,
                           onRetry: widget.onRetrySimilar,
                         ),
+                      ),
+                      _previewPane(
                         _RelatedTab(
                           state: widget.related,
                           visibleTab: _visibleTab,
@@ -375,6 +381,8 @@ class _DetailsExtraTabsState extends State<DetailsExtraTabs>
                           onShowMore: widget.onShowMoreRelated,
                           onRetry: widget.onRetryRelated,
                         ),
+                      ),
+                      _previewPane(
                         _CharactersTab(
                           state: widget.cast,
                           visibleTab: _visibleTab,
@@ -382,13 +390,13 @@ class _DetailsExtraTabsState extends State<DetailsExtraTabs>
                           onShowMore: widget.onShowMoreCharacters,
                           onRetry: widget.onRetryCast,
                         ),
-                      ],
-                    ),
+                      ),
+                    ],
                   ),
                 ),
               ),
-            ],
-          ),
+            ),
+          ],
         );
       },
     );
