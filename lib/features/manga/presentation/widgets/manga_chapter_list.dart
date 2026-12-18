@@ -144,6 +144,7 @@ class MangaChapterList extends ConsumerStatefulWidget {
     this.onDeleteDownload,
     this.embedded = false,
     this.onSelectionBarChanged,
+    this.ownsSelection,
     this.transition,
     this.revealKey,
   });
@@ -160,6 +161,10 @@ class MangaChapterList extends ConsumerStatefulWidget {
   final List<DownloadItem> downloads;
   final ValueChanged<DownloadItem>? onDeleteDownload;
   final ValueChanged<Widget?>? onSelectionBarChanged;
+
+  /// Whether this embedded catalogue can still accept selection actions.
+  final bool Function()? ownsSelection;
+
   final Animation<double>? transition;
   final Key? revealKey;
 
@@ -381,7 +386,13 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
   Animation<double>? _routeSecondaryAnimation;
   AnimationStatusListener? _routeStatusListener;
 
+  int _selectionSession = 0;
   bool get _selecting => _selectedChapterIds.isNotEmpty;
+  bool get _canUseSelection =>
+      mounted &&
+      _selecting &&
+      !widget.loading &&
+      (widget.ownsSelection?.call() ?? true);
 
   @override
   void initState() {
@@ -396,6 +407,7 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
   void didUpdateWidget(covariant MangaChapterList oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (!identical(oldWidget.chapters, widget.chapters)) {
+      _selectedChapterIds.clear();
       _narrowed = null;
       _unread = null;
       _downloaded = null;
@@ -543,9 +555,9 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
     // Resolve localized labels and responsive layout in the mounted dock,
     // where inherited changes rebuild it without a new selection event.
     widget.onSelectionBarChanged?.call(
-      _selecting
+      _canUseSelection
           ? Builder(
-              builder: (context) => mounted && _selecting
+              builder: (context) => _canUseSelection
                   ? _selectionBar(context)
                   : const SizedBox.shrink(),
             )
@@ -554,6 +566,7 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
   }
 
   void _toggleSelection(MangaChapter chapter) {
+    if (!_canUseSelection) return;
     final wasSelecting = _selecting;
     if (!_selectedChapterIds.add(chapter.id)) {
       _selectedChapterIds.remove(chapter.id);
@@ -567,6 +580,8 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
   }
 
   void _beginSelection(MangaChapter chapter) {
+    if (widget.loading || !(widget.ownsSelection?.call() ?? true)) return;
+    if (!_selecting) _selectionSession++;
     setState(() => _selectedChapterIds.add(chapter.id));
     _syncSelectionSurface();
   }
@@ -698,6 +713,13 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
   }
 
   Widget _selectionBar(BuildContext context) {
+    // A queued action from a retired dock must not write or clear a more
+    // recent selection, even if the embedded list retained its State.
+    final session = _selectionSession;
+    VoidCallback whileCurrent(VoidCallback action) => () {
+      if (session == _selectionSession && _canUseSelection) action();
+    };
+
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final scaledLabel = MediaQuery.textScalerOf(context).scale(14);
@@ -718,7 +740,7 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
     }) {
       if (outlined) {
         return OutlinedButton.icon(
-          onPressed: onPressed,
+          onPressed: whileCurrent(onPressed),
           icon: Icon(icon, size: 21),
           label: Text(label),
           style: OutlinedButton.styleFrom(
@@ -728,7 +750,7 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
         );
       }
       return FilledButton.icon(
-        onPressed: onPressed,
+        onPressed: whileCurrent(onPressed),
         icon: Icon(icon, size: 21),
         label: Text(label),
         style: FilledButton.styleFrom(
@@ -744,7 +766,7 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
         english: 'Select all chapters',
         arabic: 'تحديد جميع الفصول',
       ),
-      onPressed: _selectAll,
+      onPressed: whileCurrent(_selectAll),
       icon: const Icon(Icons.select_all_rounded),
       style: IconButton.styleFrom(
         minimumSize: const Size(48, 48),
@@ -775,7 +797,7 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
             arabic: 'إلغاء التحديد',
           ),
           visualDensity: VisualDensity.compact,
-          onPressed: _clearSelection,
+          onPressed: whileCurrent(_clearSelection),
           icon: const Icon(Icons.close_rounded),
         ),
       ],
@@ -799,7 +821,7 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
             height: largeType ? null : 42,
             child: FilledButton.icon(
               key: const ValueKey('batch-download-chapters'),
-              onPressed: _downloadSelected,
+              onPressed: whileCurrent(_downloadSelected),
               icon: const Icon(Icons.download_rounded),
               label: Text(
                 appText(

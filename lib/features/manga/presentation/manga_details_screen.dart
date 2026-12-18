@@ -696,9 +696,8 @@ class _MangaDetailsScreenState extends ConsumerState<MangaDetailsScreen>
     required bool isFavorite,
     required LibraryCategory? currentCategory,
   }) {
-    final controller = ref.read(
-      mangaDetailsControllerProvider(widget.item.url).notifier,
-    );
+    final provider = mangaDetailsControllerProvider(widget.item.url);
+    final controller = ref.read(provider.notifier);
     final chapters = state.chapters.asData?.value;
     void open(MangaChapter chapter) {
       final onOpen = widget.onOpenChapter;
@@ -710,6 +709,11 @@ class _MangaDetailsScreenState extends ConsumerState<MangaDetailsScreen>
     }
 
     Widget chapterList(List<MangaChapter> chapters, {bool loading = false}) {
+      bool ownsSelection() =>
+          mounted &&
+          _chaptersExpanded &&
+          identical(chapters, ref.read(provider).chapters.asData?.value);
+
       // Keep the search and filters mounted while the catalogue arrives.
       // Download snapshots need not be observed before any rows exist.
       return Consumer(
@@ -719,8 +723,9 @@ class _MangaDetailsScreenState extends ConsumerState<MangaDetailsScreen>
           loading: loading,
           transition: _chaptersReveal,
           revealKey: const ValueKey<String>('manga-chapters-reveal'),
+          ownsSelection: ownsSelection,
           onSelectionBarChanged: (bar) {
-            if (mounted) _chapterSelectionBar.value = bar;
+            if (ownsSelection()) _chapterSelectionBar.value = bar;
           },
           downloads: chapters.isEmpty
               ? const <DownloadItem>[]
@@ -891,7 +896,14 @@ class _MangaDetailsScreenState extends ConsumerState<MangaDetailsScreen>
 
   @override
   Widget build(BuildContext context) {
-    final state = ref.watch(mangaDetailsControllerProvider(widget.item.url));
+    final provider = mangaDetailsControllerProvider(widget.item.url);
+    final state = ref.watch(provider);
+    // The pinned dock belongs to the published chapter catalogue, not to the
+    // route. Retire it before an empty or replacement list gets a frame.
+    ref.listen(
+      provider.select((state) => state.chapters.asData?.value),
+      (_, _) => _chapterSelectionBar.value = null,
+    );
     final baseItem = state.details.asData?.value ?? state.item ?? widget.item;
     final customCover = ref.watch(
       mangaReaderCustomCoversProvider.select(

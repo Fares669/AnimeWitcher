@@ -2821,6 +2821,121 @@ void main() {
   );
 
   testWidgets(
+    'C16 failed Manga chapter refresh retires its selected dock and stale actions',
+    (tester) async {
+      final fixture = await openChapterSelectionWithSystemLanguage(
+        tester,
+        systemLocale: const Locale('en', 'GB'),
+      );
+      final screen = find.byType(MangaDetailsScreen);
+      final route = ModalRoute.of(tester.element(screen));
+      final page = find.byKey(
+        const PageStorageKey<String>('desktop-details-info-tab'),
+      );
+      final scroll = find.descendant(
+        of: page,
+        matching: find.byType(Scrollable),
+      );
+      final scrollHost = tester.state<ScrollableState>(scroll);
+      final scaffold = find.descendant(
+        of: screen,
+        matching: find.byType(Scaffold),
+      );
+      final markRead = find.text('Mark as read');
+      final oldRead = tester
+          .widget<FilledButton>(
+            find.ancestor(
+              of: markRead,
+              matching: find.byWidgetPredicate(
+                (widget) => widget is FilledButton,
+              ),
+            ),
+          )
+          .onPressed!;
+
+      ({bool dock, bool action, bool reservedSpace}) dockState() => (
+        dock: fixture.dock.evaluate().isNotEmpty,
+        action: markRead.hitTestable().evaluate().isNotEmpty,
+        reservedSpace:
+            tester.getRect(scaffold).bottom - tester.getRect(page).bottom > 1,
+      );
+      expect(dockState(), (dock: true, action: true, reservedSpace: true));
+      expect(scrollHost.position.pixels, greaterThan(0));
+
+      final blocked = Completer<List<MangaChapter>>();
+      fixture.source.chaptersGate = blocked.future;
+      scrollHost.position.jumpTo(scrollHost.position.minScrollExtent);
+      await tester.pump();
+      final pageBox = tester.getRect(page);
+      await tester.dragFrom(
+        Offset(pageBox.center.dx, pageBox.top + 165),
+        const Offset(0, 360),
+      );
+      await _pumpUntil(tester, () => fixture.source.chaptersCalls == 2);
+      expect(fixture.source.detailsCalls, 2);
+      final during = dockState();
+
+      blocked.completeError(StateError('fixture chapter refresh failed'));
+      await tester.pumpAndSettle();
+      final retry = find.text('Retry');
+      await tester.scrollUntilVisible(retry, 150, scrollable: scroll);
+      await tester.pumpAndSettle();
+      expect(retry.hitTestable(), findsOneWidget);
+      expect(tester.state<ScrollableState>(scroll), same(scrollHost));
+      expect(ModalRoute.of(tester.element(screen)), same(route));
+      const released = (dock: false, action: false, reservedSpace: false);
+      expect((during, dockState()), (released, released));
+
+      oldRead(); // A key action queued before the chapter list was removed.
+      await tester.pump();
+      expect(fixture.progress.get('m1', '1'), isNull);
+      expect(tester.takeException(), isNull);
+
+      const replacement = MangaChapter(
+        id: 'replacement',
+        mangaId: 'm1',
+        url: 'chapter://replacement',
+        name: 'Replacement chapter',
+        number: 7,
+      );
+      fixture.source
+        ..chaptersGate = null
+        .._replacementChapters = [replacement];
+      await tester.tap(retry.hitTestable());
+      final newRow = find.byKey(
+        const ValueKey('manga-chapter-row-replacement'),
+      );
+      await _pumpUntil(tester, () => newRow.evaluate().isNotEmpty);
+      await Scrollable.ensureVisible(tester.element(newRow), alignment: .25);
+      await tester.pumpAndSettle();
+      expect(
+        (fixture.source.detailsCalls, fixture.source.chaptersCalls),
+        (3, 3),
+      );
+      expect(dockState(), released);
+      expect(tester.widget<MangaChapterRow>(newRow).selected, isFalse);
+      await tester.longPress(newRow.hitTestable());
+      await tester.pumpAndSettle();
+      expect(find.text('Selected: 1'), findsOneWidget);
+
+      oldRead();
+      await tester.pump();
+      expect(fixture.progress.get('m1', replacement.id), isNull);
+      expect(tester.widget<MangaChapterRow>(newRow).selected, isTrue);
+      await tester.tap(markRead.hitTestable());
+      await tester.pumpAndSettle();
+      expect(fixture.progress.get('m1', '1'), isNull);
+      expect(fixture.progress.get('m1', replacement.id)?.isRead, isTrue);
+      expect(dockState(), released);
+      expect(
+        (fixture.source.detailsCalls, fixture.source.chaptersCalls),
+        (3, 3),
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
     'chapter selection controls stay pinned while the manga page scrolls',
     (tester) async {
       _usePhoneWindow(tester);
