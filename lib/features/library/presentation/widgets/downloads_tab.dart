@@ -2513,6 +2513,7 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
                   unitLabel,
                   style: theme.textTheme.bodySmall?.copyWith(
                     fontWeight: FontWeight.w600,
+                    color: theme.colorScheme.onSurfaceVariant,
                   ),
                   maxLines: nameLines,
                   overflow: nameOverflow,
