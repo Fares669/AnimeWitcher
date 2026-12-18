@@ -942,6 +942,16 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     ),
   );
 
+  Widget _dismissibleDraftPreview(Widget child) => CallbackShortcuts(
+    // Only focused preview actions handle this shortcut. The query editor
+    // keeps its own Escape handling so it can honor IME composition.
+    bindings: {
+      const SingleActivator(LogicalKeyboardKey.escape, includeRepeats: false):
+          _dismissDraftSuggestions,
+    },
+    child: child,
+  );
+
   Widget _buildSuggestionsOverlay(
     BuildContext context,
     WidgetRef overlayRef, {
@@ -996,21 +1006,23 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
               // Row ink paints on the panel's Material. Keep those frames
               // from repainting the search field and its header backdrop.
               child: RepaintBoundary(
-                child: PhoneSuggestionBox(
-                  query: suggestionQuery,
-                  items: suggestions.items,
-                  animation: suggestions.animation,
-                  manga: suggestions.manga,
-                  firstItemFocusNode: _firstSuggestionFocusNode,
-                  loading: suggestions.isLoading,
-                  failure: _mediaFailure(suggestions),
-                  onOpen: (item) =>
-                      item.contentType == MultimediaContentType.manga
-                      ? MangaDetailsRoute(
-                          $extra: MangaDetailsRouteExtra(item: item),
-                        ).push<void>(context)
-                      : item.openDetails(context),
-                  onSeeAll: () => _submitPreview(suggestions),
+                child: _dismissibleDraftPreview(
+                  PhoneSuggestionBox(
+                    query: suggestionQuery,
+                    items: suggestions.items,
+                    animation: suggestions.animation,
+                    manga: suggestions.manga,
+                    firstItemFocusNode: _firstSuggestionFocusNode,
+                    loading: suggestions.isLoading,
+                    failure: _mediaFailure(suggestions),
+                    onOpen: (item) =>
+                        item.contentType == MultimediaContentType.manga
+                        ? MangaDetailsRoute(
+                            $extra: MangaDetailsRouteExtra(item: item),
+                          ).push<void>(context)
+                        : item.openDetails(context),
+                    onSeeAll: () => _submitPreview(suggestions),
+                  ),
                 ),
               ),
             ),
@@ -1706,7 +1718,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
 
     if (!suggestionState.hasResults) {
       final failure = _mediaFailure(suggestionState);
-      return ConstrainedBox(
+      final fallback = ConstrainedBox(
         constraints: const BoxConstraints(minHeight: 160),
         child: Center(
           // Keep the normal panel size, but fit enlarged labels and actions
@@ -1748,6 +1760,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
           ),
         ),
       );
+      return _dismissibleDraftPreview(fallback);
     }
 
     // The best match, the rest of its series, then series and films — the
