@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../../core/domain/entity/multimedia_item.dart';
+import '../../../core/utils/localized_text.dart';
 
 /// Landscape news list shows two articles per row; portrait stays one.
 int newsListColumnCount(Size size) {
@@ -60,9 +61,15 @@ class NewsArticleOpener {
     if (opened || !context.mounted || route?.isCurrent == false) return;
     ScaffoldMessenger.maybeOf(context)?.showSnackBar(
       SnackBar(
-        content: const Text('تعذّر فتح رابط الخبر.'),
+        content: Text(
+          appText(
+            context,
+            english: 'Could not open the article.',
+            arabic: 'تعذّر فتح رابط الخبر.',
+          ),
+        ),
         action: SnackBarAction(
-          label: 'إعادة المحاولة',
+          label: appText(context, english: 'Retry', arabic: 'إعادة المحاولة'),
           onPressed: () {
             if (context.mounted && route?.isCurrent != false) {
               open(context, item);

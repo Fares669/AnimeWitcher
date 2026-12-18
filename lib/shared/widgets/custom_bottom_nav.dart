@@ -6,8 +6,10 @@ import 'package:flutter/rendering.dart'
     show PipelineOwner, RenderConstrainedBox;
 import 'package:flutter/services.dart';
 import 'package:animewitcher/core/navigation/taskbar_destination.dart';
+import 'package:animewitcher/core/utils/localized_text.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/shared/widgets/app_side_menu.dart';
+
 import 'interface_effects_scope.dart';
 
 class CustomBottomNavBar extends StatelessWidget {
@@ -120,7 +122,7 @@ class CustomBottomNavBar extends StatelessWidget {
           child: _NavTabCell(
             icon: Icons.newspaper_rounded,
             selectedIcon: Icons.newspaper_rounded,
-            label: 'الأخبار',
+            label: appText(context, english: 'News', arabic: 'الأخبار'),
             isSelected: false,
             onTap: openNews,
           ),

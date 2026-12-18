@@ -1,4 +1,5 @@
 import 'dart:io';
+
 import 'package:flutter/foundation.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 import 'package:open_file/open_file.dart';
@@ -31,9 +32,19 @@ class UpdateDownloaded extends UpdateState {
   UpdateDownloaded(this.file);
 }
 
+enum UpdateFailure {
+  checkFailed,
+  installPermissionDenied,
+  installFailed,
+  assetUnavailable,
+  downloadFailed,
+}
+
 class UpdateError extends UpdateState {
   final String message;
-  UpdateError(this.message);
+  final UpdateFailure? failure;
+
+  UpdateError(this.message, {this.failure});
 }
 
 @Riverpod(keepAlive: true)
@@ -66,7 +77,7 @@ class UpdateController extends _$UpdateController {
       }
     } catch (e) {
       if (kDebugMode) debugPrint('[UpdateController] Update check FAILED: $e');
-      state = UpdateError(e.toString());
+      state = UpdateError(e.toString(), failure: UpdateFailure.checkFailed);
     }
   }
 
@@ -109,6 +120,7 @@ class UpdateController extends _$UpdateController {
           if (!status.isGranted) {
             state = UpdateError(
               'تم رفض إذن التثبيت. اسمح بتثبيت التطبيقات من مصادر غير معروفة.',
+              failure: UpdateFailure.installPermissionDenied,
             );
             return;
           }
@@ -117,15 +129,22 @@ class UpdateController extends _$UpdateController {
         // Trigger installation
         final result = await OpenFile.open(file.path);
         if (result.type != ResultType.done) {
-          state = UpdateError('فشل التثبيت: ${result.message}');
+          state = UpdateError(
+            'فشل التثبيت: ${result.message}',
+            failure: UpdateFailure.installFailed,
+          );
         }
       } else {
         state = UpdateError(
           'تعذر العثور على ملف مناسب لهذا النظام.',
+          failure: UpdateFailure.assetUnavailable,
         );
       }
     } catch (e) {
-      state = UpdateError('فشل التنزيل: $e');
+      state = UpdateError(
+        'فشل التنزيل: $e',
+        failure: UpdateFailure.downloadFailed,
+      );
     }
   }
 }

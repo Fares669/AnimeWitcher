@@ -23,6 +23,7 @@ import '../extensions/base_provider.dart';
 import '../extensions/providers/anime3rb_provider.dart';
 import '../extensions/providers/witanime_provider.dart';
 import '../navigation/taskbar_destination.dart';
+import '../utils/localized_text.dart';
 import '../account/animewitcher_comment_models.dart'
     show animeWitcherNativeProviderId;
 
@@ -475,9 +476,7 @@ class DetailsRoute extends _AppGoRouteData with $DetailsRoute {
   Widget _screen() {
     final extra = resolvedExtra;
     if (extra == null) {
-      return const Scaffold(
-        body: Center(child: Text('Invalid anime details link')),
-      );
+      return const _InvalidDetailsLink();
     }
     return DetailsScreen(
       key: ValueKey<String>(
@@ -490,6 +489,23 @@ class DetailsRoute extends _AppGoRouteData with $DetailsRoute {
       resumeSeason: extra.resumeSeason,
     );
   }
+}
+
+class _InvalidDetailsLink extends StatelessWidget {
+  const _InvalidDetailsLink();
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    body: Center(
+      child: Text(
+        appText(
+          context,
+          english: 'Invalid anime details link',
+          arabic: 'رابط تفاصيل الأنمي غير صالح.',
+        ),
+      ),
+    ),
+  );
 }
 
 @TypedGoRoute<MangaDetailsRoute>(path: '/manga-details')

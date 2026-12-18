@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+
 import '../../l10n/generated/app_localizations.dart';
 import '../providers/update_provider.dart';
 import '../data/models/github_release.dart';
+import '../utils/localized_text.dart';
 
 class UpdateDialog extends ConsumerWidget {
   final GithubRelease release;
@@ -38,7 +40,7 @@ class UpdateDialog extends ConsumerWidget {
               Text('${(updateState.progress * 100).toStringAsFixed(0)}%'),
             ] else if (updateState is UpdateError) ...[
               Text(
-                l10n.errorPrefix(updateState.message),
+                l10n.errorPrefix(_updateErrorMessage(context, updateState)),
                 style: TextStyle(color: Theme.of(context).colorScheme.error),
               ),
             ] else ...[
@@ -70,4 +72,17 @@ class UpdateDialog extends ConsumerWidget {
       ),
     );
   }
+}
+
+String _updateErrorMessage(BuildContext context, UpdateError error) {
+  if (!appUsesEnglish(context)) return error.message;
+  return switch (error.failure) {
+    UpdateFailure.checkFailed => 'Could not check for updates.',
+    UpdateFailure.installPermissionDenied => 'Installation permission denied. Allow this app to install unknown apps, then try again.',
+    UpdateFailure.installFailed => 'Could not open the installer.',
+    UpdateFailure.assetUnavailable =>
+      'No update file is available for this device.',
+    UpdateFailure.downloadFailed => 'Could not download the update.',
+    null => error.message,
+  };
 }
