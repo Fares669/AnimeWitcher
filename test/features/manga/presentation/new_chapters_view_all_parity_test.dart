@@ -21,6 +21,7 @@ import 'package:animewitcher/features/manga/presentation/manga_view_all_screen.d
 import 'package:animewitcher/features/settings/presentation/general_settings_provider.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/shared/widgets/anime_catalog_shimmer.dart';
+import 'package:animewitcher/shared/widgets/app_back_button.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -295,13 +296,24 @@ void main() {
     expect(fixture.searches, isEmpty);
   });
 
-  for (final mangaTab in [false, true]) {
+  for (final (mangaTab, language) in [
+    (false, 'ar'),
+    (false, 'en'),
+    (true, 'ar'),
+    (true, 'en'),
+  ]) {
     final entry = mangaTab ? 'Manga tab' : 'Home';
+    final rtl = language == 'ar';
     testWidgets(
-      '$entry New Chapters View All loads the original full feed once',
+      '$entry New Chapters View All lays out the original feed once ($language)',
       (tester) async {
         final fixture = _Catalogue();
-        await _openNewChapters(tester, fixture, mangaTab: mangaTab);
+        await _openNewChapters(
+          tester,
+          fixture,
+          mangaTab: mangaTab,
+          locale: Locale(language),
+        );
         expect(
           fixture.searches.map((q) => (q['page'], q['hitsPerPage'])),
           [('0', '$_shelfLimit'), ('0', '200')],
@@ -333,19 +345,30 @@ void main() {
         await tester.pumpAndSettle();
         final first = _feedCard('Zulu first');
         final second = _feedCard('Alpha second');
-        expect(first, findsOneWidget);
-        expect(second, findsOneWidget);
+        expect(first.hitTestable(), findsOneWidget);
+        expect(second.hitTestable(), findsOneWidget);
+        final firstCenter = tester.getCenter(first);
+        final secondCenter = tester.getCenter(second);
+        debugPrint(
+          '$entry New Chapters $language: $firstCenter, $secondCenter',
+        );
+        expect(firstCenter.dy, closeTo(secondCenter.dy, 0.1));
         expect(
-          tester.getCenter(first).dx,
-          greaterThan(tester.getCenter(second).dx),
+          firstCenter.dx,
+          rtl ? greaterThan(secondCenter.dx) : lessThan(secondCenter.dx),
+          reason: 'The first two source items should follow $language order.',
         );
         final firstCard = tester.widget<LatestMangaChapterCard>(first);
         expect(firstCard.entry.chapter.id, '1');
         expect(
+          tester.widget<LatestMangaChapterCard>(second).entry.chapter.id,
+          '2',
+        );
+        expect(
           firstCard.entry.chapter.publishedAt?.millisecondsSinceEpoch,
           _Catalogue._publishedSeconds * 1000,
         );
-        expect(_feedText('الفصل 1'), findsOneWidget);
+        expect(_feedText(rtl ? 'الفصل 1' : 'Chapter 1'), findsOneWidget);
         final grid = find.descendant(
           of: _feed,
           matching: find.byType(CustomScrollView),
@@ -357,7 +380,9 @@ void main() {
         expect(_feedCard('Manga 201'), findsNothing);
         expect(fixture.searches, hasLength(2));
 
-        Navigator.of(tester.element(_feed)).pop();
+        await tester.tap(
+          find.descendant(of: _feed, matching: find.byType(AppBackButton)),
+        );
         await tester.pumpAndSettle();
         final shelf = find.byType(LatestMangaChaptersSection);
         expect(

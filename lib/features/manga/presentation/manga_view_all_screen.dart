@@ -117,8 +117,7 @@ class _MangaViewAllScreenState<T> extends State<MangaViewAllScreen<T>> {
         title: widget.title,
         onBack: () => Navigator.of(context).maybePop(),
       ),
-      body: Directionality(
-        textDirection: TextDirection.rtl,
+      body: CatalogDirection(
         child: RefreshIndicator(
           onRefresh: _reload,
           child: CustomScrollView(
@@ -155,12 +154,10 @@ class _MangaViewAllScreenState<T> extends State<MangaViewAllScreen<T>> {
                             if (index >= _pager.items.length) {
                               return const AnimePosterShimmer();
                             }
-                            return CatalogDirection(
-                              child: widget.itemBuilder(
-                                context,
-                                _pager.items[index],
-                                index,
-                              ),
+                            return widget.itemBuilder(
+                              context,
+                              _pager.items[index],
+                              index,
                             );
                           },
                           childCount: _pager.items.isEmpty && _pager.loading

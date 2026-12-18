@@ -9,6 +9,7 @@ import 'package:animewitcher/core/navigation/taskbar_destination.dart';
 import 'package:animewitcher/core/router/app_router.dart';
 import 'package:animewitcher/core/storage/settings_repository.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
+import 'package:animewitcher/shared/widgets/multimedia_card.dart';
 import 'package:animewitcher/features/home/presentation/widgets/home_section_header.dart';
 import 'package:animewitcher/features/home/presentation/widgets/latest_manga_chapters_section.dart';
 import 'package:animewitcher/features/manga/presentation/manga_home_prefetch.dart';
@@ -134,7 +135,10 @@ void main() {
     expect(TaskbarDestination.manga.route, '/manga');
   });
 
-  Future<_MangaSource> pumpPage(WidgetTester tester) async {
+  Future<_MangaSource> pumpPage(
+    WidgetTester tester, {
+    Locale locale = const Locale('ar'),
+  }) async {
     tester.view.physicalSize = const Size(1400, 1000);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
@@ -162,7 +166,7 @@ void main() {
         ],
         child: MaterialApp.router(
           routerConfig: router,
-          locale: const Locale('ar'),
+          locale: locale,
           localizationsDelegates: AppLocalizations.localizationsDelegates,
           supportedLocales: AppLocalizations.supportedLocales,
         ),
@@ -391,32 +395,53 @@ void main() {
     await tester.pump(const Duration(milliseconds: 100));
   });
 
-  testWidgets('عرض الكل on most read opens every manga, a page at a time', (
-    tester,
-  ) async {
-    final source = await pumpPage(tester);
+  for (final language in ['ar', 'en']) {
+    testWidgets('Most Read View All follows catalogue direction ($language)', (
+      tester,
+    ) async {
+      final rtl = language == 'ar';
+      final source = await pumpPage(tester, locale: Locale(language));
 
-    await tester.tap(
-      find.descendant(
-        of: find.byKey(const ValueKey('manga-popular-header')),
-        matching: find.byType(HomeViewAllButton),
-      ),
-    );
-    await tester.pumpAndSettle();
+      await tester.tap(
+        find.descendant(
+          of: find.byKey(const ValueKey('manga-popular-header')),
+          matching: find.byType(HomeViewAllButton),
+        ),
+      );
+      await tester.pumpAndSettle();
 
-    expect(find.byType(MangaViewAllScreen<MultimediaItem>), findsOneWidget);
-    expect(find.text('Popular 0'), findsWidgets);
-    expect(
-      tester.getCenter(find.text('الأكثر قراءة')).dx,
-      closeTo(tester.view.physicalSize.width / 2, 1),
-    );
-    expect(
-      tester.getCenter(find.text('Popular 0').first).dx,
-      greaterThan(tester.view.physicalSize.width / 2),
-    );
-    expect(source.popularCalls, greaterThan(1));
-    await tester.pump(const Duration(milliseconds: 100));
-  });
+      final page = find.byType(MangaViewAllScreen<MultimediaItem>);
+      expect(page, findsOneWidget);
+      final heading = find.descendant(
+        of: page,
+        matching: find.text(rtl ? 'الأكثر قراءة' : 'Most read'),
+      );
+      expect(
+        tester.getCenter(heading).dx,
+        closeTo(tester.view.physicalSize.width / 2, 1),
+      );
+      Finder card(String title) => find.descendant(
+        of: page,
+        matching: find.byWidgetPredicate(
+          (widget) => widget is MultimediaCard && widget.title == title,
+        ),
+      );
+      final first = card('Popular 0');
+      final second = card('Popular 1');
+      expect(first.hitTestable(), findsOneWidget);
+      expect(second.hitTestable(), findsOneWidget);
+      final firstCenter = tester.getCenter(first);
+      final secondCenter = tester.getCenter(second);
+      debugPrint('Most Read $language: $firstCenter, $secondCenter');
+      expect(firstCenter.dy, closeTo(secondCenter.dy, 0.1));
+      expect(
+        firstCenter.dx,
+        rtl ? greaterThan(secondCenter.dx) : lessThan(secondCenter.dx),
+      );
+      expect(source.popularCalls, greaterThan(1));
+      expect(tester.takeException(), isNull);
+    });
+  }
 
   testWidgets('عرض الكل on new chapters opens them all', (tester) async {
     await pumpPage(tester);
