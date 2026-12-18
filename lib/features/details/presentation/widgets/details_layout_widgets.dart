@@ -765,6 +765,7 @@ class SliverDetailsEpisodeList extends HookConsumerWidget {
               episodes: presentation.ordered,
               ranges: showRangeMenu ? presentation.ranges : null,
               showRangeMenu: showRangeMenu,
+              keepFilterChipsTogether: true,
               state: browseState,
               leading: Wrap(
                 spacing: 8,

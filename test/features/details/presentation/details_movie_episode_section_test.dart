@@ -733,15 +733,21 @@ void main() {
   Directory? episodeArtworkCache;
   tearDownAll(() => episodeArtworkCache?.deleteSync(recursive: true));
 
-  for (final wide in [false, true]) {
-    testWidgets('episode loading rows on ${wide ? 'desktop' : 'phone'}', (
-      tester,
-    ) async {
-      tester.view.physicalSize = wide
-          ? const Size(1120, 960)
-          : const Size(430, 860);
+  for (final (surface, size, locale) in const [
+    ('phone', Size(430, 860), Locale('ar')),
+    ('compact Arabic phone', Size(360, 800), Locale('ar')),
+    ('compact English phone', Size(360, 800), Locale('en')),
+    ('desktop', Size(1120, 960), Locale('ar')),
+  ]) {
+    testWidgets('episode loading rows on $surface', (tester) async {
+      final wide = surface == 'desktop';
+      final phoneReference = surface == 'phone';
+      final english = locale.languageCode == 'en';
+      tester.view.physicalSize = size;
       tester.view.devicePixelRatio = 1;
+      tester.platformDispatcher.textScaleFactorTestValue = 1.0;
       addTearDown(tester.view.reset);
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
       final cache = episodeArtworkCache ??= Directory.systemTemp.createTempSync(
         'episode-loading-artwork-',
       );
@@ -811,7 +817,7 @@ void main() {
             downloadedFilesProvider.overrideWith(_ProjectionFiles.new),
           ],
           child: MaterialApp(
-            locale: const Locale('ar'),
+            locale: locale,
             localizationsDelegates: AppLocalizations.localizationsDelegates,
             supportedLocales: AppLocalizations.supportedLocales,
             theme: AppTheme.createPaletteTheme(AppTheme.oceanPalette)
@@ -834,19 +840,24 @@ void main() {
       await tester.pump(const Duration(milliseconds: 400));
       expect(controller.requests, 1);
       final filters = find.byType(EpisodeBrowseBar);
+      final all = _projectionKey('episode-filter-all');
       final unwatched = _projectionKey('episode-filter-unwatched');
+      final downloaded = _projectionKey('episode-filter-downloaded');
+      List<double> filterRows() => [
+        for (final finder in [all, unwatched, downloaded])
+          tester.getCenter(finder).dy,
+      ];
       final sort = _projectionKey('episode-sort-toggle');
-      final search = find.byTooltip('ابحث عن حلقة');
+      final search = find.byTooltip(
+        english ? 'Find an episode' : 'ابحث عن حلقة',
+      );
       expect(filters, findsOneWidget);
       expect(search.hitTestable(), findsOneWidget);
       expect(unwatched.hitTestable(), findsOneWidget);
-      expect(
-        _projectionKey('episode-filter-downloaded').hitTestable(),
-        findsOneWidget,
-      );
+      expect(downloaded.hitTestable(), findsOneWidget);
       expect(sort.hitTestable(), findsOneWidget);
+      final closedRows = filterRows();
       expect(_projectionKey('episode-range-menu'), findsNothing);
-      final surface = wide ? 'desktop' : 'phone';
       await captureArabicSurface(tester, boundary, 'episode-loading-$surface');
       final rows = _projectionKey('details-episode-loading-rows');
       expect(find.text('يتم تحميل الحلقات…'), findsNothing);
@@ -898,7 +909,15 @@ void main() {
       await tester.pump(const Duration(milliseconds: 250));
       expect(focus!.hasFocus, isTrue);
       expect(rows, findsOneWidget);
-      if (!wide) {
+      for (final control in [all, unwatched, downloaded, sort]) {
+        expect(control.hitTestable(), findsOneWidget);
+      }
+      final editing = tester.widget<TextField>(field).controller!;
+      final pendingValue = editing.value;
+      final pendingRows = filterRows();
+      final pendingToolbar = tester.getRect(filters);
+      final pendingListTop = tester.getTopLeft(placeholders.first).dy;
+      if (phoneReference) {
         await captureArabicSurface(
           tester,
           boundary,
@@ -930,13 +949,27 @@ void main() {
       await tester.pumpAndSettle();
       expect(rows, findsNothing);
       expect(tester.state(find.byType(EpisodeSearchButton)), same(searchState));
-      expect(tester.widget<TextField>(field).controller!.text, '١');
+      expect(tester.widget<TextField>(field).controller, same(editing));
+      expect(editing.value, pendingValue);
+      expect(editing.text, '١');
       expect(tester.widget<TextField>(field).focusNode, same(focus));
       expect(focus.hasFocus, isTrue);
       expect(tester.widget<FilterChip>(unwatched).selected, isTrue);
       expect(_shownProjection(tester), [11, 1]);
-      await _tapProjection(tester, find.byTooltip('مسح'));
-      expect(find.byTooltip('ابحث عن حلقة'), findsOneWidget);
+      final readyRows = filterRows();
+      final readyToolbar = tester.getRect(filters);
+      final readyListTop = tester
+          .getTopLeft(find.byKey(ValueKey(newer.url)))
+          .dy;
+      if (phoneReference) {
+        await captureArabicSurface(
+          tester,
+          boundary,
+          'episodes-ready-search-phone',
+        );
+      }
+      await _tapProjection(tester, find.byTooltip(english ? 'Clear' : 'مسح'));
+      expect(search, findsOneWidget);
       expect(_shownProjection(tester), [11, 2, 1]);
       final first = find.byKey(ValueKey(newer.url));
       await _positionProjection(tester, first);
@@ -947,6 +980,25 @@ void main() {
         lessThan(45),
       );
       await captureArabicSurface(tester, boundary, 'episodes-ready-$surface');
+      expect(downloaded.hitTestable(), findsOneWidget);
+      expect(controller.requests, 1);
+      if (phoneReference) {
+        debugPrint(
+          'C25 phone filters: closed=$closedRows pending=$pendingRows '
+          'ready=$readyRows; first card y=$pendingListTop->$readyListTop',
+        );
+        expect(closedRows.last, closeTo(closedRows.first, 1));
+        for (final y in pendingRows.skip(1)) {
+          expect(
+            y,
+            closeTo(pendingRows.first, 1),
+            reason: 'Opening Search must not split the three filter chips.',
+          );
+        }
+        expect(readyRows, pendingRows);
+        expect(readyToolbar, pendingToolbar);
+        expect(readyListTop, closeTo(pendingListTop, 1));
+      }
     });
   }
 
