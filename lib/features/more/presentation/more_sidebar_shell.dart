@@ -124,6 +124,7 @@ class MoreSidebarShell extends StatefulWidget {
     this.header,
     this.initialGroup = 0,
     this.initialItem = 0,
+    this.selectionStorageId,
   });
 
   final List<MoreDestinationGroup> groups;
@@ -134,6 +135,10 @@ class MoreSidebarShell extends StatefulWidget {
   final int initialGroup;
   final int initialItem;
 
+  /// Optional identifier for remembering the selection in the route's
+  /// [PageStorage] when a responsive layout removes this shell.
+  final Object? selectionStorageId;
+
   @override
   State<MoreSidebarShell> createState() => _MoreSidebarShellState();
 }
@@ -142,6 +147,22 @@ class _MoreSidebarShellState extends State<MoreSidebarShell> {
   late int _group = widget.initialGroup;
   late int _item = widget.initialItem;
   final _sidebarRows = <(int, int), _SidebarRow>{};
+
+  @override
+  void initState() {
+    super.initState();
+    final id = widget.selectionStorageId;
+    if (id == null) return;
+    if (PageStorage.maybeOf(context)?.readState(context, identifier: id)
+        case (final int group, final int item)
+        when group >= 0 &&
+            group < widget.groups.length &&
+            item >= 0 &&
+            item < widget.groups[group].items.length) {
+      _group = group;
+      _item = item;
+    }
+  }
 
   @override
   void didUpdateWidget(covariant MoreSidebarShell oldWidget) {
@@ -168,6 +189,10 @@ class _MoreSidebarShellState extends State<MoreSidebarShell> {
           _group = group;
           _item = item;
         });
+        if (widget.selectionStorageId case final id?) {
+          PageStorage.maybeOf(context)
+              ?.writeState(context, (group, item), identifier: id);
+        }
       },
     );
   }

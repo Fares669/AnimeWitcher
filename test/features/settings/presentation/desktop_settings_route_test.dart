@@ -328,6 +328,24 @@ void main() {
       expect(tester.takeException(), isNull);
       await captureArabicSurface(tester, _shot, 'settings-desktop-rtl-sidebar');
 
+      // A short split window uses the Settings index. Returning to the two
+      // panes must bring back the same category, not switch to Player.
+      tester.view.physicalSize = const Size(1284, 600);
+      await tester.pumpAndSettle();
+      expect(_sidebar, findsNothing);
+      expect(_homeGroup, findsOneWidget);
+      tester.view.physicalSize = _screen;
+      await tester.pumpAndSettle();
+      expect(_sidebar, findsOneWidget);
+      expect(
+        tester
+            .widget<SettingsGroupPane>(find.byType(SettingsGroupPane))
+            .section,
+        SettingsSection.home,
+      );
+      expect(row.hitTestable(), findsOneWidget);
+      expect(tester.takeException(), isNull);
+
       await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
       expect(find.byType(HomeScreen).hitTestable(), findsOneWidget);
@@ -358,6 +376,18 @@ void main() {
       expect(_header('Settings'), findsOneWidget);
       expect(_sidebar, findsNothing);
       expect(_homeGroup, findsOneWidget);
+      tester.view.physicalSize = _screen;
+      await tester.pumpAndSettle();
+      expect(_sidebar, findsOneWidget);
+      expect(
+        tester
+            .widget<SettingsGroupPane>(find.byType(SettingsGroupPane))
+            .section,
+        SettingsSection.home,
+      );
+      expect(find.text('Customize navigation').hitTestable(), findsOneWidget);
+      expect(router.state.uri.path, '/settings');
+      expect(router.canPop(), isFalse);
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox.shrink());
     },

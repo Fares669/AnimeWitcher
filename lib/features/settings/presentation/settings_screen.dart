@@ -181,6 +181,7 @@ class SettingsScreen extends ConsumerWidget {
                     padding: EdgeInsets.only(top: topInset),
                     child: MoreSidebarShell(
                       key: const ValueKey('desktop-settings-sidebar'),
+                      selectionStorageId: 'desktop-settings-selection',
                       groups: [
                         for (final group in _settingsGroups)
                           MoreDestinationGroup(
