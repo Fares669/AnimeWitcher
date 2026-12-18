@@ -16,6 +16,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:animewitcher/core/utils/artwork_quality.dart';
 import 'package:animewitcher/core/utils/image_fallbacks.dart';
 
+import '../../../../core/utils/catalog_title.dart';
 import '../../../../core/utils/media_display_labels.dart';
 
 import 'package:animewitcher/core/utils/episode_order.dart';
@@ -1650,7 +1651,7 @@ class _GroupedDownloadTileState extends ConsumerState<_GroupedDownloadTile> {
     final english = appUsesEnglish(context);
 
     final title = Text(
-      firstItem.item.title,
+      catalogDisplayTitle(context, firstItem.item),
       style: theme.textTheme.titleMedium?.copyWith(
         fontWeight: FontWeight.bold,
         color: theme.colorScheme.primary,
@@ -2407,7 +2408,7 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                item.item.title,
+                catalogDisplayTitle(context, item.item),
                 style: theme.textTheme.titleMedium?.copyWith(
                   fontWeight: FontWeight.bold,
                   color: theme.colorScheme.primary,

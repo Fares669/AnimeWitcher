@@ -11,7 +11,9 @@ import '../../../../core/storage/episode_watch_repository.dart';
 import '../../../../core/utils/episode_label.dart';
 import '../../../../core/utils/episode_order.dart';
 import '../../../../core/utils/layout_constants.dart';
+import '../../../../core/utils/catalog_title.dart';
 import '../../../../core/utils/localized_text.dart';
+import '../../../../core/utils/media_display_labels.dart';
 import '../../../../core/utils/responsive_breakpoints.dart';
 import '../../../../core/utils/window_controls_inset.dart';
 import '../../../../l10n/generated/app_localizations.dart';
@@ -105,7 +107,7 @@ class EpisodeWatchPage extends HookConsumerWidget {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final animeName = Text(
-      item.title,
+      catalogDisplayTitle(context, item),
       style: theme.textTheme.bodySmall?.copyWith(
         color: colors.onSurfaceVariant,
       ),
@@ -708,11 +710,12 @@ String _episodeHeading(BuildContext context, Episode episode) {
       arabic: 'حلقة $displayNumber',
     );
   } else {
-    primary = formatEpisodePrimaryLabel(
+    primary = localizedEpisodeLabel(
+      context,
       episode: episode.episode,
       isFinal: episode.isFinal,
       serverName: episode.serverName,
-    );
+    ).primary;
   }
   final title = realEpisodeTitle(episode.name).trim();
   if (primary.isEmpty) return title;

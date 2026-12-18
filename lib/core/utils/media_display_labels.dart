@@ -1,6 +1,7 @@
 import 'package:flutter/widgets.dart';
 
 import '../domain/entity/manga.dart';
+import 'catalog_episode_display.dart';
 import 'episode_label.dart';
 import 'localized_text.dart';
 
@@ -15,8 +16,8 @@ String localizedChapterLabel(BuildContext context, MangaChapter chapter) {
   return 'Chapter $value';
 }
 
-/// Like [resolveEpisodeLabel], but localizes the numeric default generated
-/// by the app. A label supplied by the catalog is not a translation key.
+/// Localizes app-generated episode labels and known catalogue vocabulary.
+/// Creative names and the source representation are not changed.
 EpisodeLabel localizedEpisodeLabel(
   BuildContext context, {
   required int episode,
@@ -30,13 +31,16 @@ EpisodeLabel localizedEpisodeLabel(
     serverName: serverName,
     isFinal: isFinal,
   );
-  if (!appUsesEnglish(context) ||
-      episode <= 0 ||
+  if (!appUsesEnglish(context)) return resolved;
+  if (episode <= 0 ||
       (serverName?.trim().isNotEmpty ?? false) ||
       (title != null &&
           title.trim().isNotEmpty &&
           (isGenericEpisodeTitle(title) || isStandaloneEpisodeLabel(title)))) {
-    return resolved;
+    final primary = englishCatalogEpisodeLabel(resolved.primary);
+    return primary == resolved.primary
+        ? resolved
+        : EpisodeLabel(primary: primary, secondary: resolved.secondary);
   }
   return EpisodeLabel(
     primary: isFinal || hasFinalEpisodeSuffix(title)

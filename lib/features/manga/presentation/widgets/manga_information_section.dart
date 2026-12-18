@@ -1,8 +1,9 @@
 import 'package:flutter/material.dart';
 
-import '../../../../core/utils/localized_text.dart';
-
 import '../../../../core/domain/entity/multimedia_item.dart';
+import '../../../../core/utils/catalog_title.dart';
+import '../../../../core/utils/catalog_vocabulary.dart';
+import '../../../../core/utils/localized_text.dart';
 import '../../../../shared/widgets/details_information_grid.dart';
 
 class MangaInformationSection extends StatelessWidget {
@@ -27,7 +28,11 @@ class MangaInformationSection extends StatelessWidget {
 
   String? _statusLabel(BuildContext context) {
     final raw = _clean(item.syncData?['awState']);
-    if (raw != null) return raw;
+    if (raw != null) {
+      return appUsesEnglish(context)
+          ? catalogEnglishLabel('statuses', raw)
+          : raw;
+    }
     return switch (item.status) {
       ShowStatus.ongoing => appText(
         context,
@@ -62,13 +67,21 @@ class MangaInformationSection extends StatelessWidget {
       ));
     }
 
-    add('النوع', 'Type', item.catalogType ?? sync['awType']);
+    final type = _clean(item.catalogType ?? sync['awType']);
+    final english = appUsesEnglish(context);
+    add(
+      'النوع',
+      'Type',
+      english && type != null ? catalogEnglishLabel('types', type) : type,
+    );
     add('السنة', 'Year', item.year ?? sync['awYear']);
     add('الحالة', 'Status', _statusLabel(context));
     add(
       'العنوان الإنجليزي',
       'English title',
-      _clean(sync['englishTitle']) ?? sync['awEnglishTitle'],
+      english
+          ? catalogEnglishTitle(item)
+          : _clean(sync['englishTitle']) ?? sync['awEnglishTitle'],
       wrapValue: true,
     );
 

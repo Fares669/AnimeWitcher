@@ -26,6 +26,7 @@ import '../../../../core/domain/entity/multimedia_item.dart';
 import '../../../settings/presentation/player_settings_provider.dart';
 import '../../../../core/providers/device_info_provider.dart';
 import '../../../../core/utils/responsive_breakpoints.dart';
+import '../../../../core/utils/catalog_title.dart';
 import '../../../../core/utils/localized_text.dart';
 import '../../../../core/utils/media_display_labels.dart';
 import 'episode_chrome_motion.dart';
@@ -2091,8 +2092,12 @@ class AnimeWitcherPlayerControlsState
     final controllerTitle = ref.watch(
       playerControllerProvider.select((s) => s.playerTitle),
     );
-    final title = controllerTitle.isEmpty
-        ? (playerNotifier.multimediaItem?.title ?? (widget.title ?? ''))
+    final item = playerNotifier.multimediaItem;
+    final displayTitle = item == null
+        ? null
+        : catalogDisplayTitle(context, item);
+    final title = controllerTitle.isEmpty || controllerTitle == item?.title
+        ? (displayTitle ?? (widget.title ?? ''))
         : controllerTitle;
 
     final nextEpisode = ref.watch(
@@ -2476,7 +2481,7 @@ class AnimeWitcherPlayerControlsState
                                   : nextEpTitle.trim(),
                             )),
                             focusNode: _nextEpFocusNode,
-                            animeTitle: playerNotifier.multimediaItem?.title,
+                            animeTitle: displayTitle,
                             nextEpisodeTitle: nextEpTitle,
                             nextEpisodePosterUrl: nextEpisode.posterUrl,
                             nextEpisodeRating: nextEpisode.rating,

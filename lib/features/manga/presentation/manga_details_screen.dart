@@ -579,7 +579,11 @@ class _MangaDetailsScreenState extends ConsumerState<MangaDetailsScreen>
     return SizedBox.square(
       dimension: 46,
       child: IconButton(
-        tooltip: animeWitcherReportLabel,
+        tooltip: appText(
+          context,
+          english: 'Report a problem',
+          arabic: animeWitcherReportLabel,
+        ),
         onPressed: () => showAnimeWitcherReportDialog(
           context,
           ref,

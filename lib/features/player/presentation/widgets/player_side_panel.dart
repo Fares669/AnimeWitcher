@@ -1151,6 +1151,10 @@ class _EpisodeRowState extends ConsumerState<_EpisodeRow> {
       isFinal: ep.isFinal,
     );
     final title = label.secondary;
+    // Classification must use the source's label, not its translated text.
+    final standaloneLabel = isStandaloneEpisodeLabel(
+      ep.serverName.trim().isNotEmpty ? ep.serverName : ep.name,
+    );
     final thumbnail = _EpisodeThumbnail(
       posterUrl: ep.posterUrl,
       isCurrent: widget.isCurrent,
@@ -1186,8 +1190,7 @@ class _EpisodeRowState extends ConsumerState<_EpisodeRow> {
                 ),
               ),
             if (ep.isFiller) const _FillerBadge(),
-            if (ep.dubStatus != DubStatus.none &&
-                !isStandaloneEpisodeLabel(label.primary))
+            if (ep.dubStatus != DubStatus.none && !standaloneLabel)
               _DubBadge(dubStatus: ep.dubStatus, isCurrent: widget.isCurrent),
           ],
         ),

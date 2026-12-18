@@ -6,6 +6,8 @@ import '../../../../core/extensions/base_provider.dart';
 import '../../../../core/extensions/extension_manager.dart';
 import '../../../../core/extensions/item_provider_resolution.dart';
 import '../../../../core/router/app_router.dart';
+import '../../../../core/utils/catalog_vocabulary.dart';
+import '../../../../core/utils/localized_text.dart';
 import '../../../../l10n/generated/app_localizations.dart';
 import '../../../details/presentation/widgets/details_hero_actions.dart';
 import '../../../home/presentation/view_all_screen.dart';
@@ -41,7 +43,7 @@ class MangaGenreChips extends ConsumerWidget {
       await Navigator.of(context).push(
         MaterialPageRoute<void>(
           builder: (resultsContext) => ViewAllScreen(
-            title: genre,
+            title: _genreLabel(resultsContext, genre),
             category: ViewAllCategory.providerContent,
             initialMediaList: const [],
             forcePortrait: true,
@@ -64,6 +66,9 @@ class MangaGenreChips extends ConsumerWidget {
     }
   }
 
+  String _genreLabel(BuildContext context, String genre) =>
+      appUsesEnglish(context) ? catalogEnglishLabel('genres', genre) : genre;
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final source = resolveItemProvider(
@@ -82,7 +87,7 @@ class MangaGenreChips extends ConsumerWidget {
         for (final genre in genres)
           ActionChip(
             key: ValueKey<String>('manga-genre-$genre'),
-            label: Text(genre),
+            label: Text(_genreLabel(context, genre)),
             labelStyle: theme.textTheme.labelMedium?.copyWith(
               color: colors.onSurface,
               fontWeight: FontWeight.w600,

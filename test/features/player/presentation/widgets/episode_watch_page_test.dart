@@ -215,6 +215,8 @@ Future<ProviderContainer> _showRatingPage(
   Size size = const Size(428, 926),
   double scale = 1,
   String language = 'ar',
+  ValueListenable<Locale>? locale,
+  String? englishTitle,
 }) async {
   tester.view
     ..physicalSize = size
@@ -226,6 +228,7 @@ Future<ProviderContainer> _showRatingPage(
     provider: 'AnimeWitcher',
     posterUrl: '',
     contentType: MultimediaContentType.anime,
+    syncData: englishTitle == null ? null : {'awEnglishTitle': englishTitle},
   );
   final episodes = [
     current.value,
@@ -244,13 +247,17 @@ Future<ProviderContainer> _showRatingPage(
       ],
       child: RepaintBoundary(
         key: _shot,
-        child: MaterialApp(
-          debugShowCheckedModeBanner: false,
-          theme: AppTheme.createPaletteTheme(AppTheme.oceanPalette),
-          locale: Locale(language),
-          localizationsDelegates: AppLocalizations.localizationsDelegates,
-          supportedLocales: AppLocalizations.supportedLocales,
-          home: MediaQuery(
+        child: ValueListenableBuilder<Locale>(
+          valueListenable: locale ?? AlwaysStoppedAnimation(Locale(language)),
+          builder: (_, currentLocale, page) => MaterialApp(
+            debugShowCheckedModeBanner: false,
+            theme: AppTheme.createPaletteTheme(AppTheme.oceanPalette),
+            locale: currentLocale,
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: page,
+          ),
+          child: MediaQuery(
             data: MediaQueryData(
               size: size,
               viewPadding: size.width == 428
@@ -301,6 +308,49 @@ void main() {
       );
       addTearDown(current.dispose);
     });
+
+    testWidgets('title alias changes without changing the route or rating IO', (
+      tester,
+    ) async {
+      final language = ValueNotifier(const Locale('ar'));
+      addTearDown(language.dispose);
+      final originalEpisode = current.value;
+      await _showRatingPage(
+        tester,
+        account,
+        current,
+        locale: language,
+        englishTitle: 'City of Stars',
+      );
+      final watchPage = find.byType(EpisodeWatchPage);
+      final originalItem = tester.widget<EpisodeWatchPage>(watchPage).item;
+      final originalPage = tester.element(watchPage);
+      expect(find.text('مدينة النجوم'), findsOneWidget);
+      expect(find.text('City of Stars'), findsNothing);
+      expect(account.reads, [(episode, 'first')]);
+
+      language.value = const Locale('en');
+      await tester.pumpAndSettle();
+      expect(find.text('City of Stars'), findsOneWidget);
+      expect(find.text('مدينة النجوم'), findsNothing);
+      expect(tester.element(watchPage), same(originalPage));
+      expect(
+        tester.widget<EpisodeWatchPage>(watchPage).item,
+        same(originalItem),
+      );
+      expect(current.value, same(originalEpisode));
+      expect(originalItem.title, 'مدينة النجوم');
+      expect(account.reads, [(episode, 'first')]);
+      expect(account.writes, isEmpty);
+
+      language.value = const Locale('ar');
+      await tester.pumpAndSettle();
+      expect(find.text('مدينة النجوم'), findsOneWidget);
+      expect(find.text('City of Stars'), findsNothing);
+      expect(account.reads, [(episode, 'first')]);
+      expect(account.writes, isEmpty);
+      expect(tester.takeException(), isNull);
+    }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
     testWidgets('phone: rate, replace, withdraw below the episode title', (
       tester,
@@ -755,13 +805,13 @@ void main() {
         final initial = !large
             ? const Size(390, 844)
             : tablet
-                ? const Size(1180, 820)
-                : const Size(1360, 960);
+            ? const Size(1180, 820)
+            : const Size(1360, 960);
         final resized = !large
             ? const Size(844, 390)
             : tablet
-                ? const Size(820, 1180)
-                : const Size(1100, 810);
+            ? const Size(820, 1180)
+            : const Size(1100, 810);
         tester.view.physicalSize = initial;
         tester.view.devicePixelRatio = 1;
         addTearDown(tester.view.reset);
@@ -889,7 +939,10 @@ void main() {
         await step(68);
         tester.view.physicalSize = initial;
         final shrinking = await step(0);
-        expect(shrinking.height, inExclusiveRange(inline.height, initial.height));
+        expect(
+          shrinking.height,
+          inExclusiveRange(inline.height, initial.height),
+        );
         expect(targets, isEmpty);
         expect(tester.getSize(find.byKey(measure)), size);
         expect(await step(260), inline);

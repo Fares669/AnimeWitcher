@@ -25,6 +25,7 @@ DownloadItem _chapter({
   required int completed,
   required int? total,
   String name = 'الفصل الأول',
+  String? englishTitle,
 }) => DownloadItem(
   task: DownloadTask(
     taskId: _id,
@@ -36,6 +37,7 @@ DownloadItem _chapter({
     url: 'fixture:manga',
     posterUrl: '',
     contentType: MultimediaContentType.manga,
+    syncData: englishTitle == null ? null : {'awEnglishTitle': englishTitle},
   ),
   chapter: MangaChapter(
     id: 'fixture-chapter',
@@ -177,10 +179,17 @@ void main() {
       addTearDown(language.dispose);
       final queue = await _open(
         t,
-        _chapter(completed: 1, total: null, name: ''),
+        _chapter(
+          completed: 1,
+          total: null,
+          name: '',
+          englishTitle: 'Fixture Story',
+        ),
         locale: language,
       );
       expect(find.text('الفصل 12.5').hitTestable(), findsOneWidget);
+      expect(find.text('قصة تجريبية').hitTestable(), findsOneWidget);
+      expect(find.text('Fixture Story').hitTestable(), findsNothing);
       expect(
         _spoken('الصفحات المنزّلة: 1، العدد الإجمالي غير معروف'),
         findsOne,
@@ -190,7 +199,12 @@ void main() {
       await t.pumpAndSettle();
       expect(find.byType(DownloadsScreen), findsOneWidget);
       expect(find.text('Chapter 12.5').hitTestable(), findsOneWidget);
-      expect(find.text('قصة تجريبية').hitTestable(), findsOneWidget);
+      expect(find.text('Fixture Story').hitTestable(), findsOneWidget);
+      expect(find.text('قصة تجريبية').hitTestable(), findsNothing);
+      expect(
+        find.byKey(const ValueKey<String>(_id)).hitTestable(),
+        findsOneWidget,
+      );
       expect(find.text('1/? page').hitTestable(), findsOneWidget);
       final unknown = _spoken('Pages downloaded: 1. Total unknown.');
       expect(unknown, findsOne);
@@ -200,6 +214,8 @@ void main() {
       queue.replace(_chapter(completed: 2, total: 3));
       await t.pumpAndSettle();
       expect(find.text('الفصل الأول').hitTestable(), findsOneWidget);
+      expect(find.text('قصة تجريبية').hitTestable(), findsOneWidget);
+      expect(find.text('Fixture Story').hitTestable(), findsNothing);
       expect(find.text('2/3 pages').hitTestable(), findsOneWidget);
       expect(
         t

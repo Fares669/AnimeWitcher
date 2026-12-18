@@ -4,6 +4,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 
+import '../../../core/utils/catalog_title.dart';
 import '../../../core/utils/media_display_labels.dart';
 import '../../../core/utils/localized_text.dart';
 
@@ -452,7 +453,7 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
   Map<int, Widget> _streamDividers() {
     final segmentCount = _streamSegments.length;
     if (segmentCount < 2) return const <int, Widget>{};
-    final mangaName = widget.manga.title;
+    final mangaName = catalogDisplayTitle(context, widget.manga);
     final cached = _streamDividerProjection;
     final reusable = cached?.mangaName == mangaName ? cached : null;
     if (reusable != null && reusable.segmentCount == segmentCount) {
@@ -1604,7 +1605,7 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
     MangaChapter? next,
     MangaReaderMode? mode,
   ) {
-    final mangaName = widget.manga.title;
+    final mangaName = catalogDisplayTitle(context, widget.manga);
     final handoff = mode == null && next != null
         ? _streamPreparingNext
               ? MangaReaderChapterHandoffState.loading
@@ -1998,7 +1999,7 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
   Widget _topChrome(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     final key = (
-      mangaTitle: widget.manga.title,
+      mangaTitle: catalogDisplayTitle(context, widget.manga),
       chapterName: localizedChapterLabel(context, _controller.currentChapter),
       english: appUsesEnglish(context),
       loading: _controller.isLoading,

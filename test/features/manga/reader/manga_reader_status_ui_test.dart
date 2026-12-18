@@ -77,6 +77,7 @@ Future<void> _open(
   Size viewport = const Size(390, 720),
   double textScale = 1,
   ValueNotifier<Locale>? locale,
+  String? englishTitle,
 }) async {
   t.view.physicalSize = viewport;
   t.view.devicePixelRatio = 1;
@@ -119,6 +120,9 @@ Future<void> _open(
               posterUrl: '',
               provider: source.packageName,
               contentType: MultimediaContentType.manga,
+              syncData: englishTitle == null
+                  ? null
+                  : {'awEnglishTitle': englishTitle},
             ),
             chapter: c,
             chapters: const [c],
@@ -178,18 +182,28 @@ void main() {
     final locale = ValueNotifier(const Locale('ar'));
     addTearDown(locale.dispose);
     final source = _Source(() async => throw StateError('reader fixture'));
-    await _open(t, source, locale: locale, textScale: 2);
+    await _open(
+      t,
+      source,
+      locale: locale,
+      textScale: 2,
+      englishTitle: 'Fixture Book',
+    );
     await _until(
       t,
       () => find.text('تعذر تحميل صفحات الفصل').evaluate().isNotEmpty,
     );
     expect(find.byTooltip('الفصول'), findsOneWidget);
+    expect(find.text('كتاب الاختبار'), findsOneWidget);
+    expect(find.text('Fixture Book'), findsNothing);
     expect(find.byTooltip('إعدادات القارئ'), findsOneWidget);
 
     locale.value = const Locale('en');
     await t.pumpAndSettle();
     expect(find.text('Could not load chapter pages'), findsOneWidget);
     expect(find.byTooltip('Chapters'), findsOneWidget);
+    expect(find.text('Fixture Book'), findsOneWidget);
+    expect(find.text('كتاب الاختبار'), findsNothing);
     expect(find.byTooltip('Reader settings'), findsOneWidget);
     expect(find.text('الفصل الأول'), findsOneWidget);
     expect(find.textContaining('reader fixture'), findsNothing);

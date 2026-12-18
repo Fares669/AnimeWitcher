@@ -5,6 +5,7 @@ import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 
 import '../../../../core/utils/media_display_labels.dart';
+import '../../../../core/utils/catalog_title.dart';
 import '../../../../core/utils/localized_text.dart';
 
 import 'package:intl/intl.dart' show Bidi;
@@ -387,7 +388,7 @@ class PlayerMetadataScrimState extends State<PlayerMetadataScrim>
     bool isTv,
     List<String> tags,
   ) {
-    final title = item.title.trim();
+    final title = catalogDisplayTitle(context, item).trim();
     final logo = item.logoUrl?.trim() ?? '';
     final metadata = _metadata(item, episode, isSeries, tags);
     final plot = item.description?.trim() ?? '';
