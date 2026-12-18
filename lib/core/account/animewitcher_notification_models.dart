@@ -88,18 +88,25 @@ class AnimeWitcherNotification {
     this.date,
     this.targetPath,
     this.contextName,
+    this.actorNameIsFallback = false,
   });
 
   final String path;
   final String type;
   final bool clicked;
   final String actorName;
+  final bool actorNameIsFallback;
   final String? actorPhotoUrl;
   final DateTime? date;
   final String? targetPath;
   final String? contextName;
 
-  String? get actionText {
+  String displayActorName({required bool english}) =>
+      english && actorNameIsFallback ? 'Someone' : actorName;
+
+  String? get actionText => displayAction(english: false);
+
+  String? displayAction({required bool english}) {
     for (final prefix in const [
       'review',
       'anime_comment',
@@ -109,8 +116,19 @@ class AnimeWitcherNotification {
       'manga_comment',
     ]) {
       if (!type.startsWith('${prefix}_')) continue;
+      final action = type.substring(prefix.length + 1);
+      if (english) {
+        final subject = prefix == 'review' ? 'your review' : 'your comment';
+        return switch (action) {
+          'like' => 'liked $subject',
+          'reply' => 'replied to $subject',
+          'reply_like' => 'liked your reply',
+          'reply_tag' => 'mentioned you in a reply',
+          _ => null,
+        };
+      }
       final subject = prefix == 'review' ? 'مراجعتك' : 'تعليقك';
-      return switch (type.substring(prefix.length + 1)) {
+      return switch (action) {
         'like' =>
           prefix == 'manga_comment' ? 'أعجب بتعليقك' : 'أعجب بـ$subject',
         'reply' => 'رد على $subject',
@@ -132,6 +150,7 @@ class AnimeWitcherNotification {
         type: type,
         clicked: clicked,
         actorName: actorName,
+        actorNameIsFallback: actorNameIsFallback,
         actorPhotoUrl: actorPhotoUrl,
         date: date,
         targetPath: targetPath,
@@ -146,13 +165,15 @@ class AnimeWitcherNotification {
     String? text(dynamic raw) =>
         raw is String && raw.trim().isNotEmpty ? raw.trim() : null;
     final type = text(fields['type']) ?? '';
+    final name = text(actor['name']);
     final photo = text(actor['pic']);
     final uri = photo == null ? null : Uri.tryParse(photo);
     return AnimeWitcherNotification(
       path: document.path,
       type: type,
       clicked: fields['clicked'] == true,
-      actorName: text(actor['name']) ?? 'مستخدم',
+      actorName: name ?? 'مستخدم',
+      actorNameIsFallback: name == null,
       actorPhotoUrl:
           uri != null &&
               uri.hasAuthority &&

@@ -19,6 +19,7 @@ import 'package:animewitcher/features/notifications/presentation/animewitcher_no
 import 'package:animewitcher/shared/widgets/account_notifications_button.dart';
 import 'package:dio/dio.dart' show CancelToken;
 import 'package:flutter/material.dart';
+import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -145,6 +146,7 @@ Widget _app(
   NotificationService? toasts,
   Key? screenBoundary,
   ThemeData? theme,
+  Locale? locale,
 }) => ProviderScope(
   overrides: [
     animeWitcherAccountServiceProvider.overrideWithValue(service),
@@ -153,6 +155,11 @@ Widget _app(
   ],
   child: MaterialApp(
     theme: theme ?? ThemeData.dark(),
+    locale: locale,
+    localizationsDelegates: locale == null
+        ? null
+        : AppLocalizations.localizationsDelegates,
+    supportedLocales: AppLocalizations.supportedLocales,
     home: home,
     builder: screenBoundary == null
         ? null
@@ -166,9 +173,35 @@ const _stockReplay = bool.fromEnvironment('AW_C19_NOTIFICATIONS_STOCK');
 
 void main() {
   testWidgets(
+    'notification status and actions switch languages without changing actor',
+    (tester) async {
+      final service = _Service()..items = [_item()];
+      await tester.pumpWidget(_app(service, locale: const Locale('en')));
+      await tester.pumpAndSettle();
+      expect(find.text('Notifications'), findsOneWidget);
+      expect(
+        find.text('سارة liked your review', findRichText: true),
+        findsOneWidget,
+      );
+      expect(find.byTooltip('Notification options'), findsOneWidget);
+      await tester.pumpWidget(_app(service, locale: const Locale('ar')));
+      await tester.pumpAndSettle();
+      expect(find.text('الإشعارات'), findsOneWidget);
+      expect(
+        find.text('سارة أعجب بـمراجعتك', findRichText: true),
+        findsOneWidget,
+      );
+      expect(
+        find.text('سارة liked your review', findRichText: true),
+        findsNothing,
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
     'C025 the inbox distinguishes unread without relying on surface color',
     (tester) async {
-
       final service = _Service()..items = [_item()];
       await tester.pumpWidget(_app(service));
       await tester.pumpAndSettle();
@@ -398,8 +431,14 @@ void main() {
     await tester.pumpAndSettle();
     final selected = find.byKey(const ValueKey('users/p/notifications/n'));
     final neighbor = find.byKey(const ValueKey('users/p/notifications/row-1'));
-    final selectedCard = find.descendant(of: selected, matching: find.byType(Card));
-    final neighborCard = find.descendant(of: neighbor, matching: find.byType(Card));
+    final selectedCard = find.descendant(
+      of: selected,
+      matching: find.byType(Card),
+    );
+    final neighborCard = find.descendant(
+      of: neighbor,
+      matching: find.byType(Card),
+    );
     final loadedBeforeAction = service.loads;
     final before = tester.widget<Card>(selectedCard).color;
     final neighborBefore = tester.widget<Card>(neighborCard).color;

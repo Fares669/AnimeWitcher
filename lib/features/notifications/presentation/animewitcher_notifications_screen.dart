@@ -229,9 +229,17 @@ class _NotificationsState
       ref
           .read(notificationServiceProvider)
           .showToast(
-            message: 'تعذر تحديث عداد الإشعارات',
+            message: appText(
+              context,
+              english: 'Could not update the notification count.',
+              arabic: 'تعذر تحديث عداد الإشعارات',
+            ),
             type: ToastType.error,
-            actionLabel: 'إعادة المحاولة',
+            actionLabel: appText(
+              context,
+              english: 'Try again',
+              arabic: 'إعادة المحاولة',
+            ),
             onAction: () => _markSeen(generation, accountId),
             duration: const Duration(seconds: 4),
           );
@@ -271,7 +279,13 @@ class _NotificationsState
             : null;
         if (!_current(generation, accountId) || !_inFront) return;
         if (action == 'open' && target == null) {
-          _showError('المحتوى غير متاح أو تم حذفه');
+          _showError(
+            appText(
+              context,
+              english: 'This content is unavailable or has been deleted.',
+              arabic: 'المحتوى غير متاح أو تم حذفه',
+            ),
+          );
           return;
         }
         if (!item.clicked) {
@@ -302,12 +316,26 @@ class _NotificationsState
       if (_current(generation, accountId)) {
         final code = error is AnimeWitcherAccountException ? error.code : null;
         _showError(switch (code) {
-          'notification-target-reference' =>
-            'رابط الإشعار غير صالح أو غير مدعوم',
-          'notification-target-hidden' => 'هذا المحتوى غير متاح للعرض حالياً',
-          'notification-target-content' =>
-            'تعذر قراءة محتوى التعليق أو المراجعة',
-          _ => 'تعذر تنفيذ العملية، حاول مرة أخرى',
+          'notification-target-reference' => appText(
+            context,
+            english: 'The notification link is invalid or unsupported.',
+            arabic: 'رابط الإشعار غير صالح أو غير مدعوم',
+          ),
+          'notification-target-hidden' => appText(
+            context,
+            english: 'This content is not available right now.',
+            arabic: 'هذا المحتوى غير متاح للعرض حالياً',
+          ),
+          'notification-target-content' => appText(
+            context,
+            english: 'Could not read the comment or review.',
+            arabic: 'تعذر قراءة محتوى التعليق أو المراجعة',
+          ),
+          _ => appText(
+            context,
+            english: 'Could not complete the action. Try again.',
+            arabic: 'تعذر تنفيذ العملية، حاول مرة أخرى',
+          ),
         });
       }
     } finally {
@@ -525,7 +553,7 @@ class _NotificationsState
       extendBodyBehindAppBar: true,
       appBar: AppPageAppBar.adaptive(
         context,
-        title: 'الإشعارات',
+        title: appText(context, english: 'Notifications', arabic: 'الإشعارات'),
         onBack: selected == null ? null : _endSelection,
         titleActionClearance: 56,
         actions: [
@@ -541,14 +569,18 @@ class _NotificationsState
             )
           else
             IconButton(
-              tooltip: 'تحديث',
+              tooltip: appText(context, english: 'Refresh', arabic: 'تحديث'),
               onPressed: _loading || _pending.isNotEmpty ? null : () => _load(),
               icon: _loading && _items.isNotEmpty
-                  ? const SizedBox.square(
+                  ? SizedBox.square(
                       dimension: 20,
                       child: CircularProgressIndicator(
                         strokeWidth: 2,
-                        semanticsLabel: 'جارٍ التحديث',
+                        semanticsLabel: appText(
+                          context,
+                          english: 'Refreshing',
+                          arabic: 'جارٍ التحديث',
+                        ),
                       ),
                     )
                   : const Icon(Icons.refresh_rounded),
@@ -579,10 +611,22 @@ class _NotificationsState
                     alignment: WrapAlignment.spaceEvenly,
                     crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
-                      const Text('تعذّر تحديث الإشعارات'),
+                      Text(
+                        appText(
+                          context,
+                          english: 'Could not refresh notifications.',
+                          arabic: 'تعذّر تحديث الإشعارات',
+                        ),
+                      ),
                       TextButton(
                         onPressed: _pending.isEmpty ? () => _load() : null,
-                        child: const Text('إعادة المحاولة'),
+                        child: Text(
+                          appText(
+                            context,
+                            english: 'Try again',
+                            arabic: 'إعادة المحاولة',
+                          ),
+                        ),
                       ),
                     ],
                   ),
@@ -591,7 +635,9 @@ class _NotificationsState
             )
           : null,
       body: Directionality(
-        textDirection: TextDirection.rtl,
+        textDirection: appUsesEnglish(context)
+            ? TextDirection.ltr
+            : TextDirection.rtl,
         child: MouseDragRefreshIndicator(
           onRefresh: () => _load(),
           child: ListView.builder(
@@ -608,7 +654,13 @@ class _NotificationsState
             itemBuilder: (context, index) {
               if (index < _items.length) return _row(_items[index]);
               if (account == null && !_loading) {
-                return _status('سجل الدخول لعرض الإشعارات');
+                return _status(
+                  appText(
+                    context,
+                    english: 'Sign in to see notifications.',
+                    arabic: 'سجل الدخول لعرض الإشعارات',
+                  ),
+                );
               }
               if (_loading || _loadingMore) {
                 return const Padding(
@@ -619,11 +671,23 @@ class _NotificationsState
               if (_error != null) {
                 return Column(
                   children: [
-                    _status('تعذر تحميل الإشعارات'),
+                    _status(
+                      appText(
+                        context,
+                        english: 'Could not load notifications.',
+                        arabic: 'تعذر تحميل الإشعارات',
+                      ),
+                    ),
                     TextButton(
                       onPressed: () =>
                           _load(more: _error == _InboxFailure.append),
-                      child: const Text('إعادة المحاولة'),
+                      child: Text(
+                        appText(
+                          context,
+                          english: 'Try again',
+                          arabic: 'إعادة المحاولة',
+                        ),
+                      ),
                     ),
                   ],
                 );
@@ -631,10 +695,22 @@ class _NotificationsState
               if (_hasMore) {
                 return TextButton(
                   onPressed: () => _load(more: true),
-                  child: const Text('تحميل المزيد'),
+                  child: Text(
+                    appText(
+                      context,
+                      english: 'Load more',
+                      arabic: 'تحميل المزيد',
+                    ),
+                  ),
                 );
               }
-              return _status('لا يوجد إشعارات');
+              return _status(
+                appText(
+                  context,
+                  english: 'No notifications',
+                  arabic: 'لا يوجد إشعارات',
+                ),
+              );
             },
           ),
         ),
@@ -844,13 +920,16 @@ class _NotificationRow extends StatefulWidget {
 class _NotificationRowState extends State<_NotificationRow> {
   late Widget _message;
   bool? _largeType;
+  bool _english = false;
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
     final largeType = MediaQuery.textScalerOf(context).scale(14) > 18;
-    if (_largeType != largeType) {
+    final english = appUsesEnglish(context);
+    if (_largeType != largeType || _english != english) {
       _largeType = largeType;
+      _english = english;
       _message = _buildMessage(widget.item);
     }
   }
@@ -867,6 +946,7 @@ class _NotificationRowState extends State<_NotificationRow> {
     if (identical(old, item)) return;
     if (old.type != item.type ||
         old.actorName != item.actorName ||
+        old.actorNameIsFallback != item.actorNameIsFallback ||
         old.contextName != item.contextName) {
       _message = _buildMessage(item);
     }
@@ -876,14 +956,20 @@ class _NotificationRowState extends State<_NotificationRow> {
   }
 
   Widget _buildMessage(AnimeWitcherNotification item) {
-    final action = item.actionText;
+    final action = item.displayAction(english: _english);
     return Text.rich(
       TextSpan(
         children: action == null
-            ? [TextSpan(text: item.message)]
+            ? [
+                TextSpan(
+                  text: _english
+                      ? 'Update the app to view this notification.'
+                      : item.message,
+                ),
+              ]
             : [
                 TextSpan(
-                  text: item.actorName,
+                  text: item.displayActorName(english: _english),
                   style: const TextStyle(fontWeight: FontWeight.w700),
                 ),
                 TextSpan(text: ' $action'),
@@ -948,7 +1034,11 @@ class _NotificationRowState extends State<_NotificationRow> {
                             Icons.circle,
                             size: 10,
                             color: colors.onSurface,
-                            semanticLabel: 'غير مقروء',
+                            semanticLabel: appText(
+                              context,
+                              english: 'Unread',
+                              arabic: 'غير مقروء',
+                            ),
                           ),
                         ),
                       ),
@@ -970,7 +1060,10 @@ class _NotificationRowState extends State<_NotificationRow> {
                     if (item.date != null) ...[
                       const SizedBox(height: 8),
                       Text(
-                        formatArabicRelativeTime(item.date),
+                        formatRelativeTime(
+                          item.date,
+                          english: appUsesEnglish(context),
+                        ),
                         style: Theme.of(context).textTheme.bodySmall?.copyWith(
                           color: selectionInk ?? colors.onSurfaceVariant,
                         ),
@@ -998,7 +1091,11 @@ class _NotificationRowState extends State<_NotificationRow> {
                         ),
                       )
                     : PopupMenuButton<String>(
-                        tooltip: 'خيارات الإشعار',
+                        tooltip: appText(
+                          context,
+                          english: 'Notification options',
+                          arabic: 'خيارات الإشعار',
+                        ),
                         icon: const Icon(Icons.more_vert_rounded),
                         enabled: onAction != null,
                         onSelected: (action) => onAction?.call(item, action),
@@ -1014,13 +1111,25 @@ class _NotificationRowState extends State<_NotificationRow> {
                             ),
                           ),
                           if (!item.clicked)
-                            const PopupMenuItem(
+                            PopupMenuItem(
                               value: 'viewed',
-                              child: Text('تمت المشاهدة'),
+                              child: Text(
+                                appText(
+                                  context,
+                                  english: 'Mark as read',
+                                  arabic: 'تمت المشاهدة',
+                                ),
+                              ),
                             ),
-                          const PopupMenuItem(
+                          PopupMenuItem(
                             value: 'delete',
-                            child: Text('حذف'),
+                            child: Text(
+                              appText(
+                                context,
+                                english: 'Delete',
+                                arabic: 'حذف',
+                              ),
+                            ),
                           ),
                         ],
                       ),

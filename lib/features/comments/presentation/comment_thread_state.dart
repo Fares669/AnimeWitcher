@@ -13,7 +13,7 @@ abstract class CommentThreadState<T extends ConsumerStatefulWidget>
     with CommentScreenMessages<T> {
   CommentThreadState(this._sort, this._pageErrorText);
 
-  final String Function(Object) _pageErrorText;
+  final String Function(BuildContext, Object) _pageErrorText;
   final CommentPager pager = CommentPager();
   late final ScrollController threadScroll;
   AnimeWitcherCommentSort _sort;
@@ -53,7 +53,8 @@ abstract class CommentThreadState<T extends ConsumerStatefulWidget>
     final future = pager.loadMore(
       fetchThreadPage,
       onError: (error) {
-        if (mounted) showCommentMessage(_pageErrorText(error), isError: true);
+        if (mounted)
+          showCommentMessage(_pageErrorText(context, error), isError: true);
       },
     );
     setState(() {});

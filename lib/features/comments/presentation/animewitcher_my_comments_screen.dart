@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:animewitcher/core/utils/localized_text.dart';
 
 import 'comment_edit_dialog.dart';
 import 'comment_pager.dart';
@@ -50,13 +51,29 @@ class _AnimeWitcherMyCommentsScreenState
   CommentPager _pager = CommentPager();
   AnimeWitcherCommentSort _sort = AnimeWitcherCommentSort.newest;
 
-  String get _editDialogTitle =>
-      _isReviews ? 'تعديل المراجعة' : 'تعديل التعليق';
+  String get _editDialogTitle => _isReviews
+      ? appText(context, english: 'Edit review', arabic: 'تعديل المراجعة')
+      : appText(context, english: 'Edit comment', arabic: 'تعديل التعليق');
 
-  String get _editHint => _isReviews ? 'اكتب مراجعة...' : 'اكتب التعليق...';
+  String get _editHint => _isReviews
+      ? appText(context, english: 'Write a review…', arabic: 'اكتب مراجعة...')
+      : appText(
+          context,
+          english: 'Write your comment…',
+          arabic: 'اكتب التعليق...',
+        );
 
-  String get _editedMessage =>
-      _isReviews ? 'تم تعديل المراجعة.' : 'تم تعديل التعليق.';
+  String get _editedMessage => _isReviews
+      ? appText(
+          context,
+          english: 'Review updated.',
+          arabic: 'تم تعديل المراجعة.',
+        )
+      : appText(
+          context,
+          english: 'Comment updated.',
+          arabic: 'تم تعديل التعليق.',
+        );
 
   @override
   void initState() {
@@ -163,7 +180,8 @@ class _AnimeWitcherMyCommentsScreenState
       _replaceComment(updated);
       showCommentMessage(_editedMessage);
     } catch (error) {
-      if (_currentPager(pager)) showCommentMessage(_errorText(error), isError: true);
+      if (_currentPager(pager))
+        showCommentMessage(_errorText(error), isError: true);
     } finally {
       if (_currentPager(pager)) _setBusy(comment.path, false);
     }
@@ -173,9 +191,18 @@ class _AnimeWitcherMyCommentsScreenState
     final pager = _pager;
     final confirmed = await showConfirmDialog(
       context,
-      title: 'حذف التعليق؟',
-      message: 'لا يمكن التراجع عن حذف التعليق.',
-      confirmLabel: 'حذف',
+      title: appText(
+        context,
+        english: 'Delete comment?',
+        arabic: 'حذف التعليق؟',
+      ),
+      message: appText(
+        context,
+        english: 'This cannot be undone.',
+        arabic: 'لا يمكن التراجع عن حذف التعليق.',
+      ),
+      cancelLabel: appText(context, english: 'Cancel', arabic: 'إلغاء'),
+      confirmLabel: appText(context, english: 'Delete', arabic: 'حذف'),
     );
     if (!confirmed || !_currentPager(pager)) return;
 
@@ -188,9 +215,16 @@ class _AnimeWitcherMyCommentsScreenState
       setState(() {
         _pager.removePath(comment.path);
       });
-      showCommentMessage('تم حذف التعليق.');
+      showCommentMessage(
+        appText(
+          context,
+          english: 'Comment deleted.',
+          arabic: 'تم حذف التعليق.',
+        ),
+      );
     } catch (error) {
-      if (_currentPager(pager)) showCommentMessage(_errorText(error), isError: true);
+      if (_currentPager(pager))
+        showCommentMessage(_errorText(error), isError: true);
     } finally {
       if (_currentPager(pager)) _setBusy(comment.path, false);
     }
@@ -201,9 +235,18 @@ class _AnimeWitcherMyCommentsScreenState
     if (comment.repliesClosed) return;
     final confirmed = await showConfirmDialog(
       context,
-      title: 'منع الردود؟',
-      message: 'لن يقبل هذا التعليق ردودًا جديدة.',
-      confirmLabel: 'منع',
+      title: appText(
+        context,
+        english: 'Turn off replies?',
+        arabic: 'منع الردود؟',
+      ),
+      message: appText(
+        context,
+        english: 'This comment will no longer accept new replies.',
+        arabic: 'لن يقبل هذا التعليق ردودًا جديدة.',
+      ),
+      cancelLabel: appText(context, english: 'Cancel', arabic: 'إلغاء'),
+      confirmLabel: appText(context, english: 'Turn off', arabic: 'منع'),
       destructive: false,
     );
     if (!confirmed || !_currentPager(pager)) return;
@@ -215,9 +258,16 @@ class _AnimeWitcherMyCommentsScreenState
           .closeOwnCommentReplies(comment);
       if (!_currentPager(pager)) return;
       _replaceComment(updated);
-      showCommentMessage('تم منع الردود.');
+      showCommentMessage(
+        appText(
+          context,
+          english: 'Replies turned off.',
+          arabic: 'تم منع الردود.',
+        ),
+      );
     } catch (error) {
-      if (_currentPager(pager)) showCommentMessage(_errorText(error), isError: true);
+      if (_currentPager(pager))
+        showCommentMessage(_errorText(error), isError: true);
     } finally {
       if (_currentPager(pager)) _setBusy(comment.path, false);
     }
@@ -259,9 +309,13 @@ class _AnimeWitcherMyCommentsScreenState
     });
   }
 
-  String _sortTooltip() => _isReviews ? 'ترتيب المراجعات' : 'ترتيب التعليقات';
+  String _sortTooltip() => _isReviews
+      ? appText(context, english: 'Sort reviews', arabic: 'ترتيب المراجعات')
+      : appText(context, english: 'Sort comments', arabic: 'ترتيب التعليقات');
 
-  String _screenTitle() => ((_isReviews ? 'مراجعاتي' : 'تعليقاتي'));
+  String _screenTitle() => ((_isReviews
+      ? appText(context, english: 'My reviews', arabic: 'مراجعاتي')
+      : appText(context, english: 'My comments', arabic: 'تعليقاتي')));
 
   @override
   Widget build(BuildContext context) {
@@ -292,7 +346,9 @@ class _AnimeWitcherMyCommentsScreenState
             : AnimeWitcherCommentSortControl.appBarActions(
                 tooltip: _sortTooltip(),
                 selectedValue: _sort.name,
-                items: AnimeWitcherCommentSortControl.menuItems(),
+                items: AnimeWitcherCommentSortControl.menuItems(
+                  english: appUsesEnglish(context),
+                ),
                 onSelected: _changeSort,
               ),
       ),
@@ -313,7 +369,11 @@ class _AnimeWitcherMyCommentsScreenState
     if (_pager.loadError != null && _pager.items.isEmpty) {
       return _MyCommentsError(
         message: _errorText(_pager.loadError!),
-        retryLabel: 'إعادة المحاولة',
+        retryLabel: appText(
+          context,
+          english: 'Try again',
+          arabic: 'إعادة المحاولة',
+        ),
         onRetry: _loadInitial,
       );
     }
@@ -329,8 +389,16 @@ class _AnimeWitcherMyCommentsScreenState
             const SizedBox(height: 12),
             Text(
               ((_isReviews
-                  ? 'لم تكتب أي مراجعات بعد.'
-                  : 'لم تكتب أي تعليقات بعد.')),
+                  ? appText(
+                      context,
+                      english: 'You haven’t written any reviews yet.',
+                      arabic: 'لم تكتب أي مراجعات بعد.',
+                    )
+                  : appText(
+                      context,
+                      english: 'You haven’t written any comments yet.',
+                      arabic: 'لم تكتب أي تعليقات بعد.',
+                    ))),
               textAlign: TextAlign.center,
             ),
           ],
@@ -387,7 +455,9 @@ class _AnimeWitcherMyCommentsScreenState
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     Directionality(
-                      textDirection: TextDirection.rtl,
+                      textDirection: appUsesEnglish(context)
+                          ? TextDirection.ltr
+                          : TextDirection.rtl,
                       child: Row(
                         children: [
                           CircleAvatar(
@@ -419,7 +489,10 @@ class _AnimeWitcherMyCommentsScreenState
                                   ),
                                 ),
                                 Text(
-                                  formatArabicRelativeTime(comment.date),
+                                  formatRelativeTime(
+                                    comment.date,
+                                    english: appUsesEnglish(context),
+                                  ),
                                   style: theme.textTheme.bodySmall?.copyWith(
                                     color: colors.onSurfaceVariant,
                                   ),
@@ -428,20 +501,35 @@ class _AnimeWitcherMyCommentsScreenState
                             ),
                           ),
                           PopupMenuButton<_MyCommentAction>(
-                            tooltip: 'إدارة التعليق',
+                            tooltip: appText(
+                              context,
+                              english: 'Manage comment',
+                              arabic: 'إدارة التعليق',
+                            ),
                             onSelected: (action) {
                               _handleAction(comment, action);
                             },
                             itemBuilder: (context) => [
                               PopupMenuItem<_MyCommentAction>(
                                 value: _MyCommentAction.edit,
-                                child: _actionRow(Icons.edit_rounded, 'تعديل'),
+                                child: _actionRow(
+                                  Icons.edit_rounded,
+                                  appText(
+                                    context,
+                                    english: 'Edit',
+                                    arabic: 'تعديل',
+                                  ),
+                                ),
                               ),
                               PopupMenuItem<_MyCommentAction>(
                                 value: _MyCommentAction.delete,
                                 child: _actionRow(
                                   Icons.delete_outline_rounded,
-                                  'حذف',
+                                  appText(
+                                    context,
+                                    english: 'Delete',
+                                    arabic: 'حذف',
+                                  ),
                                 ),
                               ),
                               PopupMenuItem<_MyCommentAction>(
@@ -450,8 +538,16 @@ class _AnimeWitcherMyCommentsScreenState
                                 child: _actionRow(
                                   Icons.block_rounded,
                                   comment.repliesClosed
-                                      ? 'الردود متوقفة'
-                                      : 'منع الردود',
+                                      ? appText(
+                                          context,
+                                          english: 'Replies off',
+                                          arabic: 'الردود متوقفة',
+                                        )
+                                      : appText(
+                                          context,
+                                          english: 'Turn off replies',
+                                          arabic: 'منع الردود',
+                                        ),
                                 ),
                               ),
                             ],
@@ -485,21 +581,33 @@ class _AnimeWitcherMyCommentsScreenState
                           if (_isReviews && !comment.published)
                             _statusChip(
                               Icons.hourglass_top_rounded,
-                              'جاري مراجعته',
+                              appText(
+                                context,
+                                english: 'Pending review',
+                                arabic: 'جاري مراجعته',
+                              ),
                               colors.tertiaryContainer,
                               colors.onTertiaryContainer,
                             ),
                           if (!_isReviews && comment.spoiler)
                             _statusChip(
                               Icons.local_fire_department_rounded,
-                              'حرق',
+                              appText(
+                                context,
+                                english: 'Spoilers',
+                                arabic: 'حرق',
+                              ),
                               colors.errorContainer,
                               colors.onErrorContainer,
                             ),
                           if (comment.repliesClosed)
                             _statusChip(
                               Icons.block_rounded,
-                              'الردود متوقفة',
+                              appText(
+                                context,
+                                english: 'Replies off',
+                                arabic: 'الردود متوقفة',
+                              ),
                               colors.secondaryContainer,
                               colors.onSecondaryContainer,
                             ),
@@ -508,7 +616,9 @@ class _AnimeWitcherMyCommentsScreenState
                       const SizedBox(height: 8),
                     ],
                     Directionality(
-                      textDirection: TextDirection.rtl,
+                      textDirection: appUsesEnglish(context)
+                          ? TextDirection.ltr
+                          : TextDirection.rtl,
                       child: Row(
                         children: [
                           const Spacer(),
@@ -573,13 +683,25 @@ class _AnimeWitcherMyCommentsScreenState
     } else if (comment.mangaId case final id?) {
       tags.add(MangaCommentTag(id: id, name: comment.mangaName));
     } else if (comment.characterName?.isNotEmpty == true) {
-      tags.add(CommentContextTag(Icons.person_search_rounded, comment.characterName!));
+      tags.add(
+        CommentContextTag(Icons.person_search_rounded, comment.characterName!),
+      );
     }
     if (comment.episodeName?.isNotEmpty == true) {
-      tags.add(CommentContextTag(Icons.play_circle_outline_rounded, comment.episodeName!));
+      tags.add(
+        CommentContextTag(
+          Icons.play_circle_outline_rounded,
+          comment.episodeName!,
+        ),
+      );
     }
     if (comment.newsId?.isNotEmpty == true) {
-      tags.add(CommentContextTag(Icons.newspaper_rounded, 'خبر'));
+      tags.add(
+        CommentContextTag(
+          Icons.newspaper_rounded,
+          appText(context, english: 'News', arabic: 'خبر'),
+        ),
+      );
     }
     return tags;
   }
@@ -614,17 +736,52 @@ class _AnimeWitcherMyCommentsScreenState
   String _errorText(Object error) {
     if (error is AnimeWitcherAccountException) {
       return switch (error.code) {
-        'not-signed-in' => 'يجب تسجيل الدخول.',
-        'comment-empty' => 'اكتب نصًا.',
-        'comment-too-long' => 'الحد الأعلى للنص 500 حرف.',
-        'comment-banned' => 'تم حظرك من التعليق.',
-        'comment-account-too-new' => 'يجب أن يمر 7 أيام على إنشاء الحساب.',
-        'permission-denied' => 'لا يمكن تعديل هذا التعليق.',
-        'review-exists' => 'لديك مراجعة واحدة فقط على هذا الأنمي.',
-        _ => error.message,
+        'not-signed-in' => appText(
+          context,
+          english: 'Sign in to continue.',
+          arabic: 'يجب تسجيل الدخول.',
+        ),
+        'comment-empty' => appText(
+          context,
+          english: 'Enter some text.',
+          arabic: 'اكتب نصًا.',
+        ),
+        'comment-too-long' => appText(
+          context,
+          english: 'Use no more than 500 characters.',
+          arabic: 'الحد الأعلى للنص 500 حرف.',
+        ),
+        'comment-banned' => appText(
+          context,
+          english: 'You are blocked from posting comments.',
+          arabic: 'تم حظرك من التعليق.',
+        ),
+        'comment-account-too-new' => appText(
+          context,
+          english: 'Your account must be at least 7 days old.',
+          arabic: 'يجب أن يمر 7 أيام على إنشاء الحساب.',
+        ),
+        'permission-denied' => appText(
+          context,
+          english: 'This comment cannot be edited.',
+          arabic: 'لا يمكن تعديل هذا التعليق.',
+        ),
+        'review-exists' => appText(
+          context,
+          english: 'You can only leave one review for this anime.',
+          arabic: 'لديك مراجعة واحدة فقط على هذا الأنمي.',
+        ),
+        _ =>
+          appUsesEnglish(context)
+              ? 'Something went wrong. Try again.'
+              : error.message,
       };
     }
-    return 'حدث خطأ. حاول مرة أخرى.';
+    return appText(
+      context,
+      english: 'Something went wrong. Try again.',
+      arabic: 'حدث خطأ. حاول مرة أخرى.',
+    );
   }
 }
 
