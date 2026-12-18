@@ -116,6 +116,12 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   bool _videoSurfaceReady = false;
   StreamSubscription<bool>? _mpvFrameSub;
   Future<void> _windowModeChange = Future<void>.value();
+  bool _episodeOwnsDesktopFullscreen = false;
+
+  // An inline episode can be shown inside an already-fullscreen app window.
+  // Only restore fullscreen that the episode actually entered itself.
+  bool get _restorePlayerWindow =>
+      !_usesEpisodePage || _episodeOwnsDesktopFullscreen;
 
   bool get _usesEpisodePage =>
       !_isTv &&
@@ -583,7 +589,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
 
     // A departing player should not schedule a rate write into its teardown.
     _spaceHoldTimer?.cancel();
-    if (!Platform.isAndroid && !Platform.isIOS && !_isExiting) {
+    if (!Platform.isAndroid &&
+        !Platform.isIOS &&
+        !_isExiting &&
+        _restorePlayerWindow) {
       // Normal Back already releases the window if necessary. Only a
       // direct route removal needs this legacy cleanup.
       unawaited(
@@ -1002,11 +1011,13 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     if (!mounted || route == null || !route.isActive) return;
     if (!Platform.isAndroid && !Platform.isIOS) {
       await _windowModeChange;
-      await restoreDesktopPlayerWindow(
-        isFullScreen: windowManager.isFullScreen,
-        leaveFullScreen: () => windowManager.setFullScreen(false),
-        ownsWindow: () => mounted && route.isCurrent,
-      );
+      if (_restorePlayerWindow) {
+        await restoreDesktopPlayerWindow(
+          isFullScreen: windowManager.isFullScreen,
+          leaveFullScreen: () => windowManager.setFullScreen(false),
+          ownsWindow: () => mounted && route.isCurrent,
+        );
+      }
     }
 
     if (!mounted || !route.isActive) return;
@@ -1108,9 +1119,25 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     } else {
       _windowModeChange = _windowModeChange
           .then((_) async {
-            if (_isExiting || !mounted || fullscreen != _episodeFullscreen)
-              return;
-            await windowManager.setFullScreen(fullscreen);
+            bool stillRequested() =>
+                mounted && !_isExiting && fullscreen == _episodeFullscreen;
+            if (!stillRequested()) return;
+            if (fullscreen) {
+              final alreadyFullscreen = await windowManager.isFullScreen();
+              if (!stillRequested() || alreadyFullscreen) return;
+              // Claim the window when issuing this request, not when the UI
+              // expands. A pending minimize may be superseded by Back.
+              _episodeOwnsDesktopFullscreen = true;
+              try {
+                await windowManager.setFullScreen(true);
+              } catch (_) {
+                _episodeOwnsDesktopFullscreen = false;
+                rethrow;
+              }
+            } else if (_episodeOwnsDesktopFullscreen) {
+              await windowManager.setFullScreen(false);
+              _episodeOwnsDesktopFullscreen = false;
+            }
           })
           .catchError((Object error) {
             if (kDebugMode) debugPrint('Player window mode: $error');
