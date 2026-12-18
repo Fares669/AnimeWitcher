@@ -540,8 +540,16 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
 
   void _syncSelectionSurface() {
     if (!widget.embedded || !mounted) return;
+    // Resolve localized labels and responsive layout in the mounted dock,
+    // where inherited changes rebuild it without a new selection event.
     widget.onSelectionBarChanged?.call(
-      _selecting ? _selectionBar(context) : null,
+      _selecting
+          ? Builder(
+              builder: (context) => mounted && _selecting
+                  ? _selectionBar(context)
+                  : const SizedBox.shrink(),
+            )
+          : null,
     );
   }
 
@@ -837,7 +845,7 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
             child: largeType
                 // Let labels wrap at the chosen size without covering all
-                // chapters in a short window. Default-size geometry is fixed.
+                // chapters in a short window.
                 ? ConstrainedBox(
                     constraints: BoxConstraints(
                       maxHeight: MediaQuery.sizeOf(context).height * .75,
@@ -852,8 +860,12 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
                       ),
                     ),
                   )
-                : SizedBox(
-                    height: download == null ? 104 : 152,
+                // Retain the compact height when labels fit, but make room
+                // for translated labels that wrap even at the default scale.
+                : ConstrainedBox(
+                    constraints: BoxConstraints(
+                      minHeight: download == null ? 104 : 152,
+                    ),
                     child: contents(),
                   ),
           ),

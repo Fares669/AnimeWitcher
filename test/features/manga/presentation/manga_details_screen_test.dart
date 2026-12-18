@@ -6,6 +6,7 @@ import 'dart:io';
 import 'package:animewitcher/core/account/account_providers.dart';
 import 'package:animewitcher/core/account/animewitcher_account_service.dart';
 import 'package:animewitcher/core/providers/episode_sort_provider.dart';
+import 'package:animewitcher/core/providers/locale_provider.dart';
 import 'package:animewitcher/core/router/app_router.dart';
 import 'package:animewitcher/core/account/animewitcher_comment_models.dart';
 import 'package:animewitcher/core/account/firestore_rest_client.dart';
@@ -437,7 +438,7 @@ Widget _app(
   _MangaDetailsReadingStorage? readingStorage,
   _MangaDetailsDownloadFeed? downloadFeed,
   ValueChanged<MangaChapter>? onOpenChapter,
-  Locale locale = const Locale('ar'),
+  Locale? locale = const Locale('ar'),
   double? textScale,
   ValueNotifier<int>? rebuild,
   _MangaDetailsEmptyCoverNotifier? covers,
@@ -482,6 +483,7 @@ Widget _app(
         ? MaterialApp.router(
             routerConfig: fixtureRouter(screen),
             locale: locale,
+            localeListResolutionCallback: resolveAppLocale,
             localizationsDelegates: AppLocalizations.localizationsDelegates,
             supportedLocales: AppLocalizations.supportedLocales,
           )
@@ -499,7 +501,7 @@ Widget _app(
               ...AppLocalizations.supportedLocales,
               // The app ships Arabic only; let this fixture exercise an Arabic
               // region change without pretending an English delegate exists.
-              if (locale.countryCode != null) locale,
+              if (locale?.countryCode != null) locale!,
             ],
             home: rebuild == null
                 ? screen()
@@ -2631,6 +2633,190 @@ void main() {
       await tapThroughRotation(toggle);
       expect(turns(toggle), 0);
       expect(sort, findsNothing);
+    },
+  );
+
+  Future<
+    ({
+      _MangaProvider source,
+      Finder row,
+      Finder dock,
+      MangaReadingRepository progress,
+    })
+  >
+  openChapterSelectionWithSystemLanguage(
+    WidgetTester tester, {
+    Locale systemLocale = const Locale('ar', 'EG'),
+  }) async {
+    _usePhoneWindow(tester);
+    final platform = tester.platformDispatcher;
+    platform.localesTestValue = [systemLocale];
+    addTearDown(platform.clearLocalesTestValue);
+    final source = _MangaProvider(chapterCount: 6);
+    final storage = _MangaDetailsReadingStorage();
+    final progress = MangaReadingRepository(storage);
+    final openManga = find.byKey(const ValueKey('open-manga-dock-fixture'));
+    final item = MultimediaItem(
+      title: 'Solo Leveling',
+      url: 'https://animewitcher.com/manga/m1',
+      posterUrl: '',
+      contentType: MultimediaContentType.manga,
+      provider: 'test.manga',
+    );
+    await tester.pumpWidget(
+      _app(
+        source,
+        locale: AppLanguage.system.localeOverride,
+        readingStorage: storage,
+        progressRepository: progress,
+        downloadFeed: _MangaDetailsDownloadFeed(),
+        fixtureRouter: (_) {
+          final router = GoRouter(
+            routes: [
+              GoRoute(
+                path: '/',
+                builder: (context, _) => Scaffold(
+                  body: Center(
+                    child: FilledButton(
+                      key: const ValueKey('open-manga-dock-fixture'),
+                      onPressed: () => unawaited(
+                        MangaDetailsRoute(
+                          $extra: MangaDetailsRouteExtra(item: item),
+                        ).push<void>(context),
+                      ),
+                      child: const Text('Open manga'),
+                    ),
+                  ),
+                ),
+              ),
+              $mangaDetailsRoute,
+            ],
+          );
+          addTearDown(router.dispose);
+          return router;
+        },
+      ),
+    );
+    await tester.tap(openManga.hitTestable());
+    await _pumpUntil(tester, () => source.detailsFinished);
+    await tester.pumpAndSettle();
+    expect((source.detailsCalls, source.chaptersCalls), (1, 0));
+
+    final toggle = find.byKey(const ValueKey<String>('manga-chapters-toggle'));
+    await Scrollable.ensureVisible(tester.element(toggle), alignment: .25);
+    await tester.pump();
+    await tester.tap(toggle.hitTestable());
+    final row = find.byKey(const ValueKey<String>('manga-chapter-row-1'));
+    await _pumpUntil(tester, () => row.evaluate().isNotEmpty);
+    await Scrollable.ensureVisible(tester.element(row), alignment: .2);
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.longPress(row.hitTestable());
+    await tester.pumpAndSettle();
+    final dock = find.byKey(
+      const ValueKey<String>('manga-selection-bottom-bar'),
+    );
+    expect(dock, findsOneWidget);
+    final selectedCount = systemLocale.languageCode == 'en'
+        ? 'Selected: 1'
+        : 'تم تحديد 1';
+    expect(find.text(selectedCount), findsOneWidget);
+    expect(tester.widget<MangaChapterRow>(row).selected, isTrue);
+    expect((source.detailsCalls, source.chaptersCalls), (1, 1));
+    expect(tester.takeException(), isNull);
+    return (source: source, row: row, dock: dock, progress: progress);
+  }
+
+  testWidgets(
+    'C15 selected Manga chapters relabel a mounted dock when system language changes',
+    (tester) async {
+      final fixture = await openChapterSelectionWithSystemLanguage(tester);
+      final screen = find.byType(MangaDetailsScreen);
+      final state = tester.state(screen);
+      final route = ModalRoute.of(tester.element(screen));
+      Finder dockText(String text) =>
+          find.descendant(of: fixture.dock, matching: find.text(text));
+      Finder dockTooltip(String label) =>
+          find.descendant(of: fixture.dock, matching: find.byTooltip(label));
+      expect(Directionality.of(tester.element(screen)), TextDirection.rtl);
+      expect(dockTooltip('إلغاء التحديد'), findsOneWidget);
+      expect(fixture.progress.get('m1', '1'), isNull);
+
+      tester.platformDispatcher.localesTestValue = const [Locale('en', 'GB')];
+      await tester.pumpAndSettle();
+      expect(tester.state(screen), same(state));
+      expect(ModalRoute.of(tester.element(screen)), same(route));
+      expect(Directionality.of(tester.element(screen)), TextDirection.ltr);
+      expect(tester.widget<MangaChapterRow>(fixture.row).selected, isTrue);
+      expect(
+        (fixture.source.detailsCalls, fixture.source.chaptersCalls),
+        (1, 1),
+      );
+      expect(fixture.progress.get('m1', '1'), isNull);
+      expect(dockText('Selected: 1'), findsOneWidget);
+      expect(dockText('تم تحديد 1'), findsNothing);
+      expect(dockTooltip('Clear selection').hitTestable(), findsOneWidget);
+      expect(dockText('Download 1 chapter').hitTestable(), findsOneWidget);
+
+      final markRead = dockText('Mark as read');
+      expect(markRead.hitTestable(), findsOneWidget);
+      await tester.tap(markRead.hitTestable());
+      await tester.pumpAndSettle();
+      expect(fixture.dock, findsNothing);
+      expect(fixture.progress.get('m1', '1')?.isRead, isTrue);
+      expect(fixture.progress.get('m1', '2'), isNull);
+      expect(
+        (fixture.source.detailsCalls, fixture.source.chaptersCalls),
+        (1, 1),
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets('C15 Manga chapter dock fits at normal English text size', (
+    tester,
+  ) async {
+    final fixture = await openChapterSelectionWithSystemLanguage(
+      tester,
+      systemLocale: const Locale('en', 'GB'),
+    );
+    expect(find.text('Mark as unread').hitTestable(), findsOneWidget);
+    final cancel = find.byTooltip('Clear selection');
+    await tester.tap(cancel.hitTestable());
+    await tester.pumpAndSettle();
+    expect(fixture.dock, findsNothing);
+    expect(fixture.progress.get('m1', '1'), isNull);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+    'C15 active Manga selection dock adapts to a 300% system text size',
+    (tester) async {
+      final fixture = await openChapterSelectionWithSystemLanguage(tester);
+      tester.platformDispatcher.textScaleFactorTestValue = 3;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      await tester.pumpAndSettle();
+      final dockScroll = find.descendant(
+        of: fixture.dock,
+        matching: find.byType(SingleChildScrollView),
+      );
+      expect(dockScroll, findsOneWidget);
+      expect(
+        MediaQuery.textScalerOf(tester.element(fixture.dock)).scale(14),
+        42,
+      );
+      expect(
+        find.descendant(
+          of: fixture.dock,
+          matching: find.byTooltip('إلغاء التحديد').hitTestable(),
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('تم تحديد 1'), findsOneWidget);
+      expect(
+        (fixture.source.detailsCalls, fixture.source.chaptersCalls),
+        (1, 1),
+      );
+      expect(tester.takeException(), isNull);
     },
   );
 
