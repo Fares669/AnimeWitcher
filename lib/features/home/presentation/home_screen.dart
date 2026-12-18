@@ -748,6 +748,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     final locale = Localizations.localeOf(context);
     final content = state is HomeSuccess ? state : null;
     final builders = <(String, WidgetBuilder)>[];
+    var hasPendingVisibleRail = false;
     for (final slot in visible) {
       final id = slot.id;
       final title = slot.descriptor.titleFor(locale);
@@ -774,6 +775,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
               ref.invalidate(provider);
             }),
           ));
+        } else if (data.isLoading) {
+          hasPendingVisibleRail = true;
         }
         continue;
       }
@@ -821,6 +824,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                 () => ref.invalidate(originalHomeCharactersProvider),
               ),
             ));
+          } else if (characters.isLoading) {
+            hasPendingVisibleRail = true;
           }
         case 'news':
           if (content != null && content.news.isNotEmpty) {
@@ -927,7 +932,19 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                     key is ValueKey<String> ? indices[key.value] : null,
               ),
             ),
-            if (builders.isEmpty)
+            // The native catalogue can settle before another enabled shelf.
+            // Keep the scroll host and show loading instead of a false empty.
+            if (builders.isEmpty && content != null && hasPendingVisibleRail)
+              SliverToBoxAdapter(
+                child: Semantics(
+                  container: true,
+                  liveRegion: true,
+                  excludeSemantics: true,
+                  label: AppLocalizations.of(context)!.loading,
+                  child: IgnorePointer(child: _buildListShimmer(context)),
+                ),
+              )
+            else if (builders.isEmpty)
               SliverFillRemaining(
                 hasScrollBody: false,
                 child: allHidden
