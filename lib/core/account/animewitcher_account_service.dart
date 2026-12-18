@@ -4588,10 +4588,14 @@ class AnimeWitcherAccountService {
     );
   }
 
+  /// Records a read state durably before sending it to the account.
+  /// Reader navigation can return once queued instead of waiting for the
+  /// network. Explicit sync callers still wait for the remote commit.
   Future<void> setMangaChaptersWatched({
     required String mangaId,
     required Iterable<String> chapterIds,
     required bool watched,
+    bool waitForRemoteAck = true,
   }) async {
     final normalizedManga = mangaId.trim();
     final ids = chapterIds
@@ -4602,6 +4606,7 @@ class AnimeWitcherAccountService {
     if (normalizedManga.isEmpty || ids.isEmpty) return;
 
     final profile = _profile;
+    final generation = _sessionGeneration;
     final mutationId = _pendingMutationId(normalizedManga, ids.join(','));
     final revision = _nextMutationRevision();
     await _mutatePending(_pendingMangaWatchedKey, (values) {
@@ -4614,19 +4619,43 @@ class AnimeWitcherAccountService {
       };
     });
 
+    if (generation != _sessionGeneration) return;
     _applyMangaWatchedCache(normalizedManga, ids, watched);
     if (profile == null || !isSignedIn) return;
 
-    await _enqueueMangaWatchedWrite(
-      normalizedManga,
-      () => _setMangaChaptersWatchedInternal(
-        mangaId: normalizedManga,
-        chapterIds: ids,
-        profile: profile,
-        watched: watched,
-      ),
-    );
-    await _removePendingMutation(_pendingMangaWatchedKey, mutationId, revision);
+    Future<void> commit() async {
+      var submitted = false;
+      await _enqueueMangaWatchedWrite(normalizedManga, () async {
+        if (generation != _sessionGeneration || !_isCurrentProfile(profile)) {
+          return;
+        }
+        await _setMangaChaptersWatchedInternal(
+          mangaId: normalizedManga,
+          chapterIds: ids,
+          profile: profile,
+          watched: watched,
+        );
+        submitted = true;
+      });
+      if (submitted) {
+        await _removePendingMutation(
+          _pendingMangaWatchedKey,
+          mutationId,
+          revision,
+        );
+      }
+    }
+
+    if (waitForRemoteAck) {
+      await commit();
+    } else {
+      unawaited(
+        commit().catchError((Object error) {
+          // The owner-scoped mutation stays in the outbox for its next sync.
+          _diagnostics.recordException('mangaWatchedWriteDeferred', error);
+        }),
+      );
+    }
   }
 
   Future<void> _flushPendingMangaWatched(AnimeWitcherProfile profile) async {

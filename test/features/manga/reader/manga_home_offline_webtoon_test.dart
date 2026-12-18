@@ -1,7 +1,13 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
 
+import 'package:animewitcher/core/account/account_providers.dart';
+import 'package:animewitcher/core/account/animewitcher_account_models.dart';
+import 'package:animewitcher/core/account/animewitcher_account_service.dart';
+import 'package:animewitcher/core/account/firebase_auth_rest_client.dart';
+import 'package:animewitcher/core/account/firestore_rest_client.dart';
 import 'package:animewitcher/core/domain/entity/manga.dart';
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/extensions/base_provider.dart';
@@ -12,8 +18,10 @@ import 'package:animewitcher/core/services/artwork_fallback_service.dart';
 import 'package:animewitcher/core/services/download_v2/download_v2_models.dart';
 import 'package:animewitcher/core/services/download_v2/manga_chapter_manifest_v2.dart';
 import 'package:animewitcher/core/storage/manga_reading_repository.dart';
+import 'package:animewitcher/core/storage/secure_token_storage.dart';
 import 'package:animewitcher/core/storage/settings_repository.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
+import 'package:animewitcher/core/theme/app_theme.dart';
 import 'package:animewitcher/features/library/presentation/downloads_provider.dart';
 import 'package:animewitcher/features/manga/presentation/manga_details_screen.dart';
 import 'package:animewitcher/features/manga/presentation/manga_home_screen.dart';
@@ -25,6 +33,7 @@ import 'package:animewitcher/features/manga/reader/subsampling/src/subsampling_i
     show SubsamplingImageRenderWidget;
 import 'package:animewitcher/features/manga/reader/widgets/manga_chapter_transition_page.dart';
 import 'package:animewitcher/features/manga/reader/widgets/manga_paged_reader.dart';
+import 'package:animewitcher/features/manga/reader/widgets/manga_reader_page_scrubber.dart';
 import 'package:animewitcher/features/manga/reader/widgets/manga_webtoon_reader.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:background_downloader/background_downloader.dart';
@@ -38,6 +47,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 import 'package:image/image.dart' as img;
 import 'package:visibility_detector/visibility_detector.dart';
+
+import '../../../support/arabic_surface_capture.dart';
 
 const _pageCount = 96;
 const _resumePage = _pageCount - 3;
@@ -178,6 +189,70 @@ final class _Downloads extends DownloadsNotifier {
   Future<List<DownloadItem>> build() async => rows;
 }
 
+const _readerProfile = AnimeWitcherProfile(
+  documentId: 'offline-reader-profile',
+  uid: 'offline-reader-uid',
+  signInMethod: AnimeWitcherSignInMethod.email,
+);
+const _readerToken = 'offline-reader-fixture-token';
+const _pendingWatched = 'animewitcher_account_pending_manga_watched_v1';
+
+final class _CachedReaderAccount extends SecureTokenStorage {
+  _CachedReaderAccount(super.storage);
+
+  @override
+  Future<String?> read(String key) async => switch (key) {
+    'animewitcher_account_profile_v1' => jsonEncode(_readerProfile.toJson()),
+    'animewitcher_account_session_v1' => jsonEncode(
+      AnimeWitcherSession(
+        uid: _readerProfile.uid,
+        idToken: _readerToken,
+        refreshToken: 'offline-fixture-refresh',
+        expiresAt: DateTime.now().add(const Duration(hours: 1)),
+        signInMethod: _readerProfile.signInMethod,
+      ).toJson(),
+    ),
+    _ => null,
+  };
+}
+
+final class _RestoredReaderAccount extends AnimeWitcherAccountController {
+  @override
+  Future<AnimeWitcherAccountSnapshot> build() async =>
+      ref.read(animeWitcherAccountServiceProvider).snapshot;
+}
+
+final class _HeldReaderProgressAck extends FirestoreRestClient {
+  _HeldReaderProgressAck({required super.dio});
+
+  final ack = Completer<void>();
+  final writes =
+      <({String path, String token, List<Object?> ids, bool read})>[];
+
+  @override
+  Future<FirestoreDocument?> getDocument(String path, String idToken) async =>
+      null;
+
+  @override
+  Future<void> transformArrayFieldValues(
+    String path, {
+    required String idToken,
+    required String field,
+    required Iterable<dynamic> values,
+    required bool append,
+    Map<String, dynamic> baseFields = const <String, dynamic>{},
+  }) async {
+    expect(field, 'chapters_watched');
+    writes.add((
+      path: path,
+      token: idToken,
+      ids: values.toList(),
+      read: append,
+    ));
+    await ack.future;
+  }
+}
+
 List<int> _color(MangaChapter chapter, int page) => [
   32 + page % 128,
   chapter == _first ? 71 : 158,
@@ -188,10 +263,11 @@ List<int> _color(MangaChapter chapter, int page) => [
 Future<DownloadItem> _download(
   Directory folder,
   MangaChapter chapter,
-  MultimediaItem work,
-) async {
+  MultimediaItem work, {
+  int pageCount = _pageCount,
+}) async {
   await folder.create();
-  for (var page = 0; page < _pageCount; page++) {
+  for (var page = 0; page < pageCount; page++) {
     final color = _color(chapter, page);
     final picture = img.Image(width: 22, height: 26);
     img.fill(picture, color: img.ColorRgb8(color[0], color[1], color[2]));
@@ -202,8 +278,8 @@ Future<DownloadItem> _download(
     version: MangaChapterManifestV2.currentVersion,
     mangaId: chapter.mangaId,
     chapterId: chapter.id,
-    pageCount: _pageCount,
-    completedIndexes: {for (var p = 0; p < _pageCount; p++) p},
+    pageCount: pageCount,
+    completedIndexes: {for (var p = 0; p < pageCount; p++) p},
     isComplete: true,
   ).writeTo(folder);
   return DownloadItem(
@@ -243,16 +319,28 @@ Widget _offlineApp({
   required List<DownloadItem> downloads,
   required GlobalKey boundaryKey,
   MangaReaderMode mode = MangaReaderMode.webtoon,
+  AnimeWitcherAccountService? account,
 }) => ProviderScope(
   overrides: [
     extensionManagerProvider.overrideWith(() => _Manager(source)),
     storageServiceProvider.overrideWithValue(storage),
-    mangaReadingRepositoryProvider.overrideWith(
-      (ref) => MangaReadingRepository(
-        storage,
-        onChanged: () => ref.read(mangaReadingRevisionProvider.notifier).bump(),
+    if (account == null)
+      mangaReadingRepositoryProvider.overrideWith(
+        (ref) => MangaReadingRepository(
+          storage,
+          onChanged: () =>
+              ref.read(mangaReadingRevisionProvider.notifier).bump(),
+        ),
+      )
+    else ...[
+      secureTokenStorageProvider.overrideWithValue(
+        _CachedReaderAccount(storage),
       ),
-    ),
+      animeWitcherAccountServiceProvider.overrideWithValue(account),
+      animeWitcherAccountControllerProvider.overrideWith(
+        _RestoredReaderAccount.new,
+      ),
+    ],
     mangaReaderSettingsProvider.overrideWith(() => _Settings(mode)),
     mangaReaderCustomCoversProvider.overrideWith(_NoCovers.new),
     artworkFallbackServiceProvider.overrideWithValue(_NoArtwork(storage)),
@@ -262,6 +350,8 @@ Widget _offlineApp({
     key: boundaryKey,
     child: MaterialApp.router(
       routerConfig: router,
+      debugShowCheckedModeBanner: account == null,
+      theme: account == null ? null : AppTheme.createDarkTheme(null),
       locale: const Locale('ar'),
       localizationsDelegates: AppLocalizations.localizationsDelegates,
       supportedLocales: AppLocalizations.supportedLocales,
@@ -987,6 +1077,246 @@ void main() {
       expect(find.text('فصول جديدة'), findsOneWidget);
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump(const Duration(milliseconds: 500));
+    },
+  );
+
+  testWidgets(
+    'offline Next paints the saved chapter before the completed chapter cloud ACK',
+    (tester) async {
+      tester.view.physicalSize = const Size(390, 640);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.runAsync(loadArabicSurfaceFonts);
+      final storage = _Storage();
+      final source = _Source(storage);
+      final local = MangaReadingRepository(storage);
+      final temp = Directory.systemTemp.createTempSync(
+        'aw_offline_reader_ack_',
+      );
+      addTearDown(() => temp.delete(recursive: true));
+      final dio = Dio()
+        ..interceptors.add(
+          InterceptorsWrapper(
+            onRequest: (options, handler) => handler.reject(
+              DioException(
+                requestOptions: options,
+                message: 'Unexpected offline fixture request',
+              ),
+            ),
+          ),
+        );
+      addTearDown(() => dio.close(force: true));
+      final firestore = _HeldReaderProgressAck(dio: dio);
+      final account = AnimeWitcherAccountService(
+        storage: storage,
+        secureStorage: _CachedReaderAccount(storage),
+        auth: FirebaseAuthRestClient(
+          dio: dio,
+          apiKey: 'offline-reader-fixture',
+        ),
+        firestore: firestore,
+      );
+      await account.restoreCachedSession();
+      expect(account.isSignedIn, isTrue);
+      const pageCount = 4;
+      final downloads = (await tester.runAsync(
+        () async => [
+          for (final chapter in [_first, _second])
+            await _download(
+              Directory('${temp.path}/${chapter.id}'),
+              chapter,
+              source.work,
+              pageCount: pageCount,
+            ),
+        ],
+      ))!;
+      for (final (chapter, page) in [(_first, pageCount - 2), (_second, 1)]) {
+        await local.save(
+          MangaReadingProgress(
+            mangaId: chapter.mangaId,
+            chapterId: chapter.id,
+            pageIndex: page,
+            pageCount: pageCount,
+            updatedAt: 1,
+            isBookmarked: true,
+          ),
+        );
+      }
+      MangaReadingProgress? saved(MangaChapter chapter) =>
+          local.get(chapter.mangaId, chapter.id);
+      final priorB = saved(_second)!.toJson();
+      final router = _offlineRouter();
+      addTearDown(router.dispose);
+      final boundary = GlobalKey();
+      await tester.pumpWidget(
+        _offlineApp(
+          router: router,
+          storage: storage,
+          source: source,
+          downloads: downloads,
+          boundaryKey: boundary,
+          mode: MangaReaderMode.pagedRtl,
+          account: account,
+        ),
+      );
+      Future<void> pumpDiskFrame() async {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 12)),
+        );
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+
+      Future<void> waitFor(String stage, bool Function() ready) async {
+        for (var i = 0; i < 45 && !ready(); i++) {
+          await pumpDiskFrame();
+        }
+        expect(ready(), isTrue, reason: stage);
+      }
+
+      Future<List<int>?> paintedColor() async {
+        final surface = tester.renderObject<RenderRepaintBoundary>(
+          find.byKey(boundary),
+        );
+        if (surface.debugNeedsPaint) return null;
+        return tester.runAsync(() async {
+          final image = await surface.toImage();
+          try {
+            final bytes = (await image.toByteData(
+              format: ui.ImageByteFormat.rawRgba,
+            ))!;
+            final offset =
+                (image.height ~/ 2 * image.width + image.width ~/ 2) * 4;
+            return [for (var i = 0; i < 4; i++) bytes.getUint8(offset + i)];
+          } finally {
+            image.dispose();
+          }
+        });
+      }
+
+      final paged = find.byType(MangaPagedReader);
+      final reader = find.byType(MangaReaderScreen);
+      final details = find.byType(MangaDetailsScreen);
+      MangaPagedReader pageView() => tester.widget<MangaPagedReader>(paged);
+      MangaChapter visibleChapter() =>
+          (pageView().trailingPage! as MangaReaderChapterTransitionPage)
+              .currentChapter;
+      int visibleIndex() => tester
+          .widget<MangaReaderPageScrubber>(find.byType(MangaReaderPageScrubber))
+          .index;
+
+      try {
+        await waitFor(
+          'Manga Home',
+          () => find.text(source.work.title).evaluate().isNotEmpty,
+        );
+        await tester.tap(find.text(source.work.title).first);
+        final toggle = find.byKey(const ValueKey('manga-chapters-toggle'));
+        await waitFor('Manga Details', () => toggle.evaluate().isNotEmpty);
+        await Scrollable.ensureVisible(tester.element(toggle), alignment: .25);
+        await tester.pump();
+        await tester.tap(toggle.hitTestable());
+        final detailsState = tester.state(details);
+        await _openChapterRow(tester, _first, waitFor);
+        await waitFor('A has local pages', () => paged.evaluate().length == 1);
+        final readerState = tester.state(reader);
+        expect(visibleChapter().id, _first.id);
+        expect(visibleIndex(), pageCount - 2);
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+        await tester.pump(const Duration(milliseconds: 16));
+        expect(visibleIndex(), pageCount - 1);
+        expect(saved(_first)?.isRead, isFalse);
+        expect(firestore.writes, isEmpty);
+        final next = find.byKey(const ValueKey('manga-reader-next-chapter'));
+        expect(next.hitTestable(), findsOneWidget);
+        await tester.tap(next);
+        await waitFor(
+          'finished A entered its cloud write',
+          () => firestore.writes.isNotEmpty,
+        );
+        final outbox = storage.getString(_pendingWatched)!;
+        final mutation =
+            (jsonDecode(outbox) as Map<String, dynamic>).values.single
+                as Map<String, dynamic>;
+        expect(mutation['owner_uid'], _readerProfile.uid);
+        expect(mutation['revision'], isNotEmpty);
+        expect(mutation['manga_id'], _first.mangaId);
+        expect(mutation['chapter_ids'], [_first.id]);
+        expect(mutation['watched'], isTrue);
+        final write = firestore.writes.single;
+        expect(
+          write.path,
+          'users/${_readerProfile.documentId}/chapters_watched/${_first.mangaId}',
+        );
+        expect(write.token, _readerToken);
+        expect(write.ids, [_first.id]);
+        expect(write.read, isTrue);
+        final savedA = saved(_first)!;
+        expect(
+          (savedA.pageIndex, savedA.isRead, savedA.isBookmarked),
+          (pageCount - 1, true, true),
+        );
+
+        // Bound both captures to the same logical step with only remote ACK
+        // held. Allow local manifest reads/decode to finish in the meantime.
+        List<int>? pixel;
+        for (var i = 0; i < 30; i++) {
+          await pumpDiskFrame();
+          pixel = await paintedColor();
+        }
+        expect(firestore.ack.isCompleted, isFalse);
+        expect(tester.state(reader), same(readerState));
+        expect(source.remotePageRequests, isEmpty);
+        expect(saved(_second)!.toJson(), priorB);
+        final actual = (visibleChapter().id, visibleIndex());
+        debugPrint(
+          'offline Reader while cloud ACK held: $actual, RGBA=$pixel; durable A=${savedA.isRead}',
+        );
+        await captureArabicSurface(
+          tester,
+          boundary,
+          'offline-reader-next-cloud-ack',
+        );
+        expect(actual, (_second.id, 1));
+        expect(pixel, _color(_second, 1));
+        expect(
+          Uri.parse(pageView().pages[1].imageUrl).toFilePath(),
+          '${downloads[1].destinationPath}/0002.png',
+        );
+
+        // B can continue and save independently of A's network failure.
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+        await tester.pump(const Duration(milliseconds: 16));
+        expect(visibleIndex(), 2);
+        await tester.pump(const Duration(milliseconds: 1016));
+        await waitFor(
+          'B saved its own progress',
+          () => saved(_second)?.pageIndex == 2,
+        );
+        final savedB = saved(_second)!.toJson();
+        expect(savedB['isRead'], isFalse);
+        expect(savedB['isBookmarked'], isTrue);
+        firestore.ack.completeError(StateError('offline ACK unavailable'));
+        for (var i = 0; i < 3; i++) {
+          await pumpDiskFrame();
+        }
+        expect((visibleChapter().id, visibleIndex()), (_second.id, 2));
+        expect(saved(_first)!.toJson(), savedA.toJson());
+        expect(saved(_second)!.toJson(), savedB);
+        expect(storage.getString(_pendingWatched), outbox);
+        expect(firestore.writes, hasLength(1));
+        expect(source.remotePageRequests, isEmpty);
+        expect(tester.takeException(), isNull);
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await waitFor(
+          'back to the mounted Details route',
+          () => reader.evaluate().isEmpty && details.evaluate().isNotEmpty,
+        );
+        expect(tester.state(details), same(detailsState));
+      } finally {
+        if (!firestore.ack.isCompleted) firestore.ack.complete();
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump(const Duration(milliseconds: 500));
+      }
     },
   );
 }
