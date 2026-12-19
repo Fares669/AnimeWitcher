@@ -16,6 +16,7 @@ import 'package:animewitcher/core/utils/artwork_quality.dart';
 import 'package:animewitcher/core/widgets/m3_toast_overlay.dart';
 import 'package:animewitcher/features/comments/presentation/animewitcher_comments_screen.dart';
 import 'package:animewitcher/features/comments/presentation/animewitcher_replies_screen.dart';
+import 'package:animewitcher/features/comments/presentation/widgets/comment_reaction_button.dart';
 import 'package:animewitcher/features/details/presentation/details_controller.dart';
 import 'package:animewitcher/features/details/presentation/download_launcher.dart';
 import 'package:animewitcher/features/details/presentation/downloaded_file_provider.dart';
@@ -404,70 +405,443 @@ final class _CommentPostAccountController
       ref.read(animeWitcherAccountServiceProvider).snapshot;
 }
 
+Future<void> _mountNativeEpisodeComments(
+  WidgetTester tester, {
+  required _Storage storage,
+  required _CommentPostAccount account,
+  required NotificationService notifications,
+  required String language,
+  required ValueChanged<Episode> onPlay,
+}) async {
+  final english = language == 'en';
+  tester.view
+    ..devicePixelRatio = 1
+    ..physicalSize = const Size(390, 844);
+  addTearDown(tester.view.reset);
+  await tester.runAsync(loadArabicSurfaceFonts);
+  final episode = Episode(
+    episode: 7,
+    season: 2,
+    name: english ? 'The Night Station' : 'محطة الليل',
+    url: 'series|ep7',
+  );
+  final item = MultimediaItem(
+    title: english ? 'City of Stars' : 'مدينة النجوم',
+    url: 'https://animewitcher.com/watch/series',
+    provider: 'AnimeWitcher',
+    posterUrl: '',
+    episodes: [episode],
+  );
+  await tester.pumpWidget(
+    ProviderScope(
+      overrides: [
+        storageServiceProvider.overrideWithValue(storage),
+        animeWitcherAccountServiceProvider.overrideWithValue(account),
+        animeWitcherAccountControllerProvider.overrideWith(
+          _CommentPostAccountController.new,
+        ),
+        downloadsProvider.overrideWith(_Downloads.new),
+        downloadedFilesProvider.overrideWith(_Files.new),
+        watchHistoryProvider.overrideWith(_History.new),
+        downloadLauncherProvider.overrideWith(_DownloadLauncher.new),
+        notificationServiceProvider.overrideWithValue(notifications),
+      ],
+      child: RepaintBoundary(
+        key: _postCapture,
+        child: MaterialApp(
+          debugShowCheckedModeBanner: false,
+          theme: AppTheme.createPaletteTheme(AppTheme.oceanPalette),
+          locale: Locale(language),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          builder: (_, child) => M3ToastOverlay(child: child!),
+          home: EpisodeWatchPage(
+            item: item,
+            episodes: [episode],
+            current: episode,
+            expanded: false,
+            onPlay: onPlay,
+            player: const ColoredBox(key: _postPlayer, color: Colors.black),
+          ),
+        ),
+      ),
+    ),
+  );
+  await tester.pumpAndSettle();
+}
+
+final class _CommentLikeAccount extends _CommentPostAccount {
+  _CommentLikeAccount(
+    super.store, {
+    required super.english,
+    required this.hydratedLike,
+  });
+
+  final bool hydratedLike;
+  final loads =
+      <
+        ({
+          String collection,
+          AnimeWitcherCommentSort sort,
+          FirestoreDocument? cursor,
+          int limit,
+        })
+      >[];
+  final likeInputs = <AnimeWitcherComment>[];
+  final likeResponses = <Completer<void>>[];
+
+  late final peer = AnimeWitcherComment(
+    id: 'peer',
+    path: '$_postEpisodePath/peer',
+    text: english
+        ? 'The next train arrives at dawn.'
+        : 'يصل القطار التالي عند الفجر.',
+    userId: 'peer-viewer',
+    userName: english ? 'Kareem' : 'كريم',
+    likes: 12,
+    replies: 2,
+    spoiler: false,
+    likedByMe: true,
+    date: DateTime(2019),
+  );
+  late final fresh = parent.copyWith(
+    text: english
+        ? 'The station opens after midnight.'
+        : 'المحطة تفتح بعد منتصف الليل.',
+    likes: hydratedLike ? 7 : 6,
+    replies: 4,
+    likedByMe: hydratedLike,
+    repliesClosed: true,
+  );
+
+  @override
+  Future<AnimeWitcherCommentPage> loadComments(
+    AnimeWitcherCommentTarget target, {
+    AnimeWitcherCommentSort sort = AnimeWitcherCommentSort.newest,
+    FirestoreDocument? cursor,
+    int limit = 20,
+  }) async {
+    loads.add((
+      collection: target.collectionPath,
+      sort: sort,
+      cursor: cursor,
+      limit: limit,
+    ));
+    return AnimeWitcherCommentPage(
+      items: sort == AnimeWitcherCommentSort.oldest
+          ? [peer, fresh]
+          : [parent, peer],
+      hasMore: false,
+      cursor: null,
+    );
+  }
+
+  @override
+  Future<AnimeWitcherComment> toggleCommentLike(
+    AnimeWitcherComment comment,
+  ) async {
+    likeInputs.add(comment);
+    final gate = Completer<void>();
+    likeResponses.add(gate);
+    await gate.future;
+    // Match the native service: a successful write returns the *captured*
+    // row with just the viewer's new marker and its local count delta.
+    return comment.copyWith(
+      likedByMe: !comment.likedByMe,
+      likes: comment.likedByMe
+          ? (comment.likes - 1).clamp(0, 1 << 31).toInt()
+          : comment.likes + 1,
+    );
+  }
+}
+
 void main() {
+  for (final (language, hydrated) in [('ar', false), ('en', true)]) {
+    testWidgets(
+      'Episode comment delayed Like keeps the refreshed row ($language)',
+      (tester) async {
+        final english = language == 'en';
+        final notifications = NotificationService();
+        addTearDown(notifications.dispose);
+        final storage = _Storage();
+        final account = _CommentLikeAccount(
+          storage,
+          english: english,
+          hydratedLike: hydrated,
+        );
+        var plays = 0;
+        await _mountNativeEpisodeComments(
+          tester,
+          storage: storage,
+          account: account,
+          notifications: notifications,
+          language: language,
+          onPlay: (_) => plays++,
+        );
+        final player = tester.element(find.byKey(_postPlayer));
+        await tester.tap(
+          find
+              .descendant(
+                of: find.byKey(const ValueKey('watch-episode-heading')),
+                matching: find.byTooltip(
+                  english ? 'Episode comments' : 'تعليقات الحلقة',
+                ),
+              )
+              .hitTestable(),
+        );
+        await tester.pumpAndSettle();
+        final comments = find.byType(AnimeWitcherCommentsScreen);
+        final liveThread = tester.element(comments);
+        final sorts = [
+          (
+            collection: _postEpisodePath,
+            sort: AnimeWitcherCommentSort.newest,
+            cursor: null,
+            limit: 20,
+          ),
+          (
+            collection: _postEpisodePath,
+            sort: AnimeWitcherCommentSort.oldest,
+            cursor: null,
+            limit: 20,
+          ),
+        ];
+        expect(account.loads, sorts.take(1));
+        Finder row(String text) => find
+            .ancestor(
+              of: find.text(text),
+              matching: find.byWidgetPredicate(
+                (w) =>
+                    w is Material &&
+                    w.clipBehavior == Clip.antiAlias &&
+                    w.borderRadius == BorderRadius.circular(16),
+              ),
+            )
+            .first;
+        Finder button(String text, {bool heart = true}) => find.descendant(
+          of: row(text),
+          matching: find.byWidgetPredicate(
+            (w) => w is CommentReactionButton && (w.selected != null) == heart,
+          ),
+        );
+        CommentReactionButton action(String text, {bool heart = true}) =>
+            tester.widget<CommentReactionButton>(button(text, heart: heart));
+        final old = account.parent;
+        final fresh = account.fresh;
+        final peer = account.peer;
+        expect(
+          tester.getTopLeft(row(old.text)).dy,
+          lessThan(tester.getTopLeft(row(peer.text)).dy),
+        );
+        expect(
+          (action(old.text).count, action(old.text, heart: false).count),
+          (3, 1),
+        );
+        await tester.tap(button(old.text).hitTestable());
+        await tester.pump();
+        expect(account.likeInputs.single, same(old));
+        expect(action(old.text).busy, isTrue);
+        // The pending heart keeps ticking while the real sort popup opens.
+        Future<void> menuFrame() async {
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 450));
+          await tester.pump();
+        }
+
+        await tester.tap(
+          find
+              .byTooltip(english ? 'Sort comments' : 'ترتيب التعليقات')
+              .hitTestable(),
+        );
+        await menuFrame();
+        final oldest = find.text(english ? 'Oldest' : 'الأقدم').hitTestable();
+        expect(oldest, findsOneWidget);
+        await tester.tap(oldest);
+        await menuFrame();
+        expect(account.loads, sorts);
+        expect(account.likeResponses.single.isCompleted, isFalse);
+        expect(tester.element(comments), same(liveThread));
+        expect(find.text(old.text), findsNothing);
+        expect(find.text(fresh.text).hitTestable(), findsOneWidget);
+        expect(
+          tester.getTopLeft(row(peer.text)).dy,
+          lessThan(tester.getTopLeft(row(fresh.text)).dy),
+        );
+        expect(action(fresh.text).busy, isTrue);
+        expect(
+          (
+            action(fresh.text).count,
+            action(fresh.text).selected,
+            action(fresh.text, heart: false).count,
+          ),
+          (fresh.likes, hydrated, 4),
+        );
+        expect(
+          (
+            action(peer.text).count,
+            action(peer.text).selected,
+            action(peer.text).busy,
+          ),
+          (12, true, false),
+        );
+        await captureArabicSurface(
+          tester,
+          _postCapture,
+          'episode-comment-like-before-ack-$language',
+        );
+        account.likeResponses.single.complete();
+        await tester.pumpAndSettle();
+        final hasFresh = find
+            .text(fresh.text)
+            .hitTestable()
+            .evaluate()
+            .isNotEmpty;
+        final visible = hasFresh ? fresh.text : old.text;
+        final actual = (
+          hasFresh,
+          action(visible).count,
+          action(visible, heart: false).count,
+          action(visible).selected,
+        );
+        debugPrint(
+          'C54 $language hydrated=$hydrated after old ACK (fresh-body, likes, replies, liked)=$actual',
+        );
+        await captureArabicSurface(
+          tester,
+          _postCapture,
+          'episode-comment-like-after-ack-$language',
+        );
+        expect(actual, (true, 7, 4, true));
+        expect(account.likeInputs.single, same(old));
+        expect(account.loads, sorts);
+        expect(action(fresh.text).busy, isFalse);
+        expect(
+          (
+            action(peer.text).count,
+            action(peer.text).selected,
+            action(peer.text, heart: false).count,
+          ),
+          (12, true, 2),
+        );
+        expect(
+          tester.getTopLeft(row(peer.text)).dy,
+          lessThan(tester.getTopLeft(row(fresh.text)).dy),
+        );
+
+        // The same old ACK must not reopen replies that the refreshed row closed.
+        await tester.tap(button(fresh.text, heart: false).hitTestable());
+        await tester.pumpAndSettle();
+        final replyPage = find.byType(AnimeWitcherRepliesScreen);
+        final parent = tester
+            .widget<AnimeWitcherRepliesScreen>(replyPage)
+            .parentComment;
+        expect(
+          (parent.path, parent.text, parent.replies, parent.repliesClosed),
+          (old.path, fresh.text, 4, true),
+        );
+        expect(account.repliesReads, [old.path]);
+        await tester.tap(
+          find
+              .descendant(of: replyPage, matching: find.byType(AppBackButton))
+              .hitTestable(),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.element(comments), same(liveThread));
+        expect(account.loads, sorts);
+
+        // A failure leaves the freshest card and its previous marker alone.
+        // Manually retrying Unlike must use the still-current marker and path.
+        await tester.tap(button(fresh.text).hitTestable());
+        await tester.pump();
+        expect(action(fresh.text).busy, isTrue);
+        account.likeResponses.last.completeError(
+          StateError('fixture unlike failed'),
+        );
+        await tester.pump();
+        expect(
+          (
+            action(fresh.text).count,
+            action(fresh.text).selected,
+            action(fresh.text).busy,
+          ),
+          (7, true, false),
+        );
+        expect(notifications.toasts.single.type, ToastType.error);
+        await tester.pump(const Duration(seconds: 2));
+        await tester.tap(button(fresh.text).hitTestable());
+        await tester.pump();
+        account.likeResponses.last.complete();
+        await tester.pumpAndSettle();
+        expect(
+          (
+            action(fresh.text).count,
+            action(fresh.text).selected,
+            action(fresh.text, heart: false).count,
+          ),
+          (6, false, 4),
+        );
+        expect(account.likeInputs.map((c) => (c.path, c.text, c.likedByMe)), [
+          (old.path, old.text, false),
+          (old.path, fresh.text, true),
+          (old.path, fresh.text, true),
+        ]);
+        expect(account.loads, sorts);
+        if (!english) {
+          // Acknowledging a previous sign-in session must not repaint the
+          // viewer marker, even if this route and comment path are still live.
+          await tester.tap(button(fresh.text).hitTestable());
+          await tester.pump();
+          expect(action(fresh.text).busy, isTrue);
+          final container = ProviderScope.containerOf(liveThread);
+          account.owner = 'replacement session';
+          container.invalidate(animeWitcherAccountControllerProvider);
+          await tester.pump();
+          account.likeResponses.last.complete();
+          await tester.pumpAndSettle();
+          expect(
+            (
+              action(fresh.text).count,
+              action(fresh.text).selected,
+              action(fresh.text).busy,
+            ),
+            (6, false, false),
+          );
+          expect(action(fresh.text, heart: false).count, 4);
+          expect(account.likeInputs.length, 4);
+          expect(account.likeInputs.last.path, old.path);
+          expect(account.loads, sorts);
+          expect(notifications.toasts, isEmpty);
+        }
+        await tester.tap(
+          find
+              .descendant(of: comments, matching: find.byType(AppBackButton))
+              .hitTestable(),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.element(find.byKey(_postPlayer)), same(player));
+        expect((plays, account.writes.length, account.posts.length), (0, 0, 0));
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
+
   for (final (language, english) in [('ar', false), ('en', true)]) {
     testWidgets('Episode comment send failure stays with its draft ($language)', (
       tester,
     ) async {
-      tester.view
-        ..devicePixelRatio = 1
-        ..physicalSize = const Size(390, 844);
-      addTearDown(tester.view.reset);
-      await tester.runAsync(loadArabicSurfaceFonts);
       final storage = _Storage();
       final account = _CommentPostAccount(storage, english: english);
       final notifications = NotificationService();
       addTearDown(notifications.dispose);
-      final episode = Episode(
-        episode: 7,
-        season: 2,
-        name: english ? 'The Night Station' : 'محطة الليل',
-        url: 'series|ep7',
-      );
-      final item = MultimediaItem(
-        title: english ? 'City of Stars' : 'مدينة النجوم',
-        url: 'https://animewitcher.com/watch/series',
-        provider: 'AnimeWitcher',
-        posterUrl: '',
-        episodes: [episode],
-      );
       var plays = 0;
-      await tester.pumpWidget(
-        ProviderScope(
-          overrides: [
-            storageServiceProvider.overrideWithValue(storage),
-            animeWitcherAccountServiceProvider.overrideWithValue(account),
-            animeWitcherAccountControllerProvider.overrideWith(
-              _CommentPostAccountController.new,
-            ),
-            downloadsProvider.overrideWith(_Downloads.new),
-            downloadedFilesProvider.overrideWith(_Files.new),
-            watchHistoryProvider.overrideWith(_History.new),
-            downloadLauncherProvider.overrideWith(_DownloadLauncher.new),
-            notificationServiceProvider.overrideWithValue(notifications),
-          ],
-          child: RepaintBoundary(
-            key: _postCapture,
-            child: MaterialApp(
-              debugShowCheckedModeBanner: false,
-              theme: AppTheme.createPaletteTheme(AppTheme.oceanPalette),
-              locale: Locale(language),
-              localizationsDelegates: AppLocalizations.localizationsDelegates,
-              supportedLocales: AppLocalizations.supportedLocales,
-              builder: (_, child) => M3ToastOverlay(child: child!),
-              home: EpisodeWatchPage(
-                item: item,
-                episodes: [episode],
-                current: episode,
-                expanded: false,
-                onPlay: (_) => plays++,
-                player: const ColoredBox(key: _postPlayer, color: Colors.black),
-              ),
-            ),
-          ),
-        ),
+      await _mountNativeEpisodeComments(
+        tester,
+        storage: storage,
+        account: account,
+        notifications: notifications,
+        language: language,
+        onPlay: (_) => plays++,
       );
-      await tester.pumpAndSettle();
       final player = tester.element(find.byKey(_postPlayer));
       final comments = find.byType(AnimeWitcherCommentsScreen);
       final replies = find.byType(AnimeWitcherRepliesScreen);

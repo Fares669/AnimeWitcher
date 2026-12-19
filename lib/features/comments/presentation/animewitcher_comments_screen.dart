@@ -42,14 +42,14 @@ class AnimeWitcherCommentsScreen extends ConsumerStatefulWidget {
       _AnimeWitcherCommentsScreenState();
 }
 
-typedef _CommentPublishOwner = ({
+typedef _CommentMutationOwner = ({
   AnimeWitcherAccountService service,
   Object? session,
   String collectionPath,
 });
 
 typedef _CommentPublishFailure = ({
-  _CommentPublishOwner owner,
+  _CommentMutationOwner owner,
   Object error,
   bool previousDraft,
 });
@@ -175,7 +175,7 @@ class _AnimeWitcherCommentsScreenState
         );
   }
 
-  _CommentPublishOwner _publishOwner() {
+  _CommentMutationOwner _mutationOwner() {
     final service = ref.read(animeWitcherAccountServiceProvider);
     return (
       service: service,
@@ -192,12 +192,12 @@ class _AnimeWitcherCommentsScreenState
     if (text.isEmpty) return;
 
     final target = widget.target;
-    final owner = _publishOwner();
+    final owner = _mutationOwner();
     final route = ModalRoute.of(context);
     // Replies can cover this still-live draft. A committed Back or account
     // change retires its UI effects, even before the old widget is disposed.
     bool ownsResult() =>
-        mounted && route?.isActive != false && owner == _publishOwner();
+        mounted && route?.isActive != false && owner == _mutationOwner();
     bool sameDraft() => _commentController.text == draft && _spoiler == spoiler;
     setState(() {
       _publishing = true;
@@ -236,7 +236,8 @@ class _AnimeWitcherCommentsScreenState
 
   Future<void> _toggleLike(AnimeWitcherComment comment) async {
     if (_pendingLikes.contains(comment.path)) return;
-    final service = ref.read(animeWitcherAccountServiceProvider);
+    final owner = _mutationOwner();
+    final service = owner.service;
 
     if (!service.isSignedIn) {
       showCommentMessage(
@@ -253,16 +254,32 @@ class _AnimeWitcherCommentsScreenState
       return;
     }
 
+    final route = ModalRoute.of(context);
+    bool stillOwnsReaction() =>
+        route?.isActive != false && owner == _mutationOwner();
     setState(() => _pendingLikes.add(comment.path));
     try {
       final updated = await service.toggleCommentLike(comment);
-      if (!mounted) return;
+      if (!mounted || !stillOwnsReaction()) return;
       final index = pager.items.indexWhere((item) => item.path == comment.path);
-      if (index >= 0) {
-        setState(() => pager.replaceAt(index, updated));
-      }
+      if (index < 0) return;
+      // The write only acknowledges our marker; its payload is based on the
+      // tapped row. Keep the latest text/counts, and don't apply a second
+      // delta if the refresh already loaded this same marker.
+      final current = pager.items[index];
+      final liked = updated.likedByMe;
+      if (current.likedByMe == liked) return;
+      final likes = liked
+          ? current.likes + 1
+          : (current.likes - 1).clamp(0, 1 << 31).toInt();
+      setState(
+        () => pager.replaceAt(
+          index,
+          current.copyWith(likedByMe: liked, likes: likes),
+        ),
+      );
     } catch (error) {
-      if (mounted) {
+      if (mounted && stillOwnsReaction()) {
         showCommentMessage(_commentErrorText(context, error), isError: true);
       }
     } finally {
@@ -783,7 +800,7 @@ class _AnimeWitcherCommentsScreenState
     final colors = theme.colorScheme;
     final failure = _publishFailure;
     final notice =
-        isSignedIn && failure != null && failure.owner == _publishOwner()
+        isSignedIn && failure != null && failure.owner == _mutationOwner()
         ? _publishFailureText(failure)
         : null;
     return SafeArea(
