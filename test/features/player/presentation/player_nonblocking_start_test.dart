@@ -35,6 +35,7 @@ import 'package:animewitcher/features/player/presentation/widgets/animewitcher_p
 import 'package:animewitcher/features/player/presentation/widgets/player_stream_widgets.dart' show PlayerPlayPauseButton;
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/features/player/presentation/player_episode_rows.dart';
+import 'package:animewitcher/features/player/presentation/episode_navigation.dart';
 import 'package:animewitcher/features/home/presentation/widgets/continue_watching_card.dart';
 import 'package:animewitcher/features/home/presentation/home_provider.dart';
 import 'package:animewitcher/features/home/presentation/home_state.dart';
@@ -47,6 +48,7 @@ import 'package:animewitcher/shared/widgets/paged_rail.dart';
 import 'package:animewitcher/features/library/presentation/history_provider.dart';
 import 'package:animewitcher/features/player/presentation/player_controller_base.dart';
 import 'package:animewitcher/features/player/presentation/player_platform_service.dart';
+import 'package:animewitcher/features/player/presentation/player_gesture_handler.dart';
 import 'package:animewitcher/features/player/presentation/player_screen.dart';
 import 'package:animewitcher/shared/widgets/app_back_button.dart';
 import 'package:animewitcher/features/settings/presentation/general_settings_provider.dart';
@@ -79,6 +81,7 @@ part 'player_home_pending_ownership_cases.dart';
 
 part 'player_seek_controller_cases.dart';
 part 'player_silent_start_cases.dart';
+part 'player_latest_episode_intent_cases.dart';
 
 class _ProbeFixture {
   final clients = <_ProbeClient>[];

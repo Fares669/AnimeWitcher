@@ -50,7 +50,14 @@ class _SilentRoutePlayback extends app_player.PlayerController {
   }
 }
 
-enum ManualStartupOutcome { plays, rejected, back, replacesResume }
+enum ManualStartupOutcome {
+  plays,
+  rejected,
+  back,
+  replacesResume,
+  episodeReplacesServer,
+  episodeReplacesFailedServer,
+}
 
 class _StartupSettingsRepository extends _SettingsRepository {
   final sourcePreferenceWrites = <String>[];
@@ -75,6 +82,10 @@ void _registerNativeStartupRouteTest({
 }) {
   final manual = manualOutcome != null;
   final replacesResume = manualOutcome == ManualStartupOutcome.replacesResume;
+  final episodeReplacesServer =
+      manualOutcome == ManualStartupOutcome.episodeReplacesServer ||
+      manualOutcome == ManualStartupOutcome.episodeReplacesFailedServer;
+  final wide = manualOutcome == ManualStartupOutcome.episodeReplacesFailedServer;
   final heldExtractor = manual && !replacesResume;
   final library = Platform.environment['ANIMEWITCHER_TEST_LIBMPV'];
   testWidgets(
@@ -86,6 +97,10 @@ void _registerNativeStartupRouteTest({
       ManualStartupOutcome.back =>
         'Back retires held automatic and manual server lookups',
       ManualStartupOutcome.replacesResume => 'a working manual server resumes while the original server has no duration',
+      ManualStartupOutcome.episodeReplacesServer =>
+        'the latest episode tap wins over the previous server on a phone',
+      ManualStartupOutcome.episodeReplacesFailedServer =>
+        'a departed server cannot show its error over the latest desktop episode tap',
       null =>
         shortBookmark
             ? 'Continue Watching keeps loading on a real native zero reset and recovers'
@@ -98,7 +113,7 @@ void _registerNativeStartupRouteTest({
       media.MediaKit.ensureInitialized(libmpv: library);
       tester.view
         ..devicePixelRatio = 1
-        ..physicalSize = const Size(428, 926);
+        ..physicalSize = wide ? const Size(1280, 800) : const Size(428, 926);
       addTearDown(tester.view.reset);
       final messenger = tester.binding.defaultBinaryMessenger;
       final channels = <MethodChannel>[];
@@ -237,15 +252,29 @@ void _registerNativeStartupRouteTest({
         ..results[nextLink] = manual
             ? pendingManual.future
             : Future.value([newChoice]);
-      final episode = _episode(7).copyWith(name: 'وصول القطار', season: 2);
-      final nextEpisode = _episode(8)
-          .copyWith(name: 'المحطة التالية', season: 2);
-      final item = _item([episode, nextEpisode])
-          .copyWith(title: 'مدينة النجوم');
-      final playback = _SilentRoutePlayback()
+      if (episodeReplacesServer) catalog.choices = const [];
+      final episode = _episode(7).copyWith(
+        name: wide ? 'The Night Station' : 'وصول القطار',
+        season: 2,
+      );
+      final nextEpisode = _episode(8).copyWith(
+        name: wide ? 'Next Station' : 'المحطة التالية',
+        season: 2,
+      );
+      final item = _item([episode, nextEpisode]).copyWith(
+        title: wide ? 'City of Stars' : 'مدينة النجوم',
+      );
+      final playback = (episodeReplacesServer
+          ? _EpisodeChoicePlayback()
+          : _SilentRoutePlayback())
         ..observePositionResets = shortBookmark;
-      final history = _HistoryRepository()
+      final history = (episodeReplacesServer
+          ? _EpisodeChoiceHistory(nextEpisode)
+          : _HistoryRepository())
         ..position = manual ? 42000 : (shortBookmark ? 4000 : 0);
+      final archive = episodeReplacesServer
+          ? _EpisodeChoiceArchive(nextEpisode)
+          : null;
       final settings = _StartupSettingsRepository();
       final bookmark = HistoryItem(
         item: item,
@@ -266,7 +295,9 @@ void _registerNativeStartupRouteTest({
           watchHistoryProvider.overrideWith(_History.new),
           continueWatchingProvider.overrideWith(_ContinueWatching.new),
           downloadsProvider.overrideWith(_RowDownloads.new),
-          downloadedFilesProvider.overrideWith(() => _Files()..saved = false),
+          downloadedFilesProvider.overrideWith(
+            () => archive ?? (_Files()..saved = false),
+          ),
           logicalDownloadStoreV2Provider.overrideWithValue(
             InMemoryLogicalDownloadStoreV2(),
           ),
@@ -346,7 +377,7 @@ void _registerNativeStartupRouteTest({
               child: MaterialApp.router(
                 debugShowCheckedModeBanner: false,
                 routerConfig: router,
-                locale: const Locale('ar'),
+                locale: Locale(wide ? 'en' : 'ar'),
                 theme: AppTheme.createPaletteTheme(AppTheme.oceanPalette),
                 localizationsDelegates: AppLocalizations.localizationsDelegates,
                 supportedLocales: AppLocalizations.supportedLocales,
@@ -357,6 +388,29 @@ void _registerNativeStartupRouteTest({
         await tester.tap(find.byKey(entry));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 540));
+        if (episodeReplacesServer) {
+          expect(opened?.progressUrl, episode.url);
+          expect(opened?.episode?.season, 2);
+          await _exerciseLatestEpisodeIntent(
+            tester: tester,
+            scope: scope,
+            playback: playback as _EpisodeChoicePlayback,
+            catalog: catalog,
+            episode: episode,
+            next: nextEpisode,
+            archive: archive!,
+            previousServer: fixture.staleClip!,
+            savedNext: fixture.clip,
+            manualLink: nextLink,
+            pendingManual: pendingManual,
+            wide: wide,
+            settings: settings,
+            entry: entry,
+            boundary: boundary,
+            pumpBackendUntil: pumpBackendUntil,
+          );
+          return;
+        }
         if (replacesResume) {
           expect(opened?.progressUrl, episode.url);
           expect(opened?.episode?.season, 2);
@@ -536,6 +590,9 @@ void _registerNativeStartupRouteTest({
         expect(catalog.extractions, [firstLink, nextLink, firstLink]);
       } finally {
         await tester.pumpWidget(const SizedBox.shrink());
+        if (archive != null && !archive.lookup.isCompleted) {
+          archive.lookup.complete(null);
+        }
         if (!pendingAuto.isCompleted) pendingAuto.complete(const []);
         if (!pendingManual.isCompleted) pendingManual.complete(const []);
         if (fixture.server != null) await tester.runAsync(closeFixtureServer);

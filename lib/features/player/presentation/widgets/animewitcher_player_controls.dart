@@ -1888,6 +1888,8 @@ class AnimeWitcherPlayerControlsState
     final request = ++_qualityRequest;
     if (_blockingSurfaceActive && _canRecoverSource) closeSettingsPanel();
     final initial = ref.read(playerControllerProvider);
+    final controller = ref.read(playerControllerProvider.notifier);
+    final episodeChoice = controller.episodeChoiceGeneration;
     final message = appText(
       context,
       english: 'This source could not be played',
@@ -1900,17 +1902,14 @@ class AnimeWitcherPlayerControlsState
       ref.read(playerGestureHandlerProvider.notifier).dismissOSD();
     }
     try {
-      if (await ref
-          .read(playerControllerProvider.notifier)
-          .switchToSource(source)) {
-        return;
-      }
+      if (await controller.switchToSource(source)) return;
     } catch (_) {
       // A transport failure may throw or return false. Never surface a
       // provider error (which may contain a signed URL) in the video.
     }
     if (!mounted ||
         request != _qualityRequest ||
+        episodeChoice != controller.episodeChoiceGeneration ||
         identity != _qualityContext()) {
       return;
     }

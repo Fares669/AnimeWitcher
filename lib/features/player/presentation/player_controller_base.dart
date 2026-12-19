@@ -1012,6 +1012,10 @@ class PlayerController extends Notifier<PlayerState> {
   String? get currentEpisodeUrl => _episode?.url ?? _videoUrl;
   Episode? get currentEpisode => _episode ?? _resolveCurrentEpisode();
 
+  /// An episode choice is newer even before its archive lookup hands off
+  /// playback to a different source session.
+  int get episodeChoiceGeneration => _episodeChoice;
+
   Episode? get nextEpisode {
     return _adjacentEpisode(1);
   }
@@ -3388,12 +3392,19 @@ class PlayerController extends Notifier<PlayerState> {
     if (!_isCurrentSourceSession(sourceSessionId)) return false;
     if (source.url.trim().isEmpty) return false;
     final choice = ++_manualChoice;
+    final episodeChoice = _episodeChoice;
     _automaticEpisodeStartup?.cancelSilenceDeadline();
+    // The viewer may already have picked another episode while the current
+    // session is still waiting for that episode's file lookup.
+    bool ownsChoice() =>
+        _isCurrentSourceSession(sourceSessionId) &&
+        choice == _manualChoice &&
+        episodeChoice == _episodeChoice;
+
     bool rejectChoice() {
       // A deliberately selected but unusable server must not leave the
       // abandoned automatic retry looking as if it were still in progress.
-      if (_isCurrentSourceSession(sourceSessionId) &&
-          choice == _manualChoice &&
+      if (ownsChoice() &&
           (_automaticPreparationSession == sourceSessionId ||
               (_automaticEpisodeStartup?.failedOpen ?? false))) {
         _enterAllSourcesFailedPhase();
@@ -3412,10 +3423,7 @@ class PlayerController extends Notifier<PlayerState> {
         if (kDebugMode) _debugPrint('Error switching streams: $error');
         return rejectChoice();
       }
-      if (!_isCurrentSourceSession(sourceSessionId) ||
-          choice != _manualChoice) {
-        return false;
-      }
+      if (!ownsChoice()) return false;
       // A server link or empty row is not a playable media URL. Do not feed
       // either into the backend or change the current position on failure.
       final candidate = streams.firstWhereOrNull(
@@ -3432,8 +3440,7 @@ class PlayerController extends Notifier<PlayerState> {
       sourceSessionId = _beginSourceSession(resetAttempts: true);
       await _openStartupSource(playable, sourceSessionId);
       await _applyStartupSettings(sourceSessionId, player);
-      return choice == _manualChoice &&
-          _isCurrentSourceSession(sourceSessionId) &&
+      return ownsChoice() &&
           state.errorMessage == null &&
           state.uiPhase.kind != PlaybackUiPhaseKind.error;
     }
@@ -3446,8 +3453,7 @@ class PlayerController extends Notifier<PlayerState> {
     _manualOpenSession = sourceSessionId;
     try {
       await _changeStream(playable, manualSelection: true);
-      return choice == _manualChoice &&
-          _isCurrentSourceSession(sourceSessionId);
+      return ownsChoice();
     } finally {
       if (_manualOpenSession == sourceSessionId) _manualOpenSession = null;
     }
