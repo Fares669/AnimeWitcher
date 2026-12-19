@@ -10,7 +10,7 @@ void main() {
 
     expect(screen, isNot(contains('child: AppBar(')));
     expect(screen, contains('body: SafeArea('));
-    expect(screen, contains('child: const DownloadsTab()'));
+    expect(screen, contains('child: DownloadsTab()'));
   });
 
   test('download tabs remain visible when there are no records', () {

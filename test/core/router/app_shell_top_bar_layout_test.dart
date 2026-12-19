@@ -10,9 +10,12 @@ import 'package:animewitcher/core/navigation/app_layout_style.dart';
 import 'package:animewitcher/core/navigation/taskbar_destination.dart';
 import 'package:animewitcher/core/providers/device_info_provider.dart';
 import 'package:animewitcher/core/router/app_router.dart';
+import 'package:animewitcher/core/storage/episode_watch_repository.dart';
+import 'package:animewitcher/core/storage/history_repository.dart';
 import 'package:animewitcher/core/storage/library_category.dart';
 import 'package:animewitcher/core/storage/settings_repository.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
+import 'package:animewitcher/core/theme/app_theme.dart';
 import 'package:animewitcher/features/home/presentation/home_provider.dart';
 import 'package:animewitcher/features/home/presentation/home_screen.dart';
 import 'package:animewitcher/features/home/presentation/home_state.dart';
@@ -23,6 +26,8 @@ import 'package:animewitcher/features/library/presentation/library_media_kind.da
 import 'package:animewitcher/features/library/presentation/library_provider.dart';
 import 'package:animewitcher/features/library/presentation/library_screen.dart';
 import 'package:animewitcher/features/library/presentation/library_state.dart';
+import 'package:animewitcher/features/library/presentation/widgets/completed_download_episode_card.dart';
+import 'package:animewitcher/features/library/presentation/widgets/downloads_tab.dart';
 import 'package:animewitcher/features/onboarding/first_run_setup_screen.dart';
 import 'package:animewitcher/features/search/data/mal_rankings.dart';
 import 'package:animewitcher/features/search/presentation/search_domain.dart';
@@ -42,11 +47,17 @@ import 'package:flutter/foundation.dart';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
+// Keep the resize fixture independent of platform artwork paths.
+// ignore: depend_on_referenced_packages
+import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:visibility_detector/visibility_detector.dart';
 
+import '../../support/arabic_surface_capture.dart';
+import '../../support/debug_shots.dart';
 import '../../support/memory_storage_service.dart';
 
 MultimediaItem _item(String title) => MultimediaItem(
@@ -148,6 +159,94 @@ class _Downloads extends DownloadsNotifier {
   ];
 }
 
+class _ResizeArchivePaths extends PathProviderPlatform {
+  @override
+  Future<String?> getApplicationSupportPath() async => null;
+}
+
+class _ResizeArchiveHistory implements HistoryRepository {
+  @override
+  HistoryItem? getWatchHistoryItem(MultimediaItem item) => null;
+
+  @override
+  int getEpisodePosition(
+    String url, {
+    String? mainUrl,
+    int? season,
+    int? episode,
+  }) => 0;
+
+  @override
+  int getEpisodeDuration(
+    String url, {
+    String? mainUrl,
+    int? season,
+    int? episode,
+  }) => 0;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _ResizeArchiveWatch implements EpisodeWatchRepository {
+  @override
+  bool? getExplicitState(String mainUrl, Episode episode) => null;
+
+  @override
+  bool isWatched(String mainUrl, Episode episode) => false;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _ResizeArchiveDownloads extends DownloadsNotifier {
+  static const targetTitle = 'أطلس الجبال';
+  static const targetEpisode = 'archived-4-2';
+  final _archive = [
+    for (var group = 0; group < 18; group++)
+      for (var number = 1; number <= (group == 4 ? 4 : 1); number++)
+        DownloadItem(
+          task: DownloadTask(
+            taskId: 'archived-$group-$number',
+            url: 'https://downloads.invalid/$group/$number',
+            filename: 'fixture-$number.mp4',
+          ),
+          item: _item(group == 4 ? targetTitle : 'أنمي محفوظ $group'),
+          episode: Episode(
+            name: 'رحلة إلى القمة $number',
+            url: 'fixture:archived/$group/$number',
+            episode: number,
+          ),
+          status: TaskStatus.complete,
+          progress: 1,
+          timestamp: 100 - group,
+        ),
+  ];
+
+  int builds = 0;
+
+  DownloadItem _active(double progress) => DownloadItem(
+    task: DownloadTask(
+      taskId: 'paused-fixture',
+      url: 'https://downloads.invalid/paused',
+      filename: 'paused.mp4',
+    ),
+    item: _item('تنزيل متوقف مؤقتًا'),
+    status: TaskStatus.paused,
+    progress: progress,
+    timestamp: 1,
+  );
+
+  @override
+  Future<List<DownloadItem>> build() async {
+    builds++;
+    return [_active(.35), ..._archive];
+  }
+
+  void publishUnrelatedProgress() =>
+      state = AsyncData([_active(.4), ..._archive]);
+}
+
 class _LayoutProbe extends SingleChildRenderObjectWidget {
   const _LayoutProbe({
     required super.key,
@@ -191,6 +290,263 @@ Future<void> _pumpDrawer(WidgetTester tester) async {
 const _measurementSwitches = 12;
 
 void main() {
+  group('Downloads from the desktop rail', () {
+    setUpAll(() async {
+      await loadArabicSurfaceFonts();
+      if (debugShotDirectory() != null) {
+        await (FontLoader('packages/lucide_icons_flutter/Lucide200')..addFont(
+              rootBundle.load(
+                'packages/lucide_icons_flutter/assets/build_font/LucideVariable-w200.ttf',
+              ),
+            ))
+            .load();
+      }
+    });
+
+    for (final (platform, language) in [
+      (TargetPlatform.linux, 'ar'),
+      (TargetPlatform.macOS, 'en'),
+    ]) {
+      testWidgets(
+        'Downloaded episodes keep their open group across ${platform.name} split resize',
+        (tester) async {
+          debugDefaultTargetPlatformOverride = platform;
+          addTearDown(() => debugDefaultTargetPlatformOverride = null);
+          tester.view.devicePixelRatio = 1;
+          tester.view.physicalSize = const Size(900, 840);
+          tester.platformDispatcher.textScaleFactorTestValue = 1;
+          addTearDown(tester.view.reset);
+          addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+          final previousPaths = PathProviderPlatform.instance;
+          PathProviderPlatform.instance = _ResizeArchivePaths();
+          addTearDown(() => PathProviderPlatform.instance = previousPaths);
+
+          final visibility = VisibilityDetectorController.instance;
+          final originalInterval = visibility.updateInterval;
+          visibility.updateInterval = Duration.zero;
+          addTearDown(() => visibility.updateInterval = originalInterval);
+          tester.binding.handleAppLifecycleStateChanged(
+            AppLifecycleState.resumed,
+          );
+
+          final storage = MemoryStorageService()
+            ..settings[FirstRunSetup.storageKey] = 'done'
+            ..settings[AppLayoutStyleNotifier.storageKey] =
+                AppLayoutStyle.sideRail.name;
+          final dio = Dio()
+            ..interceptors.add(
+              InterceptorsWrapper(
+                onRequest: (options, handler) => handler.reject(
+                  DioException(
+                    requestOptions: options,
+                    error: 'Offline fixture',
+                  ),
+                ),
+              ),
+            );
+          addTearDown(dio.close);
+          final catalogue = AnimeWitcherNativeProvider(
+            dio,
+            SettingsRepository(storage),
+          );
+          final queue = _ResizeArchiveDownloads();
+          final container = ProviderContainer(
+            overrides: [
+              storageServiceProvider.overrideWithValue(storage),
+              generalSettingsProvider.overrideWithBuild(
+                (_, _) => const GeneralSettings(),
+              ),
+              deviceProfileProvider.overrideWith(
+                (_) async => const DeviceProfile(),
+              ),
+              animeWitcherAccountControllerProvider.overrideWith(_Account.new),
+              activeProviderProvider.overrideWithValue(catalogue),
+              extensionManagerProvider.overrideWithBuild((_, _) => [catalogue]),
+              homeDataProvider.overrideWith(_Home.new),
+              continueWatchingProvider.overrideWith(_Resume.new),
+              watchHistoryProvider.overrideWith(_History.new),
+              historyRepositoryProvider.overrideWithValue(
+                _ResizeArchiveHistory(),
+              ),
+              episodeWatchRepositoryProvider.overrideWithValue(
+                _ResizeArchiveWatch(),
+              ),
+              downloadsProvider.overrideWith(() => queue),
+              homeMalRankingPageProvider.overrideWith(
+                (_, _) async => const ProviderMediaPage(
+                  items: [],
+                  nextOffset: 0,
+                  hasMore: false,
+                ),
+              ),
+            ],
+          );
+          addTearDown(container.dispose);
+          final router = container.read(appRouterProvider);
+          const surface = ValueKey('downloads-split-resize-frame');
+          await tester.pumpWidget(
+            UncontrolledProviderScope(
+              container: container,
+              child: RepaintBoundary(
+                key: surface,
+                child: MaterialApp.router(
+                  routerConfig: router,
+                  debugShowCheckedModeBanner: false,
+                  theme: AppTheme.createDarkTheme(null),
+                  locale: Locale(language),
+                  localizationsDelegates:
+                      AppLocalizations.localizationsDelegates,
+                  supportedLocales: AppLocalizations.supportedLocales,
+                ),
+              ),
+            ),
+          );
+          await _pumpNavigation(tester);
+
+          final rail = find.byType(AppSideRail);
+          final railElement = tester.element(rail);
+          await tester.tap(
+            find
+                .descendant(
+                  of: rail,
+                  matching: find.byIcon(TaskbarDestination.downloads.icon),
+                )
+                .hitTestable(),
+          );
+          await _pumpNavigation(tester);
+          expect(
+            router.routerDelegate.currentConfiguration.uri.path,
+            '/downloads',
+          );
+
+          final screen = find.byType(DownloadsScreen);
+          final downloads = find.byType(DownloadsTab);
+          final screenElement = tester.element(screen);
+          final tabState = tester.state(downloads);
+          final l10n = AppLocalizations.of(screenElement)!;
+          final screenTitle = find.descendant(
+            of: screen,
+            matching: find.text(l10n.downloads),
+          );
+          final tabBar = find.byType(TabBar);
+          final completed = find
+              .descendant(
+                of: tabBar,
+                matching: find.text(l10n.downloadsTabCompleted),
+              )
+              .hitTestable();
+          int selectedTab() => tester
+              .widget<TabBarView>(find.byType(TabBarView))
+              .controller!
+              .index;
+          final controller = tester
+              .widget<TabBarView>(find.byType(TabBarView))
+              .controller!;
+          expect(MediaQuery.sizeOf(screenElement).width, 824);
+          expect(screenTitle, findsNWidgets(2));
+          await tester.tap(completed);
+          await _pumpNavigation(tester);
+
+          final archiveList = find.byKey(
+            const PageStorageKey('downloads-completed-scroll'),
+          );
+          final archiveScroll = find.descendant(
+            of: archiveList,
+            matching: find.byType(Scrollable),
+          );
+          final group = find.text(_ResizeArchiveDownloads.targetTitle);
+          await tester.pump(const Duration(milliseconds: 100));
+          expect(group, findsOneWidget);
+          await Scrollable.ensureVisible(tester.element(group), alignment: .24);
+          await _pumpNavigation(tester);
+          expect(group.hitTestable(), findsOneWidget);
+          await tester.tap(group.hitTestable());
+          await _pumpNavigation(tester);
+
+          final episode = find.byWidgetPredicate(
+            (widget) =>
+                widget is CompletedDownloadEpisodeCard &&
+                widget.item.id == _ResizeArchiveDownloads.targetEpisode,
+          );
+          expect(episode, findsOneWidget);
+          await Scrollable.ensureVisible(
+            tester.element(episode),
+            alignment: .35,
+          );
+          await _pumpNavigation(tester);
+          expect(episode.hitTestable(), findsOneWidget);
+          expect(selectedTab(), 1);
+          expect(queue.builds, 1);
+          final position = tester
+              .state<ScrollableState>(archiveScroll)
+              .position;
+          final offset = position.pixels;
+          expect(offset, greaterThan(100));
+          expect(position.maxScrollExtent - offset, greaterThan(160));
+          final rowElement = tester.element(episode);
+          final topFromViewport =
+              tester.getTopLeft(episode).dy - tester.getTopLeft(archiveList).dy;
+          await captureArabicSurface(
+            tester,
+            surface,
+            'downloads-$language-wide',
+          );
+
+          queue.publishUnrelatedProgress();
+          await _pumpNavigation(tester);
+          tester.view.physicalSize = const Size(650, 840);
+          await _pumpNavigation(tester);
+          expect(tester.element(rail), same(railElement));
+          expect(tester.element(screen), same(screenElement));
+          expect(MediaQuery.sizeOf(screenElement).width, 574);
+          expect(screenTitle, findsOneWidget);
+          final shownOffset = archiveScroll.evaluate().isNotEmpty
+              ? tester.state<ScrollableState>(archiveScroll).position.pixels
+              : null;
+          debugPrint(
+            'C44 ${platform.name}/$language width=824→574 '
+            'selected=${selectedTab()} saved=${episode.hitTestable().evaluate().length} '
+            'archiveOffset=$offset→$shownOffset builds=${queue.builds}',
+          );
+          await captureArabicSurface(
+            tester,
+            surface,
+            'downloads-$language-split',
+          );
+
+          expect(selectedTab(), 1, reason: 'A resize must not reopen Active');
+          expect(tester.state(downloads), same(tabState));
+          expect(
+            tester.widget<TabBarView>(find.byType(TabBarView)).controller,
+            same(controller),
+          );
+          expect(
+            tester.state<ScrollableState>(archiveScroll).position,
+            same(position),
+          );
+          expect(position.pixels, closeTo(offset, 1));
+          expect(episode.hitTestable(), findsOneWidget);
+          expect(tester.element(episode), same(rowElement));
+          expect(
+            tester.getTopLeft(episode).dy - tester.getTopLeft(archiveList).dy,
+            closeTo(topFromViewport, 1),
+          );
+
+          tester.view.physicalSize = const Size(900, 840);
+          await _pumpNavigation(tester);
+          expect(selectedTab(), 1);
+          expect(tester.element(episode), same(rowElement));
+          expect(episode.hitTestable(), findsOneWidget);
+          expect(position.pixels, closeTo(offset, 1));
+          expect(queue.builds, 1);
+          expect(tester.takeException(), isNull);
+          await tester.pumpWidget(const SizedBox.shrink());
+          await tester.pump();
+        },
+      );
+    }
+  });
+
   for (final (layout, tablet) in <(AppLayoutStyle, bool)>[
     (AppLayoutStyle.topBar, false),
     (AppLayoutStyle.topBar, true),
