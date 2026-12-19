@@ -18,7 +18,7 @@ import 'home_sections_provider.dart';
 import 'home_section_titles.dart';
 import 'home_state.dart';
 import 'latest_episodes_provider.dart';
-import '../../manga/presentation/manga_view_all_screen.dart';
+import '../../manga/presentation/new_chapters_view_all.dart';
 import '../../news/presentation/open_news.dart';
 
 import 'package:animewitcher/features/home/presentation/widgets/continue_watching_section.dart';
@@ -1050,24 +1050,12 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     pushOverTaskbar<void>(
       context,
       MaterialPageRoute<void>(
-        builder: (_) => MangaViewAllScreen<MangaLatestChapter>(
+        builder: (_) => buildNewChaptersViewAllScreen(
           title: title,
-          load: (offset) async {
-            final page = await source.getLatestMangaViewAllPage(
-              offset: offset,
-            );
-            return (
-              items: page.items,
-              nextOffset: page.nextOffset,
-              hasMore: page.hasMore,
-            );
-          },
-          itemKey: (entry) => '${entry.manga.url}#${entry.chapter.id}',
-          itemBuilder: (context, entry, index) => LatestMangaChapterCard(
-            entry: entry,
-            heroTag: 'home_chapters_all_${entry.manga.url}_${entry.chapter.id}',
-            onTap: () => _openManga(context, entry.manga),
-          ),
+          loadLatestPage: source.getLatestMangaViewAllPage,
+          heroTagFor: (entry, _) =>
+              'home_chapters_all_${entry.manga.url}_${entry.chapter.id}',
+          onOpenManga: _openManga,
         ),
       ),
     );

@@ -21,6 +21,7 @@ import '../../home/presentation/widgets/home_section_header.dart';
 import '../../home/presentation/widgets/latest_manga_chapters_section.dart';
 import 'manga_home_prefetch.dart';
 import 'manga_view_all_screen.dart';
+import 'new_chapters_view_all.dart';
 
 /// Manga on a tab of its own, for a viewer who turned that tab on: the new
 /// chapters along the top, then two rows of the most read. Each opens its
@@ -141,29 +142,16 @@ class _MangaHomeScreenState extends ConsumerState<MangaHomeScreen> {
     if (provider == null) return;
     Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (routeContext) => MangaViewAllScreen<MangaLatestChapter>(
+        builder: (routeContext) => buildNewChaptersViewAllScreen(
           title: appText(
             routeContext,
             english: 'New chapters',
             arabic: 'فصول جديدة',
           ),
-          load: (offset) async {
-            final page = await provider.getLatestMangaViewAllPage(
-              offset: offset,
-            );
-            return (
-              items: page.items,
-              nextOffset: page.nextOffset,
-              hasMore: page.hasMore,
-            );
-          },
-          itemKey: (entry) => '${entry.manga.url}#${entry.chapter.id}',
-          itemBuilder: (context, entry, index) => LatestMangaChapterCard(
-            entry: entry,
-            heroTag:
-                'manga_latest_all_${entry.manga.url}_${entry.chapter.id}_$index',
-            onTap: () => _open(context, entry.manga),
-          ),
+          loadLatestPage: provider.getLatestMangaViewAllPage,
+          heroTagFor: (entry, index) =>
+              'manga_latest_all_${entry.manga.url}_${entry.chapter.id}_$index',
+          onOpenManga: _open,
         ),
       ),
     );
