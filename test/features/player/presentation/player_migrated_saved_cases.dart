@@ -85,12 +85,21 @@ class _HeldPlaybackArchiveRead extends Fake implements LogicalDownloadStoreV2 {
 /// Only OS services, account and catalogue calls are synthetic.
 void registerMigratedSavedEpisodeRouteTest({
   bool leaveCompletedDuringLookup = false,
+  HomeResumeReturn? homeReturn,
 }) {
   final library = Platform.environment['ANIMEWITCHER_TEST_LIBMPV'];
   testWidgets(
-    leaveCompletedDuringLookup
-        ? 'leaving Completed retires a pending saved video open'
-        : 'Completed and the episode page resolve the same migrated episode offline',
+    switch (homeReturn) {
+      HomeResumeReturn.promotion =>
+        'real playback progress promotes the home card and Back lands on it',
+      HomeResumeReturn.interrupted =>
+        'Back from a paused startup keeps the saved Continue Watching position',
+      HomeResumeReturn.explicitRestart =>
+        'an explicit seek to zero after playback still saves the start',
+      null => leaveCompletedDuringLookup
+          ? 'leaving Completed retires a pending saved video open'
+          : 'Completed and the episode page resolve the same migrated episode offline',
+    },
     (tester) async {
       final nativeTest = media.NativePlayer.test;
       media.NativePlayer.test = true;
@@ -179,7 +188,8 @@ void registerMigratedSavedEpisodeRouteTest({
       final source = _Catalog();
       final first = _episode(1).copyWith(name: 'الرحلة الأولى');
       final next = _episode(2).copyWith(name: 'وصول القطار');
-      const savedKey = 'catalog-before-migration/2';
+      final savedKey =
+          homeReturn == null ? 'catalog-before-migration/2' : next.url;
       final work = _item([first, next])
           .copyWith(title: 'مدينة النجوم', tmdbId: 45671);
       final storage = _MigratedStorage()
@@ -245,6 +255,16 @@ void registerMigratedSavedEpisodeRouteTest({
       });
       final journal = _History();
       final history = _MigratedHistoryRepository(next.url);
+      final homeHistory = homeReturn == null
+          ? null
+          : _HomeReturnHistory(
+              item: work,
+              episode: next,
+              position: homeReturn == HomeResumeReturn.interrupted ? 42000 : 4000,
+            );
+      final startup = homeReturn == HomeResumeReturn.interrupted
+          ? _HoldNativeStartupResume()
+          : null;
       final bookmarks = _ContinueWatching();
       final notices = NotificationService();
       final account = _Account();
@@ -252,12 +272,23 @@ void registerMigratedSavedEpisodeRouteTest({
       final scope = ProviderContainer(
         overrides: [
           app_player.playerControllerProvider.overrideWith(
-            _SilentRoutePlayback.new,
+            () => startup ?? _SilentRoutePlayback(),
           ),
           storageServiceProvider.overrideWithValue(storage),
           episodeWatchRepositoryProvider.overrideWithValue(_RowWatched()),
           watchHistoryProvider.overrideWith(() => journal),
-          continueWatchingProvider.overrideWith(() => bookmarks),
+          if (homeReturn == null)
+            continueWatchingProvider.overrideWith(() => bookmarks)
+          else ...[
+            homeDataProvider.overrideWith(_HomeReturnCatalog.new),
+            homeMalRankingPageProvider.overrideWith(
+              (_, _) async => const ProviderMediaPage(
+                items: [],
+                nextOffset: 0,
+                hasMore: false,
+              ),
+            ),
+          ],
           downloadManagerV2Provider.overrideWithValue(manager),
           logicalDownloadStoreV2Provider.overrideWithValue(
             leaveCompletedDuringLookup ? playbackStore : store,
@@ -268,7 +299,7 @@ void registerMigratedSavedEpisodeRouteTest({
           playerSettingsProvider.overrideWith(_Settings.new),
           generalSettingsProvider.overrideWith(_Automatic.new),
           settingsRepositoryProvider.overrideWithValue(_SettingsRepository()),
-          historyRepositoryProvider.overrideWithValue(history),
+          historyRepositoryProvider.overrideWithValue(homeHistory ?? history),
           animeWitcherAccountServiceProvider.overrideWithValue(account),
           notificationServiceProvider.overrideWithValue(notices),
           deviceProfileProvider.overrideWithValue(
@@ -280,7 +311,10 @@ void registerMigratedSavedEpisodeRouteTest({
       final entries = <PlayerRouteExtra>[];
       final router = GoRouter(
         routes: [
-          GoRoute(path: '/', builder: (_, _) => const DownloadsScreen()),
+          if (homeReturn == null)
+            GoRoute(path: '/', builder: (_, _) => const DownloadsScreen())
+          else
+            GoRoute(path: '/', pageBuilder: const HomeRoute().buildPage),
           GoRoute(
             path: '/player',
             pageBuilder: (context, state) {
@@ -351,6 +385,30 @@ void registerMigratedSavedEpisodeRouteTest({
             ),
           ),
         );
+        if (homeReturn != null) {
+          await _exerciseNativeHomeReturn(
+            tester,
+            boundary: boundary,
+            history: homeHistory!,
+            journal: journal,
+            entries: entries,
+            playback: playback,
+            expectedEpisode: next,
+            expectedFile: records[1].destinationPath,
+            physicalPath: backendPath,
+            ready: () => settled(next, 1),
+            waitFor: waitFor,
+            startup: startup,
+            notices: notices,
+            explicitRestart: homeReturn == HomeResumeReturn.explicitRestart,
+          );
+          expect(source.sourceRequests, isEmpty);
+          expect(source.extractions, isEmpty);
+          expect(resolver.calls, 0);
+          expect(tester.takeException(), isNull);
+          return;
+        }
+
         final l10n = AppLocalizations.of(
           tester.element(find.byType(DownloadsScreen)),
         )!;
@@ -564,7 +622,7 @@ void registerMigratedSavedEpisodeRouteTest({
         expect(tester.takeException(), isNull);
       } finally {
         if (!holdLookup.isCompleted) holdLookup.complete();
-        if (leaveCompletedDuringLookup &&
+        if ((homeReturn != null || leaveCompletedDuringLookup) &&
             playerFinder.hitTestable().evaluate().isNotEmpty) {
           final back = find.byType(AppBackButton).hitTestable();
           if (back.evaluate().isNotEmpty) {
@@ -577,6 +635,9 @@ void registerMigratedSavedEpisodeRouteTest({
             }
           }
         }
+        if (startup != null && !startup.release.isCompleted) {
+          startup.release.complete();
+        }
         holdJournal.complete();
         if (!account.pending.isCompleted) account.pending.complete();
         for (final pending in [...source.episodes, ...source.artwork]) {
@@ -588,6 +649,16 @@ void registerMigratedSavedEpisodeRouteTest({
         scope.dispose();
         notices.dispose();
         await tester.runAsync(manager.dispose);
+        if (homeReturn != null) {
+          // MediaKit's teardown starts its five-second shutdown timer
+          // after native work returns, potentially after the first pump.
+          for (var i = 0; i < 4; i++) {
+            await tester.runAsync(
+              () => Future<void>.delayed(const Duration(milliseconds: 35)),
+            );
+            await tester.pump(const Duration(seconds: 6));
+          }
+        }
       }
     },
     skip: !Platform.isLinux || library == null,

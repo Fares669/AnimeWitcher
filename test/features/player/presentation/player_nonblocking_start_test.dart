@@ -35,6 +35,11 @@ import 'package:animewitcher/features/player/presentation/widgets/player_stream_
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/features/player/presentation/player_episode_rows.dart';
 import 'package:animewitcher/features/home/presentation/widgets/continue_watching_card.dart';
+import 'package:animewitcher/features/home/presentation/home_provider.dart';
+import 'package:animewitcher/features/home/presentation/home_state.dart';
+import 'package:animewitcher/features/search/data/mal_rankings.dart';
+import 'package:animewitcher/shared/widgets/card_flight.dart';
+import 'package:animewitcher/shared/widgets/paged_rail.dart';
 import 'package:animewitcher/features/library/presentation/history_provider.dart';
 import 'package:animewitcher/features/player/presentation/player_controller_base.dart';
 import 'package:animewitcher/features/player/presentation/player_platform_service.dart';
@@ -49,6 +54,7 @@ import 'package:background_downloader/background_downloader.dart' show TaskStatu
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderOpacity;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -63,6 +69,7 @@ import '../../../support/memory_storage_service.dart';
 import '../../../core/services/download_v2/download_v2_test_support.dart';
 
 part 'player_migrated_saved_cases.dart';
+part 'player_home_return_cases.dart';
 
 part 'player_seek_controller_cases.dart';
 part 'player_silent_start_cases.dart';

@@ -5105,6 +5105,16 @@ class PlayerController extends Notifier<PlayerState> {
           pos = _lastKnownPlaybackPositionMs;
         }
       }
+      // An opening renderer can report a real duration alongside its
+      // initial clock reset. Do not replace a bookmark before its seek lands.
+      final pendingResume = _pendingResumeSeekPosition;
+      if (pendingResume != null &&
+          !PlaybackResume.confirmsResumePosition(
+            currentMs: pos,
+            targetMs: pendingResume,
+          )) {
+        return;
+      }
       if (pos > 0) _lastKnownPlaybackPositionMs = pos;
       if (dur >= 30000) _lastKnownPlaybackDurationMs = dur;
       final isLivestream =
@@ -5299,7 +5309,6 @@ class PlayerController extends Notifier<PlayerState> {
     _cancelHlsMasterRequests();
     _nextEpisodeOverlayLookup = null;
     _nextEpisodeWarmAttempt = null;
-    _pendingResumeSeekPosition = null;
     _stallTimer?.cancel();
     _stallTimer = null;
     _bufferWatchdogTimer?.cancel();
@@ -5328,7 +5337,9 @@ class PlayerController extends Notifier<PlayerState> {
     _midPlaybackErrorTimer?.cancel();
     _midPlaybackErrorTimer = null;
 
+    // Keep the pending bookmark through the final checkpoint decision.
     if (_isInitialized) saveProgress();
+    _pendingResumeSeekPosition = null;
     // PlayerState() is a blocking startup screen. Publishing it at pop
     // would cover the video with episode art while the route is reversing.
     Future.microtask(() async {
