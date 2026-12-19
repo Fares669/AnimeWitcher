@@ -103,6 +103,8 @@ class _ShimmerPlaceholderState extends State<ShimmerPlaceholder> {
       Scrollable.maybeOf(context, axis: Axis.horizontal)?.position,
       Scrollable.maybeOf(context, axis: Axis.vertical)?.position,
     );
+    final route = ModalRoute.of(context);
+    final routeAnimations = (route?.animation, route?.secondaryAnimation);
     final direction = Directionality.maybeOf(context);
     final cached = _cachedMotion;
     if (cached != null &&
@@ -110,6 +112,7 @@ class _ShimmerPlaceholderState extends State<ShimmerPlaceholder> {
         cached.baseColor == baseColor &&
         cached.highlightColor == highlightColor &&
         cached._scroll == scroll &&
+        cached._routeAnimations == routeAnimations &&
         cached._direction == direction) {
       return cached;
     }
@@ -119,6 +122,7 @@ class _ShimmerPlaceholderState extends State<ShimmerPlaceholder> {
       shape: widget._group == null ? widget.shapeBorder : null,
       direction: direction,
       scroll: scroll,
+      routeAnimations: routeAnimations,
       child: placeholder,
     );
   }
@@ -132,21 +136,29 @@ class ShimmerSweep extends SingleChildRenderObjectWidget {
     required ShapeBorder? shape,
     required TextDirection? direction,
     required (ScrollPosition?, ScrollPosition?) scroll,
+    required (Animation<double>?, Animation<double>?) routeAnimations,
     required super.child,
   }) : _shape = shape,
        _direction = direction,
-       _scroll = scroll;
+       _scroll = scroll,
+       _routeAnimations = routeAnimations;
 
   /// Whether the shared clock is scheduling a frame in widget tests.
   @visibleForTesting
   static bool get debugHasFrameCallback =>
       _ShimmerClock.instance._ticker?.isTicking ?? false;
 
+  /// Number of transitions with culled shapes waiting to repaint.
+  @visibleForTesting
+  static int get debugRouteWakeCount =>
+      _ShimmerClock.instance._routeWakes.length;
+
   final Color baseColor;
   final Color highlightColor;
   final ShapeBorder? _shape;
   final TextDirection? _direction;
   final (ScrollPosition?, ScrollPosition?) _scroll;
+  final (Animation<double>?, Animation<double>?) _routeAnimations;
 
   @override
   RenderObject createRenderObject(BuildContext context) =>
@@ -168,6 +180,7 @@ class _ShimmerClock with WidgetsBindingObserver {
 
   final _visible = <_RenderShimmerSweep>{};
   final _scrollWakes = <ScrollPosition, _ShimmerScrollWake>{};
+  final _routeWakes = Map<Animation<double>, _ShimmerRouteWake>.identity();
   Ticker? _ticker;
   bool _observe = false;
   double phase = 0;
@@ -241,6 +254,30 @@ class _ShimmerClock with WidgetsBindingObserver {
       _scrollWakes.remove(position);
     }
   }
+
+  void watchRoute(Animation<double>? animation, _RenderShimmerSweep source) {
+    if (animation == null) return;
+    _routeWakes
+        .putIfAbsent(animation, () => _ShimmerRouteWake(animation, _wakeRoute))
+        .sources
+        .add(source);
+  }
+
+  void unwatchRoute(Animation<double>? animation, _RenderShimmerSweep source) {
+    if (animation == null) return;
+    final wake = _routeWakes[animation];
+    if (wake == null || !wake.sources.remove(source)) return;
+    if (wake.sources.isEmpty) _routeWakes.remove(animation)?.dispose();
+  }
+
+  void _wakeRoute(Animation<double> animation) {
+    final wake = _routeWakes.remove(animation);
+    if (wake == null) return;
+    wake.dispose();
+    for (final source in wake.sources) {
+      source._routeSettled(animation);
+    }
+  }
 }
 
 class _ShimmerScrollWake {
@@ -260,6 +297,26 @@ class _ShimmerScrollWake {
   void dispose() => position.removeListener(_onScroll);
 }
 
+// A route can move a retained repaint boundary onscreen without painting it.
+// Share a one-shot status listener; the route already schedules its own frames.
+class _ShimmerRouteWake {
+  _ShimmerRouteWake(this.animation, this.wake) {
+    animation.addStatusListener(_onStatus);
+  }
+
+  final Animation<double> animation;
+  final void Function(Animation<double>) wake;
+  final sources = <_RenderShimmerSweep>{};
+
+  void _onStatus(AnimationStatus status) {
+    if (!status.isAnimating) wake(animation);
+  }
+
+  void dispose() => animation.removeStatusListener(_onStatus);
+}
+
+enum _SweepVisibility { hidden, clippedByView, visible }
+
 class _RenderShimmerSweep extends RenderProxyBox {
   _RenderShimmerSweep(this._spec) {
     _setColors();
@@ -278,6 +335,8 @@ class _RenderShimmerSweep extends RenderProxyBox {
   ui.Path? _outline;
   Size? _outlineSize;
   bool _watchingScroll = false;
+  Animation<double>? _watchedPrimary;
+  Animation<double>? _watchedSecondary;
   double _bandStart = 0;
   double _bandEnd = 0;
   double _localX = 0;
@@ -303,6 +362,7 @@ class _RenderShimmerSweep extends RenderProxyBox {
     final old = _spec;
     final wasWatching = _watchingScroll;
     if (wasWatching && old._scroll != value._scroll) _watchScroll(false);
+    if (old._routeAnimations != value._routeAnimations) _watchRoute(false);
     _spec = value;
     if (wasWatching && old._scroll != value._scroll) _watchScroll(true);
     if (old.baseColor != value.baseColor ||
@@ -329,6 +389,36 @@ class _RenderShimmerSweep extends RenderProxyBox {
     }
   }
 
+  void _watchRoute(bool watch) {
+    if (!watch && _watchedPrimary == null && _watchedSecondary == null) return;
+    final (primary, secondary) = _spec._routeAnimations;
+    final primaryWake = watch && (primary?.status.isAnimating ?? false)
+        ? primary
+        : null;
+    final secondaryWake =
+        watch &&
+            !identical(primary, secondary) &&
+            (secondary?.status.isAnimating ?? false)
+        ? secondary
+        : null;
+    if (!identical(_watchedPrimary, primaryWake)) {
+      _clock.unwatchRoute(_watchedPrimary, this);
+      _watchedPrimary = primaryWake;
+      _clock.watchRoute(primaryWake, this);
+    }
+    if (!identical(_watchedSecondary, secondaryWake)) {
+      _clock.unwatchRoute(_watchedSecondary, this);
+      _watchedSecondary = secondaryWake;
+      _clock.watchRoute(secondaryWake, this);
+    }
+  }
+
+  void _routeSettled(Animation<double> animation) {
+    if (identical(_watchedPrimary, animation)) _watchedPrimary = null;
+    if (identical(_watchedSecondary, animation)) _watchedSecondary = null;
+    if (attached) markNeedsPaint();
+  }
+
   bool get _isPaintedByAncestors {
     RenderObject child = this;
     for (var parent = child.parent; parent != null; parent = child.parent) {
@@ -341,6 +431,7 @@ class _RenderShimmerSweep extends RenderProxyBox {
   @override
   void detach() {
     _watchScroll(false);
+    _watchRoute(false);
     _clock.hide(this);
     _mask.layer = null;
     super.detach();
@@ -356,19 +447,21 @@ class _RenderShimmerSweep extends RenderProxyBox {
   // caption's local origin. Adjacent cards see different slices of one
   // field, and a scrolled or scaled card stays aligned with its neighbor.
   // The root RenderView itself applies DPR; our field is in logical pixels.
-  bool _findBand() {
-    if (size.isEmpty) return false;
+  _SweepVisibility _findBand() {
+    if (size.isEmpty) return _SweepVisibility.hidden;
     final path = _path;
     try {
       RenderObject node = this;
       path.add(node);
       for (var parent = node.parent; parent != null; parent = node.parent) {
-        if (!parent.paintsChild(node)) return false;
+        if (!parent.paintsChild(node)) return _SweepVisibility.hidden;
         path.add(parent);
         node = parent;
       }
-      if (node is! RenderView || node.size.isEmpty) return false;
-      var clip = Offset.zero & node.size;
+      if (node is! RenderView || node.size.isEmpty) {
+        return _SweepVisibility.hidden;
+      }
+      Rect? viewportClip;
       final matrix = _transform..setIdentity();
       for (var index = path.length - 2; index > 0; index--) {
         final parent = path[index];
@@ -376,15 +469,20 @@ class _RenderShimmerSweep extends RenderProxyBox {
         if (parent is RenderAbstractViewport) {
           final bounds = parent.describeApproximatePaintClip(child);
           if (bounds != null) {
-            clip = clip.intersect(MatrixUtils.transformRect(matrix, bounds));
+            final transformed = MatrixUtils.transformRect(matrix, bounds);
+            viewportClip = viewportClip?.intersect(transformed) ?? transformed;
           }
         }
         parent.applyPaintTransform(child, matrix);
       }
-      final visible = clip.intersect(
-        MatrixUtils.transformRect(matrix, Offset.zero & size),
-      );
-      if (!visible.isFinite || visible.isEmpty) return false;
+      final shape = MatrixUtils.transformRect(matrix, Offset.zero & size);
+      final inViewport = viewportClip?.intersect(shape) ?? shape;
+      if (!inViewport.isFinite || inViewport.isEmpty) {
+        return _SweepVisibility.hidden;
+      }
+      final visible = inViewport.intersect(Offset.zero & node.size);
+      if (!visible.isFinite) return _SweepVisibility.hidden;
+      if (visible.isEmpty) return _SweepVisibility.clippedByView;
 
       final viewWidth = node.size.width;
       final halfBand = viewWidth * .19;
@@ -393,7 +491,7 @@ class _RenderShimmerSweep extends RenderProxyBox {
       _bandEnd = center + halfBand;
       if (_bandStart >= visible.right || _bandEnd <= visible.left) {
         _localX = _localY = 0;
-        return true;
+        return _SweepVisibility.visible;
       }
 
       // Project the sweep onto local axes (including when a transition scales
@@ -403,13 +501,13 @@ class _RenderShimmerSweep extends RenderProxyBox {
       final magnitude = x * x + y * y;
       if (!magnitude.isFinite || magnitude <= 0) {
         _localX = _localY = 0;
-        return true;
+        return _SweepVisibility.visible;
       }
       _bandStart -= matrix.entry(0, 3);
       _bandEnd -= matrix.entry(0, 3);
       _localX = x / magnitude;
       _localY = y / magnitude;
-      return true;
+      return _SweepVisibility.visible;
     } finally {
       path.clear();
     }
@@ -417,8 +515,12 @@ class _RenderShimmerSweep extends RenderProxyBox {
 
   @override
   void paint(PaintingContext context, Offset offset) {
-    final visible = _findBand();
+    final visibility = _findBand();
+    final visible = visibility == _SweepVisibility.visible;
     _watchScroll(!visible);
+    // Only the root clip can move past a still-retained cell when its whole
+    // route slides. Rows outside their own viewport still need a real scroll.
+    _watchRoute(visibility == _SweepVisibility.clippedByView);
     if (visible) {
       _clock.show(this);
     } else {
