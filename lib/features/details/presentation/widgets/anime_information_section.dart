@@ -264,68 +264,52 @@ class _AnimeInfoValue extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
-    final textTheme = Theme.of(context).textTheme;
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final textTheme = theme.textTheme;
     final hasActions =
         entry.actionValues.isNotEmpty && entry.onValueTap != null;
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Text(
-          entry.label,
-          style: textTheme.titleSmall?.copyWith(
-            color: colors.onSurface,
-            fontWeight: FontWeight.w700,
-          ),
-        ),
-        const SizedBox(height: 4),
-        if (hasActions)
-          Wrap(
-            spacing: 7,
-            runSpacing: 7,
-            children: [
-              for (final value in entry.actionValues)
-                Material(
-                  color: colors.primary,
-                  borderRadius: BorderRadius.circular(999),
-                  clipBehavior: Clip.antiAlias,
-                  child: InkWell(
-                    onTap: () => entry.onValueTap!(value),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 6,
-                      ),
-                      child: Text(
-                        value,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: textTheme.labelMedium?.copyWith(
-                          color: colors.onPrimary,
-                          fontWeight: FontWeight.w600,
-                          height: 1,
+    return buildDetailsInformationCell(
+      theme: theme,
+      label: entry.label,
+      value: hasActions
+          ? Wrap(
+              spacing: 7,
+              runSpacing: 7,
+              children: [
+                for (final value in entry.actionValues)
+                  Material(
+                    color: colors.primary,
+                    borderRadius: BorderRadius.circular(999),
+                    clipBehavior: Clip.antiAlias,
+                    child: InkWell(
+                      onTap: () => entry.onValueTap!(value),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 6,
+                        ),
+                        child: Text(
+                          value,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: textTheme.labelMedium?.copyWith(
+                            color: colors.onPrimary,
+                            fontWeight: FontWeight.w600,
+                            height: 1,
+                          ),
                         ),
                       ),
                     ),
                   ),
-                ),
-            ],
-          )
-        else
-          Text(
-            entry.value,
-            maxLines: entry.showFullValue ? null : 2,
-            overflow: entry.showFullValue
-                ? TextOverflow.visible
-                : TextOverflow.ellipsis,
-            style: textTheme.bodyMedium?.copyWith(
-              color: colors.onSurfaceVariant,
-              height: 1.25,
+              ],
+            )
+          : buildDetailsInformationValue(
+              theme: theme,
+              value: entry.value,
+              wrapValue: entry.showFullValue,
             ),
-          ),
-      ],
     );
   }
 }

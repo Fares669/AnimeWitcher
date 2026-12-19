@@ -87,36 +87,20 @@ class MangaInformationSection extends StatelessWidget {
 
     if (entries.isEmpty) return const SizedBox.shrink();
 
-    final colors = Theme.of(context).colorScheme;
-    final textTheme = Theme.of(context).textTheme;
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
     return buildDetailsInformationGrid(
       surface: colors.surfaceContainerHighest,
       outline: colors.outlineVariant,
       entries: entries,
-      buildCell: (entry) => Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisSize: MainAxisSize.min,
-        children: <Widget>[
-          Text(
-            entry.label,
-            style: textTheme.titleSmall?.copyWith(
-              color: colors.onSurface,
-              fontWeight: FontWeight.w700,
-            ),
-          ),
-          const SizedBox(height: 4),
-          Text(
-            entry.value,
-            maxLines: entry.wrapValue ? null : 2,
-            overflow: entry.wrapValue
-                ? TextOverflow.visible
-                : TextOverflow.ellipsis,
-            style: textTheme.bodyMedium?.copyWith(
-              color: colors.onSurfaceVariant,
-              height: 1.25,
-            ),
-          ),
-        ],
+      buildCell: (entry) => buildDetailsInformationCell(
+        theme: theme,
+        label: entry.label,
+        value: buildDetailsInformationValue(
+          theme: theme,
+          value: entry.value,
+          wrapValue: entry.wrapValue,
+        ),
       ),
     );
   }
