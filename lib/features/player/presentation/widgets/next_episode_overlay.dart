@@ -866,6 +866,50 @@ class _NextEpisodeOverlayState extends State<NextEpisodeOverlay>
   }
 }
 
+const double _nextEpisodeActionSkew = -0.21;
+
+double _nextEpisodeActionIconSize(bool isCompact) => isCompact ? 18 : 20;
+
+// Straighten the shared icon and caption inside each button's skewed ink.
+Widget _nextEpisodeActionContent({
+  required bool isCompact,
+  required String label,
+  required Color foreground,
+  required Widget icon,
+}) => Transform(
+  alignment: Alignment.center,
+  transform: Matrix4.skewX(-_nextEpisodeActionSkew),
+  child: Center(
+    widthFactor: isCompact ? null : 1.0,
+    heightFactor: isCompact ? null : 1.0,
+    child: Padding(
+      padding: EdgeInsets.symmetric(
+        horizontal: isCompact ? 16 : 32,
+        vertical: isCompact ? 0 : 12,
+      ),
+      child: FittedBox(
+        fit: BoxFit.scaleDown,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            icon,
+            SizedBox(width: isCompact ? 6 : 8),
+            Text(
+              label.toUpperCase(),
+              style: TextStyle(
+                color: foreground,
+                fontSize: isCompact ? 11 : 13,
+                fontWeight: FontWeight.w900,
+                letterSpacing: 2.6,
+              ),
+            ),
+          ],
+        ),
+      ),
+    ),
+  ),
+);
+
 class _PlayNowButton extends StatefulWidget {
   final VoidCallback onPressed;
   final bool isTv;
@@ -892,8 +936,6 @@ class _PlayNowButtonState extends State<_PlayNowButton>
   bool _isFocused = false;
   bool _isHovered = false;
   late AnimationController _shineController;
-
-  static const double _skew = -0.21;
 
   bool get _isActive => _isFocused || _isHovered;
 
@@ -930,7 +972,7 @@ class _PlayNowButtonState extends State<_PlayNowButton>
         : const Duration(milliseconds: 150);
     final button = Transform(
       alignment: Alignment.center,
-      transform: Matrix4.skewX(_skew),
+      transform: Matrix4.skewX(_nextEpisodeActionSkew),
       child: AnimatedScale(
         scale: _isActive && !reduceMotion ? 1.03 : 1.0,
         duration: motion,
@@ -997,41 +1039,14 @@ class _PlayNowButtonState extends State<_PlayNowButton>
                   onHover: widget.isTv ? null : _onHover,
                   splashColor: Colors.white.withValues(alpha: 0.15),
                   highlightColor: Colors.white.withValues(alpha: 0.05),
-                  child: Transform(
-                    alignment: Alignment.center,
-                    transform: Matrix4.skewX(-_skew),
-                    child: Center(
-                      widthFactor: isCompact ? null : 1.0,
-                      heightFactor: isCompact ? null : 1.0,
-                      child: Padding(
-                        padding: EdgeInsets.symmetric(
-                          horizontal: isCompact ? 16 : 32,
-                          vertical: isCompact ? 0 : 12,
-                        ),
-                        child: FittedBox(
-                          fit: BoxFit.scaleDown,
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(
-                                Icons.play_arrow_rounded,
-                                color: colors.onPrimary,
-                                size: isCompact ? 18 : 20,
-                              ),
-                              SizedBox(width: isCompact ? 6 : 8),
-                              Text(
-                                widget.label.toUpperCase(),
-                                style: TextStyle(
-                                  color: colors.onPrimary,
-                                  fontSize: isCompact ? 11 : 13,
-                                  fontWeight: FontWeight.w900,
-                                  letterSpacing: 2.6,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
+                  child: _nextEpisodeActionContent(
+                    isCompact: isCompact,
+                    label: widget.label,
+                    foreground: colors.onPrimary,
+                    icon: Icon(
+                      Icons.play_arrow_rounded,
+                      color: colors.onPrimary,
+                      size: _nextEpisodeActionIconSize(isCompact),
                     ),
                   ),
                 ),
@@ -1086,8 +1101,6 @@ class _CancelButtonState extends State<_CancelButton> {
   bool _isHovered = false;
 
   bool get _isActive => _isFocused || _isHovered;
-  static const double _skew = -0.21;
-
   void _onHover(bool hovering) {
     if (!mounted) return;
     setState(() => _isHovered = hovering);
@@ -1106,7 +1119,7 @@ class _CancelButtonState extends State<_CancelButton> {
     final primary = Theme.of(context).colorScheme.primary;
     final button = Transform(
       alignment: Alignment.center,
-      transform: Matrix4.skewX(_skew),
+      transform: Matrix4.skewX(_nextEpisodeActionSkew),
       child: AnimatedScale(
         scale: _isActive && !reduceMotion ? 1.03 : 1.0,
         duration: motion,
@@ -1170,44 +1183,17 @@ class _CancelButtonState extends State<_CancelButton> {
                   onHover: widget.isTv ? null : _onHover,
                   splashColor: Colors.white.withValues(alpha: 0.1),
                   highlightColor: Colors.white.withValues(alpha: 0.03),
-                  child: Transform(
-                    alignment: Alignment.center,
-                    transform: Matrix4.skewX(-_skew),
-                    child: Center(
-                      widthFactor: isCompact ? null : 1.0,
-                      heightFactor: isCompact ? null : 1.0,
-                      child: Padding(
-                        padding: EdgeInsets.symmetric(
-                          horizontal: isCompact ? 16 : 32,
-                          vertical: isCompact ? 0 : 12,
-                        ),
-                        child: FittedBox(
-                          fit: BoxFit.scaleDown,
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              AnimatedRotation(
-                                turns: _isActive && !reduceMotion ? 0.25 : 0.0,
-                                duration: detailMotion,
-                                child: Icon(
-                                  Icons.close_rounded,
-                                  color: Colors.white,
-                                  size: isCompact ? 18 : 20,
-                                ),
-                              ),
-                              SizedBox(width: isCompact ? 6 : 8),
-                              Text(
-                                widget.label.toUpperCase(),
-                                style: TextStyle(
-                                  color: Colors.white,
-                                  fontSize: isCompact ? 11 : 13,
-                                  fontWeight: FontWeight.w900,
-                                  letterSpacing: 2.6,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
+                  child: _nextEpisodeActionContent(
+                    isCompact: isCompact,
+                    label: widget.label,
+                    foreground: Colors.white,
+                    icon: AnimatedRotation(
+                      turns: _isActive && !reduceMotion ? 0.25 : 0.0,
+                      duration: detailMotion,
+                      child: Icon(
+                        Icons.close_rounded,
+                        color: Colors.white,
+                        size: _nextEpisodeActionIconSize(isCompact),
                       ),
                     ),
                   ),

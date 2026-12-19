@@ -399,7 +399,20 @@ void main() {
           expect(cancel.hasPrimaryFocus, isTrue);
           expect(_focusScale(tester, node), 1);
           expect(_focusScale(tester, cancel), 1.03);
-          await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+          if (i == 2) {
+            // Go Back has an Android logical code but no named physical key
+            // in the test simulator. Pair it with a supported test scan key.
+            expect(
+              await tester.sendKeyEvent(
+                LogicalKeyboardKey.goBack,
+                physicalKey: PhysicalKeyboardKey.escape,
+                platform: 'android',
+              ),
+              isTrue,
+            );
+          } else {
+            await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+          }
         } else {
           await tester.sendKeyEvent(LogicalKeyboardKey.enter);
         }
