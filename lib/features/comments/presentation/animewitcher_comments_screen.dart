@@ -21,6 +21,7 @@ import 'package:animewitcher/core/account/firestore_rest_client.dart';
 import 'animewitcher_replies_screen.dart';
 import 'widgets/animewitcher_comment_author_header.dart';
 import 'widgets/animewitcher_comment_sort_control.dart';
+import 'widgets/comment_initial_load_error.dart';
 import 'widgets/comment_list_skeleton.dart';
 import 'widgets/comment_context_tag.dart';
 import 'widgets/comment_reaction_button.dart';
@@ -554,7 +555,20 @@ class _AnimeWitcherCommentsScreenState
       return CommentListSkeleton(topInset: topInset);
     }
     if (pager.loadError != null && pager.items.isEmpty) {
-      return _CommentsLoadError(isReviews: _isReviews, onRetry: reloadThread);
+      return CommentInitialLoadError(
+        message: _isReviews
+            ? appText(
+                context,
+                english: 'Could not load reviews.',
+                arabic: 'تعذر تحميل المراجعات.',
+              )
+            : appText(
+                context,
+                english: 'Could not load comments.',
+                arabic: 'تعذر تحميل التعليقات.',
+              ),
+        onRetry: reloadThread,
+      );
     }
     if (pager.items.isEmpty) {
       return MouseDragRefreshIndicator(
@@ -941,55 +955,6 @@ class _AnimeWitcherCommentsScreenState
                   ],
                 ),
               ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _CommentsLoadError extends StatelessWidget {
-  const _CommentsLoadError({required this.onRetry, this.isReviews = false});
-
-  final bool isReviews;
-  final VoidCallback onRetry;
-
-  @override
-  Widget build(BuildContext context) {
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(24),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Icon(Icons.cloud_off_rounded, size: 40),
-            const SizedBox(height: 10),
-            Text(
-              isReviews
-                  ? appText(
-                      context,
-                      english: 'Could not load reviews.',
-                      arabic: 'تعذر تحميل المراجعات.',
-                    )
-                  : appText(
-                      context,
-                      english: 'Could not load comments.',
-                      arabic: 'تعذر تحميل التعليقات.',
-                    ),
-              textAlign: TextAlign.center,
-            ),
-            const SizedBox(height: 10),
-            FilledButton.tonalIcon(
-              onPressed: onRetry,
-              icon: const Icon(Icons.refresh_rounded),
-              label: Text(
-                appText(
-                  context,
-                  english: 'Try again',
-                  arabic: 'إعادة المحاولة',
-                ),
-              ),
-            ),
           ],
         ),
       ),

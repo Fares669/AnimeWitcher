@@ -17,6 +17,7 @@ import '../../../shared/widgets/animated_sort_menu_button.dart';
 import '../../../shared/widgets/app_page_header.dart';
 import '../../../shared/widgets/apple_liquid_glass.dart';
 import 'widgets/animewitcher_comment_sort_control.dart';
+import 'widgets/comment_initial_load_error.dart';
 import 'widgets/comment_list_skeleton.dart';
 import '../../../shared/widgets/loading_indicator.dart';
 import '../../../shared/widgets/mouse_drag_refresh_indicator.dart';
@@ -698,37 +699,13 @@ class _Anime3rbCommentsScreenState
       return CommentListSkeleton(topInset: topInset, showDownvote: true);
     }
     if (_error != null && _comments.isEmpty) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Icon(Icons.cloud_off_rounded, size: 40),
-              const SizedBox(height: 10),
-              Text(
-                appText(
-                  context,
-                  english: 'Could not load comments.',
-                  arabic: 'تعذر تحميل التعليقات.',
-                ),
-                textAlign: TextAlign.center,
-              ),
-              const SizedBox(height: 10),
-              FilledButton.tonalIcon(
-                onPressed: _loadInitial,
-                icon: const Icon(Icons.refresh_rounded),
-                label: Text(
-                  appText(
-                    context,
-                    english: 'Try again',
-                    arabic: 'إعادة المحاولة',
-                  ),
-                ),
-              ),
-            ],
-          ),
+      return CommentInitialLoadError(
+        message: appText(
+          context,
+          english: 'Could not load comments.',
+          arabic: 'تعذر تحميل التعليقات.',
         ),
+        onRetry: _loadInitial,
       );
     }
     if (_comments.isEmpty) {
