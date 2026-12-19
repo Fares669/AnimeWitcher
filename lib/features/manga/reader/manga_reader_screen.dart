@@ -155,7 +155,8 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
   int _pageChangeCount = 0;
   bool? _keepAwakeApplied;
   bool? _fullScreenApplied;
-  bool _chapterNavigationInProgress = false;
+  ({Object owner, bool? next, (String, String, String) target})?
+  _chapterNavigation;
 
   /// The connected chapter stream (vertical continuous + webtoon modes):
   /// the opened chapter, with next chapters appended below as reading
@@ -839,7 +840,7 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
         position.maxScrollExtent,
       );
       if ((target - position.pixels).abs() < 0.1) {
-        if (_chapterNavigationInProgress) return;
+        if (_chapterNavigation != null) return;
         _stopAutoScrollTimer();
         if (_streamModeActive && _streamReady) {
           // A stream boundary never replaces the mounted strip. Failure
@@ -1212,20 +1213,38 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
   }
 
   Future<void> _navigateChapter({required bool next}) async {
-    if (_chapterNavigationInProgress ||
-        (next ? !_controller.canNext : !_controller.canPrevious)) {
+    final active = _chapterNavigation;
+    // Once the requested chapter is on screen, allow an intentional reversal
+    // while it loads. Repeated taps still must not skip over that chapter.
+    if (active != null &&
+        (active.next == next ||
+            active.target != _streamIdentity(_controller.currentChapter))) {
       return;
     }
-    _chapterNavigationInProgress = true;
+    final index = _controller.currentChapterIndex;
+    final chapters = _controller.chapters;
+    final target = index + (next ? 1 : -1);
+    if (index < 0 || target < 0 || target >= chapters.length) return;
+    await _openReaderChapter(chapters[target], next: next);
+  }
+
+  Future<void> _openReaderChapter(MangaChapter chapter, {bool? next}) async {
+    final current = _controller.currentChapter;
+    // Selecting the current chapter must not discard its zoom or pan.
+    if (chapter.id == current.id && chapter.url == current.url) return;
+    final owner = Object();
+    final target = _streamIdentity(chapter);
+    _chapterNavigation = (owner: owner, next: next, target: target);
+    bool ownsNavigation() => identical(_chapterNavigation?.owner, owner);
     try {
-      if (next) {
-        await _controller.nextChapter();
-      } else {
-        await _controller.previousChapter();
+      await _controller.openChapter(chapter);
+      if (mounted &&
+          ownsNavigation() &&
+          _streamIdentity(_controller.currentChapter) == target) {
+        setState(() => _readerEpoch++);
       }
-      if (mounted) setState(() => _readerEpoch++);
     } finally {
-      _chapterNavigationInProgress = false;
+      if (ownsNavigation()) _chapterNavigation = null;
     }
   }
 
@@ -1307,12 +1326,7 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
       ),
     );
     if (chapter == null || !mounted) return;
-    final current = _controller.currentChapter;
-    // Rebuilding the paged reader also discards its zoom and pan. The
-    // controller deliberately treats choosing the current chapter as a no-op.
-    if (chapter.id == current.id && chapter.url == current.url) return;
-    await _controller.openChapter(chapter);
-    if (mounted) setState(() => _readerEpoch++);
+    await _openReaderChapter(chapter);
   });
 
   bool get _readerOverlayOpen => _settingsPanelOpen || _showNavigationOverlay;

@@ -34,6 +34,7 @@ import 'package:animewitcher/features/manga/reader/manga_reader_settings_provide
 import 'package:animewitcher/features/manga/reader/subsampling/src/subsampling_image_painter.dart'
     show SubsamplingImageRenderWidget;
 import 'package:animewitcher/features/manga/reader/widgets/manga_chapter_transition_page.dart';
+import 'package:animewitcher/features/manga/reader/widgets/manga_reader_chapter_picker.dart';
 import 'package:animewitcher/features/manga/reader/widgets/manga_paged_reader.dart';
 import 'package:animewitcher/features/manga/reader/widgets/manga_reader_page_scrubber.dart';
 import 'package:animewitcher/features/manga/reader/widgets/manga_webtoon_reader.dart';
@@ -140,6 +141,24 @@ final class _Source extends AnimeWitcherNativeProvider {
   ) async {
     remotePageRequests.add(chapter.id);
     throw StateError('A downloaded chapter must not request remote pages');
+  }
+}
+
+final class _HeldChapterSource extends _Source {
+  _HeldChapterSource(super.storage, this.pending, {required super.chapters});
+
+  final Future<List<MangaPage>> pending;
+
+  @override
+  Future<List<MangaPage>> getMangaChapterPages(
+    String mangaUrl,
+    MangaChapter chapter,
+  ) {
+    if (chapter.id != _second.id) {
+      return super.getMangaChapterPages(mangaUrl, chapter);
+    }
+    remotePageRequests.add(chapter.id);
+    return pending;
   }
 }
 
@@ -1595,6 +1614,14 @@ void main() {
         expect(tester.takeException(), isNull);
       } finally {
         await tester.pumpWidget(const SizedBox.shrink());
+        if (inPlace) {
+          // A neighbouring local chapter may still be releasing its shared
+          // file-validation permits. Let real IO and its fake-zone callbacks
+          // finish before this test's clock is retired.
+          for (var frame = 0; frame < 8; frame++) {
+            await diskFrame();
+          }
+        }
         await tester.pump(const Duration(milliseconds: 500));
       }
     });
@@ -1896,5 +1923,258 @@ void main() {
         await tester.pump(const Duration(milliseconds: 500));
       }
     });
+  }
+
+  for (final viaPicker in [false, true]) {
+    testWidgets(
+      viaPicker
+          ? 'A picked chapter does not inherit the superseded Next lock'
+          : 'Previous returns to the saved chapter while Next is still loading',
+      (t) async {
+        t.view.physicalSize = const Size(390, 844);
+        t.view.devicePixelRatio = 1;
+        addTearDown(t.view.reset);
+        await t.runAsync(loadArabicSurfaceFonts);
+        final folder = Directory.systemTemp.createTempSync(
+          'aw-reader-previous-',
+        );
+        addTearDown(() => folder.delete(recursive: true));
+        final storage = _Storage();
+        const third = MangaChapter(
+          id: 'offline-c3',
+          mangaId: 'offline-manga',
+          name: 'الفصل ٣',
+          url: 'https://example.test/chapter/3',
+          number: 3,
+        );
+        final pending = Completer<List<MangaPage>>();
+        final source = _HeldChapterSource(
+          storage,
+          pending.future,
+          chapters: const [_first, _second, third],
+        );
+        final rows = (await t.runAsync(
+          () async => [
+            for (final chapter in [_first, third])
+              await _download(
+                Directory('${folder.path}/${chapter.id}'),
+                chapter,
+                source.work,
+                pageCount: 4,
+                sealManifest: true,
+              ),
+          ],
+        ))!;
+        final file = File('${rows.first.destinationPath}/0002.png');
+        final original = file.readAsBytesSync();
+        final progress = MangaReadingRepository(storage);
+        await progress.save(
+          const MangaReadingProgress(
+            mangaId: 'offline-manga',
+            chapterId: 'offline-c1',
+            pageIndex: 1,
+            pageCount: 4,
+            updatedAt: 1,
+            isBookmarked: true,
+          ),
+        );
+        final boundary = GlobalKey();
+        final router = _offlineRouter();
+        addTearDown(router.dispose);
+        await t.pumpWidget(
+          _offlineApp(
+            router: router,
+            storage: storage,
+            source: source,
+            downloads: rows,
+            boundaryKey: boundary,
+            mode: MangaReaderMode.pagedRtl,
+            useProductionTheme: true,
+          ),
+        );
+        Future<void> diskFrame() async {
+          await t.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 12)),
+          );
+          await t.pump(const Duration(milliseconds: 16));
+        }
+
+        Future<void> waitFor(String stage, bool Function() ready) async {
+          for (var n = 0; n < 80 && !ready(); n++) {
+            await diskFrame();
+          }
+          expect(ready(), isTrue, reason: stage);
+        }
+
+        Future<List<int>?> pixel() {
+          final surface = t.renderObject<RenderRepaintBoundary>(
+            find.byKey(boundary),
+          );
+          return t.runAsync(() async {
+            final image = await surface.toImage();
+            try {
+              final data = (await image.toByteData(
+                format: ui.ImageByteFormat.rawRgba,
+              ))!;
+              final at =
+                  (image.height ~/ 2 * image.width + image.width ~/ 2) * 4;
+              return [
+                for (var index = 0; index < 4; index++)
+                  data.getUint8(at + index),
+              ];
+            } finally {
+              image.dispose();
+            }
+          });
+        }
+
+        final details = find.byType(MangaDetailsScreen);
+        final reader = find.byType(MangaReaderScreen);
+        final paged = find.byType(MangaPagedReader);
+        final a = find.text(_first.name).hitTestable();
+        final b = find.text(_second.name).hitTestable();
+        final next = find
+            .byKey(const ValueKey('manga-reader-next-chapter'))
+            .hitTestable();
+        final previous = find
+            .byKey(const ValueKey('manga-reader-previous-chapter'))
+            .hitTestable();
+        void expectA() {
+          expect(a, findsOneWidget);
+          final pages = t.widget<MangaPagedReader>(paged).pages;
+          expect(Uri.parse(pages[1].imageUrl).toFilePath(), file.path);
+          expect(
+            t
+                .widget<MangaReaderPageScrubber>(
+                  find.byType(MangaReaderPageScrubber),
+                )
+                .index,
+            1,
+          );
+        }
+
+        try {
+          final cover = find.text(source.work.title).hitTestable();
+          await waitFor('Manga Home work', () => cover.evaluate().isNotEmpty);
+          await t.tap(cover.first);
+          final toggle = find.byKey(const ValueKey('manga-chapters-toggle'));
+          await waitFor('Manga Details', () => toggle.evaluate().isNotEmpty);
+          await Scrollable.ensureVisible(t.element(toggle), alignment: .25);
+          await t.pump();
+          await t.tap(toggle.hitTestable());
+          final parent = t.state(details);
+          final parentRoute = ModalRoute.of(t.element(details));
+          await _openChapterRow(t, _first, waitFor);
+          await waitFor('A opens locally', () => paged.evaluate().isNotEmpty);
+          expectA();
+          for (var n = 0; n < 32; n++) {
+            await diskFrame();
+          }
+          expect(await pixel(), _color(_first, 1));
+          final owner = t.state(reader);
+          final route = ModalRoute.of(t.element(reader));
+
+          await t.tap(next);
+          await waitFor(
+            'B is current and pending',
+            () =>
+                b.evaluate().isNotEmpty &&
+                paged.evaluate().isEmpty &&
+                source.remotePageRequests.isNotEmpty,
+          );
+          expect(t.widget<IconButton>(previous).onPressed, isNotNull);
+          expect(t.widget<IconButton>(next).onPressed, isNotNull);
+          await t.tap(next); // A repeated Next must not move to C.
+          await diskFrame();
+          expect(b, findsOneWidget);
+          expect(paged, findsNothing);
+
+          if (viaPicker) {
+            await t.tap(find.byTooltip('الفصول').hitTestable());
+            final pickA = find
+                .descendant(
+                  of: find.byType(MangaReaderChapterPicker),
+                  matching: find.text(_first.name),
+                )
+                .hitTestable();
+            await waitFor(
+              'The real chapter picker offers A',
+              () => pickA.evaluate().isNotEmpty,
+            );
+            await t.tap(pickA);
+            await waitFor(
+              'A opens from the picker before B settles',
+              () =>
+                  a.evaluate().isNotEmpty &&
+                  paged.evaluate().isNotEmpty &&
+                  next.evaluate().isNotEmpty,
+            );
+            expectA();
+            expect(pending.isCompleted, isFalse);
+            await t.tap(next);
+            await waitFor(
+              'A fresh Next must work after selecting A from the picker',
+              () => b.evaluate().isNotEmpty && paged.evaluate().isEmpty,
+            );
+            expect(source.remotePageRequests, [_second.id]);
+          }
+          await t.tap(previous);
+          for (var n = 0; n < 32; n++) {
+            await diskFrame();
+          }
+          final painted = await pixel();
+          debugPrint(
+            'C51 B-pending=${!pending.isCompleted} A=${a.evaluate().length} '
+            'visible=${paged.evaluate().length} center=$painted requests=${source.remotePageRequests}',
+          );
+          if (!viaPicker) {
+            await captureArabicSurface(t, boundary, 'offline-reader-previous');
+          }
+          expect(pending.isCompleted, isFalse);
+          expect(a, findsOneWidget, reason: 'Previous must not wait for B');
+          expect(painted, _color(_first, 1));
+          expectA();
+          expect(t.state(reader), same(owner));
+          expect(ModalRoute.of(t.element(reader)), same(route));
+          final pager = t.state(paged);
+
+          pending.completeError(
+            StateError('B lost its connection after leaving it'),
+          );
+          for (var n = 0; n < 10; n++) {
+            await diskFrame();
+          }
+          expect(t.state(paged), same(pager));
+          expectA();
+          expect(find.text('إعادة المحاولة').hitTestable(), findsNothing);
+          expect(source.remotePageRequests, [_second.id]);
+          expect(progress.get(_second.mangaId, _second.id), isNull);
+
+          await t.sendKeyEvent(LogicalKeyboardKey.escape);
+          await waitFor(
+            'Back returns to Details',
+            () => reader.evaluate().isEmpty && details.evaluate().isNotEmpty,
+          );
+          expect(t.state(details), same(parent));
+          expect(ModalRoute.of(t.element(details)), same(parentRoute));
+          final saved = progress.get(_first.mangaId, _first.id)!;
+          expect(
+            (
+              saved.pageIndex,
+              saved.pageCount,
+              saved.isBookmarked,
+              saved.isRead,
+            ),
+            (1, 4, true, false),
+          );
+          expect(file.readAsBytesSync(), original);
+          expect(t.takeException(), isNull);
+        } finally {
+          if (!pending.isCompleted) pending.complete(const []);
+          await t.pumpWidget(const SizedBox.shrink());
+          await t.pump(const Duration(milliseconds: 500));
+        }
+      },
+    );
   }
 }
