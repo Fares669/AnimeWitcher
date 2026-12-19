@@ -177,6 +177,7 @@ void main() {
       parent: commentFields,
     };
     final requests = <RequestOptions>[];
+    Map<String, Object?>? maskedResponseOverride;
     final dio = Dio()
       ..interceptors.add(
         InterceptorsWrapper(
@@ -190,6 +191,11 @@ void main() {
               body = <String, Object?>{};
             } else if (o.method == 'PATCH') {
               body = {'name': '$prefix$path', 'fields': o.data['fields']};
+            } else if (o.method == 'GET' &&
+                path == parent &&
+                o.queryParameters.containsKey('mask.fieldPaths') &&
+                maskedResponseOverride != null) {
+              body = maskedResponseOverride;
             } else if (o.method == 'GET' && docs.containsKey(path)) {
               body = {
                 'name': '$prefix$path',
@@ -274,6 +280,55 @@ void main() {
         'user_tag': 'tagged-user',
       }),
     );
+    // A reply ACK has no numeric total. This uses the same canonical parent
+    // GET as notifications, masked to the two known count fields and status.
+    docs[parent] = {...commentFields, 'replies': 3, 'comments': 99};
+    final countStart = requests.length;
+    expect(await service.loadCommentReplyCount(comment), 3);
+    final countRead = requests.last;
+    expect(requests.length, countStart + 1);
+    expect(countRead.method, 'GET');
+    expect(countRead.path, endsWith('/documents/$parent'));
+    expect(countRead.headers['Authorization'], 'Bearer test-token');
+    expect(countRead.queryParameters['mask.fieldPaths'], [
+      'replies',
+      'comments',
+      'published',
+    ]);
+
+    for (final (fields, expected) in <(Map<String, dynamic>, int?)>[
+      ({'comments': '4', 'published': true}, 4),
+      ({'replies': 0, 'published': true}, 0),
+      ({'replies': -1, 'published': true}, null),
+      ({'replies': 1.5, 'published': true}, null),
+      ({'replies': 'not a count', 'comments': 6}, null),
+      ({'published': true}, null),
+      ({'replies': 9, 'published': false}, null),
+    ]) {
+      docs[parent] = fields;
+      expect(await service.loadCommentReplyCount(comment), expected);
+    }
+    maskedResponseOverride = {
+      'name': '$prefix$parent',
+      'fields': {
+        'replies': {'integerValue': 'not-an-integer'},
+      },
+    };
+    expect(await service.loadCommentReplyCount(comment), isNull);
+    maskedResponseOverride = {
+      'name': '$prefix$parent-sibling',
+      'fields': FirestoreValueCodec.encodeFields({'replies': 8}),
+    };
+    expect(await service.loadCommentReplyCount(comment), isNull);
+    maskedResponseOverride = null;
+    final safeRequestCount = requests.length;
+    final nonParent = AnimeWitcherComment.fromDocument(
+      const FirestoreDocument(id: 'r', path: '$parent/replies/r', fields: {}),
+    );
+    expect(await service.loadCommentReplyCount(nonParent), isNull);
+    expect(requests.length, safeRequestCount);
+    docs[parent] = commentFields;
+
     final liked = await service.toggleCommentLike(comment);
     expect(liked.likedByMe, true);
     expect(liked.mangaName, 'مانجا الاختبار');

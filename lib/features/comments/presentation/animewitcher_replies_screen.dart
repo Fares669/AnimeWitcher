@@ -26,15 +26,24 @@ class AnimeWitcherRepliesScreen extends ConsumerStatefulWidget {
     super.key,
     required this.parentComment,
     this.showParent = false,
+    this.onReplyPublished,
   });
 
   final AnimeWitcherComment parentComment;
   final bool showParent;
+  final VoidCallback? onReplyPublished;
 
-  static Future<void> open(BuildContext context, AnimeWitcherComment comment) {
+  static Future<void> open(
+    BuildContext context,
+    AnimeWitcherComment comment, {
+    VoidCallback? onReplyPublished,
+  }) {
     return Navigator.of(context).push<void>(
       MaterialPageRoute<void>(
-        builder: (_) => AnimeWitcherRepliesScreen(parentComment: comment),
+        builder: (_) => AnimeWitcherRepliesScreen(
+          parentComment: comment,
+          onReplyPublished: onReplyPublished,
+        ),
       ),
     );
   }
@@ -130,12 +139,22 @@ class _AnimeWitcherRepliesScreenState
     if (text.isEmpty) return;
 
     final userTagId = _userTagId;
+    final service = ref.read(animeWitcherAccountServiceProvider);
+    final session = service.animeLibrarySessionIdentity;
+    final route = ModalRoute.of(context);
+    bool stillOwnsReply() =>
+        route?.isActive != false &&
+        identical(ref.read(animeWitcherAccountServiceProvider), service) &&
+        service.animeLibrarySessionIdentity == session;
     setState(() => _publishing = true);
     try {
-      await ref
-          .read(animeWitcherAccountServiceProvider)
-          .publishReply(widget.parentComment, text, userTagId: userTagId);
-      if (!mounted) return;
+      await service.publishReply(
+        widget.parentComment,
+        text,
+        userTagId: userTagId,
+      );
+      if (!mounted || !stillOwnsReply()) return;
+      widget.onReplyPublished?.call();
       if (_replyController.text == draft && _userTagId == userTagId) {
         _replyController.clear();
         setState(() => _userTagId = null);
@@ -145,7 +164,7 @@ class _AnimeWitcherRepliesScreenState
       );
       await reloadThread();
     } catch (error) {
-      if (mounted) {
+      if (mounted && stillOwnsReply()) {
         showCommentMessage(_replyErrorText(context, error), isError: true);
       }
     } finally {

@@ -142,6 +142,7 @@ class _AnimeWitcherCommentsScreenState
   final TextEditingController _commentController = TextEditingController();
   final Set<String> _revealedSpoilers = <String>{};
   final Set<String> _pendingLikes = <String>{};
+  final _replyCountRequests = <String, Object>{};
   final Set<String> _pendingCommentActions = <String>{};
   bool _spoiler = false;
   bool _publishing = false;
@@ -287,10 +288,61 @@ class _AnimeWitcherCommentsScreenState
     }
   }
 
-  // Keep this route alive under the replies stack so returning preserves
-  // the comments and their scroll position without a reload.
-  Future<void> _openReplies(AnimeWitcherComment comment) =>
-      AnimeWitcherRepliesScreen.open(context, comment);
+  // Keep the list and scroll alive. An accepted send makes only the
+  // originating row eligible for one authoritative read after returning.
+  Future<void> _openReplies(AnimeWitcherComment comment) async {
+    final owner = _mutationOwner();
+    final route = ModalRoute.of(context);
+    var published = false;
+    await AnimeWitcherRepliesScreen.open(
+      context,
+      comment,
+      onReplyPublished: () {
+        published = true;
+      },
+    );
+    if (published) await _refreshReplyCount(comment, owner, route);
+  }
+
+  Future<void> _refreshReplyCount(
+    AnimeWitcherComment comment,
+    _CommentMutationOwner owner,
+    Route<dynamic>? route,
+  ) async {
+    bool stillOwnsParent() =>
+        mounted && route?.isActive != false && owner == _mutationOwner();
+    if (owner.session == null || !stillOwnsParent() || pager.loadingInitial) {
+      return;
+    }
+    final page = pager.items;
+    final path = comment.path;
+    if (!page.any((item) => item.path == path)) return;
+    final request = Object();
+    _replyCountRequests[path] = request;
+    try {
+      final count = await owner.service.loadCommentReplyCount(comment);
+      if (!stillOwnsParent() ||
+          !identical(_replyCountRequests[path], request) ||
+          pager.loadingInitial ||
+          !identical(pager.items, page) ||
+          count == null ||
+          count < 0) {
+        return;
+      }
+      final index = pager.items.indexWhere((item) => item.path == path);
+      if (index < 0) return;
+      final current = pager.items[index];
+      if (current.replies == count) return;
+      setState(() => pager.replaceAt(index, current.copyWith(replies: count)));
+    } catch (_) {
+      // The reply was already accepted. A failed count read must not claim
+      // the send failed or trigger another write/reload.
+    } finally {
+      if (identical(_replyCountRequests[path], request)) {
+        _replyCountRequests.remove(path);
+      }
+    }
+  }
 
   Future<void> _handleOwnCommentAction(
     AnimeWitcherComment comment,

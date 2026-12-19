@@ -1005,6 +1005,34 @@ class AnimeWitcherAccountService {
     });
   }
 
+  /// Read the same parent field displayed by the comments list after a
+  /// confirmed reply. The child write does not return this aggregate.
+  Future<int?> loadCommentReplyCount(AnimeWitcherComment parent) async {
+    final path = animeWitcherNotificationTargetPath(parent.path);
+    final owner = _animeMembershipOwner;
+    if (path == null || path != parent.path || owner == null) return null;
+    return _authenticated((token) async {
+      if (_animeMembershipOwner != owner) return null;
+      final doc = await _firestore.getCommentReplyCountDocument(path, token);
+      if (_animeMembershipOwner != owner || doc == null || doc.path != path) {
+        return null;
+      }
+      final fields = doc.fields;
+      if (fields.containsKey('published') && fields['published'] != true) {
+        return null;
+      }
+      final raw = fields.containsKey('replies')
+          ? fields['replies']
+          : fields['comments'];
+      final count = switch (raw) {
+        int value => value,
+        String value => int.tryParse(value),
+        _ => null,
+      };
+      return count != null && count >= 0 ? count : null;
+    });
+  }
+
   Future<AnimeWitcherCommentPage> loadComments(
     AnimeWitcherCommentTarget target, {
     AnimeWitcherCommentSort sort = AnimeWitcherCommentSort.newest,

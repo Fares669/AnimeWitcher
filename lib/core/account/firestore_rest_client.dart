@@ -160,10 +160,31 @@ class FirestoreRestClient {
     fieldMask: const ['statistics.not_seen_notif'],
   );
 
+  /// The originating thread only needs the confirmed parent reply count.
+  Future<FirestoreDocument?> getCommentReplyCountDocument(
+    String parentPath,
+    String idToken,
+  ) => _getDocument(
+    parentPath,
+    idToken,
+    fieldMask: const ['replies', 'comments', 'published'],
+    accepts: (raw) {
+      final fields = _map(_map(raw)['fields']);
+      final value = _map(
+        fields.containsKey('replies') ? fields['replies'] : fields['comments'],
+      );
+      // The generic decoder defaults an invalid integer to zero. A count
+      // refresh must instead leave the current badge untouched.
+      return !value.containsKey('integerValue') ||
+          int.tryParse(value['integerValue'].toString()) != null;
+    },
+  );
+
   Future<FirestoreDocument?> _getDocument(
     String path,
     String idToken, {
     List<String>? fieldMask,
+    bool Function(Object?)? accepts,
   }) async {
     try {
       final response = await _dio.get<dynamic>(
@@ -173,6 +194,7 @@ class FirestoreRestClient {
             : <String, dynamic>{'mask.fieldPaths': fieldMask},
         options: _options(idToken),
       );
+      if (accepts?.call(response.data) == false) return null;
       final document = _decodeDocument(response.data);
       return document == null
           ? null
