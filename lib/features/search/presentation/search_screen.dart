@@ -1568,31 +1568,15 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     final itemCount = maxResults == null || maxResults >= length
         ? length
         : maxResults;
+    final sidePadding = MultimediaCardLayout.catalogGridHorizontalPadding(
+      context,
+    );
     return SliverPadding(
-      padding: EdgeInsets.fromLTRB(
-        MultimediaCardLayout.catalogGridHorizontalPadding(context),
-        10,
-        MultimediaCardLayout.catalogGridHorizontalPadding(context),
-        bottomPadding,
-      ),
+      padding: EdgeInsets.fromLTRB(sidePadding, 10, sidePadding, bottomPadding),
       sliver: SliverGrid(
-        gridDelegate: ResponsiveBreakpoints.animeGridDelegate(
+        gridDelegate: MultimediaCardLayout.characterCatalogGridDelegate(
           context,
-          maxCrossAxisExtent: 140,
-          childAspectRatio: MultimediaCardLayout.characterGridAspectRatio,
-          crossAxisSpacing: MultimediaCardLayout.catalogGridCrossAxisSpacing(
-            context,
-            fallback: 12,
-          ),
-          mainAxisSpacing: MultimediaCardLayout.catalogGridMainAxisSpacing(
-            context,
-            fallback: 14,
-          ),
-          handsetPortraitCrossAxisCount:
-              MultimediaCardLayout.handsetPortraitGridColumns,
-          horizontalPadding: MultimediaCardLayout.catalogGridHorizontalPadding(
-            context,
-          ),
+          horizontalPadding: sidePadding,
         ),
         delegate: SliverChildBuilderDelegate(
           (context, index) {

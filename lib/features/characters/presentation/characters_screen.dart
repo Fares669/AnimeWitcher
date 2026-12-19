@@ -13,7 +13,6 @@ import '../../../core/account/firestore_rest_client.dart';
 import '../../../core/extensions/native_provider_resolution.dart';
 import '../../../core/extensions/providers/animewitcher_native_provider.dart';
 import '../../../core/utils/request_generation.dart';
-import '../../../core/utils/responsive_breakpoints.dart';
 import '../../../shared/widgets/card_flight.dart';
 import '../../../shared/widgets/anime_catalog_shimmer.dart';
 import '../../../shared/widgets/app_page_header.dart';
@@ -595,20 +594,8 @@ class _CharactersScreenState extends ConsumerState<CharactersScreen>
           controller: controller,
           physics: const AlwaysScrollableScrollPhysics(),
           padding: EdgeInsets.fromLTRB(sidePadding, 16, sidePadding, 110),
-          gridDelegate: ResponsiveBreakpoints.animeGridDelegate(
+          gridDelegate: MultimediaCardLayout.characterCatalogGridDelegate(
             context,
-            maxCrossAxisExtent: 140,
-            childAspectRatio: MultimediaCardLayout.characterGridAspectRatio,
-            crossAxisSpacing: MultimediaCardLayout.catalogGridCrossAxisSpacing(
-              context,
-              fallback: 12,
-            ),
-            mainAxisSpacing: MultimediaCardLayout.catalogGridMainAxisSpacing(
-              context,
-              fallback: 14,
-            ),
-            handsetPortraitCrossAxisCount:
-                MultimediaCardLayout.handsetPortraitGridColumns,
             horizontalPadding: sidePadding,
           ),
           itemCount: itemCount,

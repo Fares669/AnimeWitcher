@@ -104,6 +104,20 @@ class MultimediaCardLayout {
     return fallback;
   }
 
+  /// Grid geometry for ready character catalogs in Characters and Search.
+  static SliverGridDelegate characterCatalogGridDelegate(
+    BuildContext context, {
+    required double horizontalPadding,
+  }) => ResponsiveBreakpoints.animeGridDelegate(
+    context,
+    maxCrossAxisExtent: 140,
+    childAspectRatio: characterGridAspectRatio,
+    crossAxisSpacing: catalogGridCrossAxisSpacing(context, fallback: 12),
+    mainAxisSpacing: catalogGridMainAxisSpacing(context, fallback: 14),
+    handsetPortraitCrossAxisCount: handsetPortraitGridColumns,
+    horizontalPadding: horizontalPadding,
+  );
+
   /// Single source of truth for the poster width used by horizontal rails.
   ///
   /// Rails, their shimmer placeholders and the cards themselves must all
