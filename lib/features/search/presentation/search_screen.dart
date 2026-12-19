@@ -999,6 +999,16 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
           excluding: hasModalPreview,
           child: ExcludeSemantics(excluding: hasModalPreview, child: base),
         ),
+        if (!visible && domain.capabilities.showFilter)
+          Positioned(
+            left: 12,
+            right: 12,
+            bottom: MediaQuery.paddingOf(context).bottom + 12,
+            child: const Align(
+              alignment: Alignment.bottomCenter,
+              child: _PreviousSearchResultsNotice(),
+            ),
+          ),
         if (visible && phone)
           Positioned(
             top: topInset - 4,
@@ -2043,6 +2053,53 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
               ),
             ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+// Keep the previous posters in place and actionable while the next page zero
+// is pending. The separate inline failure/Retry notice owns a failed reload.
+class _PreviousSearchResultsNotice extends ConsumerWidget {
+  const _PreviousSearchResultsNotice();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final showingPrevious = ref.watch(
+      searchPagedResultsProvider.select(
+        (state) =>
+            state.isLoading &&
+            !state.visibleReloadFailed &&
+            state.results.any((entry) => entry.results.isNotEmpty),
+      ),
+    );
+    if (!showingPrevious) return const SizedBox.shrink();
+
+    final theme = Theme.of(context);
+    return IgnorePointer(
+      child: Semantics(
+        container: true,
+        liveRegion: true,
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            color: theme.colorScheme.surfaceContainerHighest,
+            borderRadius: BorderRadius.circular(14),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+            child: Text(
+              appText(
+                context,
+                english: 'Updating. Showing previous results',
+                arabic: 'جارٍ التحديث، هذه النتائج السابقة',
+              ),
+              textAlign: TextAlign.center,
+              style: theme.textTheme.bodyMedium?.copyWith(
+                color: theme.colorScheme.onSurface,
+              ),
+            ),
+          ),
         ),
       ),
     );
