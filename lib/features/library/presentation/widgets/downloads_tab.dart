@@ -2561,14 +2561,17 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
     final isFailed =
         status == TaskStatus.failed || status == TaskStatus.notFound;
 
-    final episodeLabel = item.episode == null
+    final episode = item.episode;
+    final episodeLabel = episode == null
         ? null
         : localizedEpisodeLabel(
             context,
-            episode: item.episode!.episode,
-            title: item.episode!.name,
-            isFinal: item.episode!.isFinal,
-            serverName: item.episode!.serverName,
+            episode: episode.episode,
+            // Some providers mirror the catalogue label in both fields. Omit
+            // the copy before localizing the primary label (e.g. Special episode).
+            title: episode.name == episode.serverName ? null : episode.name,
+            isFinal: episode.isFinal,
+            serverName: episode.serverName,
           ).full;
     final isChapter = item.mediaKind == DownloadMediaKind.mangaChapter;
     final totalPages = progressData?.$5 ?? item.totalPages;
