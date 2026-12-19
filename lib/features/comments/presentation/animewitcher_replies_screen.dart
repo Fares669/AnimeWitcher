@@ -3,7 +3,6 @@ import 'package:animewitcher/core/utils/catalog_text_direction.dart';
 import 'package:animewitcher/core/utils/localized_text.dart';
 
 import 'comment_thread_state.dart';
-import '../../../core/utils/relative_time.dart';
 
 import 'package:animewitcher/shared/widgets/mouse_drag_refresh_indicator.dart';
 import 'package:animewitcher/shared/widgets/apple_liquid_glass.dart';
@@ -16,11 +15,11 @@ import 'package:animewitcher/core/account/animewitcher_comment_models.dart';
 import 'package:animewitcher/core/account/animewitcher_reply_mention.dart';
 import 'package:animewitcher/core/account/firestore_rest_client.dart';
 
+import 'widgets/animewitcher_comment_author_header.dart';
 import 'widgets/animewitcher_comment_sort_control.dart';
 import 'widgets/comment_context_tag.dart';
 import 'widgets/comment_list_skeleton.dart';
 import 'widgets/comment_reaction_button.dart';
-import '../../../core/utils/avatar_image.dart';
 
 class AnimeWitcherRepliesScreen extends ConsumerStatefulWidget {
   const AnimeWitcherRepliesScreen({
@@ -486,7 +485,6 @@ class _AnimeWitcherRepliesScreenState
   }) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
-    final photo = reply.userPhotoUrl?.trim() ?? '';
     final pending = _pendingLikes.contains(reply.path);
     // The notification thread handles its parent separately above the replies.
     final hideBody =
@@ -501,52 +499,7 @@ class _AnimeWitcherRepliesScreenState
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Directionality(
-              textDirection: appUsesEnglish(context)
-                  ? TextDirection.ltr
-                  : TextDirection.rtl,
-              child: Row(
-                children: [
-                  CircleAvatar(
-                    radius: 20,
-                    backgroundColor: colors.surfaceContainerHighest,
-                    backgroundImage: avatarImage(context, photo, radius: 20),
-                    child: photo.isEmpty
-                        ? Icon(
-                            Icons.person_rounded,
-                            color: colors.onSurfaceVariant,
-                          )
-                        : null,
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          reply.userName,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.titleSmall?.copyWith(
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          formatRelativeTime(
-                            reply.date,
-                            english: appUsesEnglish(context),
-                          ),
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: colors.onSurfaceVariant,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            ),
+            buildAnimeWitcherCommentAuthorHeader(context, reply, theme: theme),
             const SizedBox(height: 10),
             if (hideBody)
               Align(

@@ -2,7 +2,6 @@ import 'dart:async';
 
 import 'comment_edit_dialog.dart';
 import 'comment_thread_state.dart';
-import '../../../core/utils/relative_time.dart';
 import '../../../shared/widgets/confirm_dialog.dart';
 
 import 'package:flutter/material.dart';
@@ -20,11 +19,11 @@ import 'package:animewitcher/core/account/animewitcher_comment_models.dart';
 import 'package:animewitcher/core/account/firestore_rest_client.dart';
 
 import 'animewitcher_replies_screen.dart';
+import 'widgets/animewitcher_comment_author_header.dart';
 import 'widgets/animewitcher_comment_sort_control.dart';
 import 'widgets/comment_list_skeleton.dart';
 import 'widgets/comment_context_tag.dart';
 import 'widgets/comment_reaction_button.dart';
-import '../../../core/utils/avatar_image.dart';
 
 class AnimeWitcherCommentsScreen extends ConsumerStatefulWidget {
   const AnimeWitcherCommentsScreen({
@@ -604,7 +603,6 @@ class _AnimeWitcherCommentsScreenState
   Widget _buildCommentCard(BuildContext context, AnimeWitcherComment comment) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
-    final photo = comment.userPhotoUrl?.trim() ?? '';
     final reveal =
         _isReviews ||
         !comment.spoiler ||
@@ -624,51 +622,12 @@ class _AnimeWitcherCommentsScreenState
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Directionality(
-              textDirection: appUsesEnglish(context)
-                  ? TextDirection.ltr
-                  : TextDirection.rtl,
-              child: Row(
-                children: [
-                  CircleAvatar(
-                    radius: 20,
-                    backgroundColor: colors.surfaceContainerHighest,
-                    backgroundImage: avatarImage(context, photo, radius: 20),
-                    child: photo.isEmpty
-                        ? Icon(
-                            Icons.person_rounded,
-                            color: colors.onSurfaceVariant,
-                          )
-                        : null,
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          comment.userName,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.titleSmall?.copyWith(
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          formatRelativeTime(
-                            comment.date,
-                            english: appUsesEnglish(context),
-                          ),
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: colors.onSurfaceVariant,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  if (ownsComment)
-                    actionPending
+            buildAnimeWitcherCommentAuthorHeader(
+              context,
+              comment,
+              theme: theme,
+              trailing: ownsComment
+                  ? actionPending
                         ? const Padding(
                             padding: EdgeInsets.all(12),
                             child: SizedBox.square(
@@ -729,9 +688,8 @@ class _AnimeWitcherCommentsScreenState
                                 ),
                               ),
                             ],
-                          ),
-                ],
-              ),
+                          )
+                  : null,
             ),
             const SizedBox(height: 10),
             if (comment.mangaId case final id? when widget.showMangaTag) ...[
