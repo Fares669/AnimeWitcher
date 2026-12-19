@@ -1180,59 +1180,67 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     ]);
   }
 
+  static Widget _buildInteractiveSearchNoticeFrame(
+    BuildContext context,
+    ThemeData theme, {
+    required EdgeInsets contentPadding,
+    required Widget child,
+  }) => Directionality(
+    textDirection: Directionality.of(context),
+    child: Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+      child: Material(
+        color: theme.colorScheme.surfaceContainerHighest,
+        borderRadius: BorderRadius.circular(14),
+        child: Padding(padding: contentPadding, child: child),
+      ),
+    ),
+  );
+
   Widget _buildVisibleReloadNotice(
     BuildContext context, {
     required bool loading,
   }) {
     final theme = Theme.of(context);
-    return Directionality(
-      textDirection: Directionality.of(context),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-        child: Material(
-          color: theme.colorScheme.surfaceContainerHighest,
-          borderRadius: BorderRadius.circular(14),
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(12, 12, 12, 4),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Semantics(
-                  liveRegion: true,
-                  child: Text(
-                    appText(
-                      context,
-                      english:
-                          'Could not refresh search. Showing previous results.',
-                      arabic: 'تعذّر تحديث البحث. هذه هي النتائج السابقة.',
-                    ),
-                    style: theme.textTheme.bodyMedium,
-                  ),
-                ),
-                TextButton(
-                  onPressed: loading
-                      ? null
-                      : ref
-                            .read(searchPagedResultsProvider.notifier)
-                            .retryVisibleResults,
-                  child: Text(
-                    loading
-                        ? appText(
-                            context,
-                            english: 'Refreshing search…',
-                            arabic: 'جارٍ تحديث البحث…',
-                          )
-                        : appText(
-                            context,
-                            english: 'Retry search refresh',
-                            arabic: 'إعادة محاولة تحديث البحث',
-                          ),
-                  ),
-                ),
-              ],
+    return _buildInteractiveSearchNoticeFrame(
+      context,
+      theme,
+      contentPadding: const EdgeInsets.fromLTRB(12, 12, 12, 4),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Semantics(
+            liveRegion: true,
+            child: Text(
+              appText(
+                context,
+                english: 'Could not refresh search. Showing previous results.',
+                arabic: 'تعذّر تحديث البحث. هذه هي النتائج السابقة.',
+              ),
+              style: theme.textTheme.bodyMedium,
             ),
           ),
-        ),
+          TextButton(
+            onPressed: loading
+                ? null
+                : ref
+                      .read(searchPagedResultsProvider.notifier)
+                      .retryVisibleResults,
+            child: Text(
+              loading
+                  ? appText(
+                      context,
+                      english: 'Refreshing search…',
+                      arabic: 'جارٍ تحديث البحث…',
+                    )
+                  : appText(
+                      context,
+                      english: 'Retry search refresh',
+                      arabic: 'إعادة محاولة تحديث البحث',
+                    ),
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -1492,61 +1500,54 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     required bool hasAny,
   }) {
     final theme = Theme.of(context);
-    return Directionality(
-      textDirection: Directionality.of(context),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-        child: Material(
-          color: theme.colorScheme.surfaceContainerHighest,
-          borderRadius: BorderRadius.circular(14),
-          child: Padding(
-            padding: const EdgeInsets.all(12),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Semantics(
-                  liveRegion: true,
-                  child: Text(
-                    appText(
-                      context,
-                      english: 'Some search categories could not load.',
-                      arabic: 'تعذّر تحميل بعض أقسام البحث.',
-                    ),
-                  ),
-                ),
-                if (!hasAny)
-                  Text(
-                    appText(
-                      context,
-                      english: 'There were no results in the categories that did load.',
-                      arabic: 'لم تظهر نتائج في الأقسام التي اكتمل البحث فيها.',
-                    ),
-                  ),
-                const SizedBox(height: 8),
-                Text(
-                  appText(
-                    context,
-                    english: 'Retry a category:',
-                    arabic: 'أعد المحاولة في:',
-                  ),
-                ),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 4,
-                  children: [
-                    for (final domain in SearchDomain.values)
-                      if (failed.contains(domain))
-                        TextButton(
-                          onPressed: () => _selectSearchDomain(domain),
-                          child: Text(searchDomainLabel(context, domain)),
-                        ),
-                  ],
-                ),
-              ],
+    return _buildInteractiveSearchNoticeFrame(
+      context,
+      theme,
+      contentPadding: const EdgeInsets.all(12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Semantics(
+            liveRegion: true,
+            child: Text(
+              appText(
+                context,
+                english: 'Some search categories could not load.',
+                arabic: 'تعذّر تحميل بعض أقسام البحث.',
+              ),
             ),
           ),
-        ),
+          if (!hasAny)
+            Text(
+              appText(
+                context,
+                english:
+                    'There were no results in the categories that did load.',
+                arabic: 'لم تظهر نتائج في الأقسام التي اكتمل البحث فيها.',
+              ),
+            ),
+          const SizedBox(height: 8),
+          Text(
+            appText(
+              context,
+              english: 'Retry a category:',
+              arabic: 'أعد المحاولة في:',
+            ),
+          ),
+          Wrap(
+            spacing: 8,
+            runSpacing: 4,
+            children: [
+              for (final domain in SearchDomain.values)
+                if (failed.contains(domain))
+                  TextButton(
+                    onPressed: () => _selectSearchDomain(domain),
+                    child: Text(searchDomainLabel(context, domain)),
+                  ),
+            ],
+          ),
+        ],
       ),
     );
   }
