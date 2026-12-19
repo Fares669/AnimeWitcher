@@ -701,23 +701,6 @@ class SliverDetailsEpisodeList extends HookConsumerWidget {
     this.bodyPlaceholder,
   });
 
-  Widget _withTransition(Widget child, {Key? key}) {
-    final animation = transition;
-    if (animation == null) return child;
-
-    return FadeTransition(
-      key: key,
-      opacity: animation,
-      child: SlideTransition(
-        position: Tween<Offset>(
-          begin: transitionOffset,
-          end: Offset.zero,
-        ).animate(animation),
-        child: child,
-      ),
-    );
-  }
-
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final inputs = isMovie
@@ -755,8 +738,10 @@ class SliverDetailsEpisodeList extends HookConsumerWidget {
   }
 
   Widget _buildControls(_EpisodePresentation presentation) {
-    return _withTransition(
-      Column(
+    return buildListControlsReveal(
+      animation: transition,
+      begin: transitionOffset,
+      child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Padding(

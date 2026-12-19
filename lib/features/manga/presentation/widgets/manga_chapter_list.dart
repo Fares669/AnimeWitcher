@@ -364,22 +364,6 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
 
   static const _revealStart = Offset(0, -0.045);
 
-  Widget _withTransition(Widget child, {Key? key}) {
-    final animation = widget.transition;
-    if (animation == null) return child;
-    return FadeTransition(
-      key: key,
-      opacity: animation,
-      child: SlideTransition(
-        position: Tween<Offset>(
-          begin: _revealStart,
-          end: Offset.zero,
-        ).animate(animation),
-        child: child,
-      ),
-    );
-  }
-
   MangaChapterFilter _filter = MangaChapterFilter.all;
   final _query = ValueNotifier<String>('');
   final ScrollController _scrollController = ScrollController();
@@ -1176,8 +1160,10 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
       return SliverMainAxisGroup(
         slivers: <Widget>[
           SliverToBoxAdapter(
-            child: _withTransition(
-              Column(
+            child: buildListControlsReveal(
+              animation: widget.transition,
+              begin: _revealStart,
+              child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: <Widget>[toolbar, const SizedBox(height: 8)],
               ),
