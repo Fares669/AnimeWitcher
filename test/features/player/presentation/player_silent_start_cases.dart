@@ -50,7 +50,7 @@ class _SilentRoutePlayback extends app_player.PlayerController {
   }
 }
 
-enum ManualStartupOutcome { plays, rejected, back }
+enum ManualStartupOutcome { plays, rejected, back, replacesResume }
 
 class _StartupSettingsRepository extends _SettingsRepository {
   final sourcePreferenceWrites = <String>[];
@@ -74,6 +74,8 @@ void _registerNativeStartupRouteTest({
   ManualStartupOutcome? manualOutcome,
 }) {
   final manual = manualOutcome != null;
+  final replacesResume = manualOutcome == ManualStartupOutcome.replacesResume;
+  final heldExtractor = manual && !replacesResume;
   final library = Platform.environment['ANIMEWITCHER_TEST_LIBMPV'];
   testWidgets(
     switch (manualOutcome) {
@@ -83,6 +85,7 @@ void _registerNativeStartupRouteTest({
         'a rejected manual server leaves its initial episode recoverable',
       ManualStartupOutcome.back =>
         'Back retires held automatic and manual server lookups',
+      ManualStartupOutcome.replacesResume => 'a working manual server resumes while the original server has no duration',
       null =>
         shortBookmark
             ? 'Continue Watching keeps loading on a real native zero reset and recovers'
@@ -168,7 +171,7 @@ void _registerNativeStartupRouteTest({
               .load();
         }
         final directory = await Directory.systemTemp.createTemp('silent-auto-');
-        final server = manual
+        final server = heldExtractor
             ? null
             : await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
         server?.listen((request) {
@@ -183,7 +186,7 @@ void _registerNativeStartupRouteTest({
             ...List.filled(128, 128),
           ],
         ]);
-        final staleClip = manual
+        final staleClip = heldExtractor
             ? await clip.copy('${directory.path}/stale.y4m')
             : null;
         return (
@@ -228,7 +231,7 @@ void _registerNativeStartupRouteTest({
             requiresResolution: true,
           ),
         ]
-        ..results[firstLink] = manual
+        ..results[firstLink] = heldExtractor
             ? pendingAuto.future
             : Future.value([oldChoice])
         ..results[nextLink] = manual
@@ -354,6 +357,27 @@ void _registerNativeStartupRouteTest({
         await tester.tap(find.byKey(entry));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 540));
+        if (replacesResume) {
+          expect(opened?.progressUrl, episode.url);
+          expect(opened?.episode?.season, 2);
+          await _exerciseResumeReplacement(
+            tester: tester,
+            scope: scope,
+            playback: playback,
+            catalog: catalog,
+            episode: episode,
+            settings: settings,
+            sourceLinks: (automatic: firstLink, manual: nextLink),
+            pendingManual: pendingManual,
+            autoSource: oldChoice,
+            chosenSource: newChoice,
+            requested: requested,
+            entry: entry,
+            boundary: boundary,
+            pumpBackendUntil: pumpBackendUntil,
+          );
+          return;
+        }
         if (manualOutcome != null) {
           await _exerciseManualStartup(
             tester: tester,
@@ -514,7 +538,7 @@ void _registerNativeStartupRouteTest({
         await tester.pumpWidget(const SizedBox.shrink());
         if (!pendingAuto.isCompleted) pendingAuto.complete(const []);
         if (!pendingManual.isCompleted) pendingManual.complete(const []);
-        if (!manual) await tester.runAsync(closeFixtureServer);
+        if (fixture.server != null) await tester.runAsync(closeFixtureServer);
         await pumpBackendUntil(
           () =>
               !playback.hasInitializedPlayer ||
@@ -738,6 +762,145 @@ Future<void> _exerciseManualStartup({
   expect(route.isCurrent, isFalse);
 }
 
+Future<void> _exerciseResumeReplacement({
+  required WidgetTester tester,
+  required ProviderContainer scope,
+  required _SilentRoutePlayback playback,
+  required _Catalog catalog,
+  required Episode episode,
+  required _StartupSettingsRepository settings,
+  required ({String automatic, String manual}) sourceLinks,
+  required Completer<List<StreamResult>> pendingManual,
+  required StreamResult autoSource,
+  required StreamResult chosenSource,
+  required List<String> requested,
+  required Key entry,
+  required Key boundary,
+  required Future<void> Function(bool Function()) pumpBackendUntil,
+}) async {
+  final screenFinder = find.byType(PlayerScreen);
+  final screen = tester.element(screenFinder);
+  final route = ModalRoute.of(screen)!;
+  final gear = find.byKey(const Key('playerSettingsButton'));
+  final alternative = find.text('Second');
+  final beforePreferences = scope.read(generalSettingsProvider);
+
+  try {
+    await pumpBackendUntil(
+      () =>
+          requested.isNotEmpty &&
+          playback.currentState.uiPhase.kind ==
+              PlaybackUiPhaseKind.bufferingInitial,
+    );
+    final native = playback.player;
+    final originalSession = playback.currentState.sourceSessionId;
+    expect(requested, ['/waiting.mp4']);
+    expect(native.state.playlist.medias.single.uri, autoSource.url);
+    expect(native.state.duration, Duration.zero);
+    expect(native.state.position, Duration.zero);
+    expect(native.state.playing, isFalse);
+    expect(playback.initialOpenReturned, isFalse);
+    expect(
+      playback.currentState.uiPhase.kind,
+      PlaybackUiPhaseKind.bufferingInitial,
+    );
+    debugPrintSynchronously(
+      'RESUME_OWNER A accepted, waiting for duration/bookmark; '
+      'position=${native.state.position.inMilliseconds} duration=${native.state.duration.inMilliseconds}',
+    );
+
+    expect(gear.hitTestable(), findsOneWidget);
+    await tester.tap(gear.hitTestable());
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 180));
+    await pumpBackendUntil(
+      () => alternative.hitTestable().evaluate().isNotEmpty,
+    );
+    await tester.tap(alternative.hitTestable());
+    await tester.pump();
+    expect(catalog.extractions, [sourceLinks.automatic, sourceLinks.manual]);
+    expect(catalog.sourceRequests, [episode.url]);
+    expect(native.state.playlist.medias.single.uri, autoSource.url);
+    pendingManual.complete([chosenSource]);
+
+    await pumpBackendUntil(
+      () => native.state.duration >= const Duration(seconds: 55),
+    );
+    expect(native.state.playlist.medias.single.uri, chosenSource.url);
+    expect(
+      native.state.duration,
+      greaterThanOrEqualTo(const Duration(seconds: 55)),
+    );
+    expect(playback.currentState.sourceSessionId, isNot(originalSession));
+    // Capture the same checkpoint after the replacement's own duration.
+    for (var i = 0; i < 28; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 25)),
+      );
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    final controls = find.byType(AnimeWitcherPlayerControls);
+    final awaiting = tester
+        .widget<AnimeWitcherPlayerControls>(controls)
+        .waitingForEpisodeFrame;
+    final replacementPosition = native.state.position;
+    final replacementPlaying = native.state.playing;
+    await captureArabicSurface(tester, boundary, 'manual-resume-replacement');
+    debugPrintSynchronously(
+      'RESUME_OWNER B opened=${native.state.playlist.medias.single.uri.endsWith("ready.y4m")} '
+      'duration=${native.state.duration.inMilliseconds} '
+      'position=${replacementPosition.inMilliseconds} playing=$replacementPlaying '
+      'waiting=$awaiting phase=${playback.currentState.uiPhase.kind.name}',
+    );
+    if (!replacementPlaying) {
+      // The old wait's existing duration deadline is not a workaround.
+      await tester.pump(const Duration(seconds: 9));
+      debugPrintSynchronously(
+        'RESUME_OWNER B after old deadline: position=${native.state.position.inMilliseconds} '
+        'playing=${native.state.playing} phase=${playback.currentState.uiPhase.kind.name}',
+      );
+    }
+    expect(replacementPlaying, isTrue);
+    expect(replacementPosition.inMilliseconds, closeTo(42000, 1700));
+    expect(awaiting, isFalse);
+    expect(playback.hasConfirmedPlaybackFrame, isTrue);
+    expect(playback.currentState.uiPhase.isIdle, isTrue);
+    expect(playback.currentState.errorMessage, isNull);
+    expect(playback.currentState.currentStream?.url, chosenSource.url);
+    expect(playback.currentState.activeEpisodeUrl, episode.url);
+    expect(playback.currentEpisode, episode);
+    expect(tester.element(screenFinder), same(screen));
+    expect(route.isCurrent, isTrue);
+    expect(catalog.sourceRequests, [episode.url]);
+    expect(catalog.extractions, [sourceLinks.automatic, sourceLinks.manual]);
+    expect(scope.read(generalSettingsProvider), same(beforePreferences));
+    expect(settings.sourcePreferenceWrites, isEmpty);
+
+    final pause = find.byType(PlayerPlayPauseButton).hitTestable();
+    expect(pause, findsOneWidget);
+    await tester.tap(pause);
+    await tester.pump();
+    await pumpBackendUntil(() => !native.state.playing);
+    expect(native.state.playing, isFalse);
+    await tester.pump(const Duration(seconds: 9));
+    expect(native.state.playing, isFalse);
+    expect(playback.currentState.currentStream?.url, chosenSource.url);
+    expect(catalog.extractions, [sourceLinks.automatic, sourceLinks.manual]);
+    expect(tester.takeException(), isNull);
+  } finally {
+    if (route.isCurrent) {
+      await tester.tap(find.byType(AppBackButton).hitTestable().first);
+      await tester.pump();
+      await pumpBackendUntil(
+        () => find.byKey(entry).hitTestable().evaluate().isNotEmpty,
+      );
+      await tester.pump(const Duration(milliseconds: 420));
+    }
+  }
+  expect(find.byKey(entry).hitTestable(), findsOneWidget);
+  expect(route.isCurrent, isFalse);
+}
+
 typedef _SilentControls = ({
   _Catalog catalog,
   _Player player,
@@ -836,6 +999,69 @@ void _silentStartupControllerCases(
       },
     );
   }
+
+  testWidgets('a retired resume seek cannot block or release the replacement', (
+    tester,
+  ) async {
+    final (:catalog, :player, :controller, :history, container: _) = fixture();
+    catalogue(catalog);
+    const bookmark = Duration(seconds: 42);
+    history.position = bookmark.inMilliseconds;
+    player.value = player.value.copyWith(duration: const Duration(minutes: 24));
+    final oldSeek = Completer<void>();
+    final newSeek = Completer<void>();
+    player.holdNextSeek = oldSeek;
+    final start = startAutomatic();
+    Future<bool>? choice;
+    try {
+      await tester.pump();
+      expect(player.opened, [paths[0]]);
+      expect(player.seeks, [bookmark]);
+      expect(player.state.playing, isFalse);
+      final originalSession = controller.currentState.sourceSessionId;
+
+      player.holdNextSeek = newSeek;
+      choice = controller.switchToSource(links[1]);
+      await tester.pump();
+      expect(player.opened, [paths[0], paths[1]]);
+      expect(player.seeks, [bookmark, bookmark]);
+      expect(controller.currentState.sourceSessionId, isNot(originalSession));
+      expect(controller.hasConfirmedPlaybackFrame, isFalse);
+
+      // Complete only A's old acknowledgement while B is still held. It
+      // does not mutate the replacement renderer's playhead in the fixture.
+      player.settleSeek = false;
+      oldSeek.complete();
+      await tester.pump();
+      await start;
+      expect(player.state.position, Duration.zero);
+      expect(player.state.playing, isFalse);
+      expect(controller.hasConfirmedPlaybackFrame, isFalse);
+      expect(
+        controller.currentState.uiPhase.kind,
+        PlaybackUiPhaseKind.bufferingInitial,
+      );
+
+      player.settleSeek = true;
+      newSeek.complete();
+      await tester.pump();
+      expect(await choice, isTrue);
+      expect(player.state.playing, isTrue);
+      expect(player.state.position, bookmark);
+      expect(controller.currentState.currentStream?.url, paths[1]);
+      expect(controller.currentState.activeEpisodeUrl, 'episode-1');
+      expect(controller.currentState.uiPhase.isIdle, isTrue);
+      expect(catalog.sourceRequests, ['episode-1']);
+      expect(catalog.extractions, [links[0].url, links[1].url]);
+    } finally {
+      if (!oldSeek.isCompleted) oldSeek.complete();
+      if (!newSeek.isCompleted) newSeek.complete();
+      await tester.pump();
+      await start;
+      if (choice != null) await choice;
+      await tester.pump(const Duration(seconds: 3));
+    }
+  });
 
   testWidgets('a slow automatic open keeps making progress past the deadline', (
     tester,

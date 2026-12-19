@@ -31,6 +31,7 @@ import 'package:animewitcher/features/library/presentation/downloads_screen.dart
 import 'package:animewitcher/features/library/presentation/widgets/completed_download_episode_card.dart';
 import 'package:animewitcher/features/player/presentation/widgets/episode_watch_page.dart';
 import 'package:animewitcher/features/player/presentation/widgets/animewitcher_player_controls.dart';
+import 'package:animewitcher/features/player/presentation/widgets/player_stream_widgets.dart' show PlayerPlayPauseButton;
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/features/player/presentation/player_episode_rows.dart';
 import 'package:animewitcher/features/home/presentation/widgets/continue_watching_card.dart';

@@ -843,6 +843,12 @@ class PlayerController extends Notifier<PlayerState> {
     _openingVideoView = null;
     _cancelBufferOverlayTimers();
     final nextSessionId = ++_sourceSessionSerial;
+    // A replacement may open while the old renderer is still waiting for
+    // duration or seek acknowledgement. It reads its own bookmark; it must
+    // not inherit the previous source's paused startup or in-flight future.
+    _pendingResumeSeekPosition = null;
+    _isApplyingPendingResumeSeek = false;
+    _pendingResumeSeekFuture = null;
     _automaticPreparationSession = null;
     _sourceExtraction = null;
     _replaceAutomaticEpisodeStartup(automaticEpisode);
@@ -3287,9 +3293,6 @@ class PlayerController extends Notifier<PlayerState> {
 
     startup.retrying = true;
     _awaitingEpisodeMedia = true;
-    _pendingResumeSeekPosition = null;
-    _pendingResumeSeekFuture = null;
-    _isApplyingPendingResumeSeek = false;
     // Retire the rejected backend operation. Keep the same episode, offered
     // servers and cursor, but give its replacement a fresh transport ID.
     final session = _beginSourceSession(
@@ -4833,9 +4836,6 @@ class PlayerController extends Notifier<PlayerState> {
     _lastKnownPlaybackDurationMs = 0;
     _recoveryPositionMs = null;
     _lastSavedPosition = Duration.zero;
-    _pendingResumeSeekPosition = null;
-    _isApplyingPendingResumeSeek = false;
-    _pendingResumeSeekFuture = null;
     _resetSkipDuration();
     if (state.skipSegments.isNotEmpty) {
       state = state.copyWith(skipSegments: const []);
