@@ -30,6 +30,7 @@ import 'package:animewitcher/features/settings/presentation/general_settings_pro
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/shared/widgets/anime_catalog_shimmer.dart';
 import 'package:animewitcher/shared/widgets/app_back_button.dart';
+import 'package:animewitcher/shared/widgets/poster_plate.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
@@ -43,7 +44,7 @@ import 'package:visibility_detector/visibility_detector.dart';
 import '../../../support/debug_shots.dart';
 import '../../../support/memory_storage_service.dart';
 import '../../../support/arabic_surface_capture.dart'
-    show loadArabicSurfaceFonts;
+    show captureArabicSurface, loadArabicSurfaceFonts;
 
 const _art = 'https://home152-visual.fixture.invalid';
 const _native = 'com.fares669.animewitcher.native';
@@ -581,6 +582,72 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets('English Home aligns New Chapters with its neighboring shelves', (
+    tester,
+  ) async {
+    final f = _Fixture();
+    await _onlyShow(f, {'recent', 'manga_recent', 'recently_added'});
+    await f.pump(tester, locale: const Locale('en'), settle: false);
+    await _pumpHomeFrames(tester, frames: 14);
+    final shots = debugShotDirectory();
+    try {
+      if (shots != null) {
+        final placeholders = find.descendant(
+          of: find.byKey(_shotBoundary),
+          matching: find.byType(PosterPlate),
+        );
+        // Compare the same ready state, not whichever decode happened to
+        // complete by a fixed wall-clock delay on this runner.
+        for (var n = 0; n < 100 && placeholders.evaluate().isNotEmpty; n++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 25)),
+          );
+          await tester.pump(const Duration(milliseconds: 16));
+        }
+        expect(
+          placeholders,
+          findsNothing,
+          reason: 'Seeded poster art is ready.',
+        );
+        await tester.pump(const Duration(milliseconds: 150));
+      }
+      await captureArabicSurface(tester, _shotBoundary, 'home-new-chapters-en');
+      final titleRight = <double>[];
+      final actionLeft = <double>[];
+      final titleTop = <double>[];
+      for (final label in ['New episodes', 'New chapters', 'Recently added']) {
+        final header = find.byWidgetPredicate(
+          (widget) => widget is HomeSectionHeader && widget.title == label,
+        );
+        final title = find.descendant(of: header, matching: find.text(label));
+        final action = find.descendant(
+          of: header,
+          matching: find.byType(HomeViewAllButton),
+        );
+        titleRight.add(tester.getTopRight(title).dx);
+        titleTop.add(tester.getTopLeft(title).dy);
+        actionLeft.add(tester.getTopLeft(action).dx);
+      }
+      debugPrint('Home title-right=$titleRight action-left=$actionLeft');
+      expect(titleTop[0], lessThan(titleTop[1]));
+      expect(titleTop[1], lessThan(titleTop[2]));
+      expect(titleRight[1], closeTo(titleRight[0], .5));
+      expect(titleRight[1], closeTo(titleRight[2], .5));
+      expect(actionLeft[1], closeTo(actionLeft[0], .5));
+      expect(actionLeft[1], closeTo(actionLeft[2], .5));
+      expect(f.native.mediaRequests, [
+        {'recent', 'recently_added'},
+      ]);
+      expect(f.native.mangaRequests, 1);
+    } finally {
+      if (shots != null) {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump(const Duration(seconds: 11));
+      }
+    }
+    expect(tester.takeException(), isNull);
+  });
 
   for (final (language, title, size) in [
     ('ar', 'الشخصيات الأكثر شعبية', const Size(390, 844)),

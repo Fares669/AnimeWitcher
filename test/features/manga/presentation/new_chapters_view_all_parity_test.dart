@@ -9,6 +9,7 @@ import 'package:animewitcher/core/extensions/base_provider.dart';
 import 'package:animewitcher/core/extensions/extension_manager.dart';
 import 'package:animewitcher/core/extensions/providers/animewitcher_native_provider.dart';
 import 'package:animewitcher/core/providers/device_info_provider.dart';
+import 'package:animewitcher/core/router/app_router.dart';
 import 'package:animewitcher/core/storage/settings_repository.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/core/theme/app_theme.dart';
@@ -16,22 +17,28 @@ import 'package:animewitcher/features/home/presentation/home_screen.dart';
 import 'package:animewitcher/features/home/presentation/widgets/home_section_header.dart';
 import 'package:animewitcher/features/home/presentation/widgets/latest_manga_chapters_section.dart';
 import 'package:animewitcher/features/library/presentation/history_provider.dart';
+import 'package:animewitcher/features/manga/presentation/manga_details_screen.dart';
 import 'package:animewitcher/features/manga/presentation/manga_home_screen.dart';
 import 'package:animewitcher/features/manga/presentation/manga_view_all_screen.dart';
 import 'package:animewitcher/features/settings/presentation/general_settings_provider.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/shared/widgets/anime_catalog_shimmer.dart';
 import 'package:animewitcher/shared/widgets/app_back_button.dart';
+import 'package:animewitcher/shared/widgets/paged_rail.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
 import 'package:visibility_detector/visibility_detector.dart';
 
+import '../../../support/arabic_surface_capture.dart';
 import '../../../support/memory_storage_service.dart';
 
 const _recentIndex = 'fixture_chapters_live';
 const _shelfLimit = 7;
+const _shelfShot = ValueKey<String>('new-chapters-shelf-fixture');
 
 const _fields = <String, Object>{
   'sections': {
@@ -174,6 +181,19 @@ class _Native extends AnimeWitcherNativeProvider {
   Future<Map<String, List<MultimediaItem>>> getHome() async => const {};
 
   @override
+  Future<MultimediaItem> getMangaDetails(String url) async {
+    final id = Uri.parse(url).pathSegments.last;
+    return MultimediaItem(
+      title: _mangaName(int.parse(id.substring(1))),
+      url: url,
+      posterUrl: '',
+      contentType: MultimediaContentType.manga,
+      provider: packageName,
+      syncData: {'mangaId': id},
+    );
+  }
+
+  @override
   Future<ProviderMediaPage> searchMangaPage(
     String query,
     ProviderSearchFilters filters, {
@@ -187,6 +207,15 @@ class _Native extends AnimeWitcherNativeProvider {
     int offset = 0,
     int limit = 10,
   }) async => const ProviderNewsPage(items: [], nextOffset: 0, hasMore: false);
+}
+
+class _Registry extends ExtensionManager {
+  _Registry(this.source);
+
+  final AnimeWitcherProvider source;
+
+  @override
+  List<AnimeWitcherProvider> build() => [source];
 }
 
 class _Guest extends AnimeWitcherAccountController {
@@ -230,23 +259,46 @@ Future<void> _openNewChapters(
   });
   final storage = MemoryStorageService();
   final source = _Native(fixture.dio, storage);
+  final details = <MangaDetailsRouteExtra>[];
+  final router = GoRouter(
+    routes: [
+      GoRoute(
+        path: '/',
+        builder: (_, _) =>
+            mangaTab ? const MangaHomeScreen() : const HomeScreen(),
+      ),
+      GoRoute(
+        path: '/manga-details',
+        pageBuilder: (context, state) {
+          final extra = state.extra! as MangaDetailsRouteExtra;
+          details.add(extra);
+          return MangaDetailsRoute($extra: extra).buildPage(context, state);
+        },
+      ),
+    ],
+  );
+  addTearDown(router.dispose);
   await tester.pumpWidget(
     ProviderScope(
       overrides: [
         storageServiceProvider.overrideWithValue(storage),
-        extensionManagerProvider.overrideWithValue([source]),
+        extensionManagerProvider.overrideWith(() => _Registry(source)),
         activeProviderProvider.overrideWithValue(source),
         animeWitcherAccountControllerProvider.overrideWith(_Guest.new),
         continueWatchingProvider.overrideWith(_EmptyHistory.new),
         mangaHasOwnTabProvider.overrideWithValue(mangaTab),
         deviceProfileProvider.overrideWith((_) async => const DeviceProfile()),
       ],
-      child: MaterialApp(
-        locale: locale,
-        localizationsDelegates: AppLocalizations.localizationsDelegates,
-        supportedLocales: AppLocalizations.supportedLocales,
-        theme: AppTheme.createDarkTheme(null),
-        home: mangaTab ? const MangaHomeScreen() : const HomeScreen(),
+      child: RepaintBoundary(
+        key: _shelfShot,
+        child: MaterialApp.router(
+          routerConfig: router,
+          debugShowCheckedModeBanner: false,
+          locale: locale,
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          theme: AppTheme.createDarkTheme(null),
+        ),
       ),
     ),
   );
@@ -276,14 +328,95 @@ Future<void> _openNewChapters(
   final second = compactChapter('2').hitTestable();
   expect(first, findsOneWidget);
   expect(second, findsOneWidget);
+  final english = locale.languageCode == 'en';
+  final scope = mangaTab ? 'manga' : 'home';
+  final rail = find.descendant(of: shelf, matching: find.byType(PagedRail));
+  final position = tester.widget<PagedRail>(rail).controller!.position;
+  final badge = find.descendant(
+    of: first,
+    matching: find.text(english ? 'Chapter 1' : 'الفصل 1'),
+  );
+  expect(badge, findsOneWidget);
+  expect(
+    tester.renderObject<RenderParagraph>(badge).textDirection,
+    english ? TextDirection.ltr : TextDirection.rtl,
+    reason: 'English chapter captions keep their own natural text direction.',
+  );
+  await captureArabicSurface(
+    tester,
+    _shelfShot,
+    'new-chapters-shelf-$scope-${locale.languageCode}',
+  );
+  final header = find.descendant(
+    of: shelf,
+    matching: find.byType(HomeSectionHeader),
+  );
+  final title = find
+      .descendant(
+        of: header,
+        matching: find.text(english ? 'New chapters' : 'فصول جديدة'),
+      )
+      .hitTestable();
+  final accent = find.descendant(
+    of: header,
+    matching: find.byWidgetPredicate(
+      (widget) =>
+          widget is Container &&
+          widget.constraints?.maxHeight == 3 &&
+          widget.decoration is BoxDecoration,
+    ),
+  );
+  expect(title, findsOneWidget);
+  expect(seeAll.hitTestable(), findsOneWidget);
+  final titleBox = tester.getRect(title);
+  final actionBox = tester.getRect(seeAll);
+  final accentBox = tester.getRect(accent);
+  debugPrint(
+    'New chapters $scope ${locale.languageCode}: axis=${position.axisDirection}, '
+    'title=${titleBox.center.dx}, action=${actionBox.center.dx}, '
+    'accent=${accentBox.right}, first=${tester.getCenter(first).dx}, '
+    'second=${tester.getCenter(second).dx}',
+  );
+  expect(
+    titleBox.left,
+    greaterThan(actionBox.right),
+    reason: 'The heading and its action follow the surrounding RTL shelves.',
+  );
+  expect(accentBox.right, closeTo(titleBox.right, .5));
   expect(
     tester.getCenter(first).dx,
-    locale.languageCode == 'ar'
-        ? greaterThan(tester.getCenter(second).dx)
-        : lessThan(tester.getCenter(second).dx),
-    reason:
-        'The compact row and full catalogue use the same reading direction.',
+    greaterThan(tester.getCenter(second).dx),
+    reason: 'New Chapters starts at the right even in English; do not reverse the data.',
   );
+  expect(position.axisDirection, AxisDirection.left);
+  expect(
+    tester
+        .widget<LatestMangaChaptersSection>(shelf)
+        .items
+        .map((entry) => entry.chapter.id),
+    [for (var index = 1; index <= _shelfLimit; index++) '$index'],
+  );
+
+  await tester.drag(rail, const Offset(155, 0));
+  await tester.pumpAndSettle();
+  final anchor = position.pixels;
+  expect(anchor, greaterThan(0), reason: 'Dragging right reveals older cards.');
+  final actual = second.evaluate().isNotEmpty
+      ? second
+      : compactChapter('3').hitTestable();
+  final expected = tester.widget<LatestMangaChapterCard>(actual).entry;
+  await tester.tap(actual);
+  await tester.pumpAndSettle();
+  expect(find.byType(MangaDetailsScreen), findsOneWidget);
+  expect(details.map((route) => route.item.url).toSet(), {expected.manga.url});
+  expect(details.last.item.syncData?['mangaId'], expected.chapter.mangaId);
+  await tester.binding.handlePopRoute();
+  await tester.pumpAndSettle();
+  expect(find.byType(MangaDetailsScreen), findsNothing);
+  expect(tester.widget<PagedRail>(rail).controller!.position, same(position));
+  expect(position.pixels, closeTo(anchor, .5));
+  expect(fixture.searches, hasLength(1));
+
   await tester.tap(seeAll);
   await tester.pump();
   await tester.pump(const Duration(milliseconds: 400));
@@ -291,6 +424,7 @@ Future<void> _openNewChapters(
 }
 
 void main() {
+  setUpAll(loadArabicSurfaceFonts);
   test(
     'missing New Chapters section does not query another catalogue',
     () async {

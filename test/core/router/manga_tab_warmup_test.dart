@@ -238,11 +238,11 @@ Future<void> _unmount(WidgetTester tester) async {
 }
 
 void main() {
-  for (final (locale, rtl) in [
+  for (final (locale, arabic) in [
     (const Locale('en', 'GB'), false),
     (const Locale('ar', 'EG'), true),
   ]) {
-    testWidgets('Manga dock compact New Chapters follows $locale drags', (
+    testWidgets('Manga dock keeps compact New Chapters right-to-left in $locale', (
       tester,
     ) async {
       final source = await _pumpHome(
@@ -307,34 +307,50 @@ void main() {
         ),
       );
       Rect cardRect(int index) => tester.getRect(card(index));
-      double leading(int index, {required bool rtl}) {
+      double leading(int index) {
         final box = tester.getRect(viewport);
         final poster = cardRect(index);
-        return rtl ? box.right - poster.right : poster.left - box.left;
+        return box.right - poster.right;
       }
 
       expect(card(0).hitTestable(), findsOneWidget);
       expect(card(1).hitTestable(), findsOneWidget);
       expect(cardRect(0).width, closeTo(cardWidth, .5));
-      final head = leading(0, rtl: rtl);
+      final head = leading(0);
       final first = cardRect(0);
       final second = cardRect(1);
-      final physicalGap = rtl
-          ? first.left - second.right
-          : second.left - first.right;
+      final physicalGap = first.left - second.right;
       final direction = Directionality.of(railElement);
-      final axis = scrollHost.position.axisDirection;
-      final initialLabel = find.descendant(
-        of: shelf,
-        matching: find.text(rtl ? 'فصول جديدة' : 'New chapters'),
+      expect(
+        Directionality.of(tester.element(card(0))),
+        arabic ? TextDirection.rtl : TextDirection.ltr,
       );
-      expect(initialLabel.hitTestable(), findsOneWidget);
+      final axis = scrollHost.position.axisDirection;
+      void expectHeader({required bool isArabic}) {
+        final title = find.descendant(
+          of: shelf,
+          matching: find.text(isArabic ? 'فصول جديدة' : 'New chapters'),
+        );
+        final viewAll = find.descendant(
+          of: shelf,
+          matching: find.byType(HomeViewAllButton),
+        );
+        expect(title.hitTestable(), findsOneWidget);
+        expect(viewAll.hitTestable(), findsOneWidget);
+        final titleBox = tester.getRect(title);
+        final actionBox = tester.getRect(viewAll);
+        // Long test-font labels may fill the available column. Touching
+        // layout bounds still leave the action's own built-in padding.
+        expect(titleBox.center.dx, greaterThan(actionBox.center.dx));
+        expect(titleBox.left, greaterThanOrEqualTo(actionBox.right - .5));
+      }
+
+      expectHeader(isArabic: arabic);
 
       final drag = await tester.startGesture(tester.getCenter(viewport));
-      final sign = rtl ? 1.0 : -1.0;
-      await drag.moveBy(Offset(sign * 24, 0));
+      await drag.moveBy(const Offset(24, 0));
       await tester.pump();
-      await drag.moveBy(Offset(sign * stride, 0));
+      await drag.moveBy(Offset(stride, 0));
       await tester.pump(const Duration(milliseconds: 350));
       await drag.up();
       await tester.pumpAndSettle();
@@ -344,29 +360,21 @@ void main() {
           'x=${first.center.dx},${second.center.dx} head=$head gap=$physicalGap '
           'drag-offset=$offset stride=$stride reads=${source.latestCalls}/${source.popularCalls}';
       debugPrint('MANGA_COMPACT_DIRECTION $witness');
-      expect(
-        direction,
-        rtl ? TextDirection.rtl : TextDirection.ltr,
-        reason: witness,
-      );
-      expect(
-        axis,
-        rtl ? AxisDirection.left : AxisDirection.right,
-        reason: witness,
-      );
+      expect(direction, TextDirection.rtl, reason: witness);
+      expect(axis, AxisDirection.left, reason: witness);
       expect(head, closeTo(inset, .5), reason: witness);
       expect(physicalGap, closeTo(gap, .5), reason: witness);
       expect(offset, greaterThan(0), reason: witness);
       final selected = (offset / stride).round();
       expect(selected, inExclusiveRange(0, original.length - 1));
       expect(offset, closeTo(selected * stride, .5), reason: witness);
-      expect(leading(selected, rtl: rtl), closeTo(inset, .5));
+      expect(leading(selected), closeTo(inset, .5));
       expect((source.latestCalls, source.popularCalls), (1, 1));
 
       // Keep the same dock route, catalogue snapshot and offset as the
       // platform locale flips while a scrolled chapter is visible.
       tester.platformDispatcher.localesTestValue = [
-        rtl ? const Locale('en', 'GB') : const Locale('ar', 'EG'),
+        arabic ? const Locale('en', 'GB') : const Locale('ar', 'EG'),
       ];
       await tester.pumpAndSettle();
       expect(tester.state(screen), same(screenState));
@@ -376,8 +384,14 @@ void main() {
       expect(tester.widget<PagedRail>(rail).controller, same(controller));
       expect(controller.offset, closeTo(offset, .5));
       expect(entries(), same(original));
+      expectHeader(isArabic: !arabic);
       expect(card(selected).hitTestable(), findsOneWidget);
-      expect(leading(selected, rtl: !rtl), closeTo(inset, .5));
+      expect(leading(selected), closeTo(inset, .5));
+      expect(scrollHost.position.axisDirection, AxisDirection.left);
+      expect(
+        Directionality.of(tester.element(card(selected))),
+        arabic ? TextDirection.ltr : TextDirection.rtl,
+      );
       expect(
         tester.widget<LatestMangaChapterCard>(card(selected)).entry,
         same(original[selected]),
@@ -389,7 +403,7 @@ void main() {
       final box = tester.getRect(viewport);
       final last = cardRect(original.length - 1);
       expect(card(original.length - 1).hitTestable(), findsOneWidget);
-      final tail = rtl ? box.right - last.right : last.left - box.left;
+      final tail = last.left - box.left;
       expect(tail, closeTo(inset, .5));
       expect((source.latestCalls, source.popularCalls), (1, 1));
       expect(tester.takeException(), isNull);
