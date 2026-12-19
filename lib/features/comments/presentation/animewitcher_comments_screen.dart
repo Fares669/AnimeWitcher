@@ -21,6 +21,7 @@ import 'package:animewitcher/core/account/firestore_rest_client.dart';
 import 'animewitcher_replies_screen.dart';
 import 'widgets/animewitcher_comment_author_header.dart';
 import 'widgets/animewitcher_comment_sort_control.dart';
+import 'widgets/comment_empty_body.dart';
 import 'widgets/comment_initial_load_error.dart';
 import 'widgets/comment_list_skeleton.dart';
 import 'widgets/comment_context_tag.dart';
@@ -571,25 +572,11 @@ class _AnimeWitcherCommentsScreenState
       );
     }
     if (pager.items.isEmpty) {
-      return MouseDragRefreshIndicator(
+      return buildCommentEmptyBody(
+        context,
+        topInset: topInset,
+        message: _emptyListText(),
         onRefresh: reloadThread,
-        child: ListView(
-          physics: const AlwaysScrollableScrollPhysics(),
-          padding: EdgeInsets.only(top: topInset),
-          children: [
-            SizedBox(height: MediaQuery.sizeOf(context).height * 0.25),
-            Padding(
-              padding: const EdgeInsets.all(24),
-              child: Text(
-                _emptyListText(),
-                textAlign: TextAlign.center,
-                style: Theme.of(context).textTheme.bodyLarge?.copyWith(
-                  color: Theme.of(context).colorScheme.onSurfaceVariant,
-                ),
-              ),
-            ),
-          ],
-        ),
       );
     }
 

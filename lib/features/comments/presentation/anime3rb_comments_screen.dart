@@ -17,6 +17,7 @@ import '../../../shared/widgets/animated_sort_menu_button.dart';
 import '../../../shared/widgets/app_page_header.dart';
 import '../../../shared/widgets/apple_liquid_glass.dart';
 import 'widgets/animewitcher_comment_sort_control.dart';
+import 'widgets/comment_empty_body.dart';
 import 'widgets/comment_initial_load_error.dart';
 import 'widgets/comment_list_skeleton.dart';
 import '../../../shared/widgets/loading_indicator.dart';
@@ -709,29 +710,15 @@ class _Anime3rbCommentsScreenState
       );
     }
     if (_comments.isEmpty) {
-      return MouseDragRefreshIndicator(
-        onRefresh: _loadInitial,
-        child: ListView(
-          physics: const AlwaysScrollableScrollPhysics(),
-          padding: EdgeInsets.only(top: topInset),
-          children: [
-            SizedBox(height: MediaQuery.sizeOf(context).height * 0.25),
-            Padding(
-              padding: const EdgeInsets.all(24),
-              child: Text(
-                appText(
-                  context,
-                  english: 'No published comments yet.',
-                  arabic: 'لا توجد تعليقات منشورة بعد.',
-                ),
-                textAlign: TextAlign.center,
-                style: Theme.of(context).textTheme.bodyLarge?.copyWith(
-                  color: Theme.of(context).colorScheme.onSurfaceVariant,
-                ),
-              ),
-            ),
-          ],
+      return buildCommentEmptyBody(
+        context,
+        topInset: topInset,
+        message: appText(
+          context,
+          english: 'No published comments yet.',
+          arabic: 'لا توجد تعليقات منشورة بعد.',
         ),
+        onRefresh: _loadInitial,
       );
     }
 
