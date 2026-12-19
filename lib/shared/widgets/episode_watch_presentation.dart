@@ -1,3 +1,5 @@
+import 'package:flutter/material.dart';
+
 import '../../core/domain/entity/multimedia_item.dart';
 import '../../core/storage/history_repository.dart';
 import '../../l10n/generated/app_localizations.dart';
@@ -9,6 +11,49 @@ typedef EpisodeWatchPresentation = ({
 });
 
 const noEpisodeWatch = (isWatched: false, progress: 0.0, statusBadge: null);
+
+/// Paints a positive watch-progress value at the foot of the artwork.
+Positioned buildEpisodeWatchProgressOverlay(
+  BuildContext context,
+  double progress,
+) => Positioned(
+  left: 0,
+  right: 0,
+  bottom: 0,
+  child: LinearProgressIndicator(
+    value: progress,
+    minHeight: 3,
+    backgroundColor: Colors.black26,
+    valueColor: AlwaysStoppedAnimation<Color>(
+      Theme.of(context).colorScheme.primary,
+    ),
+  ),
+);
+
+/// Paints a resolved watch badge at the physical top-left of the artwork.
+Positioned buildEpisodeWatchBadgeOverlay(
+  BuildContext context,
+  String statusBadge,
+) => Positioned(
+  top: 8,
+  left: 8,
+  child: Container(
+    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+    decoration: BoxDecoration(
+      color: Theme.of(context).colorScheme.primary.withValues(alpha: 0.9),
+      borderRadius: BorderRadius.circular(4),
+    ),
+    child: Text(
+      statusBadge,
+      style: const TextStyle(
+        color: Colors.white,
+        fontSize: 9,
+        fontWeight: FontWeight.bold,
+        letterSpacing: 0.5,
+      ),
+    ),
+  ),
+);
 
 extension EpisodeWatchProjection on Episode {
   ({double progress, int duration}) historyProgress(
