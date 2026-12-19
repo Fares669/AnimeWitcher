@@ -128,12 +128,7 @@ class LibraryShelfNetworkError extends ConsumerWidget {
 
 /// Opens [item] on its own details page, anime or manga.
 void openLibraryItem(BuildContext context, MultimediaItem item) {
-  if (item.contentType == MultimediaContentType.manga) {
-    MangaDetailsRoute($extra: MangaDetailsRouteExtra(item: item))
-        .push<void>(context);
-    return;
-  }
-  item.openDetails(context);
+  item.openCatalogDetails(context);
 }
 
 /// The library's poster grid. [labels], when given, names the list each

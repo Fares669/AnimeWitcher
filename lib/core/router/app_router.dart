@@ -267,6 +267,13 @@ class MangaDetailsRouteExtra extends _CardExtra {
 /// Opening a title's details page — the one way every card, rail and
 /// list does it, so the route's construction lives in a single place.
 extension OpenDetailsRoute on MultimediaItem {
+  /// Opens mixed catalog cards through their existing typed Details route.
+  Future<void> openCatalogDetails(BuildContext context) =>
+      contentType == MultimediaContentType.manga
+      ? MangaDetailsRoute($extra: MangaDetailsRouteExtra(item: this))
+            .push<void>(context)
+      : openDetails(context);
+
   Future<void> openDetails(BuildContext context, {bool autoPlay = false}) {
     final watch = switch (provider) {
       WitanimeProvider.id

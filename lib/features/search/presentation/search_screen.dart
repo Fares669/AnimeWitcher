@@ -1021,12 +1021,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                     firstItemFocusNode: _firstSuggestionFocusNode,
                     loading: suggestions.isLoading,
                     failure: _mediaFailure(suggestions),
-                    onOpen: (item) =>
-                        item.contentType == MultimediaContentType.manga
-                        ? MangaDetailsRoute(
-                            $extra: MangaDetailsRouteExtra(item: item),
-                          ).push<void>(context)
-                        : item.openDetails(context),
+                    onOpen: (item) => item.openCatalogDetails(context),
                     onSeeAll: () => _submitPreview(suggestions),
                   ),
                 ),
@@ -1773,10 +1768,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
       ),
       loading: suggestionState.isLoading,
       firstFocusNode: _firstSuggestionFocusNode,
-      onOpen: (item) => item.contentType == MultimediaContentType.manga
-          ? MangaDetailsRoute($extra: MangaDetailsRouteExtra(item: item))
-                .push<void>(context)
-          : item.openDetails(context),
+      onOpen: (item) => item.openCatalogDetails(context),
       onSeeAll: () => _submitSearch(_controller.text),
       onClose: _dismissDraftSuggestions,
     );

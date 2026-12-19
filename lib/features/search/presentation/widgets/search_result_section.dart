@@ -142,12 +142,7 @@ class _SearchResultSectionState extends ConsumerState<SearchResultSection> {
       compact: compact,
       focusNode: entryFocus,
       onTap: () {
-        if (item.contentType == MultimediaContentType.manga) {
-          MangaDetailsRoute($extra: MangaDetailsRouteExtra(item: item))
-              .push<void>(context);
-          return;
-        }
-        item.openDetails(context);
+        item.openCatalogDetails(context);
       },
     );
   }
