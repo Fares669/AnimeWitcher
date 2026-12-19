@@ -14,6 +14,7 @@ import '../../../../shared/widgets/card_flight.dart';
 import '../../../../shared/widgets/fallback_poster_image.dart';
 import '../../../../shared/widgets/poster_plate.dart';
 import '../search_text_direction.dart';
+import 'search_preview_metadata.dart';
 
 /// Which results the tabs above them show.
 enum _ResultKind { all, series, movies, animation, manga, characters }
@@ -713,27 +714,6 @@ Size? _previewCoverSize(BuildContext context, double width) {
   return Size(width, width * 1.45) * (dpr * 1.25);
 }
 
-/// "Series • 2002 • ★ 8.4".
-String _metaLine(BuildContext context, MultimediaItem item) {
-  final parts = <String>[
-    switch (item.contentType) {
-      MultimediaContentType.movie => appText(
-        context,
-        english: 'Movie',
-        arabic: 'فيلم',
-      ),
-      MultimediaContentType.manga => appText(
-        context,
-        english: 'Manga',
-        arabic: 'مانجا',
-      ),
-      _ => appText(context, english: 'Series', arabic: 'مسلسل'),
-    },
-    if (item.year != null && item.year! > 0) '${item.year}',
-  ];
-  return parts.join('  •  ');
-}
-
 class _Score extends StatelessWidget {
   const _Score({required this.item});
 
@@ -845,7 +825,7 @@ class _TopMatch extends StatelessWidget {
                       child: Wrap(
                         crossAxisAlignment: WrapCrossAlignment.center,
                         children: [
-                          Text(_metaLine(context, item)),
+                          Text(searchPreviewMetadataLabel(context, item)),
                           _Score(item: item),
                         ],
                       ),
@@ -960,7 +940,11 @@ class _RelatedSearchRail extends StatelessWidget {
         titleStyle,
         searchTextDirection(name, fallback: direction),
       );
-      final meta = measure(_metaLine(context, item), metaStyle, direction);
+      final meta = measure(
+        searchPreviewMetadataLabel(context, item),
+        metaStyle,
+        direction,
+      );
       requiredCaptions = math.max(requiredCaptions, title + meta);
     }
     painter.dispose();
@@ -1010,7 +994,7 @@ class _RelatedPoster extends StatelessWidget {
               style: _RelatedSearchRail._titleStyle,
             ),
             Text(
-              _metaLine(context, item),
+              searchPreviewMetadataLabel(context, item),
               maxLines: captionLines,
               overflow: captionLines > 1 ? TextOverflow.ellipsis : null,
               style: _RelatedSearchRail._metaStyle.copyWith(
@@ -1088,7 +1072,7 @@ class _Section extends StatelessWidget {
                             child: Wrap(
                               crossAxisAlignment: WrapCrossAlignment.center,
                               children: [
-                                Text(_metaLine(context, item)),
+                                Text(searchPreviewMetadataLabel(context, item)),
                                 _Score(item: item),
                               ],
                             ),

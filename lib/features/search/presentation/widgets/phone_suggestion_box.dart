@@ -8,6 +8,7 @@ import '../../../../core/utils/localized_text.dart';
 import '../../../../shared/widgets/fallback_poster_image.dart';
 import '../../../../shared/widgets/poster_plate.dart';
 import '../search_text_direction.dart';
+import 'search_preview_metadata.dart';
 
 /// On a phone, the box under the search field while it is typed in: the
 /// first few results as compact rows, and a last row that runs the full
@@ -298,20 +299,7 @@ class _PhoneSuggestionRow extends StatelessWidget {
     // that distinguishes two suggestions. Keep normal rows compact, and
     // bound long titles so they don't crowd out the surrounding preview.
     final titleLines = titleScale >= 2.4 ? 3 : (titleScale >= 1.6 ? 2 : 1);
-    final kind = switch (item.contentType) {
-      MultimediaContentType.movie => appText(
-        context,
-        english: 'Movie',
-        arabic: 'فيلم',
-      ),
-      MultimediaContentType.manga => appText(
-        context,
-        english: 'Manga',
-        arabic: 'مانجا',
-      ),
-      _ => appText(context, english: 'Series', arabic: 'مسلسل'),
-    };
-    final year = item.year;
+    final metadata = searchPreviewMetadataLabel(context, item);
     return InkWell(
       key: ValueKey<String>('phone-suggestion-${item.url}'),
       focusNode: focusNode,
@@ -355,7 +343,7 @@ class _PhoneSuggestionRow extends StatelessWidget {
                   ),
                   const SizedBox(height: 2),
                   Text(
-                    year != null && year > 0 ? '$kind  •  $year' : kind,
+                    metadata,
                     style: TextStyle(
                       fontSize: 12,
                       color: colors.onSurfaceVariant,
