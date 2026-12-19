@@ -120,7 +120,10 @@ class _RailItem extends StatelessWidget {
       selected: selected,
       label: label,
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+        // A desktop caption can use 64dp without widening the rail.
+        padding: ResponsiveBreakpoints.isDesktopPlatform()
+            ? const EdgeInsets.symmetric(horizontal: 6, vertical: 4)
+            : const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
         child: Material(
           color: Colors.transparent,
           child: InkWell(

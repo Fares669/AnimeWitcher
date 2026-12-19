@@ -405,6 +405,80 @@ void main() {
 
           final rail = find.byType(AppSideRail);
           final railElement = tester.element(rail);
+
+          final l10nRail = AppLocalizations.of(railElement)!;
+          final clippedRailLabels = <String>[];
+          void checkRail(String stage, TaskbarDestination selected) {
+            expect(tester.getSize(rail).width, 76);
+            final railOrigin = tester.getTopLeft(rail);
+            for (final destination in [
+              TaskbarDestination.home,
+              TaskbarDestination.search,
+              TaskbarDestination.library,
+              TaskbarDestination.downloads,
+            ]) {
+              final name = destination.label(l10nRail);
+              final label = find.descendant(
+                of: rail,
+                matching: find.text(name),
+              );
+              final textWidget = tester.widget<Text>(label);
+              final paragraph = tester.renderObject<RenderParagraph>(label);
+              final natural = TextPainter(
+                text: paragraph.text,
+                textDirection: paragraph.textDirection,
+                textScaler: paragraph.textScaler,
+                maxLines: 1,
+              )..layout();
+              debugPrint(
+                'C46 $language $stage ${destination.id} '
+                'selected=${destination == selected} '
+                'advance=${natural.width.toStringAsFixed(2)} '
+                'slot=${paragraph.size.width.toStringAsFixed(2)} '
+                'ellipsized=${paragraph.didExceedMaxLines}',
+              );
+              natural.dispose();
+              if (paragraph.didExceedMaxLines) {
+                clippedRailLabels.add('$stage: $name');
+              }
+              expect(textWidget.style?.fontSize, 11);
+              expect(textWidget.maxLines, 1);
+              expect(paragraph.textScaler.scale(11), 11);
+              final icon = find
+                  .descendant(
+                    of: rail,
+                    matching: find.byIcon(
+                      destination == selected
+                          ? destination.selectedIcon
+                          : destination.icon,
+                    ),
+                  )
+                  .hitTestable();
+              expect(icon, findsOneWidget);
+              expect(tester.widget<Icon>(icon).size, 22);
+              expect(tester.getSize(icon), const Size(48, 30));
+              expect(
+                tester.getCenter(icon).dx - railOrigin.dx,
+                closeTo(38, .1),
+              );
+              final announcement = find.descendant(
+                of: rail,
+                matching: find.byWidgetPredicate(
+                  (widget) =>
+                      widget is Semantics &&
+                      widget.properties.label == name &&
+                      widget.properties.button == true,
+                ),
+              );
+              expect(announcement, findsOneWidget);
+              expect(
+                tester.widget<Semantics>(announcement).properties.selected,
+                destination == selected,
+              );
+            }
+          }
+
+          checkRail('wide-home', TaskbarDestination.home);
           await tester.tap(
             find
                 .descendant(
@@ -491,6 +565,7 @@ void main() {
             surface,
             'downloads-$language-wide',
           );
+          checkRail('wide-downloads', TaskbarDestination.downloads);
 
           queue.publishUnrelatedProgress();
           await _pumpNavigation(tester);
@@ -513,6 +588,7 @@ void main() {
             surface,
             'downloads-$language-split',
           );
+          checkRail('split-downloads', TaskbarDestination.downloads);
 
           expect(selectedTab(), 1, reason: 'A resize must not reopen Active');
           expect(tester.state(downloads), same(tabState));
@@ -539,6 +615,11 @@ void main() {
           expect(episode.hitTestable(), findsOneWidget);
           expect(position.pixels, closeTo(offset, 1));
           expect(queue.builds, 1);
+          expect(
+            clippedRailLabels,
+            isEmpty,
+            reason: 'Primary navigation names fit at ordinary text size.',
+          );
           expect(tester.takeException(), isNull);
           await tester.pumpWidget(const SizedBox.shrink());
           await tester.pump();
