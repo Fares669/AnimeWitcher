@@ -14,6 +14,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'package:animewitcher/core/account/account_providers.dart';
 import 'package:animewitcher/core/account/animewitcher_account_models.dart';
+import 'package:animewitcher/core/account/animewitcher_account_service.dart';
 import 'package:animewitcher/core/account/animewitcher_comment_models.dart';
 import 'package:animewitcher/core/account/firestore_rest_client.dart';
 
@@ -40,6 +41,18 @@ class AnimeWitcherCommentsScreen extends ConsumerStatefulWidget {
   ConsumerState<AnimeWitcherCommentsScreen> createState() =>
       _AnimeWitcherCommentsScreenState();
 }
+
+typedef _CommentPublishOwner = ({
+  AnimeWitcherAccountService service,
+  Object? session,
+  String collectionPath,
+});
+
+typedef _CommentPublishFailure = ({
+  _CommentPublishOwner owner,
+  Object error,
+  bool previousDraft,
+});
 
 class _AnimeWitcherCommentsScreenState
     extends CommentThreadState<AnimeWitcherCommentsScreen> {
@@ -132,6 +145,7 @@ class _AnimeWitcherCommentsScreenState
   final Set<String> _pendingCommentActions = <String>{};
   bool _spoiler = false;
   bool _publishing = false;
+  _CommentPublishFailure? _publishFailure;
 
   @override
   void initState() {
@@ -161,6 +175,15 @@ class _AnimeWitcherCommentsScreenState
         );
   }
 
+  _CommentPublishOwner _publishOwner() {
+    final service = ref.read(animeWitcherAccountServiceProvider);
+    return (
+      service: service,
+      session: service.animeLibrarySessionIdentity,
+      collectionPath: widget.target.collectionPath,
+    );
+  }
+
   Future<void> _publish() async {
     if (_publishing) return;
     final draft = _commentController.text;
@@ -168,29 +191,46 @@ class _AnimeWitcherCommentsScreenState
     final text = draft.trim();
     if (text.isEmpty) return;
 
-    setState(() => _publishing = true);
+    final target = widget.target;
+    final owner = _publishOwner();
+    final route = ModalRoute.of(context);
+    // Replies can cover this still-live draft. A committed Back or account
+    // change retires its UI effects, even before the old widget is disposed.
+    bool ownsResult() =>
+        mounted && route?.isActive != false && owner == _publishOwner();
+    bool sameDraft() => _commentController.text == draft && _spoiler == spoiler;
+    setState(() {
+      _publishing = true;
+      _publishFailure = null;
+    });
     try {
-      await ref
-          .read(animeWitcherAccountServiceProvider)
-          .publishComment(
-            widget.target,
-            text,
-            spoiler: _isReviews ? false : spoiler,
-          );
-      if (!mounted) return;
+      await owner.service.publishComment(
+        target,
+        text,
+        spoiler: target.isReviews ? false : spoiler,
+      );
+      if (!ownsResult()) return;
       // The composer remains editable during a slow post. Only clear the
       // payload that actually finished, never the viewer's next draft.
-      if (_commentController.text == draft && _spoiler == spoiler) {
+      if (sameDraft()) {
         _commentController.clear();
         setState(() => _spoiler = false);
       }
-      showCommentMessage(_publishedMessage());
+      if (route?.isCurrent != false) showCommentMessage(_publishedMessage());
       await reloadThread();
     } catch (error) {
-      if (!mounted) return;
-      showCommentMessage(_commentErrorText(context, error), isError: true);
+      if (!ownsResult()) return;
+      setState(() {
+        _publishFailure = (
+          owner: owner,
+          error: error,
+          previousDraft: !sameDraft(),
+        );
+      });
     } finally {
-      if (mounted) setState(() => _publishing = false);
+      if (mounted && route?.isActive != false) {
+        setState(() => _publishing = false);
+      }
     }
   }
 
@@ -707,8 +747,45 @@ class _AnimeWitcherCommentsScreenState
     );
   }
 
+  String _publishFailureText(_CommentPublishFailure failure) {
+    if (failure.previousDraft) {
+      return _isReviews
+          ? appText(
+              context,
+              english: 'Previous review not sent.',
+              arabic: 'لم تُرسل المراجعة السابقة.',
+            )
+          : appText(
+              context,
+              english: 'Previous comment not sent.',
+              arabic: 'لم يُرسل التعليق السابق.',
+            );
+    }
+    final error = failure.error;
+    if (error is AnimeWitcherAccountException) {
+      return _commentErrorText(context, error);
+    }
+    return _isReviews
+        ? appText(
+            context,
+            english: 'Review not sent. Try again.',
+            arabic: 'لم تُرسل المراجعة. حاول مرة أخرى.',
+          )
+        : appText(
+            context,
+            english: 'Comment not sent. Try again.',
+            arabic: 'لم يُرسل التعليق. حاول مرة أخرى.',
+          );
+  }
+
   Widget _buildComposer(BuildContext context, bool isSignedIn) {
-    final colors = Theme.of(context).colorScheme;
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final failure = _publishFailure;
+    final notice =
+        isSignedIn && failure != null && failure.owner == _publishOwner()
+        ? _publishFailureText(failure)
+        : null;
     return SafeArea(
       top: false,
       child: Container(
@@ -719,13 +796,35 @@ class _AnimeWitcherCommentsScreenState
           ),
         ),
         padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
-        child: isSignedIn
-            ? Row(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (notice != null)
+              Padding(
+                padding: const EdgeInsetsDirectional.fromSTEB(12, 0, 12, 4),
+                child: Semantics(
+                  liveRegion: true,
+                  child: Text(
+                    notice,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: colors.error,
+                    ),
+                  ),
+                ),
+              ),
+            if (isSignedIn)
+              Row(
                 crossAxisAlignment: CrossAxisAlignment.end,
                 children: [
                   Expanded(
                     child: TextField(
                       controller: _commentController,
+                      onChanged: (_) {
+                        if (_publishFailure != null) {
+                          setState(() => _publishFailure = null);
+                        }
+                      },
                       minLines: 1,
                       maxLines: 4,
                       maxLength: 500,
@@ -763,7 +862,10 @@ class _AnimeWitcherCommentsScreenState
                         english: 'Contains spoilers',
                         arabic: 'يحتوي على حرق',
                       ),
-                      onPressed: () => setState(() => _spoiler = !_spoiler),
+                      onPressed: () => setState(() {
+                        _spoiler = !_spoiler;
+                        _publishFailure = null;
+                      }),
                       icon: Semantics(
                         toggled: _spoiler,
                         child: Icon(
@@ -787,7 +889,8 @@ class _AnimeWitcherCommentsScreenState
                   ),
                 ],
               )
-            : Padding(
+            else
+              Padding(
                 padding: const EdgeInsets.symmetric(vertical: 10),
                 child: Row(
                   mainAxisAlignment: MainAxisAlignment.center,
@@ -809,6 +912,8 @@ class _AnimeWitcherCommentsScreenState
                   ],
                 ),
               ),
+          ],
+        ),
       ),
     );
   }

@@ -2,15 +2,20 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:animewitcher/core/account/account_providers.dart';
+import 'package:animewitcher/core/account/animewitcher_account_models.dart';
 import 'package:animewitcher/core/account/animewitcher_account_service.dart';
+import 'package:animewitcher/core/account/animewitcher_comment_models.dart';
 import 'package:animewitcher/core/account/animewitcher_episode_rating.dart';
+import 'package:animewitcher/core/account/firestore_rest_client.dart';
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/services/notification_service.dart';
 import 'package:animewitcher/core/storage/secure_token_storage.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/core/theme/app_theme.dart';
 import 'package:animewitcher/core/utils/artwork_quality.dart';
+import 'package:animewitcher/core/widgets/m3_toast_overlay.dart';
 import 'package:animewitcher/features/comments/presentation/animewitcher_comments_screen.dart';
+import 'package:animewitcher/features/comments/presentation/animewitcher_replies_screen.dart';
 import 'package:animewitcher/features/details/presentation/details_controller.dart';
 import 'package:animewitcher/features/details/presentation/download_launcher.dart';
 import 'package:animewitcher/features/details/presentation/downloaded_file_provider.dart';
@@ -21,6 +26,7 @@ import 'package:animewitcher/features/player/presentation/widgets/episode_rating
 import 'package:animewitcher/features/player/presentation/widgets/episode_startup_artwork.dart';
 import 'package:animewitcher/features/player/presentation/widgets/episode_watch_page.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
+import 'package:animewitcher/shared/widgets/app_back_button.dart';
 import 'package:animewitcher/shared/widgets/card_flight.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:dio/dio.dart';
@@ -293,7 +299,386 @@ Future<ProviderContainer> _showRatingPage(
   return ProviderScope.containerOf(tester.element(find.byKey(_shot)));
 }
 
+const _postEpisodePath = 'anime_list/series/episodes/ep7/comments';
+const _postCapture = ValueKey('watch-comments-send-capture');
+const _postPlayer = ValueKey('watch-comments-fixture-video');
+
+final class _CommentPostAccount extends _RatingAccount {
+  _CommentPostAccount(super.store, {required this.english});
+
+  final bool english;
+  final posts = <({String path, String owner, String text, bool spoiler})>[];
+  final completions = <Completer<void>>[];
+  final commentsReads = <String>[];
+  final repliesReads = <String>[];
+
+  late final parent = AnimeWitcherComment(
+    id: 'existing',
+    path: '$_postEpisodePath/existing',
+    text: english ? 'That station looks familiar.' : 'هذه المحطة تبدو مألوفة.',
+    userId: 'other-viewer',
+    userName: english ? 'Nour' : 'نور',
+    likes: 3,
+    replies: 1,
+    spoiler: false,
+    date: DateTime(2020),
+  );
+
+  late final reply = AnimeWitcherComment(
+    id: 'answer',
+    path: '${parent.path}/replies/answer',
+    text: english ? 'We saw it in episode six.' : 'شاهدناها في الحلقة السادسة.',
+    userId: 'answer-viewer',
+    userName: english ? 'Rami' : 'رامي',
+    likes: 2,
+    replies: 0,
+    spoiler: false,
+    date: DateTime(2020),
+  );
+
+  @override
+  bool get isSignedIn => true;
+
+  @override
+  AnimeWitcherAccountSnapshot get snapshot => const AnimeWitcherAccountSnapshot(
+    profile: AnimeWitcherProfile(
+      documentId: 'fixture-viewer',
+      uid: 'fixture-user',
+      signInMethod: AnimeWitcherSignInMethod.email,
+      userName: 'Fixture Viewer',
+    ),
+  );
+
+  @override
+  Future<AnimeWitcherCommentPage> loadComments(
+    AnimeWitcherCommentTarget target, {
+    AnimeWitcherCommentSort sort = AnimeWitcherCommentSort.newest,
+    FirestoreDocument? cursor,
+    int limit = 20,
+  }) async {
+    commentsReads.add(target.collectionPath);
+    return AnimeWitcherCommentPage(
+      items: [parent],
+      hasMore: false,
+      cursor: null,
+    );
+  }
+
+  @override
+  Future<AnimeWitcherCommentPage> loadReplies(
+    AnimeWitcherComment parentComment, {
+    AnimeWitcherCommentSort sort = AnimeWitcherCommentSort.oldest,
+    FirestoreDocument? cursor,
+    int limit = 20,
+  }) async {
+    repliesReads.add(parentComment.path);
+    return AnimeWitcherCommentPage(
+      items: [reply],
+      hasMore: false,
+      cursor: null,
+    );
+  }
+
+  @override
+  Future<void> publishComment(
+    AnimeWitcherCommentTarget target,
+    String rawComment, {
+    bool spoiler = false,
+  }) {
+    posts.add((
+      path: target.collectionPath,
+      owner: snapshot.profile!.documentId,
+      text: rawComment,
+      spoiler: spoiler,
+    ));
+    final pending = Completer<void>();
+    completions.add(pending);
+    return pending.future;
+  }
+}
+
+final class _CommentPostAccountController
+    extends AnimeWitcherAccountController {
+  @override
+  Future<AnimeWitcherAccountSnapshot> build() async =>
+      ref.read(animeWitcherAccountServiceProvider).snapshot;
+}
+
 void main() {
+  for (final (language, english) in [('ar', false), ('en', true)]) {
+    testWidgets('Episode comment send failure stays with its draft ($language)', (
+      tester,
+    ) async {
+      tester.view
+        ..devicePixelRatio = 1
+        ..physicalSize = const Size(390, 844);
+      addTearDown(tester.view.reset);
+      await tester.runAsync(loadArabicSurfaceFonts);
+      final storage = _Storage();
+      final account = _CommentPostAccount(storage, english: english);
+      final notifications = NotificationService();
+      addTearDown(notifications.dispose);
+      final episode = Episode(
+        episode: 7,
+        season: 2,
+        name: english ? 'The Night Station' : 'محطة الليل',
+        url: 'series|ep7',
+      );
+      final item = MultimediaItem(
+        title: english ? 'City of Stars' : 'مدينة النجوم',
+        url: 'https://animewitcher.com/watch/series',
+        provider: 'AnimeWitcher',
+        posterUrl: '',
+        episodes: [episode],
+      );
+      var plays = 0;
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            storageServiceProvider.overrideWithValue(storage),
+            animeWitcherAccountServiceProvider.overrideWithValue(account),
+            animeWitcherAccountControllerProvider.overrideWith(
+              _CommentPostAccountController.new,
+            ),
+            downloadsProvider.overrideWith(_Downloads.new),
+            downloadedFilesProvider.overrideWith(_Files.new),
+            watchHistoryProvider.overrideWith(_History.new),
+            downloadLauncherProvider.overrideWith(_DownloadLauncher.new),
+            notificationServiceProvider.overrideWithValue(notifications),
+          ],
+          child: RepaintBoundary(
+            key: _postCapture,
+            child: MaterialApp(
+              debugShowCheckedModeBanner: false,
+              theme: AppTheme.createPaletteTheme(AppTheme.oceanPalette),
+              locale: Locale(language),
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              builder: (_, child) => M3ToastOverlay(child: child!),
+              home: EpisodeWatchPage(
+                item: item,
+                episodes: [episode],
+                current: episode,
+                expanded: false,
+                onPlay: (_) => plays++,
+                player: const ColoredBox(key: _postPlayer, color: Colors.black),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final player = tester.element(find.byKey(_postPlayer));
+      final comments = find.byType(AnimeWitcherCommentsScreen);
+      final replies = find.byType(AnimeWitcherRepliesScreen);
+      final commentsButton = find.descendant(
+        of: find.byKey(const ValueKey('watch-episode-heading')),
+        matching: find.byTooltip(
+          english ? 'Episode comments' : 'تعليقات الحلقة',
+        ),
+      );
+      Finder within(Finder page, Finder child) =>
+          find.descendant(of: page, matching: child).hitTestable();
+      Future<void> back(Finder page) async {
+        final button = within(page, find.byType(AppBackButton));
+        expect(button, findsOneWidget);
+        await tester.tap(button);
+        await tester.pumpAndSettle();
+      }
+
+      await tester.tap(commentsButton.hitTestable());
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<AnimeWitcherCommentsScreen>(comments)
+            .target
+            .collectionPath,
+        _postEpisodePath,
+      );
+      final commentsElement = tester.element(comments);
+      final field = within(comments, find.byType(TextField));
+      final spoiler = within(
+        comments,
+        find.byTooltip(english ? 'Contains spoilers' : 'يحتوي على حرق'),
+      );
+      final post = find.descendant(
+        of: comments,
+        matching: find.byWidgetPredicate(
+          (w) => w is IconButton && w.tooltip == (english ? 'Post' : 'نشر'),
+        ),
+      );
+      final draft = english
+          ? 'I think I recognized the station.'
+          : 'أعتقد أنني عرفت المحطة.';
+      final sent = (
+        path: _postEpisodePath,
+        owner: 'fixture-viewer',
+        text: draft,
+        spoiler: true,
+      );
+      await tester.enterText(field, draft);
+      await tester.tap(spoiler);
+      final editor = tester.element(field);
+      final controller = tester.widget<TextField>(field).controller!;
+      final value = controller.value;
+      await tester.tap(post);
+      await tester.pump();
+      expect(account.posts, [sent]);
+      expect(tester.widget<IconButton>(post).onPressed, isNull);
+      final oldComment = within(comments, find.text(account.parent.text));
+      expect(oldComment, findsOneWidget);
+
+      await tester.tap(
+        within(comments, find.byTooltip(english ? 'Replies' : 'الردود')),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 450));
+      await tester.pump();
+      expect(within(replies, find.text(account.reply.text)), findsOneWidget);
+      expect(account.repliesReads, [account.parent.path]);
+      expect(account.commentsReads, [_postEpisodePath]);
+      expect(ModalRoute.of(tester.element(replies))?.isCurrent, isTrue);
+      account.completions.single.completeError(
+        StateError('fixture send failed'),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 440));
+      final wrongToast = notifications.toasts.any(
+        (item) => item.type == ToastType.error,
+      );
+      await captureArabicSurface(
+        tester,
+        _postCapture,
+        'episode-comment-failure-over-replies-$language',
+      );
+      await tester.pump(const Duration(seconds: 2));
+      expect(notifications.toasts, isEmpty);
+      await back(replies);
+      expect(tester.element(comments), same(commentsElement));
+      expect(tester.element(field), same(editor));
+      expect(tester.widget<TextField>(field).controller, same(controller));
+      expect(controller.value, value);
+      expect(tester.widget<IconButton>(post).onPressed, isNotNull);
+      final inlineFailure = within(
+        comments,
+        find.text(
+          english
+              ? 'Comment not sent. Try again.'
+              : 'لم يُرسل التعليق. حاول مرة أخرى.',
+        ),
+      );
+      final hasInlineFailure = inlineFailure.evaluate().isNotEmpty;
+      debugPrint(
+        'C53 $language: wrong global toast=$wrongToast; draft visible=true; inline failure=$hasInlineFailure',
+      );
+      await captureArabicSurface(
+        tester,
+        _postCapture,
+        'episode-comment-failure-back-to-draft-$language',
+      );
+      expect((wrongToast, hasInlineFailure), (false, true));
+      expect(
+        tester.getSemantics(inlineFailure).flagsCollection.isLiveRegion,
+        isTrue,
+      );
+      expect(
+        tester.getRect(inlineFailure).bottom,
+        lessThan(tester.getRect(field).top),
+      );
+
+      await tester.tap(post);
+      await tester.pump();
+      expect(account.posts, [sent, sent]);
+      expect(tester.widget<IconButton>(post).onPressed, isNull);
+      expect(inlineFailure, findsNothing);
+      account.completions.last.complete();
+      await tester.pumpAndSettle();
+      expect(controller.text, isEmpty);
+      expect(account.commentsReads, [_postEpisodePath, _postEpisodePath]);
+      expect(within(comments, find.text(account.parent.text)), findsOneWidget);
+      expect(inlineFailure, findsNothing);
+      await tester.pump(const Duration(seconds: 2));
+      await back(comments);
+      expect(tester.element(find.byKey(_postPlayer)), same(player));
+      expect(plays, 0);
+      expect(account.writes, isEmpty);
+      await tester.tap(commentsButton.hitTestable());
+      await tester.pumpAndSettle();
+      expect(tester.widget<TextField>(field).controller!.text, isEmpty);
+      expect(inlineFailure, findsNothing);
+      expect(account.commentsReads, List.filled(3, _postEpisodePath));
+      expect(account.posts, [sent, sent]);
+
+      if (english) {
+        // A genuine Back retires this second visit before its write settles.
+        // The rejected write can't announce itself on the Episode page.
+        await tester.enterText(field, 'This second post is refused.');
+        await tester.tap(post);
+        await tester.pump();
+        final leaving = tester.element(comments);
+        await tester.tap(within(comments, find.byType(AppBackButton)));
+        expect(leaving.mounted, isTrue);
+        expect(ModalRoute.of(leaving)?.isActive, isFalse);
+        account.completions.last.completeError(
+          const AnimeWitcherAccountException(
+            'comment-limit',
+            'fixture rejects the second post',
+          ),
+        );
+        await tester.pump();
+        expect(notifications.toasts, isEmpty);
+        await tester.pumpAndSettle();
+        expect(tester.element(find.byKey(_postPlayer)), same(player));
+        expect(account.commentsReads, List.filled(3, _postEpisodePath));
+        expect(account.posts, [
+          sent,
+          sent,
+          (
+            path: _postEpisodePath,
+            owner: 'fixture-viewer',
+            text: 'This second post is refused.',
+            spoiler: false,
+          ),
+        ]);
+        expect(plays, 0);
+      } else {
+        // A failed previous payload must not be presented as a failure of a
+        // different draft the viewer has not yet chosen to submit.
+        await tester.enterText(field, 'تعليق سابق');
+        await tester.tap(post);
+        await tester.pump();
+        await tester.enterText(field, 'مسودة جديدة لم أنشرها بعد');
+        final newDraft = tester.widget<TextField>(field).controller!.value;
+        account.completions.last.completeError(
+          StateError('previous write failed'),
+        );
+        await tester.pumpAndSettle();
+        final prior = within(comments, find.text('لم يُرسل التعليق السابق.'));
+        expect(prior, findsOneWidget);
+        expect(inlineFailure, findsNothing);
+        expect(tester.widget<TextField>(field).controller!.value, newDraft);
+        expect(tester.widget<IconButton>(post).onPressed, isNotNull);
+        expect(notifications.toasts, isEmpty);
+        expect(account.posts.map((entry) => entry.text), [
+          draft,
+          draft,
+          'تعليق سابق',
+        ]);
+        expect(account.commentsReads, List.filled(3, _postEpisodePath));
+
+        // A refreshed sign-in session cannot see prior-session feedback.
+        final container = ProviderScope.containerOf(tester.element(comments));
+        account.owner = 'replacement session';
+        container.invalidate(animeWitcherAccountControllerProvider);
+        await tester.pumpAndSettle();
+        expect(prior, findsNothing);
+        expect(account.posts, hasLength(3));
+        expect(account.commentsReads, List.filled(3, _postEpisodePath));
+      }
+      expect(tester.takeException(), isNull);
+    });
+  }
+
   group('episode poll on the watch page', () {
     late _RatingAccount account;
     late ValueNotifier<Episode> current;
