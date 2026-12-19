@@ -378,7 +378,7 @@ bool _focusIsInSettings() =>
 
 void main() {
   for (final locale in [const Locale('ar'), const Locale('en')]) {
-    testWidgets('the portrait skip follows the lower right strip ($locale)', (
+    testWidgets('the inline intro matches the fullscreen pill ($locale)', (
       tester,
     ) async {
       await _prepare(tester);
@@ -441,16 +441,12 @@ void main() {
           final footer = tester.getRect(find.byType(PlayerProgressBar));
           expect(skip.hitTestable(), findsOneWidget);
           expect(cue.intersect(frame), cue);
-          expect(
-            cue.top,
-            greaterThan(
-              tester.getCenter(find.byType(PlayerPlayPauseButton)).dy,
-            ),
-          );
           expect(cue.right, inInclusiveRange(size.width - 30, size.width - 8));
           expect(cue.height, greaterThanOrEqualTo(48));
           expect(cue.bottom, lessThanOrEqualTo(footer.top + 1));
           for (final other in [
+            find.byType(AppBackButton),
+            find.byType(PlayerPlayPauseButton),
             find.byType(PlayerSeekButton).first,
             find.byType(PlayerSeekButton).last,
             find.byKey(_fullscreen),
@@ -465,7 +461,24 @@ void main() {
           return cue;
         }
 
+        final skipIcon = find.descendant(
+          of: skip,
+          matching: find.byIcon(Icons.skip_next_rounded),
+        );
+        final skipLabel = find.descendant(
+          of: skip,
+          matching: find.byType(Text),
+        );
         final inline = assertTargets();
+        final skipTarget = find.descendant(
+          of: skip,
+          matching: find.byType(InkWell),
+        );
+        expect(skipTarget.hitTestable(), findsOneWidget);
+        expect(tester.getSize(skipTarget).height, greaterThanOrEqualTo(48));
+        final inlineIconCount = skipIcon.evaluate().length;
+        final inlineLabel = tester.widget<Text>(skipLabel).data;
+        final focus = tester.widget<SkipPill>(skip).focusNode;
         await captureArabicSurface(
           tester,
           _frame,
@@ -500,6 +513,14 @@ void main() {
           _frame,
           'skip-full-${locale.languageCode}',
         );
+        final label = AppLocalizations.of(tester.element(skip))!.skipIntro;
+        expect(tester.widget<Text>(skipLabel).data, label);
+        expect(skipIcon.hitTestable(), findsOneWidget);
+        expect(inlineLabel, label);
+        expect(inlineIconCount, 1);
+        expect(inline.width, closeTo(full.width, .01));
+        expect(inline.height, full.height);
+        expect(tester.widget<SkipPill>(skip).focusNode, same(focus));
         await tester.tap(skip);
         await tester.pump();
         expect(spy.skips, [const Duration(seconds: 80)]);
@@ -507,6 +528,11 @@ void main() {
         await tester.tap(find.byKey(_fullscreen).hitTestable());
         await tester.pumpAndSettle();
         expect(assertTargets(), inline);
+        await tester.pump(const Duration(seconds: 2));
+        await tester.tap(skip.hitTestable());
+        await tester.pump();
+        expect(spy.skips, List.filled(2, const Duration(seconds: 80)));
+        expect(spy.jumps, isEmpty);
         expect(tester.takeException(), isNull);
       } finally {
         await tester.pumpWidget(const SizedBox.shrink());
