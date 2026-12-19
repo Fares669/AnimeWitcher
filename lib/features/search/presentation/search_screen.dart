@@ -26,6 +26,7 @@ import 'search_query_keyboard.dart';
 import 'search_text_direction.dart';
 import '../../../l10n/generated/app_localizations.dart';
 import 'widgets/search_action_buttons.dart';
+import 'widgets/search_field_suffix.dart';
 import 'widgets/search_glass_surface.dart';
 import 'widgets/search_result_section.dart';
 import 'widgets/search_header_bar.dart';
@@ -742,27 +743,15 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     return ValueListenableBuilder<String>(
       valueListenable: _fieldText,
       builder: (context, text, child) {
-        Widget? suffix;
-        if (text.isEmpty && searching) {
-          suffix = Padding(
-            padding: const EdgeInsets.all(12),
-            child: AppLoadingIndicator(
-              color: theme.colorScheme.primary,
-              constraints: BoxConstraints.tight(const Size(18, 18)),
-            ),
-          );
-        } else if (text.isNotEmpty) {
-          suffix = SearchFieldClearButton(
-            focusNode: _clearButtonFocusNode,
-            searching: searching,
-            onPressed: () {
-              _controller.clear();
-              ref.read(searchSuggestionControllerProvider.notifier).clear();
-              ref.read(searchQueryProvider.notifier).set('');
-              _focusNode.requestFocus();
-            },
-          );
-        }
+        final suffix = buildSearchFieldSuffix(
+          text: text,
+          searching: searching,
+          loadingColor: theme.colorScheme.primary,
+          clearButtonFocusNode: _clearButtonFocusNode,
+          ref: ref,
+          clearEditor: _controller.clear,
+          focusEditor: _requestSearchFocus,
+        );
 
         final field = AppSearchField(
           controller: _controller,

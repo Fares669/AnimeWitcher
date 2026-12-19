@@ -5,10 +5,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../search_domain.dart';
 import '../search_provider.dart';
 import '../search_text_direction.dart';
-import '../../../../shared/widgets/loading_indicator.dart';
 import '../../../../shared/widgets/apple_liquid_glass.dart';
 import '../../../../shared/widgets/app_search_field.dart';
 import 'search_action_buttons.dart';
+import 'search_field_suffix.dart';
 import 'search_glass_surface.dart';
 
 import 'package:animewitcher/core/utils/window_controls_inset.dart';
@@ -93,27 +93,15 @@ class _SearchHeaderBarState extends ConsumerState<SearchHeaderBar> {
       SearchGlassSurface.height,
     );
     Widget buildField(BuildContext context, String text, Widget? child) {
-      Widget? suffix;
-      if (text.isEmpty && searching) {
-        suffix = Padding(
-          padding: const EdgeInsets.all(12),
-          child: AppLoadingIndicator(
-            color: theme.colorScheme.primary,
-            constraints: BoxConstraints.tight(const Size(18, 18)),
-          ),
-        );
-      } else if (text.isNotEmpty) {
-        suffix = SearchFieldClearButton(
-          focusNode: widget.clearButtonFocusNode,
-          searching: searching,
-          onPressed: () {
-            widget.textController.clear();
-            ref.read(searchSuggestionControllerProvider.notifier).clear();
-            ref.read(searchQueryProvider.notifier).set('');
-            widget.searchFocusNode.requestFocus();
-          },
-        );
-      }
+      final suffix = buildSearchFieldSuffix(
+        text: text,
+        searching: searching,
+        loadingColor: theme.colorScheme.primary,
+        clearButtonFocusNode: widget.clearButtonFocusNode,
+        ref: ref,
+        clearEditor: () => widget.textController.clear(),
+        focusEditor: () => widget.searchFocusNode.requestFocus(),
+      );
 
       final field = AppSearchField(
         controller: widget.textController,
