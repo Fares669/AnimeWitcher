@@ -99,6 +99,9 @@ typedef _LegacyTarget = ({
   String path,
 });
 typedef _DownloadTarget = (DownloadMediaKind, String, _LegacyTarget?);
+typedef _QueueControlKey = (String, _DownloadTarget);
+
+_QueueControlKey _queueControlKey(DownloadItem row) => (row.id, _targetOf(row));
 
 _DownloadTarget _targetOf(DownloadItem row) {
   final logical = row.logicalId?.trim() ?? '';
@@ -142,6 +145,9 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
   final _selectionOverlay = OverlayPortalController();
   final _selectionFocus = FocusNode(debugLabel: 'Download selection');
   final _selection = <String, _DownloadTarget>{};
+  // The queue's controls outlive a tile while the other tab is open or a
+  // refresh temporarily replaces the list. Only the exact task is busy.
+  final _pendingQueueControls = <_QueueControlKey>{};
   // TabBarView can unmount the archive. Keep identities here without
   // keeping its group widgets, chapter rows or artwork alive on the queue.
   final _expandedArchiveGroups = <String>{};
@@ -323,6 +329,67 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
       _inForeground &&
       _selection.length == items.length &&
       items.every(_isSelected);
+
+  Future<void> _controlQueueRow(DownloadItem shown, TaskStatus status) async {
+    final key = _queueControlKey(shown);
+    if (_tabIndex != 0 || !_inForeground || !_pendingQueueControls.add(key)) {
+      return;
+    }
+    setState(() {});
+    final origin = ModalRoute.of(context);
+    try {
+      await toggleDownloadPlayback(
+        ref.read(downloadsProvider.notifier),
+        shown.id,
+        status,
+      );
+    } catch (error) {
+      // The original tile may have unmounted. Its feedback still belongs to
+      // the same visible queue task, never to the archive or a replacement.
+      if (!mounted ||
+          _tabIndex != 0 ||
+          !_canShowDownloadFeedback(context, origin)) {
+        return;
+      }
+      final latest = ref.read(downloadsProvider);
+      if (latest.isLoading ||
+          latest.hasError ||
+          latest.value?.any(
+                (row) =>
+                    row.id == shown.id &&
+                    row.status != TaskStatus.complete &&
+                    _targetOf(row) == key.$2,
+              ) !=
+              true) {
+        return;
+      }
+      showDownloadActionError(
+        context,
+        ref.read(notificationServiceProvider),
+        error,
+        fallbackMessage: switch (status) {
+          TaskStatus.paused => appText(
+            context,
+            english: 'Couldn’t resume the download. Try again.',
+            arabic: 'تعذّر استئناف التنزيل. حاول مرة أخرى.',
+          ),
+          TaskStatus.failed || TaskStatus.notFound => appText(
+            context,
+            english: 'Couldn’t retry the download. Try again.',
+            arabic: 'تعذّرت إعادة التنزيل. حاول مرة أخرى.',
+          ),
+          _ => appText(
+            context,
+            english: 'Couldn’t pause the download. Try again.',
+            arabic: 'تعذّر إيقاف التنزيل مؤقتًا. حاول مرة أخرى.',
+          ),
+        },
+      );
+    } finally {
+      _pendingQueueControls.remove(key);
+      if (mounted) setState(() {});
+    }
+  }
 
   Future<void> _bulkAction(
     List<DownloadItem> items,
@@ -760,6 +827,7 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
                 items: active,
                 emptyMessage: l10n.noDownloadsYet,
                 selectedIds: currentSelectedIds,
+                pendingControls: _pendingQueueControls,
                 onToggleSelection: _toggleSelected,
                 header: scrollHeader ? header : null,
               ),
@@ -1075,6 +1143,7 @@ class _ActiveDownloadsList extends StatelessWidget {
     required this.items,
     required this.emptyMessage,
     required this.selectedIds,
+    required this.pendingControls,
     required this.onToggleSelection,
     this.header,
   });
@@ -1082,6 +1151,7 @@ class _ActiveDownloadsList extends StatelessWidget {
   final List<DownloadItem> items;
   final String emptyMessage;
   final Set<String> selectedIds;
+  final Set<_QueueControlKey> pendingControls;
   final ValueChanged<DownloadItem> onToggleSelection;
   final Widget? header;
 
@@ -1115,6 +1185,9 @@ class _ActiveDownloadsList extends StatelessWidget {
             item: download,
             selecting: selectedIds.isNotEmpty,
             selected: selectedIds.contains(download.id),
+            controlInFlight:
+                pendingControls.isNotEmpty &&
+                pendingControls.contains(_queueControlKey(download)),
             onToggleSelection: onToggleSelection,
           );
         },
@@ -1132,12 +1205,14 @@ class _ActiveDownloadRow extends StatefulWidget {
     required this.item,
     required this.selecting,
     required this.selected,
+    required this.controlInFlight,
     required this.onToggleSelection,
   });
 
   final DownloadItem item;
   final bool selecting;
   final bool selected;
+  final bool controlInFlight;
   final ValueChanged<DownloadItem> onToggleSelection;
 
   @override
@@ -1152,7 +1227,8 @@ class _ActiveDownloadRowState extends State<_ActiveDownloadRow> {
     super.didUpdateWidget(oldWidget);
     if (!identical(oldWidget.item, widget.item) ||
         oldWidget.selecting != widget.selecting ||
-        oldWidget.selected != widget.selected) {
+        oldWidget.selected != widget.selected ||
+        oldWidget.controlInFlight != widget.controlInFlight) {
       _tile = _buildTile();
     }
   }
@@ -1161,6 +1237,7 @@ class _ActiveDownloadRowState extends State<_ActiveDownloadRow> {
     item: widget.item,
     selecting: widget.selecting,
     selected: widget.selected,
+    controlInFlight: widget.controlInFlight,
     onToggleSelection: _toggleSelection,
   );
 
@@ -2308,12 +2385,14 @@ class _DownloadItemTile extends ConsumerStatefulWidget {
   final DownloadItem item;
   final bool selecting;
   final bool selected;
+  final bool controlInFlight;
   final VoidCallback onToggleSelection;
 
   const _DownloadItemTile({
     required this.item,
     required this.selecting,
     required this.selected,
+    required this.controlInFlight,
     required this.onToggleSelection,
   });
 
@@ -2323,7 +2402,6 @@ class _DownloadItemTile extends ConsumerStatefulWidget {
 
 class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
   final _rowFocus = FocusNode(debugLabel: 'Download queue row');
-  bool _controlInFlight = false;
   bool _deleteInFlight = false;
   late TaskStatus _displayedStatus;
 
@@ -2627,7 +2705,7 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
                       IconButton(
                         tooltip: l10n.pause,
                         icon: const Icon(Icons.pause_rounded),
-                        onPressed: _controlInFlight || _deleteInFlight
+                        onPressed: widget.controlInFlight || _deleteInFlight
                             ? null
                             : () => _controlDownload(shown, status),
                         visualDensity: VisualDensity.standard,
@@ -2650,7 +2728,7 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
                               ? Icons.refresh_rounded
                               : Icons.play_arrow_rounded,
                         ),
-                        onPressed: _controlInFlight || _deleteInFlight
+                        onPressed: widget.controlInFlight || _deleteInFlight
                             ? null
                             : () => _controlDownload(shown, status),
                         visualDensity: VisualDensity.standard,
@@ -2738,49 +2816,14 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
   }
 
   Future<void> _controlDownload(DownloadItem shown, TaskStatus status) async {
-    if (_controlInFlight ||
+    if (widget.controlInFlight ||
         _deleteInFlight ||
         status != _displayedStatus ||
         !_canActOn(shown, expectedStatus: status)) {
       return;
     }
-    setState(() => _controlInFlight = true);
-    final origin = ModalRoute.of(context);
-    final notifications = ref.read(notificationServiceProvider);
-    try {
-      await toggleDownloadPlayback(
-        ref.read(downloadsProvider.notifier),
-        item.task.taskId,
-        status,
-      );
-    } catch (error) {
-      if (mounted && _canShowDownloadFeedback(context, origin)) {
-        showDownloadActionError(
-          context,
-          notifications,
-          error,
-          fallbackMessage: switch (status) {
-            TaskStatus.paused => appText(
-              context,
-              english: 'Couldn’t resume the download. Try again.',
-              arabic: 'تعذّر استئناف التنزيل. حاول مرة أخرى.',
-            ),
-            TaskStatus.failed || TaskStatus.notFound => appText(
-              context,
-              english: 'Couldn’t retry the download. Try again.',
-              arabic: 'تعذّرت إعادة التنزيل. حاول مرة أخرى.',
-            ),
-            _ => appText(
-              context,
-              english: 'Couldn’t pause the download. Try again.',
-              arabic: 'تعذّر إيقاف التنزيل مؤقتًا. حاول مرة أخرى.',
-            ),
-          },
-        );
-      }
-    } finally {
-      if (mounted) setState(() => _controlInFlight = false);
-    }
+    final tab = context.findAncestorStateOfType<_DownloadsTabState>();
+    if (tab != null) await tab._controlQueueRow(shown, status);
   }
 
   Widget _downloadedAmount(
