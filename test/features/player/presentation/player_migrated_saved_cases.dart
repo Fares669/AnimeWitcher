@@ -96,9 +96,12 @@ void registerMigratedSavedEpisodeRouteTest({
         'Back from a paused startup keeps the saved Continue Watching position',
       HomeResumeReturn.explicitRestart =>
         'an explicit seek to zero after playback still saves the start',
-      null => leaveCompletedDuringLookup
-          ? 'leaving Completed retires a pending saved video open'
-          : 'Completed and the episode page resolve the same migrated episode offline',
+      HomeResumeReturn.pendingPromotion =>
+        'saved Play survives same-home promotion beyond the built rail',
+      null =>
+        leaveCompletedDuringLookup
+            ? 'leaving Completed retires a pending saved video open'
+            : 'Completed and the episode page resolve the same migrated episode offline',
     },
     (tester) async {
       final nativeTest = media.NativePlayer.test;
@@ -186,16 +189,33 @@ void registerMigratedSavedEpisodeRouteTest({
       addTearDown(() => folder.delete(recursive: true));
 
       final source = _Catalog();
-      final first = _episode(1).copyWith(name: 'الرحلة الأولى');
-      final next = _episode(2).copyWith(name: 'وصول القطار');
-      final savedKey =
-          homeReturn == null ? 'catalog-before-migration/2' : next.url;
+      final pendingPromotion = homeReturn == HomeResumeReturn.pendingPromotion;
+      final first = pendingPromotion
+          ? _episode(6).copyWith(
+              season: 2,
+              name: 'الرحلة الأولى',
+              dubStatus: DubStatus.subbed,
+            )
+          : _episode(1).copyWith(name: 'الرحلة الأولى');
+      final next = pendingPromotion
+          ? _episode(7).copyWith(
+              season: 2,
+              name: 'وصول القطار',
+              dubStatus: DubStatus.subbed,
+            )
+          : _episode(2).copyWith(name: 'وصول القطار');
+      final savedKey = homeReturn == null
+          ? 'catalog-before-migration/2'
+          : next.url;
       final work = _item([first, next])
           .copyWith(title: 'مدينة النجوم', tmdbId: 45671);
       final storage = _MigratedStorage()
         ..settings['player_skip_segments'] = false;
       final store = InMemoryLogicalDownloadStoreV2();
       final playbackStore = _HeldPlaybackArchiveRead(store);
+      final pendingFiles = pendingPromotion
+          ? _ShelfPlaybackArchiveFiles()
+          : null;
       final holdLookup = Completer<void>();
       final gateway = _ArchiveNoTransport();
       final resolver = StaticSourceResolverV2();
@@ -260,8 +280,12 @@ void registerMigratedSavedEpisodeRouteTest({
           : _HomeReturnHistory(
               item: work,
               episode: next,
-              position: homeReturn == HomeResumeReturn.interrupted ? 42000 : 4000,
+              position:
+                  homeReturn == HomeResumeReturn.interrupted || pendingPromotion
+                  ? 42000
+                  : 4000,
             );
+      if (pendingPromotion) _fillHomePendingRail(homeHistory!);
       final startup = homeReturn == HomeResumeReturn.interrupted
           ? _HoldNativeStartupResume()
           : null;
@@ -275,6 +299,8 @@ void registerMigratedSavedEpisodeRouteTest({
             () => startup ?? _SilentRoutePlayback(),
           ),
           storageServiceProvider.overrideWithValue(storage),
+          if (pendingFiles != null)
+            downloadedFilesProvider.overrideWith(() => pendingFiles),
           episodeWatchRepositoryProvider.overrideWithValue(_RowWatched()),
           watchHistoryProvider.overrideWith(() => journal),
           if (homeReturn == null)
@@ -291,7 +317,9 @@ void registerMigratedSavedEpisodeRouteTest({
           ],
           downloadManagerV2Provider.overrideWithValue(manager),
           logicalDownloadStoreV2Provider.overrideWithValue(
-            leaveCompletedDuringLookup ? playbackStore : store,
+            leaveCompletedDuringLookup || pendingPromotion
+                ? playbackStore
+                : store,
           ),
           extensionManagerProvider.overrideWith(() => _Extensions(source)),
           activeProviderProvider.overrideWithValue(source),
@@ -385,6 +413,31 @@ void registerMigratedSavedEpisodeRouteTest({
             ),
           ),
         );
+        if (pendingPromotion) {
+          await _exerciseNativeHomePendingOpen(
+            tester,
+            boundary: boundary,
+            history: homeHistory!,
+            resume: scope.read(continueWatchingProvider.notifier),
+            journal: journal,
+            entries: entries,
+            playback: playback,
+            expectedEpisode: next,
+            expectedFile: records[1].destinationPath,
+            physicalPath: backendPath,
+            ready: () => settled(next, 1),
+            waitFor: waitFor,
+            playbackStore: playbackStore,
+            archiveFiles: pendingFiles!,
+            holdLookup: holdLookup,
+            notices: notices,
+          );
+          expect(source.sourceRequests, isEmpty);
+          expect(source.extractions, isEmpty);
+          expect(resolver.calls, 0);
+          expect(tester.takeException(), isNull);
+          return;
+        }
         if (homeReturn != null) {
           await _exerciseNativeHomeReturn(
             tester,

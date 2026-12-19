@@ -58,8 +58,10 @@ class _RecordingPlaybackLauncher extends PlaybackLauncher {
   @override
   Future<void> playFromContinueWatching(
     BuildContext context,
-    HistoryItem history,
-  ) async {
+    HistoryItem history, {
+    BuildContext? ownerContext,
+    bool Function()? canContinue,
+  }) async {
     playCalls += 1;
     played = history;
     await Future<void>.value();

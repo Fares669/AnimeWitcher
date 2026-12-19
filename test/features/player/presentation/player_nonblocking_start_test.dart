@@ -11,6 +11,7 @@ import 'package:animewitcher/core/extensions/extension_manager.dart';
 import 'package:animewitcher/core/extensions/provider_stream_exception.dart';
 import 'package:animewitcher/core/providers/anime_data_source_settings_provider.dart';
 import 'package:animewitcher/core/providers/device_info_provider.dart';
+import 'package:animewitcher/core/navigation/taskbar_destination.dart';
 import 'package:animewitcher/core/router/app_router.dart';
 import 'package:animewitcher/core/services/download_v2/background_downloader_gateway.dart';
 import 'package:animewitcher/core/services/download_v2/download_manager_v2.dart';
@@ -37,8 +38,11 @@ import 'package:animewitcher/features/player/presentation/player_episode_rows.da
 import 'package:animewitcher/features/home/presentation/widgets/continue_watching_card.dart';
 import 'package:animewitcher/features/home/presentation/home_provider.dart';
 import 'package:animewitcher/features/home/presentation/home_state.dart';
+import 'package:animewitcher/features/onboarding/first_run_setup_screen.dart';
 import 'package:animewitcher/features/search/data/mal_rankings.dart';
 import 'package:animewitcher/shared/widgets/card_flight.dart';
+import 'package:animewitcher/shared/widgets/app_scaffold.dart';
+import 'package:animewitcher/shared/widgets/custom_bottom_nav.dart';
 import 'package:animewitcher/shared/widgets/paged_rail.dart';
 import 'package:animewitcher/features/library/presentation/history_provider.dart';
 import 'package:animewitcher/features/player/presentation/player_controller_base.dart';
@@ -70,6 +74,8 @@ import '../../../core/services/download_v2/download_v2_test_support.dart';
 
 part 'player_migrated_saved_cases.dart';
 part 'player_home_return_cases.dart';
+part 'player_home_pending_open_cases.dart';
+part 'player_home_pending_ownership_cases.dart';
 
 part 'player_seek_controller_cases.dart';
 part 'player_silent_start_cases.dart';

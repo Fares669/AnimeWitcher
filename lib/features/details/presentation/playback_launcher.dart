@@ -236,20 +236,36 @@ class PlaybackLauncher {
   /// Opens Continue Watching directly on Home. A completed download is looked
   /// up by the canonical episode tracking URL first, so it bypasses the server
   /// picker and fills the offline episode list from the Downloads catalogue.
-  /// Online entries still use normal source selection.
+  /// Online entries still use normal source selection and need the live card.
+  /// An owning shelf can outlive a recycled card for a verified local file.
   Future<void> playFromContinueWatching(
     BuildContext context,
-    HistoryItem history,
-  ) => _guardLaunch(
-    context,
-    (launch) => _playFromContinueWatching(context, history, launch),
-  );
+    HistoryItem history, {
+    BuildContext? ownerContext,
+    bool Function()? canContinue,
+  }) {
+    var needsCard = history.lastEpisodeUrl?.trim().isNotEmpty != true;
+    return _guardLaunch(
+      ownerContext ?? context,
+      (launch) => _playFromContinueWatching(
+        context,
+        history,
+        launch,
+        onArchiveMiss: () => needsCard = true,
+      ),
+      canContinue: ownerContext == null
+          ? canContinue
+          : () =>
+                (canContinue?.call() ?? true) && (!needsCard || context.mounted),
+    );
+  }
 
   Future<void> _playFromContinueWatching(
     BuildContext context,
     HistoryItem history,
-    _PlaybackLaunch launch,
-  ) async {
+    _PlaybackLaunch launch, {
+    required VoidCallback onArchiveMiss,
+  }) async {
     final item = history.item;
     final savedUrl = history.lastEpisodeUrl?.trim() ?? '';
     final hint = episodeFromContinueWatching(history);
@@ -266,10 +282,11 @@ class PlaybackLauncher {
               episode: hintEpisode,
             ),
       );
-      if (!context.mounted || !launch.isCurrent) return;
+      if (localFile == null) onArchiveMiss();
+      if (!launch.isCurrent) return;
 
       await _play(
-        context,
+        localFile == null ? context : launch.context,
         localFile?.path ?? savedUrl,
         baseItem: item,
         episode: hintEpisode,
@@ -725,6 +742,7 @@ class PlaybackLauncher {
 
     // Downloaded files are already playable and do not need a source list.
     if (isLocal) {
+      if (!context.mounted || !launch.isCurrent) return;
       _recordEpisodeOpened(playerItem, playerEpisode);
       if (!context.mounted || !launch.isCurrent) return;
       if (preferredPlayer != null) {

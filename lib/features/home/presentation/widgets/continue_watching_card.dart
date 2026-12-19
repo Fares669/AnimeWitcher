@@ -36,6 +36,7 @@ import 'resume_history_owner.dart';
 
 class ContinueWatchingCard extends ConsumerStatefulWidget {
   final HistoryItem historyItem;
+  final Future<void> Function(BuildContext, HistoryItem)? onResume;
   final double width;
   final bool isLarge;
   final CardFlightSourceRegistry? flightSourceRegistry;
@@ -44,6 +45,7 @@ class ContinueWatchingCard extends ConsumerStatefulWidget {
   const ContinueWatchingCard({
     super.key,
     required this.historyItem,
+    this.onResume,
     this.flightSourceRegistry,
     this.flightSourceIdentity,
     this.width = 280,
@@ -59,7 +61,7 @@ enum _ContinueWatchingAction { details, remove }
 
 class _ContinueWatchingCardState extends ConsumerState<ContinueWatchingCard> {
   bool _isHovered = false;
-  bool _isOpening = false;
+  int _openingCount = 0;
   bool _showingActions = false;
   ({double width, String? episode, String? backdrop, String poster})?
   _artworkInputs;
@@ -199,7 +201,7 @@ class _ContinueWatchingCardState extends ConsumerState<ContinueWatchingCard> {
   }
 
   Future<void> _openActions(MultimediaItem item) async {
-    if (_showingActions || _isOpening) return;
+    if (_showingActions || _openingCount != 0) return;
     _showingActions = true;
     final title = _displayTitle(item);
     final queue = AppLocalizations.of(context)!.continueWatching;
@@ -340,9 +342,15 @@ class _ContinueWatchingCardState extends ConsumerState<ContinueWatchingCard> {
       flightSourceRegistry: widget.flightSourceRegistry,
       flightSourceIdentity: widget.flightSourceIdentity,
       onTap: () async {
-        if (_isOpening || _showingActions) return;
+        final resume = widget.onResume;
+        // The shelf owns deduplication for its saved Play intent. A retained
+        // tile can receive a new tap after the prior Home visit was retired.
+        if (_showingActions ||
+            (_openingCount != 0 && (resume == null || isLivestream))) {
+          return;
+        }
         final route = ModalRoute.of(context);
-        _isOpening = true;
+        _openingCount++;
         try {
           if (isLivestream) {
             bool dialogDismissed = false;
@@ -377,9 +385,13 @@ class _ContinueWatchingCardState extends ConsumerState<ContinueWatchingCard> {
             return;
           }
 
-          await ref
-              .read(playbackLauncherProvider)
-              .playFromContinueWatching(context, widget.historyItem);
+          if (resume != null) {
+            await resume(context, history);
+          } else {
+            await ref
+                .read(playbackLauncherProvider)
+                .playFromContinueWatching(context, history);
+          }
         } catch (_) {
           if (context.mounted && (route?.isCurrent ?? true)) {
             ref
@@ -393,7 +405,7 @@ class _ContinueWatchingCardState extends ConsumerState<ContinueWatchingCard> {
                 );
           }
         } finally {
-          _isOpening = false;
+          _openingCount--;
         }
       },
       onLongPress: () => unawaited(_openActions(item)),

@@ -790,6 +790,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                 builder: (context, ref, _) => ContinueWatchingSection(
                   title: title,
                   items: ref.watch(continueWatchingProvider),
+                  usesLiveHistory: true,
                   topPadding: isWidescreen ? 0 : null,
                 ),
               ),
@@ -1132,6 +1133,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                   builder: (context, ref, _) => ContinueWatchingSection(
                     title: l10n.continueWatching,
                     items: ref.watch(continueWatchingProvider),
+                    usesLiveHistory: true,
                     topPadding: isWidescreen ? 0 : null,
                   ),
                 ),

@@ -90,8 +90,10 @@ class _Launcher extends PlaybackLauncher {
   @override
   Future<void> playFromContinueWatching(
     BuildContext context,
-    HistoryItem history,
-  ) async {
+    HistoryItem history, {
+    BuildContext? ownerContext,
+    bool Function()? canContinue,
+  }) async {
     plays.add(history);
     await hold?.future;
   }

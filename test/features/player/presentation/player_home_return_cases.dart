@@ -1,6 +1,11 @@
 part of 'player_nonblocking_start_test.dart';
 
-enum HomeResumeReturn { promotion, interrupted, explicitRestart }
+enum HomeResumeReturn {
+  promotion,
+  interrupted,
+  explicitRestart,
+  pendingPromotion,
+}
 
 class _HomeReturnCatalog extends HomeData {
   @override
@@ -111,7 +116,7 @@ class _HomeReturnHistory extends _HistoryRepository {
         item: item,
         position: position,
         duration: duration,
-        timestamp: 3 + writes.length,
+        timestamp: (rows.firstOrNull?.timestamp ?? 0) + 1,
         lastStreamUrl: lastStreamUrl,
         lastEpisodeUrl: lastEpisodeUrl,
         season: season,
