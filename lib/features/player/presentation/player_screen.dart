@@ -900,10 +900,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       unawaited(_controlsKeyFinal.currentState?.toggleFullscreen());
       return true;
     }
-    final s = ref.read(playerControllerProvider);
-    if (s.showEpisodeList) {
+    if (_controlsKeyFinal.currentState?.closeActivePanel() == true) {
       _lastBackAt = now;
-      _controlsKeyFinal.currentState?.closeActivePanel();
       return true;
     }
     if (_isTv && _controlsVisible.value) {
@@ -1459,6 +1457,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                         onBackPointer: _handleBack,
                         onToggleEpisodeFullscreen: _usesEpisodePage
                             ? _toggleEpisodeFullscreen
+                            : null,
+                        onChooseStartupEpisode: _usesEpisodePage
+                            ? _playFromEpisodePage
                             : null,
                         episodeFullscreen: _episodeFullscreen,
                         waitingForEpisodeFrame: waitingForEpisodeFrame,

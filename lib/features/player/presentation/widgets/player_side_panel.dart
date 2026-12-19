@@ -466,11 +466,13 @@ class PlayerEpisodesPanel extends ConsumerStatefulWidget {
   final bool isTv;
   final bool isVisible;
   final VoidCallback onClose;
+  final Future<void> Function(Episode)? onChooseStartupEpisode;
 
   const PlayerEpisodesPanel({
     super.key,
     required this.item,
     required this.onClose,
+    this.onChooseStartupEpisode,
     this.isTv = false,
     this.isVisible = true,
   });
@@ -665,6 +667,14 @@ class _PlayerEpisodesPanelState extends ConsumerState<PlayerEpisodesPanel> {
     }
 
     try {
+      // An Episode page explicitly allows replacing a still-loading episode.
+      // The ordinary ready drawer retains its existing source chooser.
+      final chooseStartupEpisode = widget.onChooseStartupEpisode;
+      if (chooseStartupEpisode != null) {
+        final current = currentChoice();
+        if (current != null) await chooseStartupEpisode(current);
+        return;
+      }
       final selected = await ref
           .read(playbackLauncherProvider)
           .chooseSourceForItem(context, item, episode.url, episode: episode);

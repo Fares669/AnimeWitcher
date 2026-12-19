@@ -76,36 +76,56 @@ void registerNativeManualStartupRouteTest(ManualStartupOutcome outcome) {
   _registerNativeStartupRouteTest(manualOutcome: outcome);
 }
 
+enum FullscreenStartupEpisodeList { pending, failed, unavailable, becomesReady }
+
+void registerFullscreenStartupEpisodes(FullscreenStartupEpisodeList scenario) {
+  _registerNativeStartupRouteTest(fullscreenEpisodes: scenario);
+}
+
 void _registerNativeStartupRouteTest({
   bool shortBookmark = false,
   ManualStartupOutcome? manualOutcome,
+  FullscreenStartupEpisodeList? fullscreenEpisodes,
 }) {
   final manual = manualOutcome != null;
   final replacesResume = manualOutcome == ManualStartupOutcome.replacesResume;
   final episodeReplacesServer =
       manualOutcome == ManualStartupOutcome.episodeReplacesServer ||
       manualOutcome == ManualStartupOutcome.episodeReplacesFailedServer;
-  final wide = manualOutcome == ManualStartupOutcome.episodeReplacesFailedServer;
-  final heldExtractor = manual && !replacesResume;
+  final fullscreenList = fullscreenEpisodes != null;
+  final failedFullscreen =
+      fullscreenEpisodes == FullscreenStartupEpisodeList.failed;
+  final unavailableFullscreen =
+      fullscreenEpisodes == FullscreenStartupEpisodeList.unavailable;
+  final exactArchive = episodeReplacesServer || fullscreenList;
+  final wide =
+      manualOutcome == ManualStartupOutcome.episodeReplacesFailedServer ||
+      (fullscreenList && !failedFullscreen);
+  final heldExtractor = (manual && !replacesResume) || fullscreenList;
   final library = Platform.environment['ANIMEWITCHER_TEST_LIBMPV'];
   testWidgets(
-    switch (manualOutcome) {
-      ManualStartupOutcome.plays =>
-        'manual server owns initial startup from the gear while it resolves',
-      ManualStartupOutcome.rejected =>
-        'a rejected manual server leaves its initial episode recoverable',
-      ManualStartupOutcome.back =>
-        'Back retires held automatic and manual server lookups',
-      ManualStartupOutcome.replacesResume => 'a working manual server resumes while the original server has no duration',
-      ManualStartupOutcome.episodeReplacesServer =>
-        'the latest episode tap wins over the previous server on a phone',
-      ManualStartupOutcome.episodeReplacesFailedServer =>
-        'a departed server cannot show its error over the latest desktop episode tap',
-      null =>
-        shortBookmark
-            ? 'Continue Watching keeps loading on a real native zero reset and recovers'
-            : 'silent accepted automatic source falls back in the same Episode route',
-    },
+    fullscreenEpisodes != null
+        ? switch (fullscreenEpisodes) {
+            FullscreenStartupEpisodeList.pending => 'fullscreen E opens the real drawer and a saved next episode during startup',
+            FullscreenStartupEpisodeList.failed => 'fullscreen touch can open another episode after a startup failure',
+            FullscreenStartupEpisodeList.unavailable => 'fullscreen E cannot open an invisible episode drawer with no alternative',
+            FullscreenStartupEpisodeList.becomesReady => 'the open fullscreen drawer keeps its focus when the first frame arrives',
+          }
+        : switch (manualOutcome) {
+            ManualStartupOutcome.plays => 'manual server owns initial startup from the gear while it resolves',
+            ManualStartupOutcome.rejected =>
+              'a rejected manual server leaves its initial episode recoverable',
+            ManualStartupOutcome.back =>
+              'Back retires held automatic and manual server lookups',
+            ManualStartupOutcome.replacesResume => 'a working manual server resumes while the original server has no duration',
+            ManualStartupOutcome.episodeReplacesServer =>
+              'the latest episode tap wins over the previous server on a phone',
+            ManualStartupOutcome.episodeReplacesFailedServer => 'a departed server cannot show its error over the latest desktop episode tap',
+            null =>
+              shortBookmark
+                  ? 'Continue Watching keeps loading on a real native zero reset and recovers'
+                  : 'silent accepted automatic source falls back in the same Episode route',
+          },
     (tester) async {
       final nativeTest = media.NativePlayer.test;
       media.NativePlayer.test = true;
@@ -252,29 +272,27 @@ void _registerNativeStartupRouteTest({
         ..results[nextLink] = manual
             ? pendingManual.future
             : Future.value([newChoice]);
-      if (episodeReplacesServer) catalog.choices = const [];
-      final episode = _episode(7).copyWith(
-        name: wide ? 'The Night Station' : 'وصول القطار',
-        season: 2,
-      );
-      final nextEpisode = _episode(8).copyWith(
-        name: wide ? 'Next Station' : 'المحطة التالية',
-        season: 2,
-      );
-      final item = _item([episode, nextEpisode]).copyWith(
-        title: wide ? 'City of Stars' : 'مدينة النجوم',
-      );
-      final playback = (episodeReplacesServer
-          ? _EpisodeChoicePlayback()
-          : _SilentRoutePlayback())
-        ..observePositionResets = shortBookmark;
-      final history = (episodeReplacesServer
-          ? _EpisodeChoiceHistory(nextEpisode)
-          : _HistoryRepository())
-        ..position = manual ? 42000 : (shortBookmark ? 4000 : 0);
-      final archive = episodeReplacesServer
-          ? _EpisodeChoiceArchive(nextEpisode)
-          : null;
+      if (episodeReplacesServer || failedFullscreen) catalog.choices = const [];
+      final episode = _episode(
+        7,
+      ).copyWith(name: wide ? 'The Night Station' : 'وصول القطار', season: 2);
+      final nextEpisode = _episode(8)
+          .copyWith(name: wide ? 'Next Station' : 'المحطة التالية', season: 2);
+      final item = _item([episode, if (!unavailableFullscreen) nextEpisode])
+          .copyWith(title: wide ? 'City of Stars' : 'مدينة النجوم');
+      final playback =
+          (episodeReplacesServer
+                ? _EpisodeChoicePlayback()
+                : _SilentRoutePlayback())
+            ..observePositionResets = shortBookmark;
+      final history =
+          (exactArchive
+                ? _EpisodeChoiceHistory(nextEpisode)
+                : _HistoryRepository())
+            ..position = manual || fullscreenList
+                ? 42000
+                : (shortBookmark ? 4000 : 0);
+      final archive = exactArchive ? _EpisodeChoiceArchive(nextEpisode) : null;
       final settings = _StartupSettingsRepository();
       final bookmark = HistoryItem(
         item: item,
@@ -333,7 +351,7 @@ void _registerNativeStartupRouteTest({
             path: '/',
             builder: (context, _) => Scaffold(
               body: Center(
-                child: shortBookmark || manual
+                child: shortBookmark || manual || fullscreenList
                     ? SizedBox(
                         height: 190,
                         child: ContinueWatchingCard(
@@ -388,6 +406,29 @@ void _registerNativeStartupRouteTest({
         await tester.tap(find.byKey(entry));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 540));
+        if (fullscreenEpisodes != null) {
+          expect(opened?.progressUrl, episode.url);
+          expect(opened?.episode?.season, 2);
+          await _exerciseFullscreenStartupEpisodes(
+            tester: tester,
+            scope: scope,
+            playback: playback,
+            catalog: catalog,
+            episode: episode,
+            next: nextEpisode,
+            archive: archive!,
+            clip: fixture.clip,
+            stale: fixture.staleClip!,
+            pendingAuto: pendingAuto,
+            autoLink: firstLink,
+            scenario: fullscreenEpisodes,
+            settings: settings,
+            entry: entry,
+            boundary: boundary,
+            pumpBackendUntil: pumpBackendUntil,
+          );
+          return;
+        }
         if (episodeReplacesServer) {
           expect(opened?.progressUrl, episode.url);
           expect(opened?.episode?.season, 2);

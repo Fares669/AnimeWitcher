@@ -1066,7 +1066,7 @@ void main() {
             expect(find.byIcon(icon).hitTestable(), findsOneWidget);
           }
         } else {
-          // No episode list while a source is loading or has failed.
+          // This chrome-only fixture supplies no episode recovery callback.
           expect(rect.right, closeTo(settings.left, .01));
         }
         for (final action in [back, gear, toggle]) {

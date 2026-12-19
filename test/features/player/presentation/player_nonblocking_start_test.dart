@@ -32,7 +32,9 @@ import 'package:animewitcher/features/library/presentation/downloads_screen.dart
 import 'package:animewitcher/features/library/presentation/widgets/completed_download_episode_card.dart';
 import 'package:animewitcher/features/player/presentation/widgets/episode_watch_page.dart';
 import 'package:animewitcher/features/player/presentation/widgets/animewitcher_player_controls.dart';
-import 'package:animewitcher/features/player/presentation/widgets/player_stream_widgets.dart' show PlayerPlayPauseButton;
+import 'package:animewitcher/features/player/presentation/widgets/player_control_components.dart' show PlayerIconButton;
+import 'package:animewitcher/features/player/presentation/widgets/player_side_panel.dart' show PlayerEpisodesPanel;
+import 'package:animewitcher/features/player/presentation/widgets/player_stream_widgets.dart' show PlayerChromeFade, PlayerPlayPauseButton;
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/features/player/presentation/player_episode_rows.dart';
 import 'package:animewitcher/features/player/presentation/episode_navigation.dart';
@@ -82,6 +84,7 @@ part 'player_home_pending_ownership_cases.dart';
 part 'player_seek_controller_cases.dart';
 part 'player_silent_start_cases.dart';
 part 'player_latest_episode_intent_cases.dart';
+part 'player_fullscreen_startup_episodes_cases.dart';
 
 class _ProbeFixture {
   final clients = <_ProbeClient>[];
