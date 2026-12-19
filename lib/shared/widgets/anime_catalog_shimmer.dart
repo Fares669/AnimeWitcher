@@ -35,18 +35,18 @@ class AnimePosterShimmer extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final isDesktopLandscape = context.isDesktopLandscape;
-    final isDesktop = context.isDesktop;
-    final effectiveCompact = isDesktopLandscape;
+    final sizes = MultimediaCardLayout.animeCaptionFontSizes(context);
     final scaler = characterCaptionSpace
         ? TextScaler.noScaling
         : MediaQuery.textScalerOf(context);
     final titleHeight =
-        scaler.scale(effectiveCompact ? 12.0 : (isDesktop ? 15.0 : 13.0)) * 1.2;
+        scaler.scale(sizes.title) * MultimediaCardLayout.animeCaptionLineHeight;
     final subtitleHeight =
-        scaler.scale(effectiveCompact ? 10.0 : (isDesktop ? 12.0 : 11.0)) * 1.2;
+        scaler.scale(sizes.subtitle) *
+        MultimediaCardLayout.animeCaptionLineHeight;
     final characterTitleHeight =
-        MultimediaCardLayout.characterCaptionExtent(context) - 6;
+        MultimediaCardLayout.characterCaptionExtent(context) -
+        MultimediaCardLayout.captionPadding.top;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -57,7 +57,7 @@ class AnimePosterShimmer extends StatelessWidget {
           ),
         ),
         Padding(
-          padding: const EdgeInsetsDirectional.only(top: 6, start: 2, end: 2),
+          padding: MultimediaCardLayout.captionPadding,
           child: Directionality(
             // Real catalog card captions stay physically left-aligned even
             // when their surrounding rail follows Arabic RTL ordering.
@@ -72,7 +72,7 @@ class AnimePosterShimmer extends StatelessWidget {
                       : titleHeight,
                 ),
                 if (!characterCaptionSpace) ...[
-                  const SizedBox(height: 2),
+                  const SizedBox(height: MultimediaCardLayout.captionGap),
                   _line(widthFactor: 0.52, height: subtitleHeight),
                 ],
               ],

@@ -52,6 +52,13 @@ class MultimediaCardLayout {
   static const double desktopPortraitGridAspectRatio = 0.54;
   static const double airingBadgeFontSize = 12;
   static const double largeAiringBadgeFontSize = 24;
+  static const captionPadding = EdgeInsetsDirectional.only(
+    top: 6,
+    start: 2,
+    end: 2,
+  );
+  static const double captionGap = 2;
+  static const double animeCaptionLineHeight = 1.2;
 
   /// Character cards reserve less room below the poster because they only
   /// render one name line, while anime cards reserve title + type space.
@@ -133,26 +140,34 @@ class MultimediaCardLayout {
   static double posterAspectRatio({required bool isPortrait}) =>
       isPortrait ? 2 / 3 : 16 / 9;
 
-  /// Height of an anime caption block when both title and subtitle are present.
-  /// This mirrors [_buildCaption] exactly so loading skeletons leave the same
-  /// amount of room as the final card instead of changing poster height on load.
+  /// Font sizes shared by ready anime captions and their loading placeholders.
+  static ({double title, double subtitle}) animeCaptionFontSizes(
+    BuildContext context, {
+    bool compact = false,
+  }) {
+    if (compact || context.isDesktopLandscape) {
+      return (title: 12.0, subtitle: 10.0);
+    }
+    return context.isDesktop
+        ? (title: 15.0, subtitle: 12.0)
+        : (title: 13.0, subtitle: 11.0);
+  }
+
+  /// Height reserved for the default two-line anime caption.
   static double animeCaptionExtent(BuildContext context) {
-    final effectiveCompact = context.isDesktopLandscape;
-    final isDesktop = context.isDesktop;
-    final titleSize = effectiveCompact ? 12.0 : (isDesktop ? 15.0 : 13.0);
-    final subtitleSize = effectiveCompact ? 10.0 : (isDesktop ? 12.0 : 11.0);
+    final sizes = animeCaptionFontSizes(context);
     final scaler = MediaQuery.textScalerOf(context);
-    return 6 +
-        scaler.scale(titleSize) * 1.2 +
-        2 +
-        scaler.scale(subtitleSize) * 1.2;
+    return captionPadding.top +
+        scaler.scale(sizes.title) * animeCaptionLineHeight +
+        captionGap +
+        scaler.scale(sizes.subtitle) * animeCaptionLineHeight;
   }
 
   /// Character cards only have the name line under the image.
   static double characterCaptionExtent(BuildContext context) {
     final style = Theme.of(context).textTheme.bodySmall;
     final fontSize = style?.fontSize ?? 12.0;
-    return 6 + (fontSize * 1.15);
+    return captionPadding.top + (fontSize * 1.15);
   }
 
   /// Horizontal home rails use the same total card aspect ratio as catalog
@@ -407,9 +422,6 @@ class MultimediaCard extends StatelessWidget {
   }
 
   Widget _buildWithCountdown(BuildContext context, String? countdown) {
-    final isDesktopLandscape = context.isDesktopLandscape;
-    final isDesktop = context.isDesktop;
-    final effectiveCompact = compact || isDesktopLandscape;
     final cardWidth = MultimediaCardLayout.cardWidth(
       context,
       isPortrait: isPortrait,
@@ -473,24 +485,26 @@ class MultimediaCard extends StatelessWidget {
       ),
     );
 
-    final titleSize = effectiveCompact ? 12.0 : (isDesktop ? 15.0 : 13.0);
-    final subtitleSize = effectiveCompact ? 10.0 : (isDesktop ? 12.0 : 11.0);
+    final sizes = MultimediaCardLayout.animeCaptionFontSizes(
+      context,
+      compact: compact,
+    );
     final isLight = Theme.of(context).brightness == Brightness.light;
     final titleTextStyle = TextStyle(
       color: isLight
           ? const Color(0xFF111111)
           : Colors.white.withValues(alpha: 0.92),
-      fontSize: titleSize,
+      fontSize: sizes.title,
       fontWeight: FontWeight.w600,
-      height: 1.2,
+      height: MultimediaCardLayout.animeCaptionLineHeight,
     );
     final subtitleTextStyle = TextStyle(
       color: isLight
           ? const Color(0xFF1A1A1A)
           : Colors.white.withValues(alpha: 0.45),
-      fontSize: subtitleSize,
+      fontSize: sizes.subtitle,
       fontWeight: FontWeight.w500,
-      height: 1.2,
+      height: MultimediaCardLayout.animeCaptionLineHeight,
     );
 
     final semanticParts = <String>[
@@ -894,8 +908,11 @@ class MultimediaCard extends StatelessWidget {
     final hasRating = catalogRating != null;
     final subtitleSize = subtitleTextStyle.fontSize ?? 11;
     final scaledSize = scaler.scale(subtitleSize);
-    final subtitleHeight = scaledSize * (subtitleTextStyle.height ?? 1.2);
-    final contentWidth = (constraints.maxWidth - 4)
+    const lineHeight = MultimediaCardLayout.animeCaptionLineHeight;
+    final subtitleHeight =
+        scaledSize * (subtitleTextStyle.height ?? lineHeight);
+    const padding = MultimediaCardLayout.captionPadding;
+    final contentWidth = (constraints.maxWidth - padding.horizontal)
         .clamp(0.0, double.infinity)
         .toDouble();
 
@@ -908,8 +925,9 @@ class MultimediaCard extends StatelessWidget {
         scaledSize > subtitleSize &&
         contentWidth < 8 * scaledSize &&
         constraints.maxHeight >=
-            8 +
-                scaler.scale(titleTextStyle.fontSize!) * 1.2 +
+            padding.top +
+                MultimediaCardLayout.captionGap +
+                scaler.scale(titleTextStyle.fontSize!) * lineHeight +
                 2 * subtitleHeight +
                 24;
     final gap = contentWidth.clamp(0.0, 8.0).toDouble();
@@ -934,7 +952,7 @@ class MultimediaCard extends StatelessWidget {
     );
 
     return Padding(
-      padding: const EdgeInsetsDirectional.only(top: 6, start: 2, end: 2),
+      padding: padding,
       child: Directionality(
         textDirection: TextDirection.ltr,
         child: Column(
@@ -949,7 +967,7 @@ class MultimediaCard extends StatelessWidget {
               textAlign: TextAlign.left,
               style: titleTextStyle,
             ),
-            const SizedBox(height: 2),
+            const SizedBox(height: MultimediaCardLayout.captionGap),
             if (stackRating) SizedBox(height: subtitleHeight, child: label),
             SizedBox(
               height: subtitleHeight,
