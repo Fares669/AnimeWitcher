@@ -27,6 +27,8 @@ import '../../../comments/presentation/animewitcher_replies_screen.dart';
 import '../../../comments/presentation/widgets/comment_list_skeleton.dart';
 import '../../../home/presentation/widgets/home_section_header.dart';
 
+import 'details_section_visibility.dart';
+
 const Key kDetailsCommentsPreviewKey = Key('details-comments-preview');
 
 /// How many arrive at a time as the page is scrolled.
@@ -137,19 +139,12 @@ class _DetailsCommentsPreviewState
     if (object is! RenderBox || !object.hasSize || !object.attached) {
       return false;
     }
-    // Match the similar-anime section, including sliver scroll offsets.
-    final viewport = RenderAbstractViewport.maybeOf(object);
-    final position = _watchedPosition;
-    if (viewport != null &&
-        position != null &&
-        position.hasPixels &&
-        position.hasContentDimensions) {
-      final leading = viewport.getOffsetToReveal(object, 0).offset;
-      final trailing = leading + object.size.height;
-      final viewStart = position.pixels;
-      final viewEnd = viewStart + position.viewportDimension;
-      return leading < viewEnd && trailing > viewStart;
-    }
+    final inScrollViewport = detailsSectionIntersectsScrollViewport(
+      object,
+      viewport: RenderAbstractViewport.maybeOf(object),
+      position: _watchedPosition,
+    );
+    if (inScrollViewport != null) return inScrollViewport;
     final section = object.localToGlobal(Offset.zero) & object.size;
     return !section.isEmpty &&
         section.overlaps(Offset.zero & MediaQuery.sizeOf(context));

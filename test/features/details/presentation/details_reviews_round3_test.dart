@@ -74,6 +74,7 @@ final class _Service extends AnimeWitcherAccountService {
         ({
           String path,
           String? cursor,
+          int limit,
           Completer<AnimeWitcherCommentPage> response,
         })
       >[];
@@ -89,6 +90,7 @@ final class _Service extends AnimeWitcherAccountService {
     requests.add((
       path: target.collectionPath,
       cursor: cursor?.id,
+      limit: limit,
       response: response,
     ));
     return response.future;
@@ -96,7 +98,12 @@ final class _Service extends AnimeWitcherAccountService {
 }
 
 final class _Mount {
-  _Mount({this.scale = 1, this.width = 390, this.sliver = false}) {
+  _Mount({
+    this.scale = 1,
+    this.width = 390,
+    this.sliver = false,
+    this.leadingSpace = 0,
+  }) {
     addTearDown(scroll.dispose);
     addTearDown(item.dispose);
   }
@@ -104,6 +111,7 @@ final class _Mount {
   final double scale;
   final double width;
   final bool sliver;
+  final double leadingSpace;
   final scroll = ScrollController();
   final service = _Service();
   final item = ValueNotifier(_item('fixture'));
@@ -143,6 +151,10 @@ final class _Mount {
                   ? CustomScrollView(
                       controller: scroll,
                       slivers: [
+                        if (leadingSpace > 0)
+                          SliverToBoxAdapter(
+                            child: SizedBox(height: leadingSpace),
+                          ),
                         DetailsCommentsPreview(item: item, sliver: true),
                         const SliverToBoxAdapter(child: SizedBox(height: 220)),
                       ],
@@ -151,6 +163,7 @@ final class _Mount {
                       controller: scroll,
                       child: Column(
                         children: [
+                          if (leadingSpace > 0) SizedBox(height: leadingSpace),
                           DetailsCommentsPreview(item: item),
                           const SizedBox(height: 220),
                         ],
@@ -361,6 +374,61 @@ void main() {
       expect(find.text('reviewer-current'), findsOneWidget);
     },
   );
+  for (final (label, width, sliver) in [
+    ('handset sliver', 390.0, true),
+    ('wide box', 1200.0, false),
+  ]) {
+    testWidgets('Details reviews: $label loads at first visible overlap', (
+      t,
+    ) async {
+      final active = ValueNotifier(true);
+      addTearDown(active.dispose);
+      final m = _Mount(width: width, sliver: sliver, leadingSpace: 800);
+      await m.start(t, active: active);
+      final position = m.scroll.position;
+      final edge = m.leadingSpace - position.viewportDimension;
+
+      // Border contact alone isn't visible, even with the review sliver mounted.
+      m.scroll.jumpTo(edge);
+      await t.pump();
+      await t.pump();
+      expect(
+        find.byKey(kDetailsCommentsPreviewKey, skipOffstage: false),
+        findsOneWidget,
+      );
+      expect(m.service.requests, isEmpty);
+
+      active.value = false;
+      await t.pump();
+      m.scroll.jumpTo(edge + 1);
+      await t.pump();
+      expect(m.service.requests, isEmpty);
+
+      active.value = true;
+      await t.pump();
+      await t.pump();
+      expect(m.service.requests, hasLength(1));
+      final request = m.service.requests.single;
+      expect(request.path, 'anime_list/fixture/reviews');
+      expect(request.cursor, isNull);
+      expect(request.limit, kDetailsCommentsPageSize);
+      expect(request.response.isCompleted, isFalse);
+
+      m.scroll.jumpTo(edge + 180);
+      await t.pump();
+      await m.respond(t, 0, _page([_review('first-visible')]));
+      expect(find.text('reviewer-first-visible').hitTestable(), findsOneWidget);
+      m.scroll.jumpTo(0);
+      await t.pump();
+      m.scroll.jumpTo(edge + 180);
+      await t.pump();
+      expect(m.service.requests, hasLength(1));
+      expect(m.scroll.position, same(position));
+      expect(find.text('reviewer-first-visible').hitTestable(), findsOneWidget);
+      expect(t.takeException(), isNull);
+    });
+  }
+
   testWidgets(
     'Details reviews: a parked page ignores scroll notifications without losing its cursor',
     (t) async {
