@@ -479,6 +479,9 @@ class PlayerController extends Notifier<PlayerState> {
   bool _isInitialized = false;
   bool _isDisposed = false;
   int _sourceSessionSerial = 0;
+  // Initial Auto Select can still be resolving while the viewer picks a
+  // server. Keep that preparation tied to its source session until dispatch.
+  int? _automaticPreparationSession;
   Set<VoidCallback>? _healthProbeBatches;
   Set<Completer<void>>? _hlsMasterAborts;
   Future<void>? _localPlaybackReady;
@@ -822,6 +825,7 @@ class PlayerController extends Notifier<PlayerState> {
   }
 
   void _enterAllSourcesFailedPhase() {
+    _automaticPreparationSession = null;
     _replaceAutomaticEpisodeStartup(null);
     _setUiPhase(
       _composeUiPhase(
@@ -839,6 +843,7 @@ class PlayerController extends Notifier<PlayerState> {
     _openingVideoView = null;
     _cancelBufferOverlayTimers();
     final nextSessionId = ++_sourceSessionSerial;
+    _automaticPreparationSession = null;
     _sourceExtraction = null;
     _replaceAutomaticEpisodeStartup(automaticEpisode);
     automaticEpisode?.session = nextSessionId;
@@ -1061,6 +1066,7 @@ class PlayerController extends Notifier<PlayerState> {
     _userSeek = null;
     // The provider survives routes. Never reuse a previous route's source ID.
     final initialSourceSessionId = ++_sourceSessionSerial;
+    _automaticPreparationSession = null;
     _sourceExtraction = null;
     _replaceAutomaticEpisodeStartup(null);
     _retireHealthProbeBatches();
@@ -1181,6 +1187,7 @@ class PlayerController extends Notifier<PlayerState> {
 
   Future<void> _applyStartupSettings(int openSessionId, Player player) async {
     if (!_isCurrentSourceSession(openSessionId) ||
+        _automaticPreparationSession == openSessionId ||
         state.errorMessage != null ||
         !identical(_player, player) ||
         state.uiPhase.kind == PlaybackUiPhaseKind.error) {
@@ -3028,12 +3035,22 @@ class PlayerController extends Notifier<PlayerState> {
       return;
     }
 
+    final manualChoice = _manualChoice;
+    if (autoSelectEpisodeSource) _automaticPreparationSession = sourceSessionId;
+    bool ownsDiscovery() =>
+        _isCurrentSourceSession(sourceSessionId) &&
+        (!autoSelectEpisodeSource || _manualChoice == manualChoice);
+
     try {
       if (_videoUrl.isNotEmpty) {
         final rawStreams = autoSelectEpisodeSource
-            ? await _preferredEpisodeStreams(activeProvider, sourceSessionId)
+            ? await _preferredEpisodeStreams(
+                activeProvider,
+                sourceSessionId,
+                isCurrent: ownsDiscovery,
+              )
             : await (sourceResolution ?? activeProvider.loadStreams(_videoUrl));
-        if (!_isCurrentSourceSession(sourceSessionId)) return;
+        if (!ownsDiscovery()) return;
         if (rawStreams.isNotEmpty) {
           // A source explicitly chosen in AnimeWitcher's picker must not be
           // replaced by saved-source or network quality preferences.
@@ -3076,8 +3093,11 @@ class PlayerController extends Notifier<PlayerState> {
             limit: checkCount,
             sourceSessionId: sourceSessionId,
           );
-          if (!_isCurrentSourceSession(sourceSessionId)) return;
+          if (!ownsDiscovery()) return;
 
+          if (_automaticPreparationSession == sourceSessionId) {
+            _automaticPreparationSession = null;
+          }
           await _loadStreamAtIndex(
             workingIndex,
             sourceSessionId: sourceSessionId,
@@ -3086,16 +3106,19 @@ class PlayerController extends Notifier<PlayerState> {
         }
       }
     } catch (e) {
+      if (!ownsDiscovery()) return;
       if (e is ProviderStreamException) {
-        if (_isCurrentSourceSession(sourceSessionId)) {
-          state = state.copyWith(errorMessage: e.toString());
-        }
+        state = state.copyWith(errorMessage: e.toString());
         return;
       }
       if (kDebugMode) _debugPrint("Error loading streams: $e");
+    } finally {
+      if (ownsDiscovery() && _automaticPreparationSession == sourceSessionId) {
+        _automaticPreparationSession = null;
+      }
     }
 
-    if (!_isCurrentSourceSession(sourceSessionId)) return;
+    if (!ownsDiscovery()) return;
     state = state.copyWith(
       errorMessage: _playerText(
         english: 'No streams found.',
@@ -3126,13 +3149,14 @@ class PlayerController extends Notifier<PlayerState> {
 
   Future<List<StreamResult>> _preferredEpisodeStreams(
     AnimeWitcherProvider provider,
-    int session,
-  ) async {
+    int session, {
+    required bool Function() isCurrent,
+  }) async {
     final settings = ref.read(generalSettingsProvider);
     final manualChoice = _manualChoice;
     final episodeChoice = _episodeChoice;
     final choices = await provider.loadStreamSources(_currentProgressUrl);
-    if (!_isCurrentSourceSession(session)) return const [];
+    if (!isCurrent()) return const [];
     final startup = _AutomaticEpisodeStartup(
       provider: provider,
       offered: choices,
@@ -3150,11 +3174,14 @@ class PlayerController extends Notifier<PlayerState> {
     try {
       selected = await _nextAutomaticEpisodeSource(
         startup,
-        isCurrent: () => _isCurrentSourceSession(session),
+        isCurrent: isCurrent,
       );
       return selected == null ? const [] : [selected];
     } finally {
-      if (selected == null && identical(_automaticEpisodeStartup, startup)) {
+      // Preserve the offered choices while a manual selection is resolving.
+      if (selected == null &&
+          isCurrent() &&
+          identical(_automaticEpisodeStartup, startup)) {
         _replaceAutomaticEpisodeStartup(null);
       }
     }
@@ -3364,7 +3391,8 @@ class PlayerController extends Notifier<PlayerState> {
       // abandoned automatic retry looking as if it were still in progress.
       if (_isCurrentSourceSession(sourceSessionId) &&
           choice == _manualChoice &&
-          (_automaticEpisodeStartup?.failedOpen ?? false)) {
+          (_automaticPreparationSession == sourceSessionId ||
+              (_automaticEpisodeStartup?.failedOpen ?? false))) {
         _enterAllSourcesFailedPhase();
       }
       return false;

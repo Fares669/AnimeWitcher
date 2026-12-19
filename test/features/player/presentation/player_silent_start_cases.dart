@@ -50,12 +50,44 @@ class _SilentRoutePlayback extends app_player.PlayerController {
   }
 }
 
+enum ManualStartupOutcome { plays, rejected, back }
+
+class _StartupSettingsRepository extends _SettingsRepository {
+  final sourcePreferenceWrites = <String>[];
+
+  @override
+  Future<void> setPlayerSetting(String key, dynamic value) async {
+    if (key.startsWith('stream_source_')) sourcePreferenceWrites.add(key);
+  }
+}
+
 void registerNativeSilentStartupRouteTests({bool shortBookmark = false}) {
+  _registerNativeStartupRouteTest(shortBookmark: shortBookmark);
+}
+
+void registerNativeManualStartupRouteTest(ManualStartupOutcome outcome) {
+  _registerNativeStartupRouteTest(manualOutcome: outcome);
+}
+
+void _registerNativeStartupRouteTest({
+  bool shortBookmark = false,
+  ManualStartupOutcome? manualOutcome,
+}) {
+  final manual = manualOutcome != null;
   final library = Platform.environment['ANIMEWITCHER_TEST_LIBMPV'];
   testWidgets(
-    shortBookmark
-        ? 'Continue Watching keeps loading on a real native zero reset and recovers'
-        : 'silent accepted automatic source falls back in the same Episode route',
+    switch (manualOutcome) {
+      ManualStartupOutcome.plays =>
+        'manual server owns initial startup from the gear while it resolves',
+      ManualStartupOutcome.rejected =>
+        'a rejected manual server leaves its initial episode recoverable',
+      ManualStartupOutcome.back =>
+        'Back retires held automatic and manual server lookups',
+      null =>
+        shortBookmark
+            ? 'Continue Watching keeps loading on a real native zero reset and recovers'
+            : 'silent accepted automatic source falls back in the same Episode route',
+    },
     (tester) async {
       final nativeTest = media.NativePlayer.test;
       media.NativePlayer.test = true;
@@ -136,8 +168,10 @@ void registerNativeSilentStartupRouteTests({bool shortBookmark = false}) {
               .load();
         }
         final directory = await Directory.systemTemp.createTemp('silent-auto-');
-        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-        server.listen((request) {
+        final server = manual
+            ? null
+            : await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        server?.listen((request) {
           requested.add(request.uri.path);
           // Return no bytes, EOF or error until the player replaces/closes A.
         });
@@ -149,23 +183,38 @@ void registerNativeSilentStartupRouteTests({bool shortBookmark = false}) {
             ...List.filled(128, 128),
           ],
         ]);
-        return (server: server, directory: directory, clip: clip);
+        final staleClip = manual
+            ? await clip.copy('${directory.path}/stale.y4m')
+            : null;
+        return (
+          server: server,
+          directory: directory,
+          clip: clip,
+          staleClip: staleClip,
+        );
       }))!;
       bool serverClosed = false;
       Future<void> closeFixtureServer() async {
         if (serverClosed) return;
         serverClosed = true;
-        await fixture.server.close(force: true);
+        await fixture.server?.close(force: true);
       }
 
       addTearDown(() async {
         await closeFixtureServer();
         await fixture.directory.delete(recursive: true);
       });
-      final a = 'http://127.0.0.1:${fixture.server.port}/waiting.mp4';
+      final a = 'http://127.0.0.1:${fixture.server?.port ?? 1}/waiting.mp4';
       final b = fixture.clip.path;
       const firstLink = 'https://catalog.test/first';
       const nextLink = 'https://catalog.test/second';
+      final pendingAuto = Completer<List<StreamResult>>();
+      final pendingManual = Completer<List<StreamResult>>();
+      final oldChoice = StreamResult(
+        url: fixture.staleClip?.path ?? a,
+        source: 'First',
+      );
+      final newChoice = StreamResult(url: b, source: 'Second');
       final catalog = _Catalog()
         ..choices = const [
           StreamResult(
@@ -179,12 +228,12 @@ void registerNativeSilentStartupRouteTests({bool shortBookmark = false}) {
             requiresResolution: true,
           ),
         ]
-        ..results[firstLink] = Future.value([
-          StreamResult(url: a, source: 'First'),
-        ])
-        ..results[nextLink] = Future.value([
-          StreamResult(url: b, source: 'Second'),
-        ]);
+        ..results[firstLink] = manual
+            ? pendingAuto.future
+            : Future.value([oldChoice])
+        ..results[nextLink] = manual
+            ? pendingManual.future
+            : Future.value([newChoice]);
       final episode = _episode(7).copyWith(name: 'وصول القطار', season: 2);
       final nextEpisode = _episode(8)
           .copyWith(name: 'المحطة التالية', season: 2);
@@ -192,7 +241,9 @@ void registerNativeSilentStartupRouteTests({bool shortBookmark = false}) {
           .copyWith(title: 'مدينة النجوم');
       final playback = _SilentRoutePlayback()
         ..observePositionResets = shortBookmark;
-      final history = _HistoryRepository()..position = shortBookmark ? 4000 : 0;
+      final history = _HistoryRepository()
+        ..position = manual ? 42000 : (shortBookmark ? 4000 : 0);
+      final settings = _StartupSettingsRepository();
       final bookmark = HistoryItem(
         item: item,
         position: history.position,
@@ -221,7 +272,7 @@ void registerNativeSilentStartupRouteTests({bool shortBookmark = false}) {
           animeDataSourceSettingsProvider.overrideWith(_ArtworkSettings.new),
           playerSettingsProvider.overrideWith(_Settings.new),
           generalSettingsProvider.overrideWith(_Automatic.new),
-          settingsRepositoryProvider.overrideWithValue(_SettingsRepository()),
+          settingsRepositoryProvider.overrideWithValue(settings),
           historyRepositoryProvider.overrideWithValue(history),
           animeWitcherAccountServiceProvider.overrideWithValue(account),
           deviceProfileProvider.overrideWithValue(
@@ -248,7 +299,7 @@ void registerNativeSilentStartupRouteTests({bool shortBookmark = false}) {
             path: '/',
             builder: (context, _) => Scaffold(
               body: Center(
-                child: shortBookmark
+                child: shortBookmark || manual
                     ? SizedBox(
                         height: 190,
                         child: ContinueWatchingCard(
@@ -303,6 +354,28 @@ void registerNativeSilentStartupRouteTests({bool shortBookmark = false}) {
         await tester.tap(find.byKey(entry));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 540));
+        if (manualOutcome != null) {
+          await _exerciseManualStartup(
+            tester: tester,
+            scope: scope,
+            playback: playback,
+            catalog: catalog,
+            episode: episode,
+            history: history,
+            settings: settings,
+            openedRoute: () => opened,
+            sourceLinks: (automatic: firstLink, manual: nextLink),
+            pendingAuto: pendingAuto,
+            pendingManual: pendingManual,
+            autoSource: oldChoice,
+            chosenSource: newChoice,
+            outcome: manualOutcome,
+            entry: entry,
+            boundary: boundary,
+            pumpBackendUntil: pumpBackendUntil,
+          );
+          return;
+        }
         await pumpBackendUntil(
           () =>
               requested.isNotEmpty &&
@@ -322,7 +395,11 @@ void registerNativeSilentStartupRouteTests({bool shortBookmark = false}) {
           expect(playback.initialOpenReturned, isFalse);
           expect(playback.player.state.playing, isFalse);
           await tester.pump(const Duration(milliseconds: 220));
-          await captureArabicSurface(tester, boundary, 'short-resume-zero-reset');
+          await captureArabicSurface(
+            tester,
+            boundary,
+            'short-resume-zero-reset',
+          );
           debugPrintSynchronously(
             'SHORT_RESUME native reset events=${playback.realZeroPositionEvents} '
             'position=${playback.player.state.position.inMilliseconds} '
@@ -356,7 +433,9 @@ void registerNativeSilentStartupRouteTests({bool shortBookmark = false}) {
         await captureArabicSurface(
           tester,
           boundary,
-          shortBookmark ? 'short-resume-recovery-window' : 'silent-auto-episode',
+          shortBookmark
+              ? 'short-resume-recovery-window'
+              : 'silent-auto-episode',
         );
         debugPrintSynchronously(
           'SILENT_START actual route current=${episodeRoute.isCurrent} accepted=${playback.initialOpenReturned} position=${playback.player.state.position.inMilliseconds} phase=${playback.currentState.uiPhase.kind.name} source=${playback.currentState.currentStream?.source} extractions=${catalog.extractions.length}',
@@ -394,7 +473,7 @@ void registerNativeSilentStartupRouteTests({bool shortBookmark = false}) {
         // A fresh user-selected episode starts another silent automatic
         // attempt on the same player. Back must retire it, not fire its backup.
         final secondA =
-            'http://127.0.0.1:${fixture.server.port}/waiting-next.mp4';
+            'http://127.0.0.1:${fixture.server!.port}/waiting-next.mp4';
         catalog.results[firstLink] = Future.value([
           StreamResult(url: secondA, source: 'First'),
         ]);
@@ -433,7 +512,9 @@ void registerNativeSilentStartupRouteTests({bool shortBookmark = false}) {
         expect(catalog.extractions, [firstLink, nextLink, firstLink]);
       } finally {
         await tester.pumpWidget(const SizedBox.shrink());
-        await tester.runAsync(closeFixtureServer);
+        if (!pendingAuto.isCompleted) pendingAuto.complete(const []);
+        if (!pendingManual.isCompleted) pendingManual.complete(const []);
+        if (!manual) await tester.runAsync(closeFixtureServer);
         await pumpBackendUntil(
           () =>
               !playback.hasInitializedPlayer ||
@@ -450,6 +531,211 @@ void registerNativeSilentStartupRouteTests({bool shortBookmark = false}) {
     },
     skip: !Platform.isLinux || library == null,
   );
+}
+
+Future<void> _exerciseManualStartup({
+  required WidgetTester tester,
+  required ProviderContainer scope,
+  required _SilentRoutePlayback playback,
+  required _Catalog catalog,
+  required Episode episode,
+  required _HistoryRepository history,
+  required _StartupSettingsRepository settings,
+  required PlayerRouteExtra? Function() openedRoute,
+  required ({String automatic, String manual}) sourceLinks,
+  required Completer<List<StreamResult>> pendingAuto,
+  required Completer<List<StreamResult>> pendingManual,
+  required StreamResult autoSource,
+  required StreamResult chosenSource,
+  required ManualStartupOutcome outcome,
+  required Key entry,
+  required Key boundary,
+  required Future<void> Function(bool Function()) pumpBackendUntil,
+}) async {
+  final screenFinder = find.byType(PlayerScreen);
+  final gear = find.byKey(const Key('playerSettingsButton'));
+  final alternative = find.text('Second');
+  await pumpBackendUntil(() => catalog.extractions.isNotEmpty);
+  expect(catalog.extractions, [sourceLinks.automatic]);
+  expect(catalog.sourceRequests, [episode.url]);
+  final screen = tester.element(screenFinder);
+  final route = ModalRoute.of(screen)!;
+  final initialPreferences = scope.read(generalSettingsProvider);
+  final native = playback.player;
+  final openedPaths = <String>[];
+  final opens = native.stream.playlist.listen((playlist) {
+    if (playlist.medias.length != 1) return;
+    final uri = playlist.medias.single.uri;
+    if (openedPaths.isEmpty || openedPaths.last != uri) openedPaths.add(uri);
+  });
+
+  Future<void> chooseAlternate() async {
+    expect(gear.hitTestable(), findsOneWidget);
+    await tester.tap(gear.hitTestable());
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 180));
+    await pumpBackendUntil(
+      () => alternative.hitTestable().evaluate().isNotEmpty,
+    );
+    expect(alternative.hitTestable(), findsOneWidget);
+    await tester.tap(alternative.hitTestable());
+    await tester.pump();
+  }
+
+  try {
+    expect(openedRoute()?.progressUrl, episode.url);
+    expect(openedRoute()?.episode?.season, 2);
+    expect(route.isCurrent, isTrue);
+    expect(native.state.playlist.medias, isEmpty);
+    await chooseAlternate();
+    expect(catalog.extractions, [sourceLinks.automatic, sourceLinks.manual]);
+    expect(catalog.sourceRequests, [episode.url]);
+    if (outcome == ManualStartupOutcome.back) {
+      await tester.tap(find.byType(AppBackButton).hitTestable().first);
+      await tester.pump();
+      expect(playback.isDisposed, isTrue);
+      pendingAuto.complete([autoSource]);
+      pendingManual.complete([chosenSource]);
+      await pumpBackendUntil(
+        () => find.byKey(entry).hitTestable().evaluate().isNotEmpty,
+      );
+      await tester.pump(const Duration(milliseconds: 420));
+      expect(find.byKey(entry).hitTestable(), findsOneWidget);
+      expect(route.isCurrent, isFalse);
+      expect(openedPaths, isEmpty);
+      expect(catalog.extractions, [sourceLinks.automatic, sourceLinks.manual]);
+      expect(catalog.sourceRequests, [episode.url]);
+      expect(settings.sourcePreferenceWrites, isEmpty);
+      expect(tester.takeException(), isNull);
+      return;
+    }
+
+    if (outcome == ManualStartupOutcome.rejected) {
+      pendingAuto.completeError(
+        const ProviderRateLimitException('Old automatic server result'),
+      );
+    } else {
+      pendingAuto.complete([autoSource]);
+    }
+    // Same visible checkpoint for stock and candidate. The earlier resolver
+    // has completed; the user's choice has definitely not done so.
+    for (var i = 0; i < 36; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 25)),
+      );
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    final stillWaiting = tester
+        .widget<AnimeWitcherPlayerControls>(
+          find.byType(AnimeWitcherPlayerControls),
+        )
+        .waitingForEpisodeFrame;
+    await captureArabicSurface(
+      tester,
+      boundary,
+      'manual-startup-${outcome.name}-pending',
+    );
+    debugPrintSynchronously(
+      'MANUAL_STARTUP ${outcome.name} pending '
+      'opened=${openedPaths.map((file) => file.split('/').last).toList()} '
+      'position=${native.state.position.inMilliseconds} waiting=$stillWaiting '
+      'phase=${playback.currentState.uiPhase.kind.name} '
+      'error=${playback.currentState.errorMessage}',
+    );
+    final pending = (
+      opened: List.of(openedPaths),
+      position: native.state.position,
+      waiting: stillWaiting,
+      error: playback.currentState.errorMessage,
+      phase: playback.currentState.uiPhase.kind,
+      extractions: List.of(catalog.extractions),
+    );
+    PlaybackUiPhaseKind? rejectedPhase;
+    if (outcome == ManualStartupOutcome.rejected) {
+      pendingManual.complete(const []);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 220));
+      rejectedPhase = playback.currentState.uiPhase.kind;
+      expect(route.isCurrent, isTrue);
+      expect(catalog.sourceRequests, [episode.url]);
+      // No automatic resubmission. The user can retry in the same player.
+      catalog.results[sourceLinks.manual] = Future.value([chosenSource]);
+      await chooseAlternate();
+      expect(catalog.sourceRequests, [episode.url, episode.url]);
+    } else {
+      pendingManual.complete([chosenSource]);
+    }
+
+    await pumpBackendUntil(
+      () =>
+          playback.hasConfirmedPlaybackFrame &&
+          playback.currentState.currentStream?.url == chosenSource.url,
+    );
+    await tester.pump(const Duration(milliseconds: 150));
+    debugPrintSynchronously(
+      'MANUAL_STARTUP ${outcome.name} complete '
+      'opened=${openedPaths.map((file) => file.split('/').last).toList()} '
+      'position=${native.state.position.inMilliseconds} '
+      'phase=${playback.currentState.uiPhase.kind.name}',
+    );
+    final resumed = native.state.position.inMilliseconds;
+    await captureArabicSurface(
+      tester,
+      boundary,
+      'manual-startup-${outcome.name}-ready',
+    );
+    expect(pending.opened, isEmpty);
+    expect(pending.position, Duration.zero);
+    expect(pending.waiting, isTrue);
+    expect(pending.error, isNull);
+    expect(pending.phase, PlaybackUiPhaseKind.fetchingSources);
+    expect(pending.extractions, [sourceLinks.automatic, sourceLinks.manual]);
+    if (outcome == ManualStartupOutcome.rejected) {
+      expect(rejectedPhase, PlaybackUiPhaseKind.error);
+    }
+    expect(openedPaths, [chosenSource.url]);
+    expect(native.state.playing, isTrue);
+    expect(resumed, closeTo(history.position, 1300));
+    expect(playback.hasConfirmedPlaybackFrame, isTrue);
+    expect(playback.currentState.uiPhase.isIdle, isTrue);
+    expect(playback.currentState.errorMessage, isNull);
+    expect(playback.currentState.activeEpisodeUrl, episode.url);
+    expect(playback.currentEpisode, episode);
+    expect(tester.element(screenFinder), same(screen));
+    expect(route.isCurrent, isTrue);
+    expect(
+      tester
+          .widget<AnimeWitcherPlayerControls>(
+            find.byType(AnimeWitcherPlayerControls),
+          )
+          .waitingForEpisodeFrame,
+      isFalse,
+    );
+    expect(catalog.extractions, [
+      sourceLinks.automatic,
+      sourceLinks.manual,
+      if (outcome == ManualStartupOutcome.rejected) sourceLinks.manual,
+    ]);
+    if (outcome != ManualStartupOutcome.rejected) {
+      expect(catalog.sourceRequests, [episode.url]);
+    }
+    expect(scope.read(generalSettingsProvider), same(initialPreferences));
+    expect(settings.sourcePreferenceWrites, isEmpty);
+    expect(tester.takeException(), isNull);
+  } finally {
+    unawaited(opens.cancel());
+    if (route.isCurrent &&
+        find.byType(AppBackButton).hitTestable().evaluate().isNotEmpty) {
+      await tester.tap(find.byType(AppBackButton).hitTestable().first);
+      await tester.pump();
+      await pumpBackendUntil(
+        () => find.byKey(entry).hitTestable().evaluate().isNotEmpty,
+      );
+      await tester.pump(const Duration(milliseconds: 420));
+    }
+  }
+  expect(find.byKey(entry).hitTestable(), findsOneWidget);
+  expect(route.isCurrent, isFalse);
 }
 
 typedef _SilentControls = ({
@@ -494,6 +780,61 @@ void _silentStartupControllerCases(
         StreamResult(url: paths[i], source: links[i].source),
       ]);
     }
+  }
+
+  for (final chosen in [0, 1]) {
+    testWidgets(
+      'manual start owns pending extraction (same server=${chosen == 0})',
+      (tester) async {
+        final (:catalog, :player, :controller, :history, container: _) =
+            fixture();
+        catalogue(catalog);
+        history.position = 42000;
+        player.value = player.value.copyWith(
+          duration: const Duration(minutes: 24),
+        );
+        final automatic = Completer<List<StreamResult>>();
+        final manual = Completer<List<StreamResult>>();
+        catalog.results[links[0].url] = automatic.future;
+        catalog.results[links[1].url] = manual.future;
+        final startup = startAutomatic();
+        Future<bool>? choice;
+        final first = StreamResult(url: paths[0], source: 'First');
+        final second = StreamResult(url: paths[1], source: 'Second');
+        try {
+          await tester.pump();
+          expect(catalog.extractions, [links[0].url]);
+          expect(await controller.episodeSources(), catalog.choices);
+          choice = controller.switchToSource(links[chosen]);
+          await tester.pump();
+          automatic.complete([first]);
+          await tester.pump();
+          if (chosen == 1) {
+            expect(player.opened, isEmpty);
+            expect(controller.currentState.errorMessage, isNull);
+            manual.complete([second]);
+            await tester.pump();
+          }
+          expect(await choice, isTrue);
+          expect(player.opened, [paths[chosen]]);
+          expect(player.seeks, [const Duration(seconds: 42)]);
+          expect(controller.currentState.activeEpisodeUrl, 'episode-1');
+          expect(catalog.sourceRequests, ['episode-1']);
+          expect(catalog.extractions, [
+            links[0].url,
+            if (chosen == 1) links[1].url,
+          ]);
+        } finally {
+          if (!automatic.isCompleted) automatic.complete(const []);
+          if (!manual.isCompleted) manual.complete(const []);
+          await tester.pump();
+          await startup;
+          if (choice != null) await choice;
+          // Drain the fixture's provider and startup subtitle callbacks.
+          await tester.pump(const Duration(seconds: 3));
+        }
+      },
+    );
   }
 
   testWidgets('a slow automatic open keeps making progress past the deadline', (
