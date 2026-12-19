@@ -5,6 +5,30 @@ import 'package:flutter/widgets.dart';
 import '../../../../core/utils/responsive_breakpoints.dart';
 import '../../../../shared/widgets/paged_rail.dart';
 
+import 'home_section_header.dart';
+
+/// Frames a ready Home shelf from the right without owning the rail or routing.
+Widget buildHomeShelfFrame({
+  required String title,
+  required double railHeight,
+  required Widget? rail,
+  VoidCallback? onViewAll,
+}) => Directionality(
+  textDirection: TextDirection.rtl,
+  child: Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      HomeSectionHeader(
+        title: title,
+        action: onViewAll == null
+            ? null
+            : HomeViewAllButton(section: title, onTap: onViewAll),
+      ),
+      if (rail != null) SizedBox(height: railHeight, child: rail),
+    ],
+  ),
+);
+
 /// Home's uniformly spaced shelves. Retain the reader's place
 /// through background refreshes, not a raw pixel offset into unrelated works.
 class HomeShelfRail<T> extends StatefulWidget {

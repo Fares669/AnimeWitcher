@@ -7,7 +7,6 @@ import '../../../../core/utils/image_fallbacks.dart';
 import '../../../../core/utils/relative_time.dart';
 import '../../../../shared/widgets/multimedia_card.dart';
 import 'home_poster_rail_layout.dart';
-import 'home_section_header.dart';
 import 'home_shelf_rail.dart';
 
 /// Keep the relative month/year captions on older entries and use the same
@@ -150,56 +149,44 @@ class LatestMangaChaptersSection extends StatelessWidget {
 
     // Keep the entire shelf aligned with the surrounding episode and catalogue
     // shelves, while letting each card read in the app's selected language.
-    return Directionality(
-      textDirection: TextDirection.rtl,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          HomeSectionHeader(
-            title: title,
-            action: onViewAll == null
-                ? null
-                : HomeViewAllButton(onTap: onViewAll!, section: title),
-          ),
-          SizedBox(
-            height: listHeight,
-            child: HomeShelfRail<MangaLatestChapter>(
-              items: items,
-              identity: (entry) => (
-                entry.manga.provider,
-                entry.manga.url,
-                entry.chapter.id,
-                entry.chapter.url,
+    return buildHomeShelfFrame(
+      title: title,
+      onViewAll: onViewAll,
+      railHeight: listHeight,
+      rail: HomeShelfRail<MangaLatestChapter>(
+        items: items,
+        identity: (entry) => (
+          entry.manga.provider,
+          entry.manga.url,
+          entry.chapter.id,
+          entry.chapter.url,
+        ),
+        stride: cardWidth + spacing,
+        gap: spacing,
+        clipBehavior: Clip.none,
+        inset: horizontalPadding,
+        itemBuilder: (_, index) {
+          final entry = items[index];
+          return Padding(
+            key: ValueKey('latest-manga-rail-$index'),
+            padding: EdgeInsetsDirectional.only(end: spacing),
+            child: Directionality(
+              textDirection: cardTextDirection,
+              child: LatestMangaChapterCard(
+                key: ValueKey((
+                  entry.manga.provider,
+                  entry.manga.url,
+                  entry.chapter.id,
+                  entry.chapter.url,
+                )),
+                entry: entry,
+                heroTag:
+                    'latest_manga_${entry.manga.url}_${entry.chapter.id}_$index',
+                onTap: () => onTap(entry),
               ),
-              stride: cardWidth + spacing,
-              gap: spacing,
-              clipBehavior: Clip.none,
-              inset: horizontalPadding,
-              itemBuilder: (_, index) {
-                final entry = items[index];
-                return Padding(
-                  key: ValueKey('latest-manga-rail-$index'),
-                  padding: EdgeInsetsDirectional.only(end: spacing),
-                  child: Directionality(
-                    textDirection: cardTextDirection,
-                    child: LatestMangaChapterCard(
-                      key: ValueKey((
-                        entry.manga.provider,
-                        entry.manga.url,
-                        entry.chapter.id,
-                        entry.chapter.url,
-                      )),
-                      entry: entry,
-                      heroTag:
-                          'latest_manga_${entry.manga.url}_${entry.chapter.id}_$index',
-                      onTap: () => onTap(entry),
-                    ),
-                  ),
-                );
-              },
             ),
-          ),
-        ],
+          );
+        },
       ),
     );
   }
