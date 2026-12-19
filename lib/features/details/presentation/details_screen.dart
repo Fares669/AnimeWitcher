@@ -66,7 +66,7 @@ import 'package:animewitcher/core/services/notification_service.dart';
 import 'widgets/details_hero_actions.dart';
 import 'widgets/details_hero_library_actions.dart';
 import 'widgets/details_hero_synopsis.dart';
-import 'widgets/details_rotating_arrow.dart';
+import 'widgets/details_expandable_section_header.dart';
 import 'widgets/next_airing_chip.dart';
 import 'widgets/details_comments_preview.dart';
 import 'widgets/details_artwork_viewer.dart';
@@ -1276,37 +1276,14 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
 
   Widget _episodesSectionHeader(BuildContext context) {
     final theme = Theme.of(context);
-    // The arrow and its Material ink animate independently of the hero.
-    // Keep the boundary as small as the toggle on both phone and desktop.
-    return RepaintBoundary(
-      child: Material(
-        color: Colors.transparent,
-        child: InkWell(
-          key: const ValueKey<String>('details-episodes-toggle'),
-          onTap: _toggleEpisodes,
-          borderRadius: BorderRadius.circular(14),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: 8),
-            child: Row(
-              children: <Widget>[
-                Flexible(
-                  child: Text(
-                    AppLocalizations.of(context)!.episodes,
-                    style: theme.textTheme.headlineSmall?.copyWith(
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 6),
-                DetailsRotatingArrow(
-                  icon: Icons.keyboard_arrow_down_rounded,
-                  flipped: _episodesExpanded,
-                ),
-              ],
-            ),
-          ),
-        ),
+    return buildDetailsExpandableSectionHeader(
+      toggleKey: const ValueKey<String>('details-episodes-toggle'),
+      title: AppLocalizations.of(context)!.episodes,
+      titleStyle: theme.textTheme.headlineSmall?.copyWith(
+        fontWeight: FontWeight.bold,
       ),
+      expanded: _episodesExpanded,
+      onTap: _toggleEpisodes,
     );
   }
 

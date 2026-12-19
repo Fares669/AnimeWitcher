@@ -28,7 +28,7 @@ import '../../details/presentation/widgets/animewitcher_report_dialog.dart';
 import '../../details/presentation/widgets/details_hero_actions.dart';
 import '../../details/presentation/widgets/details_hero_library_actions.dart';
 import '../../details/presentation/widgets/details_rating_actions.dart';
-import '../../details/presentation/widgets/details_rotating_arrow.dart';
+import '../../details/presentation/widgets/details_expandable_section_header.dart';
 import '../../library/presentation/download_delete_confirmation.dart';
 import '../../library/presentation/downloads_provider.dart';
 import '../../library/presentation/history_provider.dart';
@@ -821,36 +821,13 @@ class _MangaDetailsScreenState extends ConsumerState<MangaDetailsScreen>
           key: const ValueKey<String>('manga-details-wide'),
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
-            // Isolate this small control, including the Material that paints
-            // its ink. Neither it nor the arrow should repaint the manga hero.
-            RepaintBoundary(
-              child: Material(
-                color: Colors.transparent,
-                child: InkWell(
-                  key: const ValueKey<String>('manga-chapters-toggle'),
-                  onTap: _toggleChapters,
-                  borderRadius: BorderRadius.circular(14),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 8),
-                    child: Row(
-                      children: <Widget>[
-                        Flexible(
-                          child: Text(
-                            chapterTitle,
-                            style: Theme.of(context).textTheme.titleLarge
-                                ?.copyWith(fontWeight: FontWeight.bold),
-                          ),
-                        ),
-                        const SizedBox(width: 6),
-                        DetailsRotatingArrow(
-                          icon: Icons.keyboard_arrow_down_rounded,
-                          flipped: _chaptersExpanded,
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
+            buildDetailsExpandableSectionHeader(
+              toggleKey: const ValueKey<String>('manga-chapters-toggle'),
+              title: chapterTitle,
+              titleStyle: Theme.of(context).textTheme.titleLarge
+                  ?.copyWith(fontWeight: FontWeight.bold),
+              expanded: _chaptersExpanded,
+              onTap: _toggleChapters,
             ),
             const SizedBox(height: 12),
           ],
