@@ -278,6 +278,15 @@ class DetailsDesktopHero extends ConsumerWidget {
           ]),
         );
 
+        Positioned positionScrim(LinearGradient gradient) => Positioned(
+          left: 0,
+          top: 0,
+          right: 0,
+          height: isPortraitPhone ? portraitBannerHeight : null,
+          bottom: isPortraitPhone ? null : -pictureRunOn,
+          child: DecoratedBox(decoration: BoxDecoration(gradient: gradient)),
+        );
+
         final lazy = slivers;
         final page = Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -323,55 +332,37 @@ class DetailsDesktopHero extends ConsumerWidget {
 
                 // The picture goes to ground before the page's own
                 // content starts, so nothing below is read against art.
-                Positioned(
-                  left: 0,
-                  top: 0,
-                  right: 0,
-                  height: isPortraitPhone ? portraitBannerHeight : null,
-                  bottom: isPortraitPhone ? null : -pictureRunOn,
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      gradient: LinearGradient(
-                        begin: Alignment.topCenter,
-                        end: Alignment.bottomCenter,
-                        colors: [
-                          Colors.transparent,
-                          Colors.transparent,
-                          scaffoldColor.withValues(
-                            alpha: isPortraitPhone ? 0.62 : 0.15,
-                          ),
-                          scaffoldColor,
-                        ],
-                        stops: isPortraitPhone
-                            ? const [0.0, 0.50, 0.78, 1.0]
-                            : const [0.0, 0.34, 0.62, 0.9],
+                positionScrim(
+                  LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [
+                      Colors.transparent,
+                      Colors.transparent,
+                      scaffoldColor.withValues(
+                        alpha: isPortraitPhone ? 0.62 : 0.15,
                       ),
-                    ),
+                      scaffoldColor,
+                    ],
+                    stops: isPortraitPhone
+                        ? const [0.0, 0.50, 0.78, 1.0]
+                        : const [0.0, 0.34, 0.62, 0.9],
                   ),
                 ),
 
                 // A lean toward the side the words are on, so a title
                 // over a pale frame keeps its contrast without dimming
                 // the whole shot.
-                Positioned(
-                  left: 0,
-                  top: 0,
-                  right: 0,
-                  height: isPortraitPhone ? portraitBannerHeight : null,
-                  bottom: isPortraitPhone ? null : -pictureRunOn,
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      gradient: LinearGradient(
-                        begin: AlignmentDirectional.centerStart,
-                        end: AlignmentDirectional.centerEnd,
-                        colors: [
-                          scaffoldColor.withValues(alpha: 0.72),
-                          scaffoldColor.withValues(alpha: 0.35),
-                          Colors.transparent,
-                        ],
-                        stops: const [0.0, 0.35, 0.72],
-                      ),
-                    ),
+                positionScrim(
+                  LinearGradient(
+                    begin: AlignmentDirectional.centerStart,
+                    end: AlignmentDirectional.centerEnd,
+                    colors: [
+                      scaffoldColor.withValues(alpha: 0.72),
+                      scaffoldColor.withValues(alpha: 0.35),
+                      Colors.transparent,
+                    ],
+                    stops: const [0.0, 0.35, 0.72],
                   ),
                 ),
 
