@@ -81,12 +81,37 @@ class _HeldPlaybackArchiveRead extends Fake implements LogicalDownloadStoreV2 {
   Future<LogicalDownloadRecordV2?> get(DownloadLogicalId id) => store.get(id);
 }
 
+enum ArchiveSelectionDuringLookup { holdWithTouch, clearWithKeyboard }
+
+class _ObservedArchiveFiles extends DownloadedFiles {
+  final resolved = <(String?, String?)>[];
+
+  @override
+  Future<File?> resolveFile(
+    MultimediaItem item, {
+    Episode? episode,
+    String? logicalId,
+  }) async {
+    final file = await super.resolveFile(
+      item,
+      episode: episode,
+      logicalId: logicalId,
+    );
+    resolved.add((logicalId, file?.path));
+    return file;
+  }
+}
+
 /// Real DownloadsScreen and its V2 projection route into the real PlayerScreen.
 /// Only OS services, account and catalogue calls are synthetic.
 void registerMigratedSavedEpisodeRouteTest({
   bool leaveCompletedDuringLookup = false,
   HomeResumeReturn? homeReturn,
+  ArchiveSelectionDuringLookup? archiveSelection,
 }) {
+  final selectionOpen = archiveSelection != null;
+  final keyboard =
+      archiveSelection == ArchiveSelectionDuringLookup.clearWithKeyboard;
   final library = Platform.environment['ANIMEWITCHER_TEST_LIBMPV'];
   testWidgets(
     switch (homeReturn) {
@@ -98,10 +123,15 @@ void registerMigratedSavedEpisodeRouteTest({
         'an explicit seek to zero after playback still saves the start',
       HomeResumeReturn.pendingPromotion =>
         'saved Play survives same-home promotion beyond the built rail',
-      null =>
-        leaveCompletedDuringLookup
-            ? 'leaving Completed retires a pending saved video open'
-            : 'Completed and the episode page resolve the same migrated episode offline',
+      null => switch (archiveSelection) {
+        ArchiveSelectionDuringLookup.holdWithTouch =>
+          'Completed selection stays visible when an older saved open finishes',
+        ArchiveSelectionDuringLookup.clearWithKeyboard => 'clearing Completed keyboard selection cannot revive an older saved open',
+        null =>
+          leaveCompletedDuringLookup
+              ? 'leaving Completed retires a pending saved video open'
+              : 'Completed and the episode page resolve the same migrated episode offline',
+      },
     },
     (tester) async {
       final nativeTest = media.NativePlayer.test;
@@ -110,7 +140,11 @@ void registerMigratedSavedEpisodeRouteTest({
       media.MediaKit.ensureInitialized(libmpv: library);
       tester.view
         ..devicePixelRatio = 1
-        ..physicalSize = const Size(428, 926);
+        ..physicalSize = keyboard
+            ? const Size(1040, 800)
+            : selectionOpen
+            ? const Size(390, 844)
+            : const Size(428, 926);
       addTearDown(tester.view.reset);
       final messenger = tester.binding.defaultBinaryMessenger;
       final channels = <MethodChannel>[];
@@ -213,6 +247,7 @@ void registerMigratedSavedEpisodeRouteTest({
         ..settings['player_skip_segments'] = false;
       final store = InMemoryLogicalDownloadStoreV2();
       final playbackStore = _HeldPlaybackArchiveRead(store);
+      final observedFiles = selectionOpen ? _ObservedArchiveFiles() : null;
       final pendingFiles = pendingPromotion
           ? _ShelfPlaybackArchiveFiles()
           : null;
@@ -300,7 +335,9 @@ void registerMigratedSavedEpisodeRouteTest({
           ),
           storageServiceProvider.overrideWithValue(storage),
           if (pendingFiles != null)
-            downloadedFilesProvider.overrideWith(() => pendingFiles),
+            downloadedFilesProvider.overrideWith(() => pendingFiles)
+          else if (observedFiles != null)
+            downloadedFilesProvider.overrideWith(() => observedFiles),
           episodeWatchRepositoryProvider.overrideWithValue(_RowWatched()),
           watchHistoryProvider.overrideWith(() => journal),
           if (homeReturn == null)
@@ -317,7 +354,7 @@ void registerMigratedSavedEpisodeRouteTest({
           ],
           downloadManagerV2Provider.overrideWithValue(manager),
           logicalDownloadStoreV2Provider.overrideWithValue(
-            leaveCompletedDuringLookup || pendingPromotion
+            leaveCompletedDuringLookup || pendingPromotion || selectionOpen
                 ? playbackStore
                 : store,
           ),
@@ -405,7 +442,7 @@ void registerMigratedSavedEpisodeRouteTest({
               child: MaterialApp.router(
                 debugShowCheckedModeBanner: false,
                 routerConfig: router,
-                locale: const Locale('ar'),
+                locale: keyboard ? const Locale('en') : const Locale('ar'),
                 theme: AppTheme.createPaletteTheme(AppTheme.oceanPalette),
                 localizationsDelegates: AppLocalizations.localizationsDelegates,
                 supportedLocales: AppLocalizations.supportedLocales,
@@ -481,6 +518,165 @@ void registerMigratedSavedEpisodeRouteTest({
           'Expanded Completed B',
           () => archive(next).hitTestable().evaluate().isNotEmpty,
         );
+        if (selectionOpen) {
+          final oldRow = archive(first).hitTestable();
+          final newRow = archive(next).hitTestable();
+          expect(oldRow, findsOneWidget);
+          expect(newRow, findsOneWidget);
+          final originalElement = tester.element(oldRow);
+          final originalRoute = ModalRoute.of(originalElement);
+          final controller = tester
+              .widget<TabBarView>(find.byType(TabBarView))
+              .controller!;
+          final removals = List.of(gateway.removals);
+          final readsBefore = playbackStore.reads;
+          final oldIdentity = records[0].logicalId.value;
+          final oldPath = records[0].destinationPath;
+          final dock = find.byKey(const ValueKey('downloads-selection-bar'));
+          final clear = find.byKey(const ValueKey('downloads-clear-selection'));
+          playbackStore.nextLookup = holdLookup;
+          await tester.tap(oldRow);
+          await waitFor('Pending playback lookup', () => playbackStore.entered);
+          expect(playbackStore.reads - readsBefore, 1);
+          expect(entries, isEmpty);
+          expect(journal.openedEpisodes, isEmpty);
+
+          if (keyboard) {
+            final focus = tester
+                .widget<CompletedDownloadEpisodeCard>(newRow)
+                .focusNode!;
+            for (var i = 0; i < 24 && !focus.hasPrimaryFocus; i++) {
+              await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+              await tester.pump();
+            }
+            expect(focus.hasPrimaryFocus, isTrue);
+            await tester.sendKeyEvent(LogicalKeyboardKey.contextMenu);
+            await tester.pumpAndSettle();
+            expect(focus.hasPrimaryFocus, isTrue);
+          } else {
+            await tester.longPress(newRow);
+            await tester.pumpAndSettle();
+          }
+          expect(dock, findsOneWidget);
+          expect(clear.hitTestable(), findsOneWidget);
+          expect(
+            find.text(keyboard ? '1 selected' : '1 محدد').hitTestable(),
+            findsOneWidget,
+          );
+          expect(
+            tester.widget<CompletedDownloadEpisodeCard>(oldRow).selected,
+            isFalse,
+          );
+          expect(
+            tester.widget<CompletedDownloadEpisodeCard>(newRow).selected,
+            isTrue,
+          );
+          expect(ModalRoute.of(tester.element(newRow)), same(originalRoute));
+          expect(holdLookup.isCompleted, isFalse);
+          if (keyboard) {
+            await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+            await tester.pumpAndSettle();
+            expect(dock, findsNothing);
+          }
+          expect(controller.index, 1);
+          expect(originalRoute?.isCurrent, isTrue);
+          expect(tester.element(oldRow), same(originalElement));
+          expect(notices.toasts, isEmpty);
+          final shot = keyboard
+              ? 'archive-selection-wide'
+              : 'archive-selection-phone';
+          await captureArabicSurface(tester, boundary, '$shot-held');
+
+          holdLookup.complete();
+          await waitFor(
+            'Older request completed real verification of A',
+            () => observedFiles!.resolved.contains((oldIdentity, oldPath)),
+          );
+          await tester.pump(const Duration(milliseconds: 520));
+          if (entries.isNotEmpty) {
+            await waitFor(
+              'Incorrectly opened Player route',
+              () => keyboard
+                  ? playerFinder.hitTestable().evaluate().isNotEmpty
+                  : settled(first, 0),
+            );
+          }
+          await captureArabicSurface(tester, boundary, '$shot-released');
+          debugPrintSynchronously(
+            'ARCHIVE_SELECTION_PLAYBACK keyboard=$keyboard '
+            'actualValidPath=${observedFiles!.resolved.length} '
+            'originCurrent=${originalRoute?.isCurrent} '
+            'dock=${dock.evaluate().length} pushes=${entries.length} '
+            'history=${journal.openedEpisodes} errors=${notices.toasts.length}',
+          );
+          expect(
+            entries,
+            isEmpty,
+            reason: 'New selection owns the unchanged archive visit',
+          );
+          expect(journal.openedEpisodes, isEmpty);
+          expect(notices.toasts, isEmpty);
+          expect(bookmarks.savedLastEpisodeUrl, isNull);
+          expect(originalRoute?.isCurrent, isTrue);
+          expect(tester.element(oldRow), same(originalElement));
+          expect(playerFinder, findsNothing);
+          expect(controller.index, 1);
+          if (!keyboard) {
+            expect(dock, findsOneWidget);
+            expect(
+              tester.widget<CompletedDownloadEpisodeCard>(newRow).selected,
+              isTrue,
+            );
+            await tester.tap(clear.hitTestable());
+            await tester.pumpAndSettle();
+          }
+          expect(dock, findsNothing);
+          expect(
+            tester.widget<CompletedDownloadEpisodeCard>(newRow).selected,
+            isFalse,
+          );
+
+          await tester.tap(newRow);
+          await waitFor(
+            'Fresh tap plays exact B offline',
+            () => settled(next, 1),
+          );
+          expect(entries.single.episode, next);
+          expect(entries.single.progressUrl, next.url);
+          expect(backendPath(), records[1].destinationPath);
+          expect(
+            playback().player.state.position.inMilliseconds,
+            inInclusiveRange(4000, 7999),
+          );
+          expect(journal.openedEpisodes, [next.url]);
+          expect(history.reads, contains(next.url));
+          expect(history.reads, isNot(contains(savedKey)));
+          expect(source.sourceRequests, isEmpty);
+          expect(source.extractions, isEmpty);
+          expect(gateway.starts, 0);
+          expect(gateway.removals, removals);
+          expect(resolver.calls, 0);
+          expect(notices.toasts, isEmpty);
+          for (final (index, record) in records.indexed) {
+            expect(
+              (await store.get(record.logicalId))?.toJson(),
+              record.toJson(),
+            );
+            final bytes = await tester.runAsync(
+              () => File(record.destinationPath).readAsBytes(),
+            );
+            expect(bytes, originalBytes[index]);
+          }
+          await tester.tap(find.byType(AppBackButton).hitTestable().first);
+          await waitFor(
+            'Back to expanded Completed',
+            () => newRow.evaluate().isNotEmpty,
+          );
+          expect(controller.index, 1);
+          expect(originalRoute?.isCurrent, isTrue);
+          expect(tester.takeException(), isNull);
+          return;
+        }
         if (leaveCompletedDuringLookup) {
           final controller = tester
               .widget<TabBarView>(find.byType(TabBarView))
@@ -675,7 +871,9 @@ void registerMigratedSavedEpisodeRouteTest({
         expect(tester.takeException(), isNull);
       } finally {
         if (!holdLookup.isCompleted) holdLookup.complete();
-        if ((homeReturn != null || leaveCompletedDuringLookup) &&
+        if ((homeReturn != null ||
+                leaveCompletedDuringLookup ||
+                selectionOpen) &&
             playerFinder.hitTestable().evaluate().isNotEmpty) {
           final back = find.byType(AppBackButton).hitTestable();
           if (back.evaluate().isNotEmpty) {

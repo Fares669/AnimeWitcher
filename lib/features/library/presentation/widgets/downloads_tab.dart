@@ -153,7 +153,7 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
   final _expandedArchiveGroups = <String>{};
   bool _bulkInFlight = false;
   int _tabIndex = 0;
-  // The outgoing archive can stay mounted while its tab slides away.
+  // An archive row can stay mounted after tab or selection ownership changes.
   int _archivePlaybackVisit = 0;
   List<DownloadItem>? _uniqueDownloadRows;
   (AsyncValue<List<DownloadItem>>, _DownloadPaneRows)? _cachedPaneRows;
@@ -258,7 +258,7 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
         _selection[item.id] = _targetOf(item);
       }
     });
-    _focusSelection();
+    _afterSelectionChanged();
   }
 
   void _toggleGroupSelection(List<DownloadItem> items) {
@@ -272,7 +272,7 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
         }
       }
     });
-    _focusSelection();
+    _afterSelectionChanged();
   }
 
   void _toggleArchiveGroupSelection(List<DownloadItem> items) {
@@ -280,10 +280,14 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
     _toggleGroupSelection(items);
   }
 
-  void _focusSelection() {
-    if (_selection.isNotEmpty && !_selectionFocus.hasFocus) {
-      _selectionFocus.requestFocus();
+  void _afterSelectionChanged() {
+    if (_selection.isEmpty) return;
+    if (_tabIndex == 1) {
+      // Selection is a newer intent, even if the viewer clears it before an
+      // earlier file lookup finishes. That lookup must not open the player.
+      _archivePlaybackVisit++;
     }
+    if (!_selectionFocus.hasFocus) _selectionFocus.requestFocus();
   }
 
   // Verify the exact targets the user reviewed, even if a refresh landed
@@ -2162,6 +2166,7 @@ class _ArchiveDownloadRow extends ConsumerStatefulWidget {
     bool ownsVisit() =>
         tab._archivePlaybackVisit == visit &&
         tab._tabIndex == 1 &&
+        tab._selection.isEmpty &&
         tab._inForeground;
     if (!ownsVisit()) return;
 
