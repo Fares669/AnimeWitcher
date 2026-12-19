@@ -28,6 +28,8 @@ import 'animewitcher_manga_mapping.dart';
 import 'animewitcher_studio_filter_values.dart';
 import 'mediafire_utils.dart';
 import 'server_extraction_utils.dart';
+import 'witanime_playback.dart';
+import 'witanime_transport.dart';
 
 class AnimeWitcherSeasonConfig extends ProviderSeasonConfig {
   const AnimeWitcherSeasonConfig({
@@ -133,6 +135,9 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
        _algoliaApiKey = algoliaSearchApiKey.trim();
 
   final Dio _dio;
+  late final _goFileResolver = WitanimePlaybackResolver(
+    DioWitanimeTransport(dio: _dio),
+  );
   final SettingsRepository _settings;
   final AnimeWitcherMalIdResolver? _resolveAnimeByMalIds;
   final bool Function() _isEcchiHidden;
@@ -6315,6 +6320,7 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
   String _serverFamily(dynamic raw) {
     final value = raw is _ServerRecord ? raw.name : _text(raw);
     final name = value.trim().toUpperCase().replaceAll(RegExp(r'\s+'), ' ');
+    if (name == 'GF' || name == 'GOFILE' || name == 'GO FILE') return 'GF';
     if (name == 'PD' || name == 'PIXELDRAIN' || name == 'PIXEL DRAIN')
       return 'PD';
     if (name == 'ST' || name == 'STREAMTAPE' || name == 'STREAM TAPE')
@@ -6934,11 +6940,9 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
         return const <StreamResult>[];
       }
 
-      // AnimeWitcher's original generic GF path hands the extracted URL to
-      // the player directly. Do not attach the GF page as Referer: AnimeWitcher
-      // forwards provider headers to both playback and downloads, and that
-      // extra Referer can make otherwise valid GF links reject the request.
+      // Legacy GF wrappers may expose a GoFile share instead of a media URL.
       if (rawName == 'GF') {
+        if (_isGoFileUrl(finalUrl)) return _resolveGoFile(server, finalUrl);
         return <StreamResult>[_serverStream(server, finalUrl)];
       }
 
@@ -6957,8 +6961,44 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     }
   }
 
+  bool _isGoFileUrl(String link) {
+    final uri = Uri.tryParse(link);
+    if (uri == null || (uri.scheme != 'https' && uri.scheme != 'http')) {
+      return false;
+    }
+    return uri.host == 'gofile.io' || uri.host.endsWith('.gofile.io');
+  }
+
+  Future<List<StreamResult>> _resolveGoFile(
+    _ServerRecord server,
+    String link,
+  ) async {
+    final streams = await _goFileResolver.resolveHostedLink(
+      link,
+      link,
+      WitanimeSourceToken(
+        kind: 'download',
+        watchUrl: link,
+        token: link,
+        label: 'GoFile',
+        tier: server.quality,
+      ),
+    );
+    return [
+      for (final stream in streams)
+        _serverStream(server, stream.url, headers: stream.headers),
+    ];
+  }
+
   Future<List<StreamResult>> _resolveServer(_ServerRecord server) async {
     final family = _serverFamily(server);
+    // A GoFile share can end in .mp4 or be marked direct in Firestore.
+    if (family == 'GF') {
+      for (final raw in [server.link, server.originalLink]) {
+        final link = prepareExtractedMediaUrl(raw);
+        if (_isGoFileUrl(link)) return _resolveGoFile(server, link);
+      }
+    }
     if (server.directLink || _isDirectMediaUrl(server.link)) {
       return <StreamResult>[
         _serverStream(
@@ -7055,7 +7095,15 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     if (servers.isEmpty) return const <StreamResult>[];
 
     // No preferred server: legacy callers receive every server that resolves.
-    final groups = await Future.wait(servers.map(_resolveServer));
+    final groups = await Future.wait(servers.map((server) async {
+      if (_serverFamily(server) != 'GF') return _resolveServer(server);
+      try {
+        return await _resolveServer(server);
+      } catch (_) {
+        // A failed GoFile session must not hide other playable servers.
+        return const <StreamResult>[];
+      }
+    }));
     final seen = <String>{};
     final output = <StreamResult>[];
     for (final group in groups) {
