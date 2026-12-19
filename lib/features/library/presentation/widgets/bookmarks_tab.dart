@@ -52,44 +52,36 @@ class _BookmarksTabState extends ConsumerState<BookmarksTab>
         category: libraryState.category,
       );
     }
+    LibraryItemsGrid buildShelfGrid(
+      List<MultimediaItem> items, {
+      (LibraryMediaKind, LibraryCategory)? selectionTarget,
+    }) => LibraryItemsGrid(
+      items: items,
+      heroPrefix:
+          'lib_bookmark_${libraryState.mediaKind.storageKey}_${libraryState.category.storageKey}',
+      selectionTarget: selectionTarget,
+      totalCount: page.total,
+      hasMore: page.hasMore,
+      loadingMore: page.loading,
+      loadFailed: page.loadFailed,
+      onLoadMore: () => ref
+          .read(libraryProvider.notifier)
+          .loadNextPage(
+            mediaKind: libraryState.mediaKind,
+            category: libraryState.category,
+          ),
+    );
+
     final content = switch (libraryState) {
       LibraryLoading() => const AnimeCatalogShimmer(),
       LibraryError(message: final msg) => Center(child: Text(msg)),
       LibraryEmpty() =>
         page.hasMore
-            ? LibraryItemsGrid(
-                items: const [],
-                heroPrefix:
-                    'lib_bookmark_${libraryState.mediaKind.storageKey}_${libraryState.category.storageKey}',
-                totalCount: page.total,
-                hasMore: true,
-                loadingMore: page.loading,
-                loadFailed: page.loadFailed,
-                onLoadMore: () => ref
-                    .read(libraryProvider.notifier)
-                    .loadNextPage(
-                      mediaKind: libraryState.mediaKind,
-                      category: libraryState.category,
-                    ),
-              )
+            ? buildShelfGrid(const [])
             : LibraryEmptyState(mediaKind: libraryState.mediaKind),
-      LibrarySuccess(items: final items) => LibraryItemsGrid(
-        items: widget.sort == null
-            ? items
-            : sortLibraryItems(items, widget.sort!),
-        heroPrefix:
-            'lib_bookmark_${libraryState.mediaKind.storageKey}_${libraryState.category.storageKey}',
+      LibrarySuccess(items: final items) => buildShelfGrid(
+        widget.sort == null ? items : sortLibraryItems(items, widget.sort!),
         selectionTarget: (libraryState.mediaKind, libraryState.category),
-        totalCount: page.total,
-        hasMore: page.hasMore,
-        loadingMore: page.loading,
-        loadFailed: page.loadFailed,
-        onLoadMore: () => ref
-            .read(libraryProvider.notifier)
-            .loadNextPage(
-              mediaKind: libraryState.mediaKind,
-              category: libraryState.category,
-            ),
       ),
     };
     return content;
