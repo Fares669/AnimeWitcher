@@ -33,7 +33,7 @@ import 'package:cached_network_image/cached_network_image.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart' show RenderOpacity;
+import 'package:flutter/rendering.dart' show RenderOpacity, RenderParagraph;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -671,7 +671,235 @@ final class _ReplyCountAccount extends _CommentPostAccount {
   }
 }
 
+const _authoredBodies = <(String, TextDirection?)>[
+  ('That station looks familiar.', TextDirection.ltr),
+  ('١٢: “Episode 7” ممتاز، @Nour?', TextDirection.ltr),
+  ('١٢: «محطة الليل» (Episode 7) جميلة؟', TextDirection.rtl),
+  ('١٢:٣٠ …', null),
+];
+
+final class _AuthoredDirectionAccount extends _CommentPostAccount {
+  _AuthoredDirectionAccount(super.store, {required super.english});
+
+  final countReads = <String>[];
+
+  List<AnimeWitcherComment> _rows(String collection) => [
+    for (final (index, (body, _)) in _authoredBodies.indexed)
+      AnimeWitcherComment(
+        id: 'authored-$index',
+        path: '$collection/authored-$index',
+        text: body,
+        userId: 'other-$index',
+        userName: switch (index) {
+          0 => 'نور',
+          1 => 'Samir',
+          2 => 'ليلى',
+          _ => 'Maya',
+        },
+        likes: index + 2,
+        replies: index + 1,
+        spoiler: false,
+        date: DateTime(2020),
+      ),
+  ];
+
+  @override
+  Future<AnimeWitcherCommentPage> loadComments(
+    AnimeWitcherCommentTarget target, {
+    AnimeWitcherCommentSort sort = AnimeWitcherCommentSort.newest,
+    FirestoreDocument? cursor,
+    int limit = 20,
+  }) async {
+    commentsReads.add(target.collectionPath);
+    return AnimeWitcherCommentPage(
+      items: _rows(target.collectionPath),
+      hasMore: false,
+      cursor: null,
+    );
+  }
+
+  @override
+  Future<AnimeWitcherCommentPage> loadReplies(
+    AnimeWitcherComment parentComment, {
+    AnimeWitcherCommentSort sort = AnimeWitcherCommentSort.oldest,
+    FirestoreDocument? cursor,
+    int limit = 20,
+  }) async {
+    repliesReads.add(parentComment.path);
+    return AnimeWitcherCommentPage(
+      items: _rows(parentComment.repliesCollectionPath),
+      hasMore: false,
+      cursor: null,
+    );
+  }
+
+  @override
+  Future<int?> loadCommentReplyCount(AnimeWitcherComment parent) async {
+    countReads.add(parent.path);
+    return null;
+  }
+}
+
+(List<TextDirection>, List<bool>) _visibleAuthoredBodies(
+  WidgetTester tester,
+  Finder page,
+) {
+  final directions = <TextDirection>[];
+  final punctuationOnRight = <bool>[];
+  for (final (text, direction) in _authoredBodies) {
+    final body = find.descendant(of: page, matching: find.text(text));
+    expect(body.hitTestable(), findsOneWidget);
+    final paragraph = tester.renderObject<RenderParagraph>(body);
+    expect(paragraph.text.toPlainText(), text);
+    directions.add(paragraph.textDirection);
+    if (direction == null) continue;
+    final penultimate = paragraph
+        .getBoxesForSelection(
+          TextSelection(
+            baseOffset: text.length - 2,
+            extentOffset: text.length - 1,
+          ),
+        )
+        .single;
+    final punctuation = paragraph
+        .getBoxesForSelection(
+          TextSelection(baseOffset: text.length - 1, extentOffset: text.length),
+        )
+        .single;
+    expect(punctuation.top, lessThan(penultimate.bottom));
+    expect(penultimate.top, lessThan(punctuation.bottom));
+    punctuationOnRight.add(
+      (punctuation.left + punctuation.right) >
+          (penultimate.left + penultimate.right),
+    );
+  }
+  return (directions, punctuationOnRight);
+}
+
 void main() {
+  for (final language in ['ar', 'en']) {
+    testWidgets(
+      'Episode authored comment punctuation follows its text ($language)',
+      (tester) async {
+        final english = language == 'en';
+        final notifications = NotificationService();
+        addTearDown(notifications.dispose);
+        final storage = _Storage();
+        final account = _AuthoredDirectionAccount(storage, english: english);
+        var plays = 0;
+        await _mountNativeEpisodeComments(
+          tester,
+          storage: storage,
+          account: account,
+          notifications: notifications,
+          language: language,
+          onPlay: (_) => plays++,
+        );
+        final player = tester.element(find.byKey(_postPlayer));
+        await tester.tap(
+          find
+              .descendant(
+                of: find.byKey(const ValueKey('watch-episode-heading')),
+                matching: find.byTooltip(
+                  english ? 'Episode comments' : 'تعليقات الحلقة',
+                ),
+              )
+              .hitTestable(),
+        );
+        await tester.pumpAndSettle();
+        final comments = find.byType(AnimeWitcherCommentsScreen);
+        final replies = find.byType(AnimeWitcherRepliesScreen);
+        final commentsRoute = tester.element(comments);
+        final ambient = english ? TextDirection.ltr : TextDirection.rtl;
+        expect(Directionality.of(commentsRoute), ambient);
+        expect(MediaQuery.textScalerOf(commentsRoute).scale(16), 16);
+        expect(find.text(english ? 'Comments' : 'التعليقات'), findsOneWidget);
+        await captureArabicSurface(
+          tester,
+          _postCapture,
+          'episode-comment-content-direction-$language',
+        );
+        final commentLayout = _visibleAuthoredBodies(tester, comments);
+        final input = find.descendant(
+          of: comments,
+          matching: find.byType(TextField),
+        );
+        const draft = 'راجع @Nour ١٢ / 7…';
+        await tester.enterText(input, draft);
+        final controller = tester.widget<TextField>(input).controller!;
+        controller.selection = const TextSelection.collapsed(offset: 6);
+        await tester.pump();
+        final draftValue = controller.value;
+        final actions = find.descendant(
+          of: comments,
+          matching: find.byType(CommentReactionButton),
+        );
+        final replyAction = actions.at(1);
+        expect(tester.widget<CommentReactionButton>(replyAction).count, 1);
+        expect(
+          tester.getSemantics(replyAction).getSemanticsData().label,
+          english ? 'Replies' : 'الردود',
+        );
+        final likeOnLeft =
+            tester.getCenter(actions.at(0)).dx <
+            tester.getCenter(replyAction).dx;
+        expect(likeOnLeft, english);
+        await tester.tap(replyAction.hitTestable());
+        await tester.pumpAndSettle();
+        final parent = tester
+            .widget<AnimeWitcherRepliesScreen>(replies)
+            .parentComment;
+        expect(parent.path, '$_postEpisodePath/authored-0');
+        expect(parent.text, _authoredBodies.first.$1);
+        expect(Directionality.of(tester.element(replies)), ambient);
+        expect(find.text(english ? 'Replies' : 'الردود'), findsOneWidget);
+        await captureArabicSurface(
+          tester,
+          _postCapture,
+          'episode-reply-content-direction-$language',
+        );
+        final replyLayout = _visibleAuthoredBodies(tester, replies);
+        if (english) {
+          expect(await tester.binding.handlePopRoute(), isTrue);
+        } else {
+          await tester.tap(
+            find
+                .descendant(of: replies, matching: find.byType(AppBackButton))
+                .hitTestable(),
+          );
+        }
+        await tester.pumpAndSettle();
+        expect(tester.element(comments), same(commentsRoute));
+        expect(tester.widget<TextField>(input).controller, same(controller));
+        expect(controller.value, draftValue);
+        expect(account.commentsReads, [_postEpisodePath]);
+        expect(account.repliesReads, [parent.path]);
+        expect(account.countReads, isEmpty);
+        expect(account.posts, isEmpty);
+        await tester.tap(
+          find
+              .descendant(of: comments, matching: find.byType(AppBackButton))
+              .hitTestable(),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.element(find.byKey(_postPlayer)), same(player));
+        expect(plays, 0);
+        expect(tester.takeException(), isNull);
+        final expected = (
+          [for (final (_, direction) in _authoredBodies) direction ?? ambient],
+          [true, true, false],
+        );
+        debugPrint(
+          'C56 $language comment directions/punctuation=$commentLayout replies=$replyLayout',
+        );
+        expect(commentLayout.$1, expected.$1);
+        expect(commentLayout.$2, expected.$2);
+        expect(replyLayout.$1, expected.$1);
+        expect(replyLayout.$2, expected.$2);
+      },
+    );
+  }
+
   for (final (language, newerSort) in [
     ('ar', false),
     ('en', false),

@@ -6,6 +6,7 @@ import '../../../core/utils/relative_time.dart';
 import '../../../shared/widgets/confirm_dialog.dart';
 
 import 'package:flutter/material.dart';
+import 'package:animewitcher/core/utils/catalog_text_direction.dart';
 import 'package:animewitcher/core/utils/localized_text.dart';
 import 'package:animewitcher/shared/widgets/mouse_drag_refresh_indicator.dart';
 import 'package:animewitcher/shared/widgets/apple_liquid_glass.dart';
@@ -741,13 +742,14 @@ class _AnimeWitcherCommentsScreenState
               const SizedBox(height: 8),
             ],
             if (reveal)
-              Directionality(
-                textDirection: TextDirection.rtl,
-                child: Text(
+              Text(
+                comment.text,
+                textDirection: catalogTextDirection(
                   comment.text,
-                  textAlign: TextAlign.start,
-                  style: theme.textTheme.bodyMedium?.copyWith(height: 1.45),
+                  fallback: Directionality.of(context),
                 ),
+                textAlign: TextAlign.start,
+                style: theme.textTheme.bodyMedium?.copyWith(height: 1.45),
               )
             else
               Align(
