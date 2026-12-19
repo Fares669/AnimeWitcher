@@ -22,6 +22,35 @@ Material buildBatchSelectionDockFrame({
   child: child,
 );
 
+/// A batch mark/unmark button. The caller owns the label and action lifetime.
+Widget buildBatchSelectionStateActionButton({
+  required String label,
+  required IconData icon,
+  required VoidCallback onPressed,
+  required bool outlined,
+}) {
+  if (outlined) {
+    return OutlinedButton.icon(
+      onPressed: onPressed,
+      icon: Icon(icon, size: 21),
+      label: Text(label),
+      style: OutlinedButton.styleFrom(
+        minimumSize: const Size.fromHeight(48),
+        visualDensity: VisualDensity.compact,
+      ),
+    );
+  }
+  return FilledButton.icon(
+    onPressed: onPressed,
+    icon: Icon(icon, size: 21),
+    label: Text(label),
+    style: FilledButton.styleFrom(
+      minimumSize: const Size.fromHeight(48),
+      visualDensity: VisualDensity.compact,
+    ),
+  );
+}
+
 /// Owns focus and cancels pending keyboard commits when a slider unmounts.
 mixin DpadSliderLifecycle<T extends StatefulWidget> on State<T> {
   FocusNode? get suppliedSliderFocusNode;

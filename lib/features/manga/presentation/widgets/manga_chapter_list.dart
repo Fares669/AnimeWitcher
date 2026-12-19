@@ -716,34 +716,6 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
       arabic: 'تم تحديد $count',
     );
 
-    Widget actionButton({
-      required String label,
-      required IconData icon,
-      required VoidCallback onPressed,
-      required bool outlined,
-    }) {
-      if (outlined) {
-        return OutlinedButton.icon(
-          onPressed: whileCurrent(onPressed),
-          icon: Icon(icon, size: 21),
-          label: Text(label),
-          style: OutlinedButton.styleFrom(
-            minimumSize: const Size.fromHeight(48),
-            visualDensity: VisualDensity.compact,
-          ),
-        );
-      }
-      return FilledButton.icon(
-        onPressed: whileCurrent(onPressed),
-        icon: Icon(icon, size: 21),
-        label: Text(label),
-        style: FilledButton.styleFrom(
-          minimumSize: const Size.fromHeight(48),
-          visualDensity: VisualDensity.compact,
-        ),
-      );
-    }
-
     final selectAll = IconButton.filledTonal(
       tooltip: appText(
         context,
@@ -786,17 +758,17 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
         ),
       ],
     );
-    final read = actionButton(
+    final read = buildBatchSelectionStateActionButton(
       label: appText(context, english: 'Mark as read', arabic: 'تمت قراءته'),
       icon: Icons.visibility_rounded,
       outlined: false,
-      onPressed: () => _setSelectedRead(true),
+      onPressed: whileCurrent(() => _setSelectedRead(true)),
     );
-    final unread = actionButton(
+    final unread = buildBatchSelectionStateActionButton(
       label: appText(context, english: 'Mark as unread', arabic: 'غير مقروء'),
       icon: Icons.visibility_off_rounded,
       outlined: true,
-      onPressed: () => _setSelectedRead(false),
+      onPressed: whileCurrent(() => _setSelectedRead(false)),
     );
     final download = widget.onDownloadSelected == null
         ? null

@@ -28,39 +28,6 @@ class EpisodeSelectionDock extends StatelessWidget {
       english: '$selectedCount selected',
       arabic: 'تم تحديد $selectedCount',
     );
-    Widget actionButton({
-      required String label,
-      required IconData icon,
-      required VoidCallback onPressed,
-      required bool outlined,
-    }) {
-      final style = outlined
-          ? OutlinedButton.styleFrom(
-              minimumSize: const Size.fromHeight(48),
-              visualDensity: VisualDensity.compact,
-            )
-          : FilledButton.styleFrom(
-              minimumSize: const Size.fromHeight(48),
-              visualDensity: VisualDensity.compact,
-            );
-
-      if (outlined) {
-        return OutlinedButton.icon(
-          onPressed: onPressed,
-          icon: Icon(icon, size: 21),
-          label: Text(label),
-          style: style,
-        );
-      }
-
-      return FilledButton.icon(
-        onPressed: onPressed,
-        icon: Icon(icon, size: 21),
-        label: Text(label),
-        style: style,
-      );
-    }
-
     return SafeArea(
       top: false,
       child: Padding(
@@ -127,7 +94,7 @@ class EpisodeSelectionDock extends StatelessWidget {
                   Row(
                     children: [
                       Expanded(
-                        child: actionButton(
+                        child: buildBatchSelectionStateActionButton(
                           label: appText(
                             context,
                             english: 'Watched',
@@ -140,7 +107,7 @@ class EpisodeSelectionDock extends StatelessWidget {
                       ),
                       const SizedBox(width: 8),
                       Expanded(
-                        child: actionButton(
+                        child: buildBatchSelectionStateActionButton(
                           label: appText(
                             context,
                             english: 'Unwatched',
