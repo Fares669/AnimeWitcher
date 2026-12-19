@@ -1138,6 +1138,65 @@ class DownloadsNotifier extends _$DownloadsNotifier {
     }
   }
 
+  /// A retained row can suggest one directory while the archive refreshes.
+  /// Require the same completed durable owner before offering the hint. The
+  /// caller must still check its manifest and stop using it on a newer snapshot.
+  Future<({String directory, WeakReference<Object> refreshOwner})?>
+  mangaReaderDirectoryDuringRefresh(MangaChapter chapter) async {
+    final archive = state;
+    final owner = ref;
+    if (!archive.isLoading || !archive.hasValue || archive.hasError)
+      return null;
+    final mangaId = chapter.mangaId.trim();
+    final chapterId = chapter.id.trim();
+    if (mangaId.isEmpty || chapterId.isEmpty) return null;
+    final logicalId = logicalDownloadIdForMangaChapter(
+      mangaId: mangaId,
+      chapterId: chapterId,
+    );
+    final row = archive.value
+        ?.where(
+          (item) =>
+              item.logicalId == logicalId.value &&
+              item.mediaKind == DownloadMediaKind.mangaChapter &&
+              item.status == TaskStatus.complete,
+        )
+        .firstOrNull;
+    final directory = row?.destinationPath.trim() ?? '';
+    if (row == null || directory.isEmpty || _isRemovalPending(row)) return null;
+
+    try {
+      final record = await owner
+          .read(logicalDownloadStoreV2Provider)
+          .get(logicalId);
+      if (!owner.mounted ||
+          !identical(archive, state) ||
+          _isRemovalPending(row) ||
+          record == null ||
+          record.logicalId != logicalId ||
+          record.mediaKind != DownloadMediaKind.mangaChapter ||
+          record.mediaId.trim() != mangaId ||
+          record.unitKey.trim() != chapterId ||
+          record.taskId != row.id ||
+          record.completedAtMillis == null ||
+          record.intent == DownloadUserIntent.canceled ||
+          record.destinationPath.trim() != directory ||
+          !owner.read(downloadManagerV2Provider.exists) ||
+          !owner
+              .read(downloadManagerV2Provider)
+              .canAccessSourceDescriptor(record.sourceDescriptor)) {
+        return null;
+      }
+      return (
+        directory: directory,
+        refreshOwner: WeakReference<Object>(archive),
+      );
+    } catch (_) {
+      // The regular archive lookup still owns missing or unreadable records.
+      return null;
+    }
+  }
+
   Future<bool> removeDownloads(List<DownloadItem> items) async {
     if (items.isEmpty) {
       return true;

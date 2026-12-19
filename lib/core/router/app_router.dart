@@ -224,6 +224,7 @@ sealed class _CardExtra {
         chapter: e.chapter,
         chapters: e.chapters,
         localChapterDirectory: e.localChapterDirectory,
+        localChapterArchiveRefresh: e.localChapterArchiveRefresh,
         flight: origin,
       ),
       PlayerRouteExtra e => PlayerRouteExtra(
@@ -299,12 +300,16 @@ class MangaReaderRouteExtra extends _CardExtra {
     required this.chapter,
     required this.chapters,
     this.localChapterDirectory,
+    this.localChapterArchiveRefresh,
   });
 
   final MultimediaItem manga;
   final MangaChapter chapter;
   final List<MangaChapter> chapters;
   final String? localChapterDirectory;
+
+  /// A provisional path stays tied to its archive without retaining all rows.
+  final WeakReference<Object>? localChapterArchiveRefresh;
 }
 
 class PlayerRouteExtra extends _CardExtra {
@@ -550,11 +555,13 @@ class MangaReaderRoute extends _AppGoRouteData with $MangaReaderRoute {
         $extra.chapter.id,
         $extra.chapter.url,
         $extra.localChapterDirectory,
+        $extra.localChapterArchiveRefresh,
       )),
       manga: $extra.manga,
       chapter: $extra.chapter,
       chapters: $extra.chapters,
       localChapterDirectory: $extra.localChapterDirectory,
+      localChapterArchiveRefresh: $extra.localChapterArchiveRefresh,
     );
   }
 }

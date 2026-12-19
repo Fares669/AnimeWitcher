@@ -458,12 +458,37 @@ class _MangaDetailsScreenState extends ConsumerState<MangaDetailsScreen>
     _openingChapter = true;
     final origin = widget.item;
     try {
-      List<DownloadItem> downloads;
-      try {
-        downloads = await ref.read(downloadsProvider.future);
-      } catch (_) {
-        downloads = const <DownloadItem>[];
+      Future<({String directory, WeakReference<Object>? refreshOwner})?>
+      currentDirectory() async {
+        try {
+          final downloads = await ref.read(downloadsProvider.future);
+          final download = completedMangaChapterDownload(
+            downloads,
+            chapter,
+            preferExactIdentity: true,
+          );
+          if (download != null) {
+            return (directory: download.destinationPath, refreshOwner: null);
+          }
+        } catch (_) {
+          // The reader can still resolve the chapter when downloads fail.
+        }
+        return null;
       }
+
+      final archive = ref.read(downloadsProvider);
+      final refreshing =
+          archive.isLoading && archive.hasValue && !archive.hasError;
+      final settled = currentDirectory();
+      final local = refreshing
+          ? await Future.any([
+              settled,
+              ref
+                  .read(downloadsProvider.notifier)
+                  .mangaReaderDirectoryDuringRefresh(chapter)
+                  .then((hint) async => hint ?? await settled),
+            ])
+          : await settled;
       // A file lookup can outlive the current page or immediate second tap.
       // Never use the completed lookup to push over a different screen.
       if (!mounted ||
@@ -474,11 +499,6 @@ class _MangaDetailsScreenState extends ConsumerState<MangaDetailsScreen>
         return;
       }
 
-      final completedDownload = completedMangaChapterDownload(
-        downloads,
-        chapter,
-        preferExactIdentity: true,
-      );
       try {
         unawaited(
           ref
@@ -496,7 +516,8 @@ class _MangaDetailsScreenState extends ConsumerState<MangaDetailsScreen>
           manga: item,
           chapter: chapter,
           chapters: chapters,
-          localChapterDirectory: completedDownload?.destinationPath,
+          localChapterDirectory: local?.directory,
+          localChapterArchiveRefresh: local?.refreshOwner,
         ),
       ).push<void>(context);
     } finally {

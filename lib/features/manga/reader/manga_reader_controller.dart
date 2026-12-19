@@ -34,6 +34,7 @@ class MangaReaderController extends ChangeNotifier {
     this.localChapterDirectory,
     this.localChapterDirectoryFor,
     this.localChapterDirectoryLookupPending,
+    this.localChapterDirectoryStillOwned,
     MangaReaderPageCache? pageCache,
     MangaReaderMode? initialMode,
   }) : _providerForRequest = providerForRequest ?? (() => provider),
@@ -69,6 +70,10 @@ class MangaReaderController extends ChangeNotifier {
   /// Whether the archive has not yet supplied its current local paths.
   /// A refresh may revalidate the original route's exact directory meanwhile.
   final bool Function()? localChapterDirectoryLookupPending;
+
+  /// A path offered from a refreshing archive is provisional even on entry.
+  /// Once its snapshot is superseded, only the up-to-date lookup may admit it.
+  final bool Function()? localChapterDirectoryStillOwned;
 
   final MangaReaderPageCache _pageCache;
 
@@ -425,19 +430,21 @@ class MangaReaderController extends ChangeNotifier {
         chapter.id == _initialLocalChapter.id &&
         _mangaIdFor(chapter) == _mangaIdFor(_initialLocalChapter);
     final explicit = initial ? localChapterDirectory?.trim() ?? '' : '';
-    final triedExplicit = preferExplicit && explicit.isNotEmpty;
+    final explicitOwner = localChapterDirectoryStillOwned;
+    final triedExplicit =
+        explicitOwner == null && preferExplicit && explicit.isNotEmpty;
+    final canUseUntil = explicitOwner ?? preferExplicitWhile;
 
     // A downloads-route already knows the exact directory. A complete
     // local chapter should not wait for the full library to hydrate.
     if (triedExplicit) {
       final pages = await _validateLocalPath(explicit, chapter, shouldAbort);
       if (shouldAbort() || pages.isNotEmpty) return pages;
-    } else if (explicit.isNotEmpty && preferExplicitWhile?.call() == true) {
+    } else if (explicit.isNotEmpty && canUseUntil?.call() == true) {
       // Revalidate the exact route files during a pending archive refresh.
       // Stop if the authoritative path becomes available; it may have moved
       // or been repaired, so its normal validation below must still run.
-      bool shouldYield() =>
-          shouldAbort() || preferExplicitWhile?.call() != true;
+      bool shouldYield() => shouldAbort() || canUseUntil?.call() != true;
       try {
         final pages = await _validateLocalPath(explicit, chapter, shouldYield);
         if (!shouldYield() && pages.isNotEmpty) return pages;
@@ -462,7 +469,10 @@ class MangaReaderController extends ChangeNotifier {
     }
     // A stale registry location is a hint, not proof the already opened
     // folder is invalid. Validate it independently, once, before going online.
-    if (!triedExplicit && explicit.isNotEmpty && explicit != resolved) {
+    if (explicitOwner == null &&
+        !triedExplicit &&
+        explicit.isNotEmpty &&
+        explicit != resolved) {
       return _validateLocalPath(explicit, chapter, shouldAbort);
     }
     return const <MangaPage>[];

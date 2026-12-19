@@ -15,8 +15,13 @@ import 'package:animewitcher/core/extensions/extension_manager.dart';
 import 'package:animewitcher/core/extensions/providers/animewitcher_native_provider.dart';
 import 'package:animewitcher/core/router/app_router.dart';
 import 'package:animewitcher/core/services/artwork_fallback_service.dart';
+import 'package:animewitcher/core/services/download_v2/background_downloader_gateway.dart';
+import 'package:animewitcher/core/services/download_v2/download_manager_v2.dart';
+import 'package:animewitcher/core/services/download_v2/download_source_resolver_v2.dart';
 import 'package:animewitcher/core/services/download_v2/download_v2_identity.dart';
 import 'package:animewitcher/core/services/download_v2/download_v2_models.dart';
+import 'package:animewitcher/core/services/download_v2/download_v2_provider.dart';
+import 'package:animewitcher/core/services/download_v2/logical_download_store_v2.dart';
 import 'package:animewitcher/core/services/download_v2/manga_chapter_manifest_v2.dart';
 import 'package:animewitcher/core/storage/manga_reading_repository.dart';
 import 'package:animewitcher/core/storage/secure_token_storage.dart';
@@ -39,6 +44,7 @@ import 'package:animewitcher/features/manga/reader/widgets/manga_paged_reader.da
 import 'package:animewitcher/features/manga/reader/widgets/manga_reader_page_scrubber.dart';
 import 'package:animewitcher/features/manga/reader/widgets/manga_webtoon_reader.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
+import 'package:animewitcher/shared/widgets/app_back_button.dart';
 import 'package:background_downloader/background_downloader.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart' show listEquals;
@@ -91,6 +97,19 @@ final class _Storage extends StorageService {
 
   @override
   T? getPlayerSetting<T>(String key, {T? defaultValue}) => defaultValue;
+}
+
+// Account progress also rebuilds the normal Library, which is empty here.
+final class _ReopenStorage extends _Storage {
+  @override
+  String getSelectedLibraryCategory() => 'favorite';
+
+  @override
+  ({List<MultimediaItem> items, int total}) getLocalLibraryShelf({
+    required String category,
+    required bool manga,
+    required int limit,
+  }) => (items: const <MultimediaItem>[], total: 0);
 }
 
 final class _Source extends AnimeWitcherNativeProvider {
@@ -203,13 +222,19 @@ final class _Settings extends MangaReaderSettingsNotifier {
   Future<void> setSettings(MangaReaderSettings value) async => state = value;
 }
 
+class _NoTransport extends Fake implements BackgroundDownloaderGateway {}
+
+class _NoDownloadSource extends Fake implements DownloadSourceResolverV2 {}
+
 final class _Downloads extends DownloadsNotifier {
-  _Downloads(this.rows, {this.pending});
+  _Downloads(this.rows, {this.pending, this.watchAccountProgress = false});
+  final bool watchAccountProgress;
   final List<DownloadItem> rows;
   final Future<List<DownloadItem>>? Function()? pending;
 
   @override
   Future<List<DownloadItem>> build() async {
+    if (watchAccountProgress) ref.watch(accountDataRevisionProvider);
     final refresh = pending?.call();
     return refresh == null ? rows : await refresh;
   }
@@ -292,6 +317,7 @@ Future<DownloadItem> _download(
   MultimediaItem work, {
   int pageCount = _pageCount,
   bool sealManifest = false,
+  String? logicalId,
 }) async {
   await folder.create();
   final digests = <int, String>{};
@@ -323,6 +349,7 @@ Future<DownloadItem> _download(
     chapter: chapter,
     mediaKind: DownloadMediaKind.mangaChapter,
     timestamp: 1,
+    logicalId: logicalId,
     destinationPath: folder.path,
   );
 }
@@ -355,6 +382,8 @@ Widget _offlineApp({
   AnimeWitcherAccountService? account,
   bool useProductionTheme = false,
   Future<List<DownloadItem>>? Function()? downloadsPending,
+  LogicalDownloadStoreV2? downloadStore,
+  bool watchAccountProgress = false,
 }) => ProviderScope(
   overrides: [
     extensionManagerProvider.overrideWith(() => _Manager(source)),
@@ -380,8 +409,24 @@ Widget _offlineApp({
     mangaReaderCustomCoversProvider.overrideWith(_NoCovers.new),
     artworkFallbackServiceProvider.overrideWithValue(_NoArtwork(storage)),
     downloadsProvider.overrideWith(
-      () => _Downloads(downloads, pending: downloadsPending),
+      () => _Downloads(
+        downloads,
+        pending: downloadsPending,
+        watchAccountProgress: watchAccountProgress,
+      ),
     ),
+    if (downloadStore != null) ...[
+      logicalDownloadStoreV2Provider.overrideWithValue(downloadStore),
+      downloadManagerV2Provider.overrideWith((ref) {
+        final manager = DownloadManagerV2(
+          store: downloadStore,
+          gateway: _NoTransport(),
+          sourceResolver: _NoDownloadSource(),
+        );
+        ref.onDispose(() => unawaited(manager.dispose()));
+        return manager;
+      }),
+    ],
     // These are completed files; no fixture relies on the native queue.
     downloadProgressProvider.overrideWithValue(const {}),
   ],
@@ -2176,5 +2221,352 @@ void main() {
         }
       },
     );
+  }
+
+  for (final (label, retireRecord, corruptPages, afterSync) in [
+    (
+      'does not wait for the full archive after progress sync',
+      false,
+      false,
+      true,
+    ),
+    ('does not wait for an explicit archive refresh', false, false, false),
+    ('does not trust a retired archive row', true, false, true),
+    ('does not display a corrupt retained download', false, true, true),
+  ]) {
+    testWidgets('Saved chapter reopening $label', (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.runAsync(loadArabicSurfaceFonts);
+      final directory = Directory.systemTemp.createTempSync(
+        'aw_offline_reopen_chapter_',
+      );
+      addTearDown(() => directory.delete(recursive: true));
+      final storage = _ReopenStorage();
+      final source = _Source(storage, chapters: const [_second]);
+      final progress = MangaReadingRepository(storage);
+      final logicalId = logicalDownloadIdForMangaChapter(
+        mangaId: _second.mangaId,
+        chapterId: _second.id,
+      );
+      final download = (await tester.runAsync(
+        () => _download(
+          Directory('${directory.path}/saved'),
+          _second,
+          source.work,
+          pageCount: 4,
+          sealManifest: true,
+          logicalId: logicalId.value,
+        ),
+      ))!;
+      final store = InMemoryLogicalDownloadStoreV2();
+      final record = LogicalDownloadRecordV2(
+        schemaVersion: kLogicalDownloadSchemaVersionV2,
+        mediaKind: DownloadMediaKind.mangaChapter,
+        logicalId: logicalId,
+        mediaId: _second.mangaId,
+        unitKey: _second.id,
+        variantKey: 'pages',
+        generation: 1,
+        taskId: download.id,
+        intent: DownloadUserIntent.active,
+        destinationPath: download.destinationPath,
+        sourceDescriptor: const {},
+        updatedAtMillis: 1,
+        completedAtMillis: 1,
+      );
+      await store.put(record);
+      await progress.save(
+        const MangaReadingProgress(
+          mangaId: 'offline-manga',
+          chapterId: 'offline-c2',
+          pageIndex: 1,
+          pageCount: 4,
+          updatedAt: 1,
+          isBookmarked: true,
+        ),
+      );
+
+      final gate = Completer<List<DownloadItem>>();
+      final boundary = GlobalKey();
+      final router = _offlineRouter();
+      addTearDown(router.dispose);
+      var holdArchive = false;
+      var pendingBuilds = 0;
+      await tester.pumpWidget(
+        _offlineApp(
+          router: router,
+          storage: storage,
+          source: source,
+          downloads: [download],
+          boundaryKey: boundary,
+          mode: MangaReaderMode.pagedRtl,
+          useProductionTheme: true,
+          downloadsPending: () {
+            if (!holdArchive) return null;
+            pendingBuilds++;
+            return gate.future;
+          },
+          downloadStore: store,
+          watchAccountProgress: afterSync,
+        ),
+      );
+
+      Future<void> diskFrame() async {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 12)),
+        );
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+
+      Future<void> waitFor(String stage, bool Function() ready) async {
+        for (var index = 0; index < 84 && !ready(); index++) {
+          await diskFrame();
+        }
+        expect(ready(), isTrue, reason: stage);
+      }
+
+      Future<List<int>?> paintedCenter() async {
+        final surface = tester.renderObject<RenderRepaintBoundary>(
+          find.byKey(boundary),
+        );
+        if (surface.debugNeedsPaint) return null;
+        return tester.runAsync(() async {
+          final image = await surface.toImage();
+          try {
+            final bytes = (await image.toByteData(
+              format: ui.ImageByteFormat.rawRgba,
+            ))!;
+            final offset =
+                (image.height ~/ 2 * image.width + image.width ~/ 2) * 4;
+            return [
+              for (var index = 0; index < 4; index++)
+                bytes.getUint8(offset + index),
+            ];
+          } finally {
+            image.dispose();
+          }
+        });
+      }
+
+      final details = find.byType(MangaDetailsScreen);
+      final reader = find.byType(MangaReaderScreen);
+      final paged = find.byType(MangaPagedReader);
+      final row = find.byKey(const ValueKey('manga-chapter-row-offline-c2'));
+      final downloaded = find.byKey(
+        const ValueKey('manga-chapter-filter-downloaded'),
+      );
+      final page = File('${download.destinationPath}/0002.png');
+      final originalBytes = page.readAsBytesSync();
+      final expectedBytes = _color(_second, 1);
+
+      void expectReaderAtSavedPage() {
+        expect(reader, findsOneWidget);
+        expect(tester.widget<MangaReaderScreen>(reader).chapter.id, _second.id);
+        expect(paged, findsOneWidget);
+        expect(
+          Uri.parse(tester.widget<MangaPagedReader>(paged).pages[1].imageUrl)
+              .toFilePath(),
+          page.path,
+        );
+        expect(
+          tester
+              .widget<MangaReaderPageScrubber>(
+                find.byType(MangaReaderPageScrubber),
+              )
+              .index,
+          1,
+        );
+      }
+
+      Future<void> backToDetails({bool savedRow = true}) async {
+        final back = find
+            .descendant(of: reader, matching: find.byType(AppBackButton))
+            .hitTestable();
+        expect(back, findsOneWidget);
+        await tester.tap(back);
+        await waitFor(
+          'actual Back returns to Details',
+          () =>
+              reader.evaluate().isEmpty &&
+              details.evaluate().isNotEmpty &&
+              (!savedRow || row.hitTestable().evaluate().isNotEmpty),
+        );
+      }
+
+      try {
+        final cover = find.text(source.work.title).hitTestable();
+        await waitFor('home work', () => cover.evaluate().isNotEmpty);
+        await tester.tap(cover.first);
+        final toggle = find.byKey(const ValueKey('manga-chapters-toggle'));
+        await waitFor('typed Details', () => toggle.evaluate().isNotEmpty);
+        await Scrollable.ensureVisible(tester.element(toggle), alignment: .25);
+        await tester.pump();
+        await tester.tap(toggle.hitTestable());
+        await waitFor(
+          'chapter filters',
+          () => downloaded.evaluate().isNotEmpty,
+        );
+        await Scrollable.ensureVisible(
+          tester.element(downloaded),
+          alignment: .25,
+        );
+        await tester.pump(const Duration(milliseconds: 260));
+        await tester.tap(downloaded.hitTestable());
+        final detailsState = tester.state(details);
+        final detailsRoute = ModalRoute.of(tester.element(details));
+        await _openChapterRow(tester, _second, waitFor);
+        await waitFor(
+          'first saved chapter open',
+          () => paged.evaluate().isNotEmpty,
+        );
+        for (var index = 0; index < 60; index++) {
+          await diskFrame();
+          if (listEquals(await paintedCenter(), expectedBytes)) break;
+        }
+        expectReaderAtSavedPage();
+        expect(await paintedCenter(), expectedBytes);
+        final firstReader = tester.state(reader);
+
+        final container = ProviderScope.containerOf(
+          tester.element(reader),
+          listen: false,
+        );
+        // Real archive build already reads this manager. Keep the fixture
+        // transport inert while testing the same availability check.
+        container.read(downloadManagerV2Provider);
+        holdArchive = true;
+        if (afterSync) {
+          // Same-account progress sync uses this production dependency
+          // revision, not an explicit Riverpod archive invalidation.
+          container
+              .read(accountDataRevisionProvider.notifier)
+              .bump(progressOnly: true);
+          unawaited(container.read(downloadsProvider.future));
+        } else {
+          unawaited(container.refresh(downloadsProvider.future));
+        }
+        await waitFor('pending archive build', () => pendingBuilds == 1);
+        await backToDetails();
+        expect(tester.state(details), same(detailsState));
+        expect(ModalRoute.of(tester.element(details)), same(detailsRoute));
+        expect(tester.widget<ChoiceChip>(downloaded).selected, isTrue);
+        final position = Scrollable.of(tester.element(row)).position;
+        final offset = position.pixels;
+        final snapshot = container.read(downloadsProvider);
+        expect(snapshot.isLoading, isTrue);
+        expect(snapshot.isReloading, afterSync);
+        expect(snapshot.isRefreshing, !afterSync);
+        expect(snapshot.value, [download]);
+        expect(gate.isCompleted, isFalse);
+        expect(source.remotePageRequests, isEmpty);
+        if (retireRecord) {
+          // Previous directory still has complete, valid, matching bytes,
+          // but its owning archive record has already been removed.
+          await store.remove(logicalId);
+          expect(page.existsSync(), isTrue);
+        } else if (corruptPages) {
+          // Different PNG bytes with the same chapter/manifest authority.
+          page.writeAsBytesSync(
+            File('${download.destinationPath}/0003.png').readAsBytesSync(),
+          );
+        }
+
+        await tester.tap(row.hitTestable());
+        await tester.tap(row.hitTestable(), warnIfMissed: false);
+        for (var index = 0; index < 40; index++) {
+          await diskFrame();
+        }
+        expect(gate.isCompleted, isFalse);
+        expect(pendingBuilds, 1);
+        expect(source.remotePageRequests, isEmpty);
+        if (retireRecord || corruptPages) {
+          expect(paged, findsNothing);
+          expect(await paintedCenter(), isNot(expectedBytes));
+          gate.complete(retireRecord ? const [] : [download]);
+          final retry = find.text('إعادة المحاولة').hitTestable();
+          await waitFor(
+            'unavailable chapter follows existing Retry path',
+            () => retry.evaluate().isNotEmpty,
+          );
+          expect(paged, findsNothing);
+          expect(source.remotePageRequests, [_second.id]);
+          expect(page.existsSync(), isTrue);
+          if (corruptPages) {
+            page.writeAsBytesSync(originalBytes);
+            await tester.tap(retry);
+            await waitFor(
+              'Retry after repair opens a verified local chapter',
+              () => paged.evaluate().isNotEmpty,
+            );
+            for (var index = 0; index < 60; index++) {
+              await diskFrame();
+              if (listEquals(await paintedCenter(), expectedBytes)) break;
+            }
+            expectReaderAtSavedPage();
+            expect(await paintedCenter(), expectedBytes);
+          }
+        } else {
+          final pixel = await paintedCenter();
+          debugPrint(
+            'C52 archive held: reader=${reader.evaluate().length} '
+            'details=${details.evaluate().length} center=$pixel',
+          );
+          if (afterSync) {
+            await captureArabicSurface(
+              tester,
+              boundary,
+              'offline-reopen-saved-chapter',
+            );
+          }
+          expect(
+            pixel,
+            expectedBytes,
+            reason: 'Existing local page 2 opens while the archive is still pending.',
+          );
+          expectReaderAtSavedPage();
+          expect(tester.state(reader), isNot(same(firstReader)));
+        }
+
+        await backToDetails(savedRow: !retireRecord);
+        expect(tester.state(details), same(detailsState));
+        expect(ModalRoute.of(tester.element(details)), same(detailsRoute));
+        expect(tester.widget<ChoiceChip>(downloaded).selected, isTrue);
+        if (retireRecord) {
+          expect(row, findsNothing);
+        } else {
+          expect(Scrollable.of(tester.element(row)).position, same(position));
+          expect(position.pixels, closeTo(offset, 1));
+        }
+        if (!gate.isCompleted) gate.complete([download]);
+        for (var index = 0; index < 8; index++) {
+          await diskFrame();
+        }
+        expect(reader, findsNothing);
+        final saved = progress.get(_second.mangaId, _second.id)!;
+        expect(
+          (saved.pageIndex, saved.pageCount, saved.isBookmarked, saved.isRead),
+          (1, 4, true, false),
+        );
+        expect(
+          source.remotePageRequests,
+          retireRecord || corruptPages ? [_second.id] : isEmpty,
+        );
+        final retained = await store.get(logicalId);
+        expect(
+          retained?.destinationPath,
+          retireRecord ? isNull : download.destinationPath,
+        );
+        expect(tester.takeException(), isNull);
+      } finally {
+        if (!gate.isCompleted) gate.complete(const []);
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump(const Duration(milliseconds: 500));
+        for (var index = 0; index < 8; index++) {
+          await diskFrame();
+        }
+      }
+    });
   }
 }

@@ -82,12 +82,14 @@ class MangaReaderScreen extends ConsumerStatefulWidget {
     required this.chapter,
     required this.chapters,
     this.localChapterDirectory,
+    this.localChapterArchiveRefresh,
   });
 
   final MultimediaItem manga;
   final MangaChapter chapter;
   final List<MangaChapter> chapters;
   final String? localChapterDirectory;
+  final WeakReference<Object>? localChapterArchiveRefresh;
 
   @override
   ConsumerState<MangaReaderScreen> createState() => _MangaReaderScreenState();
@@ -224,6 +226,7 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
     final autoScroll = settings.autoScrollForManga(_readerMangaId);
     _autoScrollRunning = autoScroll.enabled;
     _showNavigationOverlay = settings.showNavigationOverlayOnStart;
+    final archiveRefresh = widget.localChapterArchiveRefresh;
     _controller = MangaReaderController(
       providerForRequest: _resolveProvider,
       progressRepository: ref.read(mangaReadingRepositoryProvider),
@@ -231,6 +234,11 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
       chapter: widget.chapter,
       chapters: widget.chapters,
       localChapterDirectory: widget.localChapterDirectory,
+      localChapterDirectoryStillOwned: archiveRefresh == null
+          ? null
+          : () =>
+                mounted &&
+                identical(archiveRefresh.target, ref.read(downloadsProvider)),
       localChapterDirectoryFor: (chapter) async {
         final downloads = await ref.read(downloadsProvider.future);
         return completedMangaChapterDownload(

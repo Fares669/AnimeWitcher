@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
-import 'dart:io';
 
 import 'package:animewitcher/core/account/account_providers.dart';
 import 'package:animewitcher/core/account/animewitcher_account_service.dart';
@@ -2246,16 +2245,43 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  test('completed chapter opens the same local directory as Downloads', () {
-    final source = File(
-      'lib/features/manga/presentation/manga_details_screen.dart',
-    ).readAsStringSync();
-
-    expect(source, contains('completedMangaChapterDownload'));
-    expect(
-      source,
-      contains('localChapterDirectory: completedDownload?.destinationPath'),
+  testWidgets('ready chapter forwards the exact saved directory', (
+    tester,
+  ) async {
+    final handoff = await mountReaderHandoff(tester);
+    final chapter = tester.widget<MangaChapterRow>(handoff.chapterRow).chapter;
+    final earlierAlias = MangaChapter(
+      id: 'alternate',
+      mangaId: chapter.mangaId,
+      url: chapter.url,
+      name: 'Earlier chapter',
     );
+    final counter = _ChapterDownloadReadCounter();
+    const savedDirectory = '/fixture/archive/chapter-1';
+    handoff.downloads.complete([
+      _TrackedChapterDownload(
+        counter: counter,
+        taskId: 'earlier-alias',
+        chapter: earlierAlias,
+        url: chapter.url,
+        destinationPath: '/fixture/archive/earlier',
+      ),
+      _TrackedChapterDownload(
+        counter: counter,
+        taskId: 'exact-chapter',
+        chapter: chapter,
+        url: chapter.url,
+        destinationPath: savedDirectory,
+      ),
+    ]);
+    await tester.pumpAndSettle();
+    await tester.tap(handoff.chapterRow.hitTestable());
+    await tester.pumpAndSettle();
+    final opened = handoff.observer.opens.single;
+    expect(opened.chapter.id, chapter.id);
+    expect(opened.localChapterDirectory, savedDirectory);
+    expect(opened.chapters.map((chapter) => chapter.id), ['1', '2']);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets(

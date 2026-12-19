@@ -486,6 +486,65 @@ void main() {
     },
   );
 
+  test(
+    'a newer archive supersedes a retained directory during validation',
+    () async {
+      final root = await _temp();
+      final oldRoot = await Directory(p.join(root.path, 'original')).create();
+      final newRoot = await Directory(p.join(root.path, 'relocated')).create();
+      final oldFolder = await _folder(oldRoot, 'move');
+      final newFolder = await _folder(newRoot, 'move');
+      const chapter = MangaChapter(
+        id: 'move',
+        mangaId: _mangaId,
+        url: 'chapter://move',
+        name: 'محمّل',
+      );
+      final source = _OfflineOnly();
+      final trace = _Trace();
+      final oldTrace = _ChapterTrace('pending', holdList: true);
+      addTearDown(oldTrace.release);
+      var snapshotStillOwned = true;
+      final reader = MangaReaderController(
+        provider: source,
+        progressRepository: MangaReadingRepository(_Progress()),
+        manga: MultimediaItem(
+          title: 'مانجا',
+          url: 'manga://$_mangaId',
+          posterUrl: '',
+        ),
+        chapter: chapter,
+        chapters: const [],
+        localChapterDirectory: oldFolder.path,
+        localChapterDirectoryStillOwned: () => snapshotStillOwned,
+        localChapterDirectoryFor: (_) async => newFolder.path,
+      );
+      addTearDown(reader.close);
+      final published = <List<MangaPage>>[];
+      reader.addListener(() {
+        if (reader.pages.isNotEmpty) published.add(reader.pages);
+      });
+      try {
+        await IOOverrides.runWithIOOverrides(() async {
+          final load = reader.load();
+          await oldTrace.firstEntry.future.timeout(const Duration(seconds: 5));
+          expect(reader.pages, isEmpty);
+          expect(source.calls, 0);
+          snapshotStillOwned = false;
+          oldTrace.release();
+          await load.timeout(const Duration(seconds: 5));
+        }, _TraceIO(trace, {oldFolder.path: oldTrace}));
+      } finally {
+        oldTrace.release();
+      }
+      _hasExactPages(reader, newFolder);
+      expect(published, [reader.pages]);
+      expect(oldTrace.opens, 0);
+      expect(await oldFolder.exists(), isTrue);
+      expect(source.calls, 0);
+    },
+  );
+
   test('offline C768: damaged download can fall back to source and re-enter offline once repaired', () async {
     final root = await _temp();
     final folder = await _folder(root, 'repair');
