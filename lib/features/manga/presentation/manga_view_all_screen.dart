@@ -2,13 +2,11 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
-import '../../../core/utils/localized_text.dart';
-
 import '../../../core/utils/offset_pager.dart';
 import '../../../core/utils/responsive_breakpoints.dart';
 import '../../../shared/widgets/anime_catalog_shimmer.dart';
-import '../../../shared/widgets/app_page_header.dart';
 import '../../../shared/widgets/catalog_direction.dart';
+import '../../../shared/widgets/catalog_page.dart';
 import '../../../shared/widgets/multimedia_card.dart';
 
 /// One page of a manga list: its items, where the next page starts, and
@@ -110,14 +108,10 @@ class _MangaViewAllScreenState<T> extends State<MangaViewAllScreen<T>> {
     final padding = MultimediaCardLayout.catalogGridHorizontalPadding(context);
     final bottom = MediaQuery.paddingOf(context).bottom;
 
-    final headerTop = appPageHeaderContentTopInset(context);
-    return Scaffold(
-      extendBodyBehindAppBar: true,
-      appBar: AppPageAppBar(
-        title: widget.title,
-        onBack: () => Navigator.of(context).maybePop(),
-      ),
-      body: CatalogDirection(
+    return CatalogPage(
+      title: widget.title,
+      onBack: () => Navigator.of(context).maybePop(),
+      builder: (context, headerTop) => CatalogDirection(
         child: RefreshIndicator(
           onRefresh: _reload,
           child: CustomScrollView(
@@ -132,21 +126,7 @@ class _MangaViewAllScreenState<T> extends State<MangaViewAllScreen<T>> {
                   24 + bottom,
                 ),
                 sliver: _pager.error != null && _pager.items.isEmpty
-                    ? SliverToBoxAdapter(
-                        child: Center(
-                          child: FilledButton.tonalIcon(
-                            onPressed: _reload,
-                            icon: const Icon(Icons.refresh_rounded),
-                            label: Text(
-                              appText(
-                                context,
-                                english: 'Retry',
-                                arabic: 'إعادة المحاولة',
-                              ),
-                            ),
-                          ),
-                        ),
-                      )
+                    ? buildCatalogRetrySliver(context, onRetry: _reload)
                     : SliverGrid(
                         gridDelegate: mangaPosterGridDelegate(context),
                         delegate: SliverChildBuilderDelegate(

@@ -15,6 +15,7 @@ import '../../../core/router/app_router.dart';
 import '../../../shared/widgets/anime_catalog_shimmer.dart';
 import '../../../shared/widgets/app_side_menu.dart';
 import '../../../shared/widgets/catalog_direction.dart';
+import '../../../shared/widgets/catalog_page.dart';
 import '../../../shared/widgets/multimedia_card.dart';
 import '../../home/presentation/widgets/home_section_header.dart';
 import '../../home/presentation/widgets/latest_manga_chapters_section.dart';
@@ -338,21 +339,7 @@ class _MangaHomeScreenState extends ConsumerState<MangaHomeScreen> {
                 24 + viewPadding.bottom,
               ),
               sliver: _failed && _popular.isEmpty
-                  ? SliverToBoxAdapter(
-                      child: Center(
-                        child: FilledButton.tonalIcon(
-                          onPressed: _reload,
-                          icon: const Icon(Icons.refresh_rounded),
-                          label: Text(
-                            appText(
-                              context,
-                              english: 'Retry',
-                              arabic: 'إعادة المحاولة',
-                            ),
-                          ),
-                        ),
-                      ),
-                    )
+                  ? buildCatalogRetrySliver(context, onRetry: _reload)
                   : SliverLayoutBuilder(
                       builder: (context, constraints) {
                         final delegate = mangaPosterGridDelegate(context);

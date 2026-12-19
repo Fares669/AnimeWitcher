@@ -291,6 +291,21 @@ class CatalogBody extends StatelessWidget {
   }
 }
 
+/// A centered, localized retry for a failed sliver in a scrolling catalogue.
+Widget buildCatalogRetrySliver(
+  BuildContext context, {
+  required VoidCallback onRetry,
+}) => SliverToBoxAdapter(
+  child: Center(child: _catalogRetryButton(context, onRetry)),
+);
+
+Widget _catalogRetryButton(BuildContext context, VoidCallback onRetry) =>
+    FilledButton.tonalIcon(
+      onPressed: onRetry,
+      icon: const Icon(Icons.refresh_rounded),
+      label: Text(_retryLabel(context)),
+    );
+
 /// A failed first page: cloud, message, retry — one shape everywhere.
 class _CatalogError extends StatelessWidget {
   const _CatalogError({required this.message, required this.onRetry});
@@ -313,11 +328,7 @@ class _CatalogError extends StatelessWidget {
               Text(message, textAlign: TextAlign.center),
               if (onRetry != null) ...[
                 const SizedBox(height: 12),
-                FilledButton.tonalIcon(
-                  onPressed: () => onRetry!(),
-                  icon: const Icon(Icons.refresh_rounded),
-                  label: Text(_retryLabel(context)),
-                ),
+                _catalogRetryButton(context, () => onRetry!()),
               ],
             ],
           ),
