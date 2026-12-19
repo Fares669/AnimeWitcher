@@ -7,6 +7,7 @@ import 'package:animewitcher/shared/widgets/app_side_menu.dart';
 import 'package:animewitcher/shared/widgets/app_search_field.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 import 'package:animewitcher/core/navigation/taskbar_destination.dart';
 
 import '../../../core/account/animewitcher_character_models.dart';
@@ -262,6 +263,13 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     SearchDomain? pickedDomain;
     final animeProvider = ref.read(activeProviderProvider);
     final initialDomain = ref.read(searchDomainProvider);
+    // CardFlight still draws Search during a root push. Sample router ownership
+    // without subscribing the Search header or results to route changes.
+    final router = GoRouter.maybeOf(context);
+    ValueKey<String>? topPageKey() =>
+        router?.routerDelegate.currentConfiguration.lastOrNull?.pageKey;
+    final originPage = topPageKey();
+    final originUri = router?.routeInformationProvider.value.uri;
     try {
       // All, anime, animation, manga and characters are the sheet's main
       // categories; only the ones that can be filtered bring their tabs.
@@ -272,11 +280,10 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
             searchCatalogProvider(domain, providers),
           );
 
-      // Search stays mounted underneath another page and in parked tabs.
-      // Reading the notifier here avoids rebuilding the search results when a
-      // dialog is shown. Neither stale options nor their errors own the screen.
       bool staleSource() =>
           !TickerMode.getValuesNotifier(context).value.enabled ||
+          topPageKey() != originPage ||
+          router?.routeInformationProvider.value.uri != originUri ||
           ref.read(searchDomainProvider) != initialDomain ||
           searchFilterRequestIsStale(
             initialDomain,

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:ui' as ui;
 
@@ -11,17 +12,21 @@ import 'package:animewitcher/core/services/download_v2/download_v2_provider.dart
 import 'package:animewitcher/core/services/download_v2/logical_download_store_v2.dart';
 import 'package:animewitcher/core/storage/library_category.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
+import 'package:animewitcher/core/theme/app_theme.dart';
 import 'package:animewitcher/core/utils/artwork_host_fallback.dart';
 import 'package:animewitcher/features/details/presentation/details_controller.dart';
 import 'package:animewitcher/features/details/presentation/details_screen.dart';
+import 'package:animewitcher/features/home/presentation/widgets/provider_search_filter_dialog.dart';
 import 'package:animewitcher/features/library/presentation/downloads_provider.dart';
 import 'package:animewitcher/features/library/presentation/library_media_kind.dart';
 import 'package:animewitcher/features/library/presentation/library_provider.dart';
 import 'package:animewitcher/features/library/presentation/library_state.dart';
+import 'package:animewitcher/features/onboarding/first_run_setup_screen.dart';
 import 'package:animewitcher/features/search/presentation/search_screen.dart';
 import 'package:animewitcher/features/search/presentation/widgets/search_result_section.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/shared/widgets/app_back_button.dart';
+import 'package:animewitcher/shared/widgets/card_flight.dart';
 import 'package:animewitcher/shared/widgets/fallback_poster_image.dart';
 import 'package:animewitcher/shared/widgets/multimedia_card.dart';
 import 'package:dio/dio.dart';
@@ -35,6 +40,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 
+import '../../../support/arabic_surface_capture.dart';
+import '../../../support/debug_shots.dart';
 import '../../../support/memory_storage_service.dart';
 import '../../../support/widget_completion.dart';
 
@@ -79,6 +86,17 @@ class _Catalog extends AnimeWitcherProvider {
   final replacement = _rows('new');
   final requests = <(String, int)>[];
   final suggestions = <String>[];
+  int filterOptionsRequests = 0;
+  Completer<ProviderSearchFilterOptions>? holdFilterOptions;
+  static const filterOptions = ProviderSearchFilterOptions(years: ['2025']);
+
+  @override
+  Future<ProviderSearchFilterOptions> getSearchFilterOptions() async {
+    filterOptionsRequests++;
+    final held = holdFilterOptions;
+    holdFilterOptions = null;
+    return held == null ? filterOptions : await held.future;
+  }
 
   @override
   String get packageName => 'fixture.search-route';
@@ -466,5 +484,209 @@ void main() {
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox.shrink());
     });
+  }
+
+  for (final (label, size, platform, locale) in [
+    (
+      'phone-ar',
+      const Size(390, 844),
+      TargetPlatform.android,
+      const Locale('ar'),
+    ),
+    (
+      'desktop-en',
+      const Size(1200, 900),
+      TargetPlatform.linux,
+      const Locale('en'),
+    ),
+  ]) {
+    testWidgets(
+      'a delayed Search filter cannot cover an opened result ($label)',
+      (tester) async {
+        final oldPlatform = debugDefaultTargetPlatformOverride;
+        final oldFallback = artworkFallbackEnabled.value;
+        debugDefaultTargetPlatformOverride = platform;
+        artworkFallbackEnabled.value = false;
+        tester.view.physicalSize = size;
+        tester.view.devicePixelRatio = 1;
+        const secure = MethodChannel(
+          'plugins.it_nomads.com/flutter_secure_storage',
+        );
+        final messenger = tester.binding.defaultBinaryMessenger;
+        messenger.setMockMethodCallHandler(secure, (_) async => null);
+        addTearDown(() {
+          messenger.setMockMethodCallHandler(secure, null);
+          tester.view.reset();
+          debugDefaultTargetPlatformOverride = oldPlatform;
+          artworkFallbackEnabled.value = oldFallback;
+          imageCache
+            ..clear()
+            ..clearLiveImages();
+        });
+        if (debugShotDirectory() != null) {
+          await tester.runAsync(() async {
+            await loadArabicSurfaceFonts();
+            await (FontLoader('packages/lucide_icons_flutter/Lucide200')
+                  ..addFont(
+                    rootBundle.load(
+                      'packages/lucide_icons_flutter/assets/build_font/LucideVariable-w200.ttf',
+                    ),
+                  ))
+                .load();
+          });
+        }
+
+        final source = _Catalog();
+        final enteredDetails = <String>[];
+        final storage = MemoryStorageService()
+          ..settings[FirstRunSetup.storageKey] = 'done'
+          ..settings['default_home_screen'] = '/search';
+        final container = ProviderContainer(
+          overrides: [
+            storageServiceProvider.overrideWithValue(storage),
+            extensionManagerProvider.overrideWith(() => _Extensions(source)),
+            activeProviderProvider.overrideWithValue(source),
+            deviceProfileProvider.overrideWith(
+              (_) async => const DeviceProfile(),
+            ),
+            libraryProvider.overrideWith(_Library.new),
+            downloadsProvider.overrideWith(_Downloads.new),
+            logicalDownloadStoreV2Provider.overrideWithValue(
+              InMemoryLogicalDownloadStoreV2(),
+            ),
+            for (final item in source.original)
+              detailsControllerProvider(detailsControllerKey(item))
+                  .overrideWith(() => _Details(item, enteredDetails)),
+          ],
+        );
+        addTearDown(container.dispose);
+        final router = container.read(appRouterProvider);
+        const surface = ValueKey('search-filter-owner-frame');
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: container,
+            child: RepaintBoundary(
+              key: surface,
+              child: MaterialApp.router(
+                routerConfig: router,
+                locale: locale,
+                localizationsDelegates: AppLocalizations.localizationsDelegates,
+                supportedLocales: AppLocalizations.supportedLocales,
+                theme: AppTheme.createDarkTheme(null),
+                debugShowCheckedModeBanner: false,
+              ),
+            ),
+          ),
+        );
+        final search = find.byType(SearchScreen);
+        final field = find.descendant(
+          of: search,
+          matching: find.byType(TextField),
+        );
+        final results = find.byType(SearchResultSection);
+        final details = find.byType(DetailsScreen);
+        final dialog = find.byType(ProviderSearchFilterDialog);
+        final filter = find.descendant(
+          of: search,
+          matching: find.byTooltip(
+            locale.languageCode == 'ar' ? 'الفلاتر' : 'Filters',
+          ),
+        );
+        await tester.enterText(field, _original);
+        await tester.testTextInput.receiveAction(TextInputAction.search);
+        await pumpUntil(
+          tester,
+          () => results.evaluate().isNotEmpty,
+          'committed Search',
+        );
+        final searchElement = tester.element(search);
+        final searchRoute = ModalRoute.of(searchElement)!;
+        final shellRoute = ModalRoute.of(searchRoute.navigator!.context)!;
+        final scroll = find
+            .descendant(
+              of: find.byType(CustomScrollView),
+              matching: find.byType(Scrollable),
+            )
+            .first;
+        final position = tester.state<ScrollableState>(scroll).position;
+        position.jumpTo(100);
+        await tester.pump();
+        final visible = find.byType(MultimediaCard).hitTestable().first;
+        final title = tester.widget<MultimediaCard>(visible).title;
+        final selected = source.original.singleWhere(
+          (item) => item.title == title,
+        );
+        final card = find.byKey(ValueKey(selected.url));
+        final originalCard = tester.element(card);
+        expect(await _paintedColor(tester, card), 0x4266acff);
+
+        final held = source.holdFilterOptions =
+            Completer<ProviderSearchFilterOptions>();
+        await tester.tap(filter.hitTestable());
+        await tester.pump(const Duration(milliseconds: 80));
+        expect(source.filterOptionsRequests, 1);
+        expect(dialog, findsNothing);
+        await tester.tap(card.hitTestable());
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 60));
+        expect(details, findsOneWidget);
+        final detailsRoute = ModalRoute.of(tester.element(details))!;
+        expect(detailsRoute.isCurrent, isTrue);
+        expect(detailsRoute.settings, isA<CardFlightPage<void>>());
+        expect(shellRoute.isCurrent, isFalse);
+        expect(searchRoute.isCurrent, isTrue);
+        expect(
+          TickerMode.getValuesNotifier(searchElement).value.enabled,
+          isTrue,
+        );
+        expect(enteredDetails, [selected.url]);
+
+        held.complete(_Catalog.filterOptions);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 800));
+        await tester.pump();
+        await captureArabicSurface(
+          tester,
+          surface,
+          'search-opened-result-$label',
+        );
+        debugPrint(
+          'C47 $label: detailsCurrent=${detailsRoute.isCurrent} '
+          'unexpectedFilters=${dialog.evaluate().length} options=${source.filterOptionsRequests}',
+        );
+        expect(dialog, findsNothing);
+        expect(detailsRoute.isCurrent, isTrue);
+        expect(source.requests, [('', 0), (_original, 0)]);
+        final back = find.descendant(
+          of: details,
+          matching: find.byType(AppBackButton),
+        );
+        await tester.tap(back.hitTestable().first);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 500));
+        await pumpUntil(
+          tester,
+          () => card.hitTestable().evaluate().isNotEmpty,
+          'return to the same Search results',
+        );
+        expect(tester.element(search), same(searchElement));
+        expect(tester.element(card), same(originalCard));
+        expect(tester.state<ScrollableState>(scroll).position, same(position));
+        expect(position.pixels, 100);
+        expect(tester.widget<TextField>(field).controller!.text, _original);
+        expect(source.requests, [('', 0), (_original, 0)]);
+        expect(enteredDetails, [selected.url]);
+
+        await tester.tap(filter.hitTestable());
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 450));
+        await tester.pump();
+        expect(source.filterOptionsRequests, 2);
+        expect(dialog.hitTestable(), findsOneWidget);
+        expect(source.requests, [('', 0), (_original, 0)]);
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
   }
 }
