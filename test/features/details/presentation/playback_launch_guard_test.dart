@@ -1700,6 +1700,7 @@ void main() {
     WidgetTester t,
     Future<File?> result, {
     List<DownloadItem>? rows,
+    Future<PlayerSettings>? settings,
     String? requireArchiveLookup,
   }) async {
     t.view.physicalSize = const Size(1000, 800);
@@ -1716,6 +1717,7 @@ void main() {
     });
     final app = _Harness(
       file: result,
+      settings: settings,
       rows:
           rows ??
           [
@@ -1732,6 +1734,135 @@ void main() {
     await t.pumpAndSettle();
     return app;
   }
+
+  testWidgets(
+    'swiping off Completed retires its open and permits a fresh distinct tap',
+    (t) async {
+      final media = _item.copyWith(contentType: MultimediaContentType.series);
+      final a = _episode(1).copyWith(season: 2);
+      final b = _episode(2).copyWith(season: 2);
+      final archive = _ResumeArchive();
+      await _saveResumeRecord(t, archive, media, a);
+      final expected = await _saveResumeRecord(t, archive, media, b);
+      final snapshot = await archive.store.all();
+      final oldRead = Completer<List<LogicalDownloadRecordV2>>();
+      final freshRead = Completer<List<LogicalDownloadRecordV2>>();
+      final app = _Harness(
+        archiveStore: archive,
+        rows: [
+          catalogueRow('departed-episode', media, a),
+          catalogueRow('deliberate-episode', media, b),
+        ],
+        home: const DownloadsScreen(),
+      );
+      try {
+        t.view.physicalSize = const Size(428, 926);
+        t.view.devicePixelRatio = 1;
+        addTearDown(t.view.reset);
+        await app.mount(t);
+        final l10n = AppLocalizations.of(
+          t.element(find.byType(DownloadsScreen)),
+        )!;
+        final tabView = find.byType(TabBarView);
+        final tabs = t.widget<TabBarView>(tabView).controller!;
+        await t.tap(find.text(l10n.downloadsTabCompleted).hitTestable());
+        await t.pumpAndSettle();
+        await t.tap(find.text(media.title).hitTestable());
+        await t.pumpAndSettle();
+
+        final baseline = archive.reads;
+        archive.onRead = (read) => switch (read - baseline) {
+          1 => oldRead.future,
+          2 => freshRead.future,
+          _ => archive.store.all(),
+        };
+        await t.tap(_downloadPlaybackSurface('departed-episode').hitTestable());
+        await t.pump();
+        expect(archive.reads - baseline, 1);
+        await t.fling(tabView, const Offset(-360, 0), 1400);
+        await t.pumpAndSettle();
+        expect(tabs.index, 0);
+
+        await t.tap(find.text(l10n.downloadsTabCompleted).hitTestable());
+        await t.pumpAndSettle();
+        final fresh = _downloadPlaybackSurface(
+          'deliberate-episode',
+        ).hitTestable();
+        await t.tap(fresh);
+        await t.pump();
+        expect(archive.reads - baseline, 2);
+        expect(oldRead.isCompleted, isFalse);
+        expect(app.pushes.count, 0);
+
+        // A's failure arrives while B owns the slot. The old finalizer must
+        // neither toast over this new visit nor unlock B.
+        oldRead.completeError(const FileSystemException('old archive lookup'));
+        await t.pump();
+        expect(app.notifications.messages, isEmpty);
+        expect(app.watchHistory.opened, isEmpty);
+        await t.tap(fresh);
+        await t.pump();
+        expect(archive.reads - baseline, 2);
+        freshRead.complete(snapshot);
+        await pumpUntil(t, () => app.pushes.count == 1, 'fresh archived episode');
+        expect(app.opened?.episode, b);
+        expect(app.opened?.progressUrl, b.url);
+        expect(Uri.parse(app.opened!.videoUrl).toFilePath(), expected.path);
+        expect(app.watchHistory.opened, [(b.url, 2, 2)]);
+        app.router.pop();
+        await t.pumpAndSettle();
+        expect(fresh, findsOneWidget);
+        expect(
+          (app.container.read(downloadsProvider.notifier) as _Downloads)
+              .removedIds,
+          isEmpty,
+        );
+        expect(t.takeException(), isNull);
+      } finally {
+        if (!oldRead.isCompleted) oldRead.complete(snapshot);
+        if (!freshRead.isCompleted) freshRead.complete(snapshot);
+        await t.pump();
+        await app.dispose(t);
+        await t.pump(const Duration(seconds: 10));
+      }
+    },
+  );
+
+  testWidgets(
+    'leaving Completed after lookup still retires the launch before settings',
+    (t) async {
+      final settings = Completer<PlayerSettings>();
+      final app = await mountArchiveFiles(
+        t,
+        Future.value(File('/tmp/saved.mp4')),
+        settings: settings.future,
+      );
+      try {
+        final row = _downloadPlaybackSurface('missing-saved-item').hitTestable();
+        final outgoing = t.element(row);
+        final l10n = AppLocalizations.of(outgoing)!;
+        final before = app.files.calls;
+        await t.tap(row);
+        await t.pump();
+        expect(app.files.calls - before, 1);
+        expect(app.container.read(playerSettingsProvider).isLoading, isTrue);
+        await t.tap(find.text(l10n.downloads).hitTestable());
+        await t.pump(const Duration(milliseconds: 16));
+        expect(outgoing.mounted, isTrue);
+        settings.complete(const PlayerSettings());
+        await t.pump();
+        await t.pumpAndSettle();
+        expect(app.pushes.count, 0);
+        expect(app.watchHistory.opened, isEmpty);
+        expect(app.notifications.messages, isEmpty);
+        expect(t.takeException(), isNull);
+      } finally {
+        if (!settings.isCompleted) settings.complete(const PlayerSettings());
+        await app.dispose(t);
+        await t.pump(const Duration(seconds: 10));
+      }
+    },
+  );
 
   for (final (fault, language) in [
     ('size mismatch', 'ar'),

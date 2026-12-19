@@ -43,14 +43,18 @@ PlaybackLauncher playbackLauncher(Ref ref) {
 }
 
 class _PlaybackLaunch {
-  _PlaybackLaunch(this.context, this.origin);
+  _PlaybackLaunch(this.context, this.origin, {this.canContinue});
 
   final BuildContext context;
   final Object origin;
+  final bool Function()? canContinue;
+
+  bool get ownsIntent => canContinue?.call() ?? true;
 
   bool get isCurrent =>
       context.mounted &&
-      (origin is! ModalRoute || (origin as ModalRoute).isCurrent);
+      (origin is! ModalRoute || (origin as ModalRoute).isCurrent) &&
+      ownsIntent;
 
   Future<T> wait<T>(Future<T> Function() action) =>
       action().timeout(const Duration(seconds: 10));
@@ -65,7 +69,7 @@ class _PlaybackLaunch {
 
 class PlaybackLauncher {
   final Ref _ref;
-  static final _pendingOrigins = Expando<bool>();
+  static final _pendingOrigins = Expando<_PlaybackLaunch>();
   // The drawer, Next and Previous on one player route share the most recent
   // source choice. File lookups may finish after another click or route pop.
   final _inPlayerSourceIntents = Expando<Object>();
@@ -74,18 +78,19 @@ class PlaybackLauncher {
 
   Future<void> _guardLaunch(
     BuildContext context,
-    Future<void> Function(_PlaybackLaunch launch) action,
-  ) async {
+    Future<void> Function(_PlaybackLaunch launch) action, {
+    bool Function()? canContinue,
+  }) async {
     if (!context.mounted) return;
     final origin =
         ModalRoute.of(context) ?? Navigator.of(context, rootNavigator: true);
-    if (_pendingOrigins[origin] == true ||
-        (origin is ModalRoute && !origin.isCurrent)) {
+    final launch = _PlaybackLaunch(context, origin, canContinue: canContinue);
+    if (!launch.isCurrent || _pendingOrigins[origin]?.ownsIntent == true) {
       return;
     }
-    // All episode cards on a page share the lock, acquired before any IO.
-    _pendingOrigins[origin] = true;
-    final launch = _PlaybackLaunch(context, origin);
+    // Cards on a page share one slot. A departed pane must not hold that
+    // slot while its local file lookup is still outstanding.
+    _pendingOrigins[origin] = launch;
     try {
       await action(launch);
     } on TimeoutException {
@@ -101,7 +106,9 @@ class PlaybackLauncher {
             );
       }
     } finally {
-      _pendingOrigins[origin] = null;
+      if (identical(_pendingOrigins[origin], launch)) {
+        _pendingOrigins[origin] = null;
+      }
     }
   }
 
@@ -541,6 +548,7 @@ class PlaybackLauncher {
 
   /// Prepares the local catalogue only for the accepted launch, synchronously
   /// while the route owns the slot and before starting the file lookup.
+  /// [canContinue] can additionally retire a visit within a retained route.
   Future<void> playDownloaded(
     BuildContext context,
     String url, {
@@ -548,6 +556,7 @@ class PlaybackLauncher {
     required Future<String?> Function() resolveUrl,
     Episode? episode,
     Future<void> Function()? onMissingFile,
+    bool Function()? canContinue,
   }) => _guardLaunch(
     context,
     (launch) => _resolveAndPlay(
@@ -558,6 +567,7 @@ class PlaybackLauncher {
       resolveUrl: resolveUrl,
       onMissingFile: onMissingFile,
     ),
+    canContinue: canContinue,
   );
 
   Future<void> _resolveAndPlay(

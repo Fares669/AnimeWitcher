@@ -153,6 +153,8 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
   final _expandedArchiveGroups = <String>{};
   bool _bulkInFlight = false;
   int _tabIndex = 0;
+  // The outgoing archive can stay mounted while its tab slides away.
+  int _archivePlaybackVisit = 0;
   List<DownloadItem>? _uniqueDownloadRows;
   (AsyncValue<List<DownloadItem>>, _DownloadPaneRows)? _cachedPaneRows;
 
@@ -537,10 +539,18 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
     _tabs.addListener(_handleTabChanged);
   }
 
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // The app shell also retains an inactive Downloads branch.
+    if (!TickerMode.valuesOf(context).enabled) _archivePlaybackVisit++;
+  }
+
   void _handleTabChanged() {
     if (!mounted || _tabs.index == _tabIndex) return;
     setState(() {
       _tabIndex = _tabs.index;
+      _archivePlaybackVisit++;
       _selection.clear();
     });
   }
@@ -2146,9 +2156,18 @@ class _ArchiveDownloadRow extends ConsumerStatefulWidget {
   }
 
   Future<void> _openVideo(BuildContext context, WidgetRef ref) async {
+    final tab = context.findAncestorStateOfType<_DownloadsTabState>();
+    if (tab == null) return;
+    final visit = tab._archivePlaybackVisit;
+    bool ownsVisit() =>
+        tab._archivePlaybackVisit == visit &&
+        tab._tabIndex == 1 &&
+        tab._inForeground;
+    if (!ownsVisit()) return;
+
     final origin = ModalRoute.of(context);
     void showOpenFailure() {
-      if (!_canShowDownloadFeedback(context, origin)) return;
+      if (!ownsVisit() || !_canShowDownloadFeedback(context, origin)) return;
       ref
           .read(notificationServiceProvider)
           .showError(
@@ -2173,6 +2192,7 @@ class _ArchiveDownloadRow extends ConsumerStatefulWidget {
             ),
             episode: item.episode,
             resolveUrl: () => _resolveArchivedVideo(ref),
+            canContinue: ownsVisit,
             // A null lookup can mean invalid or unavailable bytes, not a
             // missing file. Opening never authorizes archive removal.
             onMissingFile: () async => showOpenFailure(),

@@ -56,6 +56,7 @@ class _ArchivePlaybackObserver extends PlaybackLauncher {
     required Future<String?> Function() resolveUrl,
     Episode? episode,
     Future<void> Function()? onMissingFile,
+    bool Function()? canContinue,
   }) async => opened.add((url, episode?.url));
 }
 

@@ -57,12 +57,40 @@ class _MigratedHistoryRepository extends _HistoryRepository {
   }
 }
 
+class _HeldPlaybackArchiveRead extends Fake implements LogicalDownloadStoreV2 {
+  _HeldPlaybackArchiveRead(this.store);
+
+  final LogicalDownloadStoreV2 store;
+  Completer<void>? nextLookup;
+  int reads = 0;
+  bool entered = false;
+
+  @override
+  Future<List<LogicalDownloadRecordV2>> all() async {
+    reads++;
+    final hold = nextLookup;
+    if (hold != null) {
+      nextLookup = null;
+      entered = true;
+      await hold.future;
+    }
+    return store.all();
+  }
+
+  @override
+  Future<LogicalDownloadRecordV2?> get(DownloadLogicalId id) => store.get(id);
+}
+
 /// Real DownloadsScreen and its V2 projection route into the real PlayerScreen.
 /// Only OS services, account and catalogue calls are synthetic.
-void registerMigratedSavedEpisodeRouteTest() {
+void registerMigratedSavedEpisodeRouteTest({
+  bool leaveCompletedDuringLookup = false,
+}) {
   final library = Platform.environment['ANIMEWITCHER_TEST_LIBMPV'];
   testWidgets(
-    'Completed and the episode page resolve the same migrated episode offline',
+    leaveCompletedDuringLookup
+        ? 'leaving Completed retires a pending saved video open'
+        : 'Completed and the episode page resolve the same migrated episode offline',
     (tester) async {
       final nativeTest = media.NativePlayer.test;
       media.NativePlayer.test = true;
@@ -157,6 +185,8 @@ void registerMigratedSavedEpisodeRouteTest() {
       final storage = _MigratedStorage()
         ..settings['player_skip_segments'] = false;
       final store = InMemoryLogicalDownloadStoreV2();
+      final playbackStore = _HeldPlaybackArchiveRead(store);
+      final holdLookup = Completer<void>();
       final gateway = _ArchiveNoTransport();
       final resolver = StaticSourceResolverV2();
       final manager = DownloadManagerV2(
@@ -229,7 +259,9 @@ void registerMigratedSavedEpisodeRouteTest() {
           watchHistoryProvider.overrideWith(() => journal),
           continueWatchingProvider.overrideWith(() => bookmarks),
           downloadManagerV2Provider.overrideWithValue(manager),
-          logicalDownloadStoreV2Provider.overrideWithValue(store),
+          logicalDownloadStoreV2Provider.overrideWithValue(
+            leaveCompletedDuringLookup ? playbackStore : store,
+          ),
           extensionManagerProvider.overrideWith(() => _Extensions(source)),
           activeProviderProvider.overrideWithValue(source),
           animeDataSourceSettingsProvider.overrideWith(_ArtworkSettings.new),
@@ -338,6 +370,105 @@ void registerMigratedSavedEpisodeRouteTest() {
           'Expanded Completed B',
           () => archive(next).hitTestable().evaluate().isNotEmpty,
         );
+        if (leaveCompletedDuringLookup) {
+          final controller = tester
+              .widget<TabBarView>(find.byType(TabBarView))
+              .controller!;
+          final outgoing = tester.element(archive(next).hitTestable());
+          final origin = ModalRoute.of(outgoing);
+          final trackingBaseline = List.of(gateway.removals);
+          final readsBefore = playbackStore.reads;
+          playbackStore.nextLookup = holdLookup;
+          await tester.tap(archive(next).hitTestable());
+          await waitFor('Pending playback lookup', () => playbackStore.entered);
+          expect(entries, isEmpty);
+          expect(journal.openedEpisodes, isEmpty);
+          expect(playbackStore.reads - readsBefore, 1);
+
+          await tester.tap(find.text(l10n.downloads).hitTestable());
+          await tester.pump(const Duration(milliseconds: 16));
+          expect(controller.index, 0);
+          expect(outgoing.mounted, isTrue);
+          expect(origin?.isCurrent, isTrue);
+          holdLookup.complete();
+
+          // Let the real byte verifier respond without completing the
+          // TabBarView slide first. Otherwise row disposal can mask the bug.
+          for (var i = 0; i < 35; i++) {
+            await tester.runAsync(
+              () => Future<void>.delayed(const Duration(milliseconds: 12)),
+            );
+            await tester.pump();
+            if (entries.isNotEmpty) break;
+          }
+          await tester.pump(const Duration(milliseconds: 520));
+          await tester.pump();
+          if (entries.isNotEmpty) {
+            // Obtain the same ordinary settled presentation for the stock shot.
+            await waitFor('Late stock player', () => settled(next, 1));
+          }
+          await captureArabicSurface(
+            tester,
+            boundary,
+            'downloads-late-open-after-tab-switch',
+          );
+          debugPrintSynchronously(
+            'ARCHIVE_TAB_SWITCH outgoingUsableAtRelease=true '
+            'selected=Active fileReads=${playbackStore.reads - readsBefore} '
+            'playerPushes=${entries.length} history=${journal.openedEpisodes} '
+            'errors=${notices.toasts.length}',
+          );
+          expect(entries, isEmpty);
+          expect(journal.openedEpisodes, isEmpty);
+          expect(bookmarks.savedLastEpisodeUrl, isNull);
+          expect(notices.toasts, isEmpty);
+          expect(playerFinder, findsNothing);
+          expect(controller.index, 0);
+          expect(gateway.removals, trackingBaseline);
+
+          await tester.tap(find.text(l10n.downloadsTabCompleted).hitTestable());
+          await waitFor(
+            'Returned to the same expanded archive',
+            () => archive(next).hitTestable().evaluate().isNotEmpty,
+          );
+          await tester.tap(archive(next).hitTestable());
+          await waitFor(
+            'Deliberate retry plays only the exact saved episode',
+            () => settled(next, 1),
+          );
+          final resumedMs = playback().player.state.position.inMilliseconds;
+          debugPrintSynchronously(
+            'ARCHIVE_DELIBERATE_OPEN pushes=${entries.length} '
+            'savedFile=${backendPath() == records[1].destinationPath} '
+            'canonical=${entries.single.progressUrl} firstReadyMs=$resumedMs '
+            'history=${journal.openedEpisodes}',
+          );
+          expect(backendPath(), records[1].destinationPath);
+          expect(entries.single.episode, next);
+          expect(entries.single.progressUrl, next.url);
+          expect(resumedMs, inInclusiveRange(4000, 7999));
+          expect(history.reads, contains(next.url));
+          expect(history.reads, isNot(contains(savedKey)));
+          expect(journal.openedEpisodes, [next.url]);
+          expect(source.sourceRequests, isEmpty);
+          expect(source.extractions, isEmpty);
+          expect(gateway.removals, trackingBaseline);
+          expect(resolver.calls, 0);
+          await captureArabicSurface(
+            tester,
+            boundary,
+            'downloads-deliberate-open',
+          );
+          await tester.tap(find.byType(AppBackButton).hitTestable().first);
+          await waitFor(
+            'Back to expanded Completed',
+            () => archive(next).hitTestable().evaluate().isNotEmpty,
+          );
+          expect(controller.index, 1);
+          expect(tester.takeException(), isNull);
+          return;
+        }
+
         await tester.tap(archive(next).hitTestable());
         await waitFor(
           'Completed B plays real local bytes',
@@ -432,6 +563,20 @@ void registerMigratedSavedEpisodeRouteTest() {
         }
         expect(tester.takeException(), isNull);
       } finally {
+        if (!holdLookup.isCompleted) holdLookup.complete();
+        if (leaveCompletedDuringLookup &&
+            playerFinder.hitTestable().evaluate().isNotEmpty) {
+          final back = find.byType(AppBackButton).hitTestable();
+          if (back.evaluate().isNotEmpty) {
+            await tester.tap(back.first);
+            for (var i = 0; i < 15; i++) {
+              await tester.runAsync(
+                () => Future<void>.delayed(const Duration(milliseconds: 12)),
+              );
+              await tester.pump(const Duration(milliseconds: 40));
+            }
+          }
+        }
         holdJournal.complete();
         if (!account.pending.isCompleted) account.pending.complete();
         for (final pending in [...source.episodes, ...source.artwork]) {
