@@ -19,6 +19,14 @@ export 'manga_reader_settings.dart' show MangaReaderMode;
 
 typedef _PageListKey = (String, String, String);
 
+/// A clamped display position that is not yet a reading checkpoint.
+typedef MangaClampedResumeArtwork = ({
+  MangaPage page,
+  int pageIndex,
+  int requestedPage,
+  int loadGeneration,
+});
+
 class MangaReaderSourceUnavailable implements Exception {
   const MangaReaderSourceUnavailable();
 }
@@ -35,6 +43,7 @@ class MangaReaderController extends ChangeNotifier {
     this.localChapterDirectoryFor,
     this.localChapterDirectoryLookupPending,
     this.localChapterDirectoryStillOwned,
+    this.guardClampedResumeArtwork = false,
     MangaReaderPageCache? pageCache,
     MangaReaderMode? initialMode,
   }) : _providerForRequest = providerForRequest ?? (() => provider),
@@ -74,6 +83,22 @@ class MangaReaderController extends ChangeNotifier {
   /// A path offered from a refreshing archive is provisional even on entry.
   /// Once its snapshot is superseded, only the up-to-date lookup may admit it.
   final bool Function()? localChapterDirectoryStillOwned;
+
+  /// Only viewport-owning paged readers can confirm a displayed image.
+  final bool guardClampedResumeArtwork;
+  MangaClampedResumeArtwork? _clampedResumeArtwork;
+
+  MangaClampedResumeArtwork? get clampedResumeArtwork => _clampedResumeArtwork;
+
+  void confirmClampedResumeArtwork(MangaClampedResumeArtwork artwork) {
+    if (_disposed ||
+        artwork != _clampedResumeArtwork ||
+        artwork.loadGeneration != _loadGeneration ||
+        artwork.pageIndex != _pageIndex) {
+      return;
+    }
+    _clampedResumeArtwork = null;
+  }
 
   final MangaReaderPageCache _pageCache;
 
@@ -172,16 +197,21 @@ class MangaReaderController extends ChangeNotifier {
   /// absorbed; an explicit chapter change still supersedes the request.
   Future<void> reload() async {
     if (_disposed || _loading) return;
-    if (_pages.isNotEmpty) {
+    if (_pages.isNotEmpty && _clampedResumeArtwork == null) {
       _reloadPageIndex = _pageIndex;
       _reloadPageCount = _pages.length;
     }
-    await _load(resumePageIndex: _reloadPageIndex);
+    // A reload of a still-unseen clamped position should try the original
+    // saved page if that artwork is available again.
+    await _load(
+      resumePageIndex: _clampedResumeArtwork?.requestedPage ?? _reloadPageIndex,
+    );
   }
 
   Future<void> load() {
     _reloadPageIndex = null;
     _reloadPageCount = null;
+    _clampedResumeArtwork = null;
     return _load();
   }
 
@@ -243,9 +273,26 @@ class MangaReaderController extends ChangeNotifier {
       _pages = pages;
       final saved = progressRepository.get(mangaId, chapter.id);
       final maxPage = pages.isEmpty ? 0 : pages.length - 1;
-      _pageIndex = (resumePageIndex ?? saved?.pageIndex ?? 0)
-          .clamp(0, maxPage)
-          .toInt();
+      final requested = resumePageIndex ?? saved?.pageIndex ?? 0;
+      _pageIndex = requested.clamp(0, maxPage).toInt();
+      // Keep C834's useful display clamp. Do not turn a smaller chapter's
+      // metadata into progress until its selected page is actually available
+      // to the reader. A previously viewed page restored by Refresh keeps
+      // its established checkpoint behavior.
+      if (pages.isNotEmpty) {
+        _clampedResumeArtwork =
+            guardClampedResumeArtwork &&
+                !_mode.isContinuous &&
+                requested > maxPage &&
+                (resumePageIndex == null || _clampedResumeArtwork != null)
+            ? (
+                page: pages[_pageIndex],
+                pageIndex: _pageIndex,
+                requestedPage: requested,
+                loadGeneration: generation,
+              )
+            : null;
+      }
       _loading = false;
       _error = null;
       notifyListeners();
@@ -506,6 +553,7 @@ class MangaReaderController extends ChangeNotifier {
   void setMode(MangaReaderMode value) {
     if (_mode == value) return;
     _mode = value;
+    if (value.isContinuous) _clampedResumeArtwork = null;
     notifyListeners();
   }
 
@@ -514,6 +562,8 @@ class MangaReaderController extends ChangeNotifier {
     if (_pages.isEmpty) return;
     final next = value.clamp(0, _pages.length - 1).toInt();
     if (_pageIndex == next) return;
+    // An actual page turn or deliberate seek supersedes the resume clamp.
+    _clampedResumeArtwork = null;
     _pageIndex = next;
     notifyListeners();
     _scheduleProgressSave();
@@ -578,6 +628,7 @@ class MangaReaderController extends ChangeNotifier {
   Future<void> flushProgress() async {
     _progressTimer?.cancel();
     _progressTimer = null;
+    if (_clampedResumeArtwork != null) return;
     // An explicit refresh hides the old pages while the source works. A
     // close, background or chapter switch must still save the last page
     // the reader actually saw, not that transient empty/loading list.

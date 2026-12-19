@@ -37,6 +37,7 @@ class MangaPagedReader extends StatefulWidget {
     this.navigationController,
     this.splitNavigator,
     this.onDoubleTap,
+    this.resumeArtwork,
   });
 
   final List<MangaPage> pages;
@@ -52,6 +53,13 @@ class MangaPagedReader extends StatefulWidget {
   final MangaZoomNavigationController? navigationController;
   final MangaPagedSplitNavigator? splitNavigator;
   final VoidCallback? onDoubleTap;
+  final ({
+    MangaPage page,
+    int pageIndex,
+    int generation,
+    VoidCallback onVisible,
+  })?
+  resumeArtwork;
 
   @override
   State<MangaPagedReader> createState() => _MangaPagedReaderState();
@@ -69,6 +77,8 @@ class _MangaPagedReaderState extends State<MangaPagedReader> {
   bool _needsReset = false;
   bool _preloadScheduled = false;
   bool _splitReanchorScheduled = false;
+  ({MangaPage page, int generation})? _decodedResumeArtwork;
+  bool _resumeArtworkCheckScheduled = false;
 
   int _splitWidePageCount = -1;
   MangaPagedSplitLayout? _cachedSplitLayout;
@@ -289,6 +299,39 @@ class _MangaPagedReaderState extends State<MangaPagedReader> {
     });
   }
 
+  void _reportResumeArtworkAfterFrame() {
+    final decoded = _decodedResumeArtwork;
+    final requested = widget.resumeArtwork;
+    if (_resumeArtworkCheckScheduled ||
+        requested == null ||
+        decoded == null ||
+        !identical(decoded.page, requested.page) ||
+        decoded.generation != requested.generation) {
+      return;
+    }
+    _resumeArtworkCheckScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _resumeArtworkCheckScheduled = false;
+      if (!mounted || ModalRoute.isCurrentOf(context) == false) return;
+      final current = widget.resumeArtwork;
+      if (current == null ||
+          current.generation != decoded.generation ||
+          !identical(current.page, decoded.page) ||
+          _onTrailingPage ||
+          !_controller.hasClients ||
+          !_controller.position.hasContentDimensions) {
+        return;
+      }
+      final spread = _spreadForPage(current.pageIndex);
+      final visible = _controller.page;
+      if (visible == null || (visible - spread).abs() > 0.001) return;
+      // The selected spread has now had a frame with successful image data.
+      // Neither neighboring decodes nor image error placeholders count.
+      _decodedResumeArtwork = null;
+      current.onVisible();
+    });
+  }
+
   Widget _page(
     BuildContext context,
     int pageIndex,
@@ -299,6 +342,7 @@ class _MangaPagedReaderState extends State<MangaPagedReader> {
     final page = widget.pages[pageIndex];
     final custom = widget.pageBuilder;
     if (custom != null) return custom(context, page);
+    final resume = widget.resumeArtwork;
     return _MangaPagedImage(
       page: page,
       ready: _supportsWarmTurns && page.imageUrl.startsWith('file:')
@@ -307,7 +351,15 @@ class _MangaPagedReaderState extends State<MangaPagedReader> {
       settings: widget.settings,
       rtl: widget.rtl,
       slice: slice,
-      onImageSize: (size) => _handleImageSize(pageIndex, size),
+      onImageSize: (size) {
+        _handleImageSize(pageIndex, size);
+        if (resume != null &&
+            identical(resume.page, page) &&
+            widget.resumeArtwork?.generation == resume.generation) {
+          _decodedResumeArtwork = (page: page, generation: resume.generation);
+          _reportResumeArtworkAfterFrame();
+        }
+      },
       zoomable: zoomable,
       navigationController: navigationController,
       onDoubleTap: widget.onDoubleTap,
@@ -385,6 +437,12 @@ class _MangaPagedReaderState extends State<MangaPagedReader> {
 
   @override
   Widget build(BuildContext context) {
+    // When a route had covered the decoding reader, give the selected
+    // artwork its first visible frame on return.
+    if (widget.resumeArtwork != null &&
+        ModalRoute.isCurrentOf(context) != false) {
+      _reportResumeArtworkAfterFrame();
+    }
     final doubleLayout = _doublePageLayout;
     final splitLayout = _splitLayout;
     final spreadCount =

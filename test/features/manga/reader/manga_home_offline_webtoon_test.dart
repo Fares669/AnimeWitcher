@@ -32,6 +32,7 @@ import 'package:animewitcher/features/library/presentation/download_progress_v2_
 import 'package:animewitcher/features/library/presentation/downloads_provider.dart';
 import 'package:animewitcher/features/manga/presentation/manga_details_screen.dart';
 import 'package:animewitcher/features/manga/presentation/manga_home_screen.dart';
+import 'package:animewitcher/features/manga/presentation/widgets/manga_chapter_row.dart';
 import 'package:animewitcher/features/manga/reader/manga_reader_cover_provider.dart';
 import 'package:animewitcher/features/manga/reader/manga_reader_screen.dart';
 import 'package:animewitcher/features/manga/reader/manga_reader_settings.dart';
@@ -41,6 +42,7 @@ import 'package:animewitcher/features/manga/reader/subsampling/src/subsampling_i
 import 'package:animewitcher/features/manga/reader/widgets/manga_chapter_transition_page.dart';
 import 'package:animewitcher/features/manga/reader/widgets/manga_reader_chapter_picker.dart';
 import 'package:animewitcher/features/manga/reader/widgets/manga_paged_reader.dart';
+import 'package:animewitcher/features/manga/reader/widgets/manga_page_image.dart';
 import 'package:animewitcher/features/manga/reader/widgets/manga_reader_page_scrubber.dart';
 import 'package:animewitcher/features/manga/reader/widgets/manga_webtoon_reader.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
@@ -97,6 +99,10 @@ final class _Storage extends StorageService {
 
   @override
   T? getPlayerSetting<T>(String key, {T? defaultValue}) => defaultValue;
+}
+
+final class _HeldPageFrame extends ImageStreamCompleter {
+  void emit(ui.Image frame) => setImage(ImageInfo(image: frame.clone()));
 }
 
 // Account progress also rebuilds the normal Library, which is empty here.
@@ -317,6 +323,7 @@ Future<DownloadItem> _download(
   MultimediaItem work, {
   int pageCount = _pageCount,
   bool sealManifest = false,
+  bool lastAsGif = false,
   String? logicalId,
 }) async {
   await folder.create();
@@ -326,8 +333,11 @@ Future<DownloadItem> _download(
     final picture = img.Image(width: 22, height: 26);
     img.fill(picture, color: img.ColorRgb8(color[0], color[1], color[2]));
     final prefix = (page + 1).toString().padLeft(4, '0');
-    final file = File('${folder.path}/$prefix.png');
-    file.writeAsBytesSync(img.encodePng(picture));
+    final gif = lastAsGif && page == pageCount - 1;
+    final file = File('${folder.path}/$prefix.${gif ? 'gif' : 'png'}');
+    file.writeAsBytesSync(
+      gif ? img.encodeGif(picture) : img.encodePng(picture),
+    );
     if (sealManifest) {
       digests[page] = await MangaChapterManifestV2.pageDigest(file);
     }
@@ -384,6 +394,7 @@ Widget _offlineApp({
   Future<List<DownloadItem>>? Function()? downloadsPending,
   LogicalDownloadStoreV2? downloadStore,
   bool watchAccountProgress = false,
+  Future<void> Function(String, Iterable<String>, bool)? enqueueReading,
 }) => ProviderScope(
   overrides: [
     extensionManagerProvider.overrideWith(() => _Manager(source)),
@@ -392,6 +403,7 @@ Widget _offlineApp({
       mangaReadingRepositoryProvider.overrideWith(
         (ref) => MangaReadingRepository(
           storage,
+          enqueueReadStates: enqueueReading,
           onChanged: () =>
               ref.read(mangaReadingRevisionProvider.notifier).bump(),
         ),
@@ -2569,4 +2581,341 @@ void main() {
       }
     });
   }
+
+  testWidgets(
+    'Back from the unseen clamped page preserves the original chapter progress',
+    (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.runAsync(loadArabicSurfaceFonts);
+      final root = Directory.systemTemp.createTempSync('aw-unseen-resume-');
+      addTearDown(() => root.delete(recursive: true));
+      final storage = _Storage();
+      final source = _Source(storage, chapters: const [_second]);
+      final progress = MangaReadingRepository(storage);
+      const old = MangaReadingProgress(
+        mangaId: 'offline-manga',
+        chapterId: 'offline-c2',
+        pageIndex: 28,
+        pageCount: 34,
+        updatedAt: 1,
+        isBookmarked: true,
+      );
+      await progress.save(old);
+      final download = (await tester.runAsync(
+        () => _download(
+          Directory('${root.path}/shortened'),
+          _second,
+          source.work,
+          pageCount: 4,
+          sealManifest: true,
+          lastAsGif: true,
+        ),
+      ))!;
+
+      // The completed local file is real and strictly verified as usual.
+      // Delay only the target's decoded first image frame, not its metadata,
+      // an adjoining page, provider work, or the archive catalogue.
+      final file = File('${download.destinationPath}/0004.gif');
+      final url = file.uri.toString();
+      final cacheKey = mangaPageImageProvider(
+        MangaPage(index: 3, imageUrl: url),
+      );
+      final heldFrame = _HeldPageFrame();
+      final imageCache = PaintingBinding.instance.imageCache;
+      imageCache.putIfAbsent(cacheKey, () => heldFrame);
+      addTearDown(() => imageCache.evict(cacheKey, includeLive: true));
+      final writes = <(String, List<String>, bool)>[];
+      final downloads = [download];
+      final boundary = GlobalKey();
+      final router = _offlineRouter();
+      addTearDown(router.dispose);
+      await tester.pumpWidget(
+        _offlineApp(
+          router: router,
+          storage: storage,
+          source: source,
+          downloads: downloads,
+          boundaryKey: boundary,
+          mode: MangaReaderMode.pagedRtl,
+          useProductionTheme: true,
+          enqueueReading: (mangaId, chapters, read) async {
+            writes.add((mangaId, chapters.toList(), read));
+          },
+        ),
+      );
+
+      Future<void> diskFrame() async {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 12)),
+        );
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+
+      Future<void> waitFor(String stage, bool Function() ready) async {
+        for (var index = 0; index < 90 && !ready(); index++) {
+          await diskFrame();
+        }
+        expect(ready(), isTrue, reason: stage);
+      }
+
+      Future<List<int>?> paintedColor() {
+        return tester.runAsync(() async {
+          final surface = tester.renderObject<RenderRepaintBoundary>(
+            find.byKey(boundary),
+          );
+          final painted = await surface.toImage();
+          try {
+            final bytes = (await painted.toByteData(
+              format: ui.ImageByteFormat.rawRgba,
+            ))!;
+            final offset =
+                (painted.height ~/ 2 * painted.width + painted.width ~/ 2) * 4;
+            return [
+              for (var index = 0; index < 4; index++)
+                bytes.getUint8(offset + index),
+            ];
+          } finally {
+            painted.dispose();
+          }
+        });
+      }
+
+      final details = find.byType(MangaDetailsScreen);
+      final reader = find.byType(MangaReaderScreen);
+      final row = find.byKey(const ValueKey('manga-chapter-row-offline-c2'));
+      final rawPage = find.descendant(
+        of: find.byWidgetPredicate(
+          (widget) => widget is MangaPageImage && widget.page.imageUrl == url,
+        ),
+        matching: find.byType(RawImage),
+      );
+      final scrubber = find.byType(MangaReaderPageScrubber);
+      final pageView = find.descendant(
+        of: find.byType(MangaPagedReader),
+        matching: find.byType(PageView),
+      );
+      final mode = find.byType(MangaPagedReader);
+      final readIcon = find.descendant(
+        of: row,
+        matching: find.byIcon(Icons.check_circle_outline_rounded),
+      );
+      MangaReadingProgress saved() =>
+          progress.get(_second.mangaId, _second.id)!;
+
+      void expectSelectedLastArtwork(String currentUrl) {
+        expect(mode, findsOneWidget);
+        expect(tester.widget<MangaPagedReader>(mode).pages.length, 4);
+        expect(
+          tester.widget<MangaPagedReader>(mode).pages.last.imageUrl,
+          currentUrl,
+        );
+        expect(tester.widget<PageView>(pageView).controller!.page, 3);
+        expect(tester.widget<MangaReaderPageScrubber>(scrubber).index, 3);
+      }
+
+      Future<void> back() async {
+        final control = find
+            .descendant(of: reader, matching: find.byType(AppBackButton))
+            .hitTestable();
+        expect(control, findsOneWidget);
+        await tester.tap(control);
+        await waitFor(
+          'Back restores the same visible chapter row',
+          () =>
+              reader.evaluate().isEmpty &&
+              row.hitTestable().evaluate().isNotEmpty,
+        );
+        for (var index = 0; index < 12; index++) {
+          await diskFrame();
+        }
+      }
+
+      try {
+        final work = find.text(source.work.title).hitTestable();
+        await waitFor('Manga Home work card', () => work.evaluate().isNotEmpty);
+        await tester.tap(work.first);
+        final toggle = find.byKey(const ValueKey('manga-chapters-toggle'));
+        await waitFor(
+          'typed Manga Details',
+          () => toggle.evaluate().isNotEmpty,
+        );
+        await Scrollable.ensureVisible(tester.element(toggle), alignment: .25);
+        await tester.pump();
+        await tester.tap(toggle.hitTestable());
+        await waitFor('saved chapter row', () => row.evaluate().isNotEmpty);
+        expect(tester.widget<MangaChapterRow>(row).progressLabel, '29/34');
+        final parent = tester.state(details);
+        final parentRoute = ModalRoute.of(tester.element(details));
+        await _openChapterRow(tester, _second, waitFor);
+        await waitFor(
+          'exact final artwork mounted',
+          () => rawPage.evaluate().length == 1,
+        );
+        expectSelectedLastArtwork(url);
+        expect(tester.renderObject<RenderImage>(rawPage).image, isNull);
+        expect(saved().toJson(), old.toJson());
+        expect(writes, isEmpty);
+        expect(source.remotePageRequests, isEmpty);
+
+        await back();
+        expect(tester.state(details), same(parent));
+        expect(ModalRoute.of(tester.element(details)), same(parentRoute));
+        debugPrint(
+          'C57 Back before bitmap: ${saved().pageIndex}/${saved().pageCount} '
+          'read=${saved().isRead} bookmarked=${saved().isBookmarked} '
+          'badge=${tester.widget<MangaChapterRow>(row).progressLabel} '
+          'outbox=$writes',
+        );
+        await captureArabicSurface(
+          tester,
+          boundary,
+          'offline-unseen-clamp-back',
+        );
+        expect(saved().toJson(), old.toJson());
+        expect(tester.widget<MangaChapterRow>(row).progressLabel, '29/34');
+        expect(readIcon, findsNothing);
+        expect(writes, isEmpty);
+
+        // A retired frame is harmless even if decode completes after the
+        // first pop. On a deliberate re-open, it is now real visible artwork.
+        final actual = (await tester.runAsync(() async {
+          final codec = await ui.instantiateImageCodec(
+            await file.readAsBytes(),
+          );
+          try {
+            return (await codec.getNextFrame()).image;
+          } finally {
+            codec.dispose();
+          }
+        }))!;
+        addTearDown(actual.dispose);
+        heldFrame.emit(actual);
+        await diskFrame();
+        expect(saved().toJson(), old.toJson());
+        expect(writes, isEmpty);
+
+        // A separate mounted stream receives the same genuine file's pixels.
+        // Do not assume the previous route's retired cache listener survives.
+        imageCache.evict(cacheKey, includeLive: true);
+        final reopenedFrame = _HeldPageFrame();
+        imageCache.putIfAbsent(cacheKey, () => reopenedFrame);
+        await tester.tap(row.hitTestable());
+        await waitFor(
+          'reopened last page mounts before its first bitmap',
+          () => rawPage.evaluate().length == 1,
+        );
+        expectSelectedLastArtwork(url);
+        expect(tester.renderObject<RenderImage>(rawPage).image, isNull);
+        reopenedFrame.emit(actual);
+        await waitFor(
+          'the reopened last page really has a decoded image',
+          () =>
+              rawPage.evaluate().length == 1 &&
+              tester.renderObject<RenderImage>(rawPage).image != null,
+        );
+        expectSelectedLastArtwork(url);
+        for (var index = 0; index < 3; index++) {
+          await diskFrame();
+        }
+        expect(await paintedColor(), _color(_second, 3));
+        await back();
+        expect(
+          (
+            saved().pageIndex,
+            saved().pageCount,
+            saved().isRead,
+            saved().isBookmarked,
+          ),
+          (3, 4, true, true),
+        );
+        expect(readIcon, findsOneWidget);
+        expect(writes.length, 1);
+        expect(writes.single.$1, _second.mangaId);
+        expect(writes.single.$2, [_second.id]);
+        expect(writes.single.$3, isTrue);
+
+        // A deliberate page turn away from the not-yet-drawn resume position
+        // is still a valid reading checkpoint; it must not be dropped.
+        final app = ProviderScope.containerOf(
+          tester.element(details),
+          listen: false,
+        );
+        final appProgress = app.read(mangaReadingRepositoryProvider);
+        await appProgress.save(old);
+        imageCache.evict(cacheKey, includeLive: true);
+        imageCache.putIfAbsent(cacheKey, _HeldPageFrame.new);
+        await tester.tap(row.hitTestable());
+        await waitFor(
+          'last page loading again',
+          () => rawPage.evaluate().length == 1,
+        );
+        expectSelectedLastArtwork(url);
+        expect(tester.renderObject<RenderImage>(rawPage).image, isNull);
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+        await waitFor(
+          'a real page turn before the first bitmap',
+          () =>
+              scrubber.evaluate().isNotEmpty &&
+              tester.widget<MangaReaderPageScrubber>(scrubber).index == 2,
+        );
+        await back();
+        expect(
+          (
+            saved().pageIndex,
+            saved().pageCount,
+            saved().isRead,
+            saved().isBookmarked,
+          ),
+          (2, 4, false, true),
+        );
+        expect(writes.length, 1);
+
+        // The ordinary static page renderer also unlocks the clamp on its
+        // real painted artwork, without the held animation stream fixture.
+        final staticDownload = (await tester.runAsync(
+          () => _download(
+            Directory('${root.path}/static-restored'),
+            _second,
+            source.work,
+            pageCount: 4,
+            sealManifest: true,
+          ),
+        ))!;
+        await appProgress.save(old);
+        downloads[0] = staticDownload;
+        await app.refresh(downloadsProvider.future);
+        await tester.tap(row.hitTestable());
+        final staticUrl = File('${staticDownload.destinationPath}/0004.png').uri
+            .toString();
+        await waitFor(
+          'the local PNG page list and selected pager are loaded',
+          () => mode.evaluate().isNotEmpty && scrubber.evaluate().isNotEmpty,
+        );
+        expectSelectedLastArtwork(staticUrl);
+        List<int>? staticPixel;
+        for (var index = 0; index < 70; index++) {
+          await diskFrame();
+          staticPixel = await paintedColor();
+          if (listEquals(staticPixel, _color(_second, 3))) break;
+        }
+        expect(staticPixel, _color(_second, 3));
+        await back();
+        expect(
+          (saved().pageIndex, saved().pageCount, saved().isRead),
+          (3, 4, true),
+        );
+        expect(writes.length, 2);
+        expect(source.remotePageRequests, isEmpty);
+        expect(tester.takeException(), isNull);
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump(const Duration(milliseconds: 500));
+        for (var index = 0; index < 8; index++) {
+          await diskFrame();
+        }
+      }
+    },
+  );
 }

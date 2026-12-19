@@ -234,6 +234,7 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
       chapter: widget.chapter,
       chapters: widget.chapters,
       localChapterDirectory: widget.localChapterDirectory,
+      guardClampedResumeArtwork: true,
       localChapterDirectoryStillOwned: archiveRefresh == null
           ? null
           : () =>
@@ -1874,6 +1875,15 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
       '$_readerEpoch-$grouping-${_streamModeActive ? _streamGeneration : 0}',
     );
 
+    final clamped = _controller.clampedResumeArtwork;
+    final resumeArtwork = clamped == null
+        ? null
+        : (
+            page: clamped.page,
+            pageIndex: clamped.pageIndex,
+            generation: clamped.loadGeneration,
+            onVisible: () => _controller.confirmClampedResumeArtwork(clamped),
+          );
     return switch (_controller.mode) {
       MangaReaderMode.vertical => MangaPagedReader(
         key: key,
@@ -1885,6 +1895,7 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
         settings: settings,
         navigationController: _zoomNavigationController,
         splitNavigator: _splitNavigator,
+        resumeArtwork: resumeArtwork,
         trailingPage: _chapterTransitionPage(),
         onTrailingAdvance: _controller.canNext ? _openNextChapter : null,
         onPageChanged: (value) => _onPageChanged(value, settings),
@@ -1898,6 +1909,7 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
         settings: settings,
         navigationController: _zoomNavigationController,
         splitNavigator: _splitNavigator,
+        resumeArtwork: resumeArtwork,
         trailingPage: _chapterTransitionPage(),
         onTrailingAdvance: _controller.canNext ? _openNextChapter : null,
         onPageChanged: (value) => _onPageChanged(value, settings),
@@ -1911,6 +1923,7 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
         settings: settings,
         navigationController: _zoomNavigationController,
         splitNavigator: _splitNavigator,
+        resumeArtwork: resumeArtwork,
         trailingPage: _chapterTransitionPage(),
         onTrailingAdvance: _controller.canNext ? _openNextChapter : null,
         onPageChanged: (value) => _onPageChanged(value, settings),

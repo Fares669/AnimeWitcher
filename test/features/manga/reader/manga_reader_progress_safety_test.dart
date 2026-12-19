@@ -114,6 +114,7 @@ Future<MangaReaderController> _reader(
   _Source source, {
   MangaChapter chapter = _a,
   List<MangaChapter> chapters = const [_a, _b],
+  bool guardClampedArtwork = false,
 }) async {
   final controller = MangaReaderController(
     provider: source,
@@ -126,6 +127,8 @@ Future<MangaReaderController> _reader(
     chapter: chapter,
     chapters: chapters,
     pageCache: _Cache(),
+    initialMode: guardClampedArtwork ? MangaReaderMode.pagedRtl : null,
+    guardClampedResumeArtwork: guardClampedArtwork,
   );
   addTearDown(controller.close);
   await controller.load();
@@ -282,6 +285,43 @@ void main() {
     expect(controller.pages.first.imageUrl, 'fixture:b-new-address:page:0');
     expect(source.requests.where((id) => id == _b.id), hasLength(2));
   });
+
+  test(
+    'empty refresh cannot save an unseen clamped page as a checkpoint',
+    () async {
+      final progress = _Progress();
+      const old = MangaReadingProgress(
+        mangaId: _book,
+        chapterId: 'a',
+        pageIndex: 9,
+        pageCount: 10,
+        updatedAt: 16,
+        isBookmarked: true,
+      );
+      await progress.save(old);
+      final source = _Source();
+      final controller = await _reader(
+        progress,
+        source,
+        chapters: const [_a],
+        guardClampedArtwork: true,
+      );
+      expect(controller.pageIndex, 2);
+      expect(controller.clampedResumeArtwork!.requestedPage, old.pageIndex);
+      source.onRequest = (_) async => const [];
+      await controller.reload();
+      expect(controller.pages, isEmpty);
+      await controller.flushProgress();
+      expect(progress.get(_book, 'a')!.toJson(), old.toJson());
+
+      source.onRequest = _Source.pages;
+      await controller.reload();
+      expect(controller.pageIndex, 2);
+      expect(controller.clampedResumeArtwork!.requestedPage, old.pageIndex);
+      await controller.flushProgress();
+      expect(progress.get(_book, 'a')!.toJson(), old.toJson());
+    },
+  );
 
   test('reader C776: failed refresh and explicit Retry restore the minimum useful saved position', () async {
     final progress = _Progress();
