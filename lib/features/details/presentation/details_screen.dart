@@ -469,25 +469,10 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
       );
     }
     if (onPressed == null || tooltip == null) return null;
-    return SizedBox.square(
-      dimension: 46,
-      child: IconButton(
-        tooltip: tooltip,
-        onPressed: onPressed,
-        style: IconButton.styleFrom(
-          backgroundColor: Colors.transparent,
-          foregroundColor: foregroundColor,
-          padding: EdgeInsets.zero,
-        ),
-        icon: Icon(
-          Icons.flag_outlined,
-          size: 24,
-          color: foregroundColor,
-          shadows: const <Shadow>[
-            Shadow(color: Color(0x66000000), blurRadius: 6),
-          ],
-        ),
-      ),
+    return buildDetailsTopReportButton(
+      tooltip: tooltip,
+      foregroundColor: foregroundColor,
+      onPressed: onPressed,
     );
   }
 

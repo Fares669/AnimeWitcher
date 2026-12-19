@@ -598,34 +598,19 @@ class _MangaDetailsScreenState extends ConsumerState<MangaDetailsScreen>
     final target = AnimeWitcherTitleReportTarget.fromItem(item);
     if (target == null) return null;
     final foregroundColor = Theme.of(context).colorScheme.onSurface;
-    return SizedBox.square(
-      dimension: 46,
-      child: IconButton(
-        tooltip: appText(
-          context,
-          english: 'Report a problem',
-          arabic: animeWitcherReportLabel,
-        ),
-        onPressed: () => showAnimeWitcherReportDialog(
-          context,
-          ref,
-          target: target,
-          title: item.title,
-        ),
-        style: IconButton.styleFrom(
-          backgroundColor: Colors.transparent,
-          foregroundColor: foregroundColor,
-          padding: EdgeInsets.zero,
-        ),
-        icon: Icon(
-          Icons.flag_outlined,
-          size: 24,
-          color: foregroundColor,
-          shadows: const <Shadow>[
-            Shadow(color: Color(0x66000000), blurRadius: 6),
-          ],
-        ),
+    return buildDetailsTopReportButton(
+      tooltip: appText(
+        context,
+        english: 'Report a problem',
+        arabic: animeWitcherReportLabel,
       ),
+      onPressed: () => showAnimeWitcherReportDialog(
+        context,
+        ref,
+        target: target,
+        title: item.title,
+      ),
+      foregroundColor: foregroundColor,
     );
   }
 
