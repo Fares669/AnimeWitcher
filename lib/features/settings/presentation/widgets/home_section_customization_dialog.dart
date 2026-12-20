@@ -65,26 +65,20 @@ Future<void> showHomeSectionCustomizationDialog(
     },
     hasExtraChanges: () =>
         restoringDefaults || !setEquals(originalHidden, hidden),
-    rowBuilder: (context, section, move, saving, edit) => Row(
-      children: [
-        Expanded(
-          child: SwitchListTile(
-            contentPadding: const EdgeInsetsDirectional.fromSTEB(10, 0, 4, 0),
-            title: Text(section.titleFor(locale)),
-            value: !hidden.contains(section.id),
-            onChanged: saving
-                ? null
-                : (visible) => edit(() {
-                    if (visible) {
-                      hidden.remove(section.id);
-                    } else {
-                      hidden.add(section.id);
-                    }
-                  }),
-          ),
+    rowBuilder: (context, section, move, saving, edit) =>
+        buildReorderVisibilityRow(
+          title: section.titleFor(locale),
+          value: !hidden.contains(section.id),
+          onChanged: saving
+              ? null
+              : (visible) => edit(() {
+                  if (visible) {
+                    hidden.remove(section.id);
+                  } else {
+                    hidden.add(section.id);
+                  }
+                }),
+          moveControl: move,
         ),
-        move,
-      ],
-    ),
   );
 }

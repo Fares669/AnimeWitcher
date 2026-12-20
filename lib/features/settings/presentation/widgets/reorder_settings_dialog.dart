@@ -13,6 +13,28 @@ typedef ReorderSettingsRow<T> = Widget Function(
   void Function(VoidCallback edit) change,
 );
 
+/// A native visibility toggle beside the existing reorder control.
+Row buildReorderVisibilityRow({
+  required String title,
+  Widget? subtitle,
+  required bool value,
+  required ValueChanged<bool>? onChanged,
+  required Widget moveControl,
+}) => Row(
+  children: [
+    Expanded(
+      child: SwitchListTile(
+        contentPadding: const EdgeInsetsDirectional.fromSTEB(10, 0, 4, 0),
+        title: Text(title),
+        subtitle: subtitle,
+        value: value,
+        onChanged: onChanged,
+      ),
+    ),
+    moveControl,
+  ],
+);
+
 /// A staged ordering or visibility preference. No storage action is started
 /// by drag, keyboard reorder, toggle, or closing a draft. If provided,
 /// [restoreDefaultOrder] restores the order and any staged values only.

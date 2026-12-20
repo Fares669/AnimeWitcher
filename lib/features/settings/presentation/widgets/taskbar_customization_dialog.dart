@@ -48,37 +48,30 @@ Future<void> showTaskbarCustomizationDialog(
     rowBuilder: (context, destination, move, saving, edit) {
       final visible = !hidden.contains(destination.id);
       final isLastVisible = visible && hidden.length == order.length - 1;
-      return Row(
-        children: [
-          Expanded(
-            child: SwitchListTile(
-              contentPadding: const EdgeInsetsDirectional.fromSTEB(10, 0, 4, 0),
-              title: Text(destination.label(l10n)),
-              subtitle: isLastVisible
-                  ? Text(
-                      appText(
-                        context,
-                        english: 'Last visible tab',
-                        arabic: 'آخر عنصر ظاهر',
-                      ),
-                    )
-                  : null,
-              value: visible,
-              onChanged: saving || isLastVisible
-                  ? null
-                  : (value) => edit(() {
-                      if (value) {
-                        hidden.remove(destination.id);
-                      } else if (hidden.length < order.length - 1) {
-                        // Another switch may have hidden the penultimate
-                        // item since this row was built, before the next frame.
-                        hidden.add(destination.id);
-                      }
-                    }),
-            ),
-          ),
-          move,
-        ],
+      return buildReorderVisibilityRow(
+        title: destination.label(l10n),
+        subtitle: isLastVisible
+            ? Text(
+                appText(
+                  context,
+                  english: 'Last visible tab',
+                  arabic: 'آخر عنصر ظاهر',
+                ),
+              )
+            : null,
+        value: visible,
+        onChanged: saving || isLastVisible
+            ? null
+            : (value) => edit(() {
+                if (value) {
+                  hidden.remove(destination.id);
+                } else if (hidden.length < order.length - 1) {
+                  // Another switch may have hidden the penultimate
+                  // item since this row was built, before the next frame.
+                  hidden.add(destination.id);
+                }
+              }),
+        moveControl: move,
       );
     },
   );
