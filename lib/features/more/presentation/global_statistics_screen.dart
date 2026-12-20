@@ -619,27 +619,10 @@ class _RankingGrid extends StatelessWidget {
                 );
               }
               return Center(
-                child: TextButton.icon(
-                  onPressed: onLoadMoreRetry,
-                  icon: Icon(
-                    loadMoreError
-                        ? Icons.refresh_rounded
-                        : Icons.expand_more_rounded,
-                  ),
-                  label: Text(
-                    loadMoreError
-                        ? appText(
-                            context,
-                            english: 'Try again',
-                            arabic: 'إعادة المحاولة',
-                          )
-                        : appText(
-                            context,
-                            english: 'Load more',
-                            arabic: 'تحميل المزيد',
-                          ),
-                    textAlign: TextAlign.center,
-                  ),
+                child: buildCatalogPagingTextButton(
+                  context,
+                  onLoadMoreRetry,
+                  retry: loadMoreError,
                 ),
               );
             }

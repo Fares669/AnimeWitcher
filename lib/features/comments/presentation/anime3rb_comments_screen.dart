@@ -20,6 +20,7 @@ import 'widgets/animewitcher_comment_sort_control.dart';
 import 'widgets/comment_empty_body.dart';
 import 'widgets/comment_initial_load_error.dart';
 import 'widgets/comment_list_skeleton.dart';
+import 'widgets/comment_composer_layout.dart';
 import '../../../shared/widgets/loading_indicator.dart';
 import '../../../shared/widgets/mouse_drag_refresh_indicator.dart';
 import '../../home/presentation/widgets/home_section_header.dart';
@@ -750,138 +751,107 @@ class _Anime3rbCommentsScreenState
   Widget _buildComposer(BuildContext context, bool signedIn) {
     final colors = Theme.of(context).colorScheme;
     if (_isTopicClosed) {
-      return SafeArea(
-        top: false,
-        child: Container(
-          decoration: BoxDecoration(
-            color: colors.surface,
-            border: Border(
-              top: BorderSide(color: Theme.of(context).dividerColor),
+      return buildCommentComposerFrame(
+        context,
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 14),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(
+              Icons.comments_disabled_outlined,
+              size: 18,
+              color: colors.onSurfaceVariant,
             ),
-          ),
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 14),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Icon(
-                Icons.comments_disabled_outlined,
-                size: 18,
-                color: colors.onSurfaceVariant,
+            const SizedBox(width: 8),
+            Text(
+              appText(
+                context,
+                english: 'Comments are turned off for this item.',
+                arabic: 'تم إيقاف التعليقات على هذا المحتوى.',
               ),
-              const SizedBox(width: 8),
-              Text(
-                appText(
-                  context,
-                  english: 'Comments are turned off for this item.',
-                  arabic: 'تم إيقاف التعليقات على هذا المحتوى.',
-                ),
-                style: Theme.of(context).textTheme.bodyMedium
-                    ?.copyWith(color: colors.onSurfaceVariant),
-              ),
-            ],
-          ),
+              style: Theme.of(context).textTheme.bodyMedium
+                  ?.copyWith(color: colors.onSurfaceVariant),
+            ),
+          ],
         ),
       );
     }
-    return SafeArea(
-      top: false,
-      child: Container(
-        decoration: BoxDecoration(
-          color: colors.surface,
-          border: Border(
-            top: BorderSide(color: Theme.of(context).dividerColor),
-          ),
-        ),
-        padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
-        child: signedIn
-            ? Row(
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: [
-                  Expanded(
-                    child: TextField(
-                      controller: _composerController,
-                      enabled: !_publishing,
-                      minLines: 1,
-                      maxLines: 4,
-                      textDirection: TextDirection.rtl,
-                      decoration: InputDecoration(
-                        hintText: appText(
-                          context,
-                          english: 'Write a comment…',
-                          arabic: 'اكتب تعليقًا...',
-                        ),
-                        filled: true,
-                        fillColor: colors.surfaceContainerLow,
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(20),
-                          borderSide: BorderSide.none,
-                        ),
-                        enabledBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(20),
-                          borderSide: BorderSide.none,
-                        ),
-                        focusedBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(20),
-                          borderSide: BorderSide(
-                            color: colors.primary,
-                            width: 1.5,
-                          ),
-                        ),
-                      ),
+    return buildCommentComposerFrame(
+      context,
+      child: signedIn
+          ? buildCommentComposerEditor(
+              field: TextField(
+                controller: _composerController,
+                enabled: !_publishing,
+                minLines: 1,
+                maxLines: 4,
+                textDirection: TextDirection.rtl,
+                decoration: InputDecoration(
+                  hintText: appText(
+                    context,
+                    english: 'Write a comment…',
+                    arabic: 'اكتب تعليقًا...',
+                  ),
+                  filled: true,
+                  fillColor: colors.surfaceContainerLow,
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(20),
+                    borderSide: BorderSide.none,
+                  ),
+                  enabledBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(20),
+                    borderSide: BorderSide.none,
+                  ),
+                  focusedBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(20),
+                    borderSide: BorderSide(
+                      color: colors.primary,
+                      width: 1.5,
                     ),
                   ),
-                  const SizedBox(width: 6),
-                  IconButton.filled(
-                    tooltip: appText(context, english: 'Post', arabic: 'نشر'),
-                    onPressed: _publishing ? null : _publishComment,
-                    icon: _publishing
-                        ? const SizedBox(
-                            width: 18,
-                            height: 18,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : const Icon(Icons.send_rounded),
-                  ),
-                ],
-              )
-            : Padding(
-                padding: const EdgeInsets.symmetric(vertical: 4),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    Icon(
-                      Icons.lock_outline_rounded,
-                      size: 18,
-                      color: colors.onSurfaceVariant,
-                    ),
-                    const SizedBox(width: 8),
-                    Flexible(
-                      child: Text(
-                        appText(
-                          context,
-                          english: 'Sign in to Anime3rb to leave a comment.',
-                          arabic: 'سجّل الدخول إلى Anime3rb لإضافة تعليق.',
-                        ),
-                        textAlign: TextAlign.center,
-                        style: Theme.of(context).textTheme.bodyMedium
-                            ?.copyWith(color: colors.onSurfaceVariant),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    TextButton(
-                      onPressed: _openSignIn,
-                      child: Text(
-                        appText(
-                          context,
-                          english: 'Sign in',
-                          arabic: 'تسجيل الدخول',
-                        ),
-                      ),
-                    ),
-                  ],
                 ),
               ),
-      ),
+              sendTooltip: appText(context, english: 'Post', arabic: 'نشر'),
+              onSend: _publishComment,
+              publishing: _publishing,
+            )
+          : Padding(
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(
+                    Icons.lock_outline_rounded,
+                    size: 18,
+                    color: colors.onSurfaceVariant,
+                  ),
+                  const SizedBox(width: 8),
+                  Flexible(
+                    child: Text(
+                      appText(
+                        context,
+                        english: 'Sign in to Anime3rb to leave a comment.',
+                        arabic: 'سجّل الدخول إلى Anime3rb لإضافة تعليق.',
+                      ),
+                      textAlign: TextAlign.center,
+                      style: Theme.of(context).textTheme.bodyMedium
+                          ?.copyWith(color: colors.onSurfaceVariant),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  TextButton(
+                    onPressed: _openSignIn,
+                    child: Text(
+                      appText(
+                        context,
+                        english: 'Sign in',
+                        arabic: 'تسجيل الدخول',
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
     );
   }
 

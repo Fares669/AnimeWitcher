@@ -939,18 +939,7 @@ class _SeasonGridState extends State<_SeasonGrid> {
                     )
                   : Center(
                       child: _pager.hasMore
-                          ? TextButton.icon(
-                              icon: const Icon(Icons.expand_more_rounded),
-                              onPressed: _loadNext,
-                              label: Text(
-                                appText(
-                                  context,
-                                  english: 'Load more',
-                                  arabic: 'تحميل المزيد',
-                                ),
-                                textAlign: TextAlign.center,
-                              ),
-                            )
+                          ? buildCatalogPagingTextButton(context, _loadNext)
                           : Text(
                               widget.emptyLabel,
                               textAlign: TextAlign.center,
@@ -991,32 +980,16 @@ class _SeasonGridState extends State<_SeasonGrid> {
                       );
                     }
                     if (index >= _pager.items.length) {
-                      final retry = _pager.error != null;
-                      final label = retry
-                          ? appText(
-                              context,
-                              english: 'Try again',
-                              arabic: 'إعادة المحاولة',
-                            )
-                          : appText(
-                              context,
-                              english: 'Load more',
-                              arabic: 'تحميل المزيد',
-                            );
                       return Center(
-                        child: IconButton(
-                          tooltip: label,
-                          onPressed: _loadNext,
-                          icon: Icon(
-                            retry
-                                ? Icons.refresh_rounded
-                                : Icons.expand_more_rounded,
-                            semanticLabel: appText(
-                              context,
-                              english:
-                                  '$label, ${_seasonDisplayLabel(context, _season)}',
-                              arabic: '$label، $_season',
-                            ),
+                        child: buildCatalogPagingIconButton(
+                          context,
+                          _loadNext,
+                          retry: _pager.error != null,
+                          semanticLabel: (label) => appText(
+                            context,
+                            english:
+                                '$label, ${_seasonDisplayLabel(context, _season)}',
+                            arabic: '$label، $_season',
                           ),
                         ),
                       );

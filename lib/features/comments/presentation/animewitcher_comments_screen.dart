@@ -25,6 +25,7 @@ import 'widgets/animewitcher_composer_field.dart';
 import 'widgets/comment_empty_body.dart';
 import 'widgets/comment_initial_load_error.dart';
 import 'widgets/comment_list_skeleton.dart';
+import 'widgets/comment_composer_layout.dart';
 import 'widgets/comment_context_tag.dart';
 import 'widgets/comment_reaction_button.dart';
 
@@ -723,53 +724,41 @@ class _AnimeWitcherCommentsScreenState
         isSignedIn && failure != null && failure.owner == _mutationOwner()
         ? _publishFailureText(failure)
         : null;
-    return SafeArea(
-      top: false,
-      child: Container(
-        decoration: BoxDecoration(
-          color: colors.surface,
-          border: Border(
-            top: BorderSide(color: Theme.of(context).dividerColor),
-          ),
-        ),
-        padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            if (notice != null)
-              Padding(
-                padding: const EdgeInsetsDirectional.fromSTEB(12, 0, 12, 4),
-                child: Semantics(
-                  liveRegion: true,
-                  child: Text(
-                    notice,
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: colors.error,
-                    ),
+    return buildCommentComposerFrame(
+      context,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (notice != null)
+            Padding(
+              padding: const EdgeInsetsDirectional.fromSTEB(12, 0, 12, 4),
+              child: Semantics(
+                liveRegion: true,
+                child: Text(
+                  notice,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: colors.error,
                   ),
                 ),
               ),
-            if (isSignedIn)
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: [
-                  Expanded(
-                    child: buildAnimeWitcherComposerField(
-                      context,
-                      colors: colors,
-                      controller: _commentController,
-                      hintText: _composerHint(),
-                      onChanged: (_) {
-                        if (_publishFailure != null) {
-                          setState(() => _publishFailure = null);
-                        }
-                      },
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  if (!_isReviews)
-                    IconButton(
+            ),
+          if (isSignedIn)
+            buildCommentComposerEditor(
+              field: buildAnimeWitcherComposerField(
+                context,
+                colors: colors,
+                controller: _commentController,
+                hintText: _composerHint(),
+                onChanged: (_) {
+                  if (_publishFailure != null) {
+                    setState(() => _publishFailure = null);
+                  }
+                },
+              ),
+              accessory: _isReviews
+                  ? null
+                  : IconButton(
                       tooltip: appText(
                         context,
                         english: 'Contains spoilers',
@@ -789,44 +778,34 @@ class _AnimeWitcherCommentsScreenState
                         ),
                       ),
                     ),
-                  IconButton.filled(
-                    tooltip: appText(context, english: 'Post', arabic: 'نشر'),
-                    onPressed: _publishing ? null : _publish,
-                    icon: _publishing
-                        ? const SizedBox(
-                            width: 18,
-                            height: 18,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : const Icon(Icons.send_rounded),
+              sendTooltip: appText(context, english: 'Post', arabic: 'نشر'),
+              onSend: _publish,
+              publishing: _publishing,
+            )
+          else
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 10),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(
+                    Icons.lock_outline_rounded,
+                    size: 18,
+                    color: colors.onSurfaceVariant,
+                  ),
+                  const SizedBox(width: 8),
+                  Flexible(
+                    child: Text(
+                      _signInComposerText(),
+                      textAlign: TextAlign.center,
+                      style: Theme.of(context).textTheme.bodyMedium
+                          ?.copyWith(color: colors.onSurfaceVariant),
+                    ),
                   ),
                 ],
-              )
-            else
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 10),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    Icon(
-                      Icons.lock_outline_rounded,
-                      size: 18,
-                      color: colors.onSurfaceVariant,
-                    ),
-                    const SizedBox(width: 8),
-                    Flexible(
-                      child: Text(
-                        _signInComposerText(),
-                        textAlign: TextAlign.center,
-                        style: Theme.of(context).textTheme.bodyMedium
-                            ?.copyWith(color: colors.onSurfaceVariant),
-                      ),
-                    ),
-                  ],
-                ),
               ),
-          ],
-        ),
+            ),
+        ],
       ),
     );
   }

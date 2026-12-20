@@ -20,6 +20,7 @@ import 'widgets/animewitcher_comment_sort_control.dart';
 import 'widgets/animewitcher_composer_field.dart';
 import 'widgets/comment_context_tag.dart';
 import 'widgets/comment_list_skeleton.dart';
+import 'widgets/comment_composer_layout.dart';
 import 'widgets/comment_reaction_button.dart';
 
 class AnimeWitcherRepliesScreen extends ConsumerStatefulWidget {
@@ -572,100 +573,70 @@ class _AnimeWitcherRepliesScreenState
   Widget _buildComposer(BuildContext context, bool isSignedIn) {
     final colors = Theme.of(context).colorScheme;
     if (widget.parentComment.repliesClosed) {
-      return SafeArea(
-        top: false,
-        child: Container(
-          width: double.infinity,
-          padding: const EdgeInsets.all(14),
-          decoration: BoxDecoration(
-            color: colors.surface,
-            border: Border(
-              top: BorderSide(color: Theme.of(context).dividerColor),
-            ),
+      return buildCommentComposerFrame(
+        context,
+        width: double.infinity,
+        padding: const EdgeInsets.all(14),
+        child: Text(
+          appText(
+            context,
+            english: 'Replies are turned off for this comment.',
+            arabic: 'تم إيقاف الردود على هذا التعليق.',
           ),
-          child: Text(
-            appText(
-              context,
-              english: 'Replies are turned off for this comment.',
-              arabic: 'تم إيقاف الردود على هذا التعليق.',
-            ),
-            textAlign: TextAlign.center,
-            style: Theme.of(context).textTheme.bodyMedium
-                ?.copyWith(color: colors.onSurfaceVariant),
-          ),
+          textAlign: TextAlign.center,
+          style: Theme.of(context).textTheme.bodyMedium
+              ?.copyWith(color: colors.onSurfaceVariant),
         ),
       );
     }
 
-    return SafeArea(
-      top: false,
-      child: Container(
-        padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
-        decoration: BoxDecoration(
-          color: colors.surface,
-          border: Border(
-            top: BorderSide(color: Theme.of(context).dividerColor),
-          ),
-        ),
-        child: isSignedIn
-            ? Row(
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: [
-                  Expanded(
-                    child: buildAnimeWitcherComposerField(
-                      context,
-                      colors: colors,
-                      controller: _replyController,
-                      focusNode: _replyFocusNode,
-                      hintText: appText(
-                        context,
-                        english: 'Write a reply…',
-                        arabic: 'اكتب رداً...',
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  IconButton.filled(
-                    tooltip: appText(context, english: 'Send', arabic: 'إرسال'),
-                    onPressed: _publishing ? null : _publishReply,
-                    icon: _publishing
-                        ? const SizedBox(
-                            width: 18,
-                            height: 18,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : const Icon(Icons.send_rounded),
-                  ),
-                ],
-              )
-            : Padding(
-                padding: const EdgeInsets.symmetric(vertical: 10),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    Icon(
-                      Icons.lock_outline_rounded,
-                      size: 18,
-                      color: colors.onSurfaceVariant,
-                    ),
-                    const SizedBox(width: 8),
-                    Flexible(
-                      child: Text(
-                        appText(
-                          context,
-                          english: 'Sign in to AnimeWitcher to reply.',
-                          arabic:
-                              'سجّل الدخول إلى حساب AnimeWitcher لإضافة رد.',
-                        ),
-                        textAlign: TextAlign.center,
-                        style: Theme.of(context).textTheme.bodyMedium
-                            ?.copyWith(color: colors.onSurfaceVariant),
-                      ),
-                    ),
-                  ],
+    return buildCommentComposerFrame(
+      context,
+      child: isSignedIn
+          ? buildCommentComposerEditor(
+              field: buildAnimeWitcherComposerField(
+                context,
+                colors: colors,
+                controller: _replyController,
+                focusNode: _replyFocusNode,
+                hintText: appText(
+                  context,
+                  english: 'Write a reply…',
+                  arabic: 'اكتب رداً...',
                 ),
               ),
-      ),
+              actionSpacing: 8,
+              sendTooltip: appText(context, english: 'Send', arabic: 'إرسال'),
+              onSend: _publishReply,
+              publishing: _publishing,
+            )
+          : Padding(
+              padding: const EdgeInsets.symmetric(vertical: 10),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(
+                    Icons.lock_outline_rounded,
+                    size: 18,
+                    color: colors.onSurfaceVariant,
+                  ),
+                  const SizedBox(width: 8),
+                  Flexible(
+                    child: Text(
+                      appText(
+                        context,
+                        english: 'Sign in to AnimeWitcher to reply.',
+                        arabic:
+                            'سجّل الدخول إلى حساب AnimeWitcher لإضافة رد.',
+                      ),
+                      textAlign: TextAlign.center,
+                      style: Theme.of(context).textTheme.bodyMedium
+                          ?.copyWith(color: colors.onSurfaceVariant),
+                    ),
+                  ),
+                ],
+              ),
+            ),
     );
   }
 }

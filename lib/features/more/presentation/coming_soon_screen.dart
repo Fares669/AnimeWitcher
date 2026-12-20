@@ -210,18 +210,7 @@ class _ComingSoonScreenState extends ConsumerState<ComingSoonScreen> {
                   _pager.hasMore
               ? Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 20),
-                  child: TextButton.icon(
-                    onPressed: _loadNext,
-                    icon: const Icon(Icons.expand_more_rounded),
-                    label: Text(
-                      appText(
-                        context,
-                        english: 'Load more',
-                        arabic: 'تحميل المزيد',
-                      ),
-                      textAlign: TextAlign.center,
-                    ),
-                  ),
+                  child: buildCatalogPagingTextButton(context, _loadNext),
                 )
               : null,
           onRefresh: _refresh,
@@ -238,24 +227,10 @@ class _ComingSoonScreenState extends ConsumerState<ComingSoonScreen> {
           footerBuilder: (context, _) => _pager.loading
               ? const AnimePosterShimmer()
               : Center(
-                  child: IconButton(
-                    tooltip: _pager.error != null
-                        ? appText(
-                            context,
-                            english: 'Try again',
-                            arabic: 'إعادة المحاولة',
-                          )
-                        : appText(
-                            context,
-                            english: 'Load more',
-                            arabic: 'تحميل المزيد',
-                          ),
-                    onPressed: _loadNext,
-                    icon: Icon(
-                      _pager.error != null
-                          ? Icons.refresh_rounded
-                          : Icons.expand_more_rounded,
-                    ),
+                  child: buildCatalogPagingIconButton(
+                    context,
+                    _loadNext,
+                    retry: _pager.error != null,
                   ),
                 ),
           itemCount: items.length,

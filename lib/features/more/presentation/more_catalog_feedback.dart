@@ -102,6 +102,44 @@ class CatalogFirstPageError extends StatelessWidget {
   );
 }
 
+IconData _catalogPagingGlyph(bool retry) =>
+    retry ? Icons.refresh_rounded : Icons.expand_more_rounded;
+
+String _catalogPagingLabel(BuildContext context, bool retry) => appText(
+  context,
+  english: retry ? 'Try again' : 'Load more',
+  arabic: retry ? 'إعادة المحاولة' : 'تحميل المزيد',
+);
+
+/// The paging action when an empty page or a grid cell has room for a label.
+TextButton buildCatalogPagingTextButton(
+  BuildContext context,
+  VoidCallback onPressed, {
+  bool retry = false,
+}) => TextButton.icon(
+  onPressed: onPressed,
+  icon: Icon(_catalogPagingGlyph(retry)),
+  label: Text(_catalogPagingLabel(context, retry), textAlign: TextAlign.center),
+);
+
+/// An icon-only paging cell. A section can add context to its spoken label.
+IconButton buildCatalogPagingIconButton(
+  BuildContext context,
+  VoidCallback onPressed, {
+  bool retry = false,
+  String Function(String label)? semanticLabel,
+}) {
+  final label = _catalogPagingLabel(context, retry);
+  return IconButton(
+    tooltip: label,
+    onPressed: onPressed,
+    icon: Icon(
+      _catalogPagingGlyph(retry),
+      semanticLabel: semanticLabel?.call(label),
+    ),
+  );
+}
+
 /// Keep a successful empty catalog refreshable, with continuation only when
 /// the caller has another page.
 Widget buildRefreshableCatalogEmpty(
@@ -114,14 +152,7 @@ Widget buildRefreshableCatalogEmpty(
 }) {
   final content = Center(
     child: onLoadMore != null
-        ? TextButton.icon(
-            onPressed: onLoadMore,
-            icon: const Icon(Icons.expand_more_rounded),
-            label: Text(
-              appText(context, english: 'Load more', arabic: 'تحميل المزيد'),
-              textAlign: TextAlign.center,
-            ),
-          )
+        ? buildCatalogPagingTextButton(context, onLoadMore)
         : Text(
             appText(context, english: englishMessage, arabic: arabicMessage),
             textAlign: TextAlign.center,

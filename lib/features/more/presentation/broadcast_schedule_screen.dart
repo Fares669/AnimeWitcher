@@ -528,15 +528,7 @@ class _ScheduleGrid extends StatelessWidget {
               }
               return RepaintBoundary(
                 child: Center(
-                  child: IconButton(
-                    tooltip: appText(
-                      context,
-                      english: 'Load more',
-                      arabic: 'تحميل المزيد',
-                    ),
-                    onPressed: onLoadMore,
-                    icon: const Icon(Icons.expand_more_rounded),
-                  ),
+                  child: buildCatalogPagingIconButton(context, onLoadMore),
                 ),
               );
             }
