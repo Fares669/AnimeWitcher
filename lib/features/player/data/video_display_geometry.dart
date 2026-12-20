@@ -1,4 +1,23 @@
 import 'dart:math' as math;
+import 'dart:ui' show FilterQuality;
+
+import 'package:flutter/foundation.dart' show TargetPlatform;
+import 'package:media_kit/media_kit.dart' show VideoParams;
+
+typedef VideoDisplayGeometry = ({int? width, int? height, int? rotation});
+
+/// Use the same geometry key when scheduling and when validating a pending
+/// resize. Metadata such as pixel format and color levels can arrive later
+/// without a geometry notification or invalidating the resize.
+VideoDisplayGeometry videoDisplayGeometry(VideoParams params) =>
+    (width: params.dw, height: params.dh, rotation: params.rotate);
+
+/// Keep MediaKit's normal linear texture sampler on iOS. The current frame
+/// may be retained at its old size during rotation, an animated resize, or
+/// until libmpv publishes a matching drawable. This sampler also handles
+/// fractional alignment. On a pixel-aligned 1:1 frame it leaves pixels intact.
+FilterQuality videoTextureFilterQuality(TargetPlatform platform) =>
+    platform == TargetPlatform.iOS ? FilterQuality.low : FilterQuality.none;
 
 /// The video content, not the surrounding black bars, in physical pixels.
 /// For cover, cropping stays at presentation: the network sees the whole image.

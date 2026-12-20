@@ -141,7 +141,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   late final PlayerStartupWatchdog _startupWatchdog;
 
   late final PlayerController _playerController;
-  StreamSubscription<(int?, int?, int?)>? _displayParams;
+  StreamSubscription<VideoDisplayGeometry>? _displayParams;
   final _displayWrites = UpscalingMutations();
   bool _displayScheduled = false;
   bool _displayHidden = false;
@@ -284,7 +284,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     // Geometry notifications, not a frame callback or a playback-position
     // observer. The plugin may recreate its source-sized surface on ABR.
     _displayParams = _player.stream.videoParams
-        .map((p) => (p.dw, p.dh, p.rotate))
+        .map(videoDisplayGeometry)
         .distinct()
         .listen((_) {
           _lastDisplayWrite = null;
@@ -378,11 +378,11 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     final state = ref.read(playerControllerProvider);
     final native = _player.platform;
     if (state.useExoPlayer || native is! NativePlayer) return;
-    final p = _player.state.videoParams;
-    final swap = p.rotate == 90 || p.rotate == 270;
+    final geometry = videoDisplayGeometry(_player.state.videoParams);
+    final swap = geometry.rotation == 90 || geometry.rotation == 270;
     final decoded = (
-      width: (swap ? p.dh : p.dw) ?? 0,
-      height: (swap ? p.dw : p.dh) ?? 0,
+      width: (swap ? geometry.height : geometry.width) ?? 0,
+      height: (swap ? geometry.width : geometry.height) ?? 0,
     );
     final vp = _readAnime4kViewport();
     if (vp == null || decoded.width <= 0 || decoded.height <= 0) return;
@@ -404,7 +404,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
         open() &&
         !ref.read(playerControllerProvider).useExoPlayer &&
         ref.read(playerControllerProvider).sourceSessionId == key.session &&
-        _player.state.videoParams == p;
+        videoDisplayGeometry(_player.state.videoParams) == geometry;
     // The pinned Android plugin tears down the old WID and seeks when it
     // changes SurfaceProducer size. Never do this to a live/nonseekable feed.
     if (Platform.isAndroid) {
@@ -1408,8 +1408,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                                 : Video(
                                     controller: _videoController,
                                     fit: fit,
-                                    // The drawable is already sized in physical pixels.
-                                    filterQuality: FilterQuality.none,
+                                    filterQuality: videoTextureFilterQuality(
+                                      defaultTargetPlatform,
+                                    ),
                                     subtitleViewConfiguration:
                                         const SubtitleViewConfiguration(
                                           visible: false,

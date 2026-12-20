@@ -68,8 +68,14 @@ class _StartupSettingsRepository extends _SettingsRepository {
   }
 }
 
-void registerNativeSilentStartupRouteTests({bool shortBookmark = false}) {
-  _registerNativeStartupRouteTest(shortBookmark: shortBookmark);
+void registerNativeSilentStartupRouteTests({
+  bool shortBookmark = false,
+  bool checkIosTexture = false,
+}) {
+  _registerNativeStartupRouteTest(
+    shortBookmark: shortBookmark,
+    checkIosTexture: checkIosTexture,
+  );
 }
 
 void registerNativeManualStartupRouteTest(ManualStartupOutcome outcome) {
@@ -84,6 +90,7 @@ void registerFullscreenStartupEpisodes(FullscreenStartupEpisodeList scenario) {
 
 void _registerNativeStartupRouteTest({
   bool shortBookmark = false,
+  bool checkIosTexture = false,
   ManualStartupOutcome? manualOutcome,
   FullscreenStartupEpisodeList? fullscreenEpisodes,
 }) {
@@ -104,7 +111,9 @@ void _registerNativeStartupRouteTest({
   final heldExtractor = (manual && !replacesResume) || fullscreenList;
   final library = Platform.environment['ANIMEWITCHER_TEST_LIBMPV'];
   testWidgets(
-    fullscreenEpisodes != null
+    checkIosTexture
+        ? 'iOS Episode route presents unenhanced video with linear texture sampling'
+        : fullscreenEpisodes != null
         ? switch (fullscreenEpisodes) {
             FullscreenStartupEpisodeList.pending => 'fullscreen E opens the real drawer and a saved next episode during startup',
             FullscreenStartupEpisodeList.failed => 'fullscreen touch can open another episode after a startup failure',
@@ -132,8 +141,12 @@ void _registerNativeStartupRouteTest({
       addTearDown(() => media.NativePlayer.test = nativeTest);
       media.MediaKit.ensureInitialized(libmpv: library);
       tester.view
-        ..devicePixelRatio = 1
-        ..physicalSize = wide ? const Size(1280, 800) : const Size(428, 926);
+        ..devicePixelRatio = checkIosTexture ? 3 : 1
+        ..physicalSize = checkIosTexture
+            ? const Size(1284, 2778)
+            : wide
+            ? const Size(1280, 800)
+            : const Size(428, 926);
       addTearDown(tester.view.reset);
       final messenger = tester.binding.defaultBinaryMessenger;
       final channels = <MethodChannel>[];
@@ -581,6 +594,25 @@ void _registerNativeStartupRouteTest({
               .waitingForEpisodeFrame,
           isFalse,
         );
+        if (checkIosTexture) {
+          // The output token is mocked, but PlayerRoute, the real MediaKit
+          // decoder and its Video/FittedBox/Texture widget wiring are live.
+          final textureFinder = find.byWidgetPredicate(
+            (widget) => widget is Texture && widget.textureId == 117,
+          );
+          expect(textureFinder, findsOneWidget);
+          expect(
+            tester.getRect(textureFinder).width * tester.view.devicePixelRatio,
+            greaterThan(320), // The 320x180 mock drawable is still retained.
+          );
+          expect(
+            tester.widget<Texture>(textureFinder).filterQuality,
+            FilterQuality.low,
+          );
+          final settings = scope.read(playerSettingsProvider).value!;
+          expect(settings.anime4kEnabled, isFalse);
+          expect(settings.adaptiveLines.name, 'off');
+        }
         expect(playback.currentState.activeEpisodeUrl, episode.url);
         expect(playback.currentEpisode!.season, 2);
         expect(tester.element(find.byType(PlayerScreen)), same(screen));
@@ -652,6 +684,9 @@ void _registerNativeStartupRouteTest({
       }
     },
     skip: !Platform.isLinux || library == null,
+    variant: checkIosTexture
+        ? TargetPlatformVariant.only(TargetPlatform.iOS)
+        : const DefaultTestVariant(),
   );
 }
 
