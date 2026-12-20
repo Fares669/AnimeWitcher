@@ -225,16 +225,9 @@ class _MangaDetailsScreenState extends ConsumerState<MangaDetailsScreen>
     ];
     if (current != null) {
       items.add(
-        AppleNativeMenuItem(
+        buildDetailsRemoveFromListMenuItem(
+          context,
           value: _removeLibraryAction,
-          label: appText(
-            context,
-            english: 'Remove from list',
-            arabic: 'إزالة من القائمة',
-          ),
-          systemImage: 'trash',
-          icon: Icons.delete_outline_rounded,
-          destructive: true,
         ),
       );
     }

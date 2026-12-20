@@ -4,6 +4,22 @@ import '../../../../core/utils/localized_text.dart';
 import '../../../../shared/widgets/apple_liquid_glass.dart';
 import 'details_hero_actions.dart';
 
+/// Builds the destructive item shown when a title is assigned to a list.
+AppleNativeMenuItem buildDetailsRemoveFromListMenuItem(
+  BuildContext context, {
+  required String value,
+}) => AppleNativeMenuItem(
+  value: value,
+  label: appText(
+    context,
+    english: 'Remove from list',
+    arabic: 'إزالة من القائمة',
+  ),
+  systemImage: 'trash',
+  icon: Icons.delete_outline_rounded,
+  destructive: true,
+);
+
 /// The list pill used in the scrolling anime and manga detail heroes.
 class DetailsHeroLibraryMenu extends StatelessWidget {
   const DetailsHeroLibraryMenu({

@@ -577,16 +577,9 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
     ];
     if (currentCategory != null) {
       items.add(
-        AppleNativeMenuItem(
+        buildDetailsRemoveFromListMenuItem(
+          context,
           value: _removeLibraryAction,
-          label: appText(
-            context,
-            english: 'Remove from list',
-            arabic: 'إزالة من القائمة',
-          ),
-          systemImage: 'trash',
-          icon: Icons.delete_outline_rounded,
-          destructive: true,
         ),
       );
     }
