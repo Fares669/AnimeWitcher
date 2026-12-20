@@ -1,13 +1,11 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
-import 'package:animewitcher/core/utils/catalog_title.dart';
 
 import '../../../../core/domain/entity/multimedia_item.dart';
 import '../../../../core/utils/localized_text.dart';
 import '../../../../shared/widgets/fallback_poster_image.dart';
 import '../../../../shared/widgets/poster_plate.dart';
-import '../search_text_direction.dart';
 import 'search_preview_metadata.dart';
 
 /// On a phone, the box under the search field while it is typed in: the
@@ -291,7 +289,6 @@ class _PhoneSuggestionRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    final displayTitle = catalogDisplayTitle(context, item);
     const titleSize = 14.5;
     final titleScale =
         MediaQuery.textScalerOf(context).scale(titleSize) / titleSize;
@@ -328,14 +325,10 @@ class _PhoneSuggestionRow extends StatelessWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(
-                    displayTitle,
-                    textDirection: searchTextDirection(
-                      displayTitle,
-                      fallback: Directionality.of(context),
-                    ),
+                  buildSearchPreviewTitle(
+                    context,
+                    item,
                     maxLines: titleLines,
-                    overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
                       fontSize: titleSize,
                       fontWeight: FontWeight.w700,

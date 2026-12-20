@@ -807,14 +807,10 @@ class _TopMatch extends StatelessWidget {
                       ),
                     ),
                     const SizedBox(height: 4),
-                    Text(
-                      catalogDisplayTitle(context, item),
-                      textDirection: searchTextDirection(
-                        catalogDisplayTitle(context, item),
-                        fallback: Directionality.of(context),
-                      ),
+                    buildSearchPreviewTitle(
+                      context,
+                      item,
                       maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
                       style: theme.textTheme.titleLarge?.copyWith(
                         fontWeight: FontWeight.w800,
                       ),
@@ -983,14 +979,10 @@ class _RelatedPoster extends StatelessWidget {
           children: [
             _Poster(item: item, width: _RelatedSearchRail._posterWidth),
             const SizedBox(height: _RelatedSearchRail._captionGap),
-            Text(
-              catalogDisplayTitle(context, item),
-              textDirection: searchTextDirection(
-                catalogDisplayTitle(context, item),
-                fallback: Directionality.of(context),
-              ),
+            buildSearchPreviewTitle(
+              context,
+              item,
               maxLines: captionLines,
-              overflow: TextOverflow.ellipsis,
               style: _RelatedSearchRail._titleStyle,
             ),
             Text(
@@ -1051,14 +1043,10 @@ class _Section extends StatelessWidget {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text(
-                            catalogDisplayTitle(context, item),
-                            textDirection: searchTextDirection(
-                              catalogDisplayTitle(context, item),
-                              fallback: Directionality.of(context),
-                            ),
+                          buildSearchPreviewTitle(
+                            context,
+                            item,
                             maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
                             style: theme.textTheme.titleSmall?.copyWith(
                               fontWeight: FontWeight.w800,
                             ),
