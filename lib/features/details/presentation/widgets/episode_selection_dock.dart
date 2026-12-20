@@ -119,18 +119,13 @@ class EpisodeSelectionDock extends StatelessWidget {
                         ),
                       ),
                       const SizedBox(width: 8),
-                      IconButton.filledTonal(
+                      buildBatchSelectionSelectAllButton(
                         tooltip: appText(
                           context,
                           english: 'Select all episodes',
                           arabic: 'تحديد جميع الحلقات',
                         ),
                         onPressed: onSelectAll,
-                        icon: const Icon(Icons.select_all_rounded),
-                        style: IconButton.styleFrom(
-                          minimumSize: const Size(48, 48),
-                          maximumSize: const Size(48, 48),
-                        ),
                       ),
                     ],
                   ),

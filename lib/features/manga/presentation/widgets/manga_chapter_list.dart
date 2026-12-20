@@ -716,18 +716,13 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
       arabic: 'تم تحديد $count',
     );
 
-    final selectAll = IconButton.filledTonal(
+    final selectAll = buildBatchSelectionSelectAllButton(
       tooltip: appText(
         context,
         english: 'Select all chapters',
         arabic: 'تحديد جميع الفصول',
       ),
       onPressed: whileCurrent(_selectAll),
-      icon: const Icon(Icons.select_all_rounded),
-      style: IconButton.styleFrom(
-        minimumSize: const Size(48, 48),
-        maximumSize: const Size(48, 48),
-      ),
     );
     final summary = Row(
       children: <Widget>[
