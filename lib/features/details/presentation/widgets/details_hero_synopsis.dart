@@ -63,18 +63,12 @@ class _DetailsHeroSynopsisState extends ConsumerState<DetailsHeroSynopsis> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        ExpandableText(
+        ExpandableText.heroStory(
           text:
               english ??
               widget.original ??
               AppLocalizations.of(context)!.noDescription,
-          maxLines: 4,
-          // Over artwork, among white words: the accent shouted.
-          toggleColor: colors.onSurface,
-          style: theme.textTheme.bodyLarge?.copyWith(
-            color: colors.onSurface.withValues(alpha: 0.86),
-            height: 1.6,
-          ),
+          theme: theme,
         ),
         if (english != null) ...[
           const SizedBox(height: 4),

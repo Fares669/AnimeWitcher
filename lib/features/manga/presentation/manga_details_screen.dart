@@ -618,14 +618,13 @@ class _MangaDetailsScreenState extends ConsumerState<MangaDetailsScreen>
   /// around them, the genres in the same glass as the buttons.
   Widget _heroStory(BuildContext context, MultimediaItem item) {
     final theme = Theme.of(context);
-    final colors = theme.colorScheme;
     final l10n = AppLocalizations.of(context);
     final description = (item.description ?? '').trim();
     final genres = mangaGenreLabels(item.tags);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
-        ExpandableText(
+        ExpandableText.heroStory(
           text: description.isEmpty
               ? (l10n?.noDescription ??
                     appText(
@@ -634,12 +633,7 @@ class _MangaDetailsScreenState extends ConsumerState<MangaDetailsScreen>
                       arabic: 'لا يوجد وصف',
                     ))
               : description,
-          maxLines: 4,
-          toggleColor: colors.onSurface,
-          style: theme.textTheme.bodyLarge?.copyWith(
-            color: colors.onSurface.withValues(alpha: 0.86),
-            height: 1.6,
-          ),
+          theme: theme,
         ),
         if (genres.isNotEmpty) ...<Widget>[
           const SizedBox(height: 16),

@@ -22,6 +22,23 @@ class ExpandableText extends StatefulWidget {
     this.toggleColor,
   });
 
+  /// Creates a four-line synopsis preview styled for hero artwork.
+  factory ExpandableText.heroStory({
+    required String text,
+    required ThemeData theme,
+  }) {
+    final foreground = theme.colorScheme.onSurface;
+    return ExpandableText(
+      text: text,
+      maxLines: 4,
+      toggleColor: foreground,
+      style: theme.textTheme.bodyLarge?.copyWith(
+        color: foreground.withValues(alpha: 0.86),
+        height: 1.6,
+      ),
+    );
+  }
+
   @override
   State<ExpandableText> createState() => _ExpandableTextState();
 }
