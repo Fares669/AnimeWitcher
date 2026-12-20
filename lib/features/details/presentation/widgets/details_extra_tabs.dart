@@ -363,7 +363,7 @@ class _DetailsExtraTabsState extends State<DetailsExtraTabs>
                     controller: _tabController,
                     children: [
                       _previewPane(
-                        _SimilarTab(
+                        _similarPane(
                           state: widget.similar,
                           visibleTab: _visibleTab,
                           hasMore: widget.similarHasMore,
@@ -373,7 +373,7 @@ class _DetailsExtraTabsState extends State<DetailsExtraTabs>
                         ),
                       ),
                       _previewPane(
-                        _RelatedTab(
+                        _relatedPane(
                           state: widget.related,
                           visibleTab: _visibleTab,
                           hasMore: widget.relatedHasMore,
@@ -385,7 +385,7 @@ class _DetailsExtraTabsState extends State<DetailsExtraTabs>
                         ),
                       ),
                       _previewPane(
-                        _CharactersTab(
+                        _charactersPane(
                           state: widget.cast,
                           visibleTab: _visibleTab,
                           onCharacterTap: widget.onCharacterTap,
@@ -426,195 +426,160 @@ Widget _pendingTab(
   },
 );
 
-class _SimilarTab extends StatelessWidget {
-  const _SimilarTab({
+class _ExtraTabPane<T> extends StatelessWidget {
+  const _ExtraTabPane({
     required this.state,
     required this.visibleTab,
-    required this.hasMore,
-    required this.onItemTap,
-    this.onShowMore,
-    this.onRetry,
+    required this.index,
+    required this.skeleton,
+    required this.buildError,
+    required this.buildEmpty,
+    required this.buildReady,
   });
 
-  final AsyncValue<List<MultimediaItem>> state;
+  final AsyncValue<List<T>> state;
   final ValueListenable<int?> visibleTab;
-  final bool hasMore;
-  final void Function(MultimediaItem item) onItemTap;
-  final VoidCallback? onShowMore;
-  final VoidCallback? onRetry;
+  final int index;
+  final Widget skeleton;
+  final WidgetBuilder buildError;
+  final WidgetBuilder buildEmpty;
+  final Widget Function(List<T>) buildReady;
 
   @override
   Widget build(BuildContext context) {
-    if (_needsSkeleton(state)) {
-      return _pendingTab(
-        visibleTab,
-        detailsExtraSimilarTabIndex,
-        const DetailsPosterGridSkeleton(section: 'similar'),
-      );
-    }
-    if (state.hasError) {
-      final error = state.error;
-      final disabled = error is AnimeWitcherSearchDisabledException;
-      final message =
-          disabled && error.message != animeWitcherSimilarSearchDisabledMessage
-          ? error.message
-          : appText(
-              context,
-              english: disabled
-                  ? 'Anime recommendations are temporarily unavailable.'
-                  : 'Could not load similar anime.',
-              arabic: animeWitcherSimilarSearchDisabledMessage,
-            );
-      return _ExtraTabMessage(
-        message: message,
-        onRetry: error is AnimeWitcherSearchDisabledException ? null : onRetry,
-      );
-    }
-    final items = state.value ?? const <MultimediaItem>[];
-    if (items.isEmpty) {
-      return _ExtraTabMessage(
-        message: appText(
-          context,
-          english: 'No similar anime found.',
-          arabic: animeWitcherSimilarEmptyMessage,
-        ),
-      );
-    }
+    if (_needsSkeleton(state)) return _pendingTab(visibleTab, index, skeleton);
+    // A retained error still wins over an older successful projection.
+    if (state.hasError) return buildError(context);
+    final items = state.value;
+    if (items == null || items.isEmpty) return buildEmpty(context);
+    return Align(alignment: Alignment.topCenter, child: buildReady(items));
+  }
+}
+
+Widget _similarPane({
+  required AsyncValue<List<MultimediaItem>> state,
+  required ValueListenable<int?> visibleTab,
+  required bool hasMore,
+  required ValueChanged<MultimediaItem> onItemTap,
+  VoidCallback? onShowMore,
+  VoidCallback? onRetry,
+}) => _ExtraTabPane<MultimediaItem>(
+  state: state,
+  visibleTab: visibleTab,
+  index: detailsExtraSimilarTabIndex,
+  skeleton: const DetailsPosterGridSkeleton(section: 'similar'),
+  buildError: (context) {
+    final error = state.error;
+    final disabled = error is AnimeWitcherSearchDisabledException;
+    final message =
+        disabled && error.message != animeWitcherSimilarSearchDisabledMessage
+        ? error.message
+        : appText(
+            context,
+            english: disabled
+                ? 'Anime recommendations are temporarily unavailable.'
+                : 'Could not load similar anime.',
+            arabic: animeWitcherSimilarSearchDisabledMessage,
+          );
+    return _ExtraTabMessage(
+      message: message,
+      onRetry: disabled ? null : onRetry,
+    );
+  },
+  buildEmpty: (context) => _ExtraTabMessage(
+    message: appText(
+      context,
+      english: 'No similar anime found.',
+      arabic: animeWitcherSimilarEmptyMessage,
+    ),
+  ),
+  buildReady: (items) {
     final preview = extraTabGridPreview(items, hasMore: hasMore);
-    return Align(
-      alignment: Alignment.topCenter,
-      child: DetailsPosterGrid(
-        keyPrefix: 'similar',
-        items: preview.items,
-        hasMore: preview.showMore,
-        onShowMore: onShowMore,
-        onItemTap: onItemTap,
-      ),
+    return DetailsPosterGrid(
+      keyPrefix: 'similar',
+      items: preview.items,
+      hasMore: preview.showMore,
+      onShowMore: onShowMore,
+      onItemTap: onItemTap,
     );
-  }
-}
+  },
+);
 
-class _RelatedTab extends StatelessWidget {
-  const _RelatedTab({
-    required this.state,
-    required this.visibleTab,
-    required this.hasMore,
-    required this.current,
-    required this.preview,
-    required this.onItemTap,
-    this.onShowMore,
-    this.onRetry,
-  });
-
-  final AsyncValue<List<MultimediaItem>> state;
-  final ValueListenable<int?> visibleTab;
-  final bool hasMore;
-  final MultimediaItem? current;
-  final ExtraTabGridPreview? preview;
-  final void Function(MultimediaItem item) onItemTap;
-  final VoidCallback? onShowMore;
-  final VoidCallback? onRetry;
-
-  @override
-  Widget build(BuildContext context) {
-    if (_needsSkeleton(state)) {
-      return _pendingTab(
-        visibleTab,
-        detailsExtraRelatedTabIndex,
-        const DetailsPosterGridSkeleton(section: 'related'),
-      );
-    }
-    if (state.hasError) {
-      return _ExtraTabMessage(
-        message: appText(
-          context,
-          english: 'Could not load related works.',
-          arabic: animeWitcherRelatedErrorMessage,
-        ),
-        onRetry: onRetry,
-      );
-    }
-    final items = state.value ?? const <MultimediaItem>[];
-    if (items.isEmpty) {
-      return _ExtraTabMessage(
-        message: appText(
-          context,
-          english: 'No related works.',
-          arabic: animeWitcherRelatedEmptyMessage,
-        ),
-      );
-    }
-    final work = current;
+Widget _relatedPane({
+  required AsyncValue<List<MultimediaItem>> state,
+  required ValueListenable<int?> visibleTab,
+  required bool hasMore,
+  required MultimediaItem? current,
+  required ExtraTabGridPreview? preview,
+  required ValueChanged<MultimediaItem> onItemTap,
+  VoidCallback? onShowMore,
+  VoidCallback? onRetry,
+}) => _ExtraTabPane<MultimediaItem>(
+  state: state,
+  visibleTab: visibleTab,
+  index: detailsExtraRelatedTabIndex,
+  skeleton: const DetailsPosterGridSkeleton(section: 'related'),
+  buildError: (context) => _ExtraTabMessage(
+    message: appText(
+      context,
+      english: 'Could not load related works.',
+      arabic: animeWitcherRelatedErrorMessage,
+    ),
+    onRetry: onRetry,
+  ),
+  buildEmpty: (context) => _ExtraTabMessage(
+    message: appText(
+      context,
+      english: 'No related works.',
+      arabic: animeWitcherRelatedEmptyMessage,
+    ),
+  ),
+  buildReady: (items) {
     final projected = preview ?? extraTabGridPreview(items, hasMore: hasMore);
-    return Align(
-      alignment: Alignment.topCenter,
-      child: DetailsPosterGrid(
-        keyPrefix: 'related',
-        items: projected.items,
-        showRelationBadge: true,
-        currentWork: work,
-        hasMore: projected.showMore,
-        onShowMore: onShowMore,
-        onItemTap: onItemTap,
-      ),
+    return DetailsPosterGrid(
+      keyPrefix: 'related',
+      items: projected.items,
+      showRelationBadge: true,
+      currentWork: current,
+      hasMore: projected.showMore,
+      onShowMore: onShowMore,
+      onItemTap: onItemTap,
     );
-  }
-}
+  },
+);
 
-class _CharactersTab extends StatelessWidget {
-  const _CharactersTab({
-    required this.state,
-    required this.visibleTab,
-    required this.onCharacterTap,
-    this.onShowMore,
-    this.onRetry,
-  });
-
-  final AsyncValue<List<Actor>> state;
-  final ValueListenable<int?> visibleTab;
-  final void Function(Actor actor) onCharacterTap;
-  final void Function(String role)? onShowMore;
-  final VoidCallback? onRetry;
-
-  @override
-  Widget build(BuildContext context) {
-    if (_needsSkeleton(state)) {
-      return _pendingTab(
-        visibleTab,
-        detailsExtraCharactersTabIndex,
-        const DetailsCharacterRailsSkeleton(),
-      );
-    }
-    if (state.hasError) {
-      return _ExtraTabMessage(
-        message: appText(
-          context,
-          english: 'Could not load characters.',
-          arabic: animeWitcherCharactersDataEmptyMessage,
-        ),
-        onRetry: onRetry,
-      );
-    }
-    final cast = state.value ?? const <Actor>[];
-    if (cast.isEmpty) {
-      return _ExtraTabMessage(
-        message: appText(
-          context,
-          english: 'No characters available.',
-          arabic: animeWitcherCharactersEmptyMessage,
-        ),
-      );
-    }
-    return Align(
-      alignment: Alignment.topCenter,
-      child: DetailsCharacterRails(
-        cast: cast,
-        onCharacterTap: onCharacterTap,
-        onShowMore: onShowMore,
-      ),
-    );
-  }
-}
+Widget _charactersPane({
+  required AsyncValue<List<Actor>> state,
+  required ValueListenable<int?> visibleTab,
+  required ValueChanged<Actor> onCharacterTap,
+  ValueChanged<String>? onShowMore,
+  VoidCallback? onRetry,
+}) => _ExtraTabPane<Actor>(
+  state: state,
+  visibleTab: visibleTab,
+  index: detailsExtraCharactersTabIndex,
+  skeleton: const DetailsCharacterRailsSkeleton(),
+  buildError: (context) => _ExtraTabMessage(
+    message: appText(
+      context,
+      english: 'Could not load characters.',
+      arabic: animeWitcherCharactersDataEmptyMessage,
+    ),
+    onRetry: onRetry,
+  ),
+  buildEmpty: (context) => _ExtraTabMessage(
+    message: appText(
+      context,
+      english: 'No characters available.',
+      arabic: animeWitcherCharactersEmptyMessage,
+    ),
+  ),
+  buildReady: (cast) => DetailsCharacterRails(
+    cast: cast,
+    onCharacterTap: onCharacterTap,
+    onShowMore: onShowMore,
+  ),
+);
 
 class _ExtraTabMessage extends StatelessWidget {
   const _ExtraTabMessage({required this.message, this.onRetry});
