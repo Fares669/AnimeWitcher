@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../core/utils/layout_constants.dart';
+import '../../core/utils/localized_text.dart';
 
 /// Material frame for a multi-selection dock. Its caller owns placement,
 /// safe-area behavior, and the controls inside it.
@@ -20,6 +21,21 @@ Material buildBatchSelectionDockFrame({
   ),
   clipBehavior: Clip.antiAlias,
   child: child,
+);
+
+/// Clears the episode or chapter selection from a compact dock.
+IconButton buildBatchSelectionCompactClearButton(
+  BuildContext context, {
+  required VoidCallback onPressed,
+}) => IconButton(
+  tooltip: appText(
+    context,
+    english: 'Clear selection',
+    arabic: 'إلغاء التحديد',
+  ),
+  visualDensity: VisualDensity.compact,
+  onPressed: onPressed,
+  icon: const Icon(Icons.close_rounded),
 );
 
 /// The selection dock's Select All control, styled as a 48 dp tonal button.

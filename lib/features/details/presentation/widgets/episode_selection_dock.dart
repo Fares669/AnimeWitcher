@@ -59,15 +59,9 @@ class EpisodeSelectionDock extends StatelessWidget {
                           ),
                         ),
                       ),
-                      IconButton(
-                        tooltip: appText(
-                          context,
-                          english: 'Clear selection',
-                          arabic: 'إلغاء التحديد',
-                        ),
-                        visualDensity: VisualDensity.compact,
+                      buildBatchSelectionCompactClearButton(
+                        context,
                         onPressed: onClear,
-                        icon: const Icon(Icons.close_rounded),
                       ),
                     ],
                   ),

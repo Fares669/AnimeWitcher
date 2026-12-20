@@ -741,15 +741,9 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
           ),
         ),
         if (largeType) selectAll,
-        IconButton(
-          tooltip: appText(
-            context,
-            english: 'Clear selection',
-            arabic: 'إلغاء التحديد',
-          ),
-          visualDensity: VisualDensity.compact,
+        buildBatchSelectionCompactClearButton(
+          context,
           onPressed: whileCurrent(_clearSelection),
-          icon: const Icon(Icons.close_rounded),
         ),
       ],
     );
