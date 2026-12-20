@@ -21,10 +21,10 @@ import '../../../core/utils/request_generation.dart';
 import '../../../core/utils/responsive_breakpoints.dart';
 import '../../../shared/widgets/anime_catalog_shimmer.dart';
 import '../../../shared/widgets/catalog_direction.dart';
-import '../../../shared/widgets/multimedia_card.dart';
 import '../../../shared/widgets/shimmer_placeholder.dart';
 import 'more_catalog_card.dart';
 import 'more_catalog_feedback.dart';
+import 'more_catalog_grid_layout.dart';
 
 class SeasonsScreen extends ConsumerStatefulWidget {
   const SeasonsScreen({super.key});
@@ -910,6 +910,7 @@ class _SeasonGridState extends State<_SeasonGrid> {
   @override
   Widget build(BuildContext context) {
     final isDesktop = context.isDesktop;
+    late final grid = moreCatalogGridLayout(context);
     final loading = _pager.loading && widget.catalog.isCurrent;
     final initialLoading = _pager.items.isEmpty && loading;
     final extra = loading
@@ -958,31 +959,9 @@ class _SeasonGridState extends State<_SeasonGrid> {
             )
           else
             SliverPadding(
-              padding: EdgeInsets.fromLTRB(
-                MultimediaCardLayout.catalogGridHorizontalPadding(context),
-                16,
-                MultimediaCardLayout.catalogGridHorizontalPadding(context),
-                110,
-              ),
+              padding: grid.padding,
               sliver: SliverGrid(
-                gridDelegate: ResponsiveBreakpoints.animeGridDelegate(
-                  context,
-                  maxCrossAxisExtent: isDesktop ? 240 : 150,
-                  childAspectRatio: MultimediaCardLayout.gridAspectRatio(
-                    isPortrait: true,
-                    isDesktop: isDesktop,
-                  ),
-                  crossAxisSpacing:
-                      MultimediaCardLayout.catalogGridCrossAxisSpacing(context),
-                  mainAxisSpacing:
-                      MultimediaCardLayout.catalogGridMainAxisSpacing(context),
-                  handsetPortraitCrossAxisCount:
-                      MultimediaCardLayout.handsetPortraitGridColumns,
-                  horizontalPadding:
-                      MultimediaCardLayout.catalogGridHorizontalPadding(
-                        context,
-                      ),
-                ),
+                gridDelegate: grid.delegate,
                 delegate: SliverChildBuilderDelegate(
                   (context, index) {
                     if (initialLoading ||
