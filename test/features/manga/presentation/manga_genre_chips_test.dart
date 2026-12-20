@@ -69,6 +69,7 @@ Future<void> _openApp(
   WidgetTester tester,
   List<AnimeWitcherProvider> sources, {
   String sourceId = 'original',
+  Locale locale = const Locale('ar'),
 }) async {
   final router = GoRouter(
     routes: [
@@ -102,7 +103,7 @@ Future<void> _openApp(
       ],
       child: MaterialApp.router(
         routerConfig: router,
-        locale: const Locale('ar'),
+        locale: locale,
         localizationsDelegates: AppLocalizations.localizationsDelegates,
         supportedLocales: AppLocalizations.supportedLocales,
       ),
@@ -112,6 +113,28 @@ Future<void> _openApp(
 }
 
 void main() {
+  testWidgets('English genre labels leave catalogue filters unchanged', (
+    tester,
+  ) async {
+    final original = _Catalog('original', [
+      _page(['1'], 1),
+    ]);
+    await _openApp(tester, [original], locale: const Locale('en'));
+
+    final chip = find.widgetWithText(ActionChip, 'Fantasy');
+    expect(chip, findsOneWidget);
+    expect(original.calls, isEmpty);
+    await tester.tap(chip);
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<ViewAllScreen>(find.byType(ViewAllScreen)).title,
+      'Fantasy',
+    );
+    expect(original.calls.single.genres, {'خيال'});
+    expect(original.calls.single.query, isEmpty);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('a genre opens only its source, pages and opens manga details', (
     tester,
   ) async {

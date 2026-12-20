@@ -8,8 +8,10 @@ import 'package:animewitcher/features/details/presentation/widgets/details_extra
 import 'package:animewitcher/features/details/presentation/widgets/details_poster_grid.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/shared/widgets/paged_rail.dart';
+import 'package:animewitcher/shared/widgets/shimmer_placeholder.dart';
 import 'package:animewitcher/shared/widgets/underline_segment_tabs.dart';
-import 'package:flutter/foundation.dart' show debugPrintSynchronously;
+import 'package:flutter/foundation.dart'
+    show debugDefaultTargetPlatformOverride, debugPrintSynchronously;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -17,6 +19,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 import '../../../../support/test_fonts.dart';
 import '../../../../support/debug_shots.dart';
+import '../../../../support/settle_loading_layout.dart';
 
 MultimediaItem _item(String title, String id, {String? relation}) {
   return MultimediaItem(
@@ -185,6 +188,152 @@ class _RenderSectionProbe extends RenderProxyBox {
 }
 
 void main() {
+  testWidgets('large Arabic landscape text keeps related retry reachable', (
+    tester,
+  ) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(568, 375);
+    addTearDown(tester.view.reset);
+    await tester.runAsync(
+      () => TestFonts.loadFamily('Readex Pro', const [
+        'assets/fonts/readex_pro/ReadexPro-Regular.ttf',
+        'assets/fonts/readex_pro/ReadexPro-Medium.ttf',
+      ]),
+    );
+    var retries = 0;
+    await tester.pumpWidget(
+      _app(
+        Builder(
+          builder: (context) {
+            final theme = Theme.of(context);
+            return Theme(
+              data: theme.copyWith(
+                textTheme: theme.textTheme.apply(fontFamily: 'Readex Pro'),
+              ),
+              child: MediaQuery(
+                data: MediaQuery.of(context).copyWith(
+                  textScaler: const TextScaler.linear(3),
+                ),
+                child: SingleChildScrollView(
+                  child: DetailsExtraTabs(
+                    similar: const AsyncData([]),
+                    related: AsyncError(
+                      StateError('unavailable'),
+                      StackTrace.empty,
+                    ),
+                    relatedHasMore: false,
+                    cast: const AsyncData([]),
+                    onTabBecameVisible: (_) {},
+                    onAnimeTap: (_) {},
+                    onCharacterTap: (_) {},
+                    onRetryRelated: () => retries++,
+                  ),
+                ),
+              ),
+            );
+          },
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final tab = find.text(animeWitcherRelatedTabLabel);
+    await tester.ensureVisible(tab);
+    await tester.tap(tab);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    final retry = find.text('إعادة المحاولة');
+    final bounds = tester.getRect(
+      find.byKey(const ValueKey('details-extra-tab-view')),
+    );
+    await tester.ensureVisible(retry);
+    await tester.pumpAndSettle();
+    expect(tester.getRect(retry).bottom, lessThanOrEqualTo(bounds.bottom + 1));
+    expect(retry.hitTestable(), findsOneWidget);
+    await tester.tap(retry);
+    expect(retries, 1);
+  });
+
+  testWidgets(
+    'enlarged RTL tabs keep full labels reachable on a narrow phone',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(320, 760));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.runAsync(
+        () => TestFonts.loadFamily('Readex Pro', const [
+          'assets/fonts/readex_pro/ReadexPro-Regular.ttf',
+          'assets/fonts/readex_pro/ReadexPro-Medium.ttf',
+        ]),
+      );
+      final visited = <int>[];
+      const shot = ValueKey('details-extra-large-tabs-shot');
+      await tester.pumpWidget(
+        _app(
+          Builder(
+            builder: (context) {
+              final theme = Theme.of(context);
+              return Theme(
+                data: theme.copyWith(
+                  textTheme: theme.textTheme.apply(fontFamily: 'Readex Pro'),
+                ),
+                child: MediaQuery(
+                  data: MediaQuery.of(context)
+                      .copyWith(textScaler: const TextScaler.linear(3)),
+                  child: RepaintBoundary(
+                    key: shot,
+                    child: DetailsExtraTabs(
+                      similar: const AsyncData([]),
+                      related: const AsyncData([]),
+                      relatedHasMore: false,
+                      cast: const AsyncData([]),
+                      onTabBecameVisible: visited.add,
+                      onAnimeTap: (_) {},
+                      onCharacterTap: (_) {},
+                    ),
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await _writeShot(tester, 'details-extra-tabs-large-rtl.png', shot);
+      final tabBar = find.byType(TabBar);
+      final strip = tester.getRect(tabBar);
+      for (final (label, index) in const [
+        (animeWitcherSimilarTabLabel, detailsExtraSimilarTabIndex),
+        (animeWitcherRelatedTabLabel, detailsExtraRelatedTabIndex),
+        (animeWitcherCharactersTabLabel, detailsExtraCharactersTabIndex),
+      ]) {
+        final title = find.text(label);
+        expect(
+          tester.renderObject<RenderParagraph>(title).didExceedMaxLines,
+          isFalse,
+          reason: 'Tab label "$label" must not be ellipsized',
+        );
+        await tester.ensureVisible(title);
+        await tester.pumpAndSettle();
+        final bounds = tester.getRect(title);
+        expect(bounds.left, greaterThanOrEqualTo(strip.left - 1));
+        expect(bounds.right, lessThanOrEqualTo(strip.right + 1));
+        expect(title.hitTestable(), findsOneWidget);
+        await tester.tap(title);
+        await tester.pumpAndSettle();
+        expect(tester.widget<TabBar>(tabBar).controller!.index, index);
+      }
+      expect(tester.widget<TabBar>(tabBar).isScrollable, isTrue);
+      expect(strip.height, greaterThan(56));
+      expect(visited, [
+        detailsExtraSimilarTabIndex,
+        detailsExtraRelatedTabIndex,
+        detailsExtraCharactersTabIndex,
+      ]);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets(
     'sliding extra tabs leaves the surrounding details section idle',
     (tester) async {
@@ -214,6 +363,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      expect(tester.widget<TabBar>(find.byType(TabBar)).isScrollable, isFalse);
       final controller = tester.widget<TabBar>(find.byType(TabBar)).controller!;
       final section = tester.renderObject<_RenderSectionProbe>(
         find.byType(_SectionProbe),
@@ -783,7 +933,9 @@ void main() {
     await tester.pump(const Duration(milliseconds: 350));
     expect(visited, contains(detailsExtraRelatedTabIndex));
     expect(find.text(animeWitcherRelatedEmptyMessage), findsNothing);
-    expect(find.byType(CircularProgressIndicator), findsWidgets);
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+    expect(find.byKey(const ValueKey('related-loading-grid')), findsOneWidget);
+    expect(find.byKey(const ValueKey('related-loading-5')), findsOneWidget);
 
     final artifacts = debugShotDirectory();
     if (artifacts == null) return;
@@ -1822,6 +1974,175 @@ void main() {
     ),
   );
 
+  testWidgets('a canceled peek paints the next tab without visiting it', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(390, 920));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final visited = <int>[];
+    await tester.pumpWidget(loadingRail(visited));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    final pager = tester.getRect(
+      find.byKey(const ValueKey('details-extra-tab-view')),
+    );
+    final swipe = await tester.startGesture(pager.center);
+    await swipe.moveBy(const Offset(28, 0));
+    await tester.pump();
+    await swipe.moveBy(const Offset(74, 0));
+    await tester.pump();
+    final grid = find.byKey(const ValueKey('related-loading-grid'));
+    expect(grid, findsOneWidget);
+    expect(
+      tester.getRect(grid).intersect(pager).width,
+      inExclusiveRange(0, pager.width),
+    );
+    expect(visited, [detailsExtraSimilarTabIndex]);
+    final sweep = find.byType(ShimmerSweep);
+    expect(sweep, findsOneWidget);
+    expect(find.descendant(of: sweep, matching: grid), findsNothing);
+    await swipe.cancel();
+    await settleLoadingLayout(tester, const Duration(milliseconds: 40));
+    expect(visited, [detailsExtraSimilarTabIndex]);
+    expect(grid, findsNothing);
+    expect(tester.binding.transientCallbackCount, 1);
+  });
+
+  testWidgets('all three sweeps change pixels without moving the card', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(390, 920));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final key = GlobalKey();
+    await tester.pumpWidget(RepaintBoundary(key: key, child: loadingRail([])));
+    final boundary = tester.renderObject<RenderRepaintBoundary>(
+      find.byKey(key),
+    );
+    Future<int> sample(Offset point) async => (await tester.runAsync(() async {
+      final image = await boundary.toImage();
+      try {
+        final bytes = (await image.toByteData(
+          format: ui.ImageByteFormat.rawRgba,
+        ))!;
+        return bytes.getUint32(
+          4 * (point.dy.floor() * image.width + point.dx.floor()),
+        );
+      } finally {
+        image.dispose();
+      }
+    }))!;
+
+    for (final (label, slot) in [
+      (animeWitcherSimilarTabLabel, 'similar-loading-1'),
+      (animeWitcherRelatedTabLabel, 'related-loading-1'),
+      (animeWitcherCharactersTabLabel, 'characters-loading-main'),
+    ]) {
+      await tester.tap(find.text(label));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 16));
+      await tester.pump(const Duration(milliseconds: 350));
+      final silhouette = find.byKey(ValueKey(slot));
+      final rect = tester.getRect(silhouette);
+      expect(find.byType(ShimmerSweep), findsOneWidget);
+      final samples = <int>{};
+      for (var i = 0; i < 3; i++) {
+        samples.add(await sample(rect.center));
+        await tester.pump(const Duration(milliseconds: 360));
+        expect(tester.getRect(silhouette), rect);
+      }
+      expect(samples.length, greaterThan(1), reason: label);
+    }
+    await tester.pump(const Duration(seconds: 4));
+    expect(find.byType(ShimmerSweep), findsOneWidget);
+    expect(tester.binding.transientCallbackCount, 1);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
+    expect(tester.binding.hasScheduledFrame, isFalse);
+  });
+
+  testWidgets('one moving highlight follows pending tabs through rapid taps', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(390, 920));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final visited = <int>[];
+    await tester.pumpWidget(loadingRail(visited));
+    await tester.pump();
+    final shine = find.byType(ShimmerSweep);
+    expect(shine, findsOneWidget);
+    final scheme = Theme.of(tester.element(shine)).colorScheme;
+    final sweep = tester.widget<ShimmerSweep>(shine);
+    expect(sweep.baseColor, scheme.surfaceContainerHighest);
+    expect(sweep.highlightColor, isNot(sweep.baseColor));
+    for (final (label, key) in [
+      (animeWitcherCharactersTabLabel, 'characters-loading-main'),
+      (animeWitcherRelatedTabLabel, 'related-loading-grid'),
+      (animeWitcherSimilarTabLabel, 'similar-loading-grid'),
+    ]) {
+      await tester.tap(find.text(label));
+      await tester.pump();
+      // When the previous slide is interrupted it may first have to
+      // travel past another page. Check its first *exposed* frame.
+      final targetIndex = tester
+          .widget<TabBar>(find.byType(TabBar))
+          .controller!
+          .index;
+      final pages = tester.widget<PageView>(find.byType(PageView)).controller!;
+      for (var frame = 0; frame < 8; frame++) {
+        await tester.pump(const Duration(milliseconds: 16));
+        if ((pages.page! - targetIndex).abs() < 1) break;
+      }
+      expect(shine, findsOneWidget, reason: label);
+      final target = find.descendant(
+        of: shine,
+        matching: find.byKey(ValueKey(key)),
+      );
+      expect(target, findsOneWidget, reason: label);
+      final rect = tester.getRect(target);
+      final pager = tester.getRect(
+        find.byKey(const ValueKey('details-extra-tab-view')),
+      );
+      expect(rect.overlaps(pager), isTrue);
+      await tester.pump(const Duration(milliseconds: 120));
+    }
+    await tester.pump(const Duration(seconds: 4));
+    expect(shine, findsOneWidget);
+    expect(find.byKey(const ValueKey('similar-loading-grid')), findsOneWidget);
+    expect(tester.binding.transientCallbackCount, 1);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('reduced motion gives each pending tab a static silhouette', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(390, 920));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final visited = <int>[];
+    tester.platformDispatcher.accessibilityFeaturesTestValue =
+        const FakeAccessibilityFeatures(disableAnimations: true);
+    addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+    await tester.pumpWidget(loadingRail(visited));
+    await tester.pump();
+    expect(find.byType(ShimmerSweep), findsNothing);
+    for (final label in [
+      animeWitcherRelatedTabLabel,
+      animeWitcherCharactersTabLabel,
+    ]) {
+      await tester.tap(find.text(label));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 32));
+      expect(find.byType(ShimmerSweep), findsNothing);
+      await tester.pumpAndSettle();
+      expect(find.byType(ShimmerSweep), findsNothing);
+      expect(tester.binding.hasScheduledFrame, isFalse);
+    }
+    expect(
+      find.byKey(const ValueKey('characters-loading-main')),
+      findsOneWidget,
+    );
+    expect(visited, [0, 1, 2]);
+  });
+
   testWidgets('a taller viewport wakes a deferred Similar rail once', (
     tester,
   ) async {
@@ -1836,34 +2157,46 @@ void main() {
     await tester.pump();
     await tester.pump();
     expect(visited, <int>[detailsExtraSimilarTabIndex]);
-    expect(tester.binding.hasScheduledFrame, isTrue);
+    expect(find.byKey(const ValueKey('similar-loading-grid')), findsOneWidget);
+    expect(find.byType(ShimmerSweep), findsOneWidget);
+    expect(tester.binding.transientCallbackCount, 1);
   });
 
-  testWidgets('a visible loading ring leaves the details viewport alone', (
+  testWidgets('a loading grid is accessible and repaints without the section', (
     tester,
   ) async {
     await tester.binding.setSurfaceSize(const Size(390, 920));
     addTearDown(() => tester.binding.setSurfaceSize(null));
+    final semantics = tester.ensureSemantics();
     final visited = <int>[];
-    await tester.pumpWidget(loadingRail(visited));
+    try {
+      await tester.pumpWidget(loadingRail(visited));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(visited, <int>[detailsExtraSimilarTabIndex]);
+      expect(find.bySemanticsLabel('جارٍ التحميل...'), findsOneWidget);
+    } finally {
+      semantics.dispose();
+    }
     await tester.pump();
-    expect(visited, <int>[detailsExtraSimilarTabIndex]);
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+    for (var index = 0; index < 6; index++) {
+      final card = find.byKey(ValueKey('similar-loading-$index'));
+      expect(card, findsOneWidget);
+      expect(card.hitTestable(), findsNothing);
+    }
+
     final section = tester.renderObject(find.byType(SliverToBoxAdapter).first);
-    final ring = tester.renderObject(
-      find.descendant(
-        of: find.byType(CircularProgressIndicator),
-        matching: find.byType(CustomPaint),
-      ),
-    );
     final painted = <RenderObject>[];
     final previous = debugOnProfilePaint;
     try {
       debugOnProfilePaint = painted.add;
-      await tester.pump(const Duration(milliseconds: 16));
+      await tester.pump(const Duration(milliseconds: 80));
     } finally {
       debugOnProfilePaint = previous;
     }
-    expect(painted, contains(ring));
+    expect(tester.binding.transientCallbackCount, 1);
     expect(painted, isNot(contains(section)));
   });
 
@@ -1881,6 +2214,7 @@ void main() {
       expect(find.text('above-fold'), findsOneWidget);
       expect(find.text(animeWitcherSimilarTabLabel), findsOneWidget);
       expect(visited, isEmpty);
+      expect(find.byKey(const ValueKey('similar-loading-grid')), findsNothing);
       expect(tester.binding.hasScheduledFrame, isFalse);
 
       await tester.ensureVisible(find.byType(DetailsExtraTabs));
@@ -1888,7 +2222,11 @@ void main() {
       await tester.pump();
 
       expect(visited, <int>[detailsExtraSimilarTabIndex]);
-      expect(tester.binding.hasScheduledFrame, isTrue);
+      expect(
+        find.byKey(const ValueKey('similar-loading-grid')),
+        findsOneWidget,
+      );
+      expect(find.byType(ShimmerSweep), findsOneWidget);
 
       final verticalScrollable = find.byWidgetPredicate((widget) {
         return widget is Scrollable &&
@@ -1896,6 +2234,7 @@ void main() {
       });
       await tester.drag(verticalScrollable.first, const Offset(0, 1600));
       await tester.pump();
+      expect(find.byType(ShimmerSweep), findsNothing);
       await tester.ensureVisible(find.byType(DetailsExtraTabs));
       await tester.pump();
       await tester.pump();
@@ -1944,6 +2283,48 @@ void main() {
         detailsExtraRelatedTabIndex,
       ]);
     },
+  );
+
+  testWidgets(
+    'switching away from a pending cast does not overflow a short pager',
+    (tester) async {
+      tester.view.physicalSize = const Size(840, 390);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final visited = <int>[];
+      await tester.pumpWidget(loadingRail(visited));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.tap(find.text(animeWitcherCharactersTabLabel));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      final main = find.byKey(const ValueKey('characters-loading-main'));
+      final supporting = find.byKey(
+        const ValueKey('characters-loading-supporting'),
+      );
+      expect(main, findsOneWidget);
+      expect(supporting, findsOneWidget);
+      expect(tester.getSize(main).height, detailsCharacterRailRowHeight);
+      expect(
+        tester.getBottomLeft(main).dy,
+        lessThan(tester.getTopLeft(supporting).dy),
+      );
+      final pager = find.byKey(const ValueKey('details-extra-tab-view'));
+      final castHeight = tester.getSize(pager).height;
+      await tester.tap(find.text(animeWitcherRelatedTabLabel));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 120));
+      expect(tester.takeException(), isNull);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(
+        find.byKey(const ValueKey('related-loading-grid')),
+        findsOneWidget,
+      );
+      expect(tester.getSize(pager).height, lessThan(castHeight));
+      expect(tester.takeException(), isNull);
+    },
+    variant: const TargetPlatformVariant({TargetPlatform.iOS}),
   );
 
   testWidgets(

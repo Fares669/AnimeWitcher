@@ -12,12 +12,12 @@ import 'package:animewitcher/features/more/presentation/broadcast_schedule_scree
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/shared/widgets/anime_catalog_shimmer.dart';
 import 'package:animewitcher/shared/widgets/multimedia_card.dart';
+import 'package:animewitcher/shared/widgets/shimmer_placeholder.dart';
 import 'package:dio/dio.dart' show CancelToken;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:shimmer/shimmer.dart';
 
 import '../../home/presentation/discovery/phone_render.dart';
 
@@ -183,7 +183,7 @@ void main() {
         );
         expect(posters, findsNWidgets(3));
         expect(spinner, findsNothing);
-        expect(find.byType(Shimmer), findsNothing);
+        expect(find.byType(ShimmerSweep), findsNothing);
         const loading = 'جارٍ تحميل المزيد من جدول البث';
         expect(find.bySemanticsLabel(loading), findsOneWidget);
         expect(

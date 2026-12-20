@@ -76,10 +76,14 @@ Future<void> _open(
   _Catalogue? catalogue,
   Size viewport = const Size(390, 720),
   double textScale = 1,
+  ValueNotifier<Locale>? locale,
+  String? englishTitle,
 }) async {
   t.view.physicalSize = viewport;
   t.view.devicePixelRatio = 1;
   addTearDown(t.view.reset);
+  final language = locale ?? ValueNotifier(const Locale('ar'));
+  if (locale == null) addTearDown(language.dispose);
   const c = MangaChapter(
     id: 'status-1',
     name: 'الفصل الأول',
@@ -98,25 +102,31 @@ Future<void> _open(
         ),
         mangaReaderSettingsProvider.overrideWith(() => _Settings(auto)),
       ],
-      child: MaterialApp(
-        locale: const Locale('ar'),
-        localizationsDelegates: AppLocalizations.localizationsDelegates,
-        supportedLocales: AppLocalizations.supportedLocales,
-        builder: (context, child) => MediaQuery(
-          data: MediaQuery.of(context)
-              .copyWith(textScaler: TextScaler.linear(textScale)),
-          child: child!,
-        ),
-        home: MangaReaderScreen(
-          manga: MultimediaItem(
-            title: 'كتاب الاختبار',
-            url: 'fixture:book',
-            posterUrl: '',
-            provider: source.packageName,
-            contentType: MultimediaContentType.manga,
+      child: ValueListenableBuilder<Locale>(
+        valueListenable: language,
+        builder: (_, current, _) => MaterialApp(
+          locale: current,
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(context)
+                .copyWith(textScaler: TextScaler.linear(textScale)),
+            child: child!,
           ),
-          chapter: c,
-          chapters: const [c],
+          home: MangaReaderScreen(
+            manga: MultimediaItem(
+              title: 'كتاب الاختبار',
+              url: 'fixture:book',
+              posterUrl: '',
+              provider: source.packageName,
+              contentType: MultimediaContentType.manga,
+              syncData: englishTitle == null
+                  ? null
+                  : {'awEnglishTitle': englishTitle},
+            ),
+            chapter: c,
+            chapters: const [c],
+          ),
         ),
       ),
     ),
@@ -166,6 +176,54 @@ class _Clock {
 }
 
 void main() {
+  testWidgets('open reader updates chrome and errors when set to English', (
+    t,
+  ) async {
+    final locale = ValueNotifier(const Locale('ar'));
+    addTearDown(locale.dispose);
+    final source = _Source(() async => throw StateError('reader fixture'));
+    await _open(
+      t,
+      source,
+      locale: locale,
+      textScale: 2,
+      englishTitle: 'Fixture Book',
+    );
+    await _until(
+      t,
+      () => find.text('تعذر تحميل صفحات الفصل').evaluate().isNotEmpty,
+    );
+    expect(find.byTooltip('الفصول'), findsOneWidget);
+    expect(find.text('كتاب الاختبار'), findsOneWidget);
+    expect(find.text('Fixture Book'), findsNothing);
+    expect(find.byTooltip('إعدادات القارئ'), findsOneWidget);
+
+    locale.value = const Locale('en');
+    await t.pumpAndSettle();
+    expect(find.text('Could not load chapter pages'), findsOneWidget);
+    expect(find.byTooltip('Chapters'), findsOneWidget);
+    expect(find.text('Fixture Book'), findsOneWidget);
+    expect(find.text('كتاب الاختبار'), findsNothing);
+    expect(find.byTooltip('Reader settings'), findsOneWidget);
+    expect(find.text('الفصل الأول'), findsOneWidget);
+    expect(find.textContaining('reader fixture'), findsNothing);
+
+    await t.tap(find.byTooltip('Reader settings'));
+    await t.pumpAndSettle();
+    expect(find.text('Reading mode'), findsWidgets);
+    expect(find.text('Continuous vertical'), findsOneWidget);
+    locale.value = const Locale('ar');
+    await t.pumpAndSettle();
+    expect(find.text('عمودي مستمر'), findsOneWidget);
+    expect(find.text('Continuous vertical'), findsNothing);
+    expect(
+      source.requests,
+      1,
+      reason: 'translating the live chrome is not a chapter reload',
+    );
+    expect(t.takeException(), isNull);
+  });
+
   testWidgets(
     'status C771: failed chapter Retry remains actionable in short landscape at large type',
     (t) async {

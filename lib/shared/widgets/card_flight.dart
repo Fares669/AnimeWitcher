@@ -484,7 +484,6 @@ class _RenderLiftedCard extends RenderBox {
 // route has sampled the live source, release and redirect for this same tick.
 // Listening to animation.value first would use stale or incomplete geometry.
 class _FlightSignal extends ChangeNotifier {
-  // A disappearing target can still fade while its clip is frozen.
   final clip = ValueNotifier<RRect?>(null);
   double x = 0, y = 0, scale = 1, opacity = 1;
   double liftX = 0, liftY = 0, liftScale = 1;
@@ -1469,6 +1468,8 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
   _SourceWatch? _sourceWatch;
   Rect? _lastClip;
   double _lastProgress = 1;
+  ({Rect clip, Rect? oldSlot, double at, double shown, double opacity})?
+  _missingReturn;
   ({Rect clip, Rect face, double at, int? changedAt, _PageSpring? slot})?
   _redirect;
   ({_SlidingRect clip, _SlidingRect face, int at, double dragLeft})? _slide;
@@ -1579,13 +1580,34 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
       return;
     }
     final next = _origin;
-    if (next == null) _restoreCard();
     final previous = _lastClip;
+    if (next == null) {
+      _restoreCard();
+      // Keep the last painted pose and remaining opacity. A card lost during
+      // the handoff must not make a transparent page flash back into view.
+      if (previous != null && _lastProgress > 0 && _lastProgress < 1) {
+        final slide = _slide;
+        _missingReturn = (
+          clip: previous,
+          oldSlot: slide == null
+              ? anchor.visible
+              : slide.clip.at(
+                  anchor.visible,
+                  _timeLeft(slide.at, _lastReturnUs),
+                ),
+          at: _lastProgress,
+          shown: _lastProgress,
+          opacity: _signal.opacity,
+        );
+      }
+      _redirect = null;
+      _slide = null;
+      return;
+    }
     // Scroll corrections and reorders change the landing slot, not the
     // zoom or the swipe. Keep both running, even after a prior reversal.
     // At repeated moves, start at the effective slot of the previous frame.
     if (!released &&
-        next != null &&
         _lastReturnUs > 0 &&
         overlay.size.width == anchor.viewportWidth &&
         overlay.size.height == anchor.viewportHeight) {
@@ -1605,7 +1627,6 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
     // waiting for the spring to turn around. Rebase the slot independently.
     final turning =
         !released &&
-        _origin != null &&
         _releasedAt == null &&
         _lastReturnUs == 0 &&
         overlay.size.width == anchor.viewportWidth &&
@@ -1622,7 +1643,7 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
             // Layout publishes a new slot *after* the preceding build.
             // Include the elapsed time since that presented frame when
             // retargeting, even on a sparse or coalesced tail.
-            changedAt: released || _origin == null ? null : _lastReturnUs,
+            changedAt: released ? null : _lastReturnUs,
           )
         : null;
   }
@@ -1783,7 +1804,24 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
     if (status == AnimationStatus.reverse && !_owner.returning) {
       // A presented push already checked its origin. Resolve only at this
       // Back boundary so a same-shelf remount can rebase the return.
-      if (_checked) _sourceWatch?.resolve();
+      if (_checked) {
+        _sourceWatch?.resolve();
+        // The source may have disappeared before the opening ever projected
+        // a frame. Its actual pose is then full screen, even mid-opening.
+        if (_origin == null && _lastClip == null) {
+          final box = navigator?.overlay?.context.findRenderObject();
+          final at = controller!.value;
+          if (box is RenderBox && box.hasSize && at > 0 && at < 1) {
+            _missingReturn = (
+              clip: Offset.zero & box.size,
+              oldSlot: null,
+              at: at,
+              shown: 1,
+              opacity: 1,
+            );
+          }
+        }
+      }
       // Back interrupted the push. The same lift may still be mounted with
       // changes that arrived while its entry frame was held.
       _owner
@@ -1864,8 +1902,7 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
       _origin = CardFlight._bounds(overlay, flight._source);
       _checked = true;
     }
-    final target = _origin?.visible;
-    if (target == null) return;
+    final target = _origin?.visible ?? _centerReturnTarget(overlay.size);
     final from = _lastClip ?? (Offset.zero & overlay.size);
     final extent = math.max(
       math.max(
@@ -1911,36 +1948,48 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
       enabled: false,
       child: super.buildContent(context),
     );
-    if (!detailPage ||
-        Theme.of(context).platform != TargetPlatform.iOS ||
-        Directionality.of(context) != TextDirection.rtl) {
+    if (!detailPage || Theme.of(context).platform != TargetPlatform.iOS) {
       return content;
     }
 
-    // The normal Cupertino drag remains on the physical left. In Arabic a
-    // quick inward flick from the opposite edge acts exactly like Back.
-    // Register behind the content, never above its own horizontal gestures.
-    final width = MediaQuery.sizeOf(context).width;
+    // Keep the content mounted if the app language changes on this route.
+    // The regular Cupertino left-edge drag stays in both directions. Only
+    // RTL registers the additional right-edge Back, behind child gestures.
+    final rtlWidth = Directionality.of(context) == TextDirection.rtl
+        ? MediaQuery.sizeOf(context).width
+        : null;
     return RawGestureDetector(
       excludeFromSemantics: true,
-      gestures: {
-        _RightEdgeFling: GestureRecognizerFactoryWithHandlers<_RightEdgeFling>(
-          _RightEdgeFling.new,
-          (gesture) => gesture
-            ..edge = width - 20
-            ..minFlingVelocity = width
-            ..minFlingDistance = 32
-            ..onEnd = (details) {
-              if ((details.primaryVelocity ?? 0) < 0 && _canFlingBack) {
-                unawaited(navigator!.maybePop());
-              }
-            }
-            ..canStart = () => _canFlingBack,
-        ),
-      },
+      gestures: rtlWidth == null
+          ? const {}
+          : {
+              _RightEdgeFling:
+                  GestureRecognizerFactoryWithHandlers<_RightEdgeFling>(
+                    _RightEdgeFling.new,
+                    (gesture) => gesture
+                      ..edge = rtlWidth - 20
+                      ..minFlingVelocity = rtlWidth
+                      ..minFlingDistance = 32
+                      ..onEnd = (details) {
+                        if ((details.primaryVelocity ?? 0) < 0 &&
+                            _canFlingBack) {
+                          unawaited(navigator!.maybePop());
+                        }
+                      }
+                      ..canStart = () => _canFlingBack,
+                  ),
+            },
       child: content,
     );
   }
+
+  // There is no artwork to land on. Collapse to a small, non-singular
+  // rectangle at the centre of the visible route instead of an old slot.
+  static Rect _centerReturnTarget(Size size) => Rect.fromCenter(
+    center: size.center(Offset.zero),
+    width: size.width * .12,
+    height: size.height * .12,
+  );
 
   @override
   Widget buildTransitions(
@@ -1955,7 +2004,8 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
         !flight._reduced &&
         !MediaQuery.disableAnimationsOf(context) &&
         overlay is RenderBox &&
-        overlay.hasSize;
+        overlay.hasSize &&
+        !overlay.size.isEmpty;
     var source = moving ? flight._source : null;
     if (!moving) {
       if (_checked) _restoreCard();
@@ -1965,13 +2015,14 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
       _returnShift = null;
       _pressPose = null;
       _lastClip = _owner.projectedFace = null;
+      _missingReturn = null;
       _redirect = null;
       _slide = null;
     } else if (!_checked) {
       _checked = true;
       if (_owner.returning && _sourceWatch != null) {
         // Bind at the start of Back, never in the middle of an active drag
-        // or return. A disappearing target still uses the existing fallback.
+        // or return. Unavailable targets return to the centre instead.
         _sourceWatch!.resolve();
         source = flight._source;
         // The covered sliver may rebuild at the same instant Back starts.
@@ -2017,8 +2068,10 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
     final origin = _origin;
     final redirect = _redirect;
     final slide = _slide;
-    if (moving && (origin != null || redirect != null)) {
+    if (moving && (origin != null || _owner.returning)) {
       final size = overlay.size;
+      final vanished = _missingReturn;
+      final centerTarget = origin == null ? _centerReturnTarget(size) : null;
       final release = _releasedAt;
       final interrupted = _returnShift;
       final interactive =
@@ -2035,7 +2088,7 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
       var shift = Offset.zero;
       if ((interactive || interrupted != null) &&
           (redirect == null || redirect.slot != null) &&
-          origin != null) {
+          vanished == null) {
         final displacement = interrupted == null
             ? _dragShift(_lastDrag) * remaining
             : interrupted.x(
@@ -2047,7 +2100,10 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
         // The residual shift was measured from the *old* slot. Decay it
         // on that same scale while the clip independently redirects.
         final left =
-            redirect?.clip.left ?? slide?.dragLeft ?? origin.visible.left;
+            redirect?.clip.left ??
+            slide?.dragLeft ??
+            origin?.visible.left ??
+            centerTarget!.left;
         shift = Offset((size.width - left) * displacement, 0);
       }
       final screen = Offset.zero & size;
@@ -2115,10 +2171,26 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
         return shift == Offset.zero ? expanded : expanded.shift(shift);
       }
 
-      final rect = origin == null
-          ? redirect!.clip
-          : expand(origin.visible, redirect?.clip, slide?.clip);
-      final shown = origin == null ? redirect!.at : progress;
+      final missingProgress = vanished == null
+          ? progress
+          : (progress / vanished.at).clamp(0.0, 1.0);
+      Rect rect;
+      if (origin == null) {
+        final oldSlot = vanished?.oldSlot;
+        // Bend away from the old landing instead of instantly changing the
+        // translation direction. At the rebase the new slot contributes
+        // quadratically, so only the old momentum is visible at first.
+        final target = oldSlot == null
+            ? centerTarget!
+            : Rect.lerp(centerTarget, oldSlot, missingProgress)!;
+        rect = Rect.lerp(target, vanished?.clip ?? screen, missingProgress)!;
+        if (shift != Offset.zero) rect = rect.shift(shift);
+      } else {
+        rect = expand(origin.visible, redirect?.clip, slide?.clip);
+      }
+      final shown = vanished == null
+          ? progress
+          : missingProgress * vanished.shown;
       _lastClip = rect;
       _owner.projectedFace = null;
       _lastProgress = shown;
@@ -2132,20 +2204,22 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
       // reversals and releases on the very same frame.
       const cardOnly = .02;
       const pageOnly = .20;
-      if (shown < pageOnly) {
-        final mix = math.max(0.0, (shown - cardOnly) / (pageOnly - cardOnly));
-        // Ease out and quantize once: both endpoints avoid fractional layers.
-        incoming = (mix * (2 - mix) * 255).round() / 255;
-      }
-      if (origin == null) {
-        // A removed/offscreen target must not borrow a replacement card or
-        // flash back to fullscreen. Fade out at the last presented bounds.
-        final fade = ((shown - progress) / math.min(.25, shown)).clamp(
+      final dissolve = vanished == null
+          ? shown
+          : missingProgress * math.max(pageOnly, vanished.shown);
+      incoming = vanished?.opacity ?? 1;
+      if (dissolve < pageOnly) {
+        final mix = math.max(
           0.0,
-          1.0,
+          (dissolve - cardOnly) / (pageOnly - cardOnly),
         );
-        incoming = (incoming * (1 - fade) * 255).round() / 255;
-      } else if ((progress > 0 || _pressPose != null) &&
+        // Ease out and quantize once: both endpoints avoid fractional layers.
+        incoming = (incoming * mix * (2 - mix) * 255).round() / 255;
+      }
+      // Without a valid target the page fades over the revealed shelf,
+      // never borrowing or re-hiding a replacement card.
+      if (origin != null &&
+          (progress > 0 || _pressPose != null) &&
           source is _OriginOpacity &&
           source.attached &&
           source.hasSize &&
@@ -2186,9 +2260,10 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
                     origin.card.height / card.height,
                   )
                 : math.max(
-                    (face.width - size.width * progress) / card.width,
-                    (face.height - size.height * progress) / card.height,
-                  ) / (1 - progress);
+                        (face.width - size.width * progress) / card.width,
+                        (face.height - size.height * progress) / card.height,
+                      ) /
+                      (1 - progress);
             factor = _landingScale(
               factor,
               rest,
@@ -2203,7 +2278,7 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
             ..liftY = face.top + face.height / 2 - card.height / 2 * factor
             ..liftScale = factor;
         }
-      } else {
+      } else if (origin != null) {
         _restoreCard();
       }
       pageX = rect.center.dx - size.width * scale / 2;

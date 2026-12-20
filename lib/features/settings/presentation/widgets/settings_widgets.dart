@@ -624,6 +624,28 @@ class _SettingsToggleTileState extends State<SettingsToggleTile> {
   }
 }
 
+/// Builds the live status for a pending or failed settings write.
+Semantics buildSettingsSaveFeedback(
+  BuildContext context, {
+  required bool failed,
+}) => Semantics(
+  liveRegion: true,
+  child: Text(
+    !failed
+        ? appText(context, english: 'Saving…', arabic: 'جارٍ الحفظ…')
+        : appText(
+            context,
+            english: 'Could not save. Try again.',
+            arabic: 'تعذّر الحفظ. حاول مرة أخرى.',
+          ),
+    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+      color: failed
+          ? Theme.of(context).colorScheme.error
+          : Theme.of(context).colorScheme.onSurface,
+    ),
+  ),
+);
+
 /// The same live, retryable storage feedback for simple and compound rows.
 class SettingsSaveFeedback extends StatelessWidget {
   const SettingsSaveFeedback({super.key, required this.failed});
@@ -631,21 +653,6 @@ class SettingsSaveFeedback extends StatelessWidget {
   final bool failed;
 
   @override
-  Widget build(BuildContext context) => Semantics(
-    liveRegion: true,
-    child: Text(
-      !failed
-          ? appText(context, english: 'Saving…', arabic: 'جارٍ الحفظ…')
-          : appText(
-              context,
-              english: 'Could not save. Try again.',
-              arabic: 'تعذّر الحفظ. حاول مرة أخرى.',
-            ),
-      style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-        color: failed
-            ? Theme.of(context).colorScheme.error
-            : Theme.of(context).colorScheme.onSurface,
-      ),
-    ),
-  );
+  Widget build(BuildContext context) =>
+      buildSettingsSaveFeedback(context, failed: failed);
 }

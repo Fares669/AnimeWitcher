@@ -36,6 +36,52 @@ String localizedAnimeWitcherAccountError(BuildContext context, Object error) {
     );
   }
 
+  if (appUsesEnglish(context)) {
+    return switch (error.code) {
+      'email-already-in-use' => 'An account already uses this email address.',
+      'invalid-credentials' => 'The email address or password is incorrect.',
+      'email-not-verified' => 'Verify your email address to continue.',
+      'verification-cooldown' =>
+        'Wait 60 seconds before requesting another verification email.',
+      'weak-password' => 'Use at least 6 characters for your password.',
+      'untrusted-email-domain' => 'Use a Gmail, Outlook, or Yahoo address.',
+      'invalid-email' => 'Enter a valid email address.',
+      'same-email' => 'This is already your current email address.',
+      'user-disabled' => 'This account has been disabled.',
+      'too-many-attempts' => 'Too many attempts. Try again later.',
+      'unsupported-sign-in-provider' =>
+        'Your sign-in method does not support this action.',
+      'recent-login-required' => 'Verify your identity again to continue.',
+      'not-configured' => 'AnimeWitcher sync is unavailable in this build.',
+      'storage-not-configured' =>
+        'Profile image uploads are unavailable in this build.',
+      'storage-permission-denied' =>
+        'AnimeWitcher rejected the profile image upload.',
+      'invalid-image' => 'Choose a valid image.',
+      'image-too-large' => 'The selected image is too large.',
+      'image-download-url-missing' =>
+        'The image was uploaded, but its link could not be retrieved.',
+      'image-upload-failed' => 'Could not upload the profile image. Try again.',
+      'bio-too-long' => 'Your bio can be at most 200 characters.',
+      'country-too-long' => 'The country name can be at most 30 characters.',
+      'invalid-birth-year' => 'Enter a birth year between 1970 and 2020.',
+      'birth-year-locked' => 'Your birth year cannot be changed after saving.',
+      'account-banned' => 'This AnimeWitcher account has been suspended.',
+      'duplicate-user-documents' =>
+        'There is a duplicate account record. Contact AnimeWitcher support.',
+      'permission-denied' => 'AnimeWitcher rejected this action.',
+      'invalid-session' ||
+      'not-signed-in' => 'Your session expired. Sign in again.',
+      'invalid-user-name' => 'Use 5 to 25 characters for your username.',
+      'profile-not-found' => 'The AnimeWitcher profile was not found.',
+      'account-not-found' => 'The account was not found.',
+      'sync-failed' ||
+      'network-or-server-error' ||
+      'email-sync-failed' => 'Could not connect to AnimeWitcher. Try again.',
+      _ => 'The operation could not be completed. Try again.',
+    };
+  }
+
   return switch (error.code) {
     'email-already-in-use' => 'يوجد حساب مسجل بهذا البريد.',
     'invalid-credentials' => 'البريد الإلكتروني أو كلمة المرور غير صحيحة.',

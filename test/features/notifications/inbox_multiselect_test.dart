@@ -373,7 +373,7 @@ void main() {
         locale: const Locale('en'),
       );
       // The old single-notification menu and its payload are outside this change.
-      await _tap(tester, find.byTooltip('خيارات الإشعار').first);
+      await _tap(tester, find.byTooltip('Notification options').first);
       await _tap(tester, find.text('Select'));
       expect(find.byTooltip('Cancel selection'), findsOneWidget);
       expect(find.text('Selected: 1'), findsOneWidget);

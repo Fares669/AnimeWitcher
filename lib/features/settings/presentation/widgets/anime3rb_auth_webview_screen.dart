@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:animewitcher/core/utils/localized_text.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:webview_cookie_manager_flutter/webview_cookie_manager.dart';
 import 'package:webview_flutter/webview_flutter.dart';
@@ -72,12 +73,13 @@ class Anime3rbAuthWebViewScreen extends ConsumerStatefulWidget {
   static Future<Anime3rbBrowserAuthResult?> open(
     BuildContext context, {
     required Anime3rbAuthAction action,
-  }) => Navigator.of(context, rootNavigator: true).push<Anime3rbBrowserAuthResult>(
-    MaterialPageRoute<Anime3rbBrowserAuthResult>(
-      fullscreenDialog: true,
-      builder: (_) => Anime3rbAuthWebViewScreen(action: action),
-    ),
-  );
+  }) => Navigator.of(context, rootNavigator: true)
+      .push<Anime3rbBrowserAuthResult>(
+        MaterialPageRoute<Anime3rbBrowserAuthResult>(
+          fullscreenDialog: true,
+          builder: (_) => Anime3rbAuthWebViewScreen(action: action),
+        ),
+      );
 
   @override
   ConsumerState<Anime3rbAuthWebViewScreen> createState() =>
@@ -96,9 +98,21 @@ class _Anime3rbAuthWebViewScreenState
   Timer? _urlChangeTimer;
 
   String get _title => switch (widget.action) {
-    Anime3rbAuthAction.signIn => 'تسجيل الدخول إلى Anime3rb',
-    Anime3rbAuthAction.register => 'إنشاء حساب Anime3rb',
-    Anime3rbAuthAction.forgotPassword => 'استعادة كلمة مرور Anime3rb',
+    Anime3rbAuthAction.signIn => appText(
+      context,
+      english: 'Sign in to Anime3rb',
+      arabic: 'تسجيل الدخول إلى Anime3rb',
+    ),
+    Anime3rbAuthAction.register => appText(
+      context,
+      english: 'Create a Anime3rb account',
+      arabic: 'إنشاء حساب Anime3rb',
+    ),
+    Anime3rbAuthAction.forgotPassword => appText(
+      context,
+      english: 'Reset Anime3rb password',
+      arabic: 'استعادة كلمة مرور Anime3rb',
+    ),
   };
 
   @override
@@ -230,7 +244,8 @@ class _Anime3rbAuthWebViewScreenState
       );
 
       if (result == null &&
-          (looksSignedIn || uri.path.toLowerCase().startsWith('/user/profile'))) {
+          (looksSignedIn ||
+              uri.path.toLowerCase().startsWith('/user/profile'))) {
         await Future<void>.delayed(const Duration(milliseconds: 350));
         if (!mounted || _completed) return;
         cookieHeader = await _collectCookieHeader(url);
@@ -262,14 +277,18 @@ class _Anime3rbAuthWebViewScreenState
     return Scaffold(
       appBar: AppBar(
         leading: IconButton(
-          tooltip: 'إغلاق',
+          tooltip: appText(context, english: 'Close', arabic: 'إغلاق'),
           icon: const Icon(Icons.close_rounded),
           onPressed: () => Navigator.of(context).pop(),
         ),
         title: Text(_title),
         actions: [
           IconButton(
-            tooltip: 'إعادة التحميل',
+            tooltip: appText(
+              context,
+              english: 'Reload',
+              arabic: 'إعادة التحميل',
+            ),
             icon: const Icon(Icons.refresh_rounded),
             onPressed: () => _controller.reload(),
           ),
@@ -294,8 +313,11 @@ class _Anime3rbAuthWebViewScreenState
                   elevation: 4,
                   color: colors.surfaceContainerHighest,
                   borderRadius: BorderRadius.circular(12),
-                  child: const Padding(
-                    padding: EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 12,
+                    ),
                     child: Row(
                       children: [
                         SizedBox.square(
@@ -305,7 +327,11 @@ class _Anime3rbAuthWebViewScreenState
                         SizedBox(width: 12),
                         Expanded(
                           child: Text(
-                            'جارٍ ربط جلسة Anime3rb تلقائيًا...',
+                            appText(
+                              context,
+                              english: 'Linking your Anime3rb account…',
+                              arabic: 'جارٍ ربط جلسة Anime3rb تلقائيًا...',
+                            ),
                             style: TextStyle(fontWeight: FontWeight.w600),
                           ),
                         ),

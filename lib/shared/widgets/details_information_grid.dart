@@ -1,4 +1,4 @@
-import 'package:flutter/widgets.dart';
+import 'package:flutter/material.dart';
 
 /// The responsive metadata grid shared by anime and manga details.
 ///
@@ -42,3 +42,39 @@ Widget buildDetailsInformationGrid<T>({
     ),
   );
 }
+
+/// Builds a metadata label with its original text or caller-owned action.
+Widget buildDetailsInformationCell({
+  required ThemeData theme,
+  required String label,
+  required Widget value,
+}) => Column(
+  crossAxisAlignment: CrossAxisAlignment.start,
+  mainAxisSize: MainAxisSize.min,
+  children: <Widget>[
+    Text(
+      label,
+      style: theme.textTheme.titleSmall?.copyWith(
+        color: theme.colorScheme.onSurface,
+        fontWeight: FontWeight.w700,
+      ),
+    ),
+    const SizedBox(height: 4),
+    value,
+  ],
+);
+
+/// Renders plain metadata in two lines, unless the caller keeps the whole value.
+Widget buildDetailsInformationValue({
+  required ThemeData theme,
+  required String value,
+  required bool wrapValue,
+}) => Text(
+  value,
+  maxLines: wrapValue ? null : 2,
+  overflow: wrapValue ? TextOverflow.visible : TextOverflow.ellipsis,
+  style: theme.textTheme.bodyMedium?.copyWith(
+    color: theme.colorScheme.onSurfaceVariant,
+    height: 1.25,
+  ),
+);

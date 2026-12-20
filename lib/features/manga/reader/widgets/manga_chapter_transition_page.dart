@@ -2,6 +2,9 @@
 // See docs/third_party/MANGAYOMI_READER_NOTICE.md.
 import 'package:flutter/material.dart';
 
+import '../../../../core/utils/media_display_labels.dart';
+import '../../../../core/utils/localized_text.dart';
+
 import '../../../../core/domain/entity/manga.dart';
 import '../manga_reader_settings.dart';
 
@@ -55,7 +58,11 @@ class MangaReaderChapterDivider extends StatelessWidget {
                       child: Padding(
                         padding: const EdgeInsets.symmetric(horizontal: 12),
                         child: Text(
-                          'تم إكمال الفصل',
+                          appText(
+                            context,
+                            english: 'Chapter finished',
+                            arabic: 'تم إكمال الفصل',
+                          ),
                           textAlign: TextAlign.center,
                           style: theme.textTheme.bodySmall?.copyWith(
                             color: theme.colorScheme.onSurfaceVariant,
@@ -68,7 +75,7 @@ class MangaReaderChapterDivider extends StatelessWidget {
                 ),
                 const SizedBox(height: 8),
                 Text(
-                  currentChapter.displayName,
+                  localizedChapterLabel(context, currentChapter),
                   maxLines: capName ? 2 : null,
                   overflow: capName ? TextOverflow.ellipsis : TextOverflow.clip,
                   textAlign: TextAlign.center,
@@ -102,7 +109,12 @@ class MangaReaderChapterDivider extends StatelessWidget {
                     )
                 else
                   Text(
-                    'لا يوجد فصل تالٍ — أنهيت قراءة $mangaName',
+                    appText(
+                      context,
+                      english:
+                          'There’s no next chapter. You’ve finished $mangaName.',
+                      arabic: 'لا يوجد فصل تالٍ — أنهيت قراءة $mangaName',
+                    ),
                     textAlign: TextAlign.center,
                     style: theme.textTheme.bodyMedium,
                   ),
@@ -147,13 +159,23 @@ class _ChapterHandoffCardState extends State<_ChapterHandoffCard> {
       final status = Semantics(
         container: true,
         liveRegion: true,
-        label: 'جارٍ تحميل الفصل التالي: ${chapter.displayName}',
+        label: appText(
+          context,
+          english:
+              'Loading the next chapter: ${localizedChapterLabel(context, chapter)}',
+          arabic:
+              'جارٍ تحميل الفصل التالي: ${localizedChapterLabel(context, chapter)}',
+        ),
         child: ExcludeSemantics(
           child: _ChapterCard(
             chapter: chapter,
             primary: true,
             compact: true,
-            title: 'جارٍ تحميل الفصل التالي',
+            title: appText(
+              context,
+              english: 'Loading the next chapter',
+              arabic: 'جارٍ تحميل الفصل التالي',
+            ),
           ),
         ),
       );
@@ -181,9 +203,21 @@ class _ChapterHandoffCardState extends State<_ChapterHandoffCard> {
       compact: true,
       onContinue: onContinue,
       focusNode: focus,
-      title: failed ? 'تعذر التحميل. إعادة المحاولة' : null,
+      title: failed
+          ? appText(
+              context,
+              english: 'Could not load. Retry',
+              arabic: 'تعذر التحميل. إعادة المحاولة',
+            )
+          : null,
       actionLabel: failed
-          ? 'إعادة محاولة تحميل الفصل التالي: ${chapter.displayName}'
+          ? appText(
+              context,
+              english:
+                  'Retry loading the next chapter: ${localizedChapterLabel(context, chapter)}',
+              arabic:
+                  'إعادة محاولة تحميل الفصل التالي: ${localizedChapterLabel(context, chapter)}',
+            )
           : null,
     );
   }
@@ -223,7 +257,11 @@ class MangaReaderChapterTransitionPage extends StatelessWidget {
                   primary: true,
                   onContinue: onContinue,
                   title: readerMode.isVertical && onContinue != null
-                      ? 'متابعة إلى الفصل التالي'
+                      ? appText(
+                          context,
+                          english: 'Continue to next chapter',
+                          arabic: 'متابعة إلى الفصل التالي',
+                        )
                       : null,
                 );
           final arrow = Icon(
@@ -255,7 +293,11 @@ class MangaReaderChapterTransitionPage extends StatelessWidget {
                     Semantics(
                       header: true,
                       child: Text(
-                        'نهاية الفصل',
+                        appText(
+                          context,
+                          english: 'End of chapter',
+                          arabic: 'نهاية الفصل',
+                        ),
                         textAlign: TextAlign.center,
                         style: theme.textTheme.headlineSmall?.copyWith(
                           fontWeight: FontWeight.bold,
@@ -310,13 +352,24 @@ class MangaReaderChapterTransitionPage extends StatelessWidget {
         const Icon(Icons.last_page, size: 24),
         const SizedBox(height: 6),
         Text(
-          'لا يوجد فصل تالٍ',
+          appText(
+            context,
+            english: 'No next chapter',
+            arabic: 'لا يوجد فصل تالٍ',
+          ),
           textAlign: TextAlign.center,
           style: Theme.of(context).textTheme.titleMedium
               ?.copyWith(fontWeight: FontWeight.w600),
         ),
         const SizedBox(height: 4),
-        Text('أنهيت قراءة $mangaName', textAlign: TextAlign.center),
+        Text(
+          appText(
+            context,
+            english: 'You’ve finished $mangaName',
+            arabic: 'أنهيت قراءة $mangaName',
+          ),
+          textAlign: TextAlign.center,
+        ),
       ],
     ),
   );
@@ -354,7 +407,18 @@ class _ChapterCard extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         children: [
           Text(
-            title ?? (primary ? 'الفصل التالي' : 'تم إكمال الفصل'),
+            title ??
+                (primary
+                    ? appText(
+                        context,
+                        english: 'Next chapter',
+                        arabic: 'الفصل التالي',
+                      )
+                    : appText(
+                        context,
+                        english: 'Chapter finished',
+                        arabic: 'تم إكمال الفصل',
+                      )),
             textAlign: TextAlign.center,
             style:
                 (compact
@@ -364,7 +428,7 @@ class _ChapterCard extends StatelessWidget {
           ),
           SizedBox(height: compact ? 4 : 6),
           Text(
-            chapter.displayName,
+            localizedChapterLabel(context, chapter),
             maxLines: capName ? 2 : null,
             overflow: capName ? TextOverflow.ellipsis : TextOverflow.clip,
             textAlign: TextAlign.center,
@@ -393,7 +457,13 @@ class _ChapterCard extends StatelessWidget {
               button: true,
               label:
                   actionLabel ??
-                  'متابعة إلى الفصل التالي: ${chapter.displayName}',
+                  appText(
+                    context,
+                    english:
+                        'Continue to next chapter: ${localizedChapterLabel(context, chapter)}',
+                    arabic:
+                        'متابعة إلى الفصل التالي: ${localizedChapterLabel(context, chapter)}',
+                  ),
               child: InkWell(
                 key: const ValueKey('manga-reader-next-chapter-transition'),
                 onTap: onContinue,

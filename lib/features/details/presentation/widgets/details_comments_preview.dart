@@ -24,7 +24,10 @@ import '../../../../core/utils/responsive_breakpoints.dart';
 import '../../../comments/presentation/anime3rb_comments_screen.dart';
 import '../../../comments/presentation/animewitcher_comments_screen.dart';
 import '../../../comments/presentation/animewitcher_replies_screen.dart';
+import '../../../comments/presentation/widgets/comment_list_skeleton.dart';
 import '../../../home/presentation/widgets/home_section_header.dart';
+
+import 'details_section_visibility.dart';
 
 const Key kDetailsCommentsPreviewKey = Key('details-comments-preview');
 
@@ -136,19 +139,12 @@ class _DetailsCommentsPreviewState
     if (object is! RenderBox || !object.hasSize || !object.attached) {
       return false;
     }
-    // Match the similar-anime section, including sliver scroll offsets.
-    final viewport = RenderAbstractViewport.maybeOf(object);
-    final position = _watchedPosition;
-    if (viewport != null &&
-        position != null &&
-        position.hasPixels &&
-        position.hasContentDimensions) {
-      final leading = viewport.getOffsetToReveal(object, 0).offset;
-      final trailing = leading + object.size.height;
-      final viewStart = position.pixels;
-      final viewEnd = viewStart + position.viewportDimension;
-      return leading < viewEnd && trailing > viewStart;
-    }
+    final inScrollViewport = detailsSectionIntersectsScrollViewport(
+      object,
+      viewport: RenderAbstractViewport.maybeOf(object),
+      position: _watchedPosition,
+    );
+    if (inScrollViewport != null) return inScrollViewport;
     final section = object.localToGlobal(Offset.zero) & object.size;
     return !section.isEmpty &&
         section.overlaps(Offset.zero & MediaQuery.sizeOf(context));
@@ -198,7 +194,7 @@ class _DetailsCommentsPreviewState
   bool _accepts(int generation) => mounted && _requestGeneration == generation;
 
   void _retry() {
-    // The failed frame can receive two taps before the spinner is painted.
+    // The failed frame can receive two taps before the skeleton is painted.
     if (!_active || !_loadFailed || _loading) return;
     unawaited(_load());
   }
@@ -380,12 +376,11 @@ class _DetailsCommentsPreviewState
     } else if (_reviews.isNotEmpty) {
       notice = null;
     } else if (_loading) {
-      notice = const Padding(
-        padding: EdgeInsets.symmetric(vertical: 24),
-        child: Center(
-          child: CircularProgressIndicator(
-            semanticsLabel: 'جارٍ تحميل المراجعات',
-          ),
+      notice = CommentListSkeleton.reviewPreview(
+        loadingLabel: appText(
+          context,
+          english: 'Loading reviews',
+          arabic: 'جارٍ تحميل المراجعات',
         ),
       );
     } else if (_loadFailed) {
@@ -415,21 +410,29 @@ class _DetailsCommentsPreviewState
       _loadFailed,
       _loadMoreFailed,
     )) {
-      (true, _, _) => const Padding(
-        padding: EdgeInsets.symmetric(vertical: 16),
-        child: Center(
-          child: CircularProgressIndicator(
-            semanticsLabel: 'جارٍ تحميل المزيد من المراجعات',
-          ),
+      (true, _, _) => CommentListSkeleton.reviewPreview(
+        footer: true,
+        loadingLabel: appText(
+          context,
+          english: 'Loading more reviews',
+          arabic: 'جارٍ تحميل المزيد من المراجعات',
         ),
       ),
       (_, true, _) => _PreviewNotice(
-        text: 'تعذر تحديث المراجعات',
+        text: appText(
+          context,
+          english: 'Could not refresh reviews',
+          arabic: 'تعذر تحديث المراجعات',
+        ),
         onTap: _retry,
         retry: true,
       ),
       (_, _, true) => _PreviewNotice(
-        text: 'تعذر تحميل المزيد من المراجعات',
+        text: appText(
+          context,
+          english: 'Could not load more reviews',
+          arabic: 'تعذر تحميل المزيد من المراجعات',
+        ),
         onTap: _loadMore,
         retry: true,
       ),
@@ -437,7 +440,9 @@ class _DetailsCommentsPreviewState
       _ when _hasMore => Center(
         child: TextButton(
           onPressed: _loadMore,
-          child: const Text('عرض المزيد'),
+          child: Text(
+            appText(context, english: 'Show more', arabic: 'عرض المزيد'),
+          ),
         ),
       ),
       _ => null,
@@ -503,7 +508,10 @@ class _CommentRow extends StatelessWidget {
           child: LayoutBuilder(
             builder: (context, constraints) {
               final scaled = MediaQuery.textScalerOf(context).scale(14);
-              final stack = constraints.maxWidth < 250 * scaled / 14;
+              final stack = stackReviewPreviewTallies(
+                constraints.maxWidth,
+                scaled,
+              );
               final tallies = Wrap(
                 spacing: 14,
                 runSpacing: 4,
@@ -512,7 +520,11 @@ class _CommentRow extends StatelessWidget {
                   _CommentTally(
                     icon: Icons.favorite_rounded,
                     count: comment.likes,
-                    label: 'الإعجابات',
+                    label: appText(
+                      context,
+                      english: 'Likes',
+                      arabic: 'الإعجابات',
+                    ),
                   ),
                   _CommentTally(
                     icon: Icons.mode_comment_outlined,
@@ -637,7 +649,13 @@ class _PreviewNotice extends StatelessWidget {
                   Text(text, style: TextStyle(color: colors.onSurfaceVariant)),
                   TextButton(
                     onPressed: onTap,
-                    child: const Text('إعادة المحاولة'),
+                    child: Text(
+                      appText(
+                        context,
+                        english: 'Retry',
+                        arabic: 'إعادة المحاولة',
+                      ),
+                    ),
                   ),
                 ],
               ),

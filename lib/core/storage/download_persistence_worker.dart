@@ -11,6 +11,7 @@ import 'package:path_provider/path_provider.dart';
 
 import '../services/download_parallel.dart';
 import '../services/download_v2/download_v2_models.dart';
+import 'application_support.dart';
 import 'download_persistence_io.dart';
 
 /// Exclusive owner of the download boxes and downloader JSON files.
@@ -49,7 +50,7 @@ final class DownloadPersistenceWorker {
   static const maxChildCheckpointCleanupBatch = 32;
 
   static Future<DownloadPersistenceWorker> application() async {
-    final support = await getApplicationSupportDirectory();
+    final support = await localApplicationSupport();
     final documents = await getApplicationDocumentsDirectory();
     return DownloadPersistenceWorker.forDirectory(
       support.path,

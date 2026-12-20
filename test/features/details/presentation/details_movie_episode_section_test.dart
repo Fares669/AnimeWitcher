@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:animewitcher/core/providers/episode_sort_provider.dart';
+import 'package:animewitcher/core/router/app_router.dart';
 import 'package:animewitcher/core/storage/episode_watch_repository.dart';
 import 'package:animewitcher/core/theme/app_theme.dart';
 import 'package:animewitcher/features/details/presentation/downloaded_file_provider.dart';
@@ -59,10 +60,44 @@ import 'package:animewitcher/features/news/presentation/news_list_screen.dart';
 import 'package:animewitcher/shared/widgets/app_back_button.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
+import 'package:hive_flutter/hive_flutter.dart';
 
 import '../../../support/retained_row_slide.dart';
 import '../../../support/arabic_surface_capture.dart';
 import '../../../support/memory_storage_service.dart';
+import '../../../support/settle_loading_layout.dart';
+
+EpisodeViewMode _episodeView(WidgetTester tester) =>
+    ProviderScope.containerOf(
+      tester.element(find.byType(EpisodeViewModeToggle)),
+    ).read(episodeViewModeProvider);
+
+final class _DiskLayoutStorage extends _Storage {
+  _DiskLayoutStorage(this.box, this.ioZone);
+
+  final Box<String> box;
+  final Zone ioZone;
+  Future<void>? lastLayoutWrite;
+
+  @override
+  String? getString(String key) => key == EpisodeViewModeNotifier.storageKey
+      ? box.get(key)
+      : super.getString(key);
+
+  @override
+  Future<void> setString(String key, String? value) {
+    if (key != EpisodeViewModeNotifier.storageKey) {
+      return super.setString(key, value);
+    }
+    // Hive uses real file IO, not the widget test's simulated event loop.
+    final write = ioZone.run<Future<void>>(
+      () => value == null ? box.delete(key) : box.put(key, value),
+    );
+    lastLayoutWrite = write;
+    return write;
+  }
+}
 
 final class _Storage extends MemoryStorageService {
   int playPosition = 0;
@@ -291,6 +326,10 @@ final class _ProjectionDetails extends _ReadyDetailsController {
     episodes: AsyncData(episodes),
     seasonMap: {1: episodes},
   );
+
+  void publishArtwork(MultimediaItem item) {
+    state = state.copyWith(item: item, details: AsyncData(item));
+  }
 }
 
 final class _PendingEpisodeDetails extends _ReadyDetailsController {
@@ -312,6 +351,38 @@ final class _PendingEpisodeDetails extends _ReadyDetailsController {
       episodes: AsyncData(episodes),
       seasonMap: {1: episodes},
     );
+  }
+}
+
+final class _ListTrackDetails extends _PendingEpisodeDetails {
+  _ListTrackDetails(super.item);
+
+  final plays = <Episode?>[];
+
+  @override
+  Future<void> handlePlayPress(
+    BuildContext context,
+    MultimediaItem details, {
+    Episode? specificEpisode,
+    String? overrideUrl,
+  }) async {
+    plays.add(specificEpisode);
+  }
+}
+
+final class _ListTrackDownloads extends DownloadLauncher {
+  _ListTrackDownloads(super.ref);
+
+  final launches = <(MultimediaItem, String?, Episode?)>[];
+
+  @override
+  Future<void> launch(
+    BuildContext context,
+    MultimediaItem item, {
+    String? episodeUrl,
+    Episode? episode,
+  }) async {
+    launches.add((item, episodeUrl, episode));
   }
 }
 
@@ -380,21 +451,37 @@ Finder _projectionScrollView() => find
     )
     .first;
 
-Future<void> _positionProjection(WidgetTester tester, Finder target) async {
+Future<void> _positionProjection(
+  WidgetTester tester,
+  Finder target, {
+  bool pending = false,
+}) async {
   expect(target, findsOneWidget);
   if (target.hitTestable().evaluate().isEmpty) {
     // The actual Details chrome floats above the scroll view. Aligning at
     // zero puts the control behind it instead of making it tappable.
     await Scrollable.ensureVisible(tester.element(target), alignment: 0.35);
-    await tester.pumpAndSettle();
+    if (pending) {
+      await settleLoadingLayout(tester);
+    } else {
+      await tester.pumpAndSettle();
+    }
   }
   expect(target.hitTestable(), findsOneWidget);
 }
 
-Future<void> _tapProjection(WidgetTester tester, Finder button) async {
-  await _positionProjection(tester, button);
+Future<void> _tapProjection(
+  WidgetTester tester,
+  Finder button, {
+  bool pending = false,
+}) async {
+  await _positionProjection(tester, button, pending: pending);
   await tester.tap(button.hitTestable());
-  await tester.pumpAndSettle();
+  if (pending) {
+    await settleLoadingLayout(tester);
+  } else {
+    await tester.pumpAndSettle();
+  }
 }
 
 final class _StableProgressDetails extends _ReadyDetailsController {
@@ -680,15 +767,21 @@ void main() {
   Directory? episodeArtworkCache;
   tearDownAll(() => episodeArtworkCache?.deleteSync(recursive: true));
 
-  for (final wide in [false, true]) {
-    testWidgets('episode loading rows on ${wide ? 'desktop' : 'phone'}', (
-      tester,
-    ) async {
-      tester.view.physicalSize = wide
-          ? const Size(1120, 960)
-          : const Size(430, 860);
+  for (final (surface, size, locale) in const [
+    ('phone', Size(430, 860), Locale('ar')),
+    ('compact Arabic phone', Size(360, 800), Locale('ar')),
+    ('compact English phone', Size(360, 800), Locale('en')),
+    ('desktop', Size(1120, 960), Locale('ar')),
+  ]) {
+    testWidgets('episode loading rows on $surface', (tester) async {
+      final wide = surface == 'desktop';
+      final phoneReference = surface == 'phone';
+      final english = locale.languageCode == 'en';
+      tester.view.physicalSize = size;
       tester.view.devicePixelRatio = 1;
+      tester.platformDispatcher.textScaleFactorTestValue = 1.0;
       addTearDown(tester.view.reset);
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
       final cache = episodeArtworkCache ??= Directory.systemTemp.createTempSync(
         'episode-loading-artwork-',
       );
@@ -758,7 +851,7 @@ void main() {
             downloadedFilesProvider.overrideWith(_ProjectionFiles.new),
           ],
           child: MaterialApp(
-            locale: const Locale('ar'),
+            locale: locale,
             localizationsDelegates: AppLocalizations.localizationsDelegates,
             supportedLocales: AppLocalizations.supportedLocales,
             theme: AppTheme.createPaletteTheme(AppTheme.oceanPalette)
@@ -781,19 +874,24 @@ void main() {
       await tester.pump(const Duration(milliseconds: 400));
       expect(controller.requests, 1);
       final filters = find.byType(EpisodeBrowseBar);
+      final all = _projectionKey('episode-filter-all');
       final unwatched = _projectionKey('episode-filter-unwatched');
+      final downloaded = _projectionKey('episode-filter-downloaded');
+      List<double> filterRows() => [
+        for (final finder in [all, unwatched, downloaded])
+          tester.getCenter(finder).dy,
+      ];
       final sort = _projectionKey('episode-sort-toggle');
-      final search = find.byTooltip('ابحث عن حلقة');
+      final search = find.byTooltip(
+        english ? 'Find an episode' : 'ابحث عن حلقة',
+      );
       expect(filters, findsOneWidget);
       expect(search.hitTestable(), findsOneWidget);
       expect(unwatched.hitTestable(), findsOneWidget);
-      expect(
-        _projectionKey('episode-filter-downloaded').hitTestable(),
-        findsOneWidget,
-      );
+      expect(downloaded.hitTestable(), findsOneWidget);
       expect(sort.hitTestable(), findsOneWidget);
+      final closedRows = filterRows();
       expect(_projectionKey('episode-range-menu'), findsNothing);
-      final surface = wide ? 'desktop' : 'phone';
       await captureArabicSurface(tester, boundary, 'episode-loading-$surface');
       final rows = _projectionKey('details-episode-loading-rows');
       expect(find.text('يتم تحميل الحلقات…'), findsNothing);
@@ -828,18 +926,32 @@ void main() {
         findsNothing,
       );
 
-      await _tapProjection(tester, unwatched);
+      await _tapProjection(tester, unwatched, pending: true);
       expect(tester.widget<FilterChip>(unwatched).selected, isTrue);
-      await _tapProjection(tester, sort);
-      await _tapProjection(tester, search);
+      await _tapProjection(tester, sort, pending: true);
+      // The focused caret may tick alongside the pending skeleton. Advance
+      // the finite search reveal explicitly rather than settling either loop.
+      await _positionProjection(tester, search, pending: true);
+      await tester.tap(search.hitTestable());
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
       final field = find.byType(TextField);
       final searchState = tester.state(find.byType(EpisodeSearchButton));
       final focus = tester.widget<TextField>(field).focusNode;
       await tester.enterText(field, '١');
-      await tester.pumpAndSettle();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 250));
       expect(focus!.hasFocus, isTrue);
       expect(rows, findsOneWidget);
-      if (!wide) {
+      for (final control in [all, unwatched, downloaded, sort]) {
+        expect(control.hitTestable(), findsOneWidget);
+      }
+      final editing = tester.widget<TextField>(field).controller!;
+      final pendingValue = editing.value;
+      final pendingRows = filterRows();
+      final pendingToolbar = tester.getRect(filters);
+      final pendingListTop = tester.getTopLeft(placeholders.first).dy;
+      if (phoneReference) {
         await captureArabicSurface(
           tester,
           boundary,
@@ -871,13 +983,27 @@ void main() {
       await tester.pumpAndSettle();
       expect(rows, findsNothing);
       expect(tester.state(find.byType(EpisodeSearchButton)), same(searchState));
-      expect(tester.widget<TextField>(field).controller!.text, '١');
+      expect(tester.widget<TextField>(field).controller, same(editing));
+      expect(editing.value, pendingValue);
+      expect(editing.text, '١');
       expect(tester.widget<TextField>(field).focusNode, same(focus));
       expect(focus.hasFocus, isTrue);
       expect(tester.widget<FilterChip>(unwatched).selected, isTrue);
       expect(_shownProjection(tester), [11, 1]);
-      await _tapProjection(tester, find.byTooltip('مسح'));
-      expect(find.byTooltip('ابحث عن حلقة'), findsOneWidget);
+      final readyRows = filterRows();
+      final readyToolbar = tester.getRect(filters);
+      final readyListTop = tester
+          .getTopLeft(find.byKey(ValueKey(newer.url)))
+          .dy;
+      if (phoneReference) {
+        await captureArabicSurface(
+          tester,
+          boundary,
+          'episodes-ready-search-phone',
+        );
+      }
+      await _tapProjection(tester, find.byTooltip(english ? 'Clear' : 'مسح'));
+      expect(search, findsOneWidget);
       expect(_shownProjection(tester), [11, 2, 1]);
       final first = find.byKey(ValueKey(newer.url));
       await _positionProjection(tester, first);
@@ -888,6 +1014,25 @@ void main() {
         lessThan(45),
       );
       await captureArabicSurface(tester, boundary, 'episodes-ready-$surface');
+      expect(downloaded.hitTestable(), findsOneWidget);
+      expect(controller.requests, 1);
+      if (phoneReference) {
+        debugPrint(
+          'C25 phone filters: closed=$closedRows pending=$pendingRows '
+          'ready=$readyRows; first card y=$pendingListTop->$readyListTop',
+        );
+        expect(closedRows.last, closeTo(closedRows.first, 1));
+        for (final y in pendingRows.skip(1)) {
+          expect(
+            y,
+            closeTo(pendingRows.first, 1),
+            reason: 'Opening Search must not split the three filter chips.',
+          );
+        }
+        expect(readyRows, pendingRows);
+        expect(readyToolbar, pendingToolbar);
+        expect(readyListTop, closeTo(pendingListTop, 1));
+      }
     });
   }
 
@@ -945,6 +1090,51 @@ void main() {
     await t.pumpAndSettle();
     await _tapProjection(t, _projectionKey('details-episodes-toggle').first);
     return (first: first, second: second, navigation: navKey.currentState!);
+  }
+
+  for (final wide in [false, true]) {
+    testWidgets(
+      '${wide ? 'desktop' : 'phone'} episode cards receive newer Details artwork',
+      (tester) async {
+        final mount = await prepareNestedDetails(tester, wide: wide);
+        final item = mount.first;
+        final before = tester.widget<EpisodeCard>(
+          find.byType(EpisodeCard).first,
+        );
+        final card = find.byWidgetPredicate(
+          (widget) => widget is EpisodeCard && widget.episode == before.episode,
+        );
+        expect(before.parentItem.bannerUrl ?? '', isEmpty);
+        const bannerUrl = 'https://example.test/episodes-new-banner.jpg';
+        final updated = item.copyWith(bannerUrl: bannerUrl);
+        expect(updated, item, reason: 'Artwork is not part of item equality');
+
+        final container = ProviderScope.containerOf(
+          tester.element(find.byType(DetailsScreen)),
+          listen: false,
+        );
+        final controller = container.read(
+          detailsControllerProvider(item.url).notifier,
+        ) as _ProjectionDetails;
+        controller.publishArtwork(updated);
+        await tester.pumpAndSettle();
+
+        expect(tester.widget<EpisodeCard>(card).episode, same(before.episode));
+        expect(
+          tester.widget<EpisodeCard>(card).parentItem.bannerUrl,
+          bannerUrl,
+        );
+        final thumbnail = find.descendant(
+          of: card,
+          matching: find.byType(CachedNetworkImage),
+        );
+        expect(
+          tester.widget<CachedNetworkImage>(thumbnail).imageUrl,
+          bannerUrl,
+        );
+        expect(tester.takeException(), isNull);
+      },
+    );
   }
 
   Future<void> coverDetails(
@@ -1624,7 +1814,6 @@ void main() {
       addTearDown(() => tester.binding.setSurfaceSize(null));
       addTearDown(resetEpisodeBrowse);
       addTearDown(() => episodeSearchQuery.value = '');
-      addTearDown(() => episodeViewMode.value = EpisodeViewMode.list);
       const count = 1600;
       final catalog = [
         for (var i = 1; i <= count; i++)
@@ -1804,7 +1993,6 @@ void main() {
     addTearDown(() => tester.binding.setSurfaceSize(null));
     addTearDown(resetEpisodeBrowse);
     addTearDown(() => episodeSearchQuery.value = '');
-    addTearDown(() => episodeViewMode.value = EpisodeViewMode.list);
     episodeSearchQuery.value = '١٢';
     const count = 1600;
     final item = MultimediaItem(
@@ -1899,10 +2087,8 @@ void main() {
       addTearDown(() => tester.binding.setSurfaceSize(null));
       addTearDown(resetEpisodeBrowse);
       addTearDown(() => episodeSearchQuery.value = '');
-      addTearDown(() => episodeViewMode.value = EpisodeViewMode.list);
       resetEpisodeBrowse();
       episodeSearchQuery.value = '';
-      episodeViewMode.value = EpisodeViewMode.list;
 
       final item = _projectionItem();
       final target = item.episodes!.first;
@@ -2045,7 +2231,6 @@ void main() {
       addTearDown(() => tester.binding.setSurfaceSize(null));
       addTearDown(resetEpisodeBrowse);
       addTearDown(() => episodeSearchQuery.value = '');
-      addTearDown(() => episodeViewMode.value = EpisodeViewMode.list);
       episodeRangeIndex.value = 0;
       episodeSearchQuery.value = '1';
       const count = 1600;
@@ -2338,7 +2523,6 @@ void main() {
         tester.view.devicePixelRatio = 1;
         addTearDown(tester.view.reset);
         addTearDown(resetEpisodeBrowse);
-        addTearDown(() => episodeViewMode.value = EpisodeViewMode.list);
         final item = _projectionItem();
         final downloads = _ProjectionDownloads();
         final foreign = item.copyWith(
@@ -2645,7 +2829,6 @@ void main() {
         tester.view.devicePixelRatio = 1;
         addTearDown(tester.view.reset);
         addTearDown(resetEpisodeBrowse);
-        addTearDown(() => episodeViewMode.value = EpisodeViewMode.list);
         addTearDown(() => episodeSearchQuery.value = '');
 
         final item = _projectionItem();
@@ -2752,7 +2935,7 @@ void main() {
             tester,
             find.byIcon(Icons.grid_view_rounded).last,
           );
-          expect(episodeViewMode.value, EpisodeViewMode.grid);
+          expect(_episodeView(tester), EpisodeViewMode.grid);
           expect(_shownProjection(tester), [104, 103, 102, 101, 100, 10]);
           await tester.enterText(find.byType(TextField).last, 'cAfÉ');
           await tester.pumpAndSettle();
@@ -2836,7 +3019,6 @@ void main() {
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
       addTearDown(resetEpisodeBrowse);
-      addTearDown(() => episodeViewMode.value = EpisodeViewMode.list);
       addTearDown(() => episodeSearchQuery.value = '');
 
       final item = MultimediaItem(
@@ -3031,9 +3213,6 @@ void main() {
       tester.view.physicalSize = const Size(1920, 1080);
       tester.view.devicePixelRatio = 1.25;
       addTearDown(tester.view.reset);
-      final previousMode = episodeViewMode.value;
-      episodeViewMode.value = EpisodeViewMode.rail;
-      addTearDown(() => episodeViewMode.value = previousMode);
       final previousQuality = highQualityArtwork.value;
       highQualityArtwork.value = true;
       addTearDown(() => highQualityArtwork.value = previousQuality);
@@ -3050,7 +3229,8 @@ void main() {
         provider: animeWitcherNativeProviderId,
         episodes: [episode],
       );
-      final storage = _Storage();
+      final storage = _Storage()
+        ..settings[EpisodeViewModeNotifier.storageKey] = EpisodeViewMode.rail.name;
       final container = ProviderContainer(
         overrides: [
           storageServiceProvider.overrideWithValue(storage),
@@ -3337,6 +3517,7 @@ void main() {
         ],
         child: MaterialApp(
           navigatorObservers: [observer],
+          locale: const Locale('ar'),
           localizationsDelegates: AppLocalizations.localizationsDelegates,
           supportedLocales: AppLocalizations.supportedLocales,
           home: Scaffold(
@@ -3654,14 +3835,422 @@ void main() {
   });
 
   testWidgets(
+    'each desktop episode layout survives reopening a real Hive settings box',
+    (tester) async {
+      final tablet =
+          defaultTargetPlatform == TargetPlatform.iOS ||
+          defaultTargetPlatform == TargetPlatform.android;
+      tester.view
+        ..physicalSize = tablet ? const Size(1180, 820) : const Size(1360, 960)
+        ..devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      addTearDown(resetEpisodeBrowse);
+      addTearDown(() => episodeSearchQuery.value = '');
+      final dir = (await tester.runAsync(
+        () => Directory.systemTemp.createTemp('aw-episode-view-mode-'),
+      ))!;
+      const boxName = 'desktop_episode_view_restart';
+      addTearDown(() async {
+        if (Hive.isBoxOpen(boxName)) await Hive.box<String>(boxName).close();
+        await dir.delete(recursive: true);
+      });
+
+      final item = MultimediaItem(
+        title: 'رحلة إلى البحر',
+        url: 'https://example.test/episodes-layout-restart',
+        posterUrl: '',
+        contentType: MultimediaContentType.anime,
+      );
+      final episodes = [
+        for (var n = 1; n <= 6; n++)
+          Episode(name: 'الحلقة $n', url: 'episodes|restart$n', episode: n),
+      ];
+      final view = find.byType(EpisodeViewModeToggle);
+
+      void expectGeometry(Finder rows, EpisodeViewMode mode) {
+        expect(rows.evaluate().length, greaterThan(1));
+        final first = tester.getRect(rows.first);
+        final second = tester.getRect(rows.at(1));
+        if (mode == EpisodeViewMode.list) {
+          expect(second.top, greaterThan(first.bottom));
+        } else {
+          expect(second.top, closeTo(first.top, .01));
+          expect(second.left, lessThan(first.left));
+        }
+        if (mode == EpisodeViewMode.rail) expect(first.width, closeTo(300, .01));
+        if (mode == EpisodeViewMode.grid) {
+          expect(first.width, isNot(closeTo(300, .01)));
+        }
+      }
+
+      for (final (mode, next) in [
+        (EpisodeViewMode.list, EpisodeViewMode.grid),
+        (EpisodeViewMode.grid, EpisodeViewMode.rail),
+        (EpisodeViewMode.rail, EpisodeViewMode.list),
+        (EpisodeViewMode.list, null),
+      ]) {
+        final (box, ioZone) = (await tester.runAsync(() async {
+          final box = await Hive.openBox<String>(
+            boxName,
+            path: dir.path,
+          ).timeout(const Duration(seconds: 5));
+          return (box, Zone.current);
+        }))!;
+        final storage = _DiskLayoutStorage(box, ioZone);
+        final controller = _PendingEpisodeDetails(item);
+        final container = ProviderContainer(
+          overrides: [
+            storageServiceProvider.overrideWithValue(storage),
+            detailsControllerProvider(item.url).overrideWith(() => controller),
+            libraryProvider.overrideWith(_EmptyLibrary.new),
+            logicalDownloadStoreV2Provider.overrideWithValue(
+              InMemoryLogicalDownloadStoreV2(),
+            ),
+            downloadsProvider.overrideWith(_EmptyDownloads.new),
+            downloadedFilesProvider.overrideWith(_ProjectionFiles.new),
+          ],
+        );
+        try {
+          await tester.pumpWidget(
+            UncontrolledProviderScope(
+              container: container,
+              child: MaterialApp(
+                locale: const Locale('ar'),
+                localizationsDelegates: AppLocalizations.localizationsDelegates,
+                supportedLocales: AppLocalizations.supportedLocales,
+                theme: AppTheme.createPaletteTheme(AppTheme.oceanPalette),
+                home: DetailsScreen(item: item),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+          final toggle = _projectionKey('details-episodes-toggle');
+          await tester.ensureVisible(toggle);
+          await tester.pumpAndSettle();
+          await tester.tap(toggle);
+          await tester.pump();
+          // Before settling the tab transition or resolving the catalog, the
+          // very first placeholder reads the saved layout from the new store.
+          expect(_episodeView(tester), mode);
+          expectGeometry(find.byType(EpisodeLoadingRow), mode);
+
+          controller.response.complete(episodes);
+          await tester.pumpAndSettle();
+          expectGeometry(find.byType(EpisodeCard), mode);
+          expect(controller.requests, 1);
+
+          if (next != null) {
+            final icon = switch (next) {
+              EpisodeViewMode.list => Icons.view_list_rounded,
+              EpisodeViewMode.rail => Icons.view_carousel_rounded,
+              EpisodeViewMode.grid => Icons.grid_view_rounded,
+            };
+            await _tapProjection(
+              tester,
+              find.descendant(of: view, matching: find.byIcon(icon)),
+            );
+            expect(_episodeView(tester), next);
+            await tester.runAsync(
+              () => storage.lastLayoutWrite!.timeout(const Duration(seconds: 5)),
+            );
+            expect(box.get(EpisodeViewModeNotifier.storageKey), next.name);
+          }
+          expect(tester.takeException(), isNull);
+        } finally {
+          await tester.pumpWidget(const SizedBox.shrink());
+          container.dispose();
+          await tester.runAsync(
+            () => box.close().timeout(const Duration(seconds: 5)),
+          );
+        }
+      }
+    },
+    variant: const TargetPlatformVariant({
+      TargetPlatform.windows,
+      TargetPlatform.macOS,
+      TargetPlatform.linux,
+      TargetPlatform.iOS,
+      TargetPlatform.android,
+    }),
+  );
+
+  for (final (width, language) in [
+    (1120.0, 'ar'),
+    (1360.0, 'ar'),
+    (1360.0, 'en'),
+  ]) {
+    testWidgets('wide Details List groups episode actions ($width $language)', (
+      tester,
+    ) async {
+      tester.view.physicalSize = Size(width, 960);
+      tester.view.devicePixelRatio = 1;
+      tester.platformDispatcher.textScaleFactorTestValue = 1;
+      addTearDown(tester.view.reset);
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      final cache = episodeArtworkCache ??= Directory.systemTemp.createTempSync(
+        'episode-loading-artwork-',
+      );
+      const paths = MethodChannel('plugins.flutter.io/path_provider');
+      const secure = MethodChannel(
+        'plugins.it_nomads.com/flutter_secure_storage',
+      );
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(paths, (_) async => cache.path);
+      messenger.setMockMethodCallHandler(secure, (_) async => null);
+      addTearDown(() {
+        messenger.setMockMethodCallHandler(paths, null);
+        messenger.setMockMethodCallHandler(secure, null);
+      });
+      await tester.runAsync(loadArabicSurfaceFonts);
+
+      // Real episode artwork from a bundled sample; no fixture makes a remote
+      // image request or downloads video bytes.
+      const banner = 'https://example.test/episode-list-track.jpg';
+      final image = (await tester.runAsync(() async {
+        final bytes = await rootBundle.load('assets/images/anime4k_sample.jpg');
+        final codec = await ui.instantiateImageCodec(
+          bytes.buffer.asUint8List(),
+        );
+        try {
+          return (await codec.getNextFrame()).image;
+        } finally {
+          codec.dispose();
+        }
+      }))!;
+      for (final width in <int?>[null, 192, 576, 1408]) {
+        final key = await ResizeImage.resizeIfNeeded(
+          width,
+          null,
+          const CachedNetworkImageProvider(banner),
+        ).obtainKey(ImageConfiguration.empty);
+        imageCache.putIfAbsent(
+          key,
+          () => OneFrameImageStreamCompleter(
+            SynchronousFuture(ImageInfo(image: image.clone())),
+          ),
+        );
+        addTearDown(() => imageCache.evict(key));
+      }
+      image.dispose();
+      final english = language == 'en';
+      final item = MultimediaItem(
+        title: english ? 'A voyage to the sea' : 'رحلة إلى البحر',
+        url: 'https://example.test/episode-list-track',
+        posterUrl: '',
+        bannerUrl: banner,
+        description: english
+            ? 'A new journey begins.'
+            : 'تبدأ رحلة جديدة إلى البحر.',
+        contentType: MultimediaContentType.anime,
+      );
+      final episodes = [
+        for (final (number, ar, en) in [
+          (1, 'الرحيل', 'Departure'),
+          (2, 'جسر المدينة', 'The city bridge'),
+          (3, 'بعد العاصفة', 'After the storm'),
+        ])
+          Episode(
+            name: english ? en : ar,
+            serverName: 'الحلقة $number',
+            url: 'episode://list-track/$number',
+            season: 1,
+            episode: number,
+          ),
+      ];
+      final controller = _ListTrackDetails(item);
+      late _ListTrackDownloads downloads;
+      final surface = GlobalKey();
+      const entry = ValueKey('open-episode-list-track');
+      final router = GoRouter(
+        routes: [
+          GoRoute(
+            path: '/',
+            builder: (context, _) => Scaffold(
+              body: TextButton(
+                key: entry,
+                onPressed: () => item.openDetails(context),
+                child: Text(item.title),
+              ),
+            ),
+          ),
+          GoRoute(
+            path: '/details',
+            builder: (context, state) =>
+                DetailsRoute($extra: state.extra as DetailsRouteExtra?)
+                    .build(context, state),
+          ),
+        ],
+      );
+      addTearDown(router.dispose);
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            storageServiceProvider.overrideWithValue(_Storage()),
+            detailsControllerProvider(item.url).overrideWith(() => controller),
+            libraryProvider.overrideWith(_EmptyLibrary.new),
+            episodeWatchRepositoryProvider.overrideWithValue(
+              _ProjectionWatch(),
+            ),
+            episodeSortAscendingProvider.overrideWith(_ProjectionSort.new),
+            logicalDownloadStoreV2Provider.overrideWithValue(
+              InMemoryLogicalDownloadStoreV2(),
+            ),
+            downloadsProvider.overrideWith(_EmptyDownloads.new),
+            downloadedFilesProvider.overrideWith(_ProjectionFiles.new),
+            downloadLauncherProvider.overrideWith(
+              (ref) => downloads = _ListTrackDownloads(ref),
+            ),
+          ],
+          child: RepaintBoundary(
+            key: surface,
+            child: MaterialApp.router(
+              routerConfig: router,
+              debugShowCheckedModeBanner: false,
+              locale: Locale(language),
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              theme: AppTheme.createPaletteTheme(AppTheme.oceanPalette)
+                  .copyWith(platform: TargetPlatform.linux),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.byKey(entry));
+      await tester.pumpAndSettle();
+      final details = find.byType(DetailsScreen);
+      expect(details, findsOneWidget);
+      expect(controller.requests, 0);
+      final screen = tester.state(details);
+      final section = _projectionKey('details-episodes-toggle');
+      await Scrollable.ensureVisible(tester.element(section), alignment: .15);
+      await tester.pumpAndSettle();
+      await _tapProjection(tester, section, pending: true);
+      expect(controller.requests, 1);
+      expect(_episodeView(tester), EpisodeViewMode.list);
+
+      final pending = find.byType(EpisodeLoadingRow).first;
+      final shimmer = find.descendant(
+        of: pending,
+        matching: find.byType(ShimmerPlaceholder),
+      );
+      final pendingSurface = tester.getRect(shimmer);
+      final pendingCard = tester.getRect(pending);
+      final rtl =
+          Directionality.of(tester.element(pending)) == TextDirection.rtl;
+      expect(rtl, !english);
+      const actionInset = EpisodeActionChip.defaultSize / 2;
+      final pendingAction = Offset(
+        rtl
+            ? pendingSurface.left + actionInset
+            : pendingSurface.right - actionInset,
+        pendingSurface.top + actionInset,
+      );
+      final shape = tester.widget<ShimmerPlaceholder>(shimmer).shapeBorder;
+      expect(
+        shape.getOuterPath(pendingSurface).contains(pendingAction),
+        isTrue,
+      );
+      expect(find.byType(EpisodeActionChip), findsNothing);
+      final shots = 'desktop-episode-track-${width.toInt()}-$language';
+      await captureArabicSurface(tester, surface, '$shots-skeleton');
+
+      controller.response.complete(episodes);
+      await tester.pumpAndSettle();
+      expect(find.byType(EpisodeLoadingRow), findsNothing);
+      final cards = find.byType(EpisodeCard);
+      expect(cards, findsNWidgets(3));
+      Finder inRow(Finder card, Finder item) =>
+          find.descendant(of: card, matching: item);
+      Finder download(Finder card) => inRow(
+        card,
+        find.byTooltip(english ? 'Download episode' : 'تنزيل الحلقة'),
+      );
+      Finder title(Finder card) {
+        final number = tester.widget<EpisodeCard>(card).episode.episode;
+        return inRow(
+          card,
+          find.text(english ? 'Episode $number' : 'الحلقة $number'),
+        );
+      }
+
+      final firstHit = tester.getRect(download(cards.first));
+      final firstTitle = tester.getRect(title(cards.first));
+      final gap = rtl
+          ? firstTitle.left - firstHit.right
+          : firstHit.left - firstTitle.right;
+      await captureArabicSurface(tester, surface, '$shots-ready');
+      debugPrint(
+        'C38_EPISODE_TRACK $width $language direction=${rtl ? 'rtl' : 'ltr'} '
+        'gap=${gap.toStringAsFixed(1)} title=${firstTitle.center.dx.toStringAsFixed(1)} '
+        'download=${firstHit.center.dx.toStringAsFixed(1)} pending=${pendingAction.dx.toStringAsFixed(1)} '
+        'rowY=${tester.getTopLeft(cards.first).dy.toStringAsFixed(1)}/${pendingCard.top.toStringAsFixed(1)}',
+      );
+      expect(
+        tester.getSize(cards.first).width,
+        closeTo(pendingCard.width, .01),
+      );
+      expect(tester.getTopLeft(cards.first).dy, closeTo(pendingCard.top, .01));
+      expect(firstHit.center.dx, closeTo(pendingAction.dx, .01));
+      expect(firstHit.size, const Size.square(EpisodeActionChip.defaultSize));
+      expect(gap, greaterThan(0));
+
+      await _tapProjection(tester, _projectionKey('episode-sort-toggle'));
+      expect(
+        tester.widget<EpisodeCard>(cards.first).episode,
+        same(episodes.last),
+      );
+      final second = find.byKey(ValueKey(episodes[1].url));
+      await _tapProjection(tester, download(second));
+      final launch = downloads.launches.single;
+      expect(launch.$1.url, item.url);
+      expect(launch.$2, episodes[1].url);
+      expect(launch.$3, same(episodes[1]));
+      expect(controller.plays, isEmpty);
+      final rowFocus = tester
+          .widget<Focus>(
+            inRow(
+              second,
+              find.byWidgetPredicate(
+                (widget) =>
+                    widget is Focus &&
+                    widget.focusNode?.debugLabel == 'ep_body',
+              ),
+            ),
+          )
+          .focusNode!;
+      rowFocus.requestFocus();
+      await tester.pumpAndSettle();
+      await tester.sendKeyEvent(LogicalKeyboardKey.contextMenu);
+      await tester.pumpAndSettle();
+      expect(rowFocus.hasPrimaryFocus, isTrue);
+      expect(downloads.launches.last.$3, same(episodes[1]));
+      expect(controller.plays, isEmpty);
+      final secondBox = tester.getRect(second);
+      final wholeRowPoint = Offset(
+        rtl ? secondBox.left + 12 : secondBox.right - 12,
+        secondBox.center.dy,
+      );
+      await tester.tapAt(wholeRowPoint);
+      await tester.pumpAndSettle();
+      expect(controller.plays.single, same(episodes[1]));
+      expect(downloads.launches, hasLength(2));
+      expect(tester.state(details), same(screen));
+      expect(controller.requests, 1);
+      expect(tester.takeException(), isNull);
+      expect(
+        gap,
+        lessThan(315),
+        reason: 'The title and its action should read as one row.',
+      );
+    }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
+  }
+
+  testWidgets(
     'wide Details keeps loading and loaded cards on matching tracks',
     (tester) async {
       tester.view.physicalSize = const Size(1360, 960);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
-      final previousMode = episodeViewMode.value;
-      episodeViewMode.value = EpisodeViewMode.list;
-      addTearDown(() => episodeViewMode.value = previousMode);
       await tester.runAsync(loadArabicSurfaceFonts);
 
       const boundary = ValueKey('desktop-episode-layout-capture');
@@ -3700,7 +4289,7 @@ void main() {
       await tester.pumpAndSettle();
       final section = _projectionKey('details-episodes-toggle');
       expect(controller.requests, 0);
-      await _tapProjection(tester, section);
+      await _tapProjection(tester, section, pending: true);
 
       final rows = _projectionKey('details-episode-loading-rows');
       final placeholders = find.descendant(
@@ -3717,13 +4306,14 @@ void main() {
         await _tapProjection(
           tester,
           find.descendant(of: view, matching: find.byIcon(icon)),
+          pending: placeholders.evaluate().isNotEmpty,
         );
-        expect(episodeViewMode.value, mode);
+        expect(_episodeView(tester), mode);
       }
 
       // Set a predictable scroll position for all three real RTL captures.
       await Scrollable.ensureVisible(tester.element(section), alignment: 0.15);
-      await tester.pumpAndSettle();
+      await settleLoadingLayout(tester);
       expect(placeholders, findsNWidgets(10));
       final list = tester.getRect(placeholders.first);
       expect(
@@ -3758,7 +4348,7 @@ void main() {
       // Keep the request pending while making the actual desktop window
       // smaller. A grid based on the old width would still have four cards.
       tester.view.physicalSize = const Size(1000, 960);
-      await tester.pumpAndSettle();
+      await settleLoadingLayout(tester);
       expect(countTopRow(placeholders), 3);
       await captureArabicSurface(
         tester,
@@ -3815,10 +4405,8 @@ void main() {
       addTearDown(() => tester.binding.setSurfaceSize(null));
       addTearDown(resetEpisodeBrowse);
       addTearDown(() => episodeSearchQuery.value = '');
-      addTearDown(() => episodeViewMode.value = EpisodeViewMode.list);
       resetEpisodeBrowse();
       episodeSearchQuery.value = '';
-      episodeViewMode.value = EpisodeViewMode.list;
 
       final item = MultimediaItem(
         title: label,

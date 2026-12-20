@@ -60,6 +60,8 @@ class _SkipSegmentOverlayState extends ConsumerState<SkipSegmentOverlay> {
       widget.focusNode ?? (_ownedFocusNode ??= FocusNode());
 
   SkipSegment? _activeSegment;
+  // Retain the same slot while the last visible action fades out.
+  SkipType? _lastCueType;
 
   // A segment can only enter or leave at one of its boundaries, including
   // overlaps. Between adjacent boundaries the first matching segment is
@@ -257,7 +259,10 @@ class _SkipSegmentOverlayState extends ConsumerState<SkipSegmentOverlay> {
         (widget.focusNode ?? _ownedFocusNode)?.hasFocus == true) {
       widget.onFocusReturned?.call();
     }
-    setState(() => _activeSegment = segment);
+    setState(() {
+      _activeSegment = segment;
+      if (segment != null) _lastCueType = segment.type;
+    });
     widget.onActiveSegmentChanged?.call(segment != null);
     return true;
   }
@@ -322,6 +327,7 @@ class _SkipSegmentOverlayState extends ConsumerState<SkipSegmentOverlay> {
             MediaQuery.viewPaddingOf(context),
             headerWidth,
             EpisodeChromeMotion.maybeOf(context),
+            preferInlineIntroPill: _lastCueType == SkipType.intro,
           )
         : null;
     final cue = AnimatedSwitcher(
@@ -435,9 +441,12 @@ class SkipPill extends StatelessWidget {
         : const Duration(milliseconds: 150);
 
     final inEpisodeHeader = episodeSlot?.useHeaderStyle ?? false;
+    final paintHeaderFocusRing = episodeSlot?.useHeaderFocusRing ?? false;
     final expandedWidth = episodeSlot?.expandedWidth;
-    Widget content({required bool corner}) {
-      final narrow = expandedWidth != null && expandedWidth < 140;
+    Widget content({required bool corner, required double ringInset}) {
+      final narrow =
+          expandedWidth != null &&
+          expandedWidth < EpisodeCueSlot.iconAndLabelMinWidth;
       final text = Text(
         corner ? label.replaceFirst(' ', '\n') : label,
         semanticsLabel: corner ? label : null,
@@ -475,7 +484,7 @@ class SkipPill extends StatelessWidget {
                 vertical: 4,
               )
             : EdgeInsets.symmetric(
-                horizontal: isCompact ? 14 : 18,
+                horizontal: (isCompact ? 14 : 18) + ringInset,
                 vertical: 8,
               ),
         child: corner || narrow
@@ -510,6 +519,11 @@ class SkipPill extends StatelessWidget {
                   : Colors.white.withValues(alpha: 0.22),
               width: isFocused ? 2 : 1,
             );
+            // Match the fullscreen edge-to-label spacing without letting
+            // Ink's border padding consume the inline 48dp touch target.
+            final ringInset = paintHeaderFocusRing && !inEpisodeHeader
+                ? border.top.width
+                : 0.0;
             return AnimatedScale(
               scale: isFocused ? 1.04 : 1.0,
               duration: focusMotion,
@@ -518,13 +532,13 @@ class SkipPill extends StatelessWidget {
                 duration: focusMotion,
                 // The header has exactly 48dp. Paint its focus ring over the
                 // fill rather than consuming the button’s touch area.
-                foregroundDecoration: inEpisodeHeader
+                foregroundDecoration: paintHeaderFocusRing
                     ? BoxDecoration(borderRadius: borderRadius, border: border)
                     : null,
                 decoration: BoxDecoration(
                   borderRadius: borderRadius,
                   // Keep focus paint inside the status-safe header.
-                  boxShadow: isFocused && !inEpisodeHeader
+                  boxShadow: isFocused && !paintHeaderFocusRing
                       ? [
                           BoxShadow(
                             color: Theme.of(context).colorScheme.primary
@@ -542,7 +556,7 @@ class SkipPill extends StatelessWidget {
                       // Keep the small white label legible on a bright frame.
                       color: Colors.black.withValues(alpha: 0.60),
                       borderRadius: borderRadius,
-                      border: inEpisodeHeader ? null : border,
+                      border: paintHeaderFocusRing ? null : border,
                     ),
                     child: InkWell(
                       borderRadius: borderRadius,
@@ -563,9 +577,13 @@ class SkipPill extends StatelessWidget {
                                   corner:
                                       bounds.maxWidth < 100 ||
                                       (episodeSlot?.useCorner ?? false),
+                                  ringInset: ringInset,
                                 ),
                               )
-                            : content(corner: episodeSlot?.useCorner ?? false),
+                            : content(
+                                corner: episodeSlot?.useCorner ?? false,
+                                ringInset: ringInset,
+                              ),
                       ),
                     ),
                   ),

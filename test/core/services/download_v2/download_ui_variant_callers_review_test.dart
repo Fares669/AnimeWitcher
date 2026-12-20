@@ -127,6 +127,7 @@ class _Playback extends PlaybackLauncher {
     required Future<String?> Function() resolveUrl,
     Episode? episode,
     Future<void> Function()? onMissingFile,
+    bool Function()? canContinue,
   }) async {
     final baseItem = prepareBaseItem();
     final playableUrl = await resolveUrl();

@@ -24,6 +24,7 @@ import '../../../../shared/widgets/cards_wrapper.dart';
 import '../../../../core/utils/responsive_breakpoints.dart';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:animewitcher/core/utils/catalog_title.dart';
 
 import '../../../../core/providers/device_info_provider.dart';
 
@@ -741,100 +742,41 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
   }) {
     final movie = widget.movies[index];
     final artworkKey = _slideArtworkKeys.putIfAbsent(index, GlobalKey.new);
-    if (widget.scrollController == null) {
-      return _buildStaticItem(
-        context,
-        movie,
-        height,
-        artworkKey: artworkKey,
-        slideKey: slideKey,
-        isDesktop: isDesktop,
-      );
-    }
-    return _buildCarouselItem(
-      context,
-      movie,
-      height,
+    final parallax = widget.scrollController != null;
+    final context = this.context;
+    final theme = Theme.of(context);
+    final scaffoldColor = theme.scaffoldBackgroundColor;
+
+    Widget buildSlide(BuildContext slideContext) => _buildSlideBase(
+      context: slideContext,
+      movie: movie,
       artworkKey: artworkKey,
-      slideKey: slideKey,
+      height: height,
       isDesktop: isDesktop,
+      parallax: parallax,
+      scaffoldColor: scaffoldColor,
+      theme: theme,
+    );
+
+    return CardsWrapper(
+      key: slideKey,
+      scaleFactor: 1.0,
+      onTap: () {
+        if (widget.onTap != null) {
+          widget.onTap!(movie);
+        } else {
+          _navigateToDetails(context, movie);
+        }
+      },
+      borderRadius: BorderRadius.zero,
+      child: parallax
+          ? RepaintBoundary(child: Builder(builder: buildSlide))
+          : buildSlide(context),
     );
   }
 
   void _navigateToDetails(BuildContext context, MultimediaItem item) {
     item.openDetails(context);
-  }
-
-  Widget _buildCarouselItem(
-    BuildContext context,
-    MultimediaItem movie,
-    double height, {
-    required Key artworkKey,
-    Key? slideKey,
-    bool isDesktop = false,
-  }) {
-    final theme = Theme.of(context);
-    final scaffoldColor = theme.scaffoldBackgroundColor;
-
-    return CardsWrapper(
-      key: slideKey,
-      scaleFactor: 1.0,
-      onTap: () {
-        if (widget.onTap != null) {
-          widget.onTap!(movie);
-        } else {
-          _navigateToDetails(context, movie);
-        }
-      },
-      borderRadius: BorderRadius.zero,
-      child: RepaintBoundary(
-        child: Builder(
-          builder: (context) => _buildSlideBase(
-            context: context,
-            movie: movie,
-            artworkKey: artworkKey,
-            height: height,
-            isDesktop: isDesktop,
-            parallax: true,
-            scaffoldColor: scaffoldColor,
-            theme: theme,
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildStaticItem(
-    BuildContext context,
-    MultimediaItem movie,
-    double height, {
-    required Key artworkKey,
-    Key? slideKey,
-    bool isDesktop = false,
-  }) {
-    final theme = Theme.of(context);
-    return CardsWrapper(
-      key: slideKey,
-      scaleFactor: 1.0,
-      onTap: () {
-        if (widget.onTap != null) {
-          widget.onTap!(movie);
-        } else {
-          _navigateToDetails(context, movie);
-        }
-      },
-      borderRadius: BorderRadius.zero,
-      child: _buildSlideBase(
-        context: context,
-        movie: movie,
-        artworkKey: artworkKey,
-        height: height,
-        isDesktop: isDesktop,
-        parallax: false,
-        scaffoldColor: theme.scaffoldBackgroundColor,
-        theme: theme,
-      ),
-    );
   }
 
   Widget _buildSlideBase({
@@ -1049,7 +991,7 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
     required BuildContext context,
   }) {
     final logoUrl = movie.logoUrl?.trim();
-    final name = movie.title.trim();
+    final name = catalogDisplayTitle(context, movie).trim();
     final fallback = name.isEmpty ? movie.artworkLookupTitle.trim() : name;
     final title = fallback.isEmpty
         ? AppLocalizations.of(context)!.unknown

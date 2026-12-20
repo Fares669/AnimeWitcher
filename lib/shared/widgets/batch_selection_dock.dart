@@ -2,7 +2,8 @@ import 'package:flutter/material.dart';
 
 import '../../core/utils/localized_text.dart';
 import '../../l10n/generated/app_localizations.dart';
-import 'custom_widgets.dart' show buildBatchSelectionDockFrame;
+import 'custom_widgets.dart'
+    show buildBatchSelectionDockFrame, buildBatchSelectionSelectAllButton;
 
 bool useCompactBatchSelectionDock(BuildContext context) {
   final size = MediaQuery.sizeOf(context);
@@ -94,7 +95,7 @@ class BatchSelectionDock extends StatelessWidget {
         ),
         ...middleActions,
         const SizedBox(width: 8),
-        IconButton.filledTonal(
+        buildBatchSelectionSelectAllButton(
           key: ValueKey('$keyPrefix-select-all'),
           tooltip:
               selectAllTooltip ??
@@ -110,11 +111,6 @@ class BatchSelectionDock extends StatelessWidget {
                       arabic: 'تحديد الكل',
                     )),
           onPressed: onSelectAll,
-          icon: const Icon(Icons.select_all_rounded),
-          style: IconButton.styleFrom(
-            minimumSize: const Size(48, 48),
-            maximumSize: const Size(48, 48),
-          ),
         ),
       ],
     );

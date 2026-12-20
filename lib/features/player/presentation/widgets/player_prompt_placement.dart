@@ -64,9 +64,17 @@ class PlayerPromptPlacement extends StatelessWidget {
 /// be growing when the chrome changes; a fixed top/bottom inset can squeeze
 /// a live button to zero. Use layout, not a rebuild on each animation tick.
 class EpisodeCueSlot extends SingleChildLayoutDelegate {
-  const EpisodeCueSlot(this.viewport, this.safe, this.headerWidth, this.motion);
+  const EpisodeCueSlot(
+    this.viewport,
+    this.safe,
+    this.headerWidth,
+    this.motion, {
+    this.preferInlineIntroPill = false,
+  });
   final EpisodeChromeMotion? motion;
+  final bool preferInlineIntroPill;
   static const _cueHeight = 48.0;
+  static const iconAndLabelMinWidth = 140.0;
   final Size viewport;
   final EdgeInsets safe;
   final double? headerWidth;
@@ -81,7 +89,12 @@ class EpisodeCueSlot extends SingleChildLayoutDelegate {
   bool get useCorner => headerWidth != null
       ? headerWidth! < _cornerBreakpoint
       : !_landscape && viewport.width < _cornerBreakpoint;
-  bool get useHeaderStyle => headerWidth != null || useCorner;
+  bool get _useInlineIntroPill =>
+      preferInlineIntroPill &&
+      (headerWidth ?? 0) >= _cornerBreakpoint &&
+      motion?.progress == null;
+  bool get useHeaderFocusRing => headerWidth != null || useCorner;
+  bool get useHeaderStyle => useHeaderFocusRing && !_useInlineIntroPill;
   double? get expandedWidth => useHeaderStyle ? null : _bounds(viewport).width;
 
   /// The boundary of the lower-right portrait strip, above the controls.
@@ -125,7 +138,23 @@ class EpisodeCueSlot extends SingleChildLayoutDelegate {
   }
 
   Rect _bounds(Size size) {
-    if (_portraitBottomBounds(size) case final bounds?) return bounds;
+    final portraitBottom = _portraitBottomBounds(size);
+    if (_useInlineIntroPill &&
+        (portraitBottom?.width ?? 0) < iconAndLabelMinWidth) {
+      // The short inline picture only has a narrow rail beside Forward.
+      // Keep the full pill on the right, using the clear part of the header
+      // if it can't fit above the bottom controls. Leave tight layouts and
+      // moving chrome on their existing compact geometry.
+      final left = safe.left + _afterBack;
+      final right = size.width - math.max(12.0, safe.right + 8);
+      final top = safe.top + 4;
+      final transportTop = (size.height - 12) / 2 - 34;
+      if (right - left >= iconAndLabelMinWidth &&
+          top + _cueHeight <= transportTop) {
+        return Rect.fromLTRB(left, top, right, top + _cueHeight);
+      }
+    }
+    if (portraitBottom != null) return portraitBottom;
     if (headerWidth case final width?) {
       // Preserve the inline header. On small 16:9 screens Play reaches
       // into the row; keep its 86dp target and a focus margin clear.
@@ -190,6 +219,7 @@ class EpisodeCueSlot extends SingleChildLayoutDelegate {
       oldDelegate.viewport != viewport ||
       oldDelegate.safe != safe ||
       oldDelegate.headerWidth != headerWidth ||
+      oldDelegate.preferInlineIntroPill != preferInlineIntroPill ||
       oldDelegate.motion?.insets != motion?.insets ||
       oldDelegate.motion?.progress != motion?.progress;
 }

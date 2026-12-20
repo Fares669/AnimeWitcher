@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../core/utils/localized_text.dart';
 import '../../core/utils/responsive_breakpoints.dart';
 import 'anime_catalog_shimmer.dart';
 import 'app_page_header.dart';
@@ -250,11 +251,7 @@ class CatalogBody extends StatelessWidget {
                   isPortrait: isPortrait,
                   characterCaptionSpace: characterTiles,
                 ),
-                CatalogFooter.retry => IconButton(
-                  tooltip: 'إعادة المحاولة',
-                  onPressed: onRetry == null ? null : () => onRetry!(),
-                  icon: const Icon(Icons.refresh_rounded),
-                ),
+                CatalogFooter.retry => _CatalogRetryIcon(onRetry: onRetry),
                 CatalogFooter.none ||
                 CatalogFooter.continuation => const SizedBox.shrink(),
               };
@@ -294,6 +291,24 @@ class CatalogBody extends StatelessWidget {
   }
 }
 
+/// A centered, localized retry for a failed sliver in a scrolling catalogue.
+Widget buildCatalogRetrySliver(
+  BuildContext context, {
+  required VoidCallback onRetry,
+}) => SliverToBoxAdapter(
+  child: Center(child: buildCatalogRetryButton(context, onRetry)),
+);
+
+/// The standard filled tonal Retry button for catalogue errors.
+FilledButton buildCatalogRetryButton(
+  BuildContext context,
+  VoidCallback onRetry,
+) => FilledButton.tonalIcon(
+  onPressed: onRetry,
+  icon: const Icon(Icons.refresh_rounded),
+  label: Text(_retryLabel(context)),
+);
+
 /// A failed first page: cloud, message, retry — one shape everywhere.
 class _CatalogError extends StatelessWidget {
   const _CatalogError({required this.message, required this.onRetry});
@@ -316,11 +331,7 @@ class _CatalogError extends StatelessWidget {
               Text(message, textAlign: TextAlign.center),
               if (onRetry != null) ...[
                 const SizedBox(height: 12),
-                FilledButton.tonalIcon(
-                  onPressed: () => onRetry!(),
-                  icon: const Icon(Icons.refresh_rounded),
-                  label: const Text('إعادة المحاولة'),
-                ),
+                buildCatalogRetryButton(context, () => onRetry!()),
               ],
             ],
           ),
@@ -329,3 +340,21 @@ class _CatalogError extends StatelessWidget {
     );
   }
 }
+
+// Let the realized cell depend on locale itself; a retained sliver can keep
+// the same item-builder delegate across a language switch.
+class _CatalogRetryIcon extends StatelessWidget {
+  const _CatalogRetryIcon({required this.onRetry});
+
+  final Future<void> Function()? onRetry;
+
+  @override
+  Widget build(BuildContext context) => IconButton(
+    tooltip: _retryLabel(context),
+    onPressed: onRetry,
+    icon: const Icon(Icons.refresh_rounded),
+  );
+}
+
+String _retryLabel(BuildContext context) =>
+    appText(context, english: 'Retry', arabic: 'إعادة المحاولة');

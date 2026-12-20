@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 
 import 'package:animewitcher/core/account/account_providers.dart'
     show accountDataRevisionProvider;
@@ -15,6 +16,7 @@ import 'package:animewitcher/core/extensions/extension_manager.dart';
 import 'package:animewitcher/core/utils/layout_constants.dart';
 import 'package:animewitcher/core/utils/localized_text.dart';
 
+import 'package:animewitcher/features/details/presentation/playback_launcher.dart';
 import 'package:animewitcher/features/home/presentation/widgets/continue_watching_card.dart';
 import 'package:animewitcher/features/home/presentation/widgets/home_section_header.dart';
 import 'package:animewitcher/features/library/presentation/history_provider.dart';
@@ -31,12 +33,14 @@ import 'resume_history_owner.dart';
 class ContinueWatchingSection extends ConsumerStatefulWidget {
   final String title;
   final List<HistoryItem> items;
+  final bool usesLiveHistory;
   final double? topPadding;
 
   const ContinueWatchingSection({
     super.key,
     required this.title,
     required this.items,
+    this.usesLiveHistory = false,
     this.topPadding,
   });
 
@@ -51,6 +55,7 @@ class _ContinueWatchingSectionState
   late _ResumeSlots _slots = _ResumeSlots(widget.items);
   CardFlightSourceRegistry? _flightSources;
   int? _sourceRevision;
+  bool Function()? _pendingResume;
   bool _clearing = false;
   bool _saving = false;
 
@@ -103,6 +108,73 @@ class _ContinueWatchingSectionState
         _scrollController.jumpTo(0);
       }
     });
+  }
+
+  Future<void> _resumeFromSlot(
+    BuildContext card,
+    HistoryItem history,
+    _ResumeKey key,
+  ) async {
+    if (_pendingResume?.call() == true ||
+        !TickerMode.getValuesNotifier(context).value.enabled) {
+      return;
+    }
+    final delegate = GoRouter.maybeOf(context)?.routerDelegate;
+    final location = delegate?.currentConfiguration;
+    final route = ModalRoute.of(context);
+    final account = ref.read(accountDataRevisionProvider.notifier);
+    var revision = account.catalogRevision;
+    var retired = false;
+
+    // Home's own ModalRoute stays current in a retained, inactive shell tab.
+    void onNavigation() {
+      if (delegate?.currentConfiguration != location) retired = true;
+    }
+
+    delegate?.addListener(onNavigation);
+    final accountChanges = ref.listenManual(accountDataRevisionProvider, (
+      _,
+      next,
+    ) {
+      if (account.catalogRevision == revision) return;
+      revision = account.catalogRevision;
+      if (!account.isProfileUpdate(next)) retired = true;
+    });
+    final sourceChanges = ref.listenManual(
+      activeProviderProvider.select((source) => source?.packageName),
+      (_, _) => retired = true,
+    );
+    // The verified-file lookup can finish before the next layout. Distinguish
+    // a true replacement in the live history from moving the same slot.
+    final historyChanges = ref.listenManual(continueWatchingProvider, (
+      _,
+      next,
+    ) {
+      if (!mounted || retired || identical(widget.items, next)) return;
+      if (_ResumeSlots(next, _slots).indexOf(key) == null) retired = true;
+    }, fireImmediately: true);
+    bool ownsIntent() => mounted && !retired && _slots.indexOf(key) != null;
+    final owner = ownsIntent;
+    _pendingResume = owner;
+
+    try {
+      await ref
+          .read(playbackLauncherProvider)
+          .playFromContinueWatching(
+            card,
+            history,
+            ownerContext: context,
+            canContinue: owner,
+          );
+    } catch (_) {
+      if (ownsIntent() && (route?.isCurrent ?? true)) rethrow;
+    } finally {
+      if (identical(_pendingResume, owner)) _pendingResume = null;
+      historyChanges.close();
+      sourceChanges.close();
+      accountChanges.close();
+      delegate?.removeListener(onNavigation);
+    }
   }
 
   Future<void> _clearContinueWatching() async {
@@ -296,6 +368,16 @@ class _ContinueWatchingSectionState
                         padding: const EdgeInsetsDirectional.only(end: spacing),
                         child: ContinueWatchingCard(
                           historyItem: historyItem,
+                          onResume:
+                              widget.usesLiveHistory &&
+                                  slot is _ResumeKey &&
+                                  historyItem.lastEpisodeUrl
+                                          ?.trim()
+                                          .isNotEmpty ==
+                                      true
+                              ? (card, history) =>
+                                    _resumeFromSlot(card, history, slot)
+                              : null,
                           flightSourceRegistry: sources,
                           flightSourceIdentity: slot is _ResumeKey
                               ? slot.flightIdentity(historyItem)

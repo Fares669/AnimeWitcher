@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -9,9 +10,11 @@ import 'package:animewitcher/core/account/account_providers.dart';
 import 'package:animewitcher/core/storage/episode_watch_repository.dart';
 import 'package:animewitcher/core/storage/history_repository.dart';
 import 'package:animewitcher/core/utils/artwork_quality.dart';
-import 'package:animewitcher/core/utils/episode_label.dart';
 import 'package:animewitcher/core/utils/image_fallbacks.dart';
 import 'package:animewitcher/core/utils/layout_constants.dart';
+import 'package:animewitcher/core/utils/localized_text.dart';
+import 'package:animewitcher/core/utils/catalog_title.dart';
+import 'package:animewitcher/core/utils/media_display_labels.dart';
 import 'package:animewitcher/features/details/presentation/widgets/episode_action_chip.dart';
 import 'package:animewitcher/features/library/presentation/history_provider.dart'
     show watchHistoryProvider;
@@ -36,6 +39,8 @@ class CompletedDownloadEpisodeCard extends ConsumerStatefulWidget {
     required this.item,
     required this.onPlay,
     required this.onDelete,
+    this.deletePending,
+    this.focusNode,
     this.selecting = false,
     this.selected = false,
   });
@@ -43,6 +48,8 @@ class CompletedDownloadEpisodeCard extends ConsumerStatefulWidget {
   final DownloadItem item;
   final VoidCallback onPlay;
   final VoidCallback onDelete;
+  final ValueListenable<bool>? deletePending;
+  final FocusNode? focusNode;
   final bool selecting;
   final bool selected;
 
@@ -166,11 +173,17 @@ class _CompletedDownloadEpisodeCardState
     final history = episode.historyProgress(historyRepo, widget.item.item);
     final progress = history.progress;
 
-    final explicitWatchState = episodeWatchRepo == null ? null : episodeExplicitStateFor(
-      episodeWatchRepo, widget.item.item, episode,
-    );
+    final explicitWatchState = episodeWatchRepo == null
+        ? null
+        : episodeExplicitStateFor(episodeWatchRepo, widget.item.item, episode);
     final isWatched =
-        (episodeWatchRepo == null ? null : episodeIsWatchedFor(episodeWatchRepo, widget.item.item, episode)) ??
+        (episodeWatchRepo == null
+            ? null
+            : episodeIsWatchedFor(
+                episodeWatchRepo,
+                widget.item.item,
+                episode,
+              )) ??
         (history.duration > 0 && progress >= 0.90);
     return episode.watchPresentation(
       AppLocalizations.of(context)!,
@@ -184,9 +197,9 @@ class _CompletedDownloadEpisodeCardState
   HistoryItem? _historyItemForSeries() {
     try {
       ref.watch(watchHistoryProvider);
-      return ref.watch(historyRepositoryProvider).getWatchHistoryItem(
-        widget.item.item,
-      );
+      return ref
+          .watch(historyRepositoryProvider)
+          .getWatchHistoryItem(widget.item.item);
     } catch (_) {
       return null;
     }
@@ -197,14 +210,21 @@ class _CompletedDownloadEpisodeCardState
     final theme = Theme.of(context);
     final episode = widget.item.episode;
 
-    final episodeTitle = episode == null ? '' : realEpisodeTitle(episode.name);
+    final episodeTitle = episode == null
+        ? ''
+        : episodeCreativeDisplayTitle(
+            english: appUsesEnglish(context),
+            title: episode.name,
+            aniZipEnglishTitle: episode.aniZipEnglishTitle,
+          );
     final episodeNumberLabel = episode == null
-        ? widget.item.item.title
-        : formatEpisodePrimaryLabel(
+        ? catalogDisplayTitle(context, widget.item.item)
+        : localizedEpisodeLabel(
+            context,
             episode: episode.episode,
             isFinal: episode.isFinal,
             serverName: episode.serverName,
-          );
+          ).primary;
     final description = episode?.description?.trim() ?? '';
     final watchState = _watchPresentation(context, _historyItemForSeries());
     final normalCardColor = theme.colorScheme.surfaceContainerLow;
@@ -224,6 +244,7 @@ class _CompletedDownloadEpisodeCardState
     final surface = Directionality(
       textDirection: TextDirection.rtl,
       child: InkWell(
+        focusNode: widget.focusNode,
         onTap: widget.selecting
             ? widget.onPlay
             : () => CardFlight.run(
@@ -323,13 +344,7 @@ class _CompletedDownloadEpisodeCardState
                               color: theme.colorScheme.primary,
                               size: 30,
                             )
-                          : EpisodeActionChip(
-                              size: kMinInteractiveDimension,
-                              tooltip: 'حذف الحلقة',
-                              icon: Icons.delete_outline_rounded,
-                              color: theme.colorScheme.error,
-                              onPressed: widget.onDelete,
-                            ),
+                          : _deleteAction(context),
                     ),
                   ),
                 ],
@@ -357,6 +372,29 @@ class _CompletedDownloadEpisodeCardState
       ),
     );
     return CardFlightSource(child: surface);
+  }
+
+  Widget _deleteAction(BuildContext context) {
+    final tooltip = appText(
+      context,
+      english: 'Delete episode',
+      arabic: 'حذف الحلقة',
+    );
+    final color = Theme.of(context).colorScheme.error;
+    Widget buildChip(bool busy) => EpisodeActionChip(
+      size: kMinInteractiveDimension,
+      tooltip: tooltip,
+      icon: Icons.delete_outline_rounded,
+      color: color,
+      onPressed: widget.onDelete,
+      enabled: !busy,
+    );
+    final pending = widget.deletePending;
+    if (pending == null) return buildChip(false);
+    return ValueListenableBuilder<bool>(
+      valueListenable: pending,
+      builder: (_, busy, _) => buildChip(busy),
+    );
   }
 
   Widget _buildThumbnail(
@@ -389,12 +427,11 @@ class _CompletedDownloadEpisodeCardState
                       // in-memory decode to the fixed episode tile.
                       paintedWidth: _thumbnailWidth,
                       sizeHighQualityToDisplay: true,
-                      builder: (context, decodeWidth) => Image.file(
-                        local,
+                      builder: (context, decodeWidth) => Image(
+                        image: downloadedArtworkImage(local, decodeWidth),
                         fit: BoxFit.cover,
                         width: double.infinity,
                         height: double.infinity,
-                        cacheWidth: decodeWidth,
                         filterQuality: FilterQuality.medium,
                         errorBuilder: (_, _, _) => _networkThumbnail(
                           fallbackUrl,
@@ -430,42 +467,9 @@ class _CompletedDownloadEpisodeCardState
               ),
             ),
           ),
-        if (progress > 0)
-          Positioned(
-            left: 0,
-            right: 0,
-            bottom: 0,
-            child: LinearProgressIndicator(
-              value: progress,
-              minHeight: 3,
-              backgroundColor: Colors.black26,
-              valueColor: AlwaysStoppedAnimation<Color>(
-                Theme.of(context).colorScheme.primary,
-              ),
-            ),
-          ),
+        if (progress > 0) buildEpisodeWatchProgressOverlay(context, progress),
         if (statusBadge != null)
-          Positioned(
-            top: 8,
-            left: 8,
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-              decoration: BoxDecoration(
-                color: Theme.of(context).colorScheme.primary
-                    .withValues(alpha: 0.9),
-                borderRadius: BorderRadius.circular(4),
-              ),
-              child: Text(
-                statusBadge,
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 9,
-                  fontWeight: FontWeight.bold,
-                  letterSpacing: 0.5,
-                ),
-              ),
-            ),
-          ),
+          buildEpisodeWatchBadgeOverlay(context, statusBadge),
       ],
     );
   }

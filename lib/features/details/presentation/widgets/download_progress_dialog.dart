@@ -118,9 +118,14 @@ class _DownloadProgressDialogState
 
   void _showCommandError(Object error) {
     showDownloadActionError(
+      context,
       ref.read(notificationServiceProvider),
       error,
-      fallbackMessage: 'تعذر التحكم في التنزيل',
+      fallbackMessage: appText(
+        context,
+        english: 'Couldn’t update the download',
+        arabic: 'تعذر التحكم في التنزيل',
+      ),
     );
   }
 
@@ -300,5 +305,4 @@ class _DownloadProgressDialogState
       ),
     );
   }
-
 }

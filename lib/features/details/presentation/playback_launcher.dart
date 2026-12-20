@@ -25,6 +25,7 @@ import 'downloaded_file_provider.dart';
 import '../../../shared/widgets/loading_dialog.dart';
 import '../../../core/utils/app_utils.dart';
 import '../../../core/utils/episode_label.dart';
+import '../../../core/utils/localized_text.dart';
 import '../../../core/utils/resume_episode.dart';
 
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
@@ -42,14 +43,18 @@ PlaybackLauncher playbackLauncher(Ref ref) {
 }
 
 class _PlaybackLaunch {
-  _PlaybackLaunch(this.context, this.origin);
+  _PlaybackLaunch(this.context, this.origin, {this.canContinue});
 
   final BuildContext context;
   final Object origin;
+  final bool Function()? canContinue;
+
+  bool get ownsIntent => canContinue?.call() ?? true;
 
   bool get isCurrent =>
       context.mounted &&
-      (origin is! ModalRoute || (origin as ModalRoute).isCurrent);
+      (origin is! ModalRoute || (origin as ModalRoute).isCurrent) &&
+      ownsIntent;
 
   Future<T> wait<T>(Future<T> Function() action) =>
       action().timeout(const Duration(seconds: 10));
@@ -64,7 +69,7 @@ class _PlaybackLaunch {
 
 class PlaybackLauncher {
   final Ref _ref;
-  static final _pendingOrigins = Expando<bool>();
+  static final _pendingOrigins = Expando<_PlaybackLaunch>();
   // The drawer, Next and Previous on one player route share the most recent
   // source choice. File lookups may finish after another click or route pop.
   final _inPlayerSourceIntents = Expando<Object>();
@@ -73,28 +78,37 @@ class PlaybackLauncher {
 
   Future<void> _guardLaunch(
     BuildContext context,
-    Future<void> Function(_PlaybackLaunch launch) action,
-  ) async {
+    Future<void> Function(_PlaybackLaunch launch) action, {
+    bool Function()? canContinue,
+  }) async {
     if (!context.mounted) return;
     final origin =
         ModalRoute.of(context) ?? Navigator.of(context, rootNavigator: true);
-    if (_pendingOrigins[origin] == true ||
-        (origin is ModalRoute && !origin.isCurrent)) {
+    final launch = _PlaybackLaunch(context, origin, canContinue: canContinue);
+    if (!launch.isCurrent || _pendingOrigins[origin]?.ownsIntent == true) {
       return;
     }
-    // All episode cards on a page share the lock, acquired before any IO.
-    _pendingOrigins[origin] = true;
-    final launch = _PlaybackLaunch(context, origin);
+    // Cards on a page share one slot. A departed pane must not hold that
+    // slot while its local file lookup is still outstanding.
+    _pendingOrigins[origin] = launch;
     try {
       await action(launch);
     } on TimeoutException {
       if (launch.isCurrent) {
         _ref
             .read(notificationServiceProvider)
-            .showError('تعذر بدء التشغيل الآن. حاول مرة أخرى.');
+            .showError(
+              appText(
+                context,
+                english: 'Could not start playback. Try again.',
+                arabic: 'تعذر بدء التشغيل الآن. حاول مرة أخرى.',
+              ),
+            );
       }
     } finally {
-      _pendingOrigins[origin] = null;
+      if (identical(_pendingOrigins[origin], launch)) {
+        _pendingOrigins[origin] = null;
+      }
     }
   }
 
@@ -172,7 +186,13 @@ class PlaybackLauncher {
         if (selected == null) {
           _ref
               .read(notificationServiceProvider)
-              .showError('لم يتم العثور على مصادر تشغيل.');
+              .showError(
+                appText(
+                  context,
+                  english: 'No playback sources found.',
+                  arabic: 'لم يتم العثور على مصادر تشغيل.',
+                ),
+              );
         }
         return selected;
       } catch (error) {
@@ -193,7 +213,7 @@ class PlaybackLauncher {
       const <StreamResult>[],
       sourcesFuture: future,
       forDownload: false,
-      episodeLabel: episodePickerTitle(episode),
+      episodeLabel: episodePickerTitle(episode, context: context),
     );
   }
 
@@ -216,20 +236,36 @@ class PlaybackLauncher {
   /// Opens Continue Watching directly on Home. A completed download is looked
   /// up by the canonical episode tracking URL first, so it bypasses the server
   /// picker and fills the offline episode list from the Downloads catalogue.
-  /// Online entries still use normal source selection.
+  /// Online entries still use normal source selection and need the live card.
+  /// An owning shelf can outlive a recycled card for a verified local file.
   Future<void> playFromContinueWatching(
     BuildContext context,
-    HistoryItem history,
-  ) => _guardLaunch(
-    context,
-    (launch) => _playFromContinueWatching(context, history, launch),
-  );
+    HistoryItem history, {
+    BuildContext? ownerContext,
+    bool Function()? canContinue,
+  }) {
+    var needsCard = history.lastEpisodeUrl?.trim().isNotEmpty != true;
+    return _guardLaunch(
+      ownerContext ?? context,
+      (launch) => _playFromContinueWatching(
+        context,
+        history,
+        launch,
+        onArchiveMiss: () => needsCard = true,
+      ),
+      canContinue: ownerContext == null
+          ? canContinue
+          : () =>
+                (canContinue?.call() ?? true) && (!needsCard || context.mounted),
+    );
+  }
 
   Future<void> _playFromContinueWatching(
     BuildContext context,
     HistoryItem history,
-    _PlaybackLaunch launch,
-  ) async {
+    _PlaybackLaunch launch, {
+    required VoidCallback onArchiveMiss,
+  }) async {
     final item = history.item;
     final savedUrl = history.lastEpisodeUrl?.trim() ?? '';
     final hint = episodeFromContinueWatching(history);
@@ -246,15 +282,17 @@ class PlaybackLauncher {
               episode: hintEpisode,
             ),
       );
-      if (!context.mounted || !launch.isCurrent) return;
+      if (localFile == null) onArchiveMiss();
+      if (!launch.isCurrent) return;
 
       await _play(
-        context,
+        localFile == null ? context : launch.context,
         localFile?.path ?? savedUrl,
         baseItem: item,
         episode: hintEpisode,
         launch: launch,
         includeDownloadedEpisodes: true,
+        missedResumeDownloadKey: localFile == null ? savedUrl : null,
       );
       return;
     }
@@ -263,7 +301,13 @@ class PlaybackLauncher {
     if (provider == null) {
       _ref
           .read(notificationServiceProvider)
-          .showError('لم يتم العثور على مزود التشغيل.');
+          .showError(
+            appText(
+              context,
+              english: 'Playback provider not found.',
+              arabic: 'لم يتم العثور على مزود التشغيل.',
+            ),
+          );
       return;
     }
 
@@ -284,7 +328,13 @@ class PlaybackLauncher {
       if (episode == null) {
         _ref
             .read(notificationServiceProvider)
-            .showError('لم يتم العثور على الحلقة المحفوظة.');
+            .showError(
+              appText(
+                context,
+                english: 'The saved episode could not be found.',
+                arabic: 'لم يتم العثور على الحلقة المحفوظة.',
+              ),
+            );
         return;
       }
       await _play(
@@ -380,21 +430,24 @@ class PlaybackLauncher {
         launch.isCurrent && identical(_inPlayerSourceIntents[origin], intent);
     final localFile = await _ref
         .read(downloadedFilesProvider.notifier)
-        .resolveFile(item, episode: episode);
+        .resolveEpisodeFileForPlayback(item, episode: episode);
     if (!context.mounted || !ownsSelection()) return null;
 
     if (localFile != null) {
-      return StreamResult(
-        url: AppUtils.normalizeUrl(localFile.path),
-        source: 'محلي',
-      );
+      return SavedEpisodePlaybackSource(AppUtils.normalizeUrl(localFile.path));
     }
 
     final provider = _ref.read(itemSourceProvider(item.provider));
     if (provider == null) {
       _ref
           .read(notificationServiceProvider)
-          .showError('لم يتم العثور على مزود التشغيل.');
+          .showError(
+            appText(
+              context,
+              english: 'Playback provider not found.',
+              arabic: 'لم يتم العثور على مزود التشغيل.',
+            ),
+          );
       return null;
     }
 
@@ -436,7 +489,13 @@ class PlaybackLauncher {
       if (streams.isEmpty) {
         _ref
             .read(notificationServiceProvider)
-            .showError('تعذر استخراج رابط صالح من هذا المصدر.');
+            .showError(
+              appText(
+                context,
+                english: 'Could not get a playable link from this source.',
+                arabic: 'تعذر استخراج رابط صالح من هذا المصدر.',
+              ),
+            );
         return null;
       }
       return streams.first;
@@ -506,6 +565,7 @@ class PlaybackLauncher {
 
   /// Prepares the local catalogue only for the accepted launch, synchronously
   /// while the route owns the slot and before starting the file lookup.
+  /// [canContinue] can additionally retire a visit within a retained route.
   Future<void> playDownloaded(
     BuildContext context,
     String url, {
@@ -513,6 +573,7 @@ class PlaybackLauncher {
     required Future<String?> Function() resolveUrl,
     Episode? episode,
     Future<void> Function()? onMissingFile,
+    bool Function()? canContinue,
   }) => _guardLaunch(
     context,
     (launch) => _resolveAndPlay(
@@ -523,6 +584,7 @@ class PlaybackLauncher {
       resolveUrl: resolveUrl,
       onMissingFile: onMissingFile,
     ),
+    canContinue: canContinue,
   );
 
   Future<void> _resolveAndPlay(
@@ -564,6 +626,7 @@ class PlaybackLauncher {
     StreamResult? preselectedSource,
     required _PlaybackLaunch launch,
     bool includeDownloadedEpisodes = false,
+    String? missedResumeDownloadKey,
   }) async {
     final item = detailedItem ?? baseItem;
     final isWitanimeItem = item.provider == WitanimeProvider.id;
@@ -579,8 +642,15 @@ class PlaybackLauncher {
     final canonicalProgressUrl = resolvedEpisodeUrl.isNotEmpty
         ? resolvedEpisodeUrl
         : url;
+    // The resume preflight already checked this unit for this exact work and
+    // provider. Reuse its miss only within this launch, never for a new key.
+    final repeatsResumeMiss =
+        missedResumeDownloadKey != null &&
+        identical(item, baseItem) &&
+        missedResumeDownloadKey ==
+            (resolvedEpisode == null ? item.url.trim() : resolvedEpisodeUrl);
     String? downloadedPath;
-    if (!AppUtils.isLocalFile(url)) {
+    if (!AppUtils.isLocalFile(url) && !repeatsResumeMiss) {
       downloadedPath = (await launch.wait(
         () => _ref
             .read(downloadedFilesProvider.notifier)
@@ -601,25 +671,50 @@ class PlaybackLauncher {
       final downloads = await _resumeDownloadCatalogue();
       if (!context.mounted || !launch.isCurrent) return;
 
+      bool matchesResumeEpisode(Episode candidate) {
+        if (candidate.isResumeHint ||
+            candidate.url.trim() != canonicalProgressUrl) {
+          return false;
+        }
+        final anchor = resolvedEpisode;
+        if (anchor == null) return true;
+        if (!anchor.isResumeHint) {
+          return samePlaybackEpisode(candidate, anchor);
+        }
+        // A provisional bookmark can still use legacy archive metadata with
+        // season 0 (unseasoned or unspecified), but not a different known season.
+        return (anchor.season <= 0 ||
+                candidate.season == 0 ||
+                candidate.season == anchor.season) &&
+            (anchor.episode <= 0 || candidate.episode == anchor.episode) &&
+            (anchor.dubStatus == DubStatus.none ||
+                candidate.dubStatus == anchor.dubStatus);
+      }
+
       final selected = savedDownloadForResume(
         item,
         canonicalProgressUrl,
         downloads,
       );
       final downloadedItem = selected?.item ?? item;
-      final selectedEpisode = selected?.episode;
-      // Use the richest exact match without changing the saved progress key.
+      var selectedEpisode = selected?.episode;
+      // Keep the work projection, but don't borrow episode metadata from
+      // another season or edition that shares its tracking URL.
+      if (selected != null &&
+          (selectedEpisode == null ||
+              !matchesResumeEpisode(selectedEpisode))) {
+        selectedEpisode = savedDownloadForResume(
+          item,
+          canonicalProgressUrl,
+          downloads,
+          matchesEpisode: matchesResumeEpisode,
+        )?.episode;
+      }
       currentEpisode =
-          selectedEpisode != null &&
-              selectedEpisode.url.trim() == canonicalProgressUrl
-          ? selectedEpisode
-          : downloadedItem.episodes?.firstWhereOrNull(
-                  (episode) => episode.url.trim() == canonicalProgressUrl,
-                ) ??
-                item.episodes?.firstWhereOrNull(
-                  (episode) => episode.url.trim() == canonicalProgressUrl,
-                ) ??
-                resolvedEpisode;
+          selectedEpisode ??
+          downloadedItem.episodes?.firstWhereOrNull(matchesResumeEpisode) ??
+          item.episodes?.firstWhereOrNull(matchesResumeEpisode) ??
+          resolvedEpisode;
       catalogueItem = savedDownloadPlaybackItem(
         downloadedItem,
         downloads,
@@ -631,7 +726,9 @@ class PlaybackLauncher {
     final savedEpisodes = <Episode>[...?catalogueItem.episodes];
     final episodeToAdd = currentEpisode;
     if (episodeToAdd != null &&
-        !savedEpisodes.any((value) => samePlaybackEpisode(value, episodeToAdd))) {
+        !savedEpisodes.any(
+          (value) => samePlaybackEpisode(value, episodeToAdd),
+        )) {
       savedEpisodes.add(episodeToAdd);
     }
     final playerItem = savedEpisodes.isEmpty
@@ -645,6 +742,7 @@ class PlaybackLauncher {
 
     // Downloaded files are already playable and do not need a source list.
     if (isLocal) {
+      if (!context.mounted || !launch.isCurrent) return;
       _recordEpisodeOpened(playerItem, playerEpisode);
       if (!context.mounted || !launch.isCurrent) return;
       if (preferredPlayer != null) {
@@ -681,14 +779,26 @@ class PlaybackLauncher {
       if (entry?.watch == null || work != entry?.work) {
         _ref
             .read(notificationServiceProvider)
-            .showError('تعذر تحديد صفحة المشاهدة على Witanime.');
+            .showError(
+              appText(
+                context,
+                english: 'Could not find the playback page on Witanime.',
+                arabic: 'تعذر تحديد صفحة المشاهدة على Witanime.',
+              ),
+            );
         return;
       }
     }
     if (provider == null) {
       _ref
           .read(notificationServiceProvider)
-          .showError('لم يتم العثور على مزود التشغيل.');
+          .showError(
+            appText(
+              context,
+              english: 'Playback provider not found.',
+              arabic: 'لم يتم العثور على مزود التشغيل.',
+            ),
+          );
       return;
     }
 

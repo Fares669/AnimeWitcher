@@ -371,6 +371,93 @@ Future<void> _typeTestDraft(WidgetTester t, String draft) async {
 }
 
 void main() {
+  for (final domain in [SearchDomain.characters, SearchDomain.all]) {
+    testWidgets('character result keyboard round trip in ${domain.name}', (
+      t,
+    ) async {
+      final route = _Route()..catalog.committedItems = [];
+      final catalog = _OtherCatalogs(
+        failFirstManga: false,
+        mangaItems: [],
+        characterItems: [
+          Actor(id: 'first', name: 'الشخصية الأولى'),
+          Actor(id: 'second', name: 'الشخصية الثانية'),
+        ],
+      );
+      await route.start(
+        t,
+        platform: TargetPlatform.linux,
+        size: const Size(1200, 820),
+        domain: domain,
+        extraCatalog: catalog,
+      );
+      await _commitTestQuery(t, 'الشخصية');
+      final results = route.container.read(searchPagedResultsProvider);
+      expect(results.results, isEmpty);
+      expect(results.characters, hasLength(2));
+      final first = find.byKey(const ValueKey('search-character-first'));
+      expect(first.hitTestable(), findsOneWidget);
+      // Flutter's IME test action may finish editing as it submits the query;
+      // start the keyboard interaction from the actual query field again.
+      await t.tap(find.byType(TextField));
+      await t.pump();
+      expect(route.edit(t).focusNode.hasPrimaryFocus, isTrue);
+      final requests = List.of(catalog.requests);
+
+      await t.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await t.pumpAndSettle();
+      final focused = FocusManager.instance.primaryFocus?.context;
+      final card = focused
+          ?.findAncestorWidgetOfExactType<CharacterPosterCard>();
+      debugPrint(
+        'Character keyboard ${domain.name}: focused=${card?.key}, '
+        'stillEditing=${route.edit(t).focusNode.hasPrimaryFocus}',
+      );
+      expect(card?.key, const ValueKey('search-character-first'));
+
+      await t.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+      await t.pumpAndSettle();
+      expect(route.edit(t).focusNode.hasPrimaryFocus, isTrue);
+      expect(route.edit(t).controller.text, 'الشخصية');
+      expect(catalog.requests, requests);
+      expect(t.takeException(), isNull);
+    });
+  }
+
+  testWidgets('character result keyboard leaves earlier media first in All', (
+    t,
+  ) async {
+    final route = _Route();
+    await route.start(
+      t,
+      platform: TargetPlatform.linux,
+      size: const Size(1200, 820),
+      domain: SearchDomain.all,
+      extraCatalog: _OtherCatalogs(
+        failFirstManga: false,
+        mangaItems: [],
+        characterItems: [Actor(id: 'first', name: 'الشخصية الأولى')],
+      ),
+    );
+    await _commitTestQuery(t, 'نتيجة');
+    final results = route.container.read(searchPagedResultsProvider);
+    expect(results.results.single.results, [_row]);
+    expect(results.characters, hasLength(1));
+    await t.tap(find.byType(TextField));
+    await t.pump();
+    await t.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await t.pumpAndSettle();
+    final mediaFocus = find.descendant(
+      of: find.byKey(ValueKey(_row.url)),
+      matching: find.byType(Focus),
+    );
+    expect(
+      t.widget<Focus>(mediaFocus.first).focusNode?.hasPrimaryFocus,
+      isTrue,
+    );
+    expect(t.takeException(), isNull);
+  });
+
   testWidgets(
     '295 dismissing a desktop draft backdrop restores the existing committed results',
     (t) async {

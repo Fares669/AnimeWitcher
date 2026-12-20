@@ -148,7 +148,11 @@ class _CharacterDetailsScreenState
     ref
         .read(notificationServiceProvider)
         .showInfo(
-          'يجب تسجيل الدخول',
+          appText(
+            context,
+            english: 'Sign in required',
+            arabic: 'يجب تسجيل الدخول',
+          ),
           icon: Icons.lock_outline_rounded,
           duration: const Duration(seconds: 3),
         );
@@ -191,7 +195,15 @@ class _CharacterDetailsScreenState
       if (error.code == 'not-signed-in') {
         _showSignInRequired();
       } else {
-        ref.read(notificationServiceProvider).showError('تعذر تحديث المفضلة');
+        ref
+            .read(notificationServiceProvider)
+            .showError(
+              appText(
+                context,
+                english: 'Could not update favorites',
+                arabic: 'تعذر تحديث المفضلة',
+              ),
+            );
       }
     } catch (_) {
       if (!mounted) return;
@@ -199,7 +211,15 @@ class _CharacterDetailsScreenState
         _favorite = previous;
         _favoriteBusy = false;
       });
-      ref.read(notificationServiceProvider).showError('تعذر تحديث المفضلة');
+      ref
+          .read(notificationServiceProvider)
+          .showError(
+            appText(
+              context,
+              english: 'Could not update favorites',
+              arabic: 'تعذر تحديث المفضلة',
+            ),
+          );
     }
   }
 
@@ -350,7 +370,9 @@ class _CharacterDetailsScreenState
                   ),
                   const SizedBox(height: 8),
                   Text(
-                    english ? '$likes likes' : '$likes أعجب بهذه الشخصية',
+                    english
+                        ? '${MaterialLocalizations.of(context).formatDecimal(likes)} ${likes == 1 ? 'like' : 'likes'}'
+                        : '$likes أعجب بهذه الشخصية',
                     textAlign: TextAlign.center,
                     style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                       color: Theme.of(context).colorScheme.onSurfaceVariant,

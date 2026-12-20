@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/account/account_providers.dart';
+import '../../core/utils/localized_text.dart';
 import '../../features/notifications/presentation/animewitcher_notifications_screen.dart';
 
 final accountNotificationCountProvider = FutureProvider.autoDispose<int>((ref) {
@@ -46,7 +47,11 @@ class AccountNotificationsButton extends ConsumerWidget {
     const bell = Icon(Icons.notifications_none_rounded);
     return IconButton(
       key: const ValueKey('account-notifications-button'),
-      tooltip: count > 0 ? 'الإشعارات، $count غير مشاهدة' : 'الإشعارات',
+      tooltip: appText(
+        context,
+        english: count > 0 ? 'Notifications, $count unread' : 'Notifications',
+        arabic: count > 0 ? 'الإشعارات، $count غير مشاهدة' : 'الإشعارات',
+      ),
       color: foregroundColor,
       padding: contained ? EdgeInsets.zero : null,
       onPressed: () async {

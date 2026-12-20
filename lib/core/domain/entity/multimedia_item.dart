@@ -115,6 +115,13 @@ class NextAiring {
   }
 }
 
+/// Transient IDs proved by a native catalogue response for this exact work.
+typedef NativeAnimeCatalogueIds = ({
+  int? aniListId,
+  int? malId,
+  bool hasAmbiguousIds,
+});
+
 class MultimediaItem {
   static final _unescape = HtmlUnescape();
   final String title;
@@ -159,6 +166,10 @@ class MultimediaItem {
   /// Examples: PREQUEL, SEQUEL, SIDE_STORY, SPIN_OFF.
   final String? relationType;
   final Map<String, String>? syncData;
+
+  /// Optional evidence on resolved native Details. Unlike looser lookup
+  /// hints in [syncData], it is not restored from or written to JSON.
+  final NativeAnimeCatalogueIds? nativeCatalogueIds;
   final String? playbackPolicy;
   final bool isAdult;
   final NextAiring? nextAiring;
@@ -212,6 +223,7 @@ class MultimediaItem {
     this.relationLabel,
     this.relationType,
     this.syncData,
+    this.nativeCatalogueIds,
     this.playbackPolicy,
     this.isAdult = false,
     this.nextAiring,
@@ -641,6 +653,11 @@ class MultimediaItem {
       relationLabel: relationLabel ?? this.relationLabel,
       relationType: relationType ?? this.relationType,
       syncData: syncData ?? this.syncData,
+      nativeCatalogueIds:
+          (url == null || url == this.url) &&
+              (provider == null || provider == this.provider)
+          ? nativeCatalogueIds
+          : null,
       playbackPolicy: playbackPolicy ?? this.playbackPolicy,
       isAdult: isAdult ?? this.isAdult,
       nextAiring: nextAiring ?? this.nextAiring,
@@ -736,6 +753,10 @@ class Episode {
   final bool isResumeHint;
   final String? description;
   final String? posterUrl;
+
+  /// A display-only alias from this episode's existing AniZip artwork row.
+  /// Never persisted or used for playback identity, matching or history.
+  final String? aniZipEnglishTitle;
   final Map<String, String>? headers;
 
   /// Whether the provider marked this episode as filler.
@@ -768,6 +789,7 @@ class Episode {
     this.isResumeHint = false,
     this.description,
     this.posterUrl,
+    this.aniZipEnglishTitle,
     this.headers,
     this.isFiller = false,
     this.isFinal = false,
@@ -788,6 +810,8 @@ class Episode {
     int? episode,
     String? description,
     String? posterUrl,
+    String? aniZipEnglishTitle,
+    bool clearAniZipEnglishTitle = false,
     Map<String, String>? headers,
     bool? isFiller,
     bool? isFinal,
@@ -808,6 +832,9 @@ class Episode {
       isResumeHint: isResumeHint,
       description: description ?? this.description,
       posterUrl: posterUrl ?? this.posterUrl,
+      aniZipEnglishTitle: clearAniZipEnglishTitle
+          ? null
+          : (aniZipEnglishTitle ?? this.aniZipEnglishTitle),
       headers: headers ?? this.headers,
       isFiller: isFiller ?? this.isFiller,
       isFinal: isFinal ?? this.isFinal,

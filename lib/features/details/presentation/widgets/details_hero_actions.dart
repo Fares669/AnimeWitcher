@@ -20,6 +20,30 @@ import 'details_layout_widgets.dart';
 /// Height shared by every control in the row, so they sit on one line.
 const double kDetailsHeroActionHeight = 46;
 
+/// Bare report flag over the Details header, separate from the glass actions.
+SizedBox buildDetailsTopReportButton({
+  required String tooltip,
+  required Color foregroundColor,
+  required VoidCallback onPressed,
+}) => SizedBox.square(
+  dimension: 46,
+  child: IconButton(
+    tooltip: tooltip,
+    onPressed: onPressed,
+    style: IconButton.styleFrom(
+      backgroundColor: Colors.transparent,
+      foregroundColor: foregroundColor,
+      padding: EdgeInsets.zero,
+    ),
+    icon: Icon(
+      Icons.flag_outlined,
+      size: 24,
+      color: foregroundColor,
+      shadows: const <Shadow>[Shadow(color: Color(0x66000000), blurRadius: 6)],
+    ),
+  ),
+);
+
 /// What the glass falls back to where the system has none of its own.
 ///
 /// The pill and the round buttons beside it were reaching for different

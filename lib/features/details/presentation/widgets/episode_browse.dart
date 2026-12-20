@@ -6,6 +6,7 @@ library;
 import 'package:flutter/material.dart';
 
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
+import 'package:animewitcher/core/utils/localized_text.dart';
 
 import 'episode_ranges.dart';
 
@@ -91,6 +92,7 @@ class EpisodeBrowseBar extends StatelessWidget {
     required this.episodes,
     this.ranges,
     this.showRangeMenu = true,
+    this.keepFilterChipsTogether = false,
     this.leading,
     this.trailing,
     this.state,
@@ -100,13 +102,17 @@ class EpisodeBrowseBar extends StatelessWidget {
   final List<Episode> episodes;
   final List<List<Episode>>? ranges;
   final bool showRangeMenu;
+
+  /// Let the filter choices move to their own row when a leading control
+  /// expands, rather than wrapping only one choice away from the others.
+  final bool keepFilterChipsTogether;
   final Widget? leading;
   final Widget? trailing;
   final EpisodeBrowseState? state;
 
   @override
   Widget build(BuildContext context) {
-    String t(String en, String ar) => ar;
+    String t(String en, String ar) => appText(context, english: en, arabic: ar);
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final choices = state ?? defaultEpisodeBrowseState;
@@ -145,6 +151,11 @@ class EpisodeBrowseBar extends StatelessWidget {
           ),
           shape: const StadiumBorder(),
         );
+        final chips = [
+          chip(EpisodeListFilter.all, t('All', 'الكل')),
+          chip(EpisodeListFilter.unwatched, t('Unwatched', 'لم تُشاهد')),
+          chip(EpisodeListFilter.downloaded, t('Downloaded', 'المُنزّلة')),
+        ];
         final filters = Wrap(
           spacing: 8,
           runSpacing: 8,
@@ -206,9 +217,17 @@ class EpisodeBrowseBar extends StatelessWidget {
                   ),
                 ),
               ),
-            chip(EpisodeListFilter.all, t('All', 'الكل')),
-            chip(EpisodeListFilter.unwatched, t('Unwatched', 'لم تُشاهد')),
-            chip(EpisodeListFilter.downloaded, t('Downloaded', 'المُنزّلة')),
+            if (keepFilterChipsTogether)
+              // Keep the search in its existing slot and let this group
+              // still wrap internally for narrow panes or larger text.
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: chips,
+              )
+            else
+              ...chips,
           ],
         );
         if (trailing == null) return filters;
@@ -235,7 +254,11 @@ class EpisodeBrowseEmpty extends StatelessWidget {
       padding: const EdgeInsets.symmetric(vertical: 28),
       child: Center(
         child: Text(
-          'لا توجد حلقات هنا',
+          appText(
+            context,
+            english: 'No episodes here',
+            arabic: 'لا توجد حلقات هنا',
+          ),
           key: const ValueKey<String>('episode-browse-empty'),
           style: TextStyle(
             color: Theme.of(context).colorScheme.onSurfaceVariant,

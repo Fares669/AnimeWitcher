@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/providers/device_info_provider.dart';
 import 'package:animewitcher/features/details/presentation/downloaded_file_provider.dart';
+import 'package:animewitcher/features/details/presentation/playback_launcher.dart';
 import 'package:animewitcher/features/player/presentation/player_controller.dart';
 import 'package:animewitcher/features/player/presentation/player_platform_service.dart';
 import 'package:animewitcher/features/player/presentation/widgets/animewitcher_player_controls.dart';
@@ -398,7 +399,20 @@ void main() {
           expect(cancel.hasPrimaryFocus, isTrue);
           expect(_focusScale(tester, node), 1);
           expect(_focusScale(tester, cancel), 1.03);
-          await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+          if (i == 2) {
+            // Go Back has an Android logical code but no named physical key
+            // in the test simulator. Pair it with a supported test scan key.
+            expect(
+              await tester.sendKeyEvent(
+                LogicalKeyboardKey.goBack,
+                physicalKey: PhysicalKeyboardKey.escape,
+                platform: 'android',
+              ),
+              isTrue,
+            );
+          } else {
+            await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+          }
         } else {
           await tester.sendKeyEvent(LogicalKeyboardKey.enter);
         }

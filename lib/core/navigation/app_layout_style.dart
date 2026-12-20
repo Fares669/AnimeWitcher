@@ -32,16 +32,25 @@ enum AppLayoutStyle {
     _ => null,
   };
 
-  String label() => switch (this) {
-    AppLayoutStyle.dock => 'الشريط السفلي',
-    AppLayoutStyle.sideRail => 'شريط جانبي',
-    AppLayoutStyle.topBar => 'شريط علوي',
+  String label({bool english = false}) => switch (this) {
+    AppLayoutStyle.dock => english ? 'Bottom dock' : 'الشريط السفلي',
+    AppLayoutStyle.sideRail => english ? 'Side rail' : 'شريط جانبي',
+    AppLayoutStyle.topBar => english ? 'Top bar' : 'شريط علوي',
   };
 
-  String description() => switch (this) {
-    AppLayoutStyle.dock => 'الشكل الافتراضي: شريط عائم أسفل الشاشة',
-    AppLayoutStyle.sideRail => 'أيقونات على جانب الشاشة، والمساحة كلها للمحتوى',
-    AppLayoutStyle.topBar => 'أسماء الصفحات في شريط أعلى الشاشة',
+  String description({bool english = false}) => switch (this) {
+    AppLayoutStyle.dock =>
+      english
+          ? 'Default: a floating bar at the bottom of the screen'
+          : 'الشكل الافتراضي: شريط عائم أسفل الشاشة',
+    AppLayoutStyle.sideRail =>
+      english
+          ? 'Icons on the side leave more room for content'
+          : 'أيقونات على جانب الشاشة، والمساحة كلها للمحتوى',
+    AppLayoutStyle.topBar =>
+      english
+          ? 'Page names along the top of the screen'
+          : 'أسماء الصفحات في شريط أعلى الشاشة',
   };
 }
 

@@ -2,6 +2,7 @@ import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 
 import '../utils/artwork_host_fallback.dart';
+import '../utils/local_artwork_file.dart';
 import 'poster_retry_evictions.dart';
 import 'poster_warm_queue.dart';
 
@@ -18,6 +19,13 @@ final CacheManager posterCacheManager = CacheManager(
     maxNrOfCacheObjects: 4000,
   ),
 );
+
+/// Both the Home thumbnails and the dedicated poster cache must stay usable
+/// while the device is losing its network connection.
+void configureOfflineArtworkReads() {
+  enableLocalArtworkReads(DefaultCacheManager());
+  enableLocalArtworkReads(posterCacheManager);
+}
 
 final _posterWarmQueue = PosterWarmQueue(
   fetch: (url) async {

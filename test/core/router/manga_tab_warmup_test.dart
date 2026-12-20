@@ -10,6 +10,7 @@ import 'package:animewitcher/core/extensions/providers/animewitcher_native_provi
 import 'package:animewitcher/core/navigation/app_layout_style.dart';
 import 'package:animewitcher/core/navigation/taskbar_destination.dart';
 import 'package:animewitcher/core/providers/device_info_provider.dart';
+import 'package:animewitcher/core/providers/locale_provider.dart';
 import 'package:animewitcher/core/router/app_router.dart';
 import 'package:animewitcher/core/services/artwork_fallback_service.dart';
 import 'package:animewitcher/core/storage/settings_repository.dart';
@@ -17,7 +18,9 @@ import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/features/home/presentation/home_provider.dart';
 import 'package:animewitcher/features/home/presentation/home_screen.dart';
 import 'package:animewitcher/features/home/presentation/home_state.dart';
+import 'package:animewitcher/features/home/presentation/widgets/home_poster_rail_layout.dart';
 import 'package:animewitcher/features/home/presentation/widgets/home_section_header.dart';
+import 'package:animewitcher/features/home/presentation/widgets/latest_manga_chapters_section.dart';
 import 'package:animewitcher/features/library/presentation/history_provider.dart';
 import 'package:animewitcher/features/manga/presentation/manga_home_screen.dart';
 import 'package:animewitcher/features/manga/presentation/manga_view_all_screen.dart';
@@ -25,6 +28,7 @@ import 'package:animewitcher/features/onboarding/first_run_setup_screen.dart';
 import 'package:animewitcher/features/search/data/mal_rankings.dart';
 import 'package:animewitcher/features/settings/presentation/general_settings_provider.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
+import 'package:animewitcher/shared/widgets/paged_rail.dart';
 import 'package:dio/dio.dart';
 // Match the app shell's Material compatibility API.
 // ignore: deprecated_member_use
@@ -61,6 +65,7 @@ class _Source extends AnimeWitcherNativeProvider {
       );
 
   int latestCalls = 0;
+  int latestCount = 1;
   int popularCalls = 0;
   Future<String>? nextLatest;
   Future<String>? nextPopular;
@@ -74,18 +79,21 @@ class _Source extends AnimeWitcherNativeProvider {
     final title = await nextLatest ?? 'Fixture latest';
     return MangaLatestChapterPage(
       items: [
-        MangaLatestChapter(
-          manga: _item(title),
-          chapter: const MangaChapter(
-            id: 'chapter-2',
-            mangaId: 'fixture',
-            url: '',
-            name: 'الفصل 2',
-            number: 2,
+        for (var index = 0; index < latestCount; index++)
+          MangaLatestChapter(
+            // The first two share one title and an empty chapter URL, as
+            // on the compact native feed. Their chapter IDs stay distinct.
+            manga: _item(index < 2 ? title : '$title ${index + 1}'),
+            chapter: MangaChapter(
+              id: 'chapter-${index + 2}',
+              mangaId: index < 2 ? 'fixture' : 'fixture-$index',
+              url: '',
+              name: 'الفصل ${index + 2}',
+              number: (index + 2).toDouble(),
+            ),
           ),
-        ),
       ],
-      nextOffset: 1,
+      nextOffset: latestCount,
       hasMore: false,
     );
   }
@@ -148,7 +156,19 @@ class _NoArtwork extends ArtworkFallbackService {
   }) async => (cover: null, banner: null);
 }
 
-Future<_Source> _pumpHome(WidgetTester tester) async {
+class _LocaleStorage extends MemoryStorageService {
+  @override
+  String getLanguage() => getString('language') ?? 'ar';
+
+  @override
+  Future<void> setLanguage(String value) => setString('language', value);
+}
+
+Future<_Source> _pumpHome(
+  WidgetTester tester, {
+  Locale? systemLocale,
+  int latestCount = 1,
+}) async {
   tester.view.physicalSize = const Size(390, 844);
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
@@ -156,10 +176,15 @@ Future<_Source> _pumpHome(WidgetTester tester) async {
   final originalInterval = visibility.updateInterval;
   visibility.updateInterval = Duration.zero;
   addTearDown(() => visibility.updateInterval = originalInterval);
-  final storage = MemoryStorageService()
+  final storage = _LocaleStorage()
     ..settings[FirstRunSetup.storageKey] = 'done'
     ..settings[AppLayoutStyleNotifier.storageKey] = AppLayoutStyle.dock.name;
-  final source = _Source(storage);
+  if (systemLocale != null) {
+    tester.platformDispatcher.localesTestValue = [systemLocale];
+    addTearDown(tester.platformDispatcher.clearLocalesTestValue);
+    await storage.setLanguage(AppLanguage.system.preference);
+  }
+  final source = _Source(storage)..latestCount = latestCount;
   final router = GoRouter(
     initialLocation: '/home',
     navigatorKey: rootNavigatorKey,
@@ -182,11 +207,16 @@ Future<_Source> _pumpHome(WidgetTester tester) async {
               const ProviderMediaPage(items: [], nextOffset: 0, hasMore: false),
         ),
       ],
-      child: MaterialApp.router(
-        routerConfig: router,
-        locale: const Locale('ar'),
-        localizationsDelegates: AppLocalizations.localizationsDelegates,
-        supportedLocales: AppLocalizations.supportedLocales,
+      child: Consumer(
+        builder: (_, ref, _) => MaterialApp.router(
+          routerConfig: router,
+          locale: systemLocale == null
+              ? const Locale('ar')
+              : ref.watch(localeProvider).localeOverride,
+          localeListResolutionCallback: resolveAppLocale,
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+        ),
       ),
     ),
   );
@@ -208,6 +238,179 @@ Future<void> _unmount(WidgetTester tester) async {
 }
 
 void main() {
+  for (final (locale, arabic) in [
+    (const Locale('en', 'GB'), false),
+    (const Locale('ar', 'EG'), true),
+  ]) {
+    testWidgets('Manga dock keeps compact New Chapters right-to-left in $locale', (
+      tester,
+    ) async {
+      final source = await _pumpHome(
+        tester,
+        systemLocale: locale,
+        latestCount: 9,
+      );
+      expect((source.latestCalls, source.popularCalls), (0, 0));
+      await _openManga(tester);
+      await tester.pumpAndSettle();
+      final screen = find.byType(MangaHomeScreen);
+      final screenState = tester.state(screen);
+      final route = ModalRoute.of(tester.element(screen));
+      final shelf = find.descendant(
+        of: screen,
+        matching: find.byType(LatestMangaChaptersSection),
+      );
+      final rail = find.descendant(of: shelf, matching: find.byType(PagedRail));
+      final viewport = find.descendant(
+        of: rail,
+        matching: find.byType(ListView),
+      );
+      final scrollable = find.descendant(
+        of: viewport,
+        matching: find.byType(Scrollable),
+      );
+      final railElement = tester.element(rail);
+      final scrollHost = tester.state<ScrollableState>(scrollable);
+      final (
+        horizontalPadding: inset,
+        spacing: gap,
+        :cardWidth,
+        listHeight: _,
+      ) = homePosterRailLayout(
+        railElement,
+        isPortrait: true,
+      );
+      final pager = tester.widget<PagedRail>(rail);
+      final stride = pager.itemExtent;
+      final controller = pager.controller!;
+      expect(
+        Localizations.localeOf(railElement).languageCode,
+        locale.languageCode,
+      );
+      expect((source.latestCalls, source.popularCalls), (1, 1));
+
+      List<MangaLatestChapter> entries() =>
+          tester.widget<LatestMangaChaptersSection>(shelf).items;
+      final original = entries();
+      expect(original.map((entry) => entry.chapter.id), [
+        for (var i = 2; i <= 10; i++) 'chapter-$i',
+      ]);
+      expect(original.first.manga.url, original[1].manga.url);
+      expect(original.first.chapter.url, isEmpty);
+      expect(original[1].chapter.url, isEmpty);
+      Finder card(int index) => find.descendant(
+        of: rail,
+        matching: find.byWidgetPredicate(
+          (widget) =>
+              widget is LatestMangaChapterCard &&
+              widget.entry.chapter.id == original[index].chapter.id,
+        ),
+      );
+      Rect cardRect(int index) => tester.getRect(card(index));
+      double leading(int index) {
+        final box = tester.getRect(viewport);
+        final poster = cardRect(index);
+        return box.right - poster.right;
+      }
+
+      expect(card(0).hitTestable(), findsOneWidget);
+      expect(card(1).hitTestable(), findsOneWidget);
+      expect(cardRect(0).width, closeTo(cardWidth, .5));
+      final head = leading(0);
+      final first = cardRect(0);
+      final second = cardRect(1);
+      final physicalGap = first.left - second.right;
+      final direction = Directionality.of(railElement);
+      expect(
+        Directionality.of(tester.element(card(0))),
+        arabic ? TextDirection.rtl : TextDirection.ltr,
+      );
+      final axis = scrollHost.position.axisDirection;
+      void expectHeader({required bool isArabic}) {
+        final title = find.descendant(
+          of: shelf,
+          matching: find.text(isArabic ? 'فصول جديدة' : 'New chapters'),
+        );
+        final viewAll = find.descendant(
+          of: shelf,
+          matching: find.byType(HomeViewAllButton),
+        );
+        expect(title.hitTestable(), findsOneWidget);
+        expect(viewAll.hitTestable(), findsOneWidget);
+        final titleBox = tester.getRect(title);
+        final actionBox = tester.getRect(viewAll);
+        // Long test-font labels may fill the available column. Touching
+        // layout bounds still leave the action's own built-in padding.
+        expect(titleBox.center.dx, greaterThan(actionBox.center.dx));
+        expect(titleBox.left, greaterThanOrEqualTo(actionBox.right - .5));
+      }
+
+      expectHeader(isArabic: arabic);
+
+      final drag = await tester.startGesture(tester.getCenter(viewport));
+      await drag.moveBy(const Offset(24, 0));
+      await tester.pump();
+      await drag.moveBy(Offset(stride, 0));
+      await tester.pump(const Duration(milliseconds: 350));
+      await drag.up();
+      await tester.pumpAndSettle();
+      final offset = controller.offset;
+      final witness =
+          '${locale.languageCode} direction=$direction axis=$axis '
+          'x=${first.center.dx},${second.center.dx} head=$head gap=$physicalGap '
+          'drag-offset=$offset stride=$stride reads=${source.latestCalls}/${source.popularCalls}';
+      debugPrint('MANGA_COMPACT_DIRECTION $witness');
+      expect(direction, TextDirection.rtl, reason: witness);
+      expect(axis, AxisDirection.left, reason: witness);
+      expect(head, closeTo(inset, .5), reason: witness);
+      expect(physicalGap, closeTo(gap, .5), reason: witness);
+      expect(offset, greaterThan(0), reason: witness);
+      final selected = (offset / stride).round();
+      expect(selected, inExclusiveRange(0, original.length - 1));
+      expect(offset, closeTo(selected * stride, .5), reason: witness);
+      expect(leading(selected), closeTo(inset, .5));
+      expect((source.latestCalls, source.popularCalls), (1, 1));
+
+      // Keep the same dock route, catalogue snapshot and offset as the
+      // platform locale flips while a scrolled chapter is visible.
+      tester.platformDispatcher.localesTestValue = [
+        arabic ? const Locale('en', 'GB') : const Locale('ar', 'EG'),
+      ];
+      await tester.pumpAndSettle();
+      expect(tester.state(screen), same(screenState));
+      expect(ModalRoute.of(tester.element(screen)), same(route));
+      expect(tester.element(rail), same(railElement));
+      expect(tester.state<ScrollableState>(scrollable), same(scrollHost));
+      expect(tester.widget<PagedRail>(rail).controller, same(controller));
+      expect(controller.offset, closeTo(offset, .5));
+      expect(entries(), same(original));
+      expectHeader(isArabic: !arabic);
+      expect(card(selected).hitTestable(), findsOneWidget);
+      expect(leading(selected), closeTo(inset, .5));
+      expect(scrollHost.position.axisDirection, AxisDirection.left);
+      expect(
+        Directionality.of(tester.element(card(selected))),
+        arabic ? TextDirection.ltr : TextDirection.rtl,
+      );
+      expect(
+        tester.widget<LatestMangaChapterCard>(card(selected)).entry,
+        same(original[selected]),
+      );
+      // At the last page, measure the real poster rather than its trailing
+      // Padding. The outside margin should still match the leading one.
+      controller.jumpTo(controller.position.maxScrollExtent);
+      await tester.pumpAndSettle();
+      final box = tester.getRect(viewport);
+      final last = cardRect(original.length - 1);
+      expect(card(original.length - 1).hitTestable(), findsOneWidget);
+      final tail = last.left - box.left;
+      expect(tail, closeTo(inset, .5));
+      expect((source.latestCalls, source.popularCalls), (1, 1));
+      expect(tester.takeException(), isNull);
+      await _unmount(tester);
+    });
+  }
+
   testWidgets('first Manga tab entry before idle does not fetch twice', (
     tester,
   ) async {

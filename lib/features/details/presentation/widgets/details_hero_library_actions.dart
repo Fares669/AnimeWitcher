@@ -1,8 +1,101 @@
 import 'package:flutter/material.dart';
 
+import '../../../../core/storage/library_category.dart';
 import '../../../../core/utils/localized_text.dart';
 import '../../../../shared/widgets/apple_liquid_glass.dart';
 import 'details_hero_actions.dart';
+
+/// Builds the destructive item shown when a title is assigned to a list.
+AppleNativeMenuItem buildDetailsRemoveFromListMenuItem(
+  BuildContext context, {
+  required String value,
+}) => AppleNativeMenuItem(
+  value: value,
+  label: appText(
+    context,
+    english: 'Remove from list',
+    arabic: 'إزالة من القائمة',
+  ),
+  systemImage: 'trash',
+  icon: Icons.delete_outline_rounded,
+  destructive: true,
+);
+
+/// Display only: each Details page still supplies its permitted lists and
+/// handles its own selection, pending changes and account state.
+enum DetailsLibraryMenuPresentation {
+  anime,
+  manga;
+
+  String labelFor(BuildContext context, LibraryCategory category) {
+    final (english, arabic) = switch (category) {
+      LibraryCategory.favorite =>
+        this == manga ? ('Favorites', 'المفضلة') : ('Favorite', 'مفضلة'),
+      LibraryCategory.watching =>
+        this == manga
+            ? ('Reading', 'أقرأها حاليًا')
+            : ('Watching', 'أشاهده حاليًا'),
+      LibraryCategory.continueLater => (
+        this == manga ? 'Read later' : 'Continue later',
+        'أكملها لاحقًا',
+      ),
+      LibraryCategory.planToWatch =>
+        this == manga
+            ? ('Plan to read', 'أرغب بقراءتها')
+            : ('Want to watch', 'أرغب بمشاهدته'),
+      LibraryCategory.completed =>
+        this == manga
+            ? ('Completed', 'تمت قراءتها')
+            : ('Watched', 'تمت مشاهدته'),
+      LibraryCategory.notInterested => (
+        'Not interested',
+        this == manga ? 'لا أرغب بقراءتها' : 'لا أرغب بمشاهدته',
+      ),
+    };
+    return appText(context, english: english, arabic: arabic);
+  }
+
+  (IconData, String) _glyphFor(LibraryCategory category) => switch (category) {
+    LibraryCategory.favorite => (Icons.favorite_rounded, 'heart.fill'),
+    LibraryCategory.watching =>
+      this == manga
+          ? (Icons.menu_book_rounded, 'book.fill')
+          : (Icons.play_circle_fill_rounded, 'play.circle.fill'),
+    LibraryCategory.continueLater => (
+      Icons.pause_circle_filled_rounded,
+      'pause.circle.fill',
+    ),
+    LibraryCategory.planToWatch => (Icons.schedule_rounded, 'clock'),
+    LibraryCategory.completed => (
+      Icons.check_circle_rounded,
+      'checkmark.circle.fill',
+    ),
+    LibraryCategory.notInterested => (Icons.block_rounded, 'xmark.circle.fill'),
+  };
+
+  IconData iconFor(LibraryCategory category) => _glyphFor(category).$1;
+
+  AppleNativeMenuItem _item(BuildContext context, LibraryCategory category) {
+    final (icon, symbol) = _glyphFor(category);
+    return AppleNativeMenuItem(
+      value: category.storageKey,
+      label: labelFor(context, category),
+      systemImage: symbol,
+      icon: icon,
+    );
+  }
+
+  List<AppleNativeMenuItem> items(
+    BuildContext context,
+    Iterable<LibraryCategory> categories, {
+    required LibraryCategory? current,
+    required String removeValue,
+  }) => [
+    for (final category in categories) _item(context, category),
+    if (current != null)
+      buildDetailsRemoveFromListMenuItem(context, value: removeValue),
+  ];
+}
 
 /// The list pill used in the scrolling anime and manga detail heroes.
 class DetailsHeroLibraryMenu extends StatelessWidget {

@@ -5,6 +5,8 @@ import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/utils/digit_normalization.dart';
 import 'package:animewitcher/shared/widgets/shimmer_placeholder.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
+import 'package:animewitcher/core/utils/localized_text.dart';
+import 'package:animewitcher/features/search/presentation/search_filter_display_label.dart';
 
 import '../details_ratings.dart';
 import 'countdown_unit_visibility.dart';
@@ -14,7 +16,7 @@ String _detailsText(
   BuildContext context, {
   required String english,
   required String arabic,
-}) => arabic;
+}) => appText(context, english: english, arabic: arabic);
 
 class MetadataBar extends ConsumerWidget {
   final MultimediaItem item;
@@ -54,12 +56,14 @@ class MetadataBar extends ConsumerWidget {
         normalized == 'airing' ||
         (raw == null && item.status == ShowStatus.ongoing);
     final showTime = _clean(data['awShowTime']);
+    final display = searchFilterDisplayLabel(context, 'statuses', label);
     if (isOngoing && showTime != null) {
+      if (appUsesEnglish(context)) return '$display ($showTime)';
       // AnimeWitcher constructs this as "(show_time) state". The Arabic
       // bidirectional renderer displays it as "state (show_time)".
       return '($showTime) $label';
     }
-    return label;
+    return display;
   }
 
   String? _seasonLabel(BuildContext context, Map<String, String> data) {
@@ -108,6 +112,11 @@ class MetadataBar extends ConsumerWidget {
     if (lower.contains('summer')) season = 'صيف';
     if (lower.contains('fall') || lower.contains('autumn')) season = 'خريف';
 
+    if (appUsesEnglish(context)) {
+      final token = season.replaceAll(RegExp(r'(?:19|20)[0-9]{2}'), '').trim();
+      final translated = searchFilterDisplayLabel(context, 'seasons', token);
+      if (translated != token) season = translated;
+    }
     if (displayYear != null && !season.contains(displayYear)) {
       return '$season $displayYear';
     }
@@ -116,15 +125,16 @@ class MetadataBar extends ConsumerWidget {
 
   String _typeLabel(BuildContext context, Map<String, String> data) {
     final raw = _clean(data['awType']);
-    if (raw != null) return raw;
+    if (raw != null) return searchFilterDisplayLabel(context, 'types', raw);
 
     if (item.contentType == MultimediaContentType.manga) {
-      return _clean(item.catalogType) ?? 'مانغا';
+      return _clean(item.catalogType) ??
+          appText(context, english: 'Manga', arabic: 'مانغا');
     }
     if (item.contentType == MultimediaContentType.movie) {
-      return 'فيلم';
+      return appText(context, english: 'Movie', arabic: 'فيلم');
     }
-    return 'مسلسل';
+    return appText(context, english: 'Series', arabic: 'مسلسل');
   }
 
   int? _episodeCount(Map<String, String> data) {
@@ -182,6 +192,12 @@ class MetadataBar extends ConsumerWidget {
     final ageEntry = ageRating == null ? null : Text(ageRating, style: style);
     final episodeEntry = episodeCount == null
         ? null
+        : appUsesEnglish(context)
+        ? Text(
+            "${MaterialLocalizations.of(context).formatDecimal(episodeCount)} "
+            "${episodeCount == 1 ? 'episode' : 'episodes'}",
+            style: style,
+          )
         : Row(
             mainAxisSize: MainAxisSize.min,
             textDirection: TextDirection.rtl,
@@ -247,14 +263,15 @@ class NextAiringWidget extends StatefulWidget {
 }
 
 enum _CountdownUnit {
-  days('يوم', ValueKey('countdown-days')),
-  hours('ساعة', ValueKey('countdown-hours')),
-  minutes('دقيقة', ValueKey('countdown-minutes')),
-  seconds('ثانية', ValueKey('countdown-seconds'));
+  days('يوم', 'Days', ValueKey('countdown-days')),
+  hours('ساعة', 'Hours', ValueKey('countdown-hours')),
+  minutes('دقيقة', 'Minutes', ValueKey('countdown-minutes')),
+  seconds('ثانية', 'Seconds', ValueKey('countdown-seconds'));
 
-  const _CountdownUnit(this.label, this.key);
+  const _CountdownUnit(this.label, this.englishLabel, this.key);
 
   final String label;
+  final String englishLabel;
   final Key key;
 
   int valueIn(Duration remaining) => switch (this) {
@@ -363,7 +380,7 @@ class _NextAiringWidgetState extends State<NextAiringWidget> {
           ),
           const SizedBox(height: 6),
           Text(
-            unit.label,
+            appText(context, english: unit.englishLabel, arabic: unit.label),
             textAlign: TextAlign.center,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
@@ -416,7 +433,11 @@ class _NextAiringWidgetState extends State<NextAiringWidget> {
       return const SizedBox.shrink();
     }
 
-    final heading = 'الحلقة القادمة بعد';
+    final heading = appText(
+      context,
+      english: 'Next episode in',
+      arabic: 'الحلقة القادمة بعد',
+    );
 
     return Container(
       width: double.infinity,

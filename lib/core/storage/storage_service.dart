@@ -17,6 +17,7 @@ import 'package:path/path.dart' as p;
 
 import 'dart:io';
 
+import 'application_support.dart';
 import 'download_persistence_worker.dart';
 import 'library_category.dart';
 import 'scoped_cache_files.dart';
@@ -111,7 +112,7 @@ class StorageService {
   static const String kContinueWatchingBox = 'continue_watching_box';
 
   Future<void> init() async {
-    final supportDir = await getApplicationSupportDirectory();
+    final supportDir = await initializeApplicationSupport();
     Hive.init(supportDir.path);
 
     _openedLibraryBox = await _safeOpenBox(kLibraryBox);

@@ -1,5 +1,9 @@
 import 'package:background_downloader/background_downloader.dart';
 import 'package:flutter/material.dart';
+import 'package:intl/intl.dart' show DateFormat;
+
+import '../../../../core/utils/localized_text.dart';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../core/domain/entity/manga.dart';
@@ -140,6 +144,7 @@ class MangaChapterList extends ConsumerStatefulWidget {
     this.onDeleteDownload,
     this.embedded = false,
     this.onSelectionBarChanged,
+    this.ownsSelection,
     this.transition,
     this.revealKey,
   });
@@ -156,6 +161,10 @@ class MangaChapterList extends ConsumerStatefulWidget {
   final List<DownloadItem> downloads;
   final ValueChanged<DownloadItem>? onDeleteDownload;
   final ValueChanged<Widget?>? onSelectionBarChanged;
+
+  /// Whether this embedded catalogue can still accept selection actions.
+  final bool Function()? ownsSelection;
+
   final Animation<double>? transition;
   final Key? revealKey;
 
@@ -238,13 +247,16 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
   static const _publishedDaySlots = 24;
   List<(int, String)?>? _recentPublishedDays;
 
-  String? _publishedDayLabel(DateTime? publishedAt) {
+  DateFormat? _englishPublishedDayFormat;
+
+  String? _publishedDayLabel(DateTime? publishedAt, {required bool english}) {
     if (publishedAt == null) return null;
     // Use the supplied civil fields, not the epoch or local time zone.
     final year = publishedAt.year;
     final month = publishedAt.month;
     final day = publishedAt.day;
-    final key = year * 372 + (month - 1) * 31 + day - 1;
+    final key =
+        (year * 372 + (month - 1) * 31 + day - 1) * 2 + (english ? 1 : 0);
     // Direct slots avoid map churn when scrolling new days. A collision can
     // only replace a label, not give a different date's answer.
     final recent = _recentPublishedDays ??= List<(int, String)?>.filled(
@@ -254,10 +266,13 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
     final slot = key % _publishedDaySlots;
     final previous = recent[slot];
     if (previous != null && previous.$1 == key) return previous.$2;
-    final label =
-        '${year.toString().padLeft(4, '0')}-'
-        '${month.toString().padLeft(2, '0')}-'
-        '${day.toString().padLeft(2, '0')}';
+    final label = english
+        ? (_englishPublishedDayFormat ??= DateFormat.yMMMd(
+            'en',
+          )).format(publishedAt)
+        : '${year.toString().padLeft(4, '0')}-'
+              '${month.toString().padLeft(2, '0')}-'
+              '${day.toString().padLeft(2, '0')}';
     recent[slot] = (key, label);
     return label;
   }
@@ -349,29 +364,19 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
 
   static const _revealStart = Offset(0, -0.045);
 
-  Widget _withTransition(Widget child, {Key? key}) {
-    final animation = widget.transition;
-    if (animation == null) return child;
-    return FadeTransition(
-      key: key,
-      opacity: animation,
-      child: SlideTransition(
-        position: Tween<Offset>(
-          begin: _revealStart,
-          end: Offset.zero,
-        ).animate(animation),
-        child: child,
-      ),
-    );
-  }
-
   MangaChapterFilter _filter = MangaChapterFilter.all;
   final _query = ValueNotifier<String>('');
   final ScrollController _scrollController = ScrollController();
   Animation<double>? _routeSecondaryAnimation;
   AnimationStatusListener? _routeStatusListener;
 
+  int _selectionSession = 0;
   bool get _selecting => _selectedChapterIds.isNotEmpty;
+  bool get _canUseSelection =>
+      mounted &&
+      _selecting &&
+      !widget.loading &&
+      (widget.ownsSelection?.call() ?? true);
 
   @override
   void initState() {
@@ -386,6 +391,7 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
   void didUpdateWidget(covariant MangaChapterList oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (!identical(oldWidget.chapters, widget.chapters)) {
+      _selectedChapterIds.clear();
       _narrowed = null;
       _unread = null;
       _downloaded = null;
@@ -468,9 +474,17 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final labels = <MangaChapterFilter, String>{
-      MangaChapterFilter.all: 'الكل',
-      MangaChapterFilter.unread: 'غير المقروءة',
-      MangaChapterFilter.downloaded: 'المنزّلة',
+      MangaChapterFilter.all: appText(context, english: 'All', arabic: 'الكل'),
+      MangaChapterFilter.unread: appText(
+        context,
+        english: 'Unread',
+        arabic: 'غير المقروءة',
+      ),
+      MangaChapterFilter.downloaded: appText(
+        context,
+        english: 'Downloaded',
+        arabic: 'المنزّلة',
+      ),
     };
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -522,12 +536,21 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
 
   void _syncSelectionSurface() {
     if (!widget.embedded || !mounted) return;
+    // Resolve localized labels and responsive layout in the mounted dock,
+    // where inherited changes rebuild it without a new selection event.
     widget.onSelectionBarChanged?.call(
-      _selecting ? _selectionBar(context) : null,
+      _canUseSelection
+          ? Builder(
+              builder: (context) => _canUseSelection
+                  ? _selectionBar(context)
+                  : const SizedBox.shrink(),
+            )
+          : null,
     );
   }
 
   void _toggleSelection(MangaChapter chapter) {
+    if (!_canUseSelection) return;
     final wasSelecting = _selecting;
     if (!_selectedChapterIds.add(chapter.id)) {
       _selectedChapterIds.remove(chapter.id);
@@ -541,6 +564,8 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
   }
 
   void _beginSelection(MangaChapter chapter) {
+    if (widget.loading || !(widget.ownsSelection?.call() ?? true)) return;
+    if (!_selecting) _selectionSession++;
     setState(() => _selectedChapterIds.add(chapter.id));
     _syncSelectionSurface();
   }
@@ -655,9 +680,14 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
     }
     if (!mounted) return;
     final added = chapters.length - failed;
-    final message =
-        'تمت إضافة $added فصل، وتم تجاوز $skipped'
-        '${failed > 0 ? '، وفشل $failed' : ''}';
+    final message = appText(
+      context,
+      english:
+          'Added $added. Skipped $skipped.${failed > 0 ? ' Failed: $failed.' : ''}',
+      arabic:
+          'تمت إضافة $added فصل، وتم تجاوز $skipped'
+          '${failed > 0 ? '، وفشل $failed' : ''}',
+    );
     final notifications = ref.read(notificationServiceProvider);
     if (failed > 0) {
       notifications.showError(message);
@@ -667,39 +697,110 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
   }
 
   Widget _selectionBar(BuildContext context) {
+    // A queued action from a retired dock must not write or clear a more
+    // recent selection, even if the embedded list retained its State.
+    final session = _selectionSession;
+    VoidCallback whileCurrent(VoidCallback action) => () {
+      if (session == _selectionSession && _canUseSelection) action();
+    };
+
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
+    final scaledLabel = MediaQuery.textScalerOf(context).scale(14);
+    final largeType = scaledLabel > 20;
 
     final count = _selectedChapterIds.length;
-    final selectedLabel = 'تم تحديد $count';
+    final selectedLabel = appText(
+      context,
+      english: 'Selected: $count',
+      arabic: 'تم تحديد $count',
+    );
 
-    Widget actionButton({
-      required String label,
-      required IconData icon,
-      required VoidCallback onPressed,
-      required bool outlined,
-    }) {
-      if (outlined) {
-        return OutlinedButton.icon(
-          onPressed: onPressed,
-          icon: Icon(icon, size: 21),
-          label: Text(label),
-          style: OutlinedButton.styleFrom(
-            minimumSize: const Size.fromHeight(48),
-            visualDensity: VisualDensity.compact,
+    final selectAll = buildBatchSelectionSelectAllButton(
+      tooltip: appText(
+        context,
+        english: 'Select all chapters',
+        arabic: 'تحديد جميع الفصول',
+      ),
+      onPressed: whileCurrent(_selectAll),
+    );
+    final summary = Row(
+      children: <Widget>[
+        if (!largeType) ...[
+          Icon(Icons.checklist_rounded, color: colors.primary, size: 22),
+          const SizedBox(width: 10),
+        ],
+        Expanded(
+          child: Text(
+            selectedLabel,
+            maxLines: largeType ? null : 1,
+            overflow: largeType ? null : TextOverflow.ellipsis,
+            style: theme.textTheme.titleSmall?.copyWith(
+              fontWeight: FontWeight.w700,
+            ),
           ),
-        );
-      }
-      return FilledButton.icon(
-        onPressed: onPressed,
-        icon: Icon(icon, size: 21),
-        label: Text(label),
-        style: FilledButton.styleFrom(
-          minimumSize: const Size.fromHeight(48),
-          visualDensity: VisualDensity.compact,
         ),
-      );
-    }
+        if (largeType) selectAll,
+        buildBatchSelectionCompactClearButton(
+          context,
+          onPressed: whileCurrent(_clearSelection),
+        ),
+      ],
+    );
+    final read = buildBatchSelectionStateActionButton(
+      label: appText(context, english: 'Mark as read', arabic: 'تمت قراءته'),
+      icon: Icons.visibility_rounded,
+      outlined: false,
+      onPressed: whileCurrent(() => _setSelectedRead(true)),
+    );
+    final unread = buildBatchSelectionStateActionButton(
+      label: appText(context, english: 'Mark as unread', arabic: 'غير مقروء'),
+      icon: Icons.visibility_off_rounded,
+      outlined: true,
+      onPressed: whileCurrent(() => _setSelectedRead(false)),
+    );
+    final download = widget.onDownloadSelected == null
+        ? null
+        : SizedBox(
+            width: double.infinity,
+            height: largeType ? null : 42,
+            child: FilledButton.icon(
+              key: const ValueKey('batch-download-chapters'),
+              onPressed: whileCurrent(_downloadSelected),
+              icon: const Icon(Icons.download_rounded),
+              label: Text(
+                appText(
+                  context,
+                  english:
+                      'Download $count ${count == 1 ? 'chapter' : 'chapters'}',
+                  arabic: 'تنزيل $count فصل',
+                ),
+              ),
+            ),
+          );
+
+    Widget contents({bool stackReadActions = false}) => Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        summary,
+        if (download != null) ...[const SizedBox(height: 6), download],
+        const SizedBox(height: 4),
+        if (stackReadActions) ...[
+          read,
+          const SizedBox(height: 4),
+          unread,
+        ] else
+          Row(
+            children: <Widget>[
+              Expanded(child: read),
+              const SizedBox(width: 8),
+              Expanded(child: unread),
+              if (!largeType) ...[const SizedBox(width: 8), selectAll],
+            ],
+          ),
+      ],
+    );
 
     return SafeArea(
       top: false,
@@ -707,87 +808,33 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
         padding: const EdgeInsets.fromLTRB(12, 6, 12, 10),
         child: buildBatchSelectionDockFrame(
           colors: colors,
-          child: SizedBox(
-            height: widget.onDownloadSelected == null ? 120 : 168,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: <Widget>[
-                  Row(
-                    children: <Widget>[
-                      Icon(
-                        Icons.checklist_rounded,
-                        color: colors.primary,
-                        size: 22,
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Text(
-                          selectedLabel,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.titleSmall?.copyWith(
-                            fontWeight: FontWeight.w700,
-                          ),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            child: largeType
+                // Let labels wrap at the chosen size without covering all
+                // chapters in a short window.
+                ? ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxHeight: MediaQuery.sizeOf(context).height * .75,
+                    ),
+                    child: SingleChildScrollView(
+                      primary: false,
+                      child: LayoutBuilder(
+                        builder: (context, constraints) => contents(
+                          stackReadActions:
+                              constraints.maxWidth < 11 * scaledLabel,
                         ),
-                      ),
-                      IconButton(
-                        tooltip: 'إلغاء التحديد',
-                        visualDensity: VisualDensity.compact,
-                        onPressed: _clearSelection,
-                        icon: const Icon(Icons.close_rounded),
-                      ),
-                    ],
-                  ),
-                  if (widget.onDownloadSelected != null) ...[
-                    const SizedBox(height: 6),
-                    SizedBox(
-                      width: double.infinity,
-                      height: 42,
-                      child: FilledButton.icon(
-                        key: const ValueKey('batch-download-chapters'),
-                        onPressed: _downloadSelected,
-                        icon: const Icon(Icons.download_rounded),
-                        label: Text('تنزيل $count فصل'),
                       ),
                     ),
-                  ],
-                  const SizedBox(height: 4),
-                  Row(
-                    children: <Widget>[
-                      Expanded(
-                        child: actionButton(
-                          label: 'تمت قراءته',
-                          icon: Icons.visibility_rounded,
-                          outlined: false,
-                          onPressed: () => _setSelectedRead(true),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: actionButton(
-                          label: 'غير مقروء',
-                          icon: Icons.visibility_off_rounded,
-                          outlined: true,
-                          onPressed: () => _setSelectedRead(false),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      IconButton.filledTonal(
-                        tooltip: 'تحديد جميع الفصول',
-                        onPressed: _selectAll,
-                        icon: const Icon(Icons.select_all_rounded),
-                        style: IconButton.styleFrom(
-                          minimumSize: const Size(48, 48),
-                          maximumSize: const Size(48, 48),
-                        ),
-                      ),
-                    ],
+                  )
+                // Retain the compact height when labels fit, but make room
+                // for translated labels that wrap even at the default scale.
+                : ConstrainedBox(
+                    constraints: BoxConstraints(
+                      minHeight: download == null ? 104 : 152,
+                    ),
+                    child: contents(),
                   ),
-                ],
-              ),
-            ),
           ),
         ),
       ),
@@ -868,7 +915,11 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
 
       if (status == TaskStatus.paused) {
         return EpisodeActionChip(
-          tooltip: 'التنزيل متوقف مؤقتًا',
+          tooltip: appText(
+            context,
+            english: 'Download paused',
+            arabic: 'التنزيل متوقف مؤقتًا',
+          ),
           onPressed: showProgress,
           child: Icon(
             Icons.pause_rounded,
@@ -879,7 +930,11 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
       }
       final value = action.progress.clamp(0.0, 1.0);
       return EpisodeActionChip(
-        tooltip: 'جارٍ تنزيل الفصل',
+        tooltip: appText(
+          context,
+          english: 'Downloading chapter',
+          arabic: 'جارٍ تنزيل الفصل',
+        ),
         onPressed: showProgress,
         child: Padding(
           padding: const EdgeInsets.all(4),
@@ -990,7 +1045,11 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
       padding: const EdgeInsets.symmetric(vertical: 32),
       child: Center(
         child: Text(
-          'لا توجد فصول هنا',
+          appText(
+            context,
+            english: 'No chapters here',
+            arabic: 'لا توجد فصول هنا',
+          ),
           key: const ValueKey<String>('manga-chapter-filter-empty'),
           style: TextStyle(
             color: Theme.of(context).colorScheme.onSurfaceVariant,
@@ -1000,7 +1059,10 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
     );
 
     Widget row(MangaChapter chapter) {
-      final publishedLabel = _publishedDayLabel(chapter.publishedAt);
+      final publishedLabel = _publishedDayLabel(
+        chapter.publishedAt,
+        english: appUsesEnglish(context),
+      );
       final progress = repository.get(chapter.mangaId, chapter.id);
       final selecting = _selecting;
       final action = _chapterDownloadAction(context, chapter);
@@ -1059,8 +1121,10 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
       return SliverMainAxisGroup(
         slivers: <Widget>[
           SliverToBoxAdapter(
-            child: _withTransition(
-              Column(
+            child: buildListControlsReveal(
+              animation: widget.transition,
+              begin: _revealStart,
+              child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: <Widget>[toolbar, const SizedBox(height: 8)],
               ),

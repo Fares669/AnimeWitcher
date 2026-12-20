@@ -9,6 +9,7 @@ import 'package:animewitcher/features/player/presentation/widgets/player_ltr.dar
 import 'package:animewitcher/features/player/presentation/widgets/player_settings_panel.dart';
 import 'package:animewitcher/features/settings/presentation/player_settings_provider.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
+import 'package:animewitcher/shared/widgets/source_picker_skeleton.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
@@ -198,7 +199,7 @@ Future<void> _open(
   expect(_panel, findsOneWidget);
   await tester.tap(_row(label));
   await tester.pump();
-  expect(_inside(find.byType(CircularProgressIndicator)), findsOneWidget);
+  expect(_inside(find.byType(SourcePickerSkeletonGroup)), findsWidgets);
   expect(controller.fetches, 1);
 }
 
@@ -228,7 +229,7 @@ void main() {
         settings.setKeyHints(false);
         controller.publishSource(mirrors[1]);
         await tester.pump();
-        expect(_inside(find.byType(CircularProgressIndicator)), findsOneWidget);
+        expect(_inside(find.byType(SourcePickerSkeletonGroup)), findsWidgets);
         expect(controller.fetches, 1);
 
         // Input sections are reversed; mirrors keep their within-section order.

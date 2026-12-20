@@ -25,6 +25,8 @@ class ExtraAnimeListScreen extends ConsumerStatefulWidget {
     required this.source,
     required this.title,
     required this.emptyMessage,
+    this.englishTitle,
+    this.englishEmptyMessage,
     required this.keyPrefix,
     required this.load,
     this.showRelationBadge = false,
@@ -38,6 +40,8 @@ class ExtraAnimeListScreen extends ConsumerStatefulWidget {
       key: key,
       source: source,
       title: animeWitcherRelatedTabLabel,
+      englishTitle: 'Related works',
+      englishEmptyMessage: 'No related works.',
       emptyMessage: animeWitcherRelatedEmptyMessage,
       keyPrefix: 'related-all',
       showRelationBadge: true,
@@ -59,6 +63,8 @@ class ExtraAnimeListScreen extends ConsumerStatefulWidget {
       key: key,
       source: source,
       title: animeWitcherSimilarTabLabel,
+      englishTitle: 'Similar anime',
+      englishEmptyMessage: 'No similar anime found.',
       emptyMessage: animeWitcherSimilarEmptyMessage,
       keyPrefix: 'similar-all',
       load: (provider) async {
@@ -74,6 +80,8 @@ class ExtraAnimeListScreen extends ConsumerStatefulWidget {
   final MultimediaItem source;
   final String title;
   final String emptyMessage;
+  final String? englishTitle;
+  final String? englishEmptyMessage;
   final String keyPrefix;
   final ExtraAnimeListLoader load;
   final bool showRelationBadge;
@@ -318,13 +326,23 @@ class _ExtraAnimeListScreenState extends ConsumerState<ExtraAnimeListScreen> {
       if (!identical(previous, next)) setState(_resetSource);
     });
     return CatalogPage(
-      title: widget.title,
+      title: appText(
+        context,
+        english: widget.englishTitle ?? widget.title,
+        arabic: widget.title,
+      ),
       adaptiveHeader: true,
       onBack: () => Navigator.of(context).pop(),
       builder: (context, topInset) => CatalogBody(
         topInset: topInset,
         isLoading: _loading,
-        errorMessage: _failed ? 'تعذر تحميل النتائج' : null,
+        errorMessage: _failed
+            ? appText(
+                context,
+                english: 'Could not load results',
+                arabic: 'تعذر تحميل النتائج',
+              )
+            : null,
         footer: _failed && _items.isNotEmpty
             ? CatalogFooter.retry
             : CatalogFooter.none,
@@ -333,16 +351,24 @@ class _ExtraAnimeListScreenState extends ConsumerState<ExtraAnimeListScreen> {
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    const Flexible(
+                    Flexible(
                       child: Text(
-                        'تعذر تحديث النتائج',
+                        appText(
+                          context,
+                          english: 'Could not refresh results',
+                          arabic: 'تعذر تحديث النتائج',
+                        ),
                         textAlign: TextAlign.center,
                         overflow: TextOverflow.ellipsis,
                         maxLines: 3,
                       ),
                     ),
                     IconButton(
-                      tooltip: 'إعادة محاولة تحديث النتائج',
+                      tooltip: appText(
+                        context,
+                        english: 'Retry refreshing results',
+                        arabic: 'إعادة محاولة تحديث النتائج',
+                      ),
                       onPressed: _load,
                       icon: const Icon(Icons.refresh_rounded),
                     ),
@@ -351,7 +377,11 @@ class _ExtraAnimeListScreenState extends ConsumerState<ExtraAnimeListScreen> {
               )
             : null,
         onRetry: _load,
-        emptyMessage: widget.emptyMessage,
+        emptyMessage: appText(
+          context,
+          english: widget.englishEmptyMessage ?? widget.emptyMessage,
+          arabic: widget.emptyMessage,
+        ),
         onRefresh: _load,
         crossAxisSpacingFallback: detailsExtraTabCrossAxisSpacing,
         mainAxisSpacingFallback: detailsExtraTabMainAxisSpacing,

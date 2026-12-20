@@ -3,10 +3,9 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../../../core/utils/offset_pager.dart';
-import '../../../core/utils/responsive_breakpoints.dart';
 import '../../../shared/widgets/anime_catalog_shimmer.dart';
-import '../../../shared/widgets/app_page_header.dart';
 import '../../../shared/widgets/catalog_direction.dart';
+import '../../../shared/widgets/catalog_page.dart';
 import '../../../shared/widgets/multimedia_card.dart';
 
 /// One page of a manga list: its items, where the next page starts, and
@@ -108,15 +107,10 @@ class _MangaViewAllScreenState<T> extends State<MangaViewAllScreen<T>> {
     final padding = MultimediaCardLayout.catalogGridHorizontalPadding(context);
     final bottom = MediaQuery.paddingOf(context).bottom;
 
-    final headerTop = appPageHeaderContentTopInset(context);
-    return Scaffold(
-      extendBodyBehindAppBar: true,
-      appBar: AppPageAppBar(
-        title: widget.title,
-        onBack: () => Navigator.of(context).maybePop(),
-      ),
-      body: Directionality(
-        textDirection: TextDirection.rtl,
+    return CatalogPage(
+      title: widget.title,
+      onBack: () => Navigator.of(context).maybePop(),
+      builder: (context, headerTop) => CatalogDirection(
         child: RefreshIndicator(
           onRefresh: _reload,
           child: CustomScrollView(
@@ -131,15 +125,7 @@ class _MangaViewAllScreenState<T> extends State<MangaViewAllScreen<T>> {
                   24 + bottom,
                 ),
                 sliver: _pager.error != null && _pager.items.isEmpty
-                    ? SliverToBoxAdapter(
-                        child: Center(
-                          child: FilledButton.tonalIcon(
-                            onPressed: _reload,
-                            icon: const Icon(Icons.refresh_rounded),
-                            label: Text('إعادة المحاولة'),
-                          ),
-                        ),
-                      )
+                    ? buildCatalogRetrySliver(context, onRetry: _reload)
                     : SliverGrid(
                         gridDelegate: mangaPosterGridDelegate(context),
                         delegate: SliverChildBuilderDelegate(
@@ -147,12 +133,10 @@ class _MangaViewAllScreenState<T> extends State<MangaViewAllScreen<T>> {
                             if (index >= _pager.items.length) {
                               return const AnimePosterShimmer();
                             }
-                            return CatalogDirection(
-                              child: widget.itemBuilder(
-                                context,
-                                _pager.items[index],
-                                index,
-                              ),
+                            return widget.itemBuilder(
+                              context,
+                              _pager.items[index],
+                              index,
                             );
                           },
                           childCount: _pager.items.isEmpty && _pager.loading
@@ -174,15 +158,12 @@ class _MangaViewAllScreenState<T> extends State<MangaViewAllScreen<T>> {
 
 /// The manga tab's poster grid, the same on its page and in full.
 SliverGridDelegate mangaPosterGridDelegate(BuildContext context) {
-  final padding = MultimediaCardLayout.catalogGridHorizontalPadding(context);
-  return ResponsiveBreakpoints.animeGridDelegate(
+  return MultimediaCardLayout.portraitCatalogGridDelegate(
     context,
+    horizontalPadding: MultimediaCardLayout.catalogGridHorizontalPadding(
+      context,
+    ),
     maxCrossAxisExtent: 200,
     childAspectRatio: MultimediaCardLayout.portraitGridAspectRatio,
-    crossAxisSpacing: MultimediaCardLayout.catalogGridCrossAxisSpacing(context),
-    mainAxisSpacing: MultimediaCardLayout.catalogGridMainAxisSpacing(context),
-    handsetPortraitCrossAxisCount:
-        MultimediaCardLayout.handsetPortraitGridColumns,
-    horizontalPadding: padding,
   );
 }

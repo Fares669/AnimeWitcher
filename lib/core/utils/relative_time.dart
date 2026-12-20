@@ -1,3 +1,39 @@
+/// App-owned date labels use the selected UI language; the content stays
+/// exactly as provided. Arabic keeps the original catalogue convention.
+String formatRelativeTime(
+  DateTime? date, {
+  required bool english,
+  DateTime? now,
+}) {
+  if (!english) return formatArabicRelativeTime(date, now: now);
+  if (date == null) return '';
+  final elapsed = (now ?? DateTime.now()).difference(date);
+
+  String ago(int count, String unit) =>
+      '$count $unit${count == 1 ? '' : 's'} ago';
+
+  if (elapsed.inMinutes < 1) return 'Just now';
+  if (elapsed.inHours < 1) return ago(elapsed.inMinutes, 'minute');
+  if (elapsed.inDays < 1) return ago(elapsed.inHours, 'hour');
+  if (elapsed.inDays < 30) return ago(elapsed.inDays, 'day');
+  final local = date.toLocal();
+  const months = <String>[
+    'Jan',
+    'Feb',
+    'Mar',
+    'Apr',
+    'May',
+    'Jun',
+    'Jul',
+    'Aug',
+    'Sep',
+    'Oct',
+    'Nov',
+    'Dec',
+  ];
+  return '${months[local.month - 1]} ${local.day}, ${local.year}';
+}
+
 /// Arabic relative time matching AnimeWitcher's catalog cards
 /// (`منذ ساعتين`, `منذ 12 ساعة`).
 String formatArabicRelativeTime(DateTime? date, {DateTime? now}) {

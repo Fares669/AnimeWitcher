@@ -15,7 +15,10 @@ import 'package:animewitcher/shared/widgets/app_side_menu.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:animewitcher/core/utils/artwork_quality.dart';
 import 'package:animewitcher/core/utils/image_fallbacks.dart';
-import 'package:animewitcher/core/utils/episode_label.dart';
+
+import '../../../../core/utils/catalog_title.dart';
+import '../../../../core/utils/media_display_labels.dart';
+
 import 'package:animewitcher/core/utils/episode_order.dart';
 import 'package:animewitcher/core/providers/episode_sort_provider.dart';
 
@@ -37,7 +40,7 @@ import '../download_progress_v2_provider.dart';
 import '../download_delete_confirmation.dart';
 import '../downloads_provider.dart';
 import '../history_provider.dart';
-import '../library_lists.dart' show libraryTabStrip;
+import '../library_lists.dart' show libraryForegroundAccent, libraryTabStrip;
 import '../download_playback_catalog.dart';
 import '../../../../core/services/download_v2/download_v2_identity.dart';
 import '../download_episode_artwork.dart';
@@ -96,6 +99,9 @@ typedef _LegacyTarget = ({
   String path,
 });
 typedef _DownloadTarget = (DownloadMediaKind, String, _LegacyTarget?);
+typedef _QueueControlKey = (String, _DownloadTarget);
+
+_QueueControlKey _queueControlKey(DownloadItem row) => (row.id, _targetOf(row));
 
 _DownloadTarget _targetOf(DownloadItem row) {
   final logical = row.logicalId?.trim() ?? '';
@@ -139,11 +145,16 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
   final _selectionOverlay = OverlayPortalController();
   final _selectionFocus = FocusNode(debugLabel: 'Download selection');
   final _selection = <String, _DownloadTarget>{};
+  // The queue's controls outlive a tile while the other tab is open or a
+  // refresh temporarily replaces the list. Only the exact task is busy.
+  final _pendingQueueControls = <_QueueControlKey>{};
   // TabBarView can unmount the archive. Keep identities here without
   // keeping its group widgets, chapter rows or artwork alive on the queue.
   final _expandedArchiveGroups = <String>{};
   bool _bulkInFlight = false;
   int _tabIndex = 0;
+  // An archive row can stay mounted after tab or selection ownership changes.
+  int _archivePlaybackVisit = 0;
   List<DownloadItem>? _uniqueDownloadRows;
   (AsyncValue<List<DownloadItem>>, _DownloadPaneRows)? _cachedPaneRows;
 
@@ -247,7 +258,7 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
         _selection[item.id] = _targetOf(item);
       }
     });
-    _focusSelection();
+    _afterSelectionChanged();
   }
 
   void _toggleGroupSelection(List<DownloadItem> items) {
@@ -261,7 +272,7 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
         }
       }
     });
-    _focusSelection();
+    _afterSelectionChanged();
   }
 
   void _toggleArchiveGroupSelection(List<DownloadItem> items) {
@@ -269,10 +280,14 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
     _toggleGroupSelection(items);
   }
 
-  void _focusSelection() {
-    if (_selection.isNotEmpty && !_selectionFocus.hasFocus) {
-      _selectionFocus.requestFocus();
+  void _afterSelectionChanged() {
+    if (_selection.isEmpty) return;
+    if (_tabIndex == 1) {
+      // Selection is a newer intent, even if the viewer clears it before an
+      // earlier file lookup finishes. That lookup must not open the player.
+      _archivePlaybackVisit++;
     }
+    if (!_selectionFocus.hasFocus) _selectionFocus.requestFocus();
   }
 
   // Verify the exact targets the user reviewed, even if a refresh landed
@@ -321,6 +336,67 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
       _selection.length == items.length &&
       items.every(_isSelected);
 
+  Future<void> _controlQueueRow(DownloadItem shown, TaskStatus status) async {
+    final key = _queueControlKey(shown);
+    if (_tabIndex != 0 || !_inForeground || !_pendingQueueControls.add(key)) {
+      return;
+    }
+    setState(() {});
+    final origin = ModalRoute.of(context);
+    try {
+      await toggleDownloadPlayback(
+        ref.read(downloadsProvider.notifier),
+        shown.id,
+        status,
+      );
+    } catch (error) {
+      // The original tile may have unmounted. Its feedback still belongs to
+      // the same visible queue task, never to the archive or a replacement.
+      if (!mounted ||
+          _tabIndex != 0 ||
+          !_canShowDownloadFeedback(context, origin)) {
+        return;
+      }
+      final latest = ref.read(downloadsProvider);
+      if (latest.isLoading ||
+          latest.hasError ||
+          latest.value?.any(
+                (row) =>
+                    row.id == shown.id &&
+                    row.status != TaskStatus.complete &&
+                    _targetOf(row) == key.$2,
+              ) !=
+              true) {
+        return;
+      }
+      showDownloadActionError(
+        context,
+        ref.read(notificationServiceProvider),
+        error,
+        fallbackMessage: switch (status) {
+          TaskStatus.paused => appText(
+            context,
+            english: 'Couldn’t resume the download. Try again.',
+            arabic: 'تعذّر استئناف التنزيل. حاول مرة أخرى.',
+          ),
+          TaskStatus.failed || TaskStatus.notFound => appText(
+            context,
+            english: 'Couldn’t retry the download. Try again.',
+            arabic: 'تعذّرت إعادة التنزيل. حاول مرة أخرى.',
+          ),
+          _ => appText(
+            context,
+            english: 'Couldn’t pause the download. Try again.',
+            arabic: 'تعذّر إيقاف التنزيل مؤقتًا. حاول مرة أخرى.',
+          ),
+        },
+      );
+    } finally {
+      _pendingQueueControls.remove(key);
+      if (mounted) setState(() {});
+    }
+  }
+
   Future<void> _bulkAction(
     List<DownloadItem> items,
     String action, {
@@ -368,7 +444,13 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
       if (action == 'delete') {
         final complete = await notifier.removeDownloads(items);
         if (!complete && canShowFeedback()) {
-          notifications.showError('لم يكتمل حذف التنزيلات. حاول مجددًا.');
+          notifications.showError(
+            appText(
+              context,
+              english: 'Some downloads could not be deleted. Try again.',
+              arabic: 'لم يكتمل حذف التنزيلات. حاول مجددًا.',
+            ),
+          );
         }
         if (mounted) {
           final latest = ref.read(downloadsProvider);
@@ -423,16 +505,30 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
       }
       if (unverified > 0 && canShowFeedback()) {
         notifications.showError(
-          'تعذّر التحقق من حالة $unverified من التنزيلات. افتح القائمة وحاول مجددًا.',
+          appText(
+            context,
+            english: unverified == 1
+                ? 'Couldn’t check 1 download. Open the list and try again.'
+                : 'Couldn’t check $unverified downloads. Open the list and try again.',
+            arabic:
+                'تعذّر التحقق من حالة $unverified من التنزيلات. افتح القائمة وحاول مجددًا.',
+          ),
         );
       } else if (failed > 0 && canShowFeedback()) {
         final failedAction = action == 'pause' ? 'إيقاف' : 'إكمال';
         notifications.showError(
-          'تعذّر $failedAction $failed من التنزيلات. حاول مجددًا من صف التنزيل.',
+          appText(
+            context,
+            english:
+                'Couldn’t ${action == 'pause' ? 'pause' : 'resume'} $failed ${failed == 1 ? 'download' : 'downloads'}. Try again from the download row.',
+            arabic:
+                'تعذّر $failedAction $failed من التنزيلات. حاول مجددًا من صف التنزيل.',
+          ),
         );
       }
     } catch (error) {
-      if (canShowFeedback()) showDownloadActionError(notifications, error);
+      if (canShowFeedback())
+        showDownloadActionError(context, notifications, error);
     }
   }
 
@@ -447,10 +543,18 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
     _tabs.addListener(_handleTabChanged);
   }
 
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // The app shell also retains an inactive Downloads branch.
+    if (!TickerMode.valuesOf(context).enabled) _archivePlaybackVisit++;
+  }
+
   void _handleTabChanged() {
     if (!mounted || _tabs.index == _tabIndex) return;
     setState(() {
       _tabIndex = _tabs.index;
+      _archivePlaybackVisit++;
       _selection.clear();
     });
   }
@@ -482,8 +586,16 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
     return _DownloadsEmptyState(
       icon: Icons.error_outline_rounded,
       message: archive
-          ? 'تعذر عرض التنزيلات المكتملة'
-          : 'تعذر عرض قائمة التنزيلات',
+          ? appText(
+              context,
+              english: 'Couldn’t load completed downloads',
+              arabic: 'تعذر عرض التنزيلات المكتملة',
+            )
+          : appText(
+              context,
+              english: 'Couldn’t load downloads',
+              arabic: 'تعذر عرض قائمة التنزيلات',
+            ),
       announce: _tabIndex == pane && _inForeground,
       action: FilledButton.tonalIcon(
         icon: const Icon(Icons.refresh_rounded),
@@ -527,40 +639,40 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
       if (_tabIndex == 0) ...[
         const SizedBox(width: 6),
         Expanded(
-          child: FilledButton.tonalIcon(
-            style: FilledButton.styleFrom(
-              padding: const EdgeInsets.symmetric(horizontal: 4),
-              minimumSize: const Size(0, 48),
-            ),
+          child: _buildSelectionTransferButton(
             onPressed: _bulkInFlight || !canPause
                 ? null
                 : () => _bulkAction(selected, 'pause', selectedOnly: true),
             icon: const Icon(Icons.pause_rounded, size: 19),
-            label: FittedBox(
-              fit: BoxFit.scaleDown,
-              child: Text(appText(context, english: 'Pause', arabic: 'إيقاف')),
-            ),
+            label: appText(context, english: 'Pause', arabic: 'إيقاف'),
           ),
         ),
         const SizedBox(width: 6),
         Expanded(
-          child: FilledButton.tonalIcon(
-            style: FilledButton.styleFrom(
-              padding: const EdgeInsets.symmetric(horizontal: 4),
-              minimumSize: const Size(0, 48),
-            ),
+          child: _buildSelectionTransferButton(
             onPressed: _bulkInFlight || !canResume
                 ? null
                 : () => _bulkAction(selected, 'resume', selectedOnly: true),
             icon: const Icon(Icons.play_arrow_rounded, size: 19),
-            label: FittedBox(
-              fit: BoxFit.scaleDown,
-              child: Text(appText(context, english: 'Resume', arabic: 'إكمال')),
-            ),
+            label: appText(context, english: 'Resume', arabic: 'إكمال'),
           ),
         ),
       ],
     ],
+  );
+
+  static FilledButton _buildSelectionTransferButton({
+    required VoidCallback? onPressed,
+    required Icon icon,
+    required String label,
+  }) => FilledButton.tonalIcon(
+    style: FilledButton.styleFrom(
+      padding: const EdgeInsets.symmetric(horizontal: 4),
+      minimumSize: const Size(0, 48),
+    ),
+    onPressed: onPressed,
+    icon: icon,
+    label: FittedBox(fit: BoxFit.scaleDown, child: Text(label)),
   );
 
   Widget _buildQueueHeader({
@@ -729,6 +841,7 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
                 items: active,
                 emptyMessage: l10n.noDownloadsYet,
                 selectedIds: currentSelectedIds,
+                pendingControls: _pendingQueueControls,
                 onToggleSelection: _toggleSelected,
                 header: scrollHeader ? header : null,
               ),
@@ -1022,7 +1135,11 @@ class _DownloadsEmptyState extends StatelessWidget {
               liveRegion: announce,
               child: Text(
                 message,
-                textDirection: action != null ? TextDirection.rtl : null,
+                textDirection: action == null
+                    ? null
+                    : appUsesEnglish(context)
+                    ? TextDirection.ltr
+                    : TextDirection.rtl,
                 textAlign: TextAlign.center,
                 style: Theme.of(context).textTheme.bodyLarge,
               ),
@@ -1040,6 +1157,7 @@ class _ActiveDownloadsList extends StatelessWidget {
     required this.items,
     required this.emptyMessage,
     required this.selectedIds,
+    required this.pendingControls,
     required this.onToggleSelection,
     this.header,
   });
@@ -1047,6 +1165,7 @@ class _ActiveDownloadsList extends StatelessWidget {
   final List<DownloadItem> items;
   final String emptyMessage;
   final Set<String> selectedIds;
+  final Set<_QueueControlKey> pendingControls;
   final ValueChanged<DownloadItem> onToggleSelection;
   final Widget? header;
 
@@ -1080,6 +1199,9 @@ class _ActiveDownloadsList extends StatelessWidget {
             item: download,
             selecting: selectedIds.isNotEmpty,
             selected: selectedIds.contains(download.id),
+            controlInFlight:
+                pendingControls.isNotEmpty &&
+                pendingControls.contains(_queueControlKey(download)),
             onToggleSelection: onToggleSelection,
           );
         },
@@ -1097,12 +1219,14 @@ class _ActiveDownloadRow extends StatefulWidget {
     required this.item,
     required this.selecting,
     required this.selected,
+    required this.controlInFlight,
     required this.onToggleSelection,
   });
 
   final DownloadItem item;
   final bool selecting;
   final bool selected;
+  final bool controlInFlight;
   final ValueChanged<DownloadItem> onToggleSelection;
 
   @override
@@ -1117,7 +1241,8 @@ class _ActiveDownloadRowState extends State<_ActiveDownloadRow> {
     super.didUpdateWidget(oldWidget);
     if (!identical(oldWidget.item, widget.item) ||
         oldWidget.selecting != widget.selecting ||
-        oldWidget.selected != widget.selected) {
+        oldWidget.selected != widget.selected ||
+        oldWidget.controlInFlight != widget.controlInFlight) {
       _tile = _buildTile();
     }
   }
@@ -1126,6 +1251,7 @@ class _ActiveDownloadRowState extends State<_ActiveDownloadRow> {
     item: widget.item,
     selecting: widget.selecting,
     selected: widget.selected,
+    controlInFlight: widget.controlInFlight,
     onToggleSelection: _toggleSelection,
   );
 
@@ -1139,16 +1265,21 @@ const _largeDownloadGroupLimit = 64;
 
 typedef _ArchivePosition = (String, String?);
 
-// Shared by the series and its visible (possibly virtualized) episodes. Only
-// the header action needs rebuilding when an individual removal starts/ends.
+// Shared by the series and its visible (possibly virtualized) downloads.
 class _ArchiveDeleteGuard extends ValueNotifier<bool> {
   _ArchiveDeleteGuard() : super(false);
+
+  // Leaf actions observe actual single-file removal, not its confirmation.
+  // Canceling the dialog must return focus to the unchanged opener.
+  late final singleRemovalPending = ValueNotifier(false);
 }
 
 String _archiveGroupKey(DownloadItem item) {
   final mediaIdentity =
       downloadTmdbIdentity(item.item) ??
-      (item.item.url.trim().isNotEmpty ? item.item.url.trim() : item.item.title);
+      (item.item.url.trim().isNotEmpty
+          ? item.item.url.trim()
+          : item.item.title);
   final source = item.mediaKind == DownloadMediaKind.videoEpisode
       ? downloadProviderScopeV2(item.item.provider) ?? ''
       : '';
@@ -1577,12 +1708,11 @@ class _GroupedDownloadTileState extends ConsumerState<_GroupedDownloadTile> {
                       );
                 final saved = snapshot.data;
                 if (saved != null) {
-                  return Image.file(
-                    saved,
+                  return Image(
+                    image: downloadedArtworkImage(saved, decodeWidth),
                     width: 80,
                     height: 120,
                     fit: BoxFit.cover,
-                    cacheWidth: decodeWidth,
                     filterQuality: FilterQuality.medium,
                     errorBuilder: (_, _, _) => fallback(),
                   );
@@ -1615,7 +1745,7 @@ class _GroupedDownloadTileState extends ConsumerState<_GroupedDownloadTile> {
     final english = appUsesEnglish(context);
 
     final title = Text(
-      firstItem.item.title,
+      catalogDisplayTitle(context, firstItem.item),
       style: theme.textTheme.titleMedium?.copyWith(
         fontWeight: FontWeight.bold,
         color: theme.colorScheme.primary,
@@ -1813,7 +1943,23 @@ class _GroupedDownloadTileState extends ConsumerState<_GroupedDownloadTile> {
     final tab = context.findAncestorStateOfType<_DownloadsTabState>();
     if (tab == null || !tab._canStartArchiveDelete) return;
     final hadActionFocus = _deleteButtonFocus.hasPrimaryFocus;
+    final originScope = hadActionFocus ? FocusScope.of(context) : null;
+    final focusManager = FocusManager.instance;
     var restoreOnCancel = false;
+    var restoreOnRefusal = false;
+    var watchingRetryFocus = false;
+    var retryFocusMoved = false;
+    FocusNode? retryFallback;
+    void observeRetryFocus() {
+      final current = focusManager.primaryFocus;
+      if (retryFallback == null) {
+        // Ignore the dialog's focus until it returns to the underlying route.
+        if (originScope?.hasFocus == true) retryFallback = current;
+      } else if (!identical(retryFallback, current)) {
+        retryFocusMoved = true;
+      }
+    }
+
     guard.value = true;
     final l10n = AppLocalizations.of(context)!;
     final selected = List<DownloadItem>.of(items);
@@ -1848,11 +1994,23 @@ class _GroupedDownloadTileState extends ConsumerState<_GroupedDownloadTile> {
         restoreOnCancel = !confirmed && hadActionFocus;
         return;
       }
-      if (!tab._canConfirmRemoval(selected)) return;
+      if (originScope != null) {
+        // The confirmation may complete before the Navigator's queued focus
+        // change. Track the returned owner, not the dialog's Confirm button.
+        watchingRetryFocus = true;
+        focusManager.addListener(observeRetryFocus);
+        focusManager.applyFocusChangesIfNeeded();
+        observeRetryFocus();
+      }
+      if (!tab._canConfirmRemoval(selected)) {
+        restoreOnRefusal = true;
+        return;
+      }
       final removed = await ref
           .read(downloadsProvider.notifier)
           .removeDownloads(selected);
       if (!removed && tab.mounted && tab._tabIndex == 1 && tab._inForeground) {
+        restoreOnRefusal = true;
         notifications.showError(
           appText(
             tab.context,
@@ -1863,10 +2021,16 @@ class _GroupedDownloadTileState extends ConsumerState<_GroupedDownloadTile> {
       }
     } catch (error) {
       if (tab._tabIndex == 1 && tab._inForeground) {
+        restoreOnRefusal = true;
         showDownloadActionError(
+          tab.context,
           notifications,
           error,
-          fallbackMessage: 'تعذّر حذف التنزيلات. حاول مرة أخرى.',
+          fallbackMessage: appText(
+            tab.context,
+            english: 'Couldn’t delete the downloads. Try again.',
+            arabic: 'تعذّر حذف التنزيلات. حاول مرة أخرى.',
+          ),
         );
       }
     } finally {
@@ -1880,11 +2044,33 @@ class _GroupedDownloadTileState extends ConsumerState<_GroupedDownloadTile> {
           }
         });
       }
+      if (watchingRetryFocus) {
+        try {
+          if (mounted && restoreOnRefusal) {
+            // Let the same group's action re-enable before requesting focus.
+            await WidgetsBinding.instance.endOfFrame;
+            if (mounted &&
+                context.mounted &&
+                tab._canStartArchiveDelete &&
+                identical(guard, _deleteGuard) &&
+                !guard.value &&
+                _deleteButtonFocus.canRequestFocus) {
+              focusManager.applyFocusChangesIfNeeded();
+              observeRetryFocus();
+              if (!retryFocusMoved && retryFallback?.hasPrimaryFocus == true) {
+                _deleteButtonFocus.requestFocus();
+              }
+            }
+          }
+        } finally {
+          focusManager.removeListener(observeRetryFocus);
+        }
+      }
     }
   }
 }
 
-class _ArchiveDownloadRow extends ConsumerWidget {
+class _ArchiveDownloadRow extends ConsumerStatefulWidget {
   const _ArchiveDownloadRow({
     super.key,
     required this.item,
@@ -1907,6 +2093,10 @@ class _ArchiveDownloadRow extends ConsumerWidget {
   final List<DownloadItem> episodeSource;
   final _ArchiveDeleteGuard deleteGuard;
   final bool detached;
+
+  @override
+  ConsumerState<_ArchiveDownloadRow> createState() =>
+      _ArchiveDownloadRowState();
 
   void _open(BuildContext context, WidgetRef ref) {
     if (selectedIds.isNotEmpty) {
@@ -1970,8 +2160,30 @@ class _ArchiveDownloadRow extends ConsumerWidget {
   }
 
   Future<void> _openVideo(BuildContext context, WidgetRef ref) async {
-    final l10n = AppLocalizations.of(context)!;
+    final tab = context.findAncestorStateOfType<_DownloadsTabState>();
+    if (tab == null) return;
+    final visit = tab._archivePlaybackVisit;
+    bool ownsVisit() =>
+        tab._archivePlaybackVisit == visit &&
+        tab._tabIndex == 1 &&
+        tab._selection.isEmpty &&
+        tab._inForeground;
+    if (!ownsVisit()) return;
+
     final origin = ModalRoute.of(context);
+    void showOpenFailure() {
+      if (!ownsVisit() || !_canShowDownloadFeedback(context, origin)) return;
+      ref
+          .read(notificationServiceProvider)
+          .showError(
+            appText(
+              context,
+              english: 'Could not open the saved file. Try again.',
+              arabic: 'تعذّر فتح الملف المحفوظ. حاول مجددًا.',
+            ),
+          );
+    }
+
     try {
       await ref
           .read(playbackLauncherProvider)
@@ -1985,21 +2197,13 @@ class _ArchiveDownloadRow extends ConsumerWidget {
             ),
             episode: item.episode,
             resolveUrl: () => _resolveArchivedVideo(ref),
-            onMissingFile: () =>
-                _removeMissingDownload(context, ref, item, l10n),
+            canContinue: ownsVisit,
+            // A null lookup can mean invalid or unavailable bytes, not a
+            // missing file. Opening never authorizes archive removal.
+            onMissingFile: () async => showOpenFailure(),
           );
     } catch (_) {
-      if (_canShowDownloadFeedback(context, origin)) {
-        ref
-            .read(notificationServiceProvider)
-            .showError(
-              appText(
-                context,
-                english: 'Could not open the saved file. Try again.',
-                arabic: 'تعذّر فتح الملف المحفوظ. حاول مجددًا.',
-              ),
-            );
-      }
+      showOpenFailure();
     }
   }
 
@@ -2018,23 +2222,34 @@ class _ArchiveDownloadRow extends ConsumerWidget {
         context,
         ref,
         item,
-        canRemove: () => tab._canConfirmRemoval([item]),
+        canRemove: () {
+          if (!tab._canConfirmRemoval([item])) return false;
+          deleteGuard.singleRemovalPending.value = true;
+          return true;
+        },
         canShowFailure: () =>
             tab.mounted &&
             tab._tabIndex == 1 &&
             _canShowDownloadFeedback(tab.context, origin),
       );
     } finally {
+      deleteGuard.singleRemovalPending.value = false;
       deleteGuard.value = false;
     }
   }
 
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  Widget _buildRow(BuildContext context, WidgetRef ref, FocusNode rowFocus) {
     final divider = Theme.of(context).dividerColor.withValues(alpha: 0.4);
     final selecting = selectedIds.isNotEmpty;
     final selected = selectedIds.contains(item.id);
     void toggle() => onToggleSelection(item);
+    void toggleFromKeyboard() {
+      // Selection replaces the nested Delete control with a passive icon.
+      // Keep the next key on this row by moving focus before that unmount.
+      if (!selecting && rowFocus.canRequestFocus) rowFocus.requestFocus();
+      toggle();
+    }
+
     void open() => _open(context, ref);
     void remove() => unawaited(_remove(context, ref));
     final row = Column(
@@ -2048,9 +2263,10 @@ class _ArchiveDownloadRow extends ConsumerWidget {
           ),
           child: CallbackShortcuts(
             bindings: {
-              const SingleActivator(LogicalKeyboardKey.contextMenu): toggle,
+              const SingleActivator(LogicalKeyboardKey.contextMenu):
+                  toggleFromKeyboard,
               const SingleActivator(LogicalKeyboardKey.f10, shift: true):
-                  toggle,
+                  toggleFromKeyboard,
             },
             child: Semantics(
               selected: selecting ? selected : null,
@@ -2061,18 +2277,22 @@ class _ArchiveDownloadRow extends ConsumerWidget {
                     ? CompletedDownloadChapterCard(
                         key: ValueKey(item.id),
                         item: item,
+                        focusNode: rowFocus,
                         selecting: selecting,
                         selected: selected,
                         onOpen: open,
                         onDelete: remove,
+                        deletePending: deleteGuard.singleRemovalPending,
                       )
                     : CompletedDownloadEpisodeCard(
                         key: ValueKey(item.id),
                         item: item,
+                        focusNode: rowFocus,
                         selecting: selecting,
                         selected: selected,
                         onPlay: open,
                         onDelete: remove,
+                        deletePending: deleteGuard.singleRemovalPending,
                       ),
               ),
             ),
@@ -2093,6 +2313,20 @@ class _ArchiveDownloadRow extends ConsumerWidget {
       color: colors.surfaceContainerHighest.withValues(alpha: 0.2),
       child: row,
     );
+  }
+}
+
+class _ArchiveDownloadRowState extends ConsumerState<_ArchiveDownloadRow> {
+  final _rowFocus = FocusNode(debugLabel: 'Archive download row');
+
+  @override
+  Widget build(BuildContext context) =>
+      widget._buildRow(context, ref, _rowFocus);
+
+  @override
+  void dispose() {
+    _rowFocus.dispose();
+    super.dispose();
   }
 }
 
@@ -2176,12 +2410,14 @@ class _DownloadItemTile extends ConsumerStatefulWidget {
   final DownloadItem item;
   final bool selecting;
   final bool selected;
+  final bool controlInFlight;
   final VoidCallback onToggleSelection;
 
   const _DownloadItemTile({
     required this.item,
     required this.selecting,
     required this.selected,
+    required this.controlInFlight,
     required this.onToggleSelection,
   });
 
@@ -2191,7 +2427,6 @@ class _DownloadItemTile extends ConsumerStatefulWidget {
 
 class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
   final _rowFocus = FocusNode(debugLabel: 'Download queue row');
-  bool _controlInFlight = false;
   bool _deleteInFlight = false;
   late TaskStatus _displayedStatus;
 
@@ -2331,21 +2566,28 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
     final isFailed =
         status == TaskStatus.failed || status == TaskStatus.notFound;
 
-    final episodeLabel = item.episode == null
+    final episode = item.episode;
+    final episodeLabel = episode == null
         ? null
-        : formatEpisodeLabel(
-            episode: item.episode!.episode,
-            title: item.episode!.name,
-            isFinal: item.episode!.isFinal,
-            serverName: item.episode!.serverName,
-          );
+        : localizedEpisodeLabel(
+            context,
+            episode: episode.episode,
+            // Some providers mirror the catalogue label in both fields. Omit
+            // the copy before localizing the primary label (e.g. Special episode).
+            title: episode.name == episode.serverName ? null : episode.name,
+            isFinal: episode.isFinal,
+            serverName: episode.serverName,
+          ).full;
     final isChapter = item.mediaKind == DownloadMediaKind.mangaChapter;
     final totalPages = progressData?.$5 ?? item.totalPages;
     final progress = isChapter && (totalPages ?? 0) <= 0
         ? null
         : visibleDownloadFraction(progressData?.$1 ?? -1) ??
               visibleDownloadFraction(item.progress);
-    final unitLabel = isChapter ? item.chapter?.displayName : episodeLabel;
+    final chapter = item.chapter;
+    final unitLabel = isChapter
+        ? (chapter == null ? null : localizedChapterLabel(context, chapter))
+        : episodeLabel;
 
     final poster = _posterFor(
       AppImageFallbacks.poster(item.item.posterUrl) ?? '',
@@ -2363,10 +2605,10 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                item.item.title,
+                catalogDisplayTitle(context, item.item),
                 style: theme.textTheme.titleMedium?.copyWith(
                   fontWeight: FontWeight.bold,
-                  color: theme.colorScheme.primary,
+                  color: libraryForegroundAccent(theme.colorScheme),
                 ),
                 maxLines: nameLines,
                 overflow: nameOverflow,
@@ -2377,6 +2619,7 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
                   unitLabel,
                   style: theme.textTheme.bodySmall?.copyWith(
                     fontWeight: FontWeight.w600,
+                    color: theme.colorScheme.onSurfaceVariant,
                   ),
                   maxLines: nameLines,
                   overflow: nameOverflow,
@@ -2486,34 +2729,25 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
                 Row(
                   mainAxisAlignment: MainAxisAlignment.end,
                   children: [
-                    if (isWorking)
+                    if (isWorking || isPaused || isFailed)
                       IconButton(
-                        tooltip: l10n.pause,
-                        icon: const Icon(Icons.pause_rounded),
-                        onPressed: _controlInFlight || _deleteInFlight
-                            ? null
-                            : () => _controlDownload(shown, status),
-                        visualDensity: VisualDensity.standard,
-                        constraints: const BoxConstraints(
-                          minWidth: kMinInteractiveDimension,
-                          minHeight: kMinInteractiveDimension,
-                        ),
-                      ),
-                    if (isPaused || isFailed)
-                      IconButton(
-                        tooltip: isFailed
+                        tooltip: isWorking
+                            ? l10n.pause
+                            : isFailed
                             ? appText(
                                 context,
                                 english: 'Retry',
                                 arabic: 'إعادة المحاولة',
                               )
                             : l10n.resume,
-                        icon: Icon(
-                          isFailed
-                              ? Icons.refresh_rounded
-                              : Icons.play_arrow_rounded,
-                        ),
-                        onPressed: _controlInFlight || _deleteInFlight
+                        icon: isWorking
+                            ? const Icon(Icons.pause_rounded)
+                            : Icon(
+                                isFailed
+                                    ? Icons.refresh_rounded
+                                    : Icons.play_arrow_rounded,
+                              ),
+                        onPressed: widget.controlInFlight || _deleteInFlight
                             ? null
                             : () => _controlDownload(shown, status),
                         visualDensity: VisualDensity.standard,
@@ -2601,37 +2835,14 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
   }
 
   Future<void> _controlDownload(DownloadItem shown, TaskStatus status) async {
-    if (_controlInFlight ||
+    if (widget.controlInFlight ||
         _deleteInFlight ||
         status != _displayedStatus ||
         !_canActOn(shown, expectedStatus: status)) {
       return;
     }
-    setState(() => _controlInFlight = true);
-    final origin = ModalRoute.of(context);
-    final notifications = ref.read(notificationServiceProvider);
-    try {
-      await toggleDownloadPlayback(
-        ref.read(downloadsProvider.notifier),
-        item.task.taskId,
-        status,
-      );
-    } catch (error) {
-      if (mounted && _canShowDownloadFeedback(context, origin)) {
-        showDownloadActionError(
-          notifications,
-          error,
-          fallbackMessage: switch (status) {
-            TaskStatus.paused => 'تعذّر استئناف التنزيل. حاول مرة أخرى.',
-            TaskStatus.failed ||
-            TaskStatus.notFound => 'تعذّرت إعادة التنزيل. حاول مرة أخرى.',
-            _ => 'تعذّر إيقاف التنزيل مؤقتًا. حاول مرة أخرى.',
-          },
-        );
-      }
-    } finally {
-      if (mounted) setState(() => _controlInFlight = false);
-    }
+    final tab = context.findAncestorStateOfType<_DownloadsTabState>();
+    if (tab != null) await tab._controlQueueRow(shown, status);
   }
 
   Widget _downloadedAmount(
@@ -2652,7 +2863,13 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
       pages == null
           ? _downloadedByteSizeText(progress, totalBytes)
           : pages.compactLabel(
-              appText(context, english: 'pages', arabic: 'صفحة'),
+              appText(
+                context,
+                english: (pages.total ?? pages.completed) == 1
+                    ? 'page'
+                    : 'pages',
+                arabic: 'صفحة',
+              ),
             ),
       textDirection: TextDirection.ltr,
       textAlign: TextAlign.start,
@@ -2660,13 +2877,19 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
     );
     if (pages == null || pages.total != null) return text;
 
-    // Keep the compact visual ratio, but explain the unknown total in its
-    // own RTL node instead of merging '?' into the LTR row announcement.
+    // Explain the unknown total instead of announcing the raw visual ratio.
     return Semantics(
       container: true,
       excludeSemantics: true,
-      label: 'الصفحات المنزّلة: ${pages.completed}، العدد الإجمالي غير معروف',
-      textDirection: TextDirection.rtl,
+      label: appText(
+        context,
+        english: 'Pages downloaded: ${pages.completed}. Total unknown.',
+        arabic:
+            'الصفحات المنزّلة: ${pages.completed}، العدد الإجمالي غير معروف',
+      ),
+      textDirection: appUsesEnglish(context)
+          ? TextDirection.ltr
+          : TextDirection.rtl,
       child: text,
     );
   }

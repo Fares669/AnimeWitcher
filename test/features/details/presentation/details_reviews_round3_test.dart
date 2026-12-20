@@ -8,15 +8,19 @@ import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/storage/secure_token_storage.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/core/theme/app_theme.dart';
+import 'package:animewitcher/features/comments/presentation/widgets/comment_list_skeleton.dart';
 import 'package:animewitcher/features/details/presentation/widgets/details_comments_preview.dart';
 import 'package:animewitcher/features/home/presentation/widgets/home_section_header.dart';
 import 'package:animewitcher/features/home/presentation/widgets/news_section.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
+import 'package:animewitcher/shared/widgets/shimmer_placeholder.dart';
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import '../../../support/comment_skeleton_actions.dart';
 
 MultimediaItem _item(String id, {String? provider}) => MultimediaItem(
   title: 'العنوان $id',
@@ -70,6 +74,7 @@ final class _Service extends AnimeWitcherAccountService {
         ({
           String path,
           String? cursor,
+          int limit,
           Completer<AnimeWitcherCommentPage> response,
         })
       >[];
@@ -85,6 +90,7 @@ final class _Service extends AnimeWitcherAccountService {
     requests.add((
       path: target.collectionPath,
       cursor: cursor?.id,
+      limit: limit,
       response: response,
     ));
     return response.future;
@@ -92,7 +98,12 @@ final class _Service extends AnimeWitcherAccountService {
 }
 
 final class _Mount {
-  _Mount({this.scale = 1, this.width = 390, this.sliver = false}) {
+  _Mount({
+    this.scale = 1,
+    this.width = 390,
+    this.sliver = false,
+    this.leadingSpace = 0,
+  }) {
     addTearDown(scroll.dispose);
     addTearDown(item.dispose);
   }
@@ -100,6 +111,7 @@ final class _Mount {
   final double scale;
   final double width;
   final bool sliver;
+  final double leadingSpace;
   final scroll = ScrollController();
   final service = _Service();
   final item = ValueNotifier(_item('fixture'));
@@ -139,6 +151,10 @@ final class _Mount {
                   ? CustomScrollView(
                       controller: scroll,
                       slivers: [
+                        if (leadingSpace > 0)
+                          SliverToBoxAdapter(
+                            child: SizedBox(height: leadingSpace),
+                          ),
                         DetailsCommentsPreview(item: item, sliver: true),
                         const SliverToBoxAdapter(child: SizedBox(height: 220)),
                       ],
@@ -147,6 +163,7 @@ final class _Mount {
                       controller: scroll,
                       child: Column(
                         children: [
+                          if (leadingSpace > 0) SizedBox(height: leadingSpace),
                           DetailsCommentsPreview(item: item),
                           const SizedBox(height: 220),
                         ],
@@ -357,6 +374,61 @@ void main() {
       expect(find.text('reviewer-current'), findsOneWidget);
     },
   );
+  for (final (label, width, sliver) in [
+    ('handset sliver', 390.0, true),
+    ('wide box', 1200.0, false),
+  ]) {
+    testWidgets('Details reviews: $label loads at first visible overlap', (
+      t,
+    ) async {
+      final active = ValueNotifier(true);
+      addTearDown(active.dispose);
+      final m = _Mount(width: width, sliver: sliver, leadingSpace: 800);
+      await m.start(t, active: active);
+      final position = m.scroll.position;
+      final edge = m.leadingSpace - position.viewportDimension;
+
+      // Border contact alone isn't visible, even with the review sliver mounted.
+      m.scroll.jumpTo(edge);
+      await t.pump();
+      await t.pump();
+      expect(
+        find.byKey(kDetailsCommentsPreviewKey, skipOffstage: false),
+        findsOneWidget,
+      );
+      expect(m.service.requests, isEmpty);
+
+      active.value = false;
+      await t.pump();
+      m.scroll.jumpTo(edge + 1);
+      await t.pump();
+      expect(m.service.requests, isEmpty);
+
+      active.value = true;
+      await t.pump();
+      await t.pump();
+      expect(m.service.requests, hasLength(1));
+      final request = m.service.requests.single;
+      expect(request.path, 'anime_list/fixture/reviews');
+      expect(request.cursor, isNull);
+      expect(request.limit, kDetailsCommentsPageSize);
+      expect(request.response.isCompleted, isFalse);
+
+      m.scroll.jumpTo(edge + 180);
+      await t.pump();
+      await m.respond(t, 0, _page([_review('first-visible')]));
+      expect(find.text('reviewer-first-visible').hitTestable(), findsOneWidget);
+      m.scroll.jumpTo(0);
+      await t.pump();
+      m.scroll.jumpTo(edge + 180);
+      await t.pump();
+      expect(m.service.requests, hasLength(1));
+      expect(m.scroll.position, same(position));
+      expect(find.text('reviewer-first-visible').hitTestable(), findsOneWidget);
+      expect(t.takeException(), isNull);
+    });
+  }
+
   testWidgets(
     'Details reviews: a parked page ignores scroll notifications without losing its cursor',
     (t) async {
@@ -400,23 +472,58 @@ void main() {
       expect(t.getSemantics(replies), isSemantics(hasTapAction: true));
     },
   );
-  testWidgets(
-    'Details reviews: initial and continuation spinners explain which work is pending',
-    (t) async {
-      final m = _Mount();
+  for (final sliver in [false, true]) {
+    testWidgets('Details reviews: pending cards replace the ring ($sliver)', (
+      t,
+    ) async {
+      final m = _Mount(sliver: sliver);
       await m.start(t);
-      String? spinner() => t
-          .widget<CircularProgressIndicator>(
-            find.byType(CircularProgressIndicator),
-          )
-          .semanticsLabel;
-      expect(spinner(), 'جارٍ تحميل المراجعات');
+      final skeleton = find.byType(CommentListSkeleton);
+      final masks = find.descendant(
+        of: skeleton,
+        matching: find.byType(ShimmerPlaceholder),
+      );
+      expect(find.byType(CircularProgressIndicator), findsNothing);
+      expect(find.bySemanticsLabel('جارٍ تحميل المراجعات'), findsOneWidget);
+      expect(find.byType(HomeViewAllButton), findsOneWidget);
+      expect(masks, findsNWidgets(3));
+      expect(
+        find.descendant(of: skeleton, matching: find.byType(InkWell)),
+        findsNothing,
+      );
+      final first = t.getRect(masks.first);
+      final actions = expectCircularSkeletonActionPairs(t, masks.first);
+      final heart = actions.last.center;
+      final replies = actions[1].center;
+      expect(actions.first.left, closeTo(first.left, .1));
+      // Both actions share the name row, not a second row beneath the text.
+      expect(heart.dy, closeTo(first.top + 7.5, .1));
+
       await m.fillForPaging(t);
+      expect(skeleton, findsNothing);
+      expect(find.text('reviewer-a0'), findsOneWidget);
+      // Compare the skeleton's two action slots to the actual inline tallies.
+      expect(
+        t.getCenter(find.byIcon(Icons.favorite_rounded).first).dx,
+        closeTo(heart.dx, 5),
+      );
+      expect(
+        t.getCenter(find.byIcon(Icons.mode_comment_outlined).first).dx,
+        closeTo(replies.dx, 5),
+      );
       await m.edge(t);
-      expect(spinner(), 'جارٍ تحميل المزيد من المراجعات');
+      expect(
+        find.bySemanticsLabel('جارٍ تحميل المزيد من المراجعات'),
+        findsOneWidget,
+      );
+      expect(masks, findsNWidgets(2));
+      expectCircularSkeletonActionPairs(t, masks.first);
+      expect(find.text('reviewer-a5'), findsOneWidget);
       await m.respond(t, 1, _page([]));
-    },
-  );
+      expect(skeleton, findsNothing);
+      expect(t.takeException(), isNull);
+    });
+  }
   testWidgets(
     'Details reviews: imported Latin punctuation keeps its order inside the Arabic shell',
     (t) async {
@@ -571,6 +678,11 @@ void main() {
     (t) async {
       final mount = _Mount(width: 285, scale: 2);
       await mount.start(t);
+      final mask = find.byType(ShimmerPlaceholder).first;
+      final actions = expectCircularSkeletonActionPairs(t, mask);
+      final bounds = t.getRect(mask);
+      expect(actions.last.right, closeTo(bounds.right - 48, .1));
+      expect(actions.last.center.dy, greaterThan(bounds.center.dy));
       await mount.respond(
         t,
         0,
@@ -620,7 +732,7 @@ void main() {
       await mount.change(t, _item('next-series'));
       expect(mount.service.requests, hasLength(2));
       expect(find.text('reviewer-old-set'), findsNothing);
-      expect(find.byType(CircularProgressIndicator), findsOneWidget);
+      expect(find.byType(CommentListSkeleton), findsOneWidget);
       await mount.respond(t, 1, _page([]));
     },
   );

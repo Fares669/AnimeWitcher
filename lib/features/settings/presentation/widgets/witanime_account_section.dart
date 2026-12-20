@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:animewitcher/core/utils/localized_text.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../core/account/witanime_account_models.dart';
@@ -38,7 +39,13 @@ class WitanimeAccountSection extends ConsumerWidget {
       if (!context.mounted || result == null) return;
       ref
           .read(notificationServiceProvider)
-          .showSuccess('تم ربط حساب Witanime: ${result.profile.displayName}');
+          .showSuccess(
+            appText(
+              context,
+              english: 'Witanime account linked: ${result.profile.displayName}',
+              arabic: 'تم ربط حساب Witanime: ${result.profile.displayName}',
+            ),
+          );
       return;
     }
 
@@ -48,7 +55,15 @@ class WitanimeAccountSection extends ConsumerWidget {
     );
     if (!context.mounted) return;
     if (!opened) {
-      ref.read(notificationServiceProvider).showError('تعذر فتح موقع Witanime.');
+      ref
+          .read(notificationServiceProvider)
+          .showError(
+            appText(
+              context,
+              english: 'Could not open the Witanime website.',
+              arabic: 'تعذر فتح موقع Witanime.',
+            ),
+          );
       return;
     }
     await _showSessionVerificationDialog(context, ref);
@@ -64,20 +79,34 @@ class WitanimeAccountSection extends ConsumerWidget {
       context: context,
       builder: (dialogContext) => StatefulBuilder(
         builder: (dialogContext, setState) => AlertDialog(
-          title: const Text('تأكيد جلسة Witanime'),
+          title: Text(
+            appText(
+              context,
+              english: 'Confirm Witanime session',
+              arabic: 'تأكيد جلسة Witanime',
+            ),
+          ),
           content: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              const Text(
-                'بعد تسجيل الدخول إلى Witanime، أدخل معرّف الجلسة لربط حسابك.',
+              Text(
+                appText(
+                  context,
+                  english: 'After signing in to Witanime, enter the session ID to link your account.',
+                  arabic: 'بعد تسجيل الدخول إلى Witanime، أدخل معرّف الجلسة لربط حسابك.',
+                ),
               ),
               const SizedBox(height: 12),
               TextField(
                 controller: cookieController,
                 enabled: !busy,
-                decoration: const InputDecoration(
-                  labelText: 'جلسة Witanime',
+                decoration: InputDecoration(
+                  labelText: appText(
+                    context,
+                    english: 'Witanime session',
+                    arabic: 'جلسة Witanime',
+                  ),
                   border: OutlineInputBorder(),
                 ),
               ),
@@ -86,7 +115,7 @@ class WitanimeAccountSection extends ConsumerWidget {
           actions: [
             TextButton(
               onPressed: busy ? null : () => Navigator.of(dialogContext).pop(),
-              child: const Text('لاحقًا'),
+              child: Text(appText(context, english: 'Later', arabic: 'لاحقًا')),
             ),
             FilledButton(
               onPressed: busy
@@ -104,7 +133,13 @@ class WitanimeAccountSection extends ConsumerWidget {
                         ref
                             .read(notificationServiceProvider)
                             .showSuccess(
-                              'تم ربط حساب Witanime: ${result.profile.displayName}',
+                              appText(
+                                context,
+                                english:
+                                    'Witanime account linked: ${result.profile.displayName}',
+                                arabic:
+                                    'تم ربط حساب Witanime: ${result.profile.displayName}',
+                              ),
                             );
                       } catch (error) {
                         if (!dialogContext.mounted) return;
@@ -119,7 +154,13 @@ class WitanimeAccountSection extends ConsumerWidget {
                       dimension: 18,
                       child: CircularProgressIndicator(strokeWidth: 2),
                     )
-                  : const Text('تأكيد الربط'),
+                  : Text(
+                      appText(
+                        context,
+                        english: 'Link account',
+                        arabic: 'تأكيد الربط',
+                      ),
+                    ),
             ),
           ],
         ),
@@ -143,7 +184,13 @@ class WitanimeAccountSection extends ConsumerWidget {
       context: context,
       builder: (dialogContext) => StatefulBuilder(
         builder: (dialogContext, setState) => AlertDialog(
-          title: const Text('تعديل حساب Witanime'),
+          title: Text(
+            appText(
+              context,
+              english: 'Edit Witanime account',
+              arabic: 'تعديل حساب Witanime',
+            ),
+          ),
           content: SingleChildScrollView(
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -151,8 +198,12 @@ class WitanimeAccountSection extends ConsumerWidget {
                 TextField(
                   controller: nameController,
                   enabled: !busy,
-                  decoration: const InputDecoration(
-                    labelText: 'الاسم',
+                  decoration: InputDecoration(
+                    labelText: appText(
+                      context,
+                      english: 'Name',
+                      arabic: 'الاسم',
+                    ),
                     border: OutlineInputBorder(),
                   ),
                 ),
@@ -161,8 +212,12 @@ class WitanimeAccountSection extends ConsumerWidget {
                   controller: emailController,
                   enabled: !busy,
                   keyboardType: TextInputType.emailAddress,
-                  decoration: const InputDecoration(
-                    labelText: 'البريد الإلكتروني',
+                  decoration: InputDecoration(
+                    labelText: appText(
+                      context,
+                      english: 'Email address',
+                      arabic: 'البريد الإلكتروني',
+                    ),
                     border: OutlineInputBorder(),
                   ),
                 ),
@@ -170,8 +225,12 @@ class WitanimeAccountSection extends ConsumerWidget {
                 TextField(
                   controller: avatarController,
                   enabled: !busy,
-                  decoration: const InputDecoration(
-                    labelText: 'رابط الصورة (اختياري)',
+                  decoration: InputDecoration(
+                    labelText: appText(
+                      context,
+                      english: 'Image URL (optional)',
+                      arabic: 'رابط الصورة (اختياري)',
+                    ),
                     border: OutlineInputBorder(),
                   ),
                 ),
@@ -181,7 +240,7 @@ class WitanimeAccountSection extends ConsumerWidget {
           actions: [
             TextButton(
               onPressed: busy ? null : () => Navigator.of(dialogContext).pop(),
-              child: const Text('إلغاء'),
+              child: Text(appText(context, english: 'Cancel', arabic: 'إلغاء')),
             ),
             FilledButton(
               onPressed: busy
@@ -200,7 +259,13 @@ class WitanimeAccountSection extends ConsumerWidget {
                         Navigator.of(dialogContext).pop();
                         ref
                             .read(notificationServiceProvider)
-                            .showSuccess('تم تحديث بيانات حساب Witanime.');
+                            .showSuccess(
+                              appText(
+                                context,
+                                english: 'Witanime account updated.',
+                                arabic: 'تم تحديث بيانات حساب Witanime.',
+                              ),
+                            );
                       } catch (error) {
                         if (!dialogContext.mounted) return;
                         setState(() => busy = false);
@@ -209,7 +274,7 @@ class WitanimeAccountSection extends ConsumerWidget {
                             .showError(error.toString());
                       }
                     },
-              child: const Text('حفظ'),
+              child: Text(appText(context, english: 'Save', arabic: 'حفظ')),
             ),
           ],
         ),
@@ -232,7 +297,13 @@ class WitanimeAccountSection extends ConsumerWidget {
       context: context,
       builder: (dialogContext) => StatefulBuilder(
         builder: (dialogContext, setState) => AlertDialog(
-          title: const Text('تغيير كلمة مرور Witanime'),
+          title: Text(
+            appText(
+              context,
+              english: 'Change Witanime password',
+              arabic: 'تغيير كلمة مرور Witanime',
+            ),
+          ),
           content: SingleChildScrollView(
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -241,8 +312,12 @@ class WitanimeAccountSection extends ConsumerWidget {
                   controller: currentController,
                   obscureText: true,
                   enabled: !busy,
-                  decoration: const InputDecoration(
-                    labelText: 'كلمة المرور الحالية',
+                  decoration: InputDecoration(
+                    labelText: appText(
+                      context,
+                      english: 'Current password',
+                      arabic: 'كلمة المرور الحالية',
+                    ),
                     border: OutlineInputBorder(),
                   ),
                 ),
@@ -251,8 +326,12 @@ class WitanimeAccountSection extends ConsumerWidget {
                   controller: nextController,
                   obscureText: true,
                   enabled: !busy,
-                  decoration: const InputDecoration(
-                    labelText: 'كلمة المرور الجديدة',
+                  decoration: InputDecoration(
+                    labelText: appText(
+                      context,
+                      english: 'New password',
+                      arabic: 'كلمة المرور الجديدة',
+                    ),
                     border: OutlineInputBorder(),
                   ),
                 ),
@@ -261,8 +340,12 @@ class WitanimeAccountSection extends ConsumerWidget {
                   controller: confirmController,
                   obscureText: true,
                   enabled: !busy,
-                  decoration: const InputDecoration(
-                    labelText: 'تأكيد كلمة المرور الجديدة',
+                  decoration: InputDecoration(
+                    labelText: appText(
+                      context,
+                      english: 'Confirm new password',
+                      arabic: 'تأكيد كلمة المرور الجديدة',
+                    ),
                     border: OutlineInputBorder(),
                   ),
                 ),
@@ -272,7 +355,7 @@ class WitanimeAccountSection extends ConsumerWidget {
           actions: [
             TextButton(
               onPressed: busy ? null : () => Navigator.of(dialogContext).pop(),
-              child: const Text('إلغاء'),
+              child: Text(appText(context, english: 'Cancel', arabic: 'إلغاء')),
             ),
             FilledButton(
               onPressed: busy
@@ -291,7 +374,13 @@ class WitanimeAccountSection extends ConsumerWidget {
                         Navigator.of(dialogContext).pop();
                         ref
                             .read(notificationServiceProvider)
-                            .showSuccess('تم تحديث كلمة مرور Witanime.');
+                            .showSuccess(
+                              appText(
+                                context,
+                                english: 'Witanime password updated.',
+                                arabic: 'تم تحديث كلمة مرور Witanime.',
+                              ),
+                            );
                       } catch (error) {
                         if (!dialogContext.mounted) return;
                         setState(() => busy = false);
@@ -300,7 +389,7 @@ class WitanimeAccountSection extends ConsumerWidget {
                             .showError(error.toString());
                       }
                     },
-              child: const Text('تحديث'),
+              child: Text(appText(context, english: 'Update', arabic: 'تحديث')),
             ),
           ],
         ),
@@ -324,17 +413,26 @@ class WitanimeAccountSection extends ConsumerWidget {
             children: [
               SettingsTile(
                 icon: Icons.login_rounded,
-                title: 'تسجيل الدخول إلى Witanime',
-                subtitle: 'ربط الحساب تلقائيًا عبر المتصفح المدمج',
-                onTap: () => _startOfficialAuth(
+                title: appText(
                   context,
-                  ref,
-                  WitanimeAuthAction.signIn,
+                  english: 'Sign in to Witanime',
+                  arabic: 'تسجيل الدخول إلى Witanime',
                 ),
+                subtitle: appText(
+                  context,
+                  english: 'Link your account in the in-app browser.',
+                  arabic: 'ربط الحساب تلقائيًا عبر المتصفح المدمج',
+                ),
+                onTap: () =>
+                    _startOfficialAuth(context, ref, WitanimeAuthAction.signIn),
               ),
               SettingsTile(
                 icon: Icons.person_add_alt_1_rounded,
-                title: 'إنشاء حساب Witanime',
+                title: appText(
+                  context,
+                  english: 'Create a Witanime account',
+                  arabic: 'إنشاء حساب Witanime',
+                ),
                 onTap: () => _startOfficialAuth(
                   context,
                   ref,
@@ -343,7 +441,11 @@ class WitanimeAccountSection extends ConsumerWidget {
               ),
               SettingsTile(
                 icon: Icons.lock_reset_rounded,
-                title: 'استعادة كلمة مرور Witanime',
+                title: appText(
+                  context,
+                  english: 'Reset Witanime password',
+                  arabic: 'استعادة كلمة مرور Witanime',
+                ),
                 onTap: () => _startOfficialAuth(
                   context,
                   ref,
@@ -352,8 +454,16 @@ class WitanimeAccountSection extends ConsumerWidget {
               ),
               SettingsTile(
                 icon: Icons.verified_user_outlined,
-                title: 'حساب Witanime على الموقع',
-                subtitle: 'فتح صفحات الحساب والدعم الرسمية',
+                title: appText(
+                  context,
+                  english: 'Witanime account on the website',
+                  arabic: 'حساب Witanime على الموقع',
+                ),
+                subtitle: appText(
+                  context,
+                  english: 'Open the official account and support pages.',
+                  arabic: 'فتح صفحات الحساب والدعم الرسمية',
+                ),
                 onTap: () => Navigator.of(context, rootNavigator: true).push(
                   MaterialPageRoute<void>(
                     builder: (_) => const WitanimeWebsiteScreen(),
@@ -366,9 +476,11 @@ class WitanimeAccountSection extends ConsumerWidget {
         }
 
         final counts = profile.counts;
-        final countsSummary =
-            'أشاهده ${counts.watching} · أكملته ${counts.completed} · '
-            'أنوي مشاهدته ${counts.planToWatch} · المفضلة ${counts.favorites}';
+        final countsSummary = appUsesEnglish(context)
+            ? 'Watching ${counts.watching} · Completed ${counts.completed} · '
+                  'Plan to watch ${counts.planToWatch} · Favorites ${counts.favorites}'
+            : 'أشاهده ${counts.watching} · أكملته ${counts.completed} · '
+                  'أنوي مشاهدته ${counts.planToWatch} · المفضلة ${counts.favorites}';
         return SettingsGroup(
           title: 'Witanime',
           children: [
@@ -376,7 +488,11 @@ class WitanimeAccountSection extends ConsumerWidget {
               icon: Icons.account_circle_rounded,
               title: profile.displayName,
               subtitle: service.usingInMemorySessionFallback
-                  ? '$countsSummary (جلسة مؤقتة بالذاكرة)'
+                  ? appText(
+                      context,
+                      english: '$countsSummary (temporary session)',
+                      arabic: '$countsSummary (جلسة مؤقتة بالذاكرة)',
+                    )
                   : (profile.email?.isNotEmpty == true
                         ? '${profile.email!} · $countsSummary'
                         : countsSummary),
@@ -385,17 +501,29 @@ class WitanimeAccountSection extends ConsumerWidget {
             ),
             SettingsTile(
               icon: Icons.edit_outlined,
-              title: 'تعديل الاسم والبريد والصورة',
+              title: appText(
+                context,
+                english: 'Edit name, email, and image',
+                arabic: 'تعديل الاسم والبريد والصورة',
+              ),
               onTap: () => _showEditProfileDialog(context, ref, profile),
             ),
             SettingsTile(
               icon: Icons.password_rounded,
-              title: 'تغيير كلمة مرور Witanime',
+              title: appText(
+                context,
+                english: 'Change Witanime password',
+                arabic: 'تغيير كلمة مرور Witanime',
+              ),
               onTap: () => _showChangePasswordDialog(context, ref),
             ),
             SettingsTile(
               icon: Icons.bookmarks_outlined,
-              title: 'حساب Witanime على الموقع',
+              title: appText(
+                context,
+                english: 'Witanime account on the website',
+                arabic: 'حساب Witanime على الموقع',
+              ),
               onTap: () => Navigator.of(context, rootNavigator: true).push(
                 MaterialPageRoute<void>(
                   builder: (_) => const WitanimeWebsiteScreen(),
@@ -404,13 +532,21 @@ class WitanimeAccountSection extends ConsumerWidget {
             ),
             SettingsTile(
               icon: Icons.delete_forever_outlined,
-              title: 'طلب حذف حساب Witanime',
+              title: appText(
+                context,
+                english: 'Request Witanime account deletion',
+                arabic: 'طلب حذف حساب Witanime',
+              ),
               subtitle: WitanimeProvider.websiteUri('/privacy').toString(),
               onTap: () => service.openDeleteAccountChannel(),
             ),
             SettingsTile(
               icon: Icons.logout_rounded,
-              title: 'تسجيل الخروج من Witanime',
+              title: appText(
+                context,
+                english: 'Sign out of Witanime',
+                arabic: 'تسجيل الخروج من Witanime',
+              ),
               onTap: () => service.signOut(),
               isLast: true,
             ),

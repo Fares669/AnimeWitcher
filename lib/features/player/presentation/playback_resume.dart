@@ -45,6 +45,17 @@ class PlaybackResume {
     return (currentMs - targetMs).abs() <= toleranceMs;
   }
 
+  /// Checks whether the engine has reached the resume seek target.
+  ///
+  /// A renderer can report zero when opening media, before any playback.
+  /// That reset does not count for a positive seek, even inside the tolerance.
+  static bool confirmsResumePosition({
+    required int currentMs,
+    required int targetMs,
+  }) =>
+      (targetMs <= 0 || currentMs > 0) &&
+      isNear(currentMs: currentMs, targetMs: targetMs);
+
   /// Keep the startup overlay up while a resume seek is still outstanding
   /// and the playhead is still at the beginning of the file.
   static bool canRevealVideo({
@@ -54,7 +65,10 @@ class PlaybackResume {
   }) {
     if (applyingResume) return false;
     if (pendingResumeMs != null && pendingResumeMs >= minPositionMs) {
-      return isNear(currentMs: currentMs, targetMs: pendingResumeMs);
+      return confirmsResumePosition(
+        currentMs: currentMs,
+        targetMs: pendingResumeMs,
+      );
     }
     return currentMs > 0;
   }
@@ -78,7 +92,7 @@ Future<bool> waitForPlaybackSeekToSettle({
   Duration timeout = PlaybackResume.seekSettleTimeout,
   Duration pollInterval = const Duration(milliseconds: 50),
 }) async {
-  bool near(Duration position) => PlaybackResume.isNear(
+  bool near(Duration position) => PlaybackResume.confirmsResumePosition(
     currentMs: position.inMilliseconds,
     targetMs: targetMs,
   );

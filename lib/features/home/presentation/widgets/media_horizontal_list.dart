@@ -15,7 +15,6 @@ import '../../../../core/extensions/home_section_titles.dart';
 import '../../../../core/utils/catalog_label.dart';
 import '../../../../core/utils/image_utils.dart';
 import 'home_poster_rail_layout.dart';
-import 'home_section_header.dart';
 import 'home_shelf_rail.dart';
 
 class MediaHorizontalList extends StatefulWidget {
@@ -213,103 +212,86 @@ class _MediaHorizontalListState extends State<MediaHorizontalList> {
         : MultimediaCardTiming.catalog;
     final (:cardWidth, :listHeight, :spacing, :horizontalPadding) =
         homePosterRailLayout(context, isPortrait: isPortrait);
-    return Directionality(
-      textDirection: TextDirection.rtl,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          HomeSectionHeader(
-            title: widget.title,
-            // No arrows: the rail is dragged with the mouse and carried by
-            // the wheel, and a pair of chevrons in every header was two more
-            // things to look at on a page made of artwork.
-            action: widget.showViewAll
-                ? HomeViewAllButton(
-                    section: widget.title,
-                    onTap: () {
-                      ViewAllRoute(
-                        $extra: ViewAllRouteExtra(
-                          title: widget.title,
-                          initialMediaList:
-                              widget.viewAllSeed ?? widget.mediaList,
-                          category: widget.category,
-                          onTap: widget.onTap,
-                          loadPage: widget.loadViewAllPage,
-                          initialOffset: widget.initialViewAllOffset,
-                          initialHasMore: widget.initialViewAllHasMore,
-                          forcePortrait: widget.forcePortrait,
-                          highlightWatching: widget.highlightWatchingInViewAll,
-                        ),
-                      ).push<void>(context);
-                    },
-                  )
-                : null,
-          ),
-          if (widget.mediaList.isNotEmpty)
-            SizedBox(
-              height: listHeight,
-              child: HomeShelfRail<MultimediaItem>(
-                items: widget.mediaList,
-                identity: multimediaCardFlightIdentity,
-                stride: cardWidth + spacing,
-                gap: spacing,
-                clipBehavior: Clip.none,
-                inset: horizontalPadding,
-                itemBuilder: (context, index) {
-                  final item = widget.mediaList[index];
-                  final missingFlightUrl =
-                      flightSources != null && item.url.trim().isEmpty;
-                  final itemTitle = item.title;
-                  final prefix = widget.heroTagPrefix ?? 'list';
-                  final uniqueTag =
-                      '${prefix}_${widget.title}_${item.id}_${itemTitle.hashCode}_$index';
+    return buildHomeShelfFrame(
+      title: widget.title,
+      // No arrows: the rail is dragged with the mouse and carried by
+      // the wheel, and a pair of chevrons in every header was two more
+      // things to look at on a page made of artwork.
+      onViewAll: widget.showViewAll
+          ? () {
+              ViewAllRoute(
+                $extra: ViewAllRouteExtra(
+                  title: widget.title,
+                  initialMediaList: widget.viewAllSeed ?? widget.mediaList,
+                  category: widget.category,
+                  onTap: widget.onTap,
+                  loadPage: widget.loadViewAllPage,
+                  initialOffset: widget.initialViewAllOffset,
+                  initialHasMore: widget.initialViewAllHasMore,
+                  forcePortrait: widget.forcePortrait,
+                  highlightWatching: widget.highlightWatchingInViewAll,
+                ),
+              ).push<void>(context);
+            }
+          : null,
+      railHeight: listHeight,
+      rail: widget.mediaList.isEmpty
+          ? null
+          : HomeShelfRail<MultimediaItem>(
+              items: widget.mediaList,
+              identity: multimediaCardFlightIdentity,
+              stride: cardWidth + spacing,
+              gap: spacing,
+              clipBehavior: Clip.none,
+              inset: horizontalPadding,
+              itemBuilder: (context, index) {
+                final item = widget.mediaList[index];
+                final missingFlightUrl =
+                    flightSources != null && item.url.trim().isEmpty;
+                final itemTitle = item.title;
+                final prefix = widget.heroTagPrefix ?? 'list';
+                final uniqueTag =
+                    '${prefix}_${widget.title}_${item.id}_${itemTitle.hashCode}_$index';
 
-                  // itemExtent hands children TIGHT width constraints, so a
-                  // SizedBox(width:) would be overridden and the card would
-                  // stretch across the whole stride (losing the inter-card
-                  // gap). Padding deflates the constraints instead, keeping
-                  // the card at [cardWidth] with [spacing] as the trailing
-                  // gap. The ValueKey is load-bearing: home_rails_rtl_test
-                  // locates rail items through it.
-                  return Padding(
-                    key: ValueKey('${widget.title}-rail-$index'),
-                    padding: EdgeInsetsDirectional.only(end: spacing),
-                    child: MultimediaCard.fromItem(
-                      // A refresh can replace a pressed slot before pointer-up.
-                      // A metadata-only edit still belongs to the same route.
-                      // A missing URL identifies no work. Keep the exact
-                      // mounted item only, within this shelf's current scope.
-                      key: missingFlightUrl
-                          ? ValueKey((flightSources, ObjectKey(item)))
-                          : ValueKey((
-                              item.provider,
-                              item.url,
-                              item.contentType,
-                            )),
-                      item: item,
-                      flightSourceRegistry: missingFlightUrl
-                          ? null
-                          : flightSources,
-                      timing: timing,
-                      heroTag: uniqueTag,
-                      highlightWatching: widget.highlightedWatching.contains(
-                        item,
-                      ),
-                      isPortrait: isPortrait,
-                      onTap: () {
-                        if (widget.onTap != null) {
-                          widget.onTap!(item);
-                        } else {
-                          item.openDetails(context);
-                        }
-                      },
+                // itemExtent hands children TIGHT width constraints, so a
+                // SizedBox(width:) would be overridden and the card would
+                // stretch across the whole stride (losing the inter-card
+                // gap). Padding deflates the constraints instead, keeping
+                // the card at [cardWidth] with [spacing] as the trailing
+                // gap. The ValueKey is load-bearing: home_rails_rtl_test
+                // locates rail items through it.
+                return Padding(
+                  key: ValueKey('${widget.title}-rail-$index'),
+                  padding: EdgeInsetsDirectional.only(end: spacing),
+                  child: MultimediaCard.fromItem(
+                    // A refresh can replace a pressed slot before pointer-up.
+                    // A metadata-only edit still belongs to the same route.
+                    // A missing URL identifies no work. Keep the exact
+                    // mounted item only, within this shelf's current scope.
+                    key: missingFlightUrl
+                        ? ValueKey((flightSources, ObjectKey(item)))
+                        : ValueKey((item.provider, item.url, item.contentType)),
+                    item: item,
+                    flightSourceRegistry: missingFlightUrl
+                        ? null
+                        : flightSources,
+                    timing: timing,
+                    heroTag: uniqueTag,
+                    highlightWatching: widget.highlightedWatching.contains(
+                      item,
                     ),
-                  );
-                },
-              ),
+                    isPortrait: isPortrait,
+                    onTap: () {
+                      if (widget.onTap != null) {
+                        widget.onTap!(item);
+                      } else {
+                        item.openDetails(context);
+                      }
+                    },
+                  ),
+                );
+              },
             ),
-        ],
-      ),
     );
   }
 }

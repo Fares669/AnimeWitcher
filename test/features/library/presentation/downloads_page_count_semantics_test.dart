@@ -21,33 +21,39 @@ const _id = 'fixture-chapter-page-count';
 const _entry = 'فتح التنزيلات';
 const _ios = TargetPlatformVariant(<TargetPlatform>{TargetPlatform.iOS});
 
-DownloadItem _chapter({required int completed, required int? total}) =>
-    DownloadItem(
-      task: DownloadTask(
-        taskId: _id,
-        url: 'https://downloads.invalid/fixture',
-        filename: 'fixture.cbz',
-      ),
-      item: MultimediaItem(
-        title: 'قصة تجريبية',
-        url: 'fixture:manga',
-        posterUrl: '',
-        contentType: MultimediaContentType.manga,
-      ),
-      chapter: const MangaChapter(
-        id: 'fixture-chapter',
-        mangaId: 'fixture-manga',
-        url: 'fixture:chapter',
-        name: 'الفصل الأول',
-      ),
-      mediaKind: DownloadMediaKind.mangaChapter,
-      logicalId: _id,
-      status: TaskStatus.running,
-      progress: .5,
-      completedPages: completed,
-      totalPages: total,
-      timestamp: 1,
-    );
+DownloadItem _chapter({
+  required int completed,
+  required int? total,
+  String name = 'الفصل الأول',
+  String? englishTitle,
+}) => DownloadItem(
+  task: DownloadTask(
+    taskId: _id,
+    url: 'https://downloads.invalid/fixture',
+    filename: 'fixture.cbz',
+  ),
+  item: MultimediaItem(
+    title: 'قصة تجريبية',
+    url: 'fixture:manga',
+    posterUrl: '',
+    contentType: MultimediaContentType.manga,
+    syncData: englishTitle == null ? null : {'awEnglishTitle': englishTitle},
+  ),
+  chapter: MangaChapter(
+    id: 'fixture-chapter',
+    mangaId: 'fixture-manga',
+    url: 'fixture:chapter',
+    name: name,
+    number: 12.5,
+  ),
+  mediaKind: DownloadMediaKind.mangaChapter,
+  logicalId: _id,
+  status: TaskStatus.running,
+  progress: .5,
+  completedPages: completed,
+  totalPages: total,
+  timestamp: 1,
+);
 
 final class _MemoryQueue extends DownloadsNotifier {
   _MemoryQueue(this.initial);
@@ -76,8 +82,14 @@ final class _MemoryQueue extends DownloadsNotifier {
       throw StateError('The fixture never removes rows.');
 }
 
-Future<_MemoryQueue> _open(WidgetTester t, DownloadItem row) async {
+Future<_MemoryQueue> _open(
+  WidgetTester t,
+  DownloadItem row, {
+  ValueNotifier<Locale>? locale,
+}) async {
   final queue = _MemoryQueue(row);
+  final language = locale ?? ValueNotifier(const Locale('ar'));
+  if (locale == null) addTearDown(language.dispose);
   t.view.physicalSize = const Size(390, 844);
   t.view.devicePixelRatio = 1;
   addTearDown(t.view.reset);
@@ -91,21 +103,24 @@ Future<_MemoryQueue> _open(WidgetTester t, DownloadItem row) async {
         ),
         deviceProfileProvider.overrideWith((_) async => const DeviceProfile()),
       ],
-      child: MaterialApp(
-        locale: const Locale('ar'),
-        localizationsDelegates: AppLocalizations.localizationsDelegates,
-        supportedLocales: AppLocalizations.supportedLocales,
-        theme: AppTheme.createDarkTheme(null),
-        home: Builder(
-          builder: (context) => Scaffold(
-            body: Center(
-              child: TextButton(
-                onPressed: () => Navigator.of(context).push<void>(
-                  MaterialPageRoute<void>(
-                    builder: (_) => const DownloadsScreen(),
+      child: ValueListenableBuilder<Locale>(
+        valueListenable: language,
+        builder: (context, current, _) => MaterialApp(
+          locale: current,
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          theme: AppTheme.createDarkTheme(null),
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: Center(
+                child: TextButton(
+                  onPressed: () => Navigator.of(context).push<void>(
+                    MaterialPageRoute<void>(
+                      builder: (_) => const DownloadsScreen(),
+                    ),
                   ),
+                  child: const Text(_entry),
                 ),
-                child: const Text(_entry),
               ),
             ),
           ),
@@ -152,6 +167,75 @@ void main() {
       await t.pumpAndSettle();
       expectUnknownTotal(0);
       expect(_spoken('الصفحات المنزّلة: 13'), findsNothing);
+      expect(t.takeException(), isNull);
+    },
+    variant: _ios,
+  );
+
+  testWidgets(
+    'Open Downloads updates app copy and semantics on an English switch',
+    (t) async {
+      final language = ValueNotifier(const Locale('ar'));
+      addTearDown(language.dispose);
+      final queue = await _open(
+        t,
+        _chapter(
+          completed: 1,
+          total: null,
+          name: '',
+          englishTitle: 'Fixture Story',
+        ),
+        locale: language,
+      );
+      expect(find.text('الفصل 12.5').hitTestable(), findsOneWidget);
+      expect(find.text('قصة تجريبية').hitTestable(), findsOneWidget);
+      expect(find.text('Fixture Story').hitTestable(), findsNothing);
+      expect(
+        _spoken('الصفحات المنزّلة: 1، العدد الإجمالي غير معروف'),
+        findsOne,
+      );
+
+      language.value = const Locale('en');
+      await t.pumpAndSettle();
+      expect(find.byType(DownloadsScreen), findsOneWidget);
+      expect(find.text('Chapter 12.5').hitTestable(), findsOneWidget);
+      expect(find.text('Fixture Story').hitTestable(), findsOneWidget);
+      expect(find.text('قصة تجريبية').hitTestable(), findsNothing);
+      expect(
+        find.byKey(const ValueKey<String>(_id)).hitTestable(),
+        findsOneWidget,
+      );
+      expect(find.text('1/? page').hitTestable(), findsOneWidget);
+      final unknown = _spoken('Pages downloaded: 1. Total unknown.');
+      expect(unknown, findsOne);
+      expect(unknown.evaluate().single.textDirection, TextDirection.ltr);
+      expect(_spoken('العدد الإجمالي غير معروف'), findsNothing);
+
+      queue.replace(_chapter(completed: 2, total: 3));
+      await t.pumpAndSettle();
+      expect(find.text('الفصل الأول').hitTestable(), findsOneWidget);
+      expect(find.text('قصة تجريبية').hitTestable(), findsOneWidget);
+      expect(find.text('Fixture Story').hitTestable(), findsNothing);
+      expect(find.text('2/3 pages').hitTestable(), findsOneWidget);
+      expect(
+        t
+            .widget<LinearProgressIndicator>(
+              find.byType(LinearProgressIndicator),
+            )
+            .semanticsLabel,
+        'Download progress',
+      );
+      language.value = const Locale('ar');
+      await t.pumpAndSettle();
+      expect(find.text('2/3 صفحة').hitTestable(), findsOneWidget);
+      expect(
+        t
+            .widget<LinearProgressIndicator>(
+              find.byType(LinearProgressIndicator),
+            )
+            .semanticsLabel,
+        'تقدم التنزيل',
+      );
       expect(t.takeException(), isNull);
     },
     variant: _ios,

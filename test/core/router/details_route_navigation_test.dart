@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/router/app_router.dart';
+import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
@@ -34,6 +35,40 @@ void main() {
       isNull,
     );
   });
+
+  testWidgets(
+    'the same rejected Details route changes its message with the app locale',
+    (tester) async {
+      const badLink = DetailsRoute(url: 'https://other.example.invalid/anime');
+      expect(badLink.resolvedExtra, isNull);
+      final router = GoRouter(
+        initialLocation: badLink.location,
+        routes: $appRoutes,
+      );
+      addTearDown(router.dispose);
+      Future<void> render(String language) async {
+        await tester.pumpWidget(
+          MaterialApp.router(
+            routerConfig: router,
+            locale: Locale(language),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+          ),
+        );
+        await tester.pumpAndSettle();
+      }
+
+      await render('en');
+      expect(find.text('Invalid anime details link'), findsOneWidget);
+      final location = router.routeInformationProvider.value.uri;
+      await render('ar');
+      expect(find.text('رابط تفاصيل الأنمي غير صالح.'), findsOneWidget);
+      expect(find.text('Invalid anime details link'), findsNothing);
+      expect(router.routeInformationProvider.value.uri, location);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
 
   for (final manga in <bool>[false, true]) {
     testWidgets(

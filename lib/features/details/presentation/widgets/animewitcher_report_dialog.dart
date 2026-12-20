@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:animewitcher/core/utils/localized_text.dart';
 
 import '../../../../core/account/account_providers.dart';
 import '../../../../core/account/animewitcher_account_models.dart';
@@ -21,7 +22,11 @@ Future<void> showAnimeWitcherReportDialog(
   final notifications = ref.read(notificationServiceProvider);
   if (!service.isSignedIn) {
     notifications.showInfo(
-      'سجّل الدخول لإرسال بلاغ عن هذا العمل.',
+      appText(
+        context,
+        english: 'Sign in to report an issue.',
+        arabic: 'سجّل الدخول لإرسال بلاغ عن هذا العمل.',
+      ),
       icon: Icons.lock_outline_rounded,
     );
     await Navigator.of(context, rootNavigator: true).push<void>(
@@ -36,7 +41,9 @@ Future<void> showAnimeWitcherReportDialog(
     builder: (_) => AnimeWitcherReportDialog(title: title, submit: submit),
   );
   if (sent == true && context.mounted) {
-    notifications.showSuccess('تم إرسال البلاغ.');
+    notifications.showSuccess(
+      appText(context, english: 'Report sent.', arabic: 'تم إرسال البلاغ.'),
+    );
   }
 }
 
@@ -62,7 +69,7 @@ class _AnimeWitcherReportDialogState extends State<AnimeWitcherReportDialog> {
   bool _sending = false;
   bool _expired = false;
   String? _error;
-  TextDirection _draftDirection = TextDirection.rtl;
+  TextDirection? _draftDirection;
 
   @override
   void dispose() {
@@ -82,7 +89,12 @@ class _AnimeWitcherReportDialogState extends State<AnimeWitcherReportDialog> {
       _visibleContent.hasMatch(problem) ? problem : '',
     );
     if (invalid != null) {
-      setState(() => _error = invalid);
+      final english = !_visibleContent.hasMatch(problem)
+          ? 'Describe the issue before sending.'
+          : 'Keep the description to $animeWitcherReportProblemLimit characters or fewer.';
+      setState(
+        () => _error = appText(context, english: english, arabic: invalid),
+      );
       _description.requestFocus();
       return;
     }
@@ -102,8 +114,16 @@ class _AnimeWitcherReportDialogState extends State<AnimeWitcherReportDialog> {
             error is AnimeWitcherAccountException &&
             (error.code == 'session-changed' || error.code == 'not-signed-in');
         _error = _expired
-            ? 'تغيّر الحساب. أغلق البلاغ وافتحه من جديد.'
-            : 'تعذّر إرسال البلاغ. حاول مرة أخرى.';
+            ? appText(
+                context,
+                english: 'Your account changed. Close and reopen the report.',
+                arabic: 'تغيّر الحساب. أغلق البلاغ وافتحه من جديد.',
+              )
+            : appText(
+                context,
+                english: 'Could not send the report. Try again.',
+                arabic: 'تعذّر إرسال البلاغ. حاول مرة أخرى.',
+              );
       });
       return;
     }
@@ -122,14 +142,23 @@ class _AnimeWitcherReportDialogState extends State<AnimeWitcherReportDialog> {
 
   @override
   Widget build(BuildContext context) {
+    final direction = appUsesEnglish(context)
+        ? TextDirection.ltr
+        : TextDirection.rtl;
     return Directionality(
-      textDirection: TextDirection.rtl,
+      textDirection: direction,
       child: PopScope(
         canPop: !_sending,
         child: AlertDialog(
           scrollable: true,
           icon: const Icon(Icons.flag_outlined),
-          title: const Text(animeWitcherReportLabel),
+          title: Text(
+            appText(
+              context,
+              english: 'Report an issue',
+              arabic: animeWitcherReportLabel,
+            ),
+          ),
           content: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -138,7 +167,7 @@ class _AnimeWitcherReportDialogState extends State<AnimeWitcherReportDialog> {
                 widget.title,
                 textDirection: catalogTextDirection(
                   widget.title,
-                  fallback: TextDirection.rtl,
+                  fallback: direction,
                 ),
                 style: Theme.of(context).textTheme.titleSmall,
               ),
@@ -146,15 +175,23 @@ class _AnimeWitcherReportDialogState extends State<AnimeWitcherReportDialog> {
               TextField(
                 controller: _controller,
                 focusNode: _description,
-                textDirection: _draftDirection,
+                textDirection: _draftDirection ?? direction,
                 readOnly: _expired,
                 enabled: !_sending,
                 minLines: 2,
                 maxLines: 4,
                 maxLength: animeWitcherReportProblemLimit,
                 decoration: InputDecoration(
-                  labelText: 'وصف المشكلة',
-                  hintText: 'ما الذي لم يعمل كما توقعت؟',
+                  labelText: appText(
+                    context,
+                    english: 'Describe the issue',
+                    arabic: 'وصف المشكلة',
+                  ),
+                  hintText: appText(
+                    context,
+                    english: 'What did not work as expected?',
+                    arabic: 'ما الذي لم يعمل كما توقعت؟',
+                  ),
                   // A long recovery message and a four-digit limit compete
                   // for the same narrow line in the default decoration.
                   counterText: _error == null ? null : '',
@@ -164,14 +201,15 @@ class _AnimeWitcherReportDialogState extends State<AnimeWitcherReportDialog> {
                   border: const OutlineInputBorder(),
                 ),
                 onChanged: (text) {
-                  final direction = catalogTextDirection(
+                  final draftDirection = catalogTextDirection(
                     text,
-                    fallback: TextDirection.rtl,
+                    fallback: direction,
                   );
-                  if (_error == null && direction == _draftDirection) return;
+                  if (_error == null && draftDirection == _draftDirection)
+                    return;
                   setState(() {
                     _error = null;
-                    _draftDirection = direction;
+                    _draftDirection = draftDirection;
                   });
                 },
               ),
@@ -199,19 +237,29 @@ class _AnimeWitcherReportDialogState extends State<AnimeWitcherReportDialog> {
                         Navigator.of(context).pop(false);
                       }
                     },
-              child: const Text('إلغاء'),
+              child: Text(appText(context, english: 'Cancel', arabic: 'إلغاء')),
             ),
             FilledButton(
               onPressed: _sending || _expired ? null : _send,
               child: _sending
-                  ? const SizedBox.square(
+                  ? SizedBox.square(
                       dimension: 18,
                       child: CircularProgressIndicator(
                         strokeWidth: 2,
-                        semanticsLabel: 'جارٍ الإرسال',
+                        semanticsLabel: appText(
+                          context,
+                          english: 'Sending report',
+                          arabic: 'جارٍ الإرسال',
+                        ),
                       ),
                     )
-                  : const Text('إرسال البلاغ'),
+                  : Text(
+                      appText(
+                        context,
+                        english: 'Send report',
+                        arabic: 'إرسال البلاغ',
+                      ),
+                    ),
             ),
           ],
         ),

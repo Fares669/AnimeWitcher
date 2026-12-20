@@ -1,11 +1,11 @@
 import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
-import 'dart:io';
 
 import 'package:animewitcher/core/account/account_providers.dart';
 import 'package:animewitcher/core/account/animewitcher_account_service.dart';
 import 'package:animewitcher/core/providers/episode_sort_provider.dart';
+import 'package:animewitcher/core/providers/locale_provider.dart';
 import 'package:animewitcher/core/router/app_router.dart';
 import 'package:animewitcher/core/account/animewitcher_comment_models.dart';
 import 'package:animewitcher/core/account/firestore_rest_client.dart';
@@ -13,6 +13,7 @@ import 'package:animewitcher/features/comments/presentation/animewitcher_comment
 import 'package:animewitcher/core/storage/library_category.dart';
 import 'package:animewitcher/core/services/download_v2/download_v2_models.dart';
 import 'package:animewitcher/features/library/presentation/downloads_provider.dart';
+import 'package:animewitcher/shared/widgets/shimmer_placeholder.dart';
 import 'package:background_downloader/background_downloader.dart';
 import 'package:animewitcher/core/storage/secure_token_storage.dart';
 import 'package:animewitcher/features/library/presentation/library_media_kind.dart';
@@ -40,11 +41,11 @@ import 'package:cached_network_image/cached_network_image.dart';
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
-import 'package:shimmer/shimmer.dart';
 
 import '../../../support/retained_row_slide.dart';
 import '../../../support/details_hero_controls.dart';
@@ -436,7 +437,7 @@ Widget _app(
   _MangaDetailsReadingStorage? readingStorage,
   _MangaDetailsDownloadFeed? downloadFeed,
   ValueChanged<MangaChapter>? onOpenChapter,
-  Locale locale = const Locale('ar'),
+  Locale? locale = const Locale('ar'),
   double? textScale,
   ValueNotifier<int>? rebuild,
   _MangaDetailsEmptyCoverNotifier? covers,
@@ -481,6 +482,7 @@ Widget _app(
         ? MaterialApp.router(
             routerConfig: fixtureRouter(screen),
             locale: locale,
+            localeListResolutionCallback: resolveAppLocale,
             localizationsDelegates: AppLocalizations.localizationsDelegates,
             supportedLocales: AppLocalizations.supportedLocales,
           )
@@ -498,7 +500,7 @@ Widget _app(
               ...AppLocalizations.supportedLocales,
               // The app ships Arabic only; let this fixture exercise an Arabic
               // region change without pretending an English delegate exists.
-              if (locale.countryCode != null) locale,
+              if (locale?.countryCode != null) locale!,
             ],
             home: rebuild == null
                 ? screen()
@@ -621,10 +623,10 @@ void main() {
       expect(editing.focusNode!.hasFocus, isTrue);
       final shimmer = find.descendant(
         of: skeleton,
-        matching: find.byType(Shimmer),
+        matching: find.byType(ShimmerSweep),
       );
-      await tester.pump(const Duration(seconds: 3, milliseconds: 50));
-      expect(shimmer, findsNothing, reason: 'Motion has a fixed budget');
+      await tester.pump(const Duration(seconds: 4));
+      expect(shimmer, findsWidgets, reason: 'Still showing pending chapters');
       expect(skeleton, findsWidgets, reason: 'Still waiting for the catalogue');
 
       MangaChapter chapter(int n) => MangaChapter(
@@ -1638,6 +1640,55 @@ void main() {
     expect(source.chaptersCalls, 2);
   });
 
+  testWidgets('Arabic manga synopsis reveals its clipped text at large sizes', (
+    tester,
+  ) async {
+    _usePhoneWindow(tester);
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    const story = 'رحلة إلى مدن الساحل.\nعودة إلى بيت قديم.\nسر بين الأصدقاء.';
+    final source = _MangaProvider()..description = story;
+    await tester.pumpWidget(_app(source));
+    await _pumpUntil(tester, () => source.detailsFinished);
+    await tester.pumpAndSettle();
+
+    final screen = tester.element(find.byType(MangaDetailsScreen));
+    final paragraph = find.descendant(
+      of: find.text(story),
+      matching: find.byType(RichText),
+    );
+    bool clipped() =>
+        tester.renderObject<RenderParagraph>(paragraph).didExceedMaxLines;
+    final more = find.text('عرض المزيد');
+    final less = find.text('عرض أقل');
+    expect(clipped(), isFalse);
+    expect(more, findsNothing);
+
+    tester.platformDispatcher.textScaleFactorTestValue = 2;
+    await tester.pumpAndSettle();
+    expect(clipped(), isTrue);
+    expect(more, findsOneWidget);
+    await tester.ensureVisible(more);
+    await tester.pumpAndSettle();
+    await tester.tap(more);
+    await tester.pumpAndSettle();
+    expect(clipped(), isFalse);
+    expect(less, findsOneWidget);
+
+    await tester.ensureVisible(less);
+    await tester.pumpAndSettle();
+    await tester.tap(less);
+    await tester.pumpAndSettle();
+    expect(clipped(), isTrue);
+    tester.platformDispatcher.textScaleFactorTestValue = 1;
+    await tester.pumpAndSettle();
+    expect(clipped(), isFalse);
+    expect(more, findsNothing);
+    expect(tester.element(find.byType(MangaDetailsScreen)), same(screen));
+    expect(source.detailsCalls, 1);
+    expect(source.chaptersCalls, 0);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('Manga Details reuses civil date labels for mounted revisions', (
     tester,
   ) async {
@@ -2194,16 +2245,43 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  test('completed chapter opens the same local directory as Downloads', () {
-    final source = File(
-      'lib/features/manga/presentation/manga_details_screen.dart',
-    ).readAsStringSync();
-
-    expect(source, contains('completedMangaChapterDownload'));
-    expect(
-      source,
-      contains('localChapterDirectory: completedDownload?.destinationPath'),
+  testWidgets('ready chapter forwards the exact saved directory', (
+    tester,
+  ) async {
+    final handoff = await mountReaderHandoff(tester);
+    final chapter = tester.widget<MangaChapterRow>(handoff.chapterRow).chapter;
+    final earlierAlias = MangaChapter(
+      id: 'alternate',
+      mangaId: chapter.mangaId,
+      url: chapter.url,
+      name: 'Earlier chapter',
     );
+    final counter = _ChapterDownloadReadCounter();
+    const savedDirectory = '/fixture/archive/chapter-1';
+    handoff.downloads.complete([
+      _TrackedChapterDownload(
+        counter: counter,
+        taskId: 'earlier-alias',
+        chapter: earlierAlias,
+        url: chapter.url,
+        destinationPath: '/fixture/archive/earlier',
+      ),
+      _TrackedChapterDownload(
+        counter: counter,
+        taskId: 'exact-chapter',
+        chapter: chapter,
+        url: chapter.url,
+        destinationPath: savedDirectory,
+      ),
+    ]);
+    await tester.pumpAndSettle();
+    await tester.tap(handoff.chapterRow.hitTestable());
+    await tester.pumpAndSettle();
+    final opened = handoff.observer.opens.single;
+    expect(opened.chapter.id, chapter.id);
+    expect(opened.localChapterDirectory, savedDirectory);
+    expect(opened.chapters.map((chapter) => chapter.id), ['1', '2']);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets(
@@ -2581,6 +2659,305 @@ void main() {
       await tapThroughRotation(toggle);
       expect(turns(toggle), 0);
       expect(sort, findsNothing);
+    },
+  );
+
+  Future<
+    ({
+      _MangaProvider source,
+      Finder row,
+      Finder dock,
+      MangaReadingRepository progress,
+    })
+  >
+  openChapterSelectionWithSystemLanguage(
+    WidgetTester tester, {
+    Locale systemLocale = const Locale('ar', 'EG'),
+  }) async {
+    _usePhoneWindow(tester);
+    final platform = tester.platformDispatcher;
+    platform.localesTestValue = [systemLocale];
+    addTearDown(platform.clearLocalesTestValue);
+    final source = _MangaProvider(chapterCount: 6);
+    final storage = _MangaDetailsReadingStorage();
+    final progress = MangaReadingRepository(storage);
+    final openManga = find.byKey(const ValueKey('open-manga-dock-fixture'));
+    final item = MultimediaItem(
+      title: 'Solo Leveling',
+      url: 'https://animewitcher.com/manga/m1',
+      posterUrl: '',
+      contentType: MultimediaContentType.manga,
+      provider: 'test.manga',
+    );
+    await tester.pumpWidget(
+      _app(
+        source,
+        locale: AppLanguage.system.localeOverride,
+        readingStorage: storage,
+        progressRepository: progress,
+        downloadFeed: _MangaDetailsDownloadFeed(),
+        fixtureRouter: (_) {
+          final router = GoRouter(
+            routes: [
+              GoRoute(
+                path: '/',
+                builder: (context, _) => Scaffold(
+                  body: Center(
+                    child: FilledButton(
+                      key: const ValueKey('open-manga-dock-fixture'),
+                      onPressed: () => unawaited(
+                        MangaDetailsRoute(
+                          $extra: MangaDetailsRouteExtra(item: item),
+                        ).push<void>(context),
+                      ),
+                      child: const Text('Open manga'),
+                    ),
+                  ),
+                ),
+              ),
+              $mangaDetailsRoute,
+            ],
+          );
+          addTearDown(router.dispose);
+          return router;
+        },
+      ),
+    );
+    await tester.tap(openManga.hitTestable());
+    await _pumpUntil(tester, () => source.detailsFinished);
+    await tester.pumpAndSettle();
+    expect((source.detailsCalls, source.chaptersCalls), (1, 0));
+
+    final toggle = find.byKey(const ValueKey<String>('manga-chapters-toggle'));
+    await Scrollable.ensureVisible(tester.element(toggle), alignment: .25);
+    await tester.pump();
+    await tester.tap(toggle.hitTestable());
+    final row = find.byKey(const ValueKey<String>('manga-chapter-row-1'));
+    await _pumpUntil(tester, () => row.evaluate().isNotEmpty);
+    await Scrollable.ensureVisible(tester.element(row), alignment: .2);
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.longPress(row.hitTestable());
+    await tester.pumpAndSettle();
+    final dock = find.byKey(
+      const ValueKey<String>('manga-selection-bottom-bar'),
+    );
+    expect(dock, findsOneWidget);
+    final selectedCount = systemLocale.languageCode == 'en'
+        ? 'Selected: 1'
+        : 'تم تحديد 1';
+    expect(find.text(selectedCount), findsOneWidget);
+    expect(tester.widget<MangaChapterRow>(row).selected, isTrue);
+    expect((source.detailsCalls, source.chaptersCalls), (1, 1));
+    expect(tester.takeException(), isNull);
+    return (source: source, row: row, dock: dock, progress: progress);
+  }
+
+  testWidgets(
+    'C15 selected Manga chapters relabel a mounted dock when system language changes',
+    (tester) async {
+      final fixture = await openChapterSelectionWithSystemLanguage(tester);
+      final screen = find.byType(MangaDetailsScreen);
+      final state = tester.state(screen);
+      final route = ModalRoute.of(tester.element(screen));
+      Finder dockText(String text) =>
+          find.descendant(of: fixture.dock, matching: find.text(text));
+      Finder dockTooltip(String label) =>
+          find.descendant(of: fixture.dock, matching: find.byTooltip(label));
+      expect(Directionality.of(tester.element(screen)), TextDirection.rtl);
+      expect(dockTooltip('إلغاء التحديد'), findsOneWidget);
+      expect(fixture.progress.get('m1', '1'), isNull);
+
+      tester.platformDispatcher.localesTestValue = const [Locale('en', 'GB')];
+      await tester.pumpAndSettle();
+      expect(tester.state(screen), same(state));
+      expect(ModalRoute.of(tester.element(screen)), same(route));
+      expect(Directionality.of(tester.element(screen)), TextDirection.ltr);
+      expect(tester.widget<MangaChapterRow>(fixture.row).selected, isTrue);
+      expect(
+        (fixture.source.detailsCalls, fixture.source.chaptersCalls),
+        (1, 1),
+      );
+      expect(fixture.progress.get('m1', '1'), isNull);
+      expect(dockText('Selected: 1'), findsOneWidget);
+      expect(dockText('تم تحديد 1'), findsNothing);
+      expect(dockTooltip('Clear selection').hitTestable(), findsOneWidget);
+      expect(dockText('Download 1 chapter').hitTestable(), findsOneWidget);
+
+      final markRead = dockText('Mark as read');
+      expect(markRead.hitTestable(), findsOneWidget);
+      await tester.tap(markRead.hitTestable());
+      await tester.pumpAndSettle();
+      expect(fixture.dock, findsNothing);
+      expect(fixture.progress.get('m1', '1')?.isRead, isTrue);
+      expect(fixture.progress.get('m1', '2'), isNull);
+      expect(
+        (fixture.source.detailsCalls, fixture.source.chaptersCalls),
+        (1, 1),
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets('C15 Manga chapter dock fits at normal English text size', (
+    tester,
+  ) async {
+    final fixture = await openChapterSelectionWithSystemLanguage(
+      tester,
+      systemLocale: const Locale('en', 'GB'),
+    );
+    expect(find.text('Mark as unread').hitTestable(), findsOneWidget);
+    final cancel = find.byTooltip('Clear selection');
+    await tester.tap(cancel.hitTestable());
+    await tester.pumpAndSettle();
+    expect(fixture.dock, findsNothing);
+    expect(fixture.progress.get('m1', '1'), isNull);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+    'C15 active Manga selection dock adapts to a 300% system text size',
+    (tester) async {
+      final fixture = await openChapterSelectionWithSystemLanguage(tester);
+      tester.platformDispatcher.textScaleFactorTestValue = 3;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      await tester.pumpAndSettle();
+      final dockScroll = find.descendant(
+        of: fixture.dock,
+        matching: find.byType(SingleChildScrollView),
+      );
+      expect(dockScroll, findsOneWidget);
+      expect(
+        MediaQuery.textScalerOf(tester.element(fixture.dock)).scale(14),
+        42,
+      );
+      expect(
+        find.descendant(
+          of: fixture.dock,
+          matching: find.byTooltip('إلغاء التحديد').hitTestable(),
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('تم تحديد 1'), findsOneWidget);
+      expect(
+        (fixture.source.detailsCalls, fixture.source.chaptersCalls),
+        (1, 1),
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'C16 failed Manga chapter refresh retires its selected dock and stale actions',
+    (tester) async {
+      final fixture = await openChapterSelectionWithSystemLanguage(
+        tester,
+        systemLocale: const Locale('en', 'GB'),
+      );
+      final screen = find.byType(MangaDetailsScreen);
+      final route = ModalRoute.of(tester.element(screen));
+      final page = find.byKey(
+        const PageStorageKey<String>('desktop-details-info-tab'),
+      );
+      final scroll = find.descendant(
+        of: page,
+        matching: find.byType(Scrollable),
+      );
+      final scrollHost = tester.state<ScrollableState>(scroll);
+      final scaffold = find.descendant(
+        of: screen,
+        matching: find.byType(Scaffold),
+      );
+      final markRead = find.text('Mark as read');
+      final oldRead = tester
+          .widget<FilledButton>(
+            find.ancestor(
+              of: markRead,
+              matching: find.byWidgetPredicate(
+                (widget) => widget is FilledButton,
+              ),
+            ),
+          )
+          .onPressed!;
+
+      ({bool dock, bool action, bool reservedSpace}) dockState() => (
+        dock: fixture.dock.evaluate().isNotEmpty,
+        action: markRead.hitTestable().evaluate().isNotEmpty,
+        reservedSpace:
+            tester.getRect(scaffold).bottom - tester.getRect(page).bottom > 1,
+      );
+      expect(dockState(), (dock: true, action: true, reservedSpace: true));
+      expect(scrollHost.position.pixels, greaterThan(0));
+
+      final blocked = Completer<List<MangaChapter>>();
+      fixture.source.chaptersGate = blocked.future;
+      scrollHost.position.jumpTo(scrollHost.position.minScrollExtent);
+      await tester.pump();
+      final pageBox = tester.getRect(page);
+      await tester.dragFrom(
+        Offset(pageBox.center.dx, pageBox.top + 165),
+        const Offset(0, 360),
+      );
+      await _pumpUntil(tester, () => fixture.source.chaptersCalls == 2);
+      expect(fixture.source.detailsCalls, 2);
+      final during = dockState();
+
+      blocked.completeError(StateError('fixture chapter refresh failed'));
+      await tester.pumpAndSettle();
+      final retry = find.text('Retry');
+      await tester.scrollUntilVisible(retry, 150, scrollable: scroll);
+      await tester.pumpAndSettle();
+      expect(retry.hitTestable(), findsOneWidget);
+      expect(tester.state<ScrollableState>(scroll), same(scrollHost));
+      expect(ModalRoute.of(tester.element(screen)), same(route));
+      const released = (dock: false, action: false, reservedSpace: false);
+      expect((during, dockState()), (released, released));
+
+      oldRead(); // A key action queued before the chapter list was removed.
+      await tester.pump();
+      expect(fixture.progress.get('m1', '1'), isNull);
+      expect(tester.takeException(), isNull);
+
+      const replacement = MangaChapter(
+        id: 'replacement',
+        mangaId: 'm1',
+        url: 'chapter://replacement',
+        name: 'Replacement chapter',
+        number: 7,
+      );
+      fixture.source
+        ..chaptersGate = null
+        .._replacementChapters = [replacement];
+      await tester.tap(retry.hitTestable());
+      final newRow = find.byKey(
+        const ValueKey('manga-chapter-row-replacement'),
+      );
+      await _pumpUntil(tester, () => newRow.evaluate().isNotEmpty);
+      await Scrollable.ensureVisible(tester.element(newRow), alignment: .25);
+      await tester.pumpAndSettle();
+      expect(
+        (fixture.source.detailsCalls, fixture.source.chaptersCalls),
+        (3, 3),
+      );
+      expect(dockState(), released);
+      expect(tester.widget<MangaChapterRow>(newRow).selected, isFalse);
+      await tester.longPress(newRow.hitTestable());
+      await tester.pumpAndSettle();
+      expect(find.text('Selected: 1'), findsOneWidget);
+
+      oldRead();
+      await tester.pump();
+      expect(fixture.progress.get('m1', replacement.id), isNull);
+      expect(tester.widget<MangaChapterRow>(newRow).selected, isTrue);
+      await tester.tap(markRead.hitTestable());
+      await tester.pumpAndSettle();
+      expect(fixture.progress.get('m1', '1'), isNull);
+      expect(fixture.progress.get('m1', replacement.id)?.isRead, isTrue);
+      expect(dockState(), released);
+      expect(
+        (fixture.source.detailsCalls, fixture.source.chaptersCalls),
+        (3, 3),
+      );
+      expect(tester.takeException(), isNull);
     },
   );
 

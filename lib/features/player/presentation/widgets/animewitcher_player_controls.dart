@@ -3,8 +3,10 @@ import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
+
 import 'package:flutter/gestures.dart' show kDoubleTapSlop, kDoubleTapTimeout;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:lucide_icons_flutter/lucide_icons_200.dart';
 import 'package:go_router/go_router.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -25,8 +27,9 @@ import '../../../../core/domain/entity/multimedia_item.dart';
 import '../../../settings/presentation/player_settings_provider.dart';
 import '../../../../core/providers/device_info_provider.dart';
 import '../../../../core/utils/responsive_breakpoints.dart';
-import '../../../../core/utils/episode_label.dart';
+import '../../../../core/utils/catalog_title.dart';
 import '../../../../core/utils/localized_text.dart';
+import '../../../../core/utils/media_display_labels.dart';
 import 'episode_chrome_motion.dart';
 import 'player_stream_widgets.dart';
 import 'player_control_components.dart';
@@ -56,6 +59,7 @@ class AnimeWitcherPlayerControls extends ConsumerStatefulWidget {
   final String? title;
   final VoidCallback? onBackPointer;
   final VoidCallback? onToggleEpisodeFullscreen;
+  final Future<void> Function(Episode)? onChooseStartupEpisode;
   final ValueChanged<bool>? onPipChanged;
   final bool episodeFullscreen;
   final bool waitingForEpisodeFrame;
@@ -86,6 +90,7 @@ class AnimeWitcherPlayerControls extends ConsumerStatefulWidget {
     this.title,
     this.onBackPointer,
     this.onToggleEpisodeFullscreen,
+    this.onChooseStartupEpisode,
     this.onPipChanged,
     this.episodeFullscreen = false,
     this.waitingForEpisodeFrame = false,
@@ -170,26 +175,38 @@ class AnimeWitcherPlayerControlsState
     return neighbors;
   }
 
-  ({Episode episode, String label})? _episodeHeading;
+  ({Episode episode, String label, bool english})? _episodeHeading;
 
   String? _episodeHeadingFor(Episode? episode) {
     if (episode == null) {
       _episodeHeading = null;
       return null;
     }
+    final english = appUsesEnglish(context);
     final previous = _episodeHeading;
     // The same URL can receive new metadata. Only reuse the label for the
     // same immutable episode, not another episode judged equal by URL.
-    if (previous != null && identical(previous.episode, episode)) {
+    if (previous != null &&
+        identical(previous.episode, episode) &&
+        previous.english == english) {
       return previous.label;
     }
-    final label = formatPlayerEpisodeLabel(
+    final episodeLabel = localizedEpisodeLabel(
+      context,
       episode: episode.episode,
       title: episode.name,
+      aniZipEnglishTitle: episode.aniZipEnglishTitle,
       isFinal: episode.isFinal,
       serverName: episode.serverName,
     );
-    _episodeHeading = (episode: episode, label: label);
+    final primary = episodeLabel.primary.trim();
+    final title = episodeLabel.secondary.trim();
+    final label = primary.isEmpty
+        ? title
+        : title.isEmpty || primary == title
+        ? primary
+        : '$primary : $title';
+    _episodeHeading = (episode: episode, label: label, english: english);
     return label;
   }
 
@@ -348,6 +365,7 @@ class AnimeWitcherPlayerControlsState
 
   /// Whether the desktop ⚙ panel (picture and speed) is open.
   bool _settingsOpen = false;
+  bool _focusRecoverySettingsOnOpen = false;
   int _qualityVisit = 0;
   int _qualityRequest = 0;
   bool _anime4kSheetOpen = false;
@@ -1085,9 +1103,12 @@ class AnimeWitcherPlayerControlsState
     }
   }
 
-  /// True while the episodes side panel owns the screen. Used to suspend the
-  /// chrome and its auto-hide timer while the panel is active.
-  bool get _panelOpen => ref.read(playerControllerProvider).showEpisodeList;
+  bool _episodeDrawerAvailable = false;
+
+  /// A request only owns input while a real drawer can be shown.
+  bool get _panelOpen =>
+      _episodeDrawerAvailable &&
+      ref.read(playerControllerProvider).showEpisodeList;
 
   /// Hide the chrome and suspend auto-hide so a side panel can take over. The
   /// panel handles its own focus (its current/anchor row).
@@ -1101,7 +1122,15 @@ class AnimeWitcherPlayerControlsState
 
   /// Open the episodes side panel.
   void openEpisodesPanel() {
-    if (widget.inline) return;
+    if (!_episodeDrawerAvailable ||
+        _settingsOpen ||
+        _anime4kSheetOpen ||
+        _rateDialog != null ||
+        _episodeChoice != null ||
+        _panelOpen) {
+      return;
+    }
+    _cancelPictureGestures();
     _enterPanelMode();
     ref.read(playerControllerProvider.notifier).openEpisodeList();
   }
@@ -1111,13 +1140,24 @@ class AnimeWitcherPlayerControlsState
     if (!ref.read(playerControllerProvider).showEpisodeList) return;
     ref.read(playerControllerProvider.notifier).closeEpisodeList();
     showControls();
+    if (!_settingsOpen && !_isTv) _returnFocusToRoot();
+    if (_isTv && _blockingSurfaceActive) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted &&
+            !_panelOpen &&
+            !_settingsOpen &&
+            _backFocusNode.context != null) {
+          _backFocusNode.requestFocus();
+        }
+      });
+    }
   }
 
-  /// Close the content panel and bring the chrome back with a fresh auto-hide.
-
-  /// Close the active episodes panel â the shared Back/dismiss entry point.
-  void closeActivePanel() {
+  /// Return whether a visible drawer consumed Back, not a retired request.
+  bool closeActivePanel() {
+    final wasOpen = _panelOpen;
     closeEpisodesPanel();
+    return wasOpen;
   }
 
   void _onFocusChange() {
@@ -1266,7 +1306,7 @@ class AnimeWitcherPlayerControlsState
     _duration = next;
     if (next <= Duration.zero) {
       _deviceGestureHandler.cancelHorizontalDrag();
-    } else if (mounted && previous <= Duration.zero) {
+    } else if (mounted && previous <= Duration.zero && !_panelOpen) {
       setState(() => _isVisible = true);
       widget.onVisibilityChanged?.call(true);
       _startHideTimer();
@@ -1434,8 +1474,9 @@ class AnimeWitcherPlayerControlsState
       ref.read(playerControllerProvider.notifier).canChooseEpisodeSource;
 
   /// Opens or closes the ⚙ panel — its button, and the S key.
-  void toggleSettingsPanel() {
+  void toggleSettingsPanel({bool focusRecoveryOnOpen = false}) {
     if (!_settingsOpen) {
+      if (_panelOpen) return;
       final settings =
           ref.read(playerSettingsProvider).asData?.value ??
           const PlayerSettings();
@@ -1450,7 +1491,10 @@ class AnimeWitcherPlayerControlsState
       }
     }
     _qualityVisit++;
-    setState(() => _settingsOpen = !_settingsOpen);
+    setState(() {
+      _settingsOpen = !_settingsOpen;
+      _focusRecoverySettingsOnOpen = _settingsOpen && focusRecoveryOnOpen;
+    });
     if (_settingsOpen) {
       _cancelPictureGestures();
       // Held open while a choice is being made, not hidden mid-click.
@@ -1526,6 +1570,7 @@ class AnimeWitcherPlayerControlsState
           .setPlaybackSpeed(speed, persist: true),
       qualityLabel: _currentQualityLabel(),
       recoverSource: _blockingSurfaceActive && _canRecoverSource,
+      focusRecoveryOnOpen: _focusRecoverySettingsOnOpen,
       loadQualityChoices: () => _loadQualityChoices(qualityContext),
       qualityContext: qualityContext,
       qualitySelection: _qualityDisplay?.selection,
@@ -1711,13 +1756,49 @@ class AnimeWitcherPlayerControlsState
     ];
   }
 
-  Widget _settingsButton() => PlayerIconButton(
-    key: const ValueKey<String>('playerSettingsButton'),
-    icon: LucideIcons200.settings,
-    tooltip: appText(context, english: 'Settings', arabic: 'الإعدادات'),
-    onPressed: toggleSettingsPanel,
-    highlight: _settingsOpen,
-  );
+  Widget _settingsButton({bool recovery = false}) {
+    final button = PlayerIconButton(
+      key: const ValueKey<String>('playerSettingsButton'),
+      icon: LucideIcons200.settings,
+      tooltip: appText(context, english: 'Settings', arabic: 'الإعدادات'),
+      onPressed: toggleSettingsPanel,
+      highlight: _settingsOpen,
+    );
+    if (!recovery) return button;
+    return Focus(
+      canRequestFocus: false,
+      skipTraversal: true,
+      includeSemantics: false,
+      // Know the input that opened the picker, even if a touch lands on a
+      // gear that was already focused. Leave normal button taps unchanged.
+      onKeyEvent: (_, event) {
+        final activation = switch (event.logicalKey) {
+          LogicalKeyboardKey.enter => const SingleActivator(
+            LogicalKeyboardKey.enter,
+          ),
+          LogicalKeyboardKey.numpadEnter => const SingleActivator(
+            LogicalKeyboardKey.numpadEnter,
+          ),
+          LogicalKeyboardKey.space => const SingleActivator(
+            LogicalKeyboardKey.space,
+          ),
+          LogicalKeyboardKey.select => const SingleActivator(
+            LogicalKeyboardKey.select,
+          ),
+          _ => null,
+        };
+        if (activation?.accepts(event, HardwareKeyboard.instance) != true) {
+          return KeyEventResult.ignored;
+        }
+        // A held key must not toggle the covered gear before focus settles.
+        if (event is KeyDownEvent && !_settingsOpen) {
+          toggleSettingsPanel(focusRecoveryOnOpen: true);
+        }
+        return KeyEventResult.handled;
+      },
+      child: button,
+    );
+  }
 
   Object _qualityContext() {
     final controller = ref.read(playerControllerProvider.notifier);
@@ -1832,6 +1913,8 @@ class AnimeWitcherPlayerControlsState
     final request = ++_qualityRequest;
     if (_blockingSurfaceActive && _canRecoverSource) closeSettingsPanel();
     final initial = ref.read(playerControllerProvider);
+    final controller = ref.read(playerControllerProvider.notifier);
+    final episodeChoice = controller.episodeChoiceGeneration;
     final message = appText(
       context,
       english: 'This source could not be played',
@@ -1844,17 +1927,14 @@ class AnimeWitcherPlayerControlsState
       ref.read(playerGestureHandlerProvider.notifier).dismissOSD();
     }
     try {
-      if (await ref
-          .read(playerControllerProvider.notifier)
-          .switchToSource(source)) {
-        return;
-      }
+      if (await controller.switchToSource(source)) return;
     } catch (_) {
       // A transport failure may throw or return false. Never surface a
       // provider error (which may contain a signed URL) in the video.
     }
     if (!mounted ||
         request != _qualityRequest ||
+        episodeChoice != controller.episodeChoiceGeneration ||
         identity != _qualityContext()) {
       return;
     }
@@ -2079,8 +2159,12 @@ class AnimeWitcherPlayerControlsState
     final controllerTitle = ref.watch(
       playerControllerProvider.select((s) => s.playerTitle),
     );
-    final title = controllerTitle.isEmpty
-        ? (playerNotifier.multimediaItem?.title ?? (widget.title ?? ''))
+    final item = playerNotifier.multimediaItem;
+    final displayTitle = item == null
+        ? null
+        : catalogDisplayTitle(context, item);
+    final title = controllerTitle.isEmpty || controllerTitle == item?.title
+        ? (displayTitle ?? (widget.title ?? ''))
         : controllerTitle;
 
     final nextEpisode = ref.watch(
@@ -2089,6 +2173,7 @@ class AnimeWitcherPlayerControlsState
             ? null
             : (
                 title: s.nextEpisodeTitle,
+                aniZipEnglishTitle: s.nextEpisodeAniZipEnglishTitle,
                 posterUrl: s.nextEpisodePosterUrl,
                 rating: s.nextEpisodeRating,
                 number: s.nextEpisodeNumber,
@@ -2105,10 +2190,6 @@ class AnimeWitcherPlayerControlsState
     final showEpisodeList = ref.watch(
       playerControllerProvider.select((s) => s.showEpisodeList),
     );
-    final chooserOwnsScreen =
-        showEpisodeList ||
-        (_settingsOpen && !_isLocked) ||
-        _episodeChoice != null;
     final supportsPlaybackSpeed = ref.watch(
       playerControllerProvider.select((s) => s.supportsPlaybackSpeed),
     );
@@ -2143,7 +2224,11 @@ class AnimeWitcherPlayerControlsState
         ? null
         : storyEpisode.serverName.trim().isNotEmpty
         ? storyEpisode.serverName
-        : 'الحلقة ${storyEpisode.episode}';
+        : appText(
+            context,
+            english: 'Episode ${storyEpisode.episode}',
+            arabic: 'الحلقة ${storyEpisode.episode}',
+          );
     final hasEpisodePicker = playerNotifier.hasEpisodePicker;
     final episodeLabel = _episodeHeadingFor(episode);
     final skipSegments = ref.watch(
@@ -2177,6 +2262,50 @@ class AnimeWitcherPlayerControlsState
     // Guard against PiP or small window size
     final size = MediaQuery.sizeOf(context);
     final isSmallWindow = size.width < 300 || size.height < 200;
+    final showEpisodes = ref.watch(
+      playerSettingsProvider.select(
+        (s) => s.asData?.value.showEpisodes ?? true,
+      ),
+    );
+    final episodes = item?.episodes ?? const <Episode>[];
+    final mountEpisodeDrawer =
+        !widget.inline &&
+        !_isInPip &&
+        !isSmallWindow &&
+        showEpisodes &&
+        hasEpisodePicker &&
+        (!showStartup || widget.hasEpisodePage);
+    final episodeDrawerItem = mountEpisodeDrawer ? item : null;
+    final variant = isSeries ? episode?.dubStatus : null;
+    // The full-screen page can replace an in-flight episode via the same
+    // action used by its inline catalogue. Do not offer a substitute from
+    // another dub or a provisional resume row when the catalogue is pending.
+    _episodeDrawerAvailable =
+        episodeDrawerItem != null &&
+        !_isLocked &&
+        (!showStartup ||
+            (widget.onChooseStartupEpisode != null &&
+                episodes.any(
+                  (row) =>
+                      !row.isResumeHint &&
+                      row.url.trim().isNotEmpty &&
+                      !samePlaybackEpisode(row, episode) &&
+                      (variant == null ||
+                          variant == DubStatus.none ||
+                          row.dubStatus == variant),
+                )));
+    final episodeDrawerOpen = _episodeDrawerAvailable && showEpisodeList;
+    if (showEpisodeList && !_episodeDrawerAvailable) {
+      // Resize, PiP or a catalogue change may remove the available drawer.
+      // Clear its request only after build, and never close a newer opening.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && !_episodeDrawerAvailable) closeEpisodesPanel();
+      });
+    }
+    final chooserOwnsScreen =
+        episodeDrawerOpen ||
+        (_settingsOpen && !_isLocked) ||
+        _episodeChoice != null;
     final safeInsets = MediaQuery.viewPaddingOf(context);
     final inlinePortrait = _portraitWatchHeader;
     // On the narrowest phones the full 314 dp row would clip Forward.
@@ -2240,27 +2369,52 @@ class AnimeWitcherPlayerControlsState
       ),
     ];
 
-    // Keep an open picker mounted across source discovery, failure and the
-    // first decoded frame. A late automatic result must not close the list.
-    Widget withEpisodeSettings(Widget child) {
-      if (!widget.hasEpisodePage) return child;
+    // The same drawer and focus scope survive the switch from the loading
+    // surface to the transport chrome when the first frame arrives.
+    Widget withPlayerOverlays(Widget child) {
+      if (!widget.hasEpisodePage && episodeDrawerItem == null) return child;
       final surface = Stack(
         fit: StackFit.expand,
         children: [
-          child,
-          if (showStartup && _qualityRequest != 0) _osdOverlay,
-          if (_settingsOpen && (!_isLocked || showStartup))
+          ExcludeFocus(
+            excluding: episodeDrawerOpen,
+            child: ExcludeSemantics(excluding: episodeDrawerOpen, child: child),
+          ),
+          if (widget.hasEpisodePage && showStartup && _qualityRequest != 0)
+            _osdOverlay,
+          if (episodeDrawerItem != null)
+            Positioned.fill(
+              key: const ValueKey('player-episode-drawer'),
+              child: PlayerSidePanel(
+                isVisible: episodeDrawerOpen,
+                isTv: _isTv,
+                onDismiss: closeEpisodesPanel,
+                child: PlayerEpisodesPanel(
+                  isVisible: episodeDrawerOpen,
+                  item: episodeDrawerItem,
+                  isTv: _isTv,
+                  onClose: closeEpisodesPanel,
+                  onChooseStartupEpisode: showStartup
+                      ? widget.onChooseStartupEpisode
+                      : null,
+                ),
+              ),
+            ),
+          if (widget.hasEpisodePage &&
+              _settingsOpen &&
+              (!_isLocked || showStartup))
             ...settingsOverlay(),
         ],
       );
       // An open chooser or input lock must not yield to the iOS edge swipe.
-      return Theme.of(context).platform == TargetPlatform.iOS
+      return widget.hasEpisodePage &&
+              Theme.of(context).platform == TargetPlatform.iOS
           ? PopScope(canPop: !_pictureInputBlocked, child: surface)
           : surface;
     }
 
     if (showStartup) {
-      return withEpisodeSettings(
+      return withPlayerOverlays(
         _buildLoadingUI(
           title: title,
           episodeLabel: episodeLabel,
@@ -2355,7 +2509,7 @@ class AnimeWitcherPlayerControlsState
                     isSeries: isSeries,
                     hasPreviousEpisode: navigation.previous != null,
                     hasNextEpisode: navigation.next != null,
-                    hasEpisodePicker: hasEpisodePicker,
+                    hasEpisodePicker: _episodeDrawerAvailable,
                     canSeek: canSeek,
                     supportsPlaybackSpeed: supportsPlaybackSpeed,
                     playbackSpeed: playbackSpeed,
@@ -2460,8 +2614,10 @@ class AnimeWitcherPlayerControlsState
                                   : nextEpTitle.trim(),
                             )),
                             focusNode: _nextEpFocusNode,
-                            animeTitle: playerNotifier.multimediaItem?.title,
+                            animeTitle: displayTitle,
                             nextEpisodeTitle: nextEpTitle,
+                            nextEpisodeAniZipEnglishTitle:
+                                nextEpisode.aniZipEnglishTitle,
                             nextEpisodePosterUrl: nextEpisode.posterUrl,
                             nextEpisodeRating: nextEpisode.rating,
                             nextEpisodeNumber: nextEpisode.number,
@@ -2546,30 +2702,6 @@ class AnimeWitcherPlayerControlsState
                     ),
                   ),
 
-                // Episodes side drawer (series only) â same shell as the
-                // sources panel, right-anchored. Topmost so it sits above the
-                // chrome. Pure Row layout inside (no nested Stack).
-                if (hasEpisodePicker &&
-                    ref
-                            .read(playerControllerProvider.notifier)
-                            .multimediaItem !=
-                        null)
-                  Positioned.fill(
-                    child: PlayerSidePanel(
-                      isVisible: showEpisodeList && !_isLocked,
-                      isTv: _isTv,
-                      onDismiss: closeEpisodesPanel,
-                      child: PlayerEpisodesPanel(
-                        isVisible: showEpisodeList && !_isLocked,
-                        item: ref
-                            .read(playerControllerProvider.notifier)
-                            .multimediaItem!,
-                        isTv: _isTv,
-                        onClose: closeEpisodesPanel,
-                      ),
-                    ),
-                  ),
-
                 // Netflix-style metadata scrim (TV / desktop only).
                 // Sits over the paused video as a left-anchored gradient panel
                 // with logo/title, meta line, and description. Appears after
@@ -2603,7 +2735,7 @@ class AnimeWitcherPlayerControlsState
         ),
       ),
     );
-    return withEpisodeSettings(surface);
+    return withPlayerOverlays(surface);
   }
 
   Widget _buildActionButton({
@@ -3053,7 +3185,10 @@ class AnimeWitcherPlayerControlsState
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || _isInPip || _blockingSurfaceActive != active) return;
       if (active) {
-        if (_isTv && _backFocusNode.context != null) {
+        if (_isTv &&
+            !_panelOpen &&
+            !_settingsOpen &&
+            _backFocusNode.context != null) {
           _backFocusNode.requestFocus();
         }
       } else {
@@ -3135,7 +3270,14 @@ class AnimeWitcherPlayerControlsState
               textDirection: TextDirection.ltr,
               children: [
                 if (_canRotate && _showRotate) _rotationButton(),
-                if (_canRecoverSource) _settingsButton(),
+                if (_episodeDrawerAvailable)
+                  PlayerIconButton(
+                    icon: LucideIcons200.listVideo,
+                    tooltip: AppLocalizations.of(context)!.episodes,
+                    onPressed: openEpisodesPanel,
+                    isTv: _isTv,
+                  ),
+                if (_canRecoverSource) _settingsButton(recovery: true),
                 _episodeFullscreenButton(),
               ],
             ),

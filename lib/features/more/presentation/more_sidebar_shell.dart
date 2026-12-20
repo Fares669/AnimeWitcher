@@ -121,18 +121,23 @@ class MoreSidebarShell extends StatefulWidget {
   const MoreSidebarShell({
     super.key,
     required this.groups,
-    required this.header,
+    this.header,
     this.initialGroup = 0,
     this.initialItem = 0,
+    this.selectionStorageId,
   });
 
   final List<MoreDestinationGroup> groups;
 
   /// Drawn above the first heading — the signed-in account, in practice.
-  final Widget header;
+  final Widget? header;
 
   final int initialGroup;
   final int initialItem;
+
+  /// Optional identifier for remembering the selection in the route's
+  /// [PageStorage] when a responsive layout removes this shell.
+  final Object? selectionStorageId;
 
   @override
   State<MoreSidebarShell> createState() => _MoreSidebarShellState();
@@ -142,6 +147,22 @@ class _MoreSidebarShellState extends State<MoreSidebarShell> {
   late int _group = widget.initialGroup;
   late int _item = widget.initialItem;
   final _sidebarRows = <(int, int), _SidebarRow>{};
+
+  @override
+  void initState() {
+    super.initState();
+    final id = widget.selectionStorageId;
+    if (id == null) return;
+    if (PageStorage.maybeOf(context)?.readState(context, identifier: id)
+        case (final int group, final int item)
+        when group >= 0 &&
+            group < widget.groups.length &&
+            item >= 0 &&
+            item < widget.groups[group].items.length) {
+      _group = group;
+      _item = item;
+    }
+  }
 
   @override
   void didUpdateWidget(covariant MoreSidebarShell oldWidget) {
@@ -168,6 +189,10 @@ class _MoreSidebarShellState extends State<MoreSidebarShell> {
           _group = group;
           _item = item;
         });
+        if (widget.selectionStorageId case final id?) {
+          PageStorage.maybeOf(context)
+              ?.writeState(context, (group, item), identifier: id);
+        }
       },
     );
   }
@@ -192,8 +217,10 @@ class _MoreSidebarShellState extends State<MoreSidebarShell> {
           child: ListView(
             padding: const EdgeInsets.fromLTRB(12, 8, 12, 100),
             children: [
-              widget.header,
-              const SizedBox(height: 18),
+              if (widget.header case final header?) ...[
+                header,
+                const SizedBox(height: 18),
+              ],
               for (var g = 0; g < widget.groups.length; g++) ...[
                 Padding(
                   padding: const EdgeInsets.fromLTRB(14, 12, 14, 8),

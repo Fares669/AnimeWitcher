@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart'
     show SynchronousFuture, TargetPlatform, defaultTargetPlatform, kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:octo_image/octo_image.dart';
+import 'package:animewitcher/core/utils/localized_text.dart';
 
 import '../../../../core/domain/entity/multimedia_item.dart';
 import '../../../../core/utils/artwork_quality.dart';
@@ -42,7 +43,9 @@ class NewsCard extends StatelessWidget {
     final colors = Theme.of(context).colorScheme;
     final compact = this.compact;
     final publishedAt = item.publishedAt;
-    final headline = item.title.trim().isEmpty ? 'خبر بلا عنوان' : item.title;
+    final headline = item.title.trim().isEmpty
+        ? appText(context, english: 'Untitled article', arabic: 'خبر بلا عنوان')
+        : item.title;
     final expandToFill = this.expandToFill;
     final width = compact ? _compactWidth : double.infinity;
     final imageHeight = compact ? _compactImageHeight : fullImageHeight;
@@ -77,7 +80,11 @@ class NewsCard extends StatelessWidget {
               if (item.hasAnimeLink && onAnimeTap != null) ...[
                 _NewsActionIcon(
                   icon: Icons.link_rounded,
-                  label: 'فتح الأنمي',
+                  label: appText(
+                    context,
+                    english: 'Open anime',
+                    arabic: 'فتح الأنمي',
+                  ),
                   articleTitle: headline,
                   onTap: () => CardFlight.run(
                     context,
@@ -89,7 +96,11 @@ class NewsCard extends StatelessWidget {
               ],
               _NewsActionIcon(
                 icon: Icons.chat_bubble_outline_rounded,
-                label: 'تعليقات الخبر',
+                label: appText(
+                  context,
+                  english: 'Article comments',
+                  arabic: 'تعليقات الخبر',
+                ),
                 articleTitle: headline,
                 onTap: () {
                   final target = animeWitcherNewsCommentTarget(item);
@@ -156,7 +167,9 @@ class NewsCard extends StatelessWidget {
                     overflow: TextOverflow.ellipsis,
                     // Keep the text block aligned with the rest of the Arabic
                     // card even when its catalogue title is in another script.
-                    textAlign: TextAlign.right,
+                    textAlign: appUsesEnglish(context)
+                        ? TextAlign.left
+                        : TextAlign.right,
                     style: TextStyle(
                       color: colors.onSurface,
                       fontSize: compact ? 12 : 15,
@@ -175,11 +188,18 @@ class NewsCard extends StatelessWidget {
                     compact ? 8 : 10,
                   ),
                   child: Directionality(
-                    textDirection: TextDirection.rtl,
+                    textDirection: appUsesEnglish(context)
+                        ? TextDirection.ltr
+                        : TextDirection.rtl,
                     child: Text(
                       _newsTimeAgo(context, publishedAt),
-                      semanticsLabel:
-                          'تاريخ النشر: ${MaterialLocalizations.of(context).formatFullDate(publishedAt.toLocal())}',
+                      semanticsLabel: appText(
+                        context,
+                        english:
+                            'Published: ${MaterialLocalizations.of(context).formatFullDate(publishedAt.toLocal())}',
+                        arabic:
+                            'تاريخ النشر: ${MaterialLocalizations.of(context).formatFullDate(publishedAt.toLocal())}',
+                      ),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
@@ -358,6 +378,16 @@ String _newsTimeAgo(BuildContext context, DateTime date) {
   final elapsed = DateTime.now().difference(date);
   if (elapsed < const Duration(minutes: -1)) {
     return MaterialLocalizations.of(context).formatShortDate(date.toLocal());
+  }
+  if (appUsesEnglish(context)) {
+    if (elapsed.inMinutes < 1) return 'Just now';
+    final (amount, unit) = elapsed.inHours < 1
+        ? (elapsed.inMinutes, 'minute')
+        : elapsed.inDays < 1
+        ? (elapsed.inHours, 'hour')
+        : (elapsed.inDays, 'day');
+    final count = MaterialLocalizations.of(context).formatDecimal(amount);
+    return '$count $unit${amount == 1 ? '' : 's'} ago';
   }
   if (elapsed.inMinutes < 1) return 'الآن';
   final (n, one, two, few) = elapsed.inHours < 1

@@ -14,6 +14,9 @@ import '../../core/utils/artwork_quality.dart';
 import '../../core/utils/catalog_rating.dart';
 import '../../core/utils/airing_time.dart';
 import '../../core/utils/catalog_label.dart';
+import '../../core/utils/catalog_title.dart';
+import '../../core/utils/catalog_vocabulary.dart';
+import '../../core/utils/catalog_episode_display.dart';
 import '../../core/utils/image_fallbacks.dart';
 import '../../core/utils/localized_text.dart';
 import '../../core/utils/responsive_breakpoints.dart';
@@ -49,6 +52,13 @@ class MultimediaCardLayout {
   static const double desktopPortraitGridAspectRatio = 0.54;
   static const double airingBadgeFontSize = 12;
   static const double largeAiringBadgeFontSize = 24;
+  static const captionPadding = EdgeInsetsDirectional.only(
+    top: 6,
+    start: 2,
+    end: 2,
+  );
+  static const double captionGap = 2;
+  static const double animeCaptionLineHeight = 1.2;
 
   /// Character cards reserve less room below the poster because they only
   /// render one name line, while anime cards reserve title + type space.
@@ -94,6 +104,41 @@ class MultimediaCardLayout {
     return fallback;
   }
 
+  /// Standard portrait catalogue tracks, with explicit poster variants.
+  static SliverGridDelegate portraitCatalogGridDelegate(
+    BuildContext context, {
+    required double horizontalPadding,
+    double? maxCrossAxisExtent,
+    double? childAspectRatio,
+  }) {
+    late final isDesktop = context.isDesktop;
+    return ResponsiveBreakpoints.animeGridDelegate(
+      context,
+      maxCrossAxisExtent: maxCrossAxisExtent ?? (isDesktop ? 240 : 150),
+      childAspectRatio:
+          childAspectRatio ??
+          gridAspectRatio(isPortrait: true, isDesktop: isDesktop),
+      crossAxisSpacing: catalogGridCrossAxisSpacing(context),
+      mainAxisSpacing: catalogGridMainAxisSpacing(context),
+      handsetPortraitCrossAxisCount: handsetPortraitGridColumns,
+      horizontalPadding: horizontalPadding,
+    );
+  }
+
+  /// Grid geometry for ready character catalogs in Characters and Search.
+  static SliverGridDelegate characterCatalogGridDelegate(
+    BuildContext context, {
+    required double horizontalPadding,
+  }) => ResponsiveBreakpoints.animeGridDelegate(
+    context,
+    maxCrossAxisExtent: 140,
+    childAspectRatio: characterGridAspectRatio,
+    crossAxisSpacing: catalogGridCrossAxisSpacing(context, fallback: 12),
+    mainAxisSpacing: catalogGridMainAxisSpacing(context, fallback: 14),
+    handsetPortraitCrossAxisCount: handsetPortraitGridColumns,
+    horizontalPadding: horizontalPadding,
+  );
+
   /// Single source of truth for the poster width used by horizontal rails.
   ///
   /// Rails, their shimmer placeholders and the cards themselves must all
@@ -130,26 +175,34 @@ class MultimediaCardLayout {
   static double posterAspectRatio({required bool isPortrait}) =>
       isPortrait ? 2 / 3 : 16 / 9;
 
-  /// Height of an anime caption block when both title and subtitle are present.
-  /// This mirrors [_buildCaption] exactly so loading skeletons leave the same
-  /// amount of room as the final card instead of changing poster height on load.
+  /// Font sizes shared by ready anime captions and their loading placeholders.
+  static ({double title, double subtitle}) animeCaptionFontSizes(
+    BuildContext context, {
+    bool compact = false,
+  }) {
+    if (compact || context.isDesktopLandscape) {
+      return (title: 12.0, subtitle: 10.0);
+    }
+    return context.isDesktop
+        ? (title: 15.0, subtitle: 12.0)
+        : (title: 13.0, subtitle: 11.0);
+  }
+
+  /// Height reserved for the default two-line anime caption.
   static double animeCaptionExtent(BuildContext context) {
-    final effectiveCompact = context.isDesktopLandscape;
-    final isDesktop = context.isDesktop;
-    final titleSize = effectiveCompact ? 12.0 : (isDesktop ? 15.0 : 13.0);
-    final subtitleSize = effectiveCompact ? 10.0 : (isDesktop ? 12.0 : 11.0);
+    final sizes = animeCaptionFontSizes(context);
     final scaler = MediaQuery.textScalerOf(context);
-    return 6 +
-        scaler.scale(titleSize) * 1.2 +
-        2 +
-        scaler.scale(subtitleSize) * 1.2;
+    return captionPadding.top +
+        scaler.scale(sizes.title) * animeCaptionLineHeight +
+        captionGap +
+        scaler.scale(sizes.subtitle) * animeCaptionLineHeight;
   }
 
   /// Character cards only have the name line under the image.
   static double characterCaptionExtent(BuildContext context) {
     final style = Theme.of(context).textTheme.bodySmall;
     final fontSize = style?.fontSize ?? 12.0;
-    return 6 + (fontSize * 1.15);
+    return captionPadding.top + (fontSize * 1.15);
   }
 
   /// Horizontal home rails use the same total card aspect ratio as catalog
@@ -257,12 +310,19 @@ class _RenderPosterAndCaption extends RenderBox
 class MultimediaCard extends StatelessWidget {
   final String? imageUrl;
   final String title;
+  final String? _englishTitle;
+  final DateTime? _publishedAt;
+  final bool _isProviderCard;
   final VoidCallback onTap;
   final VoidCallback? onLongPress;
 
   /// Non-null while selecting titles. Taps then toggle selection rather than
   /// opening details, and semantics report selected and unselected states.
   final bool? selection;
+
+  /// Exposes the selection long press as a discrete keyboard action only in
+  /// a shelf with selection controls.
+  final bool enableKeyboardSelection;
   final String heroTag;
   final bool isPortrait;
   final FocusNode? focusNode;
@@ -334,7 +394,11 @@ class MultimediaCard extends StatelessWidget {
     this.manga = false,
     this.highlightWatching = false,
     this.isCurrentWork = false,
-  }) : _flightIdentity = null,
+  }) : enableKeyboardSelection = false,
+       _englishTitle = null,
+       _publishedAt = null,
+       _isProviderCard = false,
+       _flightIdentity = null,
        flightSourceRegistry = null,
        _airingTiming = null,
        _airingClock = DateTime.now;
@@ -346,6 +410,7 @@ class MultimediaCard extends StatelessWidget {
     required this.onTap,
     this.onLongPress,
     this.selection,
+    this.enableKeyboardSelection = false,
     this.focusNode,
     this.compact = false,
     this.isPortrait = true,
@@ -364,6 +429,9 @@ class MultimediaCard extends StatelessWidget {
        lookupTitle = item.artworkLookupTitle,
        manga = item.contentType == MultimediaContentType.manga,
        title = item.title,
+       _englishTitle = catalogEnglishTitle(item),
+       _publishedAt = item.publishedAt,
+       _isProviderCard = true,
        episodeBadge = item.episodeBadge,
        subtitle = multimediaCardSubtitle(item),
        catalogRating = preferredCatalogRating(item),
@@ -389,23 +457,33 @@ class MultimediaCard extends StatelessWidget {
   }
 
   Widget _buildWithCountdown(BuildContext context, String? countdown) {
-    final isDesktopLandscape = context.isDesktopLandscape;
-    final isDesktop = context.isDesktop;
-    final effectiveCompact = compact || isDesktopLandscape;
     final cardWidth = MultimediaCardLayout.cardWidth(
       context,
       isPortrait: isPortrait,
     );
+    final english = appUsesEnglish(context);
+    final displayTitle = english ? _englishTitle ?? title : title;
     final badgeText = episodeBadge == null || episodeBadge!.trim().isEmpty
         ? null
+        : english
+        ? englishCatalogEpisodeLabel(episodeBadge!)
         : episodeBadge;
     final normalizedPosterBadge = posterBadge?.trim();
     final cornerBadge = isCurrentWork
         ? appText(context, english: 'Current title', arabic: 'العمل الحالي')
         : normalizedPosterBadge == null || normalizedPosterBadge.isEmpty
         ? null
+        : english
+        ? _englishCatalogCornerBadge(normalizedPosterBadge)
         : normalizedPosterBadge;
-    final normalizedSubtitle = subtitle?.trim();
+    final rawSubtitle = subtitle?.trim();
+    final normalizedSubtitle = !english || !_isProviderCard
+        ? rawSubtitle
+        : badgeText != null
+        ? _englishCatalogueReleaseTime(context, _publishedAt)
+        : rawSubtitle == null
+        ? null
+        : catalogEnglishLabel('types', rawSubtitle);
     final airingDirection = AppLocalizations.of(context)?.localeName == 'en'
         ? TextDirection.ltr
         : TextDirection.rtl;
@@ -435,34 +513,37 @@ class MultimediaCard extends StatelessWidget {
           builder: (BuildContext context, int? decodeWidth) => _buildPoster(
             context,
             normalizedImageUrl ?? '',
+            displayTitle: displayTitle,
             decodeWidth: decodeWidth,
           ),
         ),
       ),
     );
 
-    final titleSize = effectiveCompact ? 12.0 : (isDesktop ? 15.0 : 13.0);
-    final subtitleSize = effectiveCompact ? 10.0 : (isDesktop ? 12.0 : 11.0);
+    final sizes = MultimediaCardLayout.animeCaptionFontSizes(
+      context,
+      compact: compact,
+    );
     final isLight = Theme.of(context).brightness == Brightness.light;
     final titleTextStyle = TextStyle(
       color: isLight
           ? const Color(0xFF111111)
           : Colors.white.withValues(alpha: 0.92),
-      fontSize: titleSize,
+      fontSize: sizes.title,
       fontWeight: FontWeight.w600,
-      height: 1.2,
+      height: MultimediaCardLayout.animeCaptionLineHeight,
     );
     final subtitleTextStyle = TextStyle(
       color: isLight
           ? const Color(0xFF1A1A1A)
           : Colors.white.withValues(alpha: 0.45),
-      fontSize: subtitleSize,
+      fontSize: sizes.subtitle,
       fontWeight: FontWeight.w500,
-      height: 1.2,
+      height: MultimediaCardLayout.animeCaptionLineHeight,
     );
 
     final semanticParts = <String>[
-      title,
+      displayTitle,
       if (highlightWatching)
         appText(
           context,
@@ -479,16 +560,21 @@ class MultimediaCard extends StatelessWidget {
       final source = switch (rating.source) {
         CatalogRatingSource.mal => 'MAL',
         CatalogRatingSource.imdb => 'IMDb',
-        CatalogRatingSource.animeWitcher => 'تقييم انمي ويتشر',
+        CatalogRatingSource.animeWitcher => appText(
+          context,
+          english: 'AnimeWitcher rating',
+          arabic: 'تقييم انمي ويتشر',
+        ),
       };
       semanticParts.add('$source ${formatCatalogRatingScore(rating.score)}');
     }
-    final semanticLabel = semanticParts.join('، ');
+    final semanticLabel = semanticParts.join(english ? ', ' : '، ');
     final card = SizedBox(
       width: cardWidth,
       child: _buildCard(
         context,
         imageWidget: imageWidget,
+        displayTitle: displayTitle,
         titleTextStyle: titleTextStyle,
         subtitleTextStyle: subtitleTextStyle,
         badgeText: badgeText,
@@ -531,6 +617,9 @@ class MultimediaCard extends StatelessWidget {
           child: CardsWrapper(
             onTap: onTap,
             onLongPress: onLongPress,
+            onKeyboardContextAction: enableKeyboardSelection
+                ? onLongPress
+                : null,
             openWithCardFlight: selection == null,
             focusNode: focusNode,
             scaleFactor: 1.05,
@@ -549,6 +638,7 @@ class MultimediaCard extends StatelessWidget {
   Widget _buildPoster(
     BuildContext context,
     String imageUrl, {
+    required String displayTitle,
     required int? decodeWidth,
   }) {
     return FallbackPosterImage(
@@ -572,7 +662,7 @@ class MultimediaCard extends StatelessWidget {
       placeholder: (context) => showImageLoadingShimmer
           ? PosterPlate(seed: title)
           : _buildImageLoadingCard(context),
-      errorWidget: (context) => ThumbnailErrorPlaceholder(label: title),
+      errorWidget: (context) => ThumbnailErrorPlaceholder(label: displayTitle),
     );
   }
 
@@ -842,6 +932,7 @@ class MultimediaCard extends StatelessWidget {
   }
 
   Widget _buildCaption({
+    required String displayTitle,
     required TextStyle titleTextStyle,
     required TextStyle subtitleTextStyle,
     required String? caption,
@@ -852,8 +943,11 @@ class MultimediaCard extends StatelessWidget {
     final hasRating = catalogRating != null;
     final subtitleSize = subtitleTextStyle.fontSize ?? 11;
     final scaledSize = scaler.scale(subtitleSize);
-    final subtitleHeight = scaledSize * (subtitleTextStyle.height ?? 1.2);
-    final contentWidth = (constraints.maxWidth - 4)
+    const lineHeight = MultimediaCardLayout.animeCaptionLineHeight;
+    final subtitleHeight =
+        scaledSize * (subtitleTextStyle.height ?? lineHeight);
+    const padding = MultimediaCardLayout.captionPadding;
+    final contentWidth = (constraints.maxWidth - padding.horizontal)
         .clamp(0.0, double.infinity)
         .toDouble();
 
@@ -866,8 +960,9 @@ class MultimediaCard extends StatelessWidget {
         scaledSize > subtitleSize &&
         contentWidth < 8 * scaledSize &&
         constraints.maxHeight >=
-            8 +
-                scaler.scale(titleTextStyle.fontSize!) * 1.2 +
+            padding.top +
+                MultimediaCardLayout.captionGap +
+                scaler.scale(titleTextStyle.fontSize!) * lineHeight +
                 2 * subtitleHeight +
                 24;
     final gap = contentWidth.clamp(0.0, 8.0).toDouble();
@@ -892,7 +987,7 @@ class MultimediaCard extends StatelessWidget {
     );
 
     return Padding(
-      padding: const EdgeInsetsDirectional.only(top: 6, start: 2, end: 2),
+      padding: padding,
       child: Directionality(
         textDirection: TextDirection.ltr,
         child: Column(
@@ -900,14 +995,14 @@ class MultimediaCard extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              title,
+              displayTitle,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               textDirection: TextDirection.ltr,
               textAlign: TextAlign.left,
               style: titleTextStyle,
             ),
-            const SizedBox(height: 2),
+            const SizedBox(height: MultimediaCardLayout.captionGap),
             if (stackRating) SizedBox(height: subtitleHeight, child: label),
             SizedBox(
               height: subtitleHeight,
@@ -932,6 +1027,7 @@ class MultimediaCard extends StatelessWidget {
   Widget _buildCard(
     BuildContext context, {
     required Widget imageWidget,
+    required String displayTitle,
     required TextStyle titleTextStyle,
     required TextStyle subtitleTextStyle,
     required String? badgeText,
@@ -958,6 +1054,7 @@ class MultimediaCard extends StatelessWidget {
       poster: poster,
       caption: LayoutBuilder(
         builder: (context, constraints) => _buildCaption(
+          displayTitle: displayTitle,
           titleTextStyle: titleTextStyle,
           subtitleTextStyle: subtitleTextStyle,
           caption: caption,
@@ -1099,4 +1196,36 @@ class _AiringCardClockState extends State<_AiringCardClock>
     };
     return widget.builder(context, countdown);
   }
+}
+
+String _englishCatalogCornerBadge(String raw) => switch (raw) {
+  'السابق' || 'موسم سابق' => 'Previous',
+  'التالي' || 'موسم لاحق' => 'Next',
+  'قصة جانبية' => 'Side story',
+  'عمل مشتق' => 'Spin-off',
+  'نسخة بديلة' => 'Alternative',
+  'ملخص' => 'Summary',
+  'العمل الأصلي' => 'Parent story',
+  'تجميعة' => 'Compilation',
+  'اقتباس مرتبط' => 'Adaptation',
+  'عمل مرتبط بالشخصيات' || 'عمل مرتبط' => 'Related',
+  'شخصية رئيسية' => 'Main',
+  'شخصية ثانوية' => 'Supporting',
+  'شخصية' => 'Character',
+  'مدبلج' => 'Dubbed',
+  _ => catalogEnglishLabel('types', raw),
+};
+
+String? _englishCatalogueReleaseTime(BuildContext context, DateTime? date) {
+  if (date == null) return null;
+  final elapsed = DateTime.now().difference(date);
+  if (elapsed.inMinutes < 1) return 'Just now';
+  final labels = MaterialLocalizations.of(context);
+  if (elapsed.inDays >= 30) return labels.formatShortDate(date.toLocal());
+  final (amount, unit) = elapsed.inHours < 1
+      ? (elapsed.inMinutes, 'minute')
+      : elapsed.inDays < 1
+      ? (elapsed.inHours, 'hour')
+      : (elapsed.inDays, 'day');
+  return '${labels.formatDecimal(amount)} $unit${amount == 1 ? '' : 's'} ago';
 }

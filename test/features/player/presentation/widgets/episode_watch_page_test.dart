@@ -1,24 +1,39 @@
+import 'dart:async';
 import 'dart:io';
 
+import 'package:animewitcher/core/account/account_providers.dart';
+import 'package:animewitcher/core/account/animewitcher_account_models.dart';
+import 'package:animewitcher/core/account/animewitcher_account_service.dart';
+import 'package:animewitcher/core/account/animewitcher_comment_models.dart';
+import 'package:animewitcher/core/account/animewitcher_episode_rating.dart';
+import 'package:animewitcher/core/account/firestore_rest_client.dart';
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
+import 'package:animewitcher/core/services/notification_service.dart';
+import 'package:animewitcher/core/storage/secure_token_storage.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/core/theme/app_theme.dart';
 import 'package:animewitcher/core/utils/artwork_quality.dart';
+import 'package:animewitcher/core/widgets/m3_toast_overlay.dart';
 import 'package:animewitcher/features/comments/presentation/animewitcher_comments_screen.dart';
+import 'package:animewitcher/features/comments/presentation/animewitcher_replies_screen.dart';
+import 'package:animewitcher/features/comments/presentation/widgets/comment_reaction_button.dart';
 import 'package:animewitcher/features/details/presentation/details_controller.dart';
 import 'package:animewitcher/features/details/presentation/download_launcher.dart';
 import 'package:animewitcher/features/details/presentation/downloaded_file_provider.dart';
 import 'package:animewitcher/features/details/presentation/widgets/episode_card.dart';
 import 'package:animewitcher/features/library/presentation/downloads_provider.dart';
 import 'package:animewitcher/features/library/presentation/history_provider.dart';
+import 'package:animewitcher/features/player/presentation/widgets/episode_rating_row.dart';
 import 'package:animewitcher/features/player/presentation/widgets/episode_startup_artwork.dart';
 import 'package:animewitcher/features/player/presentation/widgets/episode_watch_page.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
+import 'package:animewitcher/shared/widgets/app_back_button.dart';
 import 'package:animewitcher/shared/widgets/card_flight.dart';
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart' show RenderOpacity;
+import 'package:flutter/rendering.dart' show RenderOpacity, RenderParagraph;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -152,7 +167,1712 @@ class _MotionDetails extends DetailsController {
   }
 }
 
+class _RatingAccount extends AnimeWitcherAccountService {
+  _RatingAccount(_Storage store)
+    : super(storage: store, secureStorage: SecureTokenStorage(store));
+
+  Object? owner = 'first';
+  final reads = <(String, Object)>[];
+  final writes = <(String, Object, int?)>[];
+  Completer<EpisodeRating>? pendingRead;
+  Completer<void>? pendingWrite;
+  bool failRead = false;
+  bool failWrite = false;
+  int? selected;
+
+  @override
+  Object? get animeLibrarySessionIdentity => owner;
+
+  @override
+  Future<EpisodeRating> loadEpisodeRating(
+    EpisodeRatingTarget target, {
+    required Object owner,
+    CancelToken? cancelToken,
+  }) async {
+    reads.add((target.path, owner));
+    if (failRead) throw StateError('read failed');
+    if (pendingRead case final pending?) return pending.future;
+    return EpisodeRating.fromServer({
+      'star1': 2,
+      'star2': 4,
+      'star3': 8,
+      'star4': 25,
+      'star5': 60,
+    }, selected);
+  }
+
+  @override
+  Future<void> saveEpisodeRating(
+    EpisodeRatingTarget target, {
+    required Object owner,
+    required int? rating,
+  }) async {
+    writes.add((target.path, owner, rating));
+    if (failWrite) throw StateError('write failed');
+    await pendingWrite?.future;
+  }
+}
+
+const _shot = ValueKey('watch-rating-capture');
+
+Future<ProviderContainer> _showRatingPage(
+  WidgetTester tester,
+  _RatingAccount account,
+  ValueNotifier<Episode> current, {
+  Size size = const Size(428, 926),
+  double scale = 1,
+  String language = 'ar',
+  ValueListenable<Locale>? locale,
+  String? englishTitle,
+}) async {
+  tester.view
+    ..physicalSize = size
+    ..devicePixelRatio = 1;
+  addTearDown(tester.view.reset);
+  final item = MultimediaItem(
+    title: 'مدينة النجوم',
+    url: 'https://animewitcher.com/watch/series',
+    provider: 'AnimeWitcher',
+    posterUrl: '',
+    contentType: MultimediaContentType.anime,
+    syncData: englishTitle == null ? null : {'awEnglishTitle': englishTitle},
+  );
+  final episodes = [
+    current.value,
+    Episode(episode: 13, name: 'الرحلة', url: 'series|ep13'),
+    Episode(episode: 14, name: 'الأفق', url: 'series|ep14'),
+  ];
+  await tester.pumpWidget(
+    ProviderScope(
+      overrides: [
+        storageServiceProvider.overrideWithValue(_Storage()),
+        animeWitcherAccountServiceProvider.overrideWithValue(account),
+        downloadsProvider.overrideWith(_Downloads.new),
+        downloadedFilesProvider.overrideWith(_Files.new),
+        watchHistoryProvider.overrideWith(_History.new),
+        downloadLauncherProvider.overrideWith(_DownloadLauncher.new),
+      ],
+      child: RepaintBoundary(
+        key: _shot,
+        child: ValueListenableBuilder<Locale>(
+          valueListenable: locale ?? AlwaysStoppedAnimation(Locale(language)),
+          builder: (_, currentLocale, page) => MaterialApp(
+            debugShowCheckedModeBanner: false,
+            theme: AppTheme.createPaletteTheme(AppTheme.oceanPalette),
+            locale: currentLocale,
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: page,
+          ),
+          child: MediaQuery(
+            data: MediaQueryData(
+              size: size,
+              viewPadding: size.width == 428
+                  ? const EdgeInsets.only(top: 47, bottom: 34)
+                  : EdgeInsets.zero,
+              padding: size.width == 428
+                  ? const EdgeInsets.only(top: 47, bottom: 34)
+                  : EdgeInsets.zero,
+              textScaler: TextScaler.linear(scale),
+            ),
+            child: ValueListenableBuilder<Episode>(
+              valueListenable: current,
+              builder: (_, episode, _) => EpisodeWatchPage(
+                item: item,
+                current: episode,
+                episodes: episodes,
+                expanded: false,
+                onPlay: (episode) => current.value = episode,
+                player: const ColoredBox(
+                  color: Color(0xff0a1422),
+                  child: Center(
+                    child: Icon(Icons.play_arrow_rounded, size: 44),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+  await tester.pumpAndSettle();
+  return ProviderScope.containerOf(tester.element(find.byKey(_shot)));
+}
+
+const _postEpisodePath = 'anime_list/series/episodes/ep7/comments';
+const _postCapture = ValueKey('watch-comments-send-capture');
+const _postPlayer = ValueKey('watch-comments-fixture-video');
+
+final class _CommentPostAccount extends _RatingAccount {
+  _CommentPostAccount(super.store, {required this.english});
+
+  final bool english;
+  final posts = <({String path, String owner, String text, bool spoiler})>[];
+  final completions = <Completer<void>>[];
+  final commentsReads = <String>[];
+  final repliesReads = <String>[];
+
+  late final parent = AnimeWitcherComment(
+    id: 'existing',
+    path: '$_postEpisodePath/existing',
+    text: english ? 'That station looks familiar.' : 'هذه المحطة تبدو مألوفة.',
+    userId: 'other-viewer',
+    userName: english ? 'Nour' : 'نور',
+    likes: 3,
+    replies: 1,
+    spoiler: false,
+    date: DateTime(2020),
+  );
+
+  late final reply = AnimeWitcherComment(
+    id: 'answer',
+    path: '${parent.path}/replies/answer',
+    text: english ? 'We saw it in episode six.' : 'شاهدناها في الحلقة السادسة.',
+    userId: 'answer-viewer',
+    userName: english ? 'Rami' : 'رامي',
+    likes: 2,
+    replies: 0,
+    spoiler: false,
+    date: DateTime(2020),
+  );
+
+  @override
+  bool get isSignedIn => true;
+
+  @override
+  AnimeWitcherAccountSnapshot get snapshot => const AnimeWitcherAccountSnapshot(
+    profile: AnimeWitcherProfile(
+      documentId: 'fixture-viewer',
+      uid: 'fixture-user',
+      signInMethod: AnimeWitcherSignInMethod.email,
+      userName: 'Fixture Viewer',
+    ),
+  );
+
+  @override
+  Future<AnimeWitcherCommentPage> loadComments(
+    AnimeWitcherCommentTarget target, {
+    AnimeWitcherCommentSort sort = AnimeWitcherCommentSort.newest,
+    FirestoreDocument? cursor,
+    int limit = 20,
+  }) async {
+    commentsReads.add(target.collectionPath);
+    return AnimeWitcherCommentPage(
+      items: [parent],
+      hasMore: false,
+      cursor: null,
+    );
+  }
+
+  @override
+  Future<AnimeWitcherCommentPage> loadReplies(
+    AnimeWitcherComment parentComment, {
+    AnimeWitcherCommentSort sort = AnimeWitcherCommentSort.oldest,
+    FirestoreDocument? cursor,
+    int limit = 20,
+  }) async {
+    repliesReads.add(parentComment.path);
+    return AnimeWitcherCommentPage(
+      items: [reply],
+      hasMore: false,
+      cursor: null,
+    );
+  }
+
+  @override
+  Future<void> publishComment(
+    AnimeWitcherCommentTarget target,
+    String rawComment, {
+    bool spoiler = false,
+  }) {
+    posts.add((
+      path: target.collectionPath,
+      owner: snapshot.profile!.documentId,
+      text: rawComment,
+      spoiler: spoiler,
+    ));
+    final pending = Completer<void>();
+    completions.add(pending);
+    return pending.future;
+  }
+}
+
+final class _CommentPostAccountController
+    extends AnimeWitcherAccountController {
+  @override
+  Future<AnimeWitcherAccountSnapshot> build() async =>
+      ref.read(animeWitcherAccountServiceProvider).snapshot;
+}
+
+Future<void> _mountNativeEpisodeComments(
+  WidgetTester tester, {
+  required _Storage storage,
+  required _CommentPostAccount account,
+  required NotificationService notifications,
+  required String language,
+  required ValueChanged<Episode> onPlay,
+}) async {
+  final english = language == 'en';
+  tester.view
+    ..devicePixelRatio = 1
+    ..physicalSize = const Size(390, 844);
+  addTearDown(tester.view.reset);
+  await tester.runAsync(loadArabicSurfaceFonts);
+  final episode = Episode(
+    episode: 7,
+    season: 2,
+    name: english ? 'The Night Station' : 'محطة الليل',
+    url: 'series|ep7',
+  );
+  final item = MultimediaItem(
+    title: english ? 'City of Stars' : 'مدينة النجوم',
+    url: 'https://animewitcher.com/watch/series',
+    provider: 'AnimeWitcher',
+    posterUrl: '',
+    episodes: [episode],
+  );
+  await tester.pumpWidget(
+    ProviderScope(
+      overrides: [
+        storageServiceProvider.overrideWithValue(storage),
+        animeWitcherAccountServiceProvider.overrideWithValue(account),
+        animeWitcherAccountControllerProvider.overrideWith(
+          _CommentPostAccountController.new,
+        ),
+        downloadsProvider.overrideWith(_Downloads.new),
+        downloadedFilesProvider.overrideWith(_Files.new),
+        watchHistoryProvider.overrideWith(_History.new),
+        downloadLauncherProvider.overrideWith(_DownloadLauncher.new),
+        notificationServiceProvider.overrideWithValue(notifications),
+      ],
+      child: RepaintBoundary(
+        key: _postCapture,
+        child: MaterialApp(
+          debugShowCheckedModeBanner: false,
+          theme: AppTheme.createPaletteTheme(AppTheme.oceanPalette),
+          locale: Locale(language),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          builder: (_, child) => M3ToastOverlay(child: child!),
+          home: EpisodeWatchPage(
+            item: item,
+            episodes: [episode],
+            current: episode,
+            expanded: false,
+            onPlay: onPlay,
+            player: const ColoredBox(key: _postPlayer, color: Colors.black),
+          ),
+        ),
+      ),
+    ),
+  );
+  await tester.pumpAndSettle();
+}
+
+final class _CommentLikeAccount extends _CommentPostAccount {
+  _CommentLikeAccount(
+    super.store, {
+    required super.english,
+    required this.hydratedLike,
+  });
+
+  final bool hydratedLike;
+  final loads =
+      <
+        ({
+          String collection,
+          AnimeWitcherCommentSort sort,
+          FirestoreDocument? cursor,
+          int limit,
+        })
+      >[];
+  final likeInputs = <AnimeWitcherComment>[];
+  final likeResponses = <Completer<void>>[];
+
+  late final peer = AnimeWitcherComment(
+    id: 'peer',
+    path: '$_postEpisodePath/peer',
+    text: english
+        ? 'The next train arrives at dawn.'
+        : 'يصل القطار التالي عند الفجر.',
+    userId: 'peer-viewer',
+    userName: english ? 'Kareem' : 'كريم',
+    likes: 12,
+    replies: 2,
+    spoiler: false,
+    likedByMe: true,
+    date: DateTime(2019),
+  );
+  late final fresh = parent.copyWith(
+    text: english
+        ? 'The station opens after midnight.'
+        : 'المحطة تفتح بعد منتصف الليل.',
+    likes: hydratedLike ? 7 : 6,
+    replies: 4,
+    likedByMe: hydratedLike,
+    repliesClosed: true,
+  );
+
+  @override
+  Future<AnimeWitcherCommentPage> loadComments(
+    AnimeWitcherCommentTarget target, {
+    AnimeWitcherCommentSort sort = AnimeWitcherCommentSort.newest,
+    FirestoreDocument? cursor,
+    int limit = 20,
+  }) async {
+    loads.add((
+      collection: target.collectionPath,
+      sort: sort,
+      cursor: cursor,
+      limit: limit,
+    ));
+    return AnimeWitcherCommentPage(
+      items: sort == AnimeWitcherCommentSort.oldest
+          ? [peer, fresh]
+          : [parent, peer],
+      hasMore: false,
+      cursor: null,
+    );
+  }
+
+  @override
+  Future<AnimeWitcherComment> toggleCommentLike(
+    AnimeWitcherComment comment,
+  ) async {
+    likeInputs.add(comment);
+    final gate = Completer<void>();
+    likeResponses.add(gate);
+    await gate.future;
+    // Match the native service: a successful write returns the *captured*
+    // row with just the viewer's new marker and its local count delta.
+    return comment.copyWith(
+      likedByMe: !comment.likedByMe,
+      likes: comment.likedByMe
+          ? (comment.likes - 1).clamp(0, 1 << 31).toInt()
+          : comment.likes + 1,
+    );
+  }
+}
+
+final class _ReplyCountAccount extends _CommentPostAccount {
+  _ReplyCountAccount(
+    super.store, {
+    required super.english,
+    required this.holdChildReload,
+  });
+
+  final bool holdChildReload;
+  final childReload = Completer<void>();
+
+  late final target = parent.copyWith(replies: 0);
+  late final peer = AnimeWitcherComment(
+    id: 'peer',
+    path: '$_postEpisodePath/peer',
+    text: english
+        ? 'The next train arrives at dawn.'
+        : 'يصل القطار التالي عند الفجر.',
+    userId: 'peer-viewer',
+    userName: english ? 'Kareem' : 'كريم',
+    likes: 12,
+    replies: 2,
+    spoiler: false,
+    likedByMe: true,
+    date: DateTime(2019),
+  );
+  late final newest = target.copyWith(
+    text: english ? 'A newer comment snapshot' : 'نص التعليق الأحدث',
+    likes: 8,
+    likedByMe: true,
+    replies: 6,
+  );
+  final parentCountReads = <String>[];
+  final replyWrites = <(String, String, String?)>[];
+  final replyResponses = <Completer<void>>[];
+  final countResponse = Completer<int?>();
+  final commentSorts = <AnimeWitcherCommentSort>[];
+  AnimeWitcherComment? savedReply;
+
+  @override
+  Future<AnimeWitcherCommentPage> loadComments(
+    AnimeWitcherCommentTarget targetCollection, {
+    AnimeWitcherCommentSort sort = AnimeWitcherCommentSort.newest,
+    FirestoreDocument? cursor,
+    int limit = 20,
+  }) async {
+    commentsReads.add(targetCollection.collectionPath);
+    commentSorts.add(sort);
+    final extras = [
+      for (var i = 0; i < 4; i++)
+        AnimeWitcherComment(
+          id: 'earlier-$i',
+          path: '$_postEpisodePath/earlier-$i',
+          text: english ? 'Another thought $i' : 'ملاحظة أخرى $i',
+          userId: 'earlier-$i',
+          userName: english ? 'Viewer $i' : 'مشاهد $i',
+          likes: 1,
+          replies: 0,
+          spoiler: false,
+        ),
+    ];
+    return AnimeWitcherCommentPage(
+      items: sort == AnimeWitcherCommentSort.oldest
+          ? [newest, peer, ...extras]
+          : [...extras, peer, target],
+      hasMore: false,
+      cursor: null,
+    );
+  }
+
+  @override
+  Future<AnimeWitcherCommentPage> loadReplies(
+    AnimeWitcherComment parentComment, {
+    AnimeWitcherCommentSort sort = AnimeWitcherCommentSort.oldest,
+    FirestoreDocument? cursor,
+    int limit = 20,
+  }) async {
+    repliesReads.add(parentComment.path);
+    final child = parentComment.path == target.path ? savedReply : null;
+    if (child != null && holdChildReload) await childReload.future;
+    return AnimeWitcherCommentPage(
+      items: [?child],
+      hasMore: false,
+      cursor: null,
+    );
+  }
+
+  @override
+  Future<void> publishReply(
+    AnimeWitcherComment parentComment,
+    String rawReply, {
+    String? userTagId,
+  }) async {
+    replyWrites.add((parentComment.repliesCollectionPath, rawReply, userTagId));
+    final ack = Completer<void>();
+    replyResponses.add(ack);
+    await ack.future;
+    savedReply = AnimeWitcherComment(
+      id: 'saved-reply',
+      path: '${parentComment.repliesCollectionPath}/saved-reply',
+      text: rawReply,
+      userId: snapshot.profile!.documentId,
+      userName: english ? 'Salma' : 'سلمى',
+      likes: 0,
+      replies: 0,
+      spoiler: false,
+      date: DateTime(2020),
+    );
+  }
+
+  @override
+  Future<int?> loadCommentReplyCount(AnimeWitcherComment parentComment) {
+    parentCountReads.add(parentComment.path);
+    return countResponse.future;
+  }
+}
+
+const _authoredBodies = <(String, TextDirection?)>[
+  ('That station looks familiar.', TextDirection.ltr),
+  ('١٢: “Episode 7” ممتاز، @Nour?', TextDirection.ltr),
+  ('١٢: «محطة الليل» (Episode 7) جميلة؟', TextDirection.rtl),
+  ('١٢:٣٠ …', null),
+];
+
+final class _AuthoredDirectionAccount extends _CommentPostAccount {
+  _AuthoredDirectionAccount(super.store, {required super.english});
+
+  final countReads = <String>[];
+
+  List<AnimeWitcherComment> _rows(String collection) => [
+    for (final (index, (body, _)) in _authoredBodies.indexed)
+      AnimeWitcherComment(
+        id: 'authored-$index',
+        path: '$collection/authored-$index',
+        text: body,
+        userId: 'other-$index',
+        userName: switch (index) {
+          0 => 'نور',
+          1 => 'Samir',
+          2 => 'ليلى',
+          _ => 'Maya',
+        },
+        likes: index + 2,
+        replies: index + 1,
+        spoiler: false,
+        date: DateTime(2020),
+      ),
+  ];
+
+  @override
+  Future<AnimeWitcherCommentPage> loadComments(
+    AnimeWitcherCommentTarget target, {
+    AnimeWitcherCommentSort sort = AnimeWitcherCommentSort.newest,
+    FirestoreDocument? cursor,
+    int limit = 20,
+  }) async {
+    commentsReads.add(target.collectionPath);
+    return AnimeWitcherCommentPage(
+      items: _rows(target.collectionPath),
+      hasMore: false,
+      cursor: null,
+    );
+  }
+
+  @override
+  Future<AnimeWitcherCommentPage> loadReplies(
+    AnimeWitcherComment parentComment, {
+    AnimeWitcherCommentSort sort = AnimeWitcherCommentSort.oldest,
+    FirestoreDocument? cursor,
+    int limit = 20,
+  }) async {
+    repliesReads.add(parentComment.path);
+    return AnimeWitcherCommentPage(
+      items: _rows(parentComment.repliesCollectionPath),
+      hasMore: false,
+      cursor: null,
+    );
+  }
+
+  @override
+  Future<int?> loadCommentReplyCount(AnimeWitcherComment parent) async {
+    countReads.add(parent.path);
+    return null;
+  }
+}
+
+(List<TextDirection>, List<bool>) _visibleAuthoredBodies(
+  WidgetTester tester,
+  Finder page,
+) {
+  final directions = <TextDirection>[];
+  final punctuationOnRight = <bool>[];
+  for (final (text, direction) in _authoredBodies) {
+    final body = find.descendant(of: page, matching: find.text(text));
+    expect(body.hitTestable(), findsOneWidget);
+    final paragraph = tester.renderObject<RenderParagraph>(body);
+    expect(paragraph.text.toPlainText(), text);
+    directions.add(paragraph.textDirection);
+    if (direction == null) continue;
+    final penultimate = paragraph
+        .getBoxesForSelection(
+          TextSelection(
+            baseOffset: text.length - 2,
+            extentOffset: text.length - 1,
+          ),
+        )
+        .single;
+    final punctuation = paragraph
+        .getBoxesForSelection(
+          TextSelection(baseOffset: text.length - 1, extentOffset: text.length),
+        )
+        .single;
+    expect(punctuation.top, lessThan(penultimate.bottom));
+    expect(penultimate.top, lessThan(punctuation.bottom));
+    punctuationOnRight.add(
+      (punctuation.left + punctuation.right) >
+          (penultimate.left + penultimate.right),
+    );
+  }
+  return (directions, punctuationOnRight);
+}
+
 void main() {
+  for (final language in ['ar', 'en']) {
+    testWidgets(
+      'Episode authored comment punctuation follows its text ($language)',
+      (tester) async {
+        final english = language == 'en';
+        final notifications = NotificationService();
+        addTearDown(notifications.dispose);
+        final storage = _Storage();
+        final account = _AuthoredDirectionAccount(storage, english: english);
+        var plays = 0;
+        await _mountNativeEpisodeComments(
+          tester,
+          storage: storage,
+          account: account,
+          notifications: notifications,
+          language: language,
+          onPlay: (_) => plays++,
+        );
+        final player = tester.element(find.byKey(_postPlayer));
+        await tester.tap(
+          find
+              .descendant(
+                of: find.byKey(const ValueKey('watch-episode-heading')),
+                matching: find.byTooltip(
+                  english ? 'Episode comments' : 'تعليقات الحلقة',
+                ),
+              )
+              .hitTestable(),
+        );
+        await tester.pumpAndSettle();
+        final comments = find.byType(AnimeWitcherCommentsScreen);
+        final replies = find.byType(AnimeWitcherRepliesScreen);
+        final commentsRoute = tester.element(comments);
+        final ambient = english ? TextDirection.ltr : TextDirection.rtl;
+        expect(Directionality.of(commentsRoute), ambient);
+        expect(MediaQuery.textScalerOf(commentsRoute).scale(16), 16);
+        expect(find.text(english ? 'Comments' : 'التعليقات'), findsOneWidget);
+        await captureArabicSurface(
+          tester,
+          _postCapture,
+          'episode-comment-content-direction-$language',
+        );
+        final commentLayout = _visibleAuthoredBodies(tester, comments);
+        final input = find.descendant(
+          of: comments,
+          matching: find.byType(TextField),
+        );
+        const draft = 'راجع @Nour ١٢ / 7…';
+        await tester.enterText(input, draft);
+        final controller = tester.widget<TextField>(input).controller!;
+        controller.selection = const TextSelection.collapsed(offset: 6);
+        await tester.pump();
+        final draftValue = controller.value;
+        final actions = find.descendant(
+          of: comments,
+          matching: find.byType(CommentReactionButton),
+        );
+        final replyAction = actions.at(1);
+        expect(tester.widget<CommentReactionButton>(replyAction).count, 1);
+        expect(
+          tester.getSemantics(replyAction).getSemanticsData().label,
+          english ? 'Replies' : 'الردود',
+        );
+        final likeOnLeft =
+            tester.getCenter(actions.at(0)).dx <
+            tester.getCenter(replyAction).dx;
+        expect(likeOnLeft, english);
+        await tester.tap(replyAction.hitTestable());
+        await tester.pumpAndSettle();
+        final parent = tester
+            .widget<AnimeWitcherRepliesScreen>(replies)
+            .parentComment;
+        expect(parent.path, '$_postEpisodePath/authored-0');
+        expect(parent.text, _authoredBodies.first.$1);
+        expect(Directionality.of(tester.element(replies)), ambient);
+        expect(find.text(english ? 'Replies' : 'الردود'), findsOneWidget);
+        await captureArabicSurface(
+          tester,
+          _postCapture,
+          'episode-reply-content-direction-$language',
+        );
+        final replyLayout = _visibleAuthoredBodies(tester, replies);
+        if (english) {
+          expect(await tester.binding.handlePopRoute(), isTrue);
+        } else {
+          await tester.tap(
+            find
+                .descendant(of: replies, matching: find.byType(AppBackButton))
+                .hitTestable(),
+          );
+        }
+        await tester.pumpAndSettle();
+        expect(tester.element(comments), same(commentsRoute));
+        expect(tester.widget<TextField>(input).controller, same(controller));
+        expect(controller.value, draftValue);
+        expect(account.commentsReads, [_postEpisodePath]);
+        expect(account.repliesReads, [parent.path]);
+        expect(account.countReads, isEmpty);
+        expect(account.posts, isEmpty);
+        await tester.tap(
+          find
+              .descendant(of: comments, matching: find.byType(AppBackButton))
+              .hitTestable(),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.element(find.byKey(_postPlayer)), same(player));
+        expect(plays, 0);
+        expect(tester.takeException(), isNull);
+        final expected = (
+          [for (final (_, direction) in _authoredBodies) direction ?? ambient],
+          [true, true, false],
+        );
+        debugPrint(
+          'C56 $language comment directions/punctuation=$commentLayout replies=$replyLayout',
+        );
+        expect(commentLayout.$1, expected.$1);
+        expect(commentLayout.$2, expected.$2);
+        expect(replyLayout.$1, expected.$1);
+        expect(replyLayout.$2, expected.$2);
+      },
+    );
+  }
+
+  for (final (language, newerSort) in [
+    ('ar', false),
+    ('en', false),
+    ('en', true),
+  ]) {
+    testWidgets(
+      'Episode replies update only the authoritative parent ($language, newer=$newerSort)',
+      (tester) async {
+        final english = language == 'en';
+        final notifications = NotificationService();
+        addTearDown(notifications.dispose);
+        final storage = _Storage();
+        final account = _ReplyCountAccount(
+          storage,
+          english: english,
+          holdChildReload: newerSort,
+        );
+        var plays = 0;
+        await _mountNativeEpisodeComments(
+          tester,
+          storage: storage,
+          account: account,
+          notifications: notifications,
+          language: language,
+          onPlay: (_) => plays++,
+        );
+        final player = tester.element(find.byKey(_postPlayer));
+        await tester.tap(
+          find
+              .descendant(
+                of: find.byKey(const ValueKey('watch-episode-heading')),
+                matching: find.byTooltip(
+                  english ? 'Episode comments' : 'تعليقات الحلقة',
+                ),
+              )
+              .hitTestable(),
+        );
+        await tester.pumpAndSettle();
+        final comments = find.byType(AnimeWitcherCommentsScreen);
+        final replies = find.byType(AnimeWitcherRepliesScreen);
+        final liveThread = tester.element(comments);
+        final list = find.descendant(
+          of: comments,
+          matching: find.byType(ListView),
+        );
+        final scroll = find.descendant(
+          of: list,
+          matching: find.byType(Scrollable),
+        );
+        final position = tester.state<ScrollableState>(scroll).position;
+        await tester.drag(list.hitTestable(), const Offset(0, -680));
+        await tester.pumpAndSettle();
+        final initialOffset = position.pixels;
+        expect(initialOffset, greaterThan(0));
+        final target = account.target;
+        final peer = account.peer;
+
+        Finder tile(AnimeWitcherComment entry) => find
+            .ancestor(
+              of: find.text(entry.text),
+              matching: find.byWidgetPredicate(
+                (w) =>
+                    w is Material &&
+                    w.clipBehavior == Clip.antiAlias &&
+                    w.borderRadius == BorderRadius.circular(16),
+              ),
+            )
+            .first;
+        Finder replyAction(AnimeWitcherComment entry) => find.descendant(
+          of: tile(entry),
+          matching: find.byWidgetPredicate(
+            (w) => w is CommentReactionButton && w.selected == null,
+          ),
+        );
+        int count(AnimeWitcherComment entry) =>
+            tester.widget<CommentReactionButton>(replyAction(entry)).count;
+
+        Future<void> openReplies(AnimeWitcherComment entry) async {
+          expect(replyAction(entry).hitTestable(), findsOneWidget);
+          await tester.tap(replyAction(entry).hitTestable());
+          await tester.pumpAndSettle();
+          expect(
+            tester
+                .widget<AnimeWitcherRepliesScreen>(replies)
+                .parentComment
+                .path,
+            entry.path,
+          );
+        }
+
+        Future<void> back(Finder page, {bool deviceBack = false}) async {
+          if (deviceBack) {
+            expect(await tester.binding.handlePopRoute(), isTrue);
+          } else {
+            await tester.tap(
+              find
+                  .descendant(of: page, matching: find.byType(AppBackButton))
+                  .hitTestable(),
+            );
+          }
+          await tester.pumpAndSettle();
+        }
+
+        expect((count(target), count(peer)), (0, 2));
+        await openReplies(peer);
+        await back(replies);
+        expect(account.parentCountReads, isEmpty);
+        expect(account.commentsReads, [_postEpisodePath]);
+        expect(account.replyWrites, isEmpty);
+        expect(tester.state<ScrollableState>(scroll).position, same(position));
+        expect(position.pixels, initialOffset);
+
+        await openReplies(target);
+        final field = find.descendant(
+          of: replies,
+          matching: find.byType(TextField),
+        );
+        final send = find.descendant(
+          of: replies,
+          matching: find.byWidgetPredicate(
+            (w) => w is IconButton && w.tooltip == (english ? 'Send' : 'إرسال'),
+          ),
+        );
+        final body = english
+            ? 'Yes, I remember this station!'
+            : 'نعم، أتذكر هذه المحطة!';
+        await tester.enterText(field, body);
+        final sent = (target.repliesCollectionPath, body, null);
+        await tester.tap(send.hitTestable());
+        await tester.pump();
+        expect(tester.widget<IconButton>(send).onPressed, isNull);
+        expect(account.replyWrites, [sent]);
+        expect(account.parentCountReads, isEmpty);
+        account.replyResponses.single.completeError(
+          StateError('fixture rejects first send'),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.widget<TextField>(field).controller!.text, body);
+        expect(account.parentCountReads, isEmpty);
+        expect(account.commentsReads, [_postEpisodePath]);
+        await tester.pump(const Duration(seconds: 2));
+        await tester.tap(send.hitTestable());
+        await tester.pump();
+        expect(account.replyWrites, [sent, sent]);
+        expect(account.parentCountReads, isEmpty);
+        account.replyResponses.last.complete();
+        if (newerSort) {
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 350));
+          expect(account.childReload.isCompleted, isFalse);
+        } else {
+          await tester.pumpAndSettle();
+          expect(
+            find
+                .descendant(of: replies, matching: find.text(body))
+                .hitTestable(),
+            findsOneWidget,
+          );
+        }
+        expect(account.savedReply?.text, body);
+        expect(account.parentCountReads, isEmpty);
+        expect(account.repliesReads, [peer.path, target.path, target.path]);
+        await tester.pump(const Duration(seconds: 2));
+        await back(replies, deviceBack: english);
+        expect(tester.element(comments), same(liveThread));
+        expect(tester.state<ScrollableState>(scroll).position, same(position));
+        expect(position.pixels, initialOffset);
+        expect((count(target), count(peer)), (0, 2));
+        expect(account.commentsReads, [_postEpisodePath]);
+
+        if (newerSort) {
+          await tester.tap(find.byTooltip('Sort comments').hitTestable());
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('Oldest').hitTestable());
+          await tester.pumpAndSettle();
+          expect(count(account.newest), 6);
+          expect(account.childReload.isCompleted, isFalse);
+          account.childReload.complete();
+        }
+        // The exact parent document reports 3 even though this visit displayed
+        // only one reply and the old badge was 0. No derived +1/paged count.
+        account.countResponse.complete(3);
+        await tester.pumpAndSettle();
+        final liveTarget = newerSort ? account.newest : target;
+        final actual = (
+          count(liveTarget),
+          count(peer),
+          account.parentCountReads.length,
+        );
+        debugPrint(
+          'C55 $language newer=$newerSort after authorized read (target, peer, reads)=$actual',
+        );
+        if (!newerSort) {
+          await captureArabicSurface(
+            tester,
+            _postCapture,
+            'episode-reply-count-after-back-$language',
+          );
+        }
+        expect(actual, (newerSort ? 6 : 3, 2, 1));
+        expect(account.parentCountReads, [target.path]);
+        expect(
+          tester.getSemantics(replyAction(liveTarget)).getSemanticsData().value,
+          newerSort ? '6' : '3',
+        );
+        expect(tester.element(comments), same(liveThread));
+        expect(
+          account.commentsReads,
+          newerSort ? [_postEpisodePath, _postEpisodePath] : [_postEpisodePath],
+        );
+        if (!newerSort) {
+          expect(
+            tester.state<ScrollableState>(scroll).position,
+            same(position),
+          );
+          expect(position.pixels, initialOffset);
+        }
+        expect(account.replyWrites, [sent, sent]);
+        expect(account.posts, isEmpty);
+        await back(comments);
+        expect(tester.element(find.byKey(_postPlayer)), same(player));
+        expect(plays, 0);
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
+
+  for (final (language, hydrated) in [('ar', false), ('en', true)]) {
+    testWidgets(
+      'Episode comment delayed Like keeps the refreshed row ($language)',
+      (tester) async {
+        final english = language == 'en';
+        final notifications = NotificationService();
+        addTearDown(notifications.dispose);
+        final storage = _Storage();
+        final account = _CommentLikeAccount(
+          storage,
+          english: english,
+          hydratedLike: hydrated,
+        );
+        var plays = 0;
+        await _mountNativeEpisodeComments(
+          tester,
+          storage: storage,
+          account: account,
+          notifications: notifications,
+          language: language,
+          onPlay: (_) => plays++,
+        );
+        final player = tester.element(find.byKey(_postPlayer));
+        await tester.tap(
+          find
+              .descendant(
+                of: find.byKey(const ValueKey('watch-episode-heading')),
+                matching: find.byTooltip(
+                  english ? 'Episode comments' : 'تعليقات الحلقة',
+                ),
+              )
+              .hitTestable(),
+        );
+        await tester.pumpAndSettle();
+        final comments = find.byType(AnimeWitcherCommentsScreen);
+        final liveThread = tester.element(comments);
+        final sorts = [
+          (
+            collection: _postEpisodePath,
+            sort: AnimeWitcherCommentSort.newest,
+            cursor: null,
+            limit: 20,
+          ),
+          (
+            collection: _postEpisodePath,
+            sort: AnimeWitcherCommentSort.oldest,
+            cursor: null,
+            limit: 20,
+          ),
+        ];
+        expect(account.loads, sorts.take(1));
+        Finder row(String text) => find
+            .ancestor(
+              of: find.text(text),
+              matching: find.byWidgetPredicate(
+                (w) =>
+                    w is Material &&
+                    w.clipBehavior == Clip.antiAlias &&
+                    w.borderRadius == BorderRadius.circular(16),
+              ),
+            )
+            .first;
+        Finder button(String text, {bool heart = true}) => find.descendant(
+          of: row(text),
+          matching: find.byWidgetPredicate(
+            (w) => w is CommentReactionButton && (w.selected != null) == heart,
+          ),
+        );
+        CommentReactionButton action(String text, {bool heart = true}) =>
+            tester.widget<CommentReactionButton>(button(text, heart: heart));
+        final old = account.parent;
+        final fresh = account.fresh;
+        final peer = account.peer;
+        expect(
+          tester.getTopLeft(row(old.text)).dy,
+          lessThan(tester.getTopLeft(row(peer.text)).dy),
+        );
+        expect(
+          (action(old.text).count, action(old.text, heart: false).count),
+          (3, 1),
+        );
+        await tester.tap(button(old.text).hitTestable());
+        await tester.pump();
+        expect(account.likeInputs.single, same(old));
+        expect(action(old.text).busy, isTrue);
+        // The pending heart keeps ticking while the real sort popup opens.
+        Future<void> menuFrame() async {
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 450));
+          await tester.pump();
+        }
+
+        await tester.tap(
+          find
+              .byTooltip(english ? 'Sort comments' : 'ترتيب التعليقات')
+              .hitTestable(),
+        );
+        await menuFrame();
+        final oldest = find.text(english ? 'Oldest' : 'الأقدم').hitTestable();
+        expect(oldest, findsOneWidget);
+        await tester.tap(oldest);
+        await menuFrame();
+        expect(account.loads, sorts);
+        expect(account.likeResponses.single.isCompleted, isFalse);
+        expect(tester.element(comments), same(liveThread));
+        expect(find.text(old.text), findsNothing);
+        expect(find.text(fresh.text).hitTestable(), findsOneWidget);
+        expect(
+          tester.getTopLeft(row(peer.text)).dy,
+          lessThan(tester.getTopLeft(row(fresh.text)).dy),
+        );
+        expect(action(fresh.text).busy, isTrue);
+        expect(
+          (
+            action(fresh.text).count,
+            action(fresh.text).selected,
+            action(fresh.text, heart: false).count,
+          ),
+          (fresh.likes, hydrated, 4),
+        );
+        expect(
+          (
+            action(peer.text).count,
+            action(peer.text).selected,
+            action(peer.text).busy,
+          ),
+          (12, true, false),
+        );
+        await captureArabicSurface(
+          tester,
+          _postCapture,
+          'episode-comment-like-before-ack-$language',
+        );
+        account.likeResponses.single.complete();
+        await tester.pumpAndSettle();
+        final hasFresh = find
+            .text(fresh.text)
+            .hitTestable()
+            .evaluate()
+            .isNotEmpty;
+        final visible = hasFresh ? fresh.text : old.text;
+        final actual = (
+          hasFresh,
+          action(visible).count,
+          action(visible, heart: false).count,
+          action(visible).selected,
+        );
+        debugPrint(
+          'C54 $language hydrated=$hydrated after old ACK (fresh-body, likes, replies, liked)=$actual',
+        );
+        await captureArabicSurface(
+          tester,
+          _postCapture,
+          'episode-comment-like-after-ack-$language',
+        );
+        expect(actual, (true, 7, 4, true));
+        expect(account.likeInputs.single, same(old));
+        expect(account.loads, sorts);
+        expect(action(fresh.text).busy, isFalse);
+        expect(
+          (
+            action(peer.text).count,
+            action(peer.text).selected,
+            action(peer.text, heart: false).count,
+          ),
+          (12, true, 2),
+        );
+        expect(
+          tester.getTopLeft(row(peer.text)).dy,
+          lessThan(tester.getTopLeft(row(fresh.text)).dy),
+        );
+
+        // The same old ACK must not reopen replies that the refreshed row closed.
+        await tester.tap(button(fresh.text, heart: false).hitTestable());
+        await tester.pumpAndSettle();
+        final replyPage = find.byType(AnimeWitcherRepliesScreen);
+        final parent = tester
+            .widget<AnimeWitcherRepliesScreen>(replyPage)
+            .parentComment;
+        expect(
+          (parent.path, parent.text, parent.replies, parent.repliesClosed),
+          (old.path, fresh.text, 4, true),
+        );
+        expect(account.repliesReads, [old.path]);
+        await tester.tap(
+          find
+              .descendant(of: replyPage, matching: find.byType(AppBackButton))
+              .hitTestable(),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.element(comments), same(liveThread));
+        expect(account.loads, sorts);
+
+        // A failure leaves the freshest card and its previous marker alone.
+        // Manually retrying Unlike must use the still-current marker and path.
+        await tester.tap(button(fresh.text).hitTestable());
+        await tester.pump();
+        expect(action(fresh.text).busy, isTrue);
+        account.likeResponses.last.completeError(
+          StateError('fixture unlike failed'),
+        );
+        await tester.pump();
+        expect(
+          (
+            action(fresh.text).count,
+            action(fresh.text).selected,
+            action(fresh.text).busy,
+          ),
+          (7, true, false),
+        );
+        expect(notifications.toasts.single.type, ToastType.error);
+        await tester.pump(const Duration(seconds: 2));
+        await tester.tap(button(fresh.text).hitTestable());
+        await tester.pump();
+        account.likeResponses.last.complete();
+        await tester.pumpAndSettle();
+        expect(
+          (
+            action(fresh.text).count,
+            action(fresh.text).selected,
+            action(fresh.text, heart: false).count,
+          ),
+          (6, false, 4),
+        );
+        expect(account.likeInputs.map((c) => (c.path, c.text, c.likedByMe)), [
+          (old.path, old.text, false),
+          (old.path, fresh.text, true),
+          (old.path, fresh.text, true),
+        ]);
+        expect(account.loads, sorts);
+        if (!english) {
+          // Acknowledging a previous sign-in session must not repaint the
+          // viewer marker, even if this route and comment path are still live.
+          await tester.tap(button(fresh.text).hitTestable());
+          await tester.pump();
+          expect(action(fresh.text).busy, isTrue);
+          final container = ProviderScope.containerOf(liveThread);
+          account.owner = 'replacement session';
+          container.invalidate(animeWitcherAccountControllerProvider);
+          await tester.pump();
+          account.likeResponses.last.complete();
+          await tester.pumpAndSettle();
+          expect(
+            (
+              action(fresh.text).count,
+              action(fresh.text).selected,
+              action(fresh.text).busy,
+            ),
+            (6, false, false),
+          );
+          expect(action(fresh.text, heart: false).count, 4);
+          expect(account.likeInputs.length, 4);
+          expect(account.likeInputs.last.path, old.path);
+          expect(account.loads, sorts);
+          expect(notifications.toasts, isEmpty);
+        }
+        await tester.tap(
+          find
+              .descendant(of: comments, matching: find.byType(AppBackButton))
+              .hitTestable(),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.element(find.byKey(_postPlayer)), same(player));
+        expect((plays, account.writes.length, account.posts.length), (0, 0, 0));
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
+
+  for (final (language, english) in [('ar', false), ('en', true)]) {
+    testWidgets('Episode comment send failure stays with its draft ($language)', (
+      tester,
+    ) async {
+      final storage = _Storage();
+      final account = _CommentPostAccount(storage, english: english);
+      final notifications = NotificationService();
+      addTearDown(notifications.dispose);
+      var plays = 0;
+      await _mountNativeEpisodeComments(
+        tester,
+        storage: storage,
+        account: account,
+        notifications: notifications,
+        language: language,
+        onPlay: (_) => plays++,
+      );
+      final player = tester.element(find.byKey(_postPlayer));
+      final comments = find.byType(AnimeWitcherCommentsScreen);
+      final replies = find.byType(AnimeWitcherRepliesScreen);
+      final commentsButton = find.descendant(
+        of: find.byKey(const ValueKey('watch-episode-heading')),
+        matching: find.byTooltip(
+          english ? 'Episode comments' : 'تعليقات الحلقة',
+        ),
+      );
+      Finder within(Finder page, Finder child) =>
+          find.descendant(of: page, matching: child).hitTestable();
+      Future<void> back(Finder page) async {
+        final button = within(page, find.byType(AppBackButton));
+        expect(button, findsOneWidget);
+        await tester.tap(button);
+        await tester.pumpAndSettle();
+      }
+
+      await tester.tap(commentsButton.hitTestable());
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<AnimeWitcherCommentsScreen>(comments)
+            .target
+            .collectionPath,
+        _postEpisodePath,
+      );
+      final commentsElement = tester.element(comments);
+      final field = within(comments, find.byType(TextField));
+      final spoiler = within(
+        comments,
+        find.byTooltip(english ? 'Contains spoilers' : 'يحتوي على حرق'),
+      );
+      final post = find.descendant(
+        of: comments,
+        matching: find.byWidgetPredicate(
+          (w) => w is IconButton && w.tooltip == (english ? 'Post' : 'نشر'),
+        ),
+      );
+      final draft = english
+          ? 'I think I recognized the station.'
+          : 'أعتقد أنني عرفت المحطة.';
+      final sent = (
+        path: _postEpisodePath,
+        owner: 'fixture-viewer',
+        text: draft,
+        spoiler: true,
+      );
+      await tester.enterText(field, draft);
+      await tester.tap(spoiler);
+      final editor = tester.element(field);
+      final controller = tester.widget<TextField>(field).controller!;
+      final value = controller.value;
+      await tester.tap(post);
+      await tester.pump();
+      expect(account.posts, [sent]);
+      expect(tester.widget<IconButton>(post).onPressed, isNull);
+      final oldComment = within(comments, find.text(account.parent.text));
+      expect(oldComment, findsOneWidget);
+
+      await tester.tap(
+        within(comments, find.byTooltip(english ? 'Replies' : 'الردود')),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 450));
+      await tester.pump();
+      expect(within(replies, find.text(account.reply.text)), findsOneWidget);
+      expect(account.repliesReads, [account.parent.path]);
+      expect(account.commentsReads, [_postEpisodePath]);
+      expect(ModalRoute.of(tester.element(replies))?.isCurrent, isTrue);
+      account.completions.single.completeError(
+        StateError('fixture send failed'),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 440));
+      final wrongToast = notifications.toasts.any(
+        (item) => item.type == ToastType.error,
+      );
+      await captureArabicSurface(
+        tester,
+        _postCapture,
+        'episode-comment-failure-over-replies-$language',
+      );
+      await tester.pump(const Duration(seconds: 2));
+      expect(notifications.toasts, isEmpty);
+      await back(replies);
+      expect(tester.element(comments), same(commentsElement));
+      expect(tester.element(field), same(editor));
+      expect(tester.widget<TextField>(field).controller, same(controller));
+      expect(controller.value, value);
+      expect(tester.widget<IconButton>(post).onPressed, isNotNull);
+      final inlineFailure = within(
+        comments,
+        find.text(
+          english
+              ? 'Comment not sent. Try again.'
+              : 'لم يُرسل التعليق. حاول مرة أخرى.',
+        ),
+      );
+      final hasInlineFailure = inlineFailure.evaluate().isNotEmpty;
+      debugPrint(
+        'C53 $language: wrong global toast=$wrongToast; draft visible=true; inline failure=$hasInlineFailure',
+      );
+      await captureArabicSurface(
+        tester,
+        _postCapture,
+        'episode-comment-failure-back-to-draft-$language',
+      );
+      expect((wrongToast, hasInlineFailure), (false, true));
+      expect(
+        tester.getSemantics(inlineFailure).flagsCollection.isLiveRegion,
+        isTrue,
+      );
+      expect(
+        tester.getRect(inlineFailure).bottom,
+        lessThan(tester.getRect(field).top),
+      );
+
+      await tester.tap(post);
+      await tester.pump();
+      expect(account.posts, [sent, sent]);
+      expect(tester.widget<IconButton>(post).onPressed, isNull);
+      expect(inlineFailure, findsNothing);
+      account.completions.last.complete();
+      await tester.pumpAndSettle();
+      expect(controller.text, isEmpty);
+      expect(account.commentsReads, [_postEpisodePath, _postEpisodePath]);
+      expect(within(comments, find.text(account.parent.text)), findsOneWidget);
+      expect(inlineFailure, findsNothing);
+      await tester.pump(const Duration(seconds: 2));
+      await back(comments);
+      expect(tester.element(find.byKey(_postPlayer)), same(player));
+      expect(plays, 0);
+      expect(account.writes, isEmpty);
+      await tester.tap(commentsButton.hitTestable());
+      await tester.pumpAndSettle();
+      expect(tester.widget<TextField>(field).controller!.text, isEmpty);
+      expect(inlineFailure, findsNothing);
+      expect(account.commentsReads, List.filled(3, _postEpisodePath));
+      expect(account.posts, [sent, sent]);
+
+      if (english) {
+        // A genuine Back retires this second visit before its write settles.
+        // The rejected write can't announce itself on the Episode page.
+        await tester.enterText(field, 'This second post is refused.');
+        await tester.tap(post);
+        await tester.pump();
+        final leaving = tester.element(comments);
+        await tester.tap(within(comments, find.byType(AppBackButton)));
+        expect(leaving.mounted, isTrue);
+        expect(ModalRoute.of(leaving)?.isActive, isFalse);
+        account.completions.last.completeError(
+          const AnimeWitcherAccountException(
+            'comment-limit',
+            'fixture rejects the second post',
+          ),
+        );
+        await tester.pump();
+        expect(notifications.toasts, isEmpty);
+        await tester.pumpAndSettle();
+        expect(tester.element(find.byKey(_postPlayer)), same(player));
+        expect(account.commentsReads, List.filled(3, _postEpisodePath));
+        expect(account.posts, [
+          sent,
+          sent,
+          (
+            path: _postEpisodePath,
+            owner: 'fixture-viewer',
+            text: 'This second post is refused.',
+            spoiler: false,
+          ),
+        ]);
+        expect(plays, 0);
+      } else {
+        // A failed previous payload must not be presented as a failure of a
+        // different draft the viewer has not yet chosen to submit.
+        await tester.enterText(field, 'تعليق سابق');
+        await tester.tap(post);
+        await tester.pump();
+        await tester.enterText(field, 'مسودة جديدة لم أنشرها بعد');
+        final newDraft = tester.widget<TextField>(field).controller!.value;
+        account.completions.last.completeError(
+          StateError('previous write failed'),
+        );
+        await tester.pumpAndSettle();
+        final prior = within(comments, find.text('لم يُرسل التعليق السابق.'));
+        expect(prior, findsOneWidget);
+        expect(inlineFailure, findsNothing);
+        expect(tester.widget<TextField>(field).controller!.value, newDraft);
+        expect(tester.widget<IconButton>(post).onPressed, isNotNull);
+        expect(notifications.toasts, isEmpty);
+        expect(account.posts.map((entry) => entry.text), [
+          draft,
+          draft,
+          'تعليق سابق',
+        ]);
+        expect(account.commentsReads, List.filled(3, _postEpisodePath));
+
+        // A refreshed sign-in session cannot see prior-session feedback.
+        final container = ProviderScope.containerOf(tester.element(comments));
+        account.owner = 'replacement session';
+        container.invalidate(animeWitcherAccountControllerProvider);
+        await tester.pumpAndSettle();
+        expect(prior, findsNothing);
+        expect(account.posts, hasLength(3));
+        expect(account.commentsReads, List.filled(3, _postEpisodePath));
+      }
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  group('episode poll on the watch page', () {
+    late _RatingAccount account;
+    late ValueNotifier<Episode> current;
+    const episode = 'anime_list/series/episodes/ep12';
+    const prompt = 'ما رأيك في الحلقة؟';
+    final heading = find.byKey(const ValueKey('watch-episode-heading'));
+    final percents = find.textContaining('%');
+    setUp(() {
+      account = _RatingAccount(_Storage());
+      current = ValueNotifier(
+        Episode(episode: 12, name: '', url: 'series|ep12'),
+      );
+      addTearDown(current.dispose);
+    });
+
+    testWidgets('title alias changes without changing the route or rating IO', (
+      tester,
+    ) async {
+      final language = ValueNotifier(const Locale('ar'));
+      addTearDown(language.dispose);
+      final originalEpisode = current.value.copyWith(
+        name: 'الأفق البعيد',
+        aniZipEnglishTitle: 'The Far Horizon',
+      );
+      final currentWithAlias = ValueNotifier(originalEpisode);
+      addTearDown(currentWithAlias.dispose);
+      void expectEpisodeHeading(String text) => expect(
+        find.descendant(of: heading, matching: find.text(text)),
+        findsOneWidget,
+      );
+      await _showRatingPage(
+        tester,
+        account,
+        currentWithAlias,
+        locale: language,
+        englishTitle: 'City of Stars',
+      );
+      final watchPage = find.byType(EpisodeWatchPage);
+      final originalItem = tester.widget<EpisodeWatchPage>(watchPage).item;
+      final originalPage = tester.element(watchPage);
+      expect(find.text('مدينة النجوم'), findsOneWidget);
+      expect(find.text('City of Stars'), findsNothing);
+      expectEpisodeHeading('حلقة 12: الأفق البعيد');
+      expect(account.reads, [(episode, 'first')]);
+
+      language.value = const Locale('en');
+      await tester.pumpAndSettle();
+      expect(find.text('City of Stars'), findsOneWidget);
+      expect(find.text('مدينة النجوم'), findsNothing);
+      expectEpisodeHeading('Episode 12: The Far Horizon');
+      expect(tester.element(watchPage), same(originalPage));
+      expect(
+        tester.widget<EpisodeWatchPage>(watchPage).item,
+        same(originalItem),
+      );
+      expect(currentWithAlias.value, same(originalEpisode));
+      expect(originalItem.title, 'مدينة النجوم');
+      expect(originalEpisode.name, 'الأفق البعيد');
+      expect(account.reads, [(episode, 'first')]);
+      expect(account.writes, isEmpty);
+
+      language.value = const Locale('ar');
+      await tester.pumpAndSettle();
+      expect(find.text('مدينة النجوم'), findsOneWidget);
+      expect(find.text('City of Stars'), findsNothing);
+      expectEpisodeHeading('حلقة 12: الأفق البعيد');
+      expect(account.reads, [(episode, 'first')]);
+      expect(account.writes, isEmpty);
+      expect(tester.takeException(), isNull);
+    }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
+    testWidgets('phone: rate, replace, withdraw below the episode title', (
+      tester,
+    ) async {
+      await tester.runAsync(loadArabicSurfaceFonts);
+      await _showRatingPage(tester, account, current);
+      final title = find.descendant(
+        of: heading,
+        matching: find.text('حلقة 12'),
+      );
+      expect(
+        tester.getBottomLeft(title).dy,
+        lessThan(tester.getTopLeft(find.text(prompt)).dy),
+      );
+      expect(
+        tester.getBottomLeft(find.text('جيدة')).dy,
+        lessThan(tester.getTopLeft(find.text('الحلقات')).dy),
+      );
+      expect(
+        tester.getCenter(find.text('سيئة')).dx,
+        greaterThan(tester.getCenter(find.text('أسطورية')).dx),
+      );
+      void expectFlatTiles() {
+        final materials = find.descendant(
+          of: find.byType(EpisodeRatingRow),
+          matching: find.byType(Material),
+        );
+        expect(materials, findsNWidgets(5));
+        for (final material in tester.widgetList<Material>(materials)) {
+          expect(material.type, MaterialType.transparency);
+        }
+      }
+
+      expect(account.reads, [(episode, 'first')]);
+      expectFlatTiles();
+      expect(find.byIcon(Icons.star_border_rounded), findsNWidgets(5));
+      expect(percents, findsNothing);
+      await captureArabicSurface(tester, _shot, 'episode-rating-flat-before');
+      await tester.tap(find.text('أسطورية'));
+      await tester.pumpAndSettle();
+      expect(find.byIcon(Icons.star_rounded), findsOneWidget);
+      expect(find.byIcon(Icons.star_border_rounded), findsNWidgets(4));
+      expect(percents, findsNWidgets(5));
+      expect(find.text('61%'), findsOneWidget);
+      expectFlatTiles();
+      final selectedStar = find.byIcon(Icons.star_rounded);
+      expect(
+        tester.widget<Icon>(selectedStar).color,
+        Theme.of(tester.element(selectedStar)).colorScheme.primary,
+      );
+      await captureArabicSurface(tester, _shot, 'episode-rating-flat-selected');
+      await tester.tap(find.text('رائعة'));
+      await tester.pumpAndSettle();
+      expect(find.text('60%'), findsOneWidget);
+      expect(find.text('26%'), findsOneWidget);
+      await tester.tap(find.text('رائعة'));
+      await tester.pumpAndSettle();
+      expect(percents, findsNothing);
+      expect(find.byIcon(Icons.star_border_rounded), findsNWidgets(5));
+      expect(account.writes, [
+        (episode, 'first', 5),
+        (episode, 'first', 4),
+        (episode, 'first', null),
+      ]);
+      expect(account.reads, hasLength(1));
+      expect(tester.takeException(), isNull);
+    }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
+    testWidgets(
+      'slow write and late reads never cross episode, profile or logout',
+      (tester) async {
+        final oldRead = account.pendingRead = Completer<EpisodeRating>();
+        final container = await _showRatingPage(tester, account, current);
+        account.pendingRead = null;
+        current.value = current.value.copyWith(url: 'series|other');
+        await tester.pumpAndSettle();
+        oldRead.complete(EpisodeRating.fromServer({'star2': 1}, 2));
+        await tester.pumpAndSettle();
+        expect(percents, findsNothing);
+        final write = account.pendingWrite = Completer<void>();
+        await tester.tap(find.text('جيدة'));
+        await tester.pump();
+        await tester.tap(find.text('أسطورية'));
+        await tester.pump();
+        expect(account.writes, [
+          ('anime_list/series/episodes/other', 'first', 3),
+        ]);
+        expect(percents, findsNothing);
+        account.owner = 'second';
+        account.selected = 4;
+        container.read(accountDataRevisionProvider.notifier).bump();
+        await tester.pumpAndSettle();
+        expect(find.text('25%'), findsOneWidget);
+        write.complete();
+        await tester.pumpAndSettle();
+        expect(find.text('25%'), findsOneWidget);
+        expect(find.text('9%'), findsNothing);
+        account.owner = null;
+        container.read(accountDataRevisionProvider.notifier).bump();
+        await tester.pumpAndSettle();
+        expect(percents, findsNothing);
+        await tester.tap(find.text('أسطورية'));
+        await tester.pump();
+        final messages = container.read(notificationServiceProvider);
+        expect(messages.toasts.single.message, contains('الدخول'));
+        messages.clearToasts();
+        expect(account.reads, hasLength(3));
+        expect(account.writes, hasLength(1));
+      },
+    );
+
+    testWidgets(
+      'retry the initial read, keep confirmed selection after a failed write',
+      (tester) async {
+        account.failRead = true;
+        final container = await _showRatingPage(tester, account, current);
+        account.failRead = false;
+        account.failWrite = true;
+        account.selected = 4;
+        await tester.tap(find.textContaining('إعادة المحاولة'));
+        await tester.pumpAndSettle();
+        expect(find.text('25%'), findsOneWidget);
+        await tester.tap(find.text('رائعة'));
+        await tester.pumpAndSettle();
+        expect(find.text('25%'), findsOneWidget);
+        final messages = container.read(notificationServiceProvider);
+        expect(messages.toasts.single.message, 'تعذر حفظ تقييمك.');
+        messages.clearToasts();
+        expect(account.reads, hasLength(2));
+      },
+    );
+
+    testWidgets(
+      'desktop places one poll below metadata and outside the catalogue',
+      (tester) async {
+        await _showRatingPage(
+          tester,
+          account,
+          current,
+          size: const Size(1300, 900),
+        );
+        final metadata = find.byKey(
+          const PageStorageKey('watch-episode-metadata'),
+        );
+        expect(
+          find.descendant(of: metadata, matching: find.text(prompt)),
+          findsOneWidget,
+        );
+        expect(find.text(prompt), findsOneWidget);
+        await tester.tap(find.text('سيئة'));
+        await tester.pumpAndSettle();
+        expect(account.writes.single, (episode, 'first', 1));
+        expect(tester.takeException(), isNull);
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.linux),
+    );
+
+    testWidgets('compact large text and non-native targets', (tester) async {
+      await _showRatingPage(
+        tester,
+        account,
+        current,
+        size: const Size(340, 900),
+        scale: 2,
+        language: 'en',
+      );
+      expect(find.text('How was the episode?'), findsOneWidget);
+      expect(find.text('Legendary'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      current.value = current.value.copyWith(
+        url: 'https://other.test/episode12',
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('How was the episode?'), findsNothing);
+      expect(account.reads, hasLength(1));
+      expect(tester.takeException(), isNull);
+    }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
+  });
+
   testWidgets(
     'startup image uses only the target width throughout fullscreen motion',
     (tester) async {
@@ -414,13 +2134,28 @@ void main() {
     expect(tester.takeException(), isNull);
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
-  for (final rotate in [false, true]) {
+  for (final (label, rotate, large) in [
+    ('phone', false, false),
+    ('phone', true, false),
+    ('large display', true, true),
+  ]) {
     testWidgets(
-      'episode fullscreen reverses in place and retains scroll (rotation=$rotate)',
+      'episode fullscreen reverses in place and retains scroll ($label, rotation=$rotate)',
       (tester) async {
-        const phone = Size(390, 844);
-        const wide = Size(844, 390);
-        tester.view.physicalSize = phone;
+        final tablet =
+            defaultTargetPlatform == TargetPlatform.iOS ||
+            defaultTargetPlatform == TargetPlatform.android;
+        final initial = !large
+            ? const Size(390, 844)
+            : tablet
+            ? const Size(1180, 820)
+            : const Size(1360, 960);
+        final resized = !large
+            ? const Size(844, 390)
+            : tablet
+            ? const Size(820, 1180)
+            : const Size(1100, 810);
+        tester.view.physicalSize = initial;
         tester.view.devicePixelRatio = 1;
         addTearDown(tester.view.reset);
         final wideMode = ValueNotifier(false);
@@ -512,8 +2247,9 @@ void main() {
         wideMode.value = true;
         expect(await step(0), inline);
         final midway = await step(112);
-        expect(midway.height, inExclusiveRange(inline.height, phone.height));
-        expect(targets, [phone]);
+        expect(midway.height, inExclusiveRange(inline.height, initial.height));
+        expect(targets, isEmpty);
+        expect(tester.getSize(find.byKey(measure)), inline.size);
         wideMode.value = false;
         expect(await step(0), midway);
         final closing = await step(52);
@@ -521,8 +2257,8 @@ void main() {
         wideMode.value = true;
         expect(await step(0), closing);
         targets.clear();
-        if (rotate) tester.view.physicalSize = wide;
-        final size = rotate ? wide : phone;
+        if (rotate) tester.view.physicalSize = resized;
+        final size = rotate ? resized : initial;
         final first = await step(0);
         expect(first.height, lessThan(size.height));
         expect(first.left, greaterThanOrEqualTo(0));
@@ -531,19 +2267,29 @@ void main() {
         for (var i = 0; i < 20; i++) {
           final rect = await step(16);
           expect(rect.height, greaterThanOrEqualTo(previous.height));
+          if (rect.height < size.height) {
+            expect(tester.getSize(find.byKey(measure)), inline.size);
+          }
           previous = rect;
         }
         expect(previous, Offset.zero & size);
-        expect(targets, rotate ? [wide] : isEmpty);
+        expect(targets, [size]);
         expect(catalog, findsNothing);
 
+        targets.clear();
         wideMode.value = false;
         expect(await step(0), Offset.zero & size);
         await step(68);
-        tester.view.physicalSize = phone;
+        tester.view.physicalSize = initial;
         final shrinking = await step(0);
-        expect(shrinking.height, inExclusiveRange(inline.height, phone.height));
+        expect(
+          shrinking.height,
+          inExclusiveRange(inline.height, initial.height),
+        );
+        expect(targets, isEmpty);
+        expect(tester.getSize(find.byKey(measure)), size);
         expect(await step(260), inline);
+        expect(targets, [inline.size]);
         expect(scrollOffset(), closeTo(scroll, .01));
 
         // A changed accessibility setting finishes immediately. PiP owns its
@@ -552,12 +2298,12 @@ void main() {
         await step(0);
         await step(70);
         reduced.value = true;
-        expect(await step(0), Offset.zero & phone);
+        expect(await step(0), Offset.zero & initial);
         wideMode.value = false;
         expect(await step(0), inline);
         reduced.value = false;
         pip.value = true;
-        expect(await step(0), Offset.zero & phone);
+        expect(await step(0), Offset.zero & initial);
         pip.value = false;
         expect(await step(0), inline);
         wideMode.value = true;
@@ -567,7 +2313,15 @@ void main() {
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
       },
-      variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+      variant: large
+          ? const TargetPlatformVariant({
+              TargetPlatform.windows,
+              TargetPlatform.macOS,
+              TargetPlatform.linux,
+              TargetPlatform.iOS,
+              TargetPlatform.android,
+            })
+          : TargetPlatformVariant.only(TargetPlatform.iOS),
     );
   }
 

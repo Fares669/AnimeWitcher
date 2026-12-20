@@ -25,6 +25,19 @@ Color libraryForegroundAccent(ColorScheme colors) =>
     ? colors.onPrimaryFixedVariant
     : colors.primary;
 
+/// The native filter action used by the Library toolbar and sidebar.
+IconButton buildLibraryFilterButton(
+  BuildContext context, {
+  required Key key,
+  required ColorScheme colors,
+  required VoidCallback onPressed,
+}) => IconButton(
+  key: key,
+  tooltip: appText(context, english: 'Filter', arabic: 'تصفية'),
+  icon: Icon(Icons.tune_rounded, color: libraryForegroundAccent(colors)),
+  onPressed: onPressed,
+);
+
 /// Darken selected labels on cream, never the surrounding filled controls.
 PreferredSizeWidget libraryTabStrip(
   BuildContext context,

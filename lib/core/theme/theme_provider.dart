@@ -99,16 +99,16 @@ enum AppThemeStyle {
   ThemeMode get themeMode =>
       this == AppThemeStyle.light ? ThemeMode.light : ThemeMode.dark;
 
-  String label() => switch (this) {
-    AppThemeStyle.dark => 'داكن',
-    AppThemeStyle.light => 'فاتح',
-    AppThemeStyle.amber => 'كهرماني',
-    AppThemeStyle.amoled => 'أسود نقي',
-    AppThemeStyle.ocean => 'محيطي',
-    AppThemeStyle.forest => 'غابة',
-    AppThemeStyle.sakura => 'ساكورا',
-    AppThemeStyle.violet => 'بنفسجي',
-    AppThemeStyle.crimson => 'قرمزي',
+  String label({bool english = false}) => switch (this) {
+    AppThemeStyle.dark => english ? 'Dark' : 'داكن',
+    AppThemeStyle.light => english ? 'Light' : 'فاتح',
+    AppThemeStyle.amber => english ? 'Amber' : 'كهرماني',
+    AppThemeStyle.amoled => english ? 'AMOLED black' : 'أسود نقي',
+    AppThemeStyle.ocean => english ? 'Ocean' : 'محيطي',
+    AppThemeStyle.forest => english ? 'Forest' : 'غابة',
+    AppThemeStyle.sakura => english ? 'Sakura' : 'ساكورا',
+    AppThemeStyle.violet => english ? 'Violet' : 'بنفسجي',
+    AppThemeStyle.crimson => english ? 'Crimson' : 'قرمزي',
   };
 
   /// The theme's accent, for a dot beside its name in the pickers.

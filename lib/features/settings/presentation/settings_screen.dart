@@ -16,11 +16,15 @@ import '../../../core/extensions/base_provider.dart';
 import '../../../core/extensions/extension_manager.dart';
 import '../../../core/extensions/providers/animewitcher_native_provider.dart';
 import '../../../core/utils/layout_constants.dart';
+import '../../../core/utils/responsive_breakpoints.dart';
 import '../../../core/utils/window_controls_inset.dart';
 import '../../../core/providers/anime_data_source_settings_provider.dart';
 import '../../../core/providers/interface_effects_provider.dart';
 import '../../../core/theme/theme_provider.dart';
 
+import '../../../shared/widgets/live_previews.dart';
+import '../../more/presentation/more_sidebar_shell.dart';
+import 'account_screen.dart';
 import 'widgets/settings_widgets.dart';
 import 'widgets/settings_dialogs.dart';
 import 'widgets/app_language_tile.dart';
@@ -45,8 +49,7 @@ import '../../../shared/widgets/app_layout_picker.dart';
 import '../../player/data/anime4k.dart';
 import 'widgets/anime4k_dialog.dart';
 
-/// A single catalog for the Settings index and the wide More sidebar.
-/// The account has its own existing destination in More.
+/// Categories shared by the Settings index and the desktop panes.
 enum SettingsSection {
   player(Icons.play_circle_outline_rounded),
   sources(Icons.dns_outlined),
@@ -101,6 +104,49 @@ enum SettingsSection {
   }
 }
 
+typedef _SettingsGroupSpec = ({
+  String english,
+  String arabic,
+  List<SettingsSection> sections,
+  bool includeAccount,
+});
+
+const _settingsGroups = <_SettingsGroupSpec>[
+  (
+    english: 'Watching and reading',
+    arabic: 'المشاهدة والقراءة',
+    sections: [
+      SettingsSection.player,
+      SettingsSection.sources,
+      SettingsSection.downloads,
+      SettingsSection.reader,
+    ],
+    includeAccount: false,
+  ),
+  (
+    english: 'Personalization',
+    arabic: 'التخصيص',
+    sections: [
+      SettingsSection.appearance,
+      SettingsSection.home,
+      SettingsSection.images,
+    ],
+    includeAccount: false,
+  ),
+  (
+    english: 'Account and app',
+    arabic: 'الحساب والتطبيق',
+    sections: [SettingsSection.appData, SettingsSection.about],
+    includeAccount: true,
+  ),
+];
+
+String _settingsAccountTitle(BuildContext context) => appText(
+  context,
+  english: 'Account and privacy',
+  arabic: 'الحساب والخصوصية',
+);
+
 class SettingsScreen extends ConsumerWidget {
   const SettingsScreen({super.key}) : _section = null;
 
@@ -113,19 +159,60 @@ class SettingsScreen extends ConsumerWidget {
     final title =
         _section?.title(context) ?? AppLocalizations.of(context)!.settings;
     final (header, heading) = _settingsHeader(context, title, canPop);
+    final topInset =
+        MediaQuery.paddingOf(context).top + header.preferredSize.height;
+    Widget settingsList() =>
+        _buildSettingsList(context, ref, heading: heading, topInset: topInset);
     return Scaffold(
       extendBodyBehindAppBar: true,
       appBar: header,
       body: SafeArea(
         top: false,
         bottom: false,
-        child: _buildSettingsList(
-          context,
-          ref,
-          heading: heading,
-          topInset:
-              MediaQuery.paddingOf(context).top + header.preferredSize.height,
-        ),
+        child: _section == null && ResponsiveBreakpoints.isDesktopPlatform()
+            ? LayoutBuilder(
+                builder: (context, pane) {
+                  // Use the space this route actually has, not the width of
+                  // the whole window when a navigation rail occupies some of it.
+                  if (pane.maxWidth < 740 || pane.maxHeight < 640) {
+                    return settingsList();
+                  }
+                  return Padding(
+                    padding: EdgeInsets.only(top: topInset),
+                    child: MoreSidebarShell(
+                      key: const ValueKey('desktop-settings-sidebar'),
+                      selectionStorageId: 'desktop-settings-selection',
+                      groups: [
+                        for (final group in _settingsGroups)
+                          MoreDestinationGroup(
+                            heading: appText(
+                              context,
+                              english: group.english,
+                              arabic: group.arabic,
+                            ),
+                            items: [
+                              if (group.includeAccount)
+                                MoreDestination(
+                                  icon: Icons.account_circle_outlined,
+                                  label: _settingsAccountTitle(context),
+                                  builder: (_) =>
+                                      const AnimeWitcherAccountScreen(),
+                                ),
+                              for (final section in group.sections)
+                                MoreDestination(
+                                  icon: section.icon,
+                                  label: section.title(context),
+                                  builder: (_) =>
+                                      SettingsGroupPane(section: section),
+                                ),
+                            ],
+                          ),
+                      ],
+                    ),
+                  );
+                },
+              )
+            : settingsList(),
       ),
     );
   }
@@ -230,45 +317,17 @@ class SettingsScreen extends ConsumerWidget {
             ?heading,
             if (section != null)
               buildSection(context, ref, section, showHeading: false)
-            else ...[
-              _SettingsLinks(
-                title: appText(
-                  context,
-                  english: 'Watching and reading',
-                  arabic: 'المشاهدة والقراءة',
+            else
+              for (final group in _settingsGroups)
+                _SettingsLinks(
+                  title: appText(
+                    context,
+                    english: group.english,
+                    arabic: group.arabic,
+                  ),
+                  sections: group.sections,
+                  includeAccount: group.includeAccount,
                 ),
-                sections: const [
-                  SettingsSection.player,
-                  SettingsSection.sources,
-                  SettingsSection.downloads,
-                  SettingsSection.reader,
-                ],
-              ),
-              _SettingsLinks(
-                title: appText(
-                  context,
-                  english: 'Personalization',
-                  arabic: 'التخصيص',
-                ),
-                sections: const [
-                  SettingsSection.appearance,
-                  SettingsSection.home,
-                  SettingsSection.images,
-                ],
-              ),
-              _SettingsLinks(
-                title: appText(
-                  context,
-                  english: 'Account and app',
-                  arabic: 'الحساب والتطبيق',
-                ),
-                includeAccount: true,
-                sections: const [
-                  SettingsSection.appData,
-                  SettingsSection.about,
-                ],
-              ),
-            ],
           ],
         ),
       ),
@@ -318,11 +377,7 @@ class _SettingsLinks extends StatelessWidget {
                   key: const ValueKey('settings-witcher-account'),
                   grouped: true,
                   icon: Icons.account_circle_outlined,
-                  title: appText(
-                    context,
-                    english: 'Account and privacy',
-                    arabic: 'الحساب والخصوصية',
-                  ),
+                  title: _settingsAccountTitle(context),
                   onTap: () => openAccountScreen(context),
                 ),
               for (final section in sections) ...[
@@ -379,92 +434,77 @@ class _SettingsSectionView extends ConsumerWidget {
 
     final title = showHeading ? section.title(context) : '';
 
-    SettingsGroup appearance() {
+    List<Widget> appearance() {
       final currentTheme = sectionRef.watch(appThemeStyleProvider);
       final english = appUsesEnglish(context);
-      String themeLabel(AppThemeStyle style) => !english
-          ? style.label()
-          : switch (style) {
-              AppThemeStyle.dark => l10n.dark,
-              AppThemeStyle.light => l10n.light,
-              AppThemeStyle.amber => 'Amber',
-              AppThemeStyle.amoled => 'AMOLED black',
-              AppThemeStyle.ocean => 'Ocean',
-              AppThemeStyle.forest => 'Forest',
-              AppThemeStyle.sakura => 'Sakura',
-              AppThemeStyle.violet => 'Violet',
-              AppThemeStyle.crimson => 'Crimson',
-            };
-      return SettingsGroup(
-        title: title,
-        children: [
-          SettingsTile(
-            icon: Icons.dark_mode_rounded,
-            title: l10n.appTheme,
-            // At large text sizes the selected chip may be several rows
-            // below the fold. Report its value before the choices.
-            subtitle: MediaQuery.textScalerOf(context).scale(14) >= 20
-                ? appText(
-                    context,
-                    english: 'Current theme: ${themeLabel(currentTheme)}',
-                    arabic: 'المظهر الحالي: ${currentTheme.label()}',
-                  )
-                : null,
-            // Picked on the row, each theme with its colour, no dialog in
-            // between.
-            trailing: const SizedBox.shrink(),
-            // Theme names have the tile's full inner width as text grows.
-            belowPadding: const EdgeInsetsDirectional.fromSTEB(16, 0, 16, 14),
-            below: SettingsChoices<AppThemeStyle>.appearance(
-              values: AppThemeStyle.values,
-              selected: currentTheme,
-              label: themeLabel,
-              swatch: (style) => style.swatch,
-              onSelected: (style) =>
-                  ref.read(appThemeStyleProvider.notifier).select(style),
-            ),
+      String themeLabel(AppThemeStyle style) => style.label(english: english);
+      return [
+        SettingsTile(
+          icon: Icons.dark_mode_rounded,
+          title: l10n.appTheme,
+          // At large text sizes the selected chip may be several rows
+          // below the fold. Report its value before the choices.
+          subtitle: MediaQuery.textScalerOf(context).scale(14) >= 20
+              ? appText(
+                  context,
+                  english: 'Current theme: ${themeLabel(currentTheme)}',
+                  arabic: 'المظهر الحالي: ${currentTheme.label()}',
+                )
+              : null,
+          // Picked on the row, each theme with its colour, no dialog in
+          // between.
+          trailing: const SizedBox.shrink(),
+          // Theme names have the tile's full inner width as text grows.
+          belowPadding: const EdgeInsetsDirectional.fromSTEB(16, 0, 16, 14),
+          below: SettingsChoices<AppThemeStyle>.appearance(
+            values: AppThemeStyle.values,
+            selected: currentTheme,
+            label: themeLabel,
+            swatch: (style) => style.swatch,
+            onSelected: (style) =>
+                ref.read(appThemeStyleProvider.notifier).select(style),
           ),
-          AppLanguageSettingsTile(routeContext: routeContext),
-          Consumer(
-            builder: (context, rowRef, _) => SettingsToggleTile(
-              key: const ValueKey('settings-interface-blur'),
-              icon: Icons.blur_on_rounded,
-              title: appText(
-                context,
-                english: 'Interface blur',
-                arabic: 'تمويه الواجهة',
-              ),
-              subtitle: appText(
-                context,
-                english: 'Blur the bars and dim the header',
-                arabic: 'تمويه الشريطين وتعتيم أعلى الصفحة',
-              ),
-              value: rowRef.watch(interfaceBlurProvider),
-              onChanged: (enabled) => rowRef
-                  .read(interfaceBlurProvider.notifier)
-                  .setEnabled(enabled),
+        ),
+        AppLanguageSettingsTile(routeContext: routeContext),
+        Consumer(
+          builder: (context, rowRef, _) => SettingsToggleTile(
+            key: const ValueKey('settings-interface-blur'),
+            icon: Icons.blur_on_rounded,
+            title: appText(
+              context,
+              english: 'Interface blur',
+              arabic: 'تمويه الواجهة',
             ),
-          ),
-          Consumer(
-            builder: (context, rowRef, _) => SettingsToggleTile(
-              key: const ValueKey('settings-card-flight-animations'),
-              icon: Icons.animation_rounded,
-              title: appText(
-                context,
-                english: 'Card opening and closing animations',
-                arabic: 'حركة فتح وإغلاق البطاقات',
-              ),
-              value: rowRef.watch(cardFlightAnimationsProvider),
-              onChanged: (enabled) => rowRef
-                  .read(cardFlightAnimationsProvider.notifier)
-                  .setEnabled(enabled),
+            subtitle: appText(
+              context,
+              english: 'Blur the bars and dim the header',
+              arabic: 'تمويه الشريطين وتعتيم أعلى الصفحة',
             ),
+            value: rowRef.watch(interfaceBlurProvider),
+            onChanged: (enabled) => rowRef
+                .read(interfaceBlurProvider.notifier)
+                .setEnabled(enabled),
           ),
-        ],
-      );
+        ),
+        Consumer(
+          builder: (context, rowRef, _) => SettingsToggleTile(
+            key: const ValueKey('settings-card-flight-animations'),
+            icon: Icons.animation_rounded,
+            title: appText(
+              context,
+              english: 'Card opening and closing animations',
+              arabic: 'حركة فتح وإغلاق البطاقات',
+            ),
+            value: rowRef.watch(cardFlightAnimationsProvider),
+            onChanged: (enabled) => rowRef
+                .read(cardFlightAnimationsProvider.notifier)
+                .setEnabled(enabled),
+          ),
+        ),
+      ];
     }
 
-    SettingsGroup sources() {
+    List<Widget> sources() {
       final settings = sectionRef.watch(
         generalSettingsProvider.select(
           (s) => (
@@ -491,155 +531,152 @@ class _SettingsSectionView extends ConsumerWidget {
       final activeCatalog = sectionRef.watch(activeProviderProvider);
       final usesNativeHome = originalHomeSource(activeCatalog) != null;
       final installedProviders = sectionRef.watch(extensionManagerProvider);
-      return SettingsGroup(
-        title: title,
-        children: [
+      return [
+        SettingsTile(
+          key: const ValueKey('settings-active-anime-provider'),
+          icon: Icons.video_library_outlined,
+          title: appText(
+            context,
+            english: 'Active anime provider',
+            arabic: 'مصدر الأنمي النشط',
+          ),
+          subtitleIsDescription: true,
+          subtitle:
+              activeCatalog != null &&
+                  activeCatalog is! AnimeWitcherNativeProvider
+              ? appText(
+                  context,
+                  english: 'Manga stays on AnimeWitcher',
+                  arabic: 'مصدر المانجا دائمًا AnimeWitcher',
+                )
+              : installedProviders.length <= 1
+              ? activeCatalog?.name ?? 'AnimeWitcher'
+              : null,
+          trailing: installedProviders.length > 1
+              ? const SizedBox.shrink()
+              : null,
+          below: installedProviders.length > 1
+              ? SettingsChoices<AnimeWitcherProvider>(
+                  values: installedProviders,
+                  selected: activeCatalog ?? installedProviders.first,
+                  label: (p) => p.name,
+                  onSelected: (p) =>
+                      ref.read(activeProviderProvider.notifier).set(p),
+                )
+              : null,
+          onTap: installedProviders.length <= 1
+              ? null
+              : () async {
+                  final currentIndex = installedProviders.indexWhere(
+                    (p) => p.packageName == activeCatalog?.packageName,
+                  );
+                  final next =
+                      installedProviders[(currentIndex + 1) %
+                          installedProviders.length];
+                  await ref.read(activeProviderProvider.notifier).set(next);
+                },
+        ),
+        ...installedProviders
+            .where(
+              (source) =>
+                  !usesNativeHome &&
+                  source.supportedTypes.contains(ProviderType.anime),
+            )
+            .map((source) {
+              final id = source.packageName;
+              final active = id == activeCatalog?.packageName;
+              Future<void> toggle(bool value) => ref
+                  .read(latestEpisodesSettingsProvider.notifier)
+                  .setEnabled(id, value);
+              return Consumer(
+                builder: (context, rowRef, _) {
+                  final enabled =
+                      active ||
+                      rowRef.watch(
+                        latestEpisodesSettingsProvider.select(
+                          (enabledIds) => enabledIds.contains(id),
+                        ),
+                      );
+                  return SettingsToggleTile(
+                    key: ValueKey('settings-latest-episodes-$id'),
+                    icon: Icons.new_releases_outlined,
+                    title: appText(
+                      context,
+                      english: 'Latest episodes (${source.name})',
+                      arabic: 'أحدث الحلقات (${source.name})',
+                    ),
+                    subtitle: active
+                        ? appText(
+                            context,
+                            english: 'Active provider',
+                            arabic: 'المصدر النشط',
+                          )
+                        : null,
+                    value: enabled,
+                    onChanged: active ? null : toggle,
+                  );
+                },
+              );
+            }),
+        SettingsToggleTile(
+          key: const ValueKey<String>('settings-auto-source-selection'),
+          icon: Icons.auto_awesome_rounded,
+          title: appText(
+            context,
+            english: 'Automatic server selection',
+            arabic: 'الاختيار التلقائي للسيرفر',
+          ),
+          subtitle: appText(
+            context,
+            english:
+                'For playback and downloads: quality first, then server.',
+            arabic: 'للمشاهدة والتنزيل: الجودة أولًا ثم السيرفر.',
+          ),
+          value: settings.autoSelectStreamSource,
+          onChanged: (value) => ref
+              .read(generalSettingsProvider.notifier)
+              .setAutoSelectStreamSource(value),
+        ),
+        if (settings.autoSelectStreamSource) ...[
           SettingsTile(
-            key: const ValueKey('settings-active-anime-provider'),
-            icon: Icons.video_library_outlined,
+            key: const ValueKey<String>('settings-quality-priority'),
+            icon: Icons.high_quality_rounded,
             title: appText(
               context,
-              english: 'Active anime provider',
-              arabic: 'مصدر الأنمي النشط',
+              english: 'Quality priority',
+              arabic: 'أولوية الجودة',
             ),
             subtitleIsDescription: true,
-            subtitle:
-                activeCatalog != null &&
-                    activeCatalog is! AnimeWitcherNativeProvider
-                ? appText(
-                    context,
-                    english: 'Manga stays on AnimeWitcher',
-                    arabic: 'مصدر المانجا دائمًا AnimeWitcher',
-                  )
-                : installedProviders.length <= 1
-                ? activeCatalog?.name ?? 'AnimeWitcher'
-                : null,
-            trailing: installedProviders.length > 1
-                ? const SizedBox.shrink()
-                : null,
-            below: installedProviders.length > 1
-                ? SettingsChoices<AnimeWitcherProvider>(
-                    values: installedProviders,
-                    selected: activeCatalog ?? installedProviders.first,
-                    label: (p) => p.name,
-                    onSelected: (p) =>
-                        ref.read(activeProviderProvider.notifier).set(p),
-                  )
-                : null,
-            onTap: installedProviders.length <= 1
-                ? null
-                : () async {
-                    final currentIndex = installedProviders.indexWhere(
-                      (p) => p.packageName == activeCatalog?.packageName,
-                    );
-                    final next =
-                        installedProviders[(currentIndex + 1) %
-                            installedProviders.length];
-                    await ref.read(activeProviderProvider.notifier).set(next);
-                  },
+            subtitle: summary(qualities),
+            displaySubtitle: display(qualities),
+            onTap: () => showStreamQualityPriorityDialog(
+              routeContext,
+              ref,
+              settings.streamQualityPriority,
+            ),
           ),
-          ...installedProviders
-              .where(
-                (source) =>
-                    !usesNativeHome &&
-                    source.supportedTypes.contains(ProviderType.anime),
-              )
-              .map((source) {
-                final id = source.packageName;
-                final active = id == activeCatalog?.packageName;
-                Future<void> toggle(bool value) => ref
-                    .read(latestEpisodesSettingsProvider.notifier)
-                    .setEnabled(id, value);
-                return Consumer(
-                  builder: (context, rowRef, _) {
-                    final enabled =
-                        active ||
-                        rowRef.watch(
-                          latestEpisodesSettingsProvider.select(
-                            (enabledIds) => enabledIds.contains(id),
-                          ),
-                        );
-                    return SettingsToggleTile(
-                      key: ValueKey('settings-latest-episodes-$id'),
-                      icon: Icons.new_releases_outlined,
-                      title: appText(
-                        context,
-                        english: 'Latest episodes (${source.name})',
-                        arabic: 'أحدث الحلقات (${source.name})',
-                      ),
-                      subtitle: active
-                          ? appText(
-                              context,
-                              english: 'Active provider',
-                              arabic: 'المصدر النشط',
-                            )
-                          : null,
-                      value: enabled,
-                      onChanged: active ? null : toggle,
-                    );
-                  },
-                );
-              }),
-          SettingsToggleTile(
-            key: const ValueKey<String>('settings-auto-source-selection'),
-            icon: Icons.auto_awesome_rounded,
+          SettingsTile(
+            key: const ValueKey<String>('settings-server-priority'),
+            icon: Icons.dns_rounded,
             title: appText(
               context,
-              english: 'Automatic server selection',
-              arabic: 'الاختيار التلقائي للسيرفر',
+              english: 'Server priority',
+              arabic: 'أولوية السيرفرات',
             ),
-            subtitle: appText(
-              context,
-              english:
-                  'For playback and downloads: quality first, then server.',
-              arabic: 'للمشاهدة والتنزيل: الجودة أولًا ثم السيرفر.',
+            subtitleIsDescription: true,
+            subtitle: summary(settings.streamServerPriority),
+            displaySubtitle: display(settings.streamServerPriority),
+            onTap: () => showStreamServerPriorityDialog(
+              routeContext,
+              ref,
+              settings.streamServerPriority,
             ),
-            value: settings.autoSelectStreamSource,
-            onChanged: (value) => ref
-                .read(generalSettingsProvider.notifier)
-                .setAutoSelectStreamSource(value),
           ),
-          if (settings.autoSelectStreamSource) ...[
-            SettingsTile(
-              key: const ValueKey<String>('settings-quality-priority'),
-              icon: Icons.high_quality_rounded,
-              title: appText(
-                context,
-                english: 'Quality priority',
-                arabic: 'أولوية الجودة',
-              ),
-              subtitleIsDescription: true,
-              subtitle: summary(qualities),
-              displaySubtitle: display(qualities),
-              onTap: () => showStreamQualityPriorityDialog(
-                routeContext,
-                ref,
-                settings.streamQualityPriority,
-              ),
-            ),
-            SettingsTile(
-              key: const ValueKey<String>('settings-server-priority'),
-              icon: Icons.dns_rounded,
-              title: appText(
-                context,
-                english: 'Server priority',
-                arabic: 'أولوية السيرفرات',
-              ),
-              subtitleIsDescription: true,
-              subtitle: summary(settings.streamServerPriority),
-              displaySubtitle: display(settings.streamServerPriority),
-              onTap: () => showStreamServerPriorityDialog(
-                routeContext,
-                ref,
-                settings.streamServerPriority,
-              ),
-            ),
-          ],
         ],
-      );
+      ];
     }
 
-    SettingsGroup home() {
+    List<Widget> home() {
       final settings = sectionRef.watch(
         generalSettingsProvider.select(
           (s) => (
@@ -654,102 +691,99 @@ class _SettingsSectionView extends ConsumerWidget {
           (catalog) => originalHomeSource(catalog) != null,
         ),
       );
-      return SettingsGroup(
-        title: title,
-        children: [
-          SettingsTile(
-            icon: Icons.home_rounded,
-            title: l10n.defaultHomeScreen,
-            subtitle: getHomeScreenLabel(settings.defaultHomeScreen, l10n),
-            onTap: () => showDefaultHomeScreenDialog(
-              routeContext,
-              ref,
-              settings.defaultHomeScreen,
-            ),
+      return [
+        SettingsTile(
+          icon: Icons.home_rounded,
+          title: l10n.defaultHomeScreen,
+          subtitle: getHomeScreenLabel(settings.defaultHomeScreen, l10n),
+          onTap: () => showDefaultHomeScreenDialog(
+            routeContext,
+            ref,
+            settings.defaultHomeScreen,
           ),
-          SettingsToggleTile(
-            key: const ValueKey<String>('settings-manga-tab'),
-            icon: Icons.menu_book_rounded,
+        ),
+        SettingsToggleTile(
+          key: const ValueKey<String>('settings-manga-tab'),
+          icon: Icons.menu_book_rounded,
+          title: appText(
+            context,
+            english: 'Separate manga tab',
+            arabic: 'قسم المانجا منفصل',
+          ),
+          subtitle: usesNativeHome
+              ? null
+              : appText(
+                  context,
+                  english: 'In the navigation bar instead of Home',
+                  arabic: 'في شريط المهام بدلًا من الرئيسية',
+                ),
+          value: !settings.hiddenTaskbarItems.contains(
+            TaskbarDestination.manga.id,
+          ),
+          onChanged: (show) =>
+              ref.read(generalSettingsProvider.notifier).setMangaTab(show),
+        ),
+        SettingsTile(
+          icon: Icons.dashboard_customize_rounded,
+          title: appText(
+            context,
+            english: 'Customize navigation',
+            arabic: 'تخصيص شريط المهام',
+          ),
+          subtitleIsDescription: true,
+          subtitle: appText(
+            context,
+            english: 'Reorder or hide tabs',
+            arabic: 'ترتيب التبويبات أو إخفاؤها',
+          ),
+          onTap: () => showTaskbarCustomizationDialog(
+            routeContext,
+            ref,
+            settings.taskbarOrder,
+            settings.hiddenTaskbarItems,
+          ),
+          isLast: !usesNativeHome && !appLayoutsAvailable(context),
+        ),
+        if (usesNativeHome)
+          SettingsTile(
+            key: const ValueKey<String>('settings-customize-home'),
+            icon: Icons.view_stream_rounded,
             title: appText(
               context,
-              english: 'Separate manga tab',
-              arabic: 'قسم المانجا منفصل',
+              english: 'Customize Home',
+              arabic: 'تخصيص الصفحة الرئيسية',
             ),
-            subtitle: usesNativeHome
-                ? null
-                : appText(
-                    context,
-                    english: 'In the navigation bar instead of Home',
-                    arabic: 'في شريط المهام بدلًا من الرئيسية',
-                  ),
-            value: !settings.hiddenTaskbarItems.contains(
-              TaskbarDestination.manga.id,
-            ),
-            onChanged: (show) =>
-                ref.read(generalSettingsProvider.notifier).setMangaTab(show),
-          ),
-          SettingsTile(
-            icon: Icons.dashboard_customize_rounded,
-            title: appText(
-              context,
-              english: 'Customize navigation',
-              arabic: 'تخصيص شريط المهام',
-            ),
-            subtitleIsDescription: true,
             subtitle: appText(
               context,
-              english: 'Reorder or hide tabs',
-              arabic: 'ترتيب التبويبات أو إخفاؤها',
+              english: 'Reorder or hide sections',
+              arabic: 'ترتيب الأقسام أو إخفاؤها',
             ),
-            onTap: () => showTaskbarCustomizationDialog(
+            subtitleIsDescription: true,
+            onTap: () => showHomeSectionCustomizationDialog(
               routeContext,
-              ref,
-              settings.taskbarOrder,
-              settings.hiddenTaskbarItems,
+              ref.read(homeSectionDescriptorsProvider),
             ),
-            isLast: !usesNativeHome && !appLayoutsAvailable(context),
+            isLast: !appLayoutsAvailable(context),
           ),
-          if (usesNativeHome)
-            SettingsTile(
-              key: const ValueKey<String>('settings-customize-home'),
-              icon: Icons.view_stream_rounded,
-              title: appText(
-                context,
-                english: 'Customize Home',
-                arabic: 'تخصيص الصفحة الرئيسية',
-              ),
-              subtitle: appText(
-                context,
-                english: 'Reorder or hide sections',
-                arabic: 'ترتيب الأقسام أو إخفاؤها',
-              ),
-              subtitleIsDescription: true,
-              onTap: () => showHomeSectionCustomizationDialog(
-                routeContext,
-                ref.read(homeSectionDescriptorsProvider),
-              ),
-              isLast: !appLayoutsAvailable(context),
+        if (appLayoutsAvailable(context))
+          SettingsTile(
+            icon: Icons.view_quilt_rounded,
+            title: appText(
+              context,
+              english: 'App layout',
+              arabic: 'شكل التطبيق',
             ),
-          if (appLayoutsAvailable(context))
-            SettingsTile(
-              icon: Icons.view_quilt_rounded,
-              title: appText(
-                context,
-                english: 'App layout',
-                arabic: 'شكل التطبيق',
-              ),
-              subtitle:
-                  (sectionRef.watch(appLayoutStyleProvider) ??
-                          AppLayoutStyle.dock)
-                      .label(),
-              onTap: () => showAppLayoutPicker(routeContext, ref),
-              isLast: true,
-            ),
-        ],
-      );
+            subtitle:
+                (sectionRef.watch(appLayoutStyleProvider) ??
+                        AppLayoutStyle.dock)
+                    .label(english: appUsesEnglish(context)),
+            onTap: () => showAppLayoutPicker(routeContext, ref),
+            isLast: true,
+          ),
+      ];
     }
 
-    SettingsGroup player() {
+    List<Widget> player() {
       final stored = sectionRef.watch(playerSettingsProvider);
       final playerSettings = stored.value;
       if (playerSettings == null) {
@@ -778,270 +812,261 @@ class _SettingsSectionView extends ConsumerWidget {
                   ),
           ),
         );
-        return SettingsGroup(
-          title: title,
-          children: [
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 12),
-              child: unavailable
-                  ? Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        status,
-                        const SizedBox(height: LayoutConstants.spacingSm),
-                        Align(
-                          alignment: AlignmentDirectional.centerStart,
-                          child: FilledButton(
-                            // Material shrinks horizontal padding at large
-                            // text settings. Keep the Arabic descenders
-                            // away from the corner of the rounded button.
-                            style: FilledButton.styleFrom(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: LayoutConstants.spacingLg,
-                                vertical: LayoutConstants.spacingXs,
-                              ),
-                            ),
-                            onPressed: () {
-                              if (!context.mounted ||
-                                  ModalRoute.isCurrentOf(context) == false ||
-                                  !canRetry(
-                                    sectionRef.read(playerSettingsProvider),
-                                  )) {
-                                return;
-                              }
-                              sectionRef.invalidate(playerSettingsProvider);
-                            },
-                            child: Text(
-                              l10n.retry,
-                              textAlign: TextAlign.center,
+        return [
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 12),
+            child: unavailable
+                ? Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      status,
+                      const SizedBox(height: LayoutConstants.spacingSm),
+                      Align(
+                        alignment: AlignmentDirectional.centerStart,
+                        child: FilledButton(
+                          // Material shrinks horizontal padding at large
+                          // text settings. Keep the Arabic descenders
+                          // away from the corner of the rounded button.
+                          style: FilledButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: LayoutConstants.spacingLg,
+                              vertical: LayoutConstants.spacingXs,
                             ),
                           ),
+                          onPressed: () {
+                            if (!context.mounted ||
+                                ModalRoute.isCurrentOf(context) == false ||
+                                !canRetry(
+                                  sectionRef.read(playerSettingsProvider),
+                                )) {
+                              return;
+                            }
+                            sectionRef.invalidate(playerSettingsProvider);
+                          },
+                          child: Text(
+                            l10n.retry,
+                            textAlign: TextAlign.center,
+                          ),
                         ),
-                      ],
-                    )
-                  : status,
-            ),
-          ],
-        );
+                      ),
+                    ],
+                  )
+                : status,
+          ),
+        ];
       }
-      return SettingsGroup(
-        title: title,
-        children: [
-          SettingsHeading(
-            appText(
-              context,
-              english: 'Playback and controls',
-              arabic: 'التشغيل والتحكم',
-            ),
+      return [
+        SettingsHeading(
+          appText(
+            context,
+            english: 'Playback and controls',
+            arabic: 'التشغيل والتحكم',
           ),
-          SettingsTile(
-            icon: Icons.smart_display_rounded,
-            title: l10n.defaultPlayer,
-            subtitle: getPlayerDisplayName(
-              playerSettings.preferredPlayer,
-              l10n,
-            ),
-            onTap: () => showDefaultPlayerDialog(
-              routeContext,
-              ref,
-              playerSettings.preferredPlayer,
-            ),
+        ),
+        SettingsTile(
+          icon: Icons.smart_display_rounded,
+          title: l10n.defaultPlayer,
+          subtitle: getPlayerDisplayName(
+            playerSettings.preferredPlayer,
+            l10n,
           ),
-          SettingsTile(
-            icon: Icons.av_timer_rounded,
-            title: l10n.seekDuration,
-            subtitle: formatSeekDuration(playerSettings.seekDuration, l10n),
-            onTap: () => showDurationDialog(
-              routeContext,
-              ref,
-              playerSettings.seekDuration,
-            ),
+          onTap: () => showDefaultPlayerDialog(
+            routeContext,
+            ref,
+            playerSettings.preferredPlayer,
           ),
-          SettingsTile(
-            icon: Icons.tune_rounded,
-            title: l10n.playerControls,
-            subtitle: l10n.playerControlsSubtitle,
-            subtitleIsDescription: true,
-            onTap: () => showPlayerControlsDialog(routeContext, ref),
+        ),
+        SettingsTile(
+          icon: Icons.av_timer_rounded,
+          title: l10n.seekDuration,
+          subtitle: formatSeekDuration(playerSettings.seekDuration, l10n),
+          onTap: () => showDurationDialog(
+            routeContext,
+            ref,
+            playerSettings.seekDuration,
           ),
-          SettingsToggleTile(
-            key: const ValueKey('settings-prefetch'),
-            icon: Icons.bolt_rounded,
-            title: appText(
-              context,
-              english: 'Prepare the next episode',
-              arabic: 'تحضير الحلقة التالية',
-            ),
-            subtitle: appText(
-              context,
-              english: 'Load its sources while the current episode plays',
-              arabic: 'جلب مصادرها أثناء مشاهدة الحلقة الحالية',
-            ),
-            value: playerSettings.prefetchNextEpisode,
-            onChanged: (val) => ref
-                .read(playerSettingsProvider.notifier)
-                .setPrefetchNextEpisode(val),
+        ),
+        SettingsTile(
+          icon: Icons.tune_rounded,
+          title: l10n.playerControls,
+          subtitle: l10n.playerControlsSubtitle,
+          subtitleIsDescription: true,
+          onTap: () => showPlayerControlsDialog(routeContext, ref),
+        ),
+        SettingsToggleTile(
+          key: const ValueKey('settings-prefetch'),
+          icon: Icons.bolt_rounded,
+          title: appText(
+            context,
+            english: 'Prepare the next episode',
+            arabic: 'تحضير الحلقة التالية',
           ),
+          subtitle: appText(
+            context,
+            english: 'Load its sources while the current episode plays',
+            arabic: 'جلب مصادرها أثناء مشاهدة الحلقة الحالية',
+          ),
+          value: playerSettings.prefetchNextEpisode,
+          onChanged: (val) => ref
+              .read(playerSettingsProvider.notifier)
+              .setPrefetchNextEpisode(val),
+        ),
 
-          SettingsHeading(
-            appText(
-              context,
-              english: 'Video and performance',
-              arabic: 'الصورة والأداء',
-            ),
+        SettingsHeading(
+          appText(
+            context,
+            english: 'Video and performance',
+            arabic: 'الصورة والأداء',
           ),
-          SettingsTile(
-            icon: Icons.aspect_ratio_rounded,
-            title: l10n.defaultResizeMode,
-            subtitle: getResizeModeLabel(
-              playerSettings.defaultResizeMode,
-              l10n,
-            ),
-            onTap: () => showResizeDialog(
-              routeContext,
-              ref,
-              playerSettings.defaultResizeMode,
-            ),
+        ),
+        SettingsTile(
+          icon: Icons.aspect_ratio_rounded,
+          title: l10n.defaultResizeMode,
+          subtitle: getResizeModeLabel(
+            playerSettings.defaultResizeMode,
+            l10n,
           ),
-          if (Platform.isWindows ||
-              Platform.isMacOS ||
-              Platform.isLinux ||
-              Platform.isAndroid ||
-              Platform.isIOS)
-            _Anime4kQuickSettings(settings: playerSettings),
-          SettingsToggleTile(
-            key: const ValueKey('settings-decoding'),
-            icon: Icons.high_quality_rounded,
-            title: l10n.hardwareDecoding,
-            subtitle: appText(
-              context,
-              english: 'Use the device’s video decoder',
-              arabic: 'استخدام معالج الفيديو في الجهاز',
-            ),
-            value: playerSettings.hardwareDecoding,
-            onChanged: (val) => ref
-                .read(playerSettingsProvider.notifier)
-                .setHardwareDecoding(val),
+          onTap: () => showResizeDialog(
+            routeContext,
+            ref,
+            playerSettings.defaultResizeMode,
           ),
-          SettingsTile(
-            icon: Icons.timer_outlined,
-            title: l10n.bufferDepth,
-            subtitle: formatReadahead(playerSettings.readaheadSeconds, l10n),
-            onTap: () => showReadaheadDialog(
-              routeContext,
-              ref,
-              playerSettings.readaheadSeconds,
-            ),
+        ),
+        if (Platform.isWindows ||
+            Platform.isMacOS ||
+            Platform.isLinux ||
+            Platform.isAndroid ||
+            Platform.isIOS)
+          _Anime4kQuickSettings(settings: playerSettings),
+        SettingsToggleTile(
+          key: const ValueKey('settings-decoding'),
+          icon: Icons.high_quality_rounded,
+          title: l10n.hardwareDecoding,
+          subtitle: appText(
+            context,
+            english: 'Use the device’s video decoder',
+            arabic: 'استخدام معالج الفيديو في الجهاز',
           ),
+          value: playerSettings.hardwareDecoding,
+          onChanged: (val) => ref
+              .read(playerSettingsProvider.notifier)
+              .setHardwareDecoding(val),
+        ),
+        SettingsTile(
+          icon: Icons.timer_outlined,
+          title: l10n.bufferDepth,
+          subtitle: formatReadahead(playerSettings.readaheadSeconds, l10n),
+          onTap: () => showReadaheadDialog(
+            routeContext,
+            ref,
+            playerSettings.readaheadSeconds,
+          ),
+        ),
 
-          SettingsHeading(
-            appText(context, english: 'Skipping', arabic: 'التخطي'),
+        SettingsHeading(
+          appText(context, english: 'Skipping', arabic: 'التخطي'),
+        ),
+        SettingsToggleTile(
+          key: const ValueKey('settings-skip-segments'),
+          icon: Icons.fast_forward_rounded,
+          title: appText(
+            context,
+            english: 'Skip intro and credits',
+            arabic: 'تخطي المقدمة والنهاية',
           ),
+          subtitle: appText(
+            context,
+            english: 'Show the skip button when timings are available',
+            arabic: 'إظهار زر التخطي عند توفّر التوقيت',
+          ),
+          value: playerSettings.skipSegmentsEnabled,
+          onChanged: (val) => ref
+              .read(playerSettingsProvider.notifier)
+              .setSkipSegmentsEnabled(val),
+        ),
+        // Only meaningful once the skip button itself is on.
+        if (playerSettings.skipSegmentsEnabled) ...[
           SettingsToggleTile(
-            key: const ValueKey('settings-skip-segments'),
-            icon: Icons.fast_forward_rounded,
+            key: const ValueKey('settings-skip-opening'),
+            icon: Icons.skip_next_rounded,
             title: appText(
               context,
-              english: 'Skip intro and credits',
-              arabic: 'تخطي المقدمة والنهاية',
+              english: 'Skip the opening automatically',
+              arabic: 'تخطي المقدمة تلقائيًا',
             ),
             subtitle: appText(
               context,
-              english: 'Show the skip button when timings are available',
-              arabic: 'إظهار زر التخطي عند توفّر التوقيت',
+              english: 'Includes recaps',
+              arabic: 'يشمل الملخص أيضًا',
             ),
-            value: playerSettings.skipSegmentsEnabled,
+            value: playerSettings.autoSkipIntro,
             onChanged: (val) => ref
                 .read(playerSettingsProvider.notifier)
-                .setSkipSegmentsEnabled(val),
+                .setAutoSkipIntro(val),
           ),
-          // Only meaningful once the skip button itself is on.
-          if (playerSettings.skipSegmentsEnabled) ...[
-            SettingsToggleTile(
-              key: const ValueKey('settings-skip-opening'),
-              icon: Icons.skip_next_rounded,
-              title: appText(
-                context,
-                english: 'Skip the opening automatically',
-                arabic: 'تخطي المقدمة تلقائيًا',
-              ),
-              subtitle: appText(
-                context,
-                english: 'Includes recaps',
-                arabic: 'يشمل الملخص أيضًا',
-              ),
-              value: playerSettings.autoSkipIntro,
-              onChanged: (val) => ref
-                  .read(playerSettingsProvider.notifier)
-                  .setAutoSkipIntro(val),
-            ),
-            SettingsToggleTile(
-              key: const ValueKey('settings-skip-closing'),
-              icon: Icons.playlist_play_rounded,
-              title: appText(
-                context,
-                english: 'Skip the credits automatically',
-                arabic: 'تخطي النهاية تلقائيًا',
-              ),
-              value: playerSettings.autoSkipCredits,
-              onChanged: (val) => ref
-                  .read(playerSettingsProvider.notifier)
-                  .setAutoSkipCredits(val),
-            ),
-          ],
-          SettingsTile(
-            icon: Icons.fast_forward_rounded,
+          SettingsToggleTile(
+            key: const ValueKey('settings-skip-closing'),
+            icon: Icons.playlist_play_rounded,
             title: appText(
               context,
-              english: 'Skip filler episodes',
-              arabic: 'تخطي حلقات الفلر',
+              english: 'Skip the credits automatically',
+              arabic: 'تخطي النهاية تلقائيًا',
             ),
-            subtitle: switch (playerSettings.fillerBehaviour) {
-              FillerBehaviour.skip => appText(
-                context,
-                english: 'Skipped',
-                arabic: 'يتم تخطيها',
-              ),
-              FillerBehaviour.note => appText(
-                context,
-                english: 'A note with a skip button',
-                arabic: 'تنبيه مع زر تخطي',
-              ),
-              FillerBehaviour.off => appText(
-                context,
-                english: 'Played like any other',
-                arabic: 'تشغيلها كغيرها',
-              ),
-            },
-            onTap: () => showFillerBehaviourDialog(routeContext, ref),
+            value: playerSettings.autoSkipCredits,
+            onChanged: (val) => ref
+                .read(playerSettingsProvider.notifier)
+                .setAutoSkipCredits(val),
           ),
         ],
-      );
+        SettingsTile(
+          icon: Icons.fast_forward_rounded,
+          title: appText(
+            context,
+            english: 'Skip filler episodes',
+            arabic: 'تخطي حلقات الفلر',
+          ),
+          subtitle: switch (playerSettings.fillerBehaviour) {
+            FillerBehaviour.skip => appText(
+              context,
+              english: 'Skipped',
+              arabic: 'يتم تخطيها',
+            ),
+            FillerBehaviour.note => appText(
+              context,
+              english: 'A note with a skip button',
+              arabic: 'تنبيه مع زر تخطي',
+            ),
+            FillerBehaviour.off => appText(
+              context,
+              english: 'Played like any other',
+              arabic: 'تشغيلها كغيرها',
+            ),
+          },
+          onTap: () => showFillerBehaviourDialog(routeContext, ref),
+        ),
+      ];
     }
 
     // On wide screens the reader options are shown directly in More.
     // The phone index opens the reader's own route instead.
-    SettingsGroup reader() {
+    List<Widget> reader() {
       final colors = Theme.of(context).colorScheme;
-      return SettingsGroup(
-        title: title,
-        children: [
-          // A Material rather than a coloured box, so the rows' ink shows.
-          Material(
-            key: const ValueKey<String>('settings-reader-inline'),
-            color: settingsTileColor(colors),
-            borderRadius: BorderRadius.circular(14),
-            clipBehavior: Clip.antiAlias,
-            child: const Padding(
-              padding: EdgeInsets.only(bottom: 8),
-              child: MangaReaderSettingsOptions(showReset: true),
-            ),
+      return [
+        // A Material rather than a coloured box, so the rows' ink shows.
+        Material(
+          key: const ValueKey<String>('settings-reader-inline'),
+          color: settingsTileColor(colors),
+          borderRadius: BorderRadius.circular(14),
+          clipBehavior: Clip.antiAlias,
+          child: const Padding(
+            padding: EdgeInsets.only(bottom: 8),
+            child: MangaReaderSettingsOptions(showReset: true),
           ),
-        ],
-      );
+        ),
+      ];
     }
 
-    SettingsGroup downloads() {
+    List<Widget> downloads() {
       final english = appUsesEnglish(context);
       final settings = sectionRef.watch(
         generalSettingsProvider.select(
@@ -1052,184 +1077,172 @@ class _SettingsSectionView extends ConsumerWidget {
           ),
         ),
       );
-      return SettingsGroup(
-        title: title,
-        children: [
-          SettingsTile(
-            icon: Icons.low_priority_rounded,
-            title: downloadConcurrencyTitle(english: english),
-            subtitle: downloadConcurrencySubtitle(settings.concurrency),
-            onTap: () => showDownloadConcurrencyDialog(
-              routeContext,
-              ref,
-              settings.concurrency,
-            ),
+      return [
+        SettingsTile(
+          icon: Icons.low_priority_rounded,
+          title: downloadConcurrencyTitle(english: english),
+          subtitle: downloadConcurrencySubtitle(settings.concurrency),
+          onTap: () => showDownloadConcurrencyDialog(
+            routeContext,
+            ref,
+            settings.concurrency,
           ),
-          SettingsTile(
-            icon: Icons.call_split_rounded,
-            title: downloadPartsTitle(english: english),
-            subtitle: downloadPartsSubtitle(settings.parts, english: english),
-            onTap: () =>
-                showDownloadPartsDialog(routeContext, ref, settings.parts),
+        ),
+        SettingsTile(
+          icon: Icons.call_split_rounded,
+          title: downloadPartsTitle(english: english),
+          subtitle: downloadPartsSubtitle(settings.parts, english: english),
+          onTap: () =>
+              showDownloadPartsDialog(routeContext, ref, settings.parts),
+        ),
+        SettingsTile(
+          icon: Icons.notifications_rounded,
+          title: downloadNotificationsTitle(english: english),
+          subtitle: downloadNotificationsSubtitle(
+            settings.notifications,
+            english: english,
           ),
-          SettingsTile(
-            icon: Icons.notifications_rounded,
-            title: downloadNotificationsTitle(english: english),
-            subtitle: downloadNotificationsSubtitle(
-              settings.notifications,
-              english: english,
-            ),
-            onTap: () => showDownloadNotificationsDialog(routeContext, ref),
-            isLast: true,
-          ),
-        ],
-      );
+          onTap: () => showDownloadNotificationsDialog(routeContext, ref),
+          isLast: true,
+        ),
+      ];
     }
 
-    SettingsGroup images() {
+    List<Widget> images() {
       final animeDataSettings = sectionRef.watch(
         animeDataSourceSettingsProvider,
       );
-      return SettingsGroup(
-        title: title,
-        children: [
-          SettingsToggleTile(
-            icon: Icons.image_rounded,
-            title: appText(
-              context,
-              english: 'Episode images',
-              arabic: 'صور الحلقات',
-            ),
-            subtitle: appText(
-              context,
-              english: 'Use episode images from AniZip',
-              arabic: 'استخدام صور الحلقات من AniZip',
-            ),
-            value: animeDataSettings.episodeImagesFromAniZip,
-            onChanged: (value) => ref
-                .read(animeDataSourceSettingsProvider.notifier)
-                .setEpisodeImagesFromAniZip(value),
+      return [
+        SettingsToggleTile(
+          icon: Icons.image_rounded,
+          title: appText(
+            context,
+            english: 'Episode images',
+            arabic: 'صور الحلقات',
           ),
-          SettingsToggleTile(
-            icon: Icons.hd_rounded,
-            title: appText(
-              context,
-              english: 'High quality posters',
-              arabic: 'بوسترات بجودة عالية',
-            ),
-            subtitle: appText(
-              context,
-              english: 'Uses more memory',
-              arabic: 'تستهلك ذاكرة أكثر',
-            ),
-            value: animeDataSettings.highQualityPosters,
-            onChanged: (value) => ref
-                .read(animeDataSourceSettingsProvider.notifier)
-                .setHighQualityPosters(value),
+          subtitle: appText(
+            context,
+            english: 'Use episode images from AniZip',
+            arabic: 'استخدام صور الحلقات من AniZip',
           ),
-          SettingsToggleTile(
-            icon: Icons.image_search_rounded,
-            title: appText(
-              context,
-              english: 'Find posters elsewhere',
-              arabic: 'البحث عن البوسترات من مصدر آخر',
-            ),
-            subtitle: appText(
-              context,
-              english: 'Look on AniList if posters don’t load',
-              arabic: 'البحث في AniList إذا لم تظهر البوسترات',
-            ),
-            value: animeDataSettings.artworkFallback,
-            onChanged: (value) => ref
-                .read(animeDataSourceSettingsProvider.notifier)
-                .setArtworkFallback(value),
-            isLast: true,
+          value: animeDataSettings.episodeImagesFromAniZip,
+          onChanged: (value) => ref
+              .read(animeDataSourceSettingsProvider.notifier)
+              .setEpisodeImagesFromAniZip(value),
+        ),
+        SettingsToggleTile(
+          icon: Icons.hd_rounded,
+          title: appText(
+            context,
+            english: 'High quality posters',
+            arabic: 'بوسترات بجودة عالية',
           ),
-        ],
-      );
+          subtitle: appText(
+            context,
+            english: 'Uses more memory',
+            arabic: 'تستهلك ذاكرة أكثر',
+          ),
+          value: animeDataSettings.highQualityPosters,
+          onChanged: (value) => ref
+              .read(animeDataSourceSettingsProvider.notifier)
+              .setHighQualityPosters(value),
+        ),
+        SettingsToggleTile(
+          icon: Icons.image_search_rounded,
+          title: appText(
+            context,
+            english: 'Find posters elsewhere',
+            arabic: 'البحث عن البوسترات من مصدر آخر',
+          ),
+          subtitle: appText(
+            context,
+            english: 'Look on AniList if posters don’t load',
+            arabic: 'البحث في AniList إذا لم تظهر البوسترات',
+          ),
+          value: animeDataSettings.artworkFallback,
+          onChanged: (value) => ref
+              .read(animeDataSourceSettingsProvider.notifier)
+              .setArtworkFallback(value),
+          isLast: true,
+        ),
+      ];
     }
 
-    SettingsGroup appData() {
-      return SettingsGroup(
-        title: title,
-        children: [
-          if (!kIsWeb)
-            _ClearCacheTile(onTap: () => showClearCacheDialog(routeContext)),
-          _FactoryResetTile(routeContext: routeContext),
-        ],
-      );
+    List<Widget> appData() {
+      return [
+        if (!kIsWeb)
+          _ClearCacheTile(onTap: () => showClearCacheDialog(routeContext)),
+        _FactoryResetTile(routeContext: routeContext),
+      ];
     }
 
-    SettingsGroup about() {
+    List<Widget> about() {
       final versionAsync = sectionRef.watch(appVersionProvider);
-      return SettingsGroup(
-        title: title,
-        children: [
-          _AboutExternalLinkTile(
-            icon: Icons.language_rounded,
-            title: appText(
-              context,
-              english: 'AnimeWitcher Website',
-              arabic: 'موقع AnimeWitcher',
-            ),
-            destination: 'animewitcher.com',
-            uri: Uri.parse("https://www.animewitcher.com"),
+      return [
+        _AboutExternalLinkTile(
+          icon: Icons.language_rounded,
+          title: appText(
+            context,
+            english: 'AnimeWitcher Website',
+            arabic: 'موقع AnimeWitcher',
           ),
-          _AboutExternalLinkTile(
-            icon: Icons.support_agent_rounded,
-            title: appText(
-              context,
-              english: 'Technical Support',
-              arabic: 'الدعم الفني',
-            ),
-            destination: 't.me/animewitcher_support',
-            uri: Uri.parse("https://t.me/animewitcher_support"),
+          destination: 'animewitcher.com',
+          uri: Uri.parse("https://www.animewitcher.com"),
+        ),
+        _AboutExternalLinkTile(
+          icon: Icons.support_agent_rounded,
+          title: appText(
+            context,
+            english: 'Technical Support',
+            arabic: 'الدعم الفني',
           ),
-          _AboutExternalLinkTile(
-            icon: Icons.email_outlined,
-            title: appText(
-              context,
-              english: 'Email Support',
-              arabic: 'التواصل عبر البريد',
-            ),
-            destination: 'animewitcher1@gmail.com',
-            uri: Uri.parse(
-              "mailto:animewitcher1@gmail.com?subject=${Uri.encodeComponent('AnimeWitcher Support')}",
-            ),
+          destination: 't.me/animewitcher_support',
+          uri: Uri.parse("https://t.me/animewitcher_support"),
+        ),
+        _AboutExternalLinkTile(
+          icon: Icons.email_outlined,
+          title: appText(
+            context,
+            english: 'Email Support',
+            arabic: 'التواصل عبر البريد',
           ),
-          _AboutExternalLinkTile(
-            icon: Icons.send_rounded,
-            title: appText(
-              context,
-              english: 'Telegram Channel',
-              arabic: 'قناة التلجرام',
-            ),
-            destination: 't.me/AnimeWitcherUpdates',
-            uri: Uri.parse("https://t.me/AnimeWitcherUpdates"),
+          destination: 'animewitcher1@gmail.com',
+          uri: Uri.parse(
+            "mailto:animewitcher1@gmail.com?subject=${Uri.encodeComponent('AnimeWitcher Support')}",
           ),
-          SettingsTile(
-            key: const ValueKey('component-licenses-settings'),
-            icon: Icons.description_outlined,
-            title: l10n.componentLicenses,
-            subtitle: 'Anime4K',
-            onTap: () => showComponentLicenses(routeContext),
+        ),
+        _AboutExternalLinkTile(
+          icon: Icons.send_rounded,
+          title: appText(
+            context,
+            english: 'Telegram Channel',
+            arabic: 'قناة التلجرام',
           ),
-          versionAsync.when<Widget>(
-            data: (value) => _AboutVersionTile(
-              key: ValueKey<String>(value),
-              title: l10n.version,
-              version: value,
-            ),
-            loading: () =>
-                _AboutVersionTile(title: l10n.version, hint: l10n.loading),
-            error: (_, _) =>
-                _AboutVersionTile(title: l10n.version, hint: l10n.unknown),
+          destination: 't.me/AnimeWitcherUpdates',
+          uri: Uri.parse("https://t.me/AnimeWitcherUpdates"),
+        ),
+        SettingsTile(
+          key: const ValueKey('component-licenses-settings'),
+          icon: Icons.description_outlined,
+          title: l10n.componentLicenses,
+          subtitle: 'Anime4K',
+          onTap: () => showComponentLicenses(routeContext),
+        ),
+        versionAsync.when<Widget>(
+          data: (value) => _AboutVersionTile(
+            key: ValueKey<String>(value),
+            title: l10n.version,
+            version: value,
           ),
-        ],
-      );
+          loading: () =>
+              _AboutVersionTile(title: l10n.version, hint: l10n.loading),
+          error: (_, _) =>
+              _AboutVersionTile(title: l10n.version, hint: l10n.unknown),
+        ),
+      ];
     }
 
-    return switch (section) {
+    final children = switch (section) {
       SettingsSection.appearance => appearance(),
       SettingsSection.home => home(),
       SettingsSection.sources => sources(),
@@ -1240,6 +1253,7 @@ class _SettingsSectionView extends ConsumerWidget {
       SettingsSection.appData => appData(),
       SettingsSection.about => about(),
     };
+    return SettingsGroup(title: title, children: children);
   }
 }
 
@@ -1653,5 +1667,91 @@ class _AboutVersionTileState extends State<_AboutVersionTile> {
               ],
             ),
           ),
+  );
+}
+
+class SettingsGroupPane extends ConsumerWidget {
+  const SettingsGroupPane({super.key, required this.section});
+
+  final SettingsSection section;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    // Settings rows are a label at one end and its value at the other. Left
+    // to fill a 1600-point pane they put the two on opposite sides of the
+    // desk, so they keep to the shared reading measure.
+    final list = ConstrainedBox(
+      constraints: const BoxConstraints(
+        maxWidth: LayoutConstants.contentMaxWidth,
+      ),
+      child: ListView(
+        padding: EdgeInsets.fromLTRB(
+          8,
+          16,
+          8,
+          MediaQuery.viewPaddingOf(context).bottom + 96,
+        ),
+        children: [SettingsScreen.buildSection(context, ref, section)],
+      ),
+    );
+
+    if (section != SettingsSection.home &&
+        section != SettingsSection.appearance) {
+      return Center(child: list);
+    }
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final showPreviews = constraints.maxWidth >= 900;
+        // Keep the list and its focused row mounted when a resize shows or
+        // hides the previews. Only the neighboring column is replaced.
+        return Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Expanded(
+              child: Align(
+                alignment: showPreviews
+                    ? Alignment.topCenter
+                    : Alignment.center,
+                child: list,
+              ),
+            ),
+            if (showPreviews)
+              SizedBox(
+                width: (constraints.maxWidth * 0.36).clamp(320.0, 520.0),
+                child: const Padding(
+                  padding: EdgeInsets.fromLTRB(16, 20, 24, 24),
+                  child: Align(
+                    alignment: Alignment.topCenter,
+                    child: SizedBox(height: 420, child: _HomeSettingsPreview()),
+                  ),
+                ),
+              ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+/// Only wide panes mount the Home preview, which observes its own settings.
+class _HomeSettingsPreview extends ConsumerWidget {
+  const _HomeSettingsPreview();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) => LivePreviewFrame(
+    followTheme: true,
+    caption: appText(
+      context,
+      english: 'Home preview',
+      arabic: 'معاينة الرئيسية',
+    ),
+    child: HomeLayoutPreview(
+      layout: effectiveAppLayout(
+        stored: ref.watch(appLayoutStyleProvider),
+        isDesktopPlatform: appLayoutsAvailable(context),
+      ),
+      theme: ref.watch(appThemeStyleProvider),
+      mangaTab: ref.watch(mangaHasOwnTabProvider),
+    ),
   );
 }

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:ui' as ui;
 
@@ -17,15 +18,19 @@ import 'package:animewitcher/core/theme/app_theme.dart';
 import 'package:animewitcher/features/characters/presentation/character_details_screen.dart';
 import 'package:animewitcher/features/characters/presentation/character_profile_panel.dart';
 import 'package:animewitcher/features/characters/presentation/characters_screen.dart';
+import 'package:animewitcher/features/home/presentation/home_provider.dart';
 import 'package:animewitcher/features/home/presentation/home_screen.dart';
 import 'package:animewitcher/features/home/presentation/home_section_preferences.dart';
 import 'package:animewitcher/features/home/presentation/home_sections_provider.dart';
+import 'package:animewitcher/features/home/presentation/home_state.dart';
 import 'package:animewitcher/features/home/presentation/widgets/home_section_header.dart';
 import 'package:animewitcher/features/library/presentation/history_provider.dart';
 import 'package:animewitcher/features/search/data/mal_rankings.dart';
 import 'package:animewitcher/features/settings/presentation/general_settings_provider.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
+import 'package:animewitcher/shared/widgets/anime_catalog_shimmer.dart';
 import 'package:animewitcher/shared/widgets/app_back_button.dart';
+import 'package:animewitcher/shared/widgets/poster_plate.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
@@ -39,7 +44,7 @@ import 'package:visibility_detector/visibility_detector.dart';
 import '../../../support/debug_shots.dart';
 import '../../../support/memory_storage_service.dart';
 import '../../../support/arabic_surface_capture.dart'
-    show loadArabicSurfaceFonts;
+    show captureArabicSurface, loadArabicSurfaceFonts;
 
 const _art = 'https://home152-visual.fixture.invalid';
 const _native = 'com.fares669.animewitcher.native';
@@ -113,6 +118,9 @@ class _Source extends AnimeWitcherNativeProvider {
   int episodeRequests = 0;
   int mangaRequests = 0;
   int newsRequests = 0;
+  Future<void>? waitEpisodes;
+  Future<void>? waitCharacters;
+  bool emptyEpisodes = false;
 
   @override
   Future<List<AnimeWitcherHomeSection>> getHomeLayoutSections() async => [
@@ -158,15 +166,17 @@ class _Source extends AnimeWitcherNativeProvider {
   @override
   Future<MapEntry<String, List<MultimediaItem>>> getLatestHomeEpisodes() async {
     episodeRequests++;
+    if (waitEpisodes case final hold?) await hold;
     final base = packageName == 'anime3rb' ? 1 : 3;
     return MapEntry('أحدث الحلقات', [
-      for (var i = 0; i < 5; i++)
-        _item(
-          '$packageName-$i',
-          (i + base) % 5,
-          source: packageName,
-          latest: true,
-        ),
+      if (!emptyEpisodes)
+        for (var i = 0; i < 5; i++)
+          _item(
+            '$packageName-$i',
+            (i + base) % 5,
+            source: packageName,
+            latest: true,
+          ),
     ]);
   }
 
@@ -252,6 +262,7 @@ class _Source extends AnimeWitcherNativeProvider {
   @override
   Future<List<AnimeWitcherCharacterHit>> getPopularHomeCharacters() async {
     characterRequests++;
+    if (waitCharacters case final hold?) await hold;
     return [
       for (var n = 0; n < 5; n++)
         AnimeWitcherCharacterHit(
@@ -387,6 +398,7 @@ class _Fixture {
     WidgetTester tester, {
     Size size = const Size(390, 844),
     Locale locale = const Locale('ar'),
+    bool settle = true,
   }) async {
     tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 1;
@@ -404,9 +416,41 @@ class _Fixture {
         ),
       ),
     );
-    await tester.pumpAndSettle();
+    if (settle) {
+      await tester.pumpAndSettle();
+    }
   }
 }
+
+Future<void> _onlyShow(_Fixture f, Set<String> ids) => f.scope
+    .read(homeSectionPreferencesProvider.notifier)
+    .save(
+      order: _ids,
+      hidden: _ids.where((entry) => !ids.contains(entry)).toSet(),
+    );
+
+// Loading artwork keeps the shared shimmer ticking while the local fixture
+// has ready catalogue text. Observe bounded rendered frames, not global idle.
+Future<void> _pumpHomeFrames(WidgetTester tester, {int frames = 10}) async {
+  for (var frame = 0; frame < frames; frame++) {
+    await tester.pump(const Duration(milliseconds: 32));
+  }
+}
+
+Future<void> _mountWithHeldSection(
+  WidgetTester tester,
+  _Fixture f, {
+  Size size = const Size(390, 844),
+  Locale locale = const Locale('en'),
+}) async {
+  await f.pump(tester, size: size, locale: locale, settle: false);
+  await _pumpHomeFrames(tester);
+  expect(f.scope.read(homeDataProvider), isA<HomeSuccess>());
+}
+
+Finder _homeLoadingStatus(WidgetTester tester) => find.bySemanticsLabel(
+  AppLocalizations.of(tester.element(find.byType(HomeScreen)))!.loading,
+);
 
 Finder _rail(String id) => find.byKey(ValueKey(id));
 Finder get _scroll => find
@@ -421,7 +465,7 @@ Future<void> _reach(WidgetTester tester, String id) async {
   for (var n = 0; n < 16; n++) {
     if (_rail(id).evaluate().isNotEmpty) {
       await tester.ensureVisible(_rail(id));
-      await tester.pumpAndSettle();
+      await _pumpHomeFrames(tester);
       return;
     }
     controller.jumpTo(
@@ -429,7 +473,7 @@ Future<void> _reach(WidgetTester tester, String id) async {
           .clamp(0, controller.position.maxScrollExtent)
           .toDouble(),
     );
-    await tester.pumpAndSettle();
+    await _pumpHomeFrames(tester);
   }
   fail('Could not scroll to $id');
 }
@@ -539,6 +583,72 @@ void main() {
     },
   );
 
+  testWidgets('English Home aligns New Chapters with its neighboring shelves', (
+    tester,
+  ) async {
+    final f = _Fixture();
+    await _onlyShow(f, {'recent', 'manga_recent', 'recently_added'});
+    await f.pump(tester, locale: const Locale('en'), settle: false);
+    await _pumpHomeFrames(tester, frames: 14);
+    final shots = debugShotDirectory();
+    try {
+      if (shots != null) {
+        final placeholders = find.descendant(
+          of: find.byKey(_shotBoundary),
+          matching: find.byType(PosterPlate),
+        );
+        // Compare the same ready state, not whichever decode happened to
+        // complete by a fixed wall-clock delay on this runner.
+        for (var n = 0; n < 100 && placeholders.evaluate().isNotEmpty; n++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 25)),
+          );
+          await tester.pump(const Duration(milliseconds: 16));
+        }
+        expect(
+          placeholders,
+          findsNothing,
+          reason: 'Seeded poster art is ready.',
+        );
+        await tester.pump(const Duration(milliseconds: 150));
+      }
+      await captureArabicSurface(tester, _shotBoundary, 'home-new-chapters-en');
+      final titleRight = <double>[];
+      final actionLeft = <double>[];
+      final titleTop = <double>[];
+      for (final label in ['New episodes', 'New chapters', 'Recently added']) {
+        final header = find.byWidgetPredicate(
+          (widget) => widget is HomeSectionHeader && widget.title == label,
+        );
+        final title = find.descendant(of: header, matching: find.text(label));
+        final action = find.descendant(
+          of: header,
+          matching: find.byType(HomeViewAllButton),
+        );
+        titleRight.add(tester.getTopRight(title).dx);
+        titleTop.add(tester.getTopLeft(title).dy);
+        actionLeft.add(tester.getTopLeft(action).dx);
+      }
+      debugPrint('Home title-right=$titleRight action-left=$actionLeft');
+      expect(titleTop[0], lessThan(titleTop[1]));
+      expect(titleTop[1], lessThan(titleTop[2]));
+      expect(titleRight[1], closeTo(titleRight[0], .5));
+      expect(titleRight[1], closeTo(titleRight[2], .5));
+      expect(actionLeft[1], closeTo(actionLeft[0], .5));
+      expect(actionLeft[1], closeTo(actionLeft[2], .5));
+      expect(f.native.mediaRequests, [
+        {'recent', 'recently_added'},
+      ]);
+      expect(f.native.mangaRequests, 1);
+    } finally {
+      if (shots != null) {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump(const Duration(seconds: 11));
+      }
+    }
+    expect(tester.takeException(), isNull);
+  });
+
   for (final (language, title, size) in [
     ('ar', 'الشخصيات الأكثر شعبية', const Size(390, 844)),
     ('en', 'Most popular characters', const Size(1280, 900)),
@@ -555,7 +665,7 @@ void main() {
             matching: find.byType(HomeViewAllButton),
           ),
         );
-        await tester.pumpAndSettle();
+        await _pumpHomeFrames(tester, frames: 22);
         expect(find.byType(CharactersScreen), findsOneWidget);
         expect(find.text(title), findsOneWidget);
         expect(find.byType(TextField), findsNothing);
@@ -564,20 +674,20 @@ void main() {
         expect(f.native.catalogPages, [0]);
 
         await tester.tap(find.byKey(const ValueKey('catalog-character-0')));
-        await tester.pumpAndSettle();
+        await _pumpHomeFrames(tester, frames: 22);
         expect(find.byType(CharacterDetailsScreen), findsOneWidget);
         expect(find.byType(CharacterShortcuts), findsOneWidget);
         await tester.tap(find.byType(AppBackButton));
-        await tester.pumpAndSettle();
+        await _pumpHomeFrames(tester, frames: 22);
         expect(find.text(title), findsOneWidget);
         if (language == 'ar') {
           final grid = tester.widget<GridView>(find.byType(GridView));
           grid.controller!.jumpTo(grid.controller!.position.maxScrollExtent);
-          await tester.pumpAndSettle();
+          await _pumpHomeFrames(tester, frames: 22);
           expect(f.native.catalogPages, [0, 1]);
         }
         await tester.tap(find.byType(AppBackButton));
-        await tester.pumpAndSettle();
+        await _pumpHomeFrames(tester, frames: 22);
         expect(_rail('popular_characters'), findsOneWidget);
         expect(tester.takeException(), isNull);
       },
@@ -660,6 +770,221 @@ void main() {
     expect(find.text('Most viewed manga'), findsOneWidget);
     await _reach(tester, 'news');
     expect(find.text('Latest news'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  for (final (id, language, size) in [
+    ('latest_episodes:anime3rb', 'en', const Size(390, 844)),
+    ('latest_episodes:witanime', 'ar', const Size(1280, 900)),
+    ('popular_characters', 'en', const Size(390, 844)),
+  ]) {
+    testWidgets('Home pending-section does not report empty yet: $id', (
+      tester,
+    ) async {
+      final f = _Fixture();
+      final response = Completer<void>();
+      final source = switch (id) {
+        'latest_episodes:anime3rb' => f.anime3rb,
+        'latest_episodes:witanime' => f.witanime,
+        _ => f.native,
+      };
+      if (id == 'popular_characters') {
+        source.waitCharacters = response.future;
+      } else {
+        source.waitEpisodes = response.future;
+      }
+      await _onlyShow(f, {id});
+      await _mountWithHeldSection(
+        tester,
+        f,
+        size: size,
+        locale: Locale(language),
+      );
+      expect(source.episodeRequests + source.characterRequests, 1);
+      expect(_rail(id), findsNothing);
+      await tester.pump(const Duration(seconds: 4));
+      final loading = _homeLoadingStatus(tester);
+      expect(loading, findsOneWidget);
+      final status = tester.getSemantics(loading).getSemanticsData();
+      expect(status.flagsCollection.isLiveRegion, isTrue);
+      for (final action in [
+        ui.SemanticsAction.tap,
+        ui.SemanticsAction.scrollLeft,
+        ui.SemanticsAction.scrollRight,
+      ]) {
+        expect(status.hasAction(action), isFalse);
+      }
+      final skeletons = find.byType(AnimePosterShimmer);
+      expect(skeletons, findsWidgets);
+      expect(skeletons.hitTestable(), findsNothing);
+      final originalViewport = tester.element(_scroll);
+      final scrollController = tester
+          .widget<CustomScrollView>(_scroll)
+          .controller!;
+      final originalOffset = scrollController.offset;
+      final emptyLabel = language == 'en'
+          ? 'Nothing to show right now'
+          : 'لا توجد أعمال معروضة الآن';
+      final showedEmptyBeforeArrival = find
+          .text(emptyLabel)
+          .hitTestable()
+          .evaluate()
+          .isNotEmpty;
+      debugPrint(
+        'C2_HOME_PENDING $id main=ready section=pending falseEmpty=$showedEmptyBeforeArrival',
+      );
+      response.complete();
+      await _pumpHomeFrames(tester);
+      expect(_rail(id), findsOneWidget);
+      expect(find.text(emptyLabel), findsNothing);
+      expect(_homeLoadingStatus(tester), findsNothing);
+      // Flutter may replace the ScrollPosition when the existing ready and
+      // empty scroll physics differ. Retain the host, controller and offset.
+      expect(tester.element(_scroll), same(originalViewport));
+      expect(
+        tester.widget<CustomScrollView>(_scroll).controller,
+        same(scrollController),
+      );
+      expect(scrollController.offset, originalOffset);
+      expect(source.episodeRequests + source.characterRequests, 1);
+      expect(tester.takeException(), isNull);
+      expect(showedEmptyBeforeArrival, isFalse);
+    });
+  }
+
+  testWidgets(
+    'Home pending-section genuine empty response still shows Refresh',
+    (tester) async {
+      final f = _Fixture();
+      final response = Completer<void>();
+      f.anime3rb
+        ..waitEpisodes = response.future
+        ..emptyEpisodes = true;
+      await _onlyShow(f, {'latest_episodes:anime3rb'});
+      await _mountWithHeldSection(tester, f);
+      response.complete();
+      await _pumpHomeFrames(tester);
+      expect(
+        find.text('Nothing to show right now').hitTestable(),
+        findsOneWidget,
+      );
+      expect(
+        find.widgetWithText(FilledButton, 'Refresh').hitTestable(),
+        findsOneWidget,
+      );
+      expect(_rail('latest_episodes:anime3rb'), findsNothing);
+      expect(f.anime3rb.episodeRequests, 1);
+      expect(f.witanime.episodeRequests, 0);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets('Home pending-section error still allows section-only Retry', (
+    tester,
+  ) async {
+    final f = _Fixture();
+    final response = Completer<void>();
+    f.native.waitCharacters = response.future;
+    await _onlyShow(f, {'popular_characters'});
+    await _mountWithHeldSection(tester, f);
+    response.completeError(StateError('fixture character page failed'));
+    await _pumpHomeFrames(tester);
+    expect(
+      find.text('Could not load this section.').hitTestable(),
+      findsOneWidget,
+    );
+    expect(find.text('Nothing to show right now'), findsNothing);
+    expect(f.native.characterRequests, 1);
+    expect(f.native.mediaRequests.length, 1);
+    final retry = find.widgetWithText(TextButton, 'Retry').hitTestable();
+    expect(retry, findsOneWidget);
+    f.native.waitCharacters = null;
+    await tester.tap(retry);
+    await _pumpHomeFrames(tester);
+    expect(find.text('Could not load this section.'), findsNothing);
+    expect(find.text('Hana').hitTestable(), findsOneWidget);
+    expect(f.native.characterRequests, 2);
+    expect(f.native.mediaRequests.length, 1);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Home pending-section keeps an already ready rail mounted', (
+    tester,
+  ) async {
+    final f = _Fixture();
+    final response = Completer<void>();
+    f.anime3rb.waitEpisodes = response.future;
+    await _onlyShow(f, {'recent', 'latest_episodes:anime3rb'});
+    await _mountWithHeldSection(tester, f);
+    final recent = _rail('recent');
+    final original = tester.element(recent);
+    expect(find.text('New episodes').hitTestable(), findsOneWidget);
+    expect(find.text('Nothing to show right now'), findsNothing);
+    expect(_rail('latest_episodes:anime3rb'), findsNothing);
+    response.complete();
+    await _pumpHomeFrames(tester);
+    expect(tester.element(recent), same(original));
+    expect(_rail('latest_episodes:anime3rb'), findsOneWidget);
+    expect(f.anime3rb.episodeRequests, 1);
+    expect(f.native.mediaRequests, [
+      {'recent'},
+    ]);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Home pending-section never hides an independent section error', (
+    tester,
+  ) async {
+    final f = _Fixture();
+    final episodes = Completer<void>();
+    final characters = Completer<void>();
+    f.anime3rb.waitEpisodes = episodes.future;
+    f.native.waitCharacters = characters.future;
+    await _onlyShow(f, {'latest_episodes:anime3rb', 'popular_characters'});
+    await _mountWithHeldSection(tester, f);
+    expect(_homeLoadingStatus(tester), findsOneWidget);
+    characters.completeError(StateError('fixture character page failed'));
+    await _pumpHomeFrames(tester);
+    expect(
+      find.text('Could not load this section.').hitTestable(),
+      findsOneWidget,
+    );
+    expect(
+      find.widgetWithText(TextButton, 'Retry').hitTestable(),
+      findsOneWidget,
+    );
+    expect(_homeLoadingStatus(tester), findsNothing);
+    expect(_rail('latest_episodes:anime3rb'), findsNothing);
+    episodes.complete();
+    await _pumpHomeFrames(tester);
+    expect(_rail('latest_episodes:anime3rb'), findsOneWidget);
+    expect(_rail('popular_characters'), findsOneWidget);
+    expect(find.text('Could not load this section.'), findsOneWidget);
+    expect(f.anime3rb.episodeRequests, 1);
+    expect(f.native.characterRequests, 1);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Home pending-section hidden before response stays hidden', (
+    tester,
+  ) async {
+    final f = _Fixture();
+    final episodes = Completer<void>();
+    f.anime3rb.waitEpisodes = episodes.future;
+    await _onlyShow(f, {'latest_episodes:anime3rb'});
+    await _mountWithHeldSection(tester, f);
+    expect(_homeLoadingStatus(tester), findsOneWidget);
+    await _onlyShow(f, {});
+    await _pumpHomeFrames(tester);
+    final allHidden = find.byKey(const ValueKey('home-all-sections-hidden'));
+    expect(allHidden.hitTestable(), findsOneWidget);
+    expect(_homeLoadingStatus(tester), findsNothing);
+    episodes.complete();
+    await _pumpHomeFrames(tester);
+    expect(allHidden.hitTestable(), findsOneWidget);
+    expect(_rail('latest_episodes:anime3rb'), findsNothing);
+    expect(f.anime3rb.episodeRequests, 1);
+    expect(f.native.mediaRequests.length, 1);
     expect(tester.takeException(), isNull);
   });
 }

@@ -13,6 +13,7 @@ import 'package:media_kit/media_kit.dart';
 
 import 'package:window_manager/legacy.dart';
 
+import 'core/network/poster_cache.dart';
 import 'core/theme/theme_provider.dart';
 import 'core/router/app_router.dart';
 import 'core/theme/app_theme.dart';
@@ -103,6 +104,7 @@ void main() async {
     );
   }
 
+  configureOfflineArtworkReads();
   AppUtils.setRestartFunction(() => runApp(const AppRoot()));
   runApp(const AppRoot());
 }

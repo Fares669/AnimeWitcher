@@ -100,10 +100,21 @@ class _Cache extends MangaReaderPageCache {
   ) async {}
 }
 
+MangaChapter _labelChapter(String id, String label, {double? number}) =>
+    MangaChapter(
+      id: id,
+      mangaId: _book,
+      url: 'fixture:$id',
+      name: label,
+      number: number,
+    );
+
 Future<MangaReaderController> _reader(
   _Progress progress,
   _Source source, {
+  MangaChapter chapter = _a,
   List<MangaChapter> chapters = const [_a, _b],
+  bool guardClampedArtwork = false,
 }) async {
   final controller = MangaReaderController(
     provider: source,
@@ -113,18 +124,150 @@ Future<MangaReaderController> _reader(
       url: 'fixture:book',
       posterUrl: '',
     ),
-    chapter: _a,
+    chapter: chapter,
     chapters: chapters,
     pageCache: _Cache(),
+    initialMode: guardClampedArtwork ? MangaReaderMode.pagedRtl : null,
+    guardClampedResumeArtwork: guardClampedArtwork,
   );
   addTearDown(controller.close);
   await controller.load();
-  expect(controller.currentChapter, _a);
+  expect(controller.currentChapter, chapter);
   expect(controller.pages, hasLength(3));
   return controller;
 }
 
 void main() {
+  group('opt-in duplicate read label safety', () {
+    test('a volume prefix is not the completed chapter number', () async {
+      final progress = _Progress();
+      final completed = _labelChapter('volume-7', 'Volume 2 Chapter 7');
+      final alternate = _labelChapter('alt-7', 'Chapter 7: Alternate');
+      final following = _labelChapter('volume-8', 'Volume 2 Chapter 8');
+      final unfinished = MangaReadingProgress(
+        mangaId: _book,
+        chapterId: following.id,
+        pageIndex: 1,
+        pageCount: 6,
+        updatedAt: 123,
+        isBookmarked: true,
+      );
+      await progress.save(unfinished);
+      final controller = await _reader(
+        progress,
+        _Source(),
+        chapter: completed,
+        chapters: [completed, alternate, following],
+      );
+
+      controller.setPageIndex(2, autoReadDuplicateChapters: true);
+      await controller.flushProgress();
+
+      expect(
+        (
+          progress.isChapterRead(_book, completed.id),
+          progress.isChapterRead(_book, alternate.id),
+          progress.isChapterRead(_book, following.id),
+        ),
+        (true, true, false),
+        reason: 'Finish chapter 7 and its alternate, never chapter 8.',
+      );
+      expect(progress.get(_book, following.id)?.toJson(), unfinished.toJson());
+      expect(progress.get(_book, completed.id)?.pageIndex, 2);
+      expect(controller.currentChapter, same(completed));
+      expect(controller.pageIndex, 2);
+    });
+
+    test(
+      'the provided chapter number overrides contradictory title text',
+      () async {
+        final progress = _Progress();
+        final completed = _labelChapter('structured-7', 'Chapter 8', number: 7);
+        final alternate = _labelChapter('number-only-7', '7');
+        final different = _labelChapter('structured-8', 'Chapter 7', number: 8);
+        final controller = await _reader(
+          progress,
+          _Source(),
+          chapter: completed,
+          chapters: [completed, alternate, different],
+        );
+
+        controller.setPageIndex(2, autoReadDuplicateChapters: true);
+        await controller.flushProgress();
+
+        expect(progress.isChapterRead(_book, completed.id), isTrue);
+        expect(progress.isChapterRead(_book, alternate.id), isTrue);
+        expect(progress.get(_book, different.id), isNull);
+      },
+    );
+
+    test(
+      'Arabic decimal chapter labels can match a plain chapter number',
+      () async {
+        final progress = _Progress();
+        final completed = _labelChapter(
+          'localized-7.5',
+          'المجلد ٢، الفصل ٧٫٥: العودة',
+        );
+        final alternate = _labelChapter('plain-7.5', '7,5');
+        final distinct = _labelChapter('plain-7', 'Chapter 7');
+        final controller = await _reader(
+          progress,
+          _Source(),
+          chapter: completed,
+          chapters: [completed, alternate, distinct],
+        );
+
+        controller.setPageIndex(2, autoReadDuplicateChapters: true);
+        await controller.flushProgress();
+
+        expect(progress.isChapterRead(_book, completed.id), isTrue);
+        expect(progress.isChapterRead(_book, alternate.id), isTrue);
+        expect(progress.get(_book, distinct.id), isNull);
+      },
+    );
+
+    for (final (label, guessedTitle) in const [
+      ('Volume 2 — Extra', 'Chapter 2'),
+      ('Chapter 7–8', 'Chapter 7'),
+      ('2025 bonus', 'Chapter 2025'),
+      ('Chapter 7 and Chapter 8', 'Chapter 7'),
+    ]) {
+      test('does not guess a duplicate from "$label"', () async {
+        final progress = _Progress();
+        final completed = _labelChapter('unknown', label);
+        final guessed = _labelChapter('guessed', guessedTitle);
+        final controller = await _reader(
+          progress,
+          _Source(),
+          chapter: completed,
+          chapters: [completed, guessed],
+        );
+
+        controller.setPageIndex(2, autoReadDuplicateChapters: true);
+        await controller.flushProgress();
+
+        expect(progress.isChapterRead(_book, completed.id), isTrue);
+        expect(progress.get(_book, guessed.id), isNull);
+      });
+    }
+
+    test('the option stays off unless explicitly enabled', () async {
+      final progress = _Progress();
+      final controller = await _reader(
+        progress,
+        _Source(),
+        chapters: const [_a, _aAlt],
+      );
+
+      controller.setPageIndex(2);
+      await controller.flushProgress();
+
+      expect(progress.isChapterRead(_book, _a.id), isTrue);
+      expect(progress.get(_book, _aAlt.id), isNull);
+    });
+  });
+
   test('reader C795: replacing a chapter URL cannot consume a speculative list for its old URL', () async {
     final source = _Source();
     final controller = await _reader(_Progress(), source);
@@ -142,6 +285,43 @@ void main() {
     expect(controller.pages.first.imageUrl, 'fixture:b-new-address:page:0');
     expect(source.requests.where((id) => id == _b.id), hasLength(2));
   });
+
+  test(
+    'empty refresh cannot save an unseen clamped page as a checkpoint',
+    () async {
+      final progress = _Progress();
+      const old = MangaReadingProgress(
+        mangaId: _book,
+        chapterId: 'a',
+        pageIndex: 9,
+        pageCount: 10,
+        updatedAt: 16,
+        isBookmarked: true,
+      );
+      await progress.save(old);
+      final source = _Source();
+      final controller = await _reader(
+        progress,
+        source,
+        chapters: const [_a],
+        guardClampedArtwork: true,
+      );
+      expect(controller.pageIndex, 2);
+      expect(controller.clampedResumeArtwork!.requestedPage, old.pageIndex);
+      source.onRequest = (_) async => const [];
+      await controller.reload();
+      expect(controller.pages, isEmpty);
+      await controller.flushProgress();
+      expect(progress.get(_book, 'a')!.toJson(), old.toJson());
+
+      source.onRequest = _Source.pages;
+      await controller.reload();
+      expect(controller.pageIndex, 2);
+      expect(controller.clampedResumeArtwork!.requestedPage, old.pageIndex);
+      await controller.flushProgress();
+      expect(progress.get(_book, 'a')!.toJson(), old.toJson());
+    },
+  );
 
   test('reader C776: failed refresh and explicit Retry restore the minimum useful saved position', () async {
     final progress = _Progress();

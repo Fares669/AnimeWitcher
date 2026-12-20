@@ -96,6 +96,31 @@ class _Native extends Fake implements NativePlayer {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  testWidgets('episode return mutes and pauses without unloading the frame', (
+    tester,
+  ) async {
+    final busyEngine = Completer<void>();
+    final busy = NativePlayer.lock.synchronized(() => busyEngine.future);
+    final native = _Native();
+    final player = Player(platformPlayer: native);
+    var silenced = false;
+    final pause = pausePlayerForReturn(player).then((_) => silenced = true);
+    try {
+      await tester.pump();
+      expect(silenced, isTrue);
+      expect(native.properties, {'mute': 'yes', 'pause': 'yes'});
+      expect(native.commands, isEmpty);
+      expect(native.stopEntered, isFalse);
+      expect(native.disposeEntered, isFalse);
+    } finally {
+      busyEngine.complete();
+      await busy;
+      await pause;
+    }
+    await disposePlayerAfterExit(player);
+    expect(native.disposed, isTrue);
+  });
+
   testWidgets('exit finishes when native stop remains behind a hung open', (
     tester,
   ) async {

@@ -56,7 +56,6 @@ import "widgets/witanime_report_dialog.dart";
 import "widgets/animewitcher_report_dialog.dart";
 import "../../../core/account/animewitcher_title_report.dart";
 import "adult_content_warning.dart";
-import "../../../shared/widgets/expandable_text.dart";
 import "../../../shared/widgets/loading_indicator.dart";
 
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
@@ -66,7 +65,8 @@ import 'package:animewitcher/core/services/notification_service.dart';
 
 import 'widgets/details_hero_actions.dart';
 import 'widgets/details_hero_library_actions.dart';
-import 'widgets/details_rotating_arrow.dart';
+import 'widgets/details_hero_synopsis.dart';
+import 'widgets/details_expandable_section_header.dart';
 import 'widgets/next_airing_chip.dart';
 import 'widgets/details_comments_preview.dart';
 import 'widgets/details_artwork_viewer.dart';
@@ -78,6 +78,8 @@ import 'details_ratings.dart';
 import 'widgets/details_rating_actions.dart';
 
 import 'package:url_launcher/url_launcher.dart';
+import 'package:animewitcher/core/utils/catalog_title.dart';
+import 'package:animewitcher/core/utils/catalog_vocabulary.dart';
 
 class _SliverStageGate extends StatelessWidget {
   const _SliverStageGate({
@@ -314,7 +316,18 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
         favorite: true,
       );
     } on WitanimePermanentRejectionException catch (error) {
-      ref.read(notificationServiceProvider).showError(error.message);
+      if (!mounted) return;
+      ref
+          .read(notificationServiceProvider)
+          .showError(
+            appText(
+              context,
+              english: error.statusCode == 401 || error.statusCode == 403
+                  ? 'Sign in to WitAnime again.'
+                  : 'Could not update your WitAnime list.',
+              arabic: error.message,
+            ),
+          );
     }
   }
 
@@ -325,6 +338,7 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
     required Color foregroundColor,
     Color? fallbackColor,
   }) {
+    const menu = DetailsLibraryMenuPresentation.anime;
     final readableMembership = isAnimeWitcherAccountItem(item);
     final addToList = appText(
       context,
@@ -345,7 +359,7 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
               addToList,
               for (final category in LibraryCategory.values)
                 if (category != LibraryCategory.favorite)
-                  _libraryCategoryLabel(context, category),
+                  menu.labelFor(context, category),
             ]
           : const [],
       children: [
@@ -353,12 +367,17 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
           readableLabel: readableMembership,
           label: category == null
               ? addToList
-              : '${_libraryCategoryLabel(context, category)}${pending ? ' · معلّق' : ''}',
+              : '${menu.labelFor(context, category)}${pending ? appText(context, english: ' · Pending', arabic: ' · معلّق') : ''}',
           icon: category == null
               ? Icons.bookmark_border_rounded
-              : _libraryCategoryIcon(category),
+              : menu.iconFor(category),
           selectedList: category?.storageKey,
-          menuItems: () => _libraryCategoryMenuItems(context, item, category),
+          menuItems: () => menu.items(
+            context,
+            LibraryCategory.assignmentValuesFor(item),
+            current: category,
+            removeValue: _removeLibraryAction,
+          ),
           onPick: loading
               ? null
               : (value) => _handleLibraryMenuSelection(
@@ -430,43 +449,36 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
     VoidCallback? onPressed;
     String? tooltip;
     if (item.provider == WitanimeProvider.id) {
-      tooltip = 'الإبلاغ عن مشكلة';
+      tooltip = appText(
+        context,
+        english: 'Report an issue',
+        arabic: 'الإبلاغ عن مشكلة',
+      );
       onPressed = () => showWitanimeReportDialog(
         context,
         ref,
-        title: item.title,
+        title: catalogDisplayTitle(context, item),
         targetUrl: item.url,
       );
     } else if (AnimeWitcherTitleReportTarget.fromItem(item)
         case final report?) {
-      tooltip = animeWitcherReportLabel;
+      tooltip = appText(
+        context,
+        english: 'Report an issue',
+        arabic: animeWitcherReportLabel,
+      );
       onPressed = () => showAnimeWitcherReportDialog(
         context,
         ref,
         target: report,
-        title: item.title,
+        title: catalogDisplayTitle(context, item),
       );
     }
     if (onPressed == null || tooltip == null) return null;
-    return SizedBox.square(
-      dimension: 46,
-      child: IconButton(
-        tooltip: tooltip,
-        onPressed: onPressed,
-        style: IconButton.styleFrom(
-          backgroundColor: Colors.transparent,
-          foregroundColor: foregroundColor,
-          padding: EdgeInsets.zero,
-        ),
-        icon: Icon(
-          Icons.flag_outlined,
-          size: 24,
-          color: foregroundColor,
-          shadows: const <Shadow>[
-            Shadow(color: Color(0x66000000), blurRadius: 6),
-          ],
-        ),
-      ),
+    return buildDetailsTopReportButton(
+      tooltip: tooltip,
+      foregroundColor: foregroundColor,
+      onPressed: onPressed,
     );
   }
 
@@ -521,72 +533,6 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
     setState(() {});
   }
 
-  String _libraryCategoryLabel(BuildContext context, LibraryCategory category) {
-    final (english, arabic) = switch (category) {
-      LibraryCategory.favorite => ('Favorite', 'مفضلة'),
-      LibraryCategory.watching => ('Watching', 'أشاهده حاليًا'),
-      LibraryCategory.continueLater => ('Continue later', 'أكملها لاحقًا'),
-      LibraryCategory.planToWatch => ('Want to watch', 'أرغب بمشاهدته'),
-      LibraryCategory.completed => ('Watched', 'تمت مشاهدته'),
-      LibraryCategory.notInterested => ('Not interested', 'لا أرغب بمشاهدته'),
-    };
-    return appText(context, english: english, arabic: arabic);
-  }
-
-  IconData _libraryCategoryIcon(LibraryCategory category) {
-    return switch (category) {
-      LibraryCategory.favorite => Icons.favorite_rounded,
-      LibraryCategory.watching => Icons.play_circle_fill_rounded,
-      LibraryCategory.continueLater => Icons.pause_circle_filled_rounded,
-      LibraryCategory.planToWatch => Icons.schedule_rounded,
-      LibraryCategory.completed => Icons.check_circle_rounded,
-      LibraryCategory.notInterested => Icons.block_rounded,
-    };
-  }
-
-  String _libraryCategorySystemImage(LibraryCategory category) {
-    return switch (category) {
-      LibraryCategory.favorite => 'heart.fill',
-      LibraryCategory.watching => 'play.circle.fill',
-      LibraryCategory.continueLater => 'pause.circle.fill',
-      LibraryCategory.planToWatch => 'clock',
-      LibraryCategory.completed => 'checkmark.circle.fill',
-      LibraryCategory.notInterested => 'xmark.circle.fill',
-    };
-  }
-
-  List<AppleNativeMenuItem> _libraryCategoryMenuItems(
-    BuildContext context,
-    MultimediaItem item,
-    LibraryCategory? currentCategory,
-  ) {
-    final items = <AppleNativeMenuItem>[
-      for (final category in LibraryCategory.assignmentValuesFor(item))
-        AppleNativeMenuItem(
-          value: category.storageKey,
-          label: _libraryCategoryLabel(context, category),
-          systemImage: _libraryCategorySystemImage(category),
-          icon: _libraryCategoryIcon(category),
-        ),
-    ];
-    if (currentCategory != null) {
-      items.add(
-        AppleNativeMenuItem(
-          value: _removeLibraryAction,
-          label: appText(
-            context,
-            english: 'Remove from list',
-            arabic: 'إزالة من القائمة',
-          ),
-          systemImage: 'trash',
-          icon: Icons.delete_outline_rounded,
-          destructive: true,
-        ),
-      );
-    }
-    return items;
-  }
-
   Future<void> _handleLibraryMenuSelection(
     MultimediaItem item,
     String value,
@@ -607,7 +553,18 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
           favorite: false,
         );
       } on WitanimePermanentRejectionException catch (error) {
-        ref.read(notificationServiceProvider).showError(error.message);
+        if (!mounted) return;
+        ref
+            .read(notificationServiceProvider)
+            .showError(
+              appText(
+                context,
+                english: error.statusCode == 401 || error.statusCode == 403
+                    ? 'Sign in to WitAnime again.'
+                    : 'Could not update your WitAnime list.',
+                arabic: error.message,
+              ),
+            );
       }
       return;
     }
@@ -626,7 +583,18 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
           favorite: false,
         );
       } on WitanimePermanentRejectionException catch (error) {
-        ref.read(notificationServiceProvider).showError(error.message);
+        if (!mounted) return;
+        ref
+            .read(notificationServiceProvider)
+            .showError(
+              appText(
+                context,
+                english: error.statusCode == 401 || error.statusCode == 403
+                    ? 'Sign in to WitAnime again.'
+                    : 'Could not update your WitAnime list.',
+                arabic: error.message,
+              ),
+            );
       }
     }
   }
@@ -643,7 +611,11 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
     ref
         .read(notificationServiceProvider)
         .showInfo(
-          librarySignInRequiredMessage(),
+          appText(
+            context,
+            english: 'Sign in to add titles to favorites and lists.',
+            arabic: librarySignInRequiredMessage(),
+          ),
           icon: Icons.lock_outline_rounded,
           duration: const Duration(seconds: 3),
         );
@@ -1065,8 +1037,6 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
       episodes: episodesAsync.asData?.value,
     );
     _ensureUserRatingLoaded(item);
-    final l10n = AppLocalizations.of(context)!;
-
     if (!initialPageReady) {
       _syncPersistentGlassHeader(
         context: context,
@@ -1076,116 +1046,126 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
       return const _DetailsLoadingScaffold();
     }
 
-    // ── Desktop / TV: Immersive hero layout ──
-    if (isLarge) {
-      return _buildDesktopLayout(
-        context,
-        item,
-        detailsAsync,
-        episodesAsync,
-        isMovie,
-        l10n,
-      );
-    }
-
-    _syncPersistentGlassHeader(
-      context: context,
-      foregroundColor: Theme.of(context).colorScheme.onSurface,
-      fallbackColor: Theme.of(context).colorScheme.surfaceContainerHigh,
-    );
-
-    // ── Phone: one page, the desktop's in a phone's size ──
-    // The artwork runs to the top with the poster beside the name, then the
-    // actions, the story and the episodes on the same page, rather than a
-    // pinned bar over two tabs with the episodes behind the second.
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
+    final textColor = theme.colorScheme.onSurface;
+    _syncPersistentGlassHeader(
+      context: context,
+      foregroundColor: textColor,
+      fallbackColor: isLarge && isDark
+          ? Colors.black45
+          : theme.colorScheme.surfaceContainerHigh,
+    );
+
     return _buildSelectionScaffold(
       appBar: buildDesktopArtworkBackBar(context),
       body: DetailsDesktopHero(
-        compact: true,
-        showPoster: true,
+        compact: !isLarge,
+        showPoster:
+            !isLarge ||
+            (!kIsWeb && defaultTargetPlatform == TargetPlatform.windows),
         displayItem: item,
         baseItem: widget.item,
         details: item,
         detailsState: detailsAsync,
-        isMovie: false,
+        isMovie: isMovie,
         itemUrl: detailsControllerKey(widget.item),
         onRefresh: _refreshDetails,
         onPosterTap: () => _showPosterViewer(context, item),
         topTrailingAction: _buildTopReportAction(
           context,
           item,
-          foregroundColor: theme.colorScheme.onSurface,
+          foregroundColor: textColor,
         ),
         heroActions: _buildDesktopHeroActionRow(
           context,
           item,
-          foregroundColor: theme.colorScheme.onSurface,
+          foregroundColor: textColor,
           fallbackColor: isDark ? Colors.black45 : Colors.white54,
         ),
         story: detailsAsync.hasError
             ? null
-            : _buildHeroStory(context, item, l10n),
+            : _buildHeroStory(context, item, detailsAsync.asData?.value),
         nextAiring: NextAiringChip.forSchedule(item.nextAiring),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             if (shouldShowAdultContentWarning(item)) ...[
               const AdultContentWarningBanner(),
-              const SizedBox(height: 16),
+              isLarge ? const SizedBox(height: 20) : const SizedBox(height: 16),
             ],
+            if (isLarge)
+              ..._buildDesktopDetailsContent(
+                context,
+                item,
+                detailsAsync,
+                episodesAsync,
+              ),
           ],
         ),
-        // Built as they scroll into view: a long anime has hundreds of
-        // episodes. Below-the-fold metadata sections mount progressively once
-        // the opening flight settles, avoiding frame-0 construction spikes.
-        slivers: <Widget>[
-          ..._buildPhoneEpisodeSlivers(context, item, episodesAsync),
-          if (detailsAsync.hasError)
-            SliverToBoxAdapter(
-              child: Padding(
-                padding: const EdgeInsets.only(top: 32, bottom: 24),
-                child: _buildDetailsErrorPanel(context),
+        slivers: isLarge
+            ? null
+            : _buildPhoneDetailsSlivers(
+                context,
+                item,
+                detailsAsync,
+                episodesAsync,
               ),
-            )
-          else ...[
-            _SliverStageGate(
-              stage: _belowFoldStage,
-              minStage: 1,
-              placeholderHeight: 640,
-              builder: (_) => SliverToBoxAdapter(
-                child: Padding(
-                  padding: const EdgeInsets.only(top: 32),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      AnimeInformationSection(item: item),
-                      DetailsAnimeNews(item: item),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-            _SliverStageGate(
-              stage: _belowFoldStage,
-              minStage: 2,
-              builder: (_) => SliverToBoxAdapter(
-                child: Padding(
-                  padding: const EdgeInsets.only(top: 24, bottom: 24),
-                  child: _buildDetailsExtraTabs(item),
-                ),
-              ),
-            ),
-            _SliverStageGate(
-              stage: _belowFoldStage,
-              minStage: 3,
-              builder: (_) => DetailsCommentsPreview(item: item, sliver: true),
-            ),
-          ],
-        ],
       ),
     );
+  }
+
+  /// Keep phone sections lazy and mount them in the existing flight stages.
+  List<Widget> _buildPhoneDetailsSlivers(
+    BuildContext context,
+    MultimediaItem item,
+    AsyncValue<MultimediaItem?> detailsAsync,
+    AsyncValue<List<Episode>> episodesAsync,
+  ) {
+    return <Widget>[
+      ..._buildPhoneEpisodeSlivers(context, item, episodesAsync),
+      if (detailsAsync.hasError)
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.only(top: 32, bottom: 24),
+            child: _buildDetailsErrorPanel(context),
+          ),
+        )
+      else ...[
+        _SliverStageGate(
+          stage: _belowFoldStage,
+          minStage: 1,
+          placeholderHeight: 640,
+          builder: (_) => SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.only(top: 32),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  AnimeInformationSection(item: item),
+                  DetailsAnimeNews(item: item),
+                ],
+              ),
+            ),
+          ),
+        ),
+        _SliverStageGate(
+          stage: _belowFoldStage,
+          minStage: 2,
+          builder: (_) => SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.only(top: 24, bottom: 24),
+              child: _buildDetailsExtraTabs(item),
+            ),
+          ),
+        ),
+        _SliverStageGate(
+          stage: _belowFoldStage,
+          minStage: 3,
+          builder: (_) => DetailsCommentsPreview(item: item, sliver: true),
+        ),
+      ],
+    ];
   }
 
   void _toggleEpisodes() {
@@ -1229,36 +1209,14 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
 
   Widget _episodesSectionHeader(BuildContext context) {
     final theme = Theme.of(context);
-    // The arrow and its Material ink animate independently of the hero.
-    // Keep the boundary as small as the toggle on both phone and desktop.
-    return RepaintBoundary(
-      child: Material(
-        color: Colors.transparent,
-        child: InkWell(
-          key: const ValueKey<String>('details-episodes-toggle'),
-          onTap: _toggleEpisodes,
-          borderRadius: BorderRadius.circular(14),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: 8),
-            child: Row(
-              children: <Widget>[
-                Text(
-                  AppLocalizations.of(context)!.episodes,
-                  style: theme.textTheme.headlineSmall?.copyWith(
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-                const SizedBox(width: 6),
-                DetailsRotatingArrow(
-                  icon: Icons.keyboard_arrow_down_rounded,
-                  flipped: _episodesExpanded,
-                ),
-                const Spacer(),
-              ],
-            ),
-          ),
-        ),
+    return buildDetailsExpandableSectionHeader(
+      toggleKey: const ValueKey<String>('details-episodes-toggle'),
+      title: AppLocalizations.of(context)!.episodes,
+      titleStyle: theme.textTheme.headlineSmall?.copyWith(
+        fontWeight: FontWeight.bold,
       ),
+      expanded: _episodesExpanded,
+      onTap: _toggleEpisodes,
     );
   }
 
@@ -1451,7 +1409,7 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
       MaterialPageRoute<void>(
         builder: (_) => AnimeCharactersScreen(
           animeId: animeId,
-          animeTitle: item.title,
+          animeTitle: catalogDisplayTitle(context, item),
           characterType: characterType,
         ),
       ),
@@ -1614,99 +1572,45 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
     );
   }
 
-  Widget _buildDesktopLayout(
+  List<Widget> _buildDesktopDetailsContent(
     BuildContext context,
     MultimediaItem item,
     AsyncValue<MultimediaItem?> detailsState,
     AsyncValue<List<Episode>> episodesState,
-    bool isMovie,
-    AppLocalizations l10n,
-  ) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final textColor = Theme.of(context).colorScheme.onSurface;
-
-    _syncPersistentGlassHeader(
-      context: context,
-      foregroundColor: textColor,
-      fallbackColor: isDark
-          ? Colors.black45
-          : Theme.of(context).colorScheme.surfaceContainerHigh,
-    );
-
-    return _buildSelectionScaffold(
-      appBar: buildDesktopArtworkBackBar(context),
-      body: DetailsDesktopHero(
-        showPoster: !kIsWeb && defaultTargetPlatform == TargetPlatform.windows,
-        displayItem: item,
-        baseItem: widget.item,
-        details: item,
-        detailsState: detailsState,
-        isMovie: isMovie,
-        itemUrl: detailsControllerKey(widget.item),
-        onRefresh: _refreshDetails,
-        onPosterTap: () => _showPosterViewer(context, item),
-        topTrailingAction: _buildTopReportAction(
-          context,
-          item,
-          foregroundColor: textColor,
-        ),
-        heroActions: _buildDesktopHeroActionRow(
-          context,
-          item,
-          foregroundColor: textColor,
-          fallbackColor: isDark ? Colors.black45 : Colors.white54,
-        ),
-        story: detailsState.hasError
-            ? null
-            : _buildHeroStory(context, item, l10n),
-        nextAiring: NextAiringChip.forSchedule(item.nextAiring),
-        child: Column(
+  ) => [
+    // The episodes follow the synopsis on the same page rather than
+    // behind a tab. Picking one is the reason for the page, and a
+    // viewer who has just read what the anime is about should not
+    // have to go looking for a second screen to start it.
+    _buildDesktopEpisodesContent(context, item, episodesState),
+    const SizedBox(height: 44),
+    ValueListenableBuilder<int>(
+      valueListenable: _belowFoldStage,
+      builder: (context, stage, _) {
+        if (detailsState.hasError) {
+          return _buildDetailsErrorPanel(context);
+        }
+        if (stage == 0) {
+          return const SizedBox(height: 640);
+        }
+        return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            // The rating warning sits with the episodes rather than at the
-            // top of the particulars further down: it is about what is in
-            // them, and this is where they start.
-            if (shouldShowAdultContentWarning(item)) ...[
-              const AdultContentWarningBanner(),
-              const SizedBox(height: 20),
+            AnimeInformationSection(item: item),
+            DetailsAnimeNews(item: item),
+            if (stage >= 2) ...[
+              const SizedBox(height: 24),
+              _buildDetailsExtraTabs(item),
             ],
-            // The episodes follow the synopsis on the same page rather than
-            // behind a tab. Picking one is the reason for the page, and a
-            // viewer who has just read what the anime is about should not
-            // have to go looking for a second screen to start it.
-            _buildDesktopEpisodesContent(context, item, episodesState),
-            const SizedBox(height: 44),
-            ValueListenableBuilder<int>(
-              valueListenable: _belowFoldStage,
-              builder: (context, stage, _) {
-                if (detailsState.hasError) {
-                  return _buildDetailsErrorPanel(context);
-                }
-                if (stage == 0) {
-                  return const SizedBox(height: 640);
-                }
-                return Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    AnimeInformationSection(item: item),
-                    DetailsAnimeNews(item: item),
-                    if (stage >= 2) ...[
-                      const SizedBox(height: 24),
-                      _buildDetailsExtraTabs(item),
-                    ],
-                    if (stage >= 3) ...[
-                      const SizedBox(height: 32),
-                      DetailsCommentsPreview(item: item),
-                    ],
-                  ],
-                );
-              },
-            ),
+            if (stage >= 3) ...[
+              const SizedBox(height: 32),
+              DetailsCommentsPreview(item: item),
+            ],
           ],
-        ),
-      ),
-    );
-  }
+        );
+      },
+    ),
+  ];
 
   Widget _episodeLoadStatus(
     BuildContext context,
@@ -1729,7 +1633,14 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
       );
     }
 
-    return const Text('لا توجد حلقات متاحة', textAlign: TextAlign.center);
+    return Text(
+      appText(
+        context,
+        english: 'No episodes available',
+        arabic: 'لا توجد حلقات متاحة',
+      ),
+      textAlign: TextAlign.center,
+    );
   }
 
   String _detailsRecoveryMessage(BuildContext context) {
@@ -1776,7 +1687,9 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
     Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => ViewAllScreen(
-          title: genre,
+          title: appUsesEnglish(context)
+              ? catalogEnglishLabel('genres', genre)
+              : genre,
           initialMediaList: const <MultimediaItem>[],
           category: ViewAllCategory.providerContent,
           forcePortrait: true,
@@ -1800,7 +1713,7 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
   Widget _buildHeroStory(
     BuildContext context,
     MultimediaItem item,
-    AppLocalizations l10n,
+    MultimediaItem? resolved,
   ) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
@@ -1809,16 +1722,7 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        ExpandableText(
-          text: item.description ?? l10n.noDescription,
-          maxLines: 4,
-          // Over artwork, among white words: the accent shouted.
-          toggleColor: colors.onSurface,
-          style: theme.textTheme.bodyLarge?.copyWith(
-            color: colors.onSurface.withValues(alpha: 0.86),
-            height: 1.6,
-          ),
-        ),
+        DetailsHeroSynopsis(original: item.description, resolved: resolved),
         if (genres.isNotEmpty) ...[
           const SizedBox(height: 16),
           Wrap(
@@ -1845,7 +1749,9 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
                         vertical: 7,
                       ),
                       child: Text(
-                        genre,
+                        appUsesEnglish(context)
+                            ? catalogEnglishLabel('genres', genre)
+                            : genre,
                         style: theme.textTheme.labelMedium?.copyWith(
                           color: colors.onSurface,
                           fontWeight: FontWeight.w600,

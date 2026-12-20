@@ -1,6 +1,8 @@
 import 'package:background_downloader/background_downloader.dart';
 import 'package:flutter/material.dart';
 
+import '../../../../core/utils/localized_text.dart';
+
 /// Shows one continuous progress bar for the whole download.
 ///
 /// Parallel connections remain an implementation detail of the download
@@ -41,7 +43,11 @@ class SegmentedDownloadProgress extends StatelessWidget {
         height: height,
         child: LinearProgressIndicator(
           value: progress,
-          semanticsLabel: 'تقدم التنزيل',
+          semanticsLabel: appText(
+            context,
+            english: 'Download progress',
+            arabic: 'تقدم التنزيل',
+          ),
           semanticsValue: '${(progress * 100).floor()}%',
           backgroundColor: backgroundColor,
         ),

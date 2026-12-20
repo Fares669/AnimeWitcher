@@ -23,6 +23,7 @@ import '../../../core/utils/window_controls_visibility.dart';
 import '../../../core/providers/device_info_provider.dart';
 import '../../../core/storage/settings_repository.dart';
 import '../../../core/services/notification_service.dart';
+import '../../../shared/widgets/card_flight.dart';
 import '../../details/presentation/playback_launcher.dart';
 import '../../settings/presentation/general_settings_provider.dart';
 import '../../settings/presentation/player_settings_provider.dart';
@@ -115,6 +116,12 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   bool _videoSurfaceReady = false;
   StreamSubscription<bool>? _mpvFrameSub;
   Future<void> _windowModeChange = Future<void>.value();
+  bool _episodeOwnsDesktopFullscreen = false;
+
+  // An inline episode can be shown inside an already-fullscreen app window.
+  // Only restore fullscreen that the episode actually entered itself.
+  bool get _restorePlayerWindow =>
+      !_usesEpisodePage || _episodeOwnsDesktopFullscreen;
 
   bool get _usesEpisodePage =>
       !_isTv &&
@@ -122,18 +129,19 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
           widget.item.contentType == MultimediaContentType.series);
 
   bool _isExiting = false;
-  Future<void>? _committedStop;
+  Future<void>? _exitSilence;
   ModalRoute<dynamic>? _deferredExitRoute;
   bool _isTv = false;
   bool _isTablet = false;
   bool _wasPlayingBeforeBackground = false;
-  bool _spaceHeldForSpeed = false;
+  int? _spacePressSession;
   double? _speedBeforeSpaceHold;
   Timer? _spaceHoldTimer;
+  bool _discardSpaceUntilRelease = false;
   late final PlayerStartupWatchdog _startupWatchdog;
 
   late final PlayerController _playerController;
-  StreamSubscription<(int?, int?, int?)>? _displayParams;
+  StreamSubscription<VideoDisplayGeometry>? _displayParams;
   final _displayWrites = UpscalingMutations();
   bool _displayScheduled = false;
   bool _displayHidden = false;
@@ -272,10 +280,11 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     );
 
     _playerController = ref.read(playerControllerProvider.notifier);
+    _rootFocusNode.addListener(_onRootFocusChanged);
     // Geometry notifications, not a frame callback or a playback-position
     // observer. The plugin may recreate its source-sized surface on ABR.
     _displayParams = _player.stream.videoParams
-        .map((p) => (p.dw, p.dh, p.rotate))
+        .map(videoDisplayGeometry)
         .distinct()
         .listen((_) {
           _lastDisplayWrite = null;
@@ -369,11 +378,11 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     final state = ref.read(playerControllerProvider);
     final native = _player.platform;
     if (state.useExoPlayer || native is! NativePlayer) return;
-    final p = _player.state.videoParams;
-    final swap = p.rotate == 90 || p.rotate == 270;
+    final geometry = videoDisplayGeometry(_player.state.videoParams);
+    final swap = geometry.rotation == 90 || geometry.rotation == 270;
     final decoded = (
-      width: (swap ? p.dh : p.dw) ?? 0,
-      height: (swap ? p.dw : p.dh) ?? 0,
+      width: (swap ? geometry.height : geometry.width) ?? 0,
+      height: (swap ? geometry.width : geometry.height) ?? 0,
     );
     final vp = _readAnime4kViewport();
     if (vp == null || decoded.width <= 0 || decoded.height <= 0) return;
@@ -395,7 +404,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
         open() &&
         !ref.read(playerControllerProvider).useExoPlayer &&
         ref.read(playerControllerProvider).sourceSessionId == key.session &&
-        _player.state.videoParams == p;
+        videoDisplayGeometry(_player.state.videoParams) == geometry;
     // The pinned Android plugin tears down the old WID and seeks when it
     // changes SurfaceProducer size. Never do this to a live/nonseekable feed.
     if (Platform.isAndroid) {
@@ -408,10 +417,13 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     if (!sameSource()) return;
     final handle = await _player.handle;
     if (!sameSource()) return;
-    if (_videoController.rect.value?.width != target.width ||
+    final ownsApplePresentation = Platform.isIOS || Platform.isMacOS;
+    if (ownsApplePresentation ||
+        _videoController.rect.value?.width != target.width ||
         _videoController.rect.value?.height != target.height) {
-      // setSize's Dart-side cache misses source-size resets on ABR. Use the
-      // version-pinned native channel and current rect; no VO/WID mutation.
+      // A matching Apple rect can describe a frame published before a late
+      // source-size write. Establish native presentation ownership even then.
+      // Keep Android's guarded path; its resize can recreate WID and seek.
       await const MethodChannel('com.alexmercerind/media_kit_video')
           .invokeMethod<void>(
             Platform.isAndroid
@@ -421,6 +433,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
               'handle': handle.toString(),
               'width': target.width.toString(),
               'height': target.height.toString(),
+              if (ownsApplePresentation) 'animeWitcherPresentationSize': true,
             },
           );
     }
@@ -440,6 +453,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (_isExiting) return;
     _syncEpisodeRotation();
     if (state == AppLifecycleState.hidden ||
         state == AppLifecycleState.paused ||
@@ -470,20 +484,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
           : _player.state.playing;
       _playerController.saveProgress();
 
-      // Tear down any in-flight space-hold speed boost. If the user is
-      // holding space (2Ã speed) and the OS backgrounds the app, the
-      // KeyUp event is lost â leaving the state machine stuck with
-      // _spaceHeldForSpeed=true forever. Subsequent space taps would
-      // see the wrong branch. Reset speed back to whatever the user had
-      // before the hold so we resume at the right rate.
-      _spaceHoldTimer?.cancel();
-      _spaceHoldTimer = null;
-      if (_spaceHeldForSpeed) {
-        final previousSpeed = _speedBeforeSpaceHold ?? 1.0;
-        _spaceHeldForSpeed = false;
-        _speedBeforeSpaceHold = null;
-        unawaited(_playerController.setPlaybackSpeed(previousSpeed));
-      }
+      // A backgrounded mobile app may never receive the matching key-up.
+      _finishSpacePress(cancelled: true);
 
       if (_playerController.isInPip) {
         return;
@@ -571,7 +573,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     _playerController.disposeController(player: _player);
 
     unawaited(
-      _committedStop?.then((_) => disposePlayerAfterExit(_player)) ??
+      _exitSilence?.then((_) => disposePlayerAfterExit(_player)) ??
           disposePlayerAfterExit(_player),
     );
     _videoViewController.dispose();
@@ -579,19 +581,18 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     windowControlsHidden.value = false;
     _controlsVisible.dispose();
     _videoFit.dispose();
-    _rootFocusNode.dispose();
+    _rootFocusNode
+      ..removeListener(_onRootFocusChanged)
+      ..dispose();
 
     WakelockPlus.disable();
 
+    // A departing player should not schedule a rate write into its teardown.
     _spaceHoldTimer?.cancel();
-    if (_spaceHeldForSpeed) {
-      // The long-press boost is intentionally non-persistent. Both engines
-      // were disposed above, so a late rate change can only fail while the
-      // screen is leaving and must not be scheduled.
-      _spaceHeldForSpeed = false;
-      _speedBeforeSpaceHold = null;
-    }
-    if (!Platform.isAndroid && !Platform.isIOS && !_isExiting) {
+    if (!Platform.isAndroid &&
+        !Platform.isIOS &&
+        !_isExiting &&
+        _restorePlayerWindow) {
       // Normal Back already releases the window if necessary. Only a
       // direct route removal needs this legacy cleanup.
       unawaited(
@@ -607,6 +608,95 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       event.logicalKey == LogicalKeyboardKey.select ||
       event.logicalKey == LogicalKeyboardKey.enter ||
       event.logicalKey == LogicalKeyboardKey.mediaPlayPause;
+
+  void _onRootFocusChanged() {
+    // A descendant can become primary while the root still has focus.
+    if (!_rootFocusNode.hasPrimaryFocus) {
+      _finishSpacePress(cancelled: true);
+    }
+  }
+
+  KeyEventResult _handleSpaceKey(KeyEvent event, {required bool rootHasFocus}) {
+    if (!rootHasFocus) _finishSpacePress(cancelled: true);
+
+    if (event is KeyDownEvent && !event.synthesized) {
+      // A fresh physical press can activate a focused control, even if a
+      // different route received the release of the previous press.
+      _discardSpaceUntilRelease = false;
+      if (!rootHasFocus) return KeyEventResult.ignored;
+      if (_spacePressSession == null && !_isExiting) {
+        _spacePressSession = ref.read(playerControllerProvider).sourceSessionId;
+        _spaceHoldTimer = Timer(
+          const Duration(milliseconds: 260),
+          _boostOwnedSpacePress,
+        );
+      }
+      return KeyEventResult.handled;
+    }
+
+    // Do not let a repeat from the cancelled press activate a focused button
+    // or re-arm the speed boost when focus returns before the key is released.
+    if (_discardSpaceUntilRelease) {
+      if (event is KeyUpEvent) _discardSpaceUntilRelease = false;
+      return KeyEventResult.handled;
+    }
+    if (!rootHasFocus) return KeyEventResult.ignored;
+    if (event is KeyRepeatEvent) _boostOwnedSpacePress();
+    if (event is KeyUpEvent) {
+      _finishSpacePress(cancelled: event.synthesized);
+    }
+    return KeyEventResult.handled;
+  }
+
+  void _boostOwnedSpacePress() {
+    final session = _spacePressSession;
+    if (!mounted || session == null || _speedBeforeSpaceHold != null) return;
+    final playback = ref.read(playerControllerProvider);
+    if (_isExiting ||
+        !_rootFocusNode.hasPrimaryFocus ||
+        playback.sourceSessionId != session) {
+      _finishSpacePress(cancelled: true);
+      return;
+    }
+    _spaceHoldTimer?.cancel();
+    _spaceHoldTimer = null;
+    _speedBeforeSpaceHold = playback.playbackSpeed;
+    unawaited(_playerController.setPlaybackSpeed(2.0));
+    ref
+        .read(playerGestureHandlerProvider.notifier)
+        .showToast('2.0x', Icons.fast_forward_rounded);
+  }
+
+  void _finishSpacePress({required bool cancelled}) {
+    final session = _spacePressSession;
+    if (session == null) return;
+    final previous = _speedBeforeSpaceHold;
+    _spacePressSession = null;
+    _speedBeforeSpaceHold = null;
+    _spaceHoldTimer?.cancel();
+    _spaceHoldTimer = null;
+    _discardSpaceUntilRelease = cancelled;
+
+    if (!mounted ||
+        _isExiting ||
+        ref.read(playerControllerProvider).sourceSessionId != session) {
+      return;
+    }
+    if (previous != null) {
+      unawaited(_playerController.setPlaybackSpeed(previous));
+      if (!cancelled) {
+        final speed = previous
+            .toStringAsFixed(1)
+            .replaceAll(RegExp(r'\.0$'), '');
+        ref
+            .read(playerGestureHandlerProvider.notifier)
+            .showToast('${speed}x', Icons.play_arrow_rounded);
+      }
+    } else if (!cancelled) {
+      _controlsKeyFinal.currentState?.togglePlayPause();
+      _controlsKeyFinal.currentState?.onUserInteraction();
+    }
+  }
 
   /// Root key handler. Deliberately small: when a control is focused it stays
   /// out of the way so native directional traversal + the focused control's
@@ -635,68 +725,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       return KeyEventResult.ignored;
     }
 
-    // Space-hold â 2Ã speed (non-TV). Only when no control is focused, so
-    // Space still activates a focused button normally.
-    if (!_isTv &&
-        rootHasFocus &&
-        event.logicalKey == LogicalKeyboardKey.space) {
-      if (event is KeyDownEvent) {
-        _spaceHoldTimer ??= Timer(const Duration(milliseconds: 260), () {
-          if (!mounted || _spaceHeldForSpeed) return;
-          _spaceHeldForSpeed = true;
-          _speedBeforeSpaceHold = ref
-              .read(playerControllerProvider)
-              .playbackSpeed;
-          unawaited(
-            ref.read(playerControllerProvider.notifier).setPlaybackSpeed(2.0),
-          );
-          ref
-              .read(playerGestureHandlerProvider.notifier)
-              .showToast("2.0x", Icons.fast_forward_rounded);
-        });
-        return KeyEventResult.handled;
-      }
-      if (event is KeyRepeatEvent) {
-        if (!_spaceHeldForSpeed) {
-          _spaceHoldTimer?.cancel();
-          _spaceHoldTimer = null;
-          _spaceHeldForSpeed = true;
-          _speedBeforeSpaceHold = ref
-              .read(playerControllerProvider)
-              .playbackSpeed;
-          unawaited(
-            ref.read(playerControllerProvider.notifier).setPlaybackSpeed(2.0),
-          );
-          ref
-              .read(playerGestureHandlerProvider.notifier)
-              .showToast("2.0x", Icons.fast_forward_rounded);
-        }
-        return KeyEventResult.handled;
-      }
-      if (event is KeyUpEvent) {
-        _spaceHoldTimer?.cancel();
-        _spaceHoldTimer = null;
-        if (!_spaceHeldForSpeed) {
-          _controlsKeyFinal.currentState?.togglePlayPause();
-          _controlsKeyFinal.currentState?.onUserInteraction();
-          return KeyEventResult.handled;
-        }
-        final previousSpeed = _speedBeforeSpaceHold ?? 1.0;
-        _spaceHeldForSpeed = false;
-        _speedBeforeSpaceHold = null;
-        unawaited(
-          ref
-              .read(playerControllerProvider.notifier)
-              .setPlaybackSpeed(previousSpeed),
-        );
-        ref
-            .read(playerGestureHandlerProvider.notifier)
-            .showToast(
-              "${previousSpeed.toStringAsFixed(1).replaceAll(RegExp(r'\.0$'), '')}x",
-              Icons.play_arrow_rounded,
-            );
-        return KeyEventResult.handled;
-      }
+    if (!_isTv && event.logicalKey == LogicalKeyboardKey.space) {
+      return _handleSpaceKey(event, rootHasFocus: rootHasFocus);
     }
 
     if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
@@ -783,7 +813,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     }
     if (event.logicalKey == LogicalKeyboardKey.keyS) {
       _controlsKeyFinal.currentState?.showControls();
-      _controlsKeyFinal.currentState?.toggleSettingsPanel();
+      _controlsKeyFinal.currentState?.toggleSettingsPanel(
+        focusRecoveryOnOpen: true,
+      );
       return KeyEventResult.handled;
     }
 
@@ -868,10 +900,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       unawaited(_controlsKeyFinal.currentState?.toggleFullscreen());
       return true;
     }
-    final s = ref.read(playerControllerProvider);
-    if (s.showEpisodeList) {
+    if (_controlsKeyFinal.currentState?.closeActivePanel() == true) {
       _lastBackAt = now;
-      _controlsKeyFinal.currentState?.closeActivePanel();
       return true;
     }
     if (_isTv && _controlsVisible.value) {
@@ -892,38 +922,75 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   Future<void> _restoreOrientation() =>
       _platformService.restoreOrientation(isTablet: _isTablet, isTv: _isTv);
 
-  void _detachPlayback() {
+  bool _hasEpisodeFrame(bool adaptive, int session) => adaptive
+      ? !_videoViewController.videoSize.value.isEmpty
+      : _videoSurfaceReady &&
+            (_player.platform is! NativePlayer || _mpvFrameSession == session);
+
+  // The route still paints this page after pop, including through a return
+  // from fullscreen. Retire the session and checkpoint now, but keep the
+  // decoded frame and presentation until Flutter removes the outgoing route.
+  void _detachPlayback(ModalRoute<dynamic>? route) {
     _isExiting = true;
     _startupWatchdog.close();
-    // Invalidate startup/resume work BEFORE stop yields. A late cloud bookmark
-    // must not reopen the engine after stop, or target a subsequently opened route.
-    _playerController.disposeController(player: _player);
+    final playback = ref.read(playerControllerProvider);
+    final retain =
+        _usesEpisodePage &&
+        _initializedWatchRoute &&
+        !_episodeInPip &&
+        route != null &&
+        CardFlight.isFlightRoute(route) &&
+        route.reverseTransitionDuration > Duration.zero &&
+        _playerController.hasInitializedPlayer &&
+        identical(_playerController.player, _player) &&
+        !_playerController.isDisposed &&
+        !playback.uiPhase.fullscreenBlocking &&
+        playback.errorMessage == null &&
+        _hasEpisodeFrame(playback.useExoPlayer, playback.sourceSessionId);
+    _playerController.disposeController(
+      player: _player,
+      retainPresentationUntil: retain ? route.completed : null,
+    );
+    if (!retain) return;
+
+    if (playback.useExoPlayer) {
+      // close() would clear videoSize and drop the AVPlayer/ExoPlayer surface.
+      try {
+        _videoViewController.pause();
+      } catch (_) {
+        _closeAdaptivePlayer();
+      }
+      _exitSilence = stopPlayerBeforeExit(_player);
+    } else {
+      _exitSilence = pausePlayerForReturn(_player);
+      _closeAdaptivePlayer();
+    }
   }
 
-  // Cupertino commits the pop itself. Stop immediately, never pop the
-  // revealed route, and let disposal wait for the bounded media_kit stop.
+  // Cupertino commits the pop itself. A canceled gesture never gets here.
   void _onEpisodePopped() {
     if (!mounted || _isExiting) return;
-    _detachPlayback();
+    _detachPlayback(ModalRoute.of(context));
     unawaited(_restoreOrientation());
-    _committedStop = stopPlayerBeforeExit(_player);
-    _closeAdaptivePlayer();
+    if (_exitSilence == null) {
+      _exitSilence = stopPlayerBeforeExit(_player);
+      _closeAdaptivePlayer();
+    }
   }
 
   Future<void> _handleBack() async {
     if (!context.mounted || _isExiting) return;
     final exitRoute = ModalRoute.of(context);
-    _detachPlayback();
+    _detachPlayback(exitRoute);
     final orientationRestored = _restoreOrientation();
 
-    // Silence the audio before leaving rather than relying on disposal to do
-    // it. Player.dispose() reaches its own stop() only after awaiting player
-    // and video-controller initialisation, all inside a lock — so a
-    // synchronous dispose() can start that and return, leaving the episode
-    // audible over whatever screen comes next.
-    await stopPlayerBeforeExit(_player);
-    if (!mounted) return;
-    _closeAdaptivePlayer();
+    // A cold or failed open has no video to retain. Interrupt it as before;
+    // never leave it playing in the background or waiting on the shared lock.
+    if (_exitSilence == null) {
+      await stopPlayerBeforeExit(_player);
+      if (!mounted) return;
+      _closeAdaptivePlayer();
+    }
     await orientationRestored;
     await _finishPlayerExit(exitRoute);
   }
@@ -942,11 +1009,13 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     if (!mounted || route == null || !route.isActive) return;
     if (!Platform.isAndroid && !Platform.isIOS) {
       await _windowModeChange;
-      await restoreDesktopPlayerWindow(
-        isFullScreen: windowManager.isFullScreen,
-        leaveFullScreen: () => windowManager.setFullScreen(false),
-        ownsWindow: () => mounted && route.isCurrent,
-      );
+      if (_restorePlayerWindow) {
+        await restoreDesktopPlayerWindow(
+          isFullScreen: windowManager.isFullScreen,
+          leaveFullScreen: () => windowManager.setFullScreen(false),
+          ownsWindow: () => mounted && route.isCurrent,
+        );
+      }
     }
 
     if (!mounted || !route.isActive) return;
@@ -1048,9 +1117,25 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     } else {
       _windowModeChange = _windowModeChange
           .then((_) async {
-            if (_isExiting || !mounted || fullscreen != _episodeFullscreen)
-              return;
-            await windowManager.setFullScreen(fullscreen);
+            bool stillRequested() =>
+                mounted && !_isExiting && fullscreen == _episodeFullscreen;
+            if (!stillRequested()) return;
+            if (fullscreen) {
+              final alreadyFullscreen = await windowManager.isFullScreen();
+              if (!stillRequested() || alreadyFullscreen) return;
+              // Claim the window when issuing this request, not when the UI
+              // expands. A pending minimize may be superseded by Back.
+              _episodeOwnsDesktopFullscreen = true;
+              try {
+                await windowManager.setFullScreen(true);
+              } catch (_) {
+                _episodeOwnsDesktopFullscreen = false;
+                rethrow;
+              }
+            } else if (_episodeOwnsDesktopFullscreen) {
+              await windowManager.setFullScreen(false);
+              _episodeOwnsDesktopFullscreen = false;
+            }
           })
           .catchError((Object error) {
             if (kDebugMode) debugPrint('Player window mode: $error');
@@ -1258,11 +1343,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
         child: ListenableBuilder(
           listenable: _videoViewController.videoSize,
           builder: (_, _) => page(
-            playback.useAdaptiveEngine
-                ? !_videoViewController.videoSize.value.isEmpty
-                : _videoSurfaceReady &&
-                      (_player.platform is! NativePlayer ||
-                          _mpvFrameSession == playback.sourceSession),
+            _hasEpisodeFrame(
+              playback.useAdaptiveEngine,
+              playback.sourceSession,
+            ),
           ),
         ),
       );
@@ -1324,8 +1408,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                                 : Video(
                                     controller: _videoController,
                                     fit: fit,
-                                    // The drawable is already sized in physical pixels.
-                                    filterQuality: FilterQuality.none,
+                                    filterQuality: videoTextureFilterQuality(
+                                      defaultTargetPlatform,
+                                    ),
                                     subtitleViewConfiguration:
                                         const SubtitleViewConfiguration(
                                           visible: false,
@@ -1373,6 +1458,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                         onBackPointer: _handleBack,
                         onToggleEpisodeFullscreen: _usesEpisodePage
                             ? _toggleEpisodeFullscreen
+                            : null,
+                        onChooseStartupEpisode: _usesEpisodePage
+                            ? _playFromEpisodePage
                             : null,
                         episodeFullscreen: _episodeFullscreen,
                         waitingForEpisodeFrame: waitingForEpisodeFrame,

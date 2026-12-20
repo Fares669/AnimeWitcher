@@ -28,6 +28,20 @@ import 'more_catalog_grid_layout.dart';
 String broadcastScheduleTitle(BuildContext context) =>
     appText(context, english: 'Episode schedule', arabic: 'جدول البث');
 
+String _displayDay(BuildContext context, String day) {
+  if (!appUsesEnglish(context)) return day;
+  return const <String, String>{
+        'السبت': 'Saturday',
+        'الأحد': 'Sunday',
+        'الإثنين': 'Monday',
+        'الثلاثاء': 'Tuesday',
+        'الأربعاء': 'Wednesday',
+        'الخميس': 'Thursday',
+        'الجمعة': 'Friday',
+      }[day] ??
+      day;
+}
+
 class BroadcastScheduleScreen extends ConsumerStatefulWidget {
   const BroadcastScheduleScreen({super.key});
 
@@ -295,7 +309,9 @@ class _BroadcastScheduleScreenState
           ? colors.onPrimaryFixedVariant
           : null,
       controller: _tabController,
-      tabLabels: animeWitcherBroadcastDays,
+      tabLabels: animeWitcherBroadcastDays.map(
+        (day) => _displayDay(context, day),
+      ),
       fitTabLabelHeight: true,
       fitHeaderTitleHeight: true,
       tabChildren: () => [
@@ -343,7 +359,11 @@ class _ScheduleDayBody extends StatelessWidget {
         container: true,
         liveRegion: true,
         excludeSemantics: true,
-        label: 'جارٍ تحميل جدول البث ليوم $day',
+        label: appText(
+          context,
+          english: 'Loading the schedule for ${_displayDay(context, day)}',
+          arabic: 'جارٍ تحميل جدول البث ليوم $day',
+        ),
         child: AnimeCatalogShimmer(
           padding: grid.padding,
           gridDelegate: grid.delegate,
@@ -352,40 +372,22 @@ class _ScheduleDayBody extends StatelessWidget {
     }
     if (state.error != null && state.items.isEmpty) {
       return CatalogFirstPageError(
-        message: 'تعذر تحميل جدول البث',
+        message: appText(
+          context,
+          english: 'Could not load the schedule.',
+          arabic: 'تعذر تحميل جدول البث',
+        ),
         onRetry: state.retryRefresh ? onRefresh : onRetryAppend,
       );
     }
     if (state.items.isEmpty) {
-      return MouseDragRefreshIndicator(
+      return buildRefreshableCatalogEmpty(
+        context,
         onRefresh: onRefresh,
-        child: CustomScrollView(
-          physics: const AlwaysScrollableScrollPhysics(),
-          slivers: [
-            SliverFillRemaining(
-              hasScrollBody: false,
-              child: SafeArea(
-                top: false,
-                minimum: const EdgeInsets.symmetric(horizontal: 24),
-                child: Center(
-                  child: state.hasMore
-                      ? TextButton.icon(
-                          onPressed: onLoadMore,
-                          icon: const Icon(Icons.expand_more_rounded),
-                          label: const Text(
-                            'تحميل المزيد',
-                            textAlign: TextAlign.center,
-                          ),
-                        )
-                      : const Text(
-                          'لا يوجد بث مجدول لهذا اليوم',
-                          textAlign: TextAlign.center,
-                        ),
-                ),
-              ),
-            ),
-          ],
-        ),
+        onLoadMore: state.hasMore ? onLoadMore : null,
+        englishMessage: 'Nothing is scheduled for this day.',
+        arabicMessage: 'لا يوجد بث مجدول لهذا اليوم',
+        safeAreaMinimum: const EdgeInsets.symmetric(horizontal: 24),
       );
     }
     return Column(
@@ -407,8 +409,16 @@ class _ScheduleDayBody extends StatelessWidget {
         if (state.error != null)
           CatalogRecoveryNotice(
             message: state.retryRefresh
-                ? 'تعذر تحديث الجدول، يتم عرض النتائج السابقة'
-                : 'تعذر تحميل المزيد من الجدول',
+                ? appText(
+                    context,
+                    english: 'Could not refresh the schedule. Showing previous results.',
+                    arabic: 'تعذر تحديث الجدول، يتم عرض النتائج السابقة',
+                  )
+                : appText(
+                    context,
+                    english: 'Could not load more of the schedule.',
+                    arabic: 'تعذر تحميل المزيد من الجدول',
+                  ),
             onRetry: state.retryRefresh ? onRefresh : onRetryAppend,
           ),
       ],
@@ -518,11 +528,7 @@ class _ScheduleGrid extends StatelessWidget {
               }
               return RepaintBoundary(
                 child: Center(
-                  child: IconButton(
-                    tooltip: 'تحميل المزيد',
-                    onPressed: onLoadMore,
-                    icon: const Icon(Icons.expand_more_rounded),
-                  ),
+                  child: buildCatalogPagingIconButton(context, onLoadMore),
                 ),
               );
             }

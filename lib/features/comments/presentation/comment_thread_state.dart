@@ -13,7 +13,7 @@ abstract class CommentThreadState<T extends ConsumerStatefulWidget>
     with CommentScreenMessages<T> {
   CommentThreadState(this._sort, this._pageErrorText);
 
-  final String Function(Object) _pageErrorText;
+  final String Function(BuildContext, Object) _pageErrorText;
   final CommentPager pager = CommentPager();
   late final ScrollController threadScroll;
   AnimeWitcherCommentSort _sort;
@@ -48,12 +48,28 @@ abstract class CommentThreadState<T extends ConsumerStatefulWidget>
     if (await future && mounted) setState(() {});
   }
 
+  // A retry only resumes a committed cursor. In particular, a stale
+  // footer callback cannot start an initial load after a refresh or sort.
+  bool get canRetryThreadAppend =>
+      pager.appendError != null && pager.cursor != null;
+
+  Future<void> retryThreadAppend() async {
+    if (!canRetryThreadAppend) return;
+    await _loadMore();
+  }
+
   Future<void> _loadMore() async {
-    if (pager.loadingInitial || pager.loadingMore || !pager.hasMore) return;
+    if (!mounted ||
+        pager.loadingInitial ||
+        pager.loadingMore ||
+        !pager.hasMore) {
+      return;
+    }
     final future = pager.loadMore(
       fetchThreadPage,
       onError: (error) {
-        if (mounted) showCommentMessage(_pageErrorText(error), isError: true);
+        if (mounted)
+          showCommentMessage(_pageErrorText(context, error), isError: true);
       },
     );
     setState(() {});
@@ -64,9 +80,11 @@ abstract class CommentThreadState<T extends ConsumerStatefulWidget>
     final selected = AnimeWitcherCommentSort.fromNameOr(value, _sort);
     if (selected == _sort || !mounted) return;
     setState(() => _sort = selected);
+    // Retire the old cursor before this jump can notify the scroll listener.
+    final reload = reloadThread();
     if (threadScroll.hasClients) {
       threadScroll.jumpTo(0);
     }
-    await reloadThread();
+    await reload;
   }
 }

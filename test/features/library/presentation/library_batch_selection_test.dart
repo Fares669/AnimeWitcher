@@ -298,10 +298,181 @@ Finder _confirm() => find.descendant(
   matching: find.widgetWithText(FilledButton, 'حذف'),
 );
 
+Future<FocusNode> _tabTo(WidgetTester t, Finder target) async {
+  bool hasPrimaryFocus() {
+    final element = t.element(target);
+    var found = false;
+    FocusManager.instance.primaryFocus?.context?.visitAncestorElements((e) {
+      if (identical(element, e)) found = true;
+      return !found;
+    });
+    return found;
+  }
+
+  for (var i = 0; i < 32 && !hasPrimaryFocus(); i++) {
+    await t.sendKeyEvent(LogicalKeyboardKey.tab);
+    await t.pumpAndSettle();
+  }
+  expect(
+    hasPrimaryFocus(),
+    isTrue,
+    reason: 'Tab must reach the visible control',
+  );
+  return FocusManager.instance.primaryFocus!;
+}
+
 void main() {
+  for (final (label, locale, kind, item, shortcut, shifted) in [
+    (
+      'Context Menu',
+      const Locale('en'),
+      _anime,
+      _a,
+      LogicalKeyboardKey.contextMenu,
+      false,
+    ),
+    ('Shift+F10', const Locale('ar'), _manga, _m, LogicalKeyboardKey.f10, true),
+  ]) {
+    testWidgets('Desktop Library keyboard selection — $label', (t) async {
+      final fx = await _open(
+        t,
+        kind: kind,
+        viewport: const Size(1280, 770),
+        locale: locale,
+        textScale: 1.65,
+      );
+      final poster = _card(item);
+      final posterFocus = await _tabTo(t, poster);
+      expect(_control(_bar), findsNothing);
+
+      await t.sendKeyEvent(LogicalKeyboardKey.f10);
+      await t.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await t.sendKeyEvent(LogicalKeyboardKey.f10);
+      await t.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await t.sendKeyDownEvent(LogicalKeyboardKey.altLeft);
+      await t.sendKeyEvent(LogicalKeyboardKey.f10);
+      await t.sendKeyUpEvent(LogicalKeyboardKey.altLeft);
+      await t.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      await t.pumpAndSettle();
+      expect(_control(_bar), findsNothing);
+      expect(FocusManager.instance.primaryFocus, same(posterFocus));
+
+      Future<void> toggle({bool repeat = false}) async {
+        if (shifted) await t.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+        await t.sendKeyDownEvent(shortcut);
+        if (repeat) {
+          await t.pumpAndSettle();
+          expect(t.widget<MultimediaCard>(poster).selection, isTrue);
+          // The next event is a repeat of the same physical key, not another
+          // discrete press; it must not reverse the first selection.
+          await t.sendKeyRepeatEvent(shortcut);
+        }
+        await t.sendKeyUpEvent(shortcut);
+        if (shifted) await t.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+        await t.pumpAndSettle();
+      }
+
+      await toggle(repeat: true);
+      expect(poster, findsOneWidget);
+      expect(
+        _control(_bar),
+        findsOneWidget,
+        reason: 'A discrete keyboard action must initiate bulk selection.',
+      );
+      expect(t.widget<MultimediaCard>(poster).selection, isTrue);
+      expect(FocusManager.instance.primaryFocus, same(posterFocus));
+
+      await toggle();
+      expect(_control(_bar), findsNothing);
+      expect(t.widget<MultimediaCard>(poster).selection, isNull);
+      await toggle();
+      expect(_control(_bar), findsOneWidget);
+      await t.sendKeyEvent(LogicalKeyboardKey.escape);
+      await t.pumpAndSettle();
+      expect(_control(_bar), findsNothing);
+      expect(FocusManager.instance.primaryFocus, same(posterFocus));
+      expect(fx.shelves.removed, isEmpty);
+      expect(t.takeException(), isNull);
+    }, variant: const TargetPlatformVariant({TargetPlatform.windows}));
+  }
+
   setUpAll(() async {
     if (debugShotDirectory() != null) await loadArabicSurfaceFonts();
   });
+
+  testWidgets(
+    'desktop Recent supports context selection and the normal Space toggle',
+    (t) async {
+      final fx = await _open(
+        t,
+        viewport: const Size(1280, 770),
+        locale: const Locale('en'),
+      );
+      await _tabTo(t, find.byKey(const ValueKey('library-side-recent')));
+      await t.sendKeyEvent(LogicalKeyboardKey.enter);
+      await t.pumpAndSettle();
+      final first = _card(_a);
+      final second = _card(_c);
+      await _tabTo(t, first);
+      await t.sendKeyEvent(LogicalKeyboardKey.contextMenu);
+      await t.pumpAndSettle();
+      expect(t.widget<MultimediaCard>(first).selection, isTrue);
+      expect(t.widget<MultimediaCard>(second).selection, isFalse);
+      await _tabTo(t, second);
+      await t.sendKeyEvent(LogicalKeyboardKey.space);
+      await t.pumpAndSettle();
+      expect(t.widget<MultimediaCard>(first).selection, isTrue);
+      expect(t.widget<MultimediaCard>(second).selection, isTrue);
+      await t.sendKeyEvent(LogicalKeyboardKey.escape);
+      await t.pumpAndSettle();
+      expect(_control(_bar), findsNothing);
+      expect(fx.recent.removed, isEmpty);
+      expect(fx.shelves.removed, isEmpty);
+      expect(t.takeException(), isNull);
+    },
+    variant: const TargetPlatformVariant({TargetPlatform.windows}),
+  );
+
+  testWidgets(
+    'narrow desktop enables shelf shortcuts but mixed Library search stays read-only',
+    (t) async {
+      final fx = await _open(t, viewport: const Size(780, 770));
+      expect(find.byKey(const ValueKey('library-side-list')), findsOneWidget);
+      final poster = _card(_a);
+      await _tabTo(t, poster);
+      await t.sendKeyEvent(LogicalKeyboardKey.contextMenu);
+      await t.pumpAndSettle();
+      expect(_control(_bar), findsOneWidget);
+      await t.sendKeyEvent(LogicalKeyboardKey.escape);
+      await t.pumpAndSettle();
+      expect(_control(_bar), findsNothing);
+
+      // Resize into the compact Library layout, where search mixes shelves.
+      t.view.physicalSize = const Size(530, 770);
+      await t.pumpAndSettle();
+      final search = find.byKey(const ValueKey('library-search'));
+      expect(search, findsOneWidget);
+      await t.enterText(search, _a.title);
+      await t.pump(const Duration(milliseconds: 510));
+      await t.pumpAndSettle();
+      final results = find.byKey(const ValueKey('library-grid-anime-search'));
+      final matchingPoster = find.descendant(of: results, matching: poster);
+      expect(matchingPoster, findsOneWidget);
+      await _tabTo(t, matchingPoster);
+      await t.sendKeyEvent(LogicalKeyboardKey.contextMenu);
+      await t.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await t.sendKeyEvent(LogicalKeyboardKey.f10);
+      await t.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      await t.pumpAndSettle();
+      expect(matchingPoster, findsOneWidget);
+      expect(t.widget<MultimediaCard>(matchingPoster).selection, isNull);
+      expect(_control(_bar), findsNothing);
+      expect(fx.shelves.removed, isEmpty);
+      expect(t.takeException(), isNull);
+    },
+    variant: const TargetPlatformVariant({TargetPlatform.windows}),
+  );
 
   testWidgets(
     'a phone long press selects without deleting, then scopes a batch',
@@ -430,6 +601,26 @@ void main() {
     expect(tester.takeException(), isNull);
   }, variant: _ios);
 
+  testWidgets('phone shelf changes clear selection for a shared poster', (
+    tester,
+  ) async {
+    final fx = await _open(tester);
+    await _hold(tester, _a);
+    expect(_control(_bar).hitTestable(), findsOneWidget);
+
+    await tester.ensureVisible(_tab('favorite'));
+    await _tap(tester, _tab('favorite'));
+    expect(_control(_bar), findsNothing);
+    await _hold(tester, _a);
+    expect(_control(_bar).hitTestable(), findsOneWidget);
+
+    await tester.ensureVisible(_tab('watching'));
+    await _tap(tester, _tab('watching'));
+    expect(_control(_bar), findsNothing);
+    expect(fx.shelves.removed, isEmpty);
+    expect(tester.takeException(), isNull);
+  }, variant: _ios);
+
   testWidgets('desktop large type: switching shelves clears selection', (
     tester,
   ) async {
@@ -447,7 +638,15 @@ void main() {
     expect(fx.shelves.removed, isEmpty);
 
     final reading = find.byKey(const ValueKey('library-side-manga-recent'));
-    await tester.ensureVisible(reading);
+    // The title can be outside the mounted sidebar rows at large text sizes.
+    await tester.scrollUntilVisible(
+      reading,
+      200,
+      scrollable: find.descendant(
+        of: find.byKey(const ValueKey('library-side-list')),
+        matching: find.byType(Scrollable),
+      ),
+    );
     await _tap(tester, reading);
     await _hold(tester, _m);
     expect(find.text('1 محدد'), findsOneWidget);

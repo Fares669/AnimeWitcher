@@ -166,6 +166,7 @@ final class _Firestore extends FirestoreRestClient {
   final stageError = StateError('private token https://private.example/uid-1');
   final List<_ArrayTransform> arrayTransforms = <_ArrayTransform>[];
   bool failArrayTransforms = false;
+  Completer<void>? blockArrayTransforms;
   final List<String> deletes = <String>[];
   final Map<String, List<FirestoreDocument>> collections =
       <String, List<FirestoreDocument>>{};
@@ -348,6 +349,7 @@ final class _Firestore extends FirestoreRestClient {
         baseFields: Map<String, dynamic>.from(baseFields),
       ),
     );
+    await blockArrayTransforms?.future;
   }
 
   @override
@@ -1434,6 +1436,69 @@ void main() {
     expect(service.isMangaChapterWatchedCached('m1', '13'), isTrue);
     expect(service.isMangaChapterWatchedCached('m1', '14'), isFalse);
   });
+
+  test(
+    'reader watched writes queue durably, submit in order and retry failure',
+    () async {
+      const pending = 'animewitcher_account_pending_manga_watched_v1';
+      final storage = _Storage();
+      final gate = Completer<void>();
+      final firestore = _Firestore()..blockArrayTransforms = gate;
+      final service = await _signedInService(firestore, storage: storage);
+
+      Future<void> queue(String id) => service
+          .setMangaChaptersWatched(
+            mangaId: 'm1',
+            chapterIds: [id],
+            watched: true,
+            waitForRemoteAck: false,
+          )
+          .timeout(const Duration(seconds: 2));
+      List<Map<String, dynamic>> outbox() =>
+          (jsonDecode(storage.getString(pending)!) as Map<String, dynamic>)
+              .values
+              .cast<Map<String, dynamic>>()
+              .toList();
+      List<String> sent() => firestore.arrayTransforms
+          .map((write) => write.values.single as String)
+          .toList();
+
+      try {
+        await queue('a');
+        await queue('b');
+        // Both calls returned after durable enqueue; neither can overtake a.
+        expect(gate.isCompleted, isFalse);
+        expect(sent(), ['a']);
+        expect(service.isMangaChapterWatchedCached('m1', 'a'), isTrue);
+        expect(service.isMangaChapterWatchedCached('m1', 'b'), isTrue);
+        final before = outbox();
+        expect(before.map((mutation) => mutation['chapter_ids']), [
+          ['a'],
+          ['b'],
+        ]);
+        expect(before.map((mutation) => mutation['owner_uid']), [
+          'uid-1',
+          'uid-1',
+        ]);
+        expect(
+          before.map((mutation) => mutation['revision']).toSet(),
+          hasLength(2),
+        );
+
+        firestore.blockArrayTransforms = null;
+        gate.completeError(StateError('offline ACK unavailable'));
+        await Future<void>.delayed(Duration.zero);
+        expect(sent(), ['a', 'b']);
+        expect(outbox(), [before.first]);
+
+        await service.syncAll(includeLibrary: false);
+        expect(sent(), ['a', 'b', 'a']);
+        expect(storage.getString(pending), isNull);
+      } finally {
+        if (!gate.isCompleted) gate.complete();
+      }
+    },
+  );
 
   test(
     'manga read cache updates optimistically while cloud is offline',

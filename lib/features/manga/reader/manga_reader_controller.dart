@@ -9,6 +9,7 @@ import '../../../core/extensions/base_provider.dart';
 import '../../../core/services/download_v2/manga_chapter_manifest_v2.dart';
 import '../../../core/services/download_v2/manga_chapter_transport_v2.dart';
 import '../../../core/storage/manga_reading_repository.dart';
+import '../../../core/utils/digit_normalization.dart';
 import '../presentation/widgets/manga_chapter_browse.dart';
 import 'manga_reader_offline_pages.dart';
 import 'manga_reader_page_cache.dart';
@@ -17,6 +18,14 @@ import 'manga_reader_settings.dart';
 export 'manga_reader_settings.dart' show MangaReaderMode;
 
 typedef _PageListKey = (String, String, String);
+
+/// A clamped display position that is not yet a reading checkpoint.
+typedef MangaClampedResumeArtwork = ({
+  MangaPage page,
+  int pageIndex,
+  int requestedPage,
+  int loadGeneration,
+});
 
 class MangaReaderSourceUnavailable implements Exception {
   const MangaReaderSourceUnavailable();
@@ -32,6 +41,9 @@ class MangaReaderController extends ChangeNotifier {
     required List<MangaChapter> chapters,
     this.localChapterDirectory,
     this.localChapterDirectoryFor,
+    this.localChapterDirectoryLookupPending,
+    this.localChapterDirectoryStillOwned,
+    this.guardClampedResumeArtwork = false,
     MangaReaderPageCache? pageCache,
     MangaReaderMode? initialMode,
   }) : _providerForRequest = providerForRequest ?? (() => provider),
@@ -63,6 +75,31 @@ class MangaReaderController extends ChangeNotifier {
   final MangaChapter _initialLocalChapter;
   final Future<String?> Function(MangaChapter chapter)?
   localChapterDirectoryFor;
+
+  /// Whether the archive has not yet supplied its current local paths.
+  /// A refresh may revalidate the original route's exact directory meanwhile.
+  final bool Function()? localChapterDirectoryLookupPending;
+
+  /// A path offered from a refreshing archive is provisional even on entry.
+  /// Once its snapshot is superseded, only the up-to-date lookup may admit it.
+  final bool Function()? localChapterDirectoryStillOwned;
+
+  /// Only viewport-owning paged readers can confirm a displayed image.
+  final bool guardClampedResumeArtwork;
+  MangaClampedResumeArtwork? _clampedResumeArtwork;
+
+  MangaClampedResumeArtwork? get clampedResumeArtwork => _clampedResumeArtwork;
+
+  void confirmClampedResumeArtwork(MangaClampedResumeArtwork artwork) {
+    if (_disposed ||
+        artwork != _clampedResumeArtwork ||
+        artwork.loadGeneration != _loadGeneration ||
+        artwork.pageIndex != _pageIndex) {
+      return;
+    }
+    _clampedResumeArtwork = null;
+  }
+
   final MangaReaderPageCache _pageCache;
 
   // The concrete disk cache returns List.unmodifiable. Embedding callers
@@ -112,21 +149,26 @@ class MangaReaderController extends ChangeNotifier {
     if (cached != null && identical(cached.chapter, chapter)) {
       return cached.index;
     }
-    var index = -1;
-    for (var i = 0; i < chapters.length; i++) {
-      final candidate = chapters[i];
-      if (candidate.id == chapter.id) {
-        index = i;
-        break;
-      }
-      // A refreshed catalogue may only match a deep link by URL. Keep that
-      // fallback, but do not let an earlier shared URL eclipse the exact ID.
-      if (index < 0 && chapter.url.isNotEmpty && candidate.url == chapter.url) {
-        index = i;
-      }
-    }
+    final index = chapterIndexOf(chapter);
     _currentChapterLookup = (chapter: chapter, index: index);
     return index;
+  }
+
+  /// Finds the exact chapter ID, or the first matching non-empty URL when a
+  /// refreshed catalogue no longer carries that ID.
+  int chapterIndexOf(MangaChapter chapter) {
+    final catalogue = chapters;
+    var urlIndex = -1;
+    for (var i = 0; i < catalogue.length; i++) {
+      final candidate = catalogue[i];
+      if (candidate.id == chapter.id) return i;
+      if (urlIndex < 0 &&
+          chapter.url.isNotEmpty &&
+          candidate.url == chapter.url) {
+        urlIndex = i;
+      }
+    }
+    return urlIndex;
   }
 
   bool get canPrevious => currentChapterIndex > 0;
@@ -155,16 +197,21 @@ class MangaReaderController extends ChangeNotifier {
   /// absorbed; an explicit chapter change still supersedes the request.
   Future<void> reload() async {
     if (_disposed || _loading) return;
-    if (_pages.isNotEmpty) {
+    if (_pages.isNotEmpty && _clampedResumeArtwork == null) {
       _reloadPageIndex = _pageIndex;
       _reloadPageCount = _pages.length;
     }
-    await _load(resumePageIndex: _reloadPageIndex);
+    // A reload of a still-unseen clamped position should try the original
+    // saved page if that artwork is available again.
+    await _load(
+      resumePageIndex: _clampedResumeArtwork?.requestedPage ?? _reloadPageIndex,
+    );
   }
 
   Future<void> load() {
     _reloadPageIndex = null;
     _reloadPageCount = null;
+    _clampedResumeArtwork = null;
     return _load();
   }
 
@@ -190,6 +237,9 @@ class MangaReaderController extends ChangeNotifier {
         chapter,
         superseded: stale,
         preferExplicit: firstLoad,
+        preferExplicitWhile: resumePageIndex == null
+            ? null
+            : localChapterDirectoryLookupPending,
       );
       if (stale()) return;
       if (forceSourceReload && localPages.isEmpty) {
@@ -223,9 +273,26 @@ class MangaReaderController extends ChangeNotifier {
       _pages = pages;
       final saved = progressRepository.get(mangaId, chapter.id);
       final maxPage = pages.isEmpty ? 0 : pages.length - 1;
-      _pageIndex = (resumePageIndex ?? saved?.pageIndex ?? 0)
-          .clamp(0, maxPage)
-          .toInt();
+      final requested = resumePageIndex ?? saved?.pageIndex ?? 0;
+      _pageIndex = requested.clamp(0, maxPage).toInt();
+      // Keep C834's useful display clamp. Do not turn a smaller chapter's
+      // metadata into progress until its selected page is actually available
+      // to the reader. A previously viewed page restored by Refresh keeps
+      // its established checkpoint behavior.
+      if (pages.isNotEmpty) {
+        _clampedResumeArtwork =
+            guardClampedResumeArtwork &&
+                !_mode.isContinuous &&
+                requested > maxPage &&
+                (resumePageIndex == null || _clampedResumeArtwork != null)
+            ? (
+                page: pages[_pageIndex],
+                pageIndex: _pageIndex,
+                requestedPage: requested,
+                loadGeneration: generation,
+              )
+            : null;
+      }
       _loading = false;
       _error = null;
       notifyListeners();
@@ -402,6 +469,7 @@ class MangaReaderController extends ChangeNotifier {
     MangaChapter chapter, {
     bool Function()? superseded,
     bool preferExplicit = false,
+    bool Function()? preferExplicitWhile,
   }) async {
     bool shouldAbort() => _disposed || (superseded?.call() ?? false);
     if (shouldAbort()) return const <MangaPage>[];
@@ -409,13 +477,28 @@ class MangaReaderController extends ChangeNotifier {
         chapter.id == _initialLocalChapter.id &&
         _mangaIdFor(chapter) == _mangaIdFor(_initialLocalChapter);
     final explicit = initial ? localChapterDirectory?.trim() ?? '' : '';
-    final triedExplicit = preferExplicit && explicit.isNotEmpty;
+    final explicitOwner = localChapterDirectoryStillOwned;
+    final triedExplicit =
+        explicitOwner == null && preferExplicit && explicit.isNotEmpty;
+    final canUseUntil = explicitOwner ?? preferExplicitWhile;
 
     // A downloads-route already knows the exact directory. A complete
     // local chapter should not wait for the full library to hydrate.
     if (triedExplicit) {
       final pages = await _validateLocalPath(explicit, chapter, shouldAbort);
       if (shouldAbort() || pages.isNotEmpty) return pages;
+    } else if (explicit.isNotEmpty && canUseUntil?.call() == true) {
+      // Revalidate the exact route files during a pending archive refresh.
+      // Stop if the authoritative path becomes available; it may have moved
+      // or been repaired, so its normal validation below must still run.
+      bool shouldYield() => shouldAbort() || canUseUntil?.call() != true;
+      try {
+        final pages = await _validateLocalPath(explicit, chapter, shouldYield);
+        if (!shouldYield() && pages.isNotEmpty) return pages;
+      } on FileSystemException {
+        // The old folder may be retiring while the archive finds its new path.
+      }
+      if (shouldAbort()) return const <MangaPage>[];
     }
 
     String? resolvedDirectory;
@@ -433,7 +516,10 @@ class MangaReaderController extends ChangeNotifier {
     }
     // A stale registry location is a hint, not proof the already opened
     // folder is invalid. Validate it independently, once, before going online.
-    if (!triedExplicit && explicit.isNotEmpty && explicit != resolved) {
+    if (explicitOwner == null &&
+        !triedExplicit &&
+        explicit.isNotEmpty &&
+        explicit != resolved) {
       return _validateLocalPath(explicit, chapter, shouldAbort);
     }
     return const <MangaPage>[];
@@ -467,6 +553,7 @@ class MangaReaderController extends ChangeNotifier {
   void setMode(MangaReaderMode value) {
     if (_mode == value) return;
     _mode = value;
+    if (value.isContinuous) _clampedResumeArtwork = null;
     notifyListeners();
   }
 
@@ -475,6 +562,8 @@ class MangaReaderController extends ChangeNotifier {
     if (_pages.isEmpty) return;
     final next = value.clamp(0, _pages.length - 1).toInt();
     if (_pageIndex == next) return;
+    // An actual page turn or deliberate seek supersedes the resume clamp.
+    _clampedResumeArtwork = null;
     _pageIndex = next;
     notifyListeners();
     _scheduleProgressSave();
@@ -488,21 +577,42 @@ class MangaReaderController extends ChangeNotifier {
     );
   }
 
-  double? _recognizedChapterNumber(MangaChapter chapter) {
-    if (chapter.number != null) return chapter.number;
-    final match = RegExp(r'\d+(?:[.,]\d+)?').firstMatch(chapter.name);
-    return double.tryParse((match?.group(0) ?? '').replaceAll(',', '.'));
+  static final _bareDuplicateChapterLabel = RegExp(r'^\d+(?:[.,٫]\d+)?$');
+  static final _namedDuplicateChapterLabel = RegExp(
+    r'^(?:(?:volume|vol\.?|المجلد|مجلد)\s*[:#]?\s*\d+\s*(?:[,،:–—-]\s*)?)?'
+    r'(?:chapter|ch\.?|الفصل|فصل)\s*[:#]?\s*(\d+(?:[.,٫]\d+)?)'
+    r'(?:\s*(?::|[-–—]\s+)\s*\P{Nd}+)?$',
+    caseSensitive: false,
+    unicode: true,
+  );
+
+  // Unlike browsing/search, this lookup can mark another chapter as read.
+  // With no structured number, require a whole numeric label or an explicit
+  // chapter label (optionally after a volume), not a year, range or first digit.
+  static double? _duplicateReadChapterNumber(MangaChapter chapter) {
+    final structured = chapter.number;
+    if (structured != null) return structured.isFinite ? structured : null;
+
+    final label = normalizeLocalizedDigits(chapter.name.trim());
+    final number =
+        _namedDuplicateChapterLabel.firstMatch(label)?.group(1) ??
+        (_bareDuplicateChapterLabel.hasMatch(label) ? label : null);
+    if (number == null) return null;
+    final parsed = double.tryParse(
+      number.replaceAll(',', '.').replaceAll('٫', '.'),
+    );
+    return parsed != null && parsed.isFinite ? parsed : null;
   }
 
   Future<void> _markDuplicateChaptersRead(
     String mangaId,
     MangaChapter chapter,
   ) async {
-    final currentNumber = _recognizedChapterNumber(chapter);
+    final currentNumber = _duplicateReadChapterNumber(chapter);
     if (currentNumber == null) return;
     for (final sibling in chapters) {
       if (sibling.id == chapter.id ||
-          _recognizedChapterNumber(sibling) != currentNumber) {
+          _duplicateReadChapterNumber(sibling) != currentNumber) {
         continue;
       }
       final current = progressRepository.get(mangaId, sibling.id);
@@ -518,6 +628,7 @@ class MangaReaderController extends ChangeNotifier {
   Future<void> flushProgress() async {
     _progressTimer?.cancel();
     _progressTimer = null;
+    if (_clampedResumeArtwork != null) return;
     // An explicit refresh hides the old pages while the source works. A
     // close, background or chapter switch must still save the last page
     // the reader actually saw, not that transient empty/loading list.

@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../../../../core/utils/localized_text.dart';
+
 import '../../../../core/domain/entity/multimedia_item.dart';
 
 /// Alternate manga titles from the details response. Ratings live with the poster.
@@ -34,7 +36,7 @@ class MangaReferenceSection extends StatelessWidget {
           iconColor: colors.onSurfaceVariant,
           collapsedIconColor: colors.onSurfaceVariant,
           title: Text(
-            'أسماء أخرى',
+            appText(context, english: 'Other names', arabic: 'أسماء أخرى'),
             style: theme.textTheme.titleSmall?.copyWith(
               color: colors.onSurface,
               fontWeight: FontWeight.w700,

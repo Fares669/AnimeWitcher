@@ -140,6 +140,7 @@ class _Playback extends PlaybackLauncher {
     required Future<String?> Function() resolveUrl,
     Episode? episode,
     Future<void> Function()? onMissingFile,
+    bool Function()? canContinue,
   }) async {
     prepareBaseItem();
     final playableUrl = await resolveUrl();
@@ -162,13 +163,16 @@ class _Paths extends PathProviderPlatform {
   Future<String?> getTemporaryPath() async => root;
 }
 
-Widget _app(ProviderContainer container) => UncontrolledProviderScope(
+Widget _app(
+  ProviderContainer container, {
+  Locale locale = const Locale('ar'),
+}) => UncontrolledProviderScope(
   container: container,
-  child: const MaterialApp(
-    locale: Locale('ar'),
+  child: MaterialApp(
+    locale: locale,
     localizationsDelegates: AppLocalizations.localizationsDelegates,
     supportedLocales: AppLocalizations.supportedLocales,
-    home: Scaffold(body: SafeArea(child: DownloadsTab())),
+    home: const Scaffold(body: SafeArea(child: DownloadsTab())),
   ),
 );
 
@@ -303,6 +307,52 @@ void main() {
         find.text('تعذر عرض قائمة التنزيلات').hitTestable(),
         findsOneWidget,
       );
+      expect(tester.takeException(), isNull);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      container.dispose();
+    }
+  });
+
+  testWidgets('cold recovery copy follows English in both download panes', (
+    tester,
+  ) async {
+    final container = ProviderContainer(
+      overrides: [downloadsProvider.overrideWith(_LoadingDownloads.new)],
+    );
+    try {
+      await tester.pumpWidget(_app(container, locale: const Locale('en')));
+      (container.read(downloadsProvider.notifier) as _LoadingDownloads).fail();
+      await tester.pump();
+
+      (String?, TextDirection?) recoveryMessage() {
+        final message = find
+            .byWidgetPredicate(
+              (widget) =>
+                  widget is Text &&
+                  (widget.data?.startsWith('Couldn’t load') == true ||
+                      widget.data?.startsWith('تعذر عرض') == true),
+            )
+            .hitTestable();
+        final text = tester.widget<Text>(message);
+        expect(
+          find.widgetWithText(FilledButton, 'Retry').hitTestable(),
+          findsOneWidget,
+        );
+        return (text.data, text.textDirection);
+      }
+
+      final queue = recoveryMessage();
+      await _switchTab(tester, 'Completed');
+      final archive = recoveryMessage();
+      expect(
+        [queue, archive],
+        const [
+          ('Couldn’t load downloads', TextDirection.ltr),
+          ('Couldn’t load completed downloads', TextDirection.ltr),
+        ],
+      );
+      expect(find.text('No completed downloads').hitTestable(), findsNothing);
       expect(tester.takeException(), isNull);
     } finally {
       await tester.pumpWidget(const SizedBox.shrink());

@@ -19,6 +19,7 @@ import 'animewitcher_account_models.dart';
 import 'animewitcher_account_payload.dart';
 import 'animewitcher_character_models.dart';
 import 'animewitcher_comment_models.dart';
+import 'animewitcher_episode_rating.dart';
 import 'animewitcher_notification_models.dart';
 import 'animewitcher_sync_conflict.dart';
 import 'animewitcher_sync_ids.dart';
@@ -1004,6 +1005,34 @@ class AnimeWitcherAccountService {
     });
   }
 
+  /// Read the same parent field displayed by the comments list after a
+  /// confirmed reply. The child write does not return this aggregate.
+  Future<int?> loadCommentReplyCount(AnimeWitcherComment parent) async {
+    final path = animeWitcherNotificationTargetPath(parent.path);
+    final owner = _animeMembershipOwner;
+    if (path == null || path != parent.path || owner == null) return null;
+    return _authenticated((token) async {
+      if (_animeMembershipOwner != owner) return null;
+      final doc = await _firestore.getCommentReplyCountDocument(path, token);
+      if (_animeMembershipOwner != owner || doc == null || doc.path != path) {
+        return null;
+      }
+      final fields = doc.fields;
+      if (fields.containsKey('published') && fields['published'] != true) {
+        return null;
+      }
+      final raw = fields.containsKey('replies')
+          ? fields['replies']
+          : fields['comments'];
+      final count = switch (raw) {
+        int value => value,
+        String value => int.tryParse(value),
+        _ => null,
+      };
+      return count != null && count >= 0 ? count : null;
+    });
+  }
+
   Future<AnimeWitcherCommentPage> loadComments(
     AnimeWitcherCommentTarget target, {
     AnimeWitcherCommentSort sort = AnimeWitcherCommentSort.newest,
@@ -1722,6 +1751,66 @@ class AnimeWitcherAccountService {
       final existing = await _firestore.getDocument(path, token);
       if (existing == null) return;
       await _firestore.deleteDocument(path, token);
+    });
+  }
+
+  // Episode reactions use rates, not the per-title ratings collection.
+  // Bind reads and mutations to the same account across asynchronous refreshes.
+  String _episodeVotePath(EpisodeRatingTarget target, Object owner) {
+    final current = _animeMembershipOwner;
+    if (current == null || current != owner) {
+      throw const AnimeWitcherAccountException(
+        'session-changed',
+        'The rating account has changed.',
+      );
+    }
+    return target.votePath(current.documentId);
+  }
+
+  Future<EpisodeRating> loadEpisodeRating(
+    EpisodeRatingTarget target, {
+    required Object owner,
+    CancelToken? cancelToken,
+  }) async {
+    final votePath = _episodeVotePath(target, owner);
+    final rows = await _authenticated((token) {
+      _episodeVotePath(target, owner);
+      return _firestore.batchGetEpisodeRating(
+        target.path,
+        votePath,
+        token,
+        cancelToken: cancelToken,
+      );
+    });
+    _episodeVotePath(target, owner);
+    final episode = rows[target.path];
+    final personal = rows[votePath];
+    final vote = FirestoreValueCodec.decode(personal?['rate']);
+    if (episode == null || (personal != null && vote == null)) {
+      throw const FormatException('Missing episode or invalid vote');
+    }
+    return EpisodeRating.fromServer(
+      FirestoreValueCodec.decode(episode['rate']),
+      vote,
+    );
+  }
+
+  Future<void> saveEpisodeRating(
+    EpisodeRatingTarget target, {
+    required Object owner,
+    required int? rating,
+  }) {
+    if (rating != null) RangeError.checkValueInInterval(rating, 1, 5);
+    return _authenticated((token) {
+      final path = _episodeVotePath(target, owner);
+      if (rating == null) return _firestore.deleteDocument(path, token);
+      return _firestore.setDocumentWithServerTimestamps(
+        path,
+        {'rate': rating},
+        token,
+        serverTimestampFields: const {'date'},
+        merge: false,
+      );
     });
   }
 
@@ -4527,10 +4616,14 @@ class AnimeWitcherAccountService {
     );
   }
 
+  /// Records a read state durably before sending it to the account.
+  /// Reader navigation can return once queued instead of waiting for the
+  /// network. Explicit sync callers still wait for the remote commit.
   Future<void> setMangaChaptersWatched({
     required String mangaId,
     required Iterable<String> chapterIds,
     required bool watched,
+    bool waitForRemoteAck = true,
   }) async {
     final normalizedManga = mangaId.trim();
     final ids = chapterIds
@@ -4541,6 +4634,7 @@ class AnimeWitcherAccountService {
     if (normalizedManga.isEmpty || ids.isEmpty) return;
 
     final profile = _profile;
+    final generation = _sessionGeneration;
     final mutationId = _pendingMutationId(normalizedManga, ids.join(','));
     final revision = _nextMutationRevision();
     await _mutatePending(_pendingMangaWatchedKey, (values) {
@@ -4553,19 +4647,43 @@ class AnimeWitcherAccountService {
       };
     });
 
+    if (generation != _sessionGeneration) return;
     _applyMangaWatchedCache(normalizedManga, ids, watched);
     if (profile == null || !isSignedIn) return;
 
-    await _enqueueMangaWatchedWrite(
-      normalizedManga,
-      () => _setMangaChaptersWatchedInternal(
-        mangaId: normalizedManga,
-        chapterIds: ids,
-        profile: profile,
-        watched: watched,
-      ),
-    );
-    await _removePendingMutation(_pendingMangaWatchedKey, mutationId, revision);
+    Future<void> commit() async {
+      var submitted = false;
+      await _enqueueMangaWatchedWrite(normalizedManga, () async {
+        if (generation != _sessionGeneration || !_isCurrentProfile(profile)) {
+          return;
+        }
+        await _setMangaChaptersWatchedInternal(
+          mangaId: normalizedManga,
+          chapterIds: ids,
+          profile: profile,
+          watched: watched,
+        );
+        submitted = true;
+      });
+      if (submitted) {
+        await _removePendingMutation(
+          _pendingMangaWatchedKey,
+          mutationId,
+          revision,
+        );
+      }
+    }
+
+    if (waitForRemoteAck) {
+      await commit();
+    } else {
+      unawaited(
+        commit().catchError((Object error) {
+          // The owner-scoped mutation stays in the outbox for its next sync.
+          _diagnostics.recordException('mangaWatchedWriteDeferred', error);
+        }),
+      );
+    }
   }
 
   Future<void> _flushPendingMangaWatched(AnimeWitcherProfile profile) async {

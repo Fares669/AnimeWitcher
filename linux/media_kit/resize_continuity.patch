@@ -1,0 +1,285 @@
+diff --git a/include/media_kit_video/video_output.h b/include/media_kit_video/video_output.h
+--- a/include/media_kit_video/video_output.h
++++ b/include/media_kit_video/video_output.h
+@@ -24,2 +24,2 @@
+-  _VideoOutputConfiguration(gint64 width = NULL,
+-                            gint64 height = NULL,
++  _VideoOutputConfiguration(gint64 width = 0,
++                            gint64 height = 0,
+@@ -101 +101,4 @@
+-guint8* video_output_get_pixel_buffer(VideoOutput* self);
++gboolean video_output_get_software_frame(VideoOutput* self,
++                                            const guint8** buffer,
++                                            guint32* width,
++                                            guint32* height);
+@@ -110,0 +114,4 @@
++void video_output_notify_texture_update_with_size(VideoOutput* self,
++                                                  gint64 width,
++                                                  gint64 height);
++
+diff --git a/texture_gl.cc b/texture_gl.cc
+--- a/texture_gl.cc
++++ b/texture_gl.cc
+@@ -140,2 +140,2 @@
+-    gboolean resize = self->current_width != required_width ||
+-                      self->current_height != required_height;
++    gboolean resize = self->current_width != static_cast<guint32>(required_width) ||
++                      self->current_height != static_cast<guint32>(required_height);
+diff --git a/texture_sw.cc b/texture_sw.cc
+--- a/texture_sw.cc
++++ b/texture_sw.cc
+@@ -48,14 +48,10 @@
+-  gint32 required_width = (guint32)video_output_get_width(video_output);
+-  gint32 required_height = (guint32)video_output_get_height(video_output);
+-  if (required_width > 0 && required_height > 0) {
+-    guint8* pixel_buffer = video_output_get_pixel_buffer(video_output);
+-    if (self->current_width != required_width ||
+-        self->current_height != required_height) {
+-      self->current_width = required_width;
+-      self->current_height = required_height;
+-      // Notify Flutter about the change in texture's dimensions.
+-      video_output_notify_texture_update(video_output);
+-    }
+-    *buffer = pixel_buffer;
+-    *width = required_width;
+-    *height = required_height;
++  if (!video_output_get_software_frame(video_output, buffer, width, height)) {
++    static const guint8 unavailable[4] = {0, 0, 0, 0};
++    *buffer = unavailable;
++    *width = 1;
++    *height = 1;
++  }
++  if (self->current_width != *width || self->current_height != *height) {
++    self->current_width = *width;
++    self->current_height = *height;
++    video_output_notify_texture_update_with_size(video_output, *width, *height);
+diff --git a/video_output.cc b/video_output.cc
+--- a/video_output.cc
++++ b/video_output.cc
+@@ -24,0 +25,4 @@
++  guint8* retired_pixel_buffer;
++  const guint8* sampled_pixel_buffer;
++  guint32 rendered_width;
++  guint32 rendered_height;
+@@ -41,0 +46,4 @@
++  if (self->destroyed) {
++    G_OBJECT_CLASS(video_output_parent_class)->dispose(object);
++    return;
++  }
+@@ -86,0 +95 @@
++    g_free(self->retired_pixel_buffer);
+@@ -108,0 +118,4 @@
++  self->retired_pixel_buffer = NULL;
++  self->sampled_pixel_buffer = NULL;
++  self->rendered_width = 0;
++  self->rendered_height = 0;
+@@ -119,0 +133,62 @@
++
++static void clamp_software_size(gint64* width, gint64* height) {
++  if (*width <= 0 || *height <= 0) {
++    *width = *height = 0;
++    return;
++  }
++  const double scale = MIN(1.0, MIN(SW_RENDERING_MAX_WIDTH / (double)*width,
++                                   SW_RENDERING_MAX_HEIGHT / (double)*height));
++  *width = MAX((gint64)1, (gint64)(*width * scale));
++  *height = MAX((gint64)1, (gint64)(*height * scale));
++}
++
++#ifdef MPV_RENDER_API_TYPE_SW
++// Keep the decoder's current image here, not in a second player. The resize
++// path only publishes a new buffer after libmpv has successfully filled it.
++static gboolean video_output_render_software(gpointer data) {
++  VideoOutput* self = VIDEO_OUTPUT(data);
++  if (self->destroyed || !self->render_context) return G_SOURCE_REMOVE;
++  g_mutex_lock(&self->mutex);
++  gint64 width = video_output_get_width(self);
++  gint64 height = video_output_get_height(self);
++  clamp_software_size(&width, &height);
++  gboolean ready = FALSE;
++  if (width > 0 && height > 0) {
++    gint32 size[]{(gint32)width, (gint32)height};
++    size_t stride = sizeof(guint32) * width;
++    const gboolean resize = self->rendered_width != width ||
++                            self->rendered_height != height;
++    guint8* next = resize ? (guint8*)g_try_malloc0(stride * height)
++                          : self->pixel_buffer;
++    if (next) {
++      mpv_render_param params[]{
++          {MPV_RENDER_PARAM_SW_SIZE, size},
++          {MPV_RENDER_PARAM_SW_FORMAT, (void*)"rgb0"},
++          {MPV_RENDER_PARAM_SW_STRIDE, &stride},
++          {MPV_RENDER_PARAM_SW_POINTER, next},
++          {MPV_RENDER_PARAM_INVALID, nullptr},
++      };
++      ready = mpv_render_context_render(self->render_context, params) >= 0;
++      if (ready && resize) {
++        if (self->pixel_buffer &&
++            self->pixel_buffer == self->sampled_pixel_buffer) {
++          self->retired_pixel_buffer = self->pixel_buffer;
++        } else {
++          g_free(self->pixel_buffer);
++        }
++        self->pixel_buffer = next;
++        self->rendered_width = width;
++        self->rendered_height = height;
++      } else if (resize) {
++        g_free(next);
++      }
++    }
++  }
++  g_mutex_unlock(&self->mutex);
++  if (ready) {
++    fl_texture_registrar_mark_texture_frame_available(
++        self->texture_registrar, FL_TEXTURE(self->texture_sw));
++  }
++  return G_SOURCE_REMOVE;
++}
++#endif
+@@ -260 +334,0 @@
+-    self->pixel_buffer = g_new0(guint8, SW_RENDERING_PIXEL_BUFFER_SIZE);
+@@ -274,28 +348,3 @@
+-              gdk_threads_add_idle(
+-                  [](gpointer data) -> gboolean {
+-                    VideoOutput* self = (VideoOutput*)data;
+-                    if (self->destroyed) {
+-                      return FALSE;
+-                    }
+-                    g_mutex_lock(&self->mutex);
+-                    gint64 width = video_output_get_width(self);
+-                    gint64 height = video_output_get_height(self);
+-                    if (width > 0 && height > 0) {
+-                      gint32 size[]{(gint32)width, (gint32)height};
+-                      gint32 pitch = 4 * (gint32)width;
+-                      mpv_render_param params[]{
+-                          {MPV_RENDER_PARAM_SW_SIZE, size},
+-                          {MPV_RENDER_PARAM_SW_FORMAT, (void*)"rgb0"},
+-                          {MPV_RENDER_PARAM_SW_STRIDE, &pitch},
+-                          {MPV_RENDER_PARAM_SW_POINTER, self->pixel_buffer},
+-                          {MPV_RENDER_PARAM_INVALID, (void*)0},
+-                      };
+-                      mpv_render_context_render(self->render_context, params);
+-                      fl_texture_registrar_mark_texture_frame_available(
+-                          self->texture_registrar,
+-                          FL_TEXTURE(self->texture_sw));
+-                    }
+-                    g_mutex_unlock(&self->mutex);
+-                    return FALSE;
+-                  },
+-                  data);
++              gdk_threads_add_idle_full(
++                  G_PRIORITY_DEFAULT_IDLE, video_output_render_software,
++                  g_object_ref(data), g_object_unref);
+@@ -334,6 +382,0 @@
+-  // Ideally, a mutex should be used here & |video_output_get_width| +
+-  // |video_output_get_height|. However, that is throwing everything into a
+-  // deadlock. Flutter itself seems to have some synchronization mechanism in
+-  // rendering & platform channels AFAIK.
+-
+-  // H/W
+@@ -340,0 +384 @@
++    if (self->width == width && self->height == height) return;
+@@ -343,2 +387,5 @@
+-  }
+-  // S/W
++    // A settled viewport change needs one redraw even when mpv is paused.
++    fl_texture_registrar_mark_texture_frame_available(
++        self->texture_registrar, FL_TEXTURE(self->texture_gl));
++  }
++#ifdef MPV_RENDER_API_TYPE_SW
+@@ -346,3 +393,13 @@
+-    self->width = CLAMP(width, 0, SW_RENDERING_MAX_WIDTH);
+-    self->height = CLAMP(height, 0, SW_RENDERING_MAX_HEIGHT);
+-  }
++    clamp_software_size(&width, &height);
++    g_mutex_lock(&self->mutex);
++    const gboolean changed = self->width != width || self->height != height;
++    self->width = width;
++    self->height = height;
++    g_mutex_unlock(&self->mutex);
++    if (changed) {
++      gdk_threads_add_idle_full(
++          G_PRIORITY_DEFAULT_IDLE, video_output_render_software,
++          g_object_ref(self), g_object_unref);
++    }
++  }
++#endif
+@@ -367,2 +424,18 @@
+-guint8* video_output_get_pixel_buffer(VideoOutput* self) {
+-  return self->pixel_buffer;
++gboolean video_output_get_software_frame(VideoOutput* self,
++                                            const guint8** buffer,
++                                            guint32* width,
++                                            guint32* height) {
++  g_mutex_lock(&self->mutex);
++  // Flutter uploads synchronously after copy_pixels; the previous raster tick
++  // has finished by the next copy_pixels call. Never retire its pointer on
++  // the platform thread while that upload may still be using it.
++  g_clear_pointer(&self->retired_pixel_buffer, g_free);
++  const gboolean ready = self->pixel_buffer != nullptr;
++  if (ready) {
++    self->sampled_pixel_buffer = self->pixel_buffer;
++    *buffer = self->pixel_buffer;
++    *width = self->rendered_width;
++    *height = self->rendered_height;
++  }
++  g_mutex_unlock(&self->mutex);
++  return ready;
+@@ -407,10 +480 @@
+-  if (self->texture_sw != NULL) {
+-    // Make sure |width| & |height| fit between |SW_RENDERING_MAX_WIDTH| &
+-    // |SW_RENDERING_MAX_HEIGHT| while maintaining aspect ratio.
+-    if (width >= SW_RENDERING_MAX_WIDTH) {
+-      return SW_RENDERING_MAX_WIDTH;
+-    }
+-    if (height >= SW_RENDERING_MAX_HEIGHT) {
+-      return width / height * SW_RENDERING_MAX_HEIGHT;
+-    }
+-  }
++  if (self->texture_sw != NULL) clamp_software_size(&width, &height);
+@@ -457,10 +521 @@
+-  if (self->texture_sw != NULL) {
+-    // Make sure |width| & |height| fit between |SW_RENDERING_MAX_WIDTH| &
+-    // |SW_RENDERING_MAX_HEIGHT| while maintaining aspect ratio.
+-    if (height >= SW_RENDERING_MAX_HEIGHT) {
+-      return SW_RENDERING_MAX_HEIGHT;
+-    }
+-    if (width >= SW_RENDERING_MAX_WIDTH) {
+-      return height / width * SW_RENDERING_MAX_WIDTH;
+-    }
+-  }
++  if (self->texture_sw != NULL) clamp_software_size(&width, &height);
+@@ -483,0 +539,10 @@
++void video_output_notify_texture_update_with_size(VideoOutput* self,
++                                                  gint64 width,
++                                                  gint64 height) {
++  if (self->texture_update_callback != nullptr) {
++    self->texture_update_callback(
++        video_output_get_texture_id(self), width, height,
++        self->texture_update_callback_context);
++  }
++}
++
+@@ -485,8 +550,3 @@
+-  gint64 id = video_output_get_texture_id(self);
+-  gint64 width = video_output_get_width(self);
+-  gint64 height = video_output_get_height(self);
+-  gpointer context = self->texture_update_callback_context;
+-  if (self->texture_update_callback != NULL) {
+-    self->texture_update_callback(id, width, height, context);
+-  }
+-}
++  video_output_notify_texture_update_with_size(
++      self, video_output_get_width(self), video_output_get_height(self));
++}
+diff --git a/video_output_manager.cc b/video_output_manager.cc
+--- a/video_output_manager.cc
++++ b/video_output_manager.cc
+@@ -22 +22,6 @@
+-                                              nullptr, g_object_unref);
++      nullptr, [](gpointer value) {
++        // Pending GTK redraws hold a reference. Stop using mpv now, before
++        // the method-channel Dispose reply lets Dart destroy the handle.
++        g_object_run_dispose(G_OBJECT(value));
++        g_object_unref(value);
++      });

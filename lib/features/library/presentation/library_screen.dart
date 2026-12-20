@@ -294,21 +294,26 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                                 : LayoutConstants.dashboardContentPadding,
                             right: LayoutConstants.dashboardContentPadding,
                           ),
-                          alignment: AlignmentDirectional.centerStart,
-                          child: SingleChildScrollView(
-                            key: ValueKey(title),
-                            primary: false,
-                            child: Semantics(
-                              header: true,
-                              child: Text(
-                                _recentKind != null || _characters
-                                    ? title
-                                    : '${libraryKindLabel(context, kind)} · $title',
-                                key: const ValueKey<String>(
-                                  'library-pane-title',
-                                ),
-                                style: theme.textTheme.titleLarge?.copyWith(
-                                  fontWeight: FontWeight.w700,
+                          // Wrap the title within the accessibility cap, rather
+                          // than expanding a one-line heading to that full height.
+                          child: Align(
+                            alignment: AlignmentDirectional.centerStart,
+                            heightFactor: 1,
+                            child: SingleChildScrollView(
+                              key: ValueKey(title),
+                              primary: false,
+                              child: Semantics(
+                                header: true,
+                                child: Text(
+                                  _recentKind != null || _characters
+                                      ? title
+                                      : '${libraryKindLabel(context, kind)} · $title',
+                                  key: const ValueKey<String>(
+                                    'library-pane-title',
+                                  ),
+                                  style: theme.textTheme.titleLarge?.copyWith(
+                                    fontWeight: FontWeight.w700,
+                                  ),
                                 ),
                               ),
                             ),

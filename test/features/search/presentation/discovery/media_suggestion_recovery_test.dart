@@ -213,6 +213,96 @@ class _Page {
 VoidCallback _action(WidgetTester t) =>
     t.widget<ButtonStyleButton>(_retry).onPressed!;
 void main() {
+  for (final (language, phone, scale, outcome) in [
+    ('en', false, 1.0, 'empty'),
+    ('ar', false, 2.0, 'failed'),
+    ('ar', true, 2.0, 'result'),
+    ('en', true, 1.0, 'failed'),
+  ]) {
+    testWidgets(
+      'Escape dismisses the focused $outcome preview ($language, phone=$phone)',
+      (t) async {
+        final p = _Page();
+        final committed = language == 'ar' ? 'نتيجة ثابتة' : 'Saved search';
+        final draft = language == 'ar' ? _word : 'New draft';
+        final suggestion = language == 'ar' ? 'اقتراح جديد' : 'New suggestion';
+        p.source.catalogueItem = MultimediaItem(
+          title: committed,
+          url: '/synthetic/committed-escape-fixture',
+          posterUrl: '',
+          provider: 'local',
+        );
+        await p.start(
+          t,
+          size: phone ? const Size(390, 844) : _wide,
+          locale: Locale(language),
+          scale: scale,
+          keyboard: phone ? 280 : 0,
+        );
+        await t.enterText(_field, committed);
+        await t.testTextInput.receiveAction(TextInputAction.search);
+        await _tick(t, _debounce);
+        final loaded = p.c.read(searchPagedResultsProvider).results;
+        expect(p.source.committed, ['', committed]);
+
+        await p.type(t, draft);
+        if (outcome == 'failed') {
+          p.drafts.single.fail();
+        } else {
+          p.drafts.single.success(outcome == 'result' ? suggestion : null);
+        }
+        await _tick(t);
+        final panel = phone ? _panel : _desktopPanel;
+        final action = switch (outcome) {
+          'failed' => _retry,
+          'result' => find.byKey(
+            ValueKey('phone-suggestion-/synthetic/$suggestion'),
+          ),
+          _ => _desktopAll,
+        };
+        expect(panel, findsOneWidget);
+        expect(action.hitTestable(), findsOneWidget);
+        await _arrow(t, LogicalKeyboardKey.arrowDown);
+        final targetFocus = switch (t.widget(action)) {
+          ButtonStyleButton(:final focusNode) => focusNode,
+          InkWell(:final focusNode) => focusNode,
+          _ => null,
+        };
+        expect(targetFocus?.hasPrimaryFocus, isTrue);
+        final editor = t.widget<TextField>(_field);
+        expect(editor.focusNode?.hasPrimaryFocus, isFalse);
+
+        await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+        try {
+          await _arrow(t, LogicalKeyboardKey.escape);
+        } finally {
+          await t.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+        }
+        expect(panel, findsOneWidget);
+        expect(targetFocus?.hasPrimaryFocus, isTrue);
+        await _arrow(t, LogicalKeyboardKey.escape);
+
+        debugPrint(
+          'PREVIEW_ESCAPE $language phone=$phone $outcome: '
+          'visible=${panel.evaluate().isNotEmpty}, '
+          'editorFocused=${editor.focusNode?.hasPrimaryFocus}, '
+          'requests=${p.source.committed.length}',
+        );
+        expect(panel, findsNothing);
+        expect(editor.focusNode?.hasPrimaryFocus, isTrue);
+        expect(editor.controller?.text, committed);
+        expect(
+          editor.controller?.selection,
+          TextSelection.collapsed(offset: committed.length),
+        );
+        expect(p.state.query, isEmpty);
+        expect(p.history, [committed]);
+        expect(p.source.committed, ['', committed]);
+        expect(p.c.read(searchPagedResultsProvider).results, same(loaded));
+        expect(t.takeException(), isNull);
+      },
+    );
+  }
   testWidgets(
     'Typed anime: the live preview line repaints without the search field',
     (t) async {

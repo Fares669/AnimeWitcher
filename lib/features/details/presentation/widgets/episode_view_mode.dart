@@ -6,90 +6,122 @@
 /// looking for a particular episode, so it is theirs to choose.
 library;
 
-import 'package:flutter/material.dart';
+import 'dart:async';
 
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../../../core/storage/storage_service.dart';
 import '../../../../core/utils/localized_text.dart';
 import '../../../../shared/widgets/apple_liquid_glass.dart';
 import 'details_hero_actions.dart';
 
 enum EpisodeViewMode { list, rail, grid }
 
-/// The chosen layout, remembered for as long as the app is open.
-///
-/// Held here rather than in a provider because it belongs to nothing but the
-/// list on screen, and a viewer who picks the grid on one anime means it for
-/// the next one too.
-///
-/// The list is the one to open on: it names every episode and says what each
-/// one is about, which is what a viewer is reading the page to find out.
-final ValueNotifier<EpisodeViewMode> episodeViewMode =
-    ValueNotifier<EpisodeViewMode>(EpisodeViewMode.list);
+/// One preference for every desktop episode list, including its loading
+/// placeholders. Restoring it synchronously avoids a list-to-grid flash.
+final episodeViewModeProvider =
+    NotifierProvider<EpisodeViewModeNotifier, EpisodeViewMode>(
+      EpisodeViewModeNotifier.new,
+    );
+
+class EpisodeViewModeNotifier extends Notifier<EpisodeViewMode> {
+  static const storageKey = 'desktop_episode_view_mode';
+
+  Future<void> _writes = Future<void>.value();
+
+  @override
+  EpisodeViewMode build() {
+    try {
+      final saved = ref.watch(storageServiceProvider).getString(storageKey);
+      return switch (saved) {
+        'rail' => EpisodeViewMode.rail,
+        'grid' => EpisodeViewMode.grid,
+        _ => EpisodeViewMode.list,
+      };
+    } catch (_) {
+      // An unavailable or malformed preference cannot block the episode list.
+      return EpisodeViewMode.list;
+    }
+  }
+
+  void select(EpisodeViewMode mode) {
+    if (mode == state) return;
+    state = mode;
+    final storage = ref.read(storageServiceProvider);
+    // Keep rapid taps in order even if the first disk write is still pending.
+    _writes = _writes.then((_) async {
+      try {
+        await storage.setString(storageKey, mode.name);
+      } catch (_) {
+        // The layout remains usable for this session after a storage failure.
+      }
+    });
+    unawaited(_writes);
+  }
+}
 
 /// Three glyphs in a capsule, the chosen one filled.
-class EpisodeViewModeToggle extends StatelessWidget {
+class EpisodeViewModeToggle extends ConsumerWidget {
   const EpisodeViewModeToggle({super.key, this.height = 38});
 
   final double height;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final colors = Theme.of(context).colorScheme;
+    final mode = ref.watch(episodeViewModeProvider);
 
-    return ValueListenableBuilder<EpisodeViewMode>(
-      valueListenable: episodeViewMode,
-      builder: (context, mode, _) {
-        return AppleLiquidGlassSurface(
-          borderRadius: BorderRadius.circular(height / 2),
-          // This sits on the page, not over artwork. Keep the dark capsule
-          // for dark themes, but give light-theme glyphs their raised light
-          // surface instead of laying dark ink over black glass.
-          // A flat background needs no per-frame blur.
-          fallbackBlur: false,
-          fallbackColor: colors.brightness == Brightness.light
-              ? colors.surfaceContainerHigh
-              : kDetailsHeroGlassFallback,
-          fallbackBorder: BorderSide(
-            color: colors.onSurfaceVariant.withValues(alpha: 0.12),
-          ),
-          child: SizedBox(
-            height: height,
-            // The three follow the app's language, so in Arabic the list —
-            // the one to reach for first — is the one nearest the edge the
-            // eye starts from.
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                _ModeButton(
-                  mode: EpisodeViewMode.list,
-                  current: mode,
-                  icon: Icons.view_list_rounded,
-                  size: height,
-                  tooltip: appText(context, english: 'List', arabic: 'قائمة'),
-                ),
-                _ModeButton(
-                  mode: EpisodeViewMode.rail,
-                  current: mode,
-                  icon: Icons.view_carousel_rounded,
-                  size: height,
-                  tooltip: appText(context, english: 'Row', arabic: 'صف'),
-                ),
-                _ModeButton(
-                  mode: EpisodeViewMode.grid,
-                  current: mode,
-                  icon: Icons.grid_view_rounded,
-                  size: height,
-                  tooltip: appText(context, english: 'Grid', arabic: 'شبكة'),
-                ),
-              ],
+    return AppleLiquidGlassSurface(
+      borderRadius: BorderRadius.circular(height / 2),
+      // This sits on the page, not over artwork. Keep the dark capsule
+      // for dark themes, but give light-theme glyphs their raised light
+      // surface instead of laying dark ink over black glass.
+      // A flat background needs no per-frame blur.
+      fallbackBlur: false,
+      fallbackColor: colors.brightness == Brightness.light
+          ? colors.surfaceContainerHigh
+          : kDetailsHeroGlassFallback,
+      fallbackBorder: BorderSide(
+        color: colors.onSurfaceVariant.withValues(alpha: 0.12),
+      ),
+      child: SizedBox(
+        height: height,
+        // The three follow the app's language, so in Arabic the list —
+        // the one to reach for first — is the one nearest the edge the
+        // eye starts from.
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            _ModeButton(
+              mode: EpisodeViewMode.list,
+              current: mode,
+              icon: Icons.view_list_rounded,
+              size: height,
+              tooltip: appText(context, english: 'List', arabic: 'قائمة'),
             ),
-          ),
-        );
-      },
+            _ModeButton(
+              mode: EpisodeViewMode.rail,
+              current: mode,
+              icon: Icons.view_carousel_rounded,
+              size: height,
+              tooltip: appText(context, english: 'Row', arabic: 'صف'),
+            ),
+            _ModeButton(
+              mode: EpisodeViewMode.grid,
+              current: mode,
+              icon: Icons.grid_view_rounded,
+              size: height,
+              tooltip: appText(context, english: 'Grid', arabic: 'شبكة'),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }
 
-class _ModeButton extends StatelessWidget {
+class _ModeButton extends ConsumerWidget {
   const _ModeButton({
     required this.mode,
     required this.current,
@@ -105,7 +137,7 @@ class _ModeButton extends StatelessWidget {
   final String tooltip;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final colors = Theme.of(context).colorScheme;
     final selected = mode == current;
 
@@ -122,7 +154,8 @@ class _ModeButton extends StatelessWidget {
           shape: const CircleBorder(),
           clipBehavior: Clip.antiAlias,
           child: InkWell(
-            onTap: () => episodeViewMode.value = mode,
+            onTap: () =>
+                ref.read(episodeViewModeProvider.notifier).select(mode),
             child: SizedBox.square(
               dimension: size,
               child: Icon(

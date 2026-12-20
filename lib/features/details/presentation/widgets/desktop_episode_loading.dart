@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 
 import '../../../../l10n/generated/app_localizations.dart';
@@ -11,6 +12,15 @@ abstract final class DesktopEpisodeGeometry {
   static const railCardWidth = 300.0;
   static const railExtent = railCardWidth + spacing;
   static const railPadding = EdgeInsets.only(right: spacing);
+
+  // On wide lists keep each button near its caption without reducing the
+  // whole-row hit area. Larger text gets proportionally more space.
+  static double listContentWidth(BuildContext context) =>
+      480.0 *
+      (MediaQuery.textScalerOf(context).scale(13) / 13).clamp(
+        1.0,
+        double.infinity,
+      );
 
   static int crossAxisCount(EpisodeViewMode mode, double width) =>
       mode == EpisodeViewMode.grid && width.isFinite
@@ -27,32 +37,33 @@ const _rowsKey = ValueKey<String>('details-episode-loading-rows');
 const _cardBudget = 10;
 
 /// An inert desktop loading catalogue which follows the live layout toggle.
-class DesktopEpisodeLoading extends StatelessWidget {
+class DesktopEpisodeLoading extends ConsumerWidget {
   const DesktopEpisodeLoading({super.key});
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    final mode = ref.watch(episodeViewModeProvider);
+    final maxContentWidth = mode == EpisodeViewMode.list
+        ? DesktopEpisodeGeometry.listContentWidth(context)
+        : null;
     return Semantics(
       container: true,
       liveRegion: true,
       excludeSemantics: true,
       label: AppLocalizations.of(context)!.loading,
-      child: ValueListenableBuilder<EpisodeViewMode>(
-        valueListenable: episodeViewMode,
-        builder: (_, mode, _) => switch (mode) {
-          EpisodeViewMode.list => Column(
-            key: _rowsKey,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            spacing: DesktopEpisodeGeometry.spacing,
-            children: [
-              for (var index = 0; index < _cardBudget; index++)
-                EpisodeLoadingRow(index: index),
-            ],
-          ),
-          EpisodeViewMode.rail => const _DesktopLoadingRail(),
-          EpisodeViewMode.grid => const _DesktopLoadingGrid(),
-        },
-      ),
+      child: switch (mode) {
+        EpisodeViewMode.list => Column(
+          key: _rowsKey,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          spacing: DesktopEpisodeGeometry.spacing,
+          children: [
+            for (var index = 0; index < _cardBudget; index++)
+              EpisodeLoadingRow(index: index, maxContentWidth: maxContentWidth),
+          ],
+        ),
+        EpisodeViewMode.rail => const _DesktopLoadingRail(),
+        EpisodeViewMode.grid => const _DesktopLoadingGrid(),
+      },
     );
   }
 }

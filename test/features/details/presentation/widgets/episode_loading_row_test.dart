@@ -4,7 +4,6 @@ import 'package:animewitcher/features/details/presentation/widgets/episode_card.
 import 'package:animewitcher/shared/widgets/shimmer_placeholder.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:shimmer/shimmer.dart';
 
 Widget _host(
   Widget content, {
@@ -79,7 +78,10 @@ void main() {
     await tester.pumpWidget(_host(rows));
     final silhouettes = find.byType(ShimmerPlaceholder);
     expect(silhouettes, findsNWidgets(10)); // One layer per loading card.
-    expect(find.byType(Shimmer), findsNothing); // Reduce Motion is respected.
+    expect(
+      find.byType(ShimmerSweep),
+      findsNothing,
+    ); // Reduce Motion is respected.
     List<double> widths() => List.generate(
       10,
       (i) => _lineFraction(tester, silhouettes.at(i), secondary: true),

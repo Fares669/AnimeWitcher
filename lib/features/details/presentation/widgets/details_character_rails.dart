@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:animewitcher/core/utils/localized_text.dart';
 
 import '../../../../core/account/animewitcher_character_models.dart';
 import '../../../../core/domain/entity/multimedia_item.dart';
@@ -10,6 +11,7 @@ import 'details_poster_grid.dart';
 
 const double detailsCharacterRailRowHeight = 198;
 const double detailsCharacterRailCardWidth = 110;
+const double detailsCharacterRailCardSpacing = 12;
 const double detailsCharacterRailTitleVerticalPadding = 8;
 const double detailsCharacterRailSectionGap = 18;
 
@@ -166,7 +168,11 @@ class _DetailsCharacterRailsState extends State<DetailsCharacterRails> {
       children: [
         if (main.isNotEmpty)
           _CharacterRoleRail(
-            title: animeWitcherMainCharactersHeader,
+            title: appText(
+              context,
+              english: 'Main Characters',
+              arabic: animeWitcherMainCharactersHeader,
+            ),
             characters: main,
             fetchedCount: mainCount,
             role: 'Main',
@@ -178,7 +184,11 @@ class _DetailsCharacterRailsState extends State<DetailsCharacterRails> {
           const SizedBox(height: detailsCharacterRailSectionGap),
         if (supporting.isNotEmpty)
           _CharacterRoleRail(
-            title: animeWitcherSupportingCharactersHeader,
+            title: appText(
+              context,
+              english: 'Supporting Characters',
+              arabic: animeWitcherSupportingCharactersHeader,
+            ),
             characters: supporting,
             fetchedCount: supportingCount,
             role: 'Supporting',
@@ -281,7 +291,7 @@ class _CharacterRoleRailState extends State<_CharacterRoleRail> {
     final visibleCount = widget.characters.length;
     const cardWidth = detailsCharacterRailCardWidth;
     const rowHeight = detailsCharacterRailRowHeight;
-    const cardStride = cardWidth + 12;
+    const cardStride = cardWidth + detailsCharacterRailCardSpacing;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -313,7 +323,8 @@ class _CharacterRoleRailState extends State<_CharacterRoleRail> {
               // cards warm instead of decoding both complete rails on open.
               cacheExtent: 3 * cardStride,
               padding: EdgeInsets.zero,
-              separatorBuilder: (_, _) => const SizedBox(width: 12),
+              separatorBuilder: (_, _) =>
+                  const SizedBox(width: detailsCharacterRailCardSpacing),
               itemCount: visibleCount + (showMore ? 1 : 0),
               itemBuilder: (context, index) {
                 if (showMore && index >= visibleCount) {

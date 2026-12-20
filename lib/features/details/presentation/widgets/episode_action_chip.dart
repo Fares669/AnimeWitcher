@@ -15,6 +15,7 @@ class EpisodeActionChip extends StatefulWidget {
     super.key,
     required this.tooltip,
     required this.onPressed,
+    this.enabled = true,
     this.icon,
     this.child,
     this.color,
@@ -25,7 +26,11 @@ class EpisodeActionChip extends StatefulWidget {
        );
 
   final String tooltip;
+
   final VoidCallback onPressed;
+
+  /// Whether this action is available without changing its label or layout.
+  final bool enabled;
 
   /// The glyph, when the chip is not carrying [child] — a progress ring, say.
   final IconData? icon;
@@ -42,9 +47,40 @@ class EpisodeActionChip extends StatefulWidget {
 class _EpisodeActionChipState extends State<EpisodeActionChip> {
   bool _hovered = false;
 
+  static void _consumeDisabledTap() {}
+
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
+    if (!widget.enabled) {
+      return Tooltip(
+        message: widget.tooltip,
+        excludeFromSemantics: true,
+        child: Semantics(
+          container: true,
+          button: true,
+          enabled: false,
+          label: widget.tooltip,
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            excludeFromSemantics: true,
+            // A disabled nested action must not turn a trash tap into a tap
+            // on the parent row, which can open playback or the reader.
+            onTap: _consumeDisabledTap,
+            child: SizedBox.square(
+              dimension: widget.size,
+              child:
+                  widget.child ??
+                  Icon(
+                    widget.icon,
+                    size: 21,
+                    color: colors.onSurface.withValues(alpha: 0.38),
+                  ),
+            ),
+          ),
+        ),
+      );
+    }
     // Resting grey, brightening under the pointer: with no box to light up,
     // the glyph itself has to be what answers a hover.
     final foreground =

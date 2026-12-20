@@ -1,6 +1,28 @@
 import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
 
+/// Applies the section animation to list controls without managing a ticker.
+Widget buildListControlsReveal({
+  required Animation<double>? animation,
+  required Offset begin,
+  Key? key,
+  required Widget child,
+}) {
+  if (animation == null) return child;
+
+  return FadeTransition(
+    key: key,
+    opacity: animation,
+    child: SlideTransition(
+      position: Tween<Offset>(
+        begin: begin,
+        end: Offset.zero,
+      ).animate(animation),
+      child: child,
+    ),
+  );
+}
+
 /// Reveals a row inside an already repaint-isolated sliver child.
 ///
 /// Slide the existing opacity layer rather than repainting its text and art

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/account/account_providers.dart';
+import '../../core/utils/localized_text.dart';
 import '../../features/settings/presentation/account_screen.dart';
 
 /// Opens the AnimeWitcher account page over whatever is showing.
@@ -54,11 +55,14 @@ class AccountAvatarButton extends ConsumerWidget {
             color: colors.onSurfaceVariant,
           );
 
+    final account = appText(context, english: 'Account', arabic: 'الحساب');
     return Tooltip(
-      message: signedIn ? (name.isEmpty ? 'الحساب' : name) : 'تسجيل الدخول',
+      message: signedIn
+          ? (name.isEmpty ? account : name)
+          : appText(context, english: 'Sign in', arabic: 'تسجيل الدخول'),
       child: Semantics(
         button: true,
-        label: 'الحساب',
+        label: account,
         child: Material(
           key: const ValueKey<String>('account-avatar-button'),
           color: signedIn && photo.isEmpty

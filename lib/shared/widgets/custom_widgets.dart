@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../core/utils/layout_constants.dart';
+import '../../core/utils/localized_text.dart';
 
 /// Material frame for a multi-selection dock. Its caller owns placement,
 /// safe-area behavior, and the controls inside it.
@@ -21,6 +22,67 @@ Material buildBatchSelectionDockFrame({
   clipBehavior: Clip.antiAlias,
   child: child,
 );
+
+/// Clears the episode or chapter selection from a compact dock.
+IconButton buildBatchSelectionCompactClearButton(
+  BuildContext context, {
+  required VoidCallback onPressed,
+}) => IconButton(
+  tooltip: appText(
+    context,
+    english: 'Clear selection',
+    arabic: 'إلغاء التحديد',
+  ),
+  visualDensity: VisualDensity.compact,
+  onPressed: onPressed,
+  icon: const Icon(Icons.close_rounded),
+);
+
+/// The selection dock's Select All control, styled as a 48 dp tonal button.
+/// Callers keep their own tooltip and selection behavior.
+IconButton buildBatchSelectionSelectAllButton({
+  Key? key,
+  required String tooltip,
+  required VoidCallback? onPressed,
+}) => IconButton.filledTonal(
+  key: key,
+  tooltip: tooltip,
+  onPressed: onPressed,
+  icon: const Icon(Icons.select_all_rounded),
+  style: IconButton.styleFrom(
+    minimumSize: const Size(48, 48),
+    maximumSize: const Size(48, 48),
+  ),
+);
+
+/// A batch mark/unmark button. The caller owns the label and action lifetime.
+Widget buildBatchSelectionStateActionButton({
+  required String label,
+  required IconData icon,
+  required VoidCallback onPressed,
+  required bool outlined,
+}) {
+  if (outlined) {
+    return OutlinedButton.icon(
+      onPressed: onPressed,
+      icon: Icon(icon, size: 21),
+      label: Text(label),
+      style: OutlinedButton.styleFrom(
+        minimumSize: const Size.fromHeight(48),
+        visualDensity: VisualDensity.compact,
+      ),
+    );
+  }
+  return FilledButton.icon(
+    onPressed: onPressed,
+    icon: Icon(icon, size: 21),
+    label: Text(label),
+    style: FilledButton.styleFrom(
+      minimumSize: const Size.fromHeight(48),
+      visualDensity: VisualDensity.compact,
+    ),
+  );
+}
 
 /// Owns focus and cancels pending keyboard commits when a slider unmounts.
 mixin DpadSliderLifecycle<T extends StatefulWidget> on State<T> {

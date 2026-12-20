@@ -87,14 +87,17 @@ class MangaReadingRepository {
     this._storage, {
     MangaCloudReadLookup? isCloudRead,
     MangaCloudReadSync? syncReadStates,
+    MangaCloudReadSync? enqueueReadStates,
     void Function()? onChanged,
   }) : _isCloudRead = isCloudRead,
        _syncReadStates = syncReadStates,
+       _enqueueReadStates = enqueueReadStates,
        _onChanged = onChanged;
 
   final StorageService _storage;
   final MangaCloudReadLookup? _isCloudRead;
   final MangaCloudReadSync? _syncReadStates;
+  final MangaCloudReadSync? _enqueueReadStates;
   final void Function()? _onChanged;
 
   // Only remember one normalized storage key. Saving another page of the
@@ -249,9 +252,12 @@ class MangaReadingRepository {
   Future<void> _sync(
     String mangaId,
     Iterable<String> chapterIds,
-    bool read,
-  ) async {
-    final callback = _syncReadStates;
+    bool read, {
+    bool enqueueOnly = false,
+  }) async {
+    final callback = enqueueOnly
+        ? _enqueueReadStates ?? _syncReadStates
+        : _syncReadStates;
     if (callback == null) return;
     try {
       await callback(mangaId, chapterIds, read);
@@ -274,6 +280,9 @@ class MangaReadingRepository {
         normalized.mangaId,
         <String>[normalized.chapterId],
         true,
+        // Wait for the local progress and account outbox, not the network.
+        // Explicit bulk edits retain their remote completion.
+        enqueueOnly: true,
       );
     }
   }
@@ -390,6 +399,22 @@ class MangaReadingRevision extends Notifier<int> {
 
 final mangaReadingRepositoryProvider = Provider<MangaReadingRepository>((ref) {
   ref.watch(accountDataRevisionProvider);
+  Future<void> writeCloudReadStates(
+    String mangaId,
+    Iterable<String> chapterIds,
+    bool read, {
+    bool waitForRemoteAck = true,
+  }) async {
+    final service = ref.read(animeWitcherAccountServiceProvider);
+    if (!service.isSignedIn) return;
+    await service.setMangaChaptersWatched(
+      mangaId: mangaId,
+      chapterIds: chapterIds,
+      watched: read,
+      waitForRemoteAck: waitForRemoteAck,
+    );
+  }
+
   return MangaReadingRepository(
     ref.watch(storageServiceProvider),
     isCloudRead: (mangaId, chapterId) {
@@ -401,17 +426,13 @@ final mangaReadingRepositoryProvider = Provider<MangaReadingRepository>((ref) {
         return false;
       }
     },
-    syncReadStates: (mangaId, chapterIds, read) async {
-      try {
-        final service = ref.read(animeWitcherAccountServiceProvider);
-        if (!service.isSignedIn) return;
-        await service.setMangaChaptersWatched(
-          mangaId: mangaId,
-          chapterIds: chapterIds,
-          watched: read,
-        );
-      } catch (_) {}
-    },
+    syncReadStates: writeCloudReadStates,
+    enqueueReadStates: (mangaId, chapterIds, read) => writeCloudReadStates(
+      mangaId,
+      chapterIds,
+      read,
+      waitForRemoteAck: false,
+    ),
     onChanged: () => ref.read(mangaReadingRevisionProvider.notifier).bump(),
   );
 });

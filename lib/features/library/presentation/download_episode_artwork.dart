@@ -1,7 +1,42 @@
 import 'dart:io';
+import 'dart:ui' show ImmutableBuffer;
+
+import 'package:flutter/painting.dart';
 
 import '../../../core/domain/entity/multimedia_item.dart';
 import '../../../core/services/download_v2/download_artwork_store_v2.dart';
+import '../../../core/utils/local_file_io.dart';
+
+/// The store has already verified the owned file's type, size and header on
+/// a worker. Avoid FileImage's second async length probe: dart:io can queue it
+/// behind DNS. Keep FileImage's path key, decode sizing and error fallback.
+ImageProvider<Object> downloadedArtworkImage(File file, int? cacheWidth) =>
+    ResizeImage.resizeIfNeeded(cacheWidth, null, _SavedImage(file));
+
+final class _SavedImage extends FileImage {
+  const _SavedImage(super.file);
+
+  @override
+  ImageStreamCompleter loadImage(FileImage key, ImageDecoderCallback decode) =>
+      MultiFrameImageStreamCompleter(
+        codec: _buffer().then((buffer) => decode(buffer)),
+        scale: scale,
+        debugLabel: file.path,
+      );
+
+  Future<ImmutableBuffer> _buffer() async {
+    if (!Platform.isWindows) {
+      try {
+        return await ImmutableBuffer.fromFilePath(file.path);
+      } on Exception {
+        // Keep the byte-reader fallback for unsupported native paths.
+      }
+    }
+    return ImmutableBuffer.fromUint8List(
+      await runLocalFileIo(file.readAsBytesSync),
+    );
+  }
+}
 
 /// Legacy task-owned location, retained for exact-record offline migration.
 Future<File?> downloadedEpisodeArtworkFile(String taskId) =>

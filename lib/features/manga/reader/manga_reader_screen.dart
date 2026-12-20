@@ -3,6 +3,11 @@ import 'dart:collection';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
+
+import '../../../core/utils/catalog_title.dart';
+import '../../../core/utils/media_display_labels.dart';
+import '../../../core/utils/localized_text.dart';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart'
     show RenderProxyBox, RenderStack, StackParentData;
@@ -53,6 +58,7 @@ typedef _DockControlsKey = ({
   MangaReaderOrientation? orientation,
   bool cropBorders,
   bool settingsOpen,
+  bool english,
   Color chapterBackground,
   Color foreground,
   Color selectedForeground,
@@ -76,12 +82,14 @@ class MangaReaderScreen extends ConsumerStatefulWidget {
     required this.chapter,
     required this.chapters,
     this.localChapterDirectory,
+    this.localChapterArchiveRefresh,
   });
 
   final MultimediaItem manga;
   final MangaChapter chapter;
   final List<MangaChapter> chapters;
   final String? localChapterDirectory;
+  final WeakReference<Object>? localChapterArchiveRefresh;
 
   @override
   ConsumerState<MangaReaderScreen> createState() => _MangaReaderScreenState();
@@ -118,6 +126,7 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
       String mangaTitle,
       String chapterName,
       bool loading,
+      bool english,
       Color background,
       Color foreground,
       Color secondaryForeground,
@@ -148,7 +157,8 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
   int _pageChangeCount = 0;
   bool? _keepAwakeApplied;
   bool? _fullScreenApplied;
-  bool _chapterNavigationInProgress = false;
+  ({Object owner, bool? next, (String, String, String) target})?
+  _chapterNavigation;
 
   /// The connected chapter stream (vertical continuous + webtoon modes):
   /// the opened chapter, with next chapters appended below as reading
@@ -216,6 +226,7 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
     final autoScroll = settings.autoScrollForManga(_readerMangaId);
     _autoScrollRunning = autoScroll.enabled;
     _showNavigationOverlay = settings.showNavigationOverlayOnStart;
+    final archiveRefresh = widget.localChapterArchiveRefresh;
     _controller = MangaReaderController(
       providerForRequest: _resolveProvider,
       progressRepository: ref.read(mangaReadingRepositoryProvider),
@@ -223,13 +234,22 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
       chapter: widget.chapter,
       chapters: widget.chapters,
       localChapterDirectory: widget.localChapterDirectory,
+      guardClampedResumeArtwork: true,
+      localChapterDirectoryStillOwned: archiveRefresh == null
+          ? null
+          : () =>
+                mounted &&
+                identical(archiveRefresh.target, ref.read(downloadsProvider)),
       localChapterDirectoryFor: (chapter) async {
         final downloads = await ref.read(downloadsProvider.future);
         return completedMangaChapterDownload(
           downloads,
           chapter,
+          preferExactIdentity: true,
         )?.destinationPath;
       },
+      localChapterDirectoryLookupPending: () =>
+          ref.read(downloadsProvider).isLoading,
       initialMode: settings.modeForManga(_readerMangaId),
     );
     ref.listenManual(
@@ -446,7 +466,7 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
   Map<int, Widget> _streamDividers() {
     final segmentCount = _streamSegments.length;
     if (segmentCount < 2) return const <int, Widget>{};
-    final mangaName = widget.manga.title;
+    final mangaName = catalogDisplayTitle(context, widget.manga);
     final cached = _streamDividerProjection;
     final reusable = cached?.mangaName == mangaName ? cached : null;
     if (reusable != null && reusable.segmentCount == segmentCount) {
@@ -480,11 +500,7 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
 
     final last = _streamSegments.last.chapter;
     final chapters = _controller.chapters;
-    final index = chapters.indexWhere(
-      (value) =>
-          value.id == last.id ||
-          (value.url.isNotEmpty && value.url == last.url),
-    );
+    final index = _controller.chapterIndexOf(last);
     _streamNextProjection = index >= 0 && index + 1 < chapters.length
         ? chapters[index + 1]
         : null;
@@ -750,12 +766,36 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
     MangaReaderOrientation orientation,
   ) {
     return switch (orientation) {
-      MangaReaderOrientation.free => 'الشاشة تدور مع الجهاز',
-      MangaReaderOrientation.portrait => 'الشاشة طولية',
-      MangaReaderOrientation.landscape => 'الشاشة عرضية',
-      MangaReaderOrientation.lockedPortrait => 'طولية مقفلة',
-      MangaReaderOrientation.lockedLandscape => 'عرضية مقفلة',
-      MangaReaderOrientation.reversePortrait => 'طولية مقلوبة',
+      MangaReaderOrientation.free => appText(
+        context,
+        english: 'Rotate with device',
+        arabic: 'الشاشة تدور مع الجهاز',
+      ),
+      MangaReaderOrientation.portrait => appText(
+        context,
+        english: 'Portrait',
+        arabic: 'الشاشة طولية',
+      ),
+      MangaReaderOrientation.landscape => appText(
+        context,
+        english: 'Landscape',
+        arabic: 'الشاشة عرضية',
+      ),
+      MangaReaderOrientation.lockedPortrait => appText(
+        context,
+        english: 'Locked portrait',
+        arabic: 'طولية مقفلة',
+      ),
+      MangaReaderOrientation.lockedLandscape => appText(
+        context,
+        english: 'Locked landscape',
+        arabic: 'عرضية مقفلة',
+      ),
+      MangaReaderOrientation.reversePortrait => appText(
+        context,
+        english: 'Upside-down portrait',
+        arabic: 'طولية مقلوبة',
+      ),
     };
   }
 
@@ -809,7 +849,7 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
         position.maxScrollExtent,
       );
       if ((target - position.pixels).abs() < 0.1) {
-        if (_chapterNavigationInProgress) return;
+        if (_chapterNavigation != null) return;
         _stopAutoScrollTimer();
         if (_streamModeActive && _streamReady) {
           // A stream boundary never replaces the mounted strip. Failure
@@ -1182,20 +1222,38 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
   }
 
   Future<void> _navigateChapter({required bool next}) async {
-    if (_chapterNavigationInProgress ||
-        (next ? !_controller.canNext : !_controller.canPrevious)) {
+    final active = _chapterNavigation;
+    // Once the requested chapter is on screen, allow an intentional reversal
+    // while it loads. Repeated taps still must not skip over that chapter.
+    if (active != null &&
+        (active.next == next ||
+            active.target != _streamIdentity(_controller.currentChapter))) {
       return;
     }
-    _chapterNavigationInProgress = true;
+    final index = _controller.currentChapterIndex;
+    final chapters = _controller.chapters;
+    final target = index + (next ? 1 : -1);
+    if (index < 0 || target < 0 || target >= chapters.length) return;
+    await _openReaderChapter(chapters[target], next: next);
+  }
+
+  Future<void> _openReaderChapter(MangaChapter chapter, {bool? next}) async {
+    final current = _controller.currentChapter;
+    // Selecting the current chapter must not discard its zoom or pan.
+    if (chapter.id == current.id && chapter.url == current.url) return;
+    final owner = Object();
+    final target = _streamIdentity(chapter);
+    _chapterNavigation = (owner: owner, next: next, target: target);
+    bool ownsNavigation() => identical(_chapterNavigation?.owner, owner);
     try {
-      if (next) {
-        await _controller.nextChapter();
-      } else {
-        await _controller.previousChapter();
+      await _controller.openChapter(chapter);
+      if (mounted &&
+          ownsNavigation() &&
+          _streamIdentity(_controller.currentChapter) == target) {
+        setState(() => _readerEpoch++);
       }
-      if (mounted) setState(() => _readerEpoch++);
     } finally {
-      _chapterNavigationInProgress = false;
+      if (ownsNavigation()) _chapterNavigation = null;
     }
   }
 
@@ -1216,7 +1274,7 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
   }
 
   String _readerModeLabel(BuildContext context, MangaReaderMode mode) =>
-      mangaReaderModeName(mode);
+      mangaReaderModeName(mode, english: appUsesEnglish(context));
 
   /// This manga back on the default reading mode.
   void _useDefaultMode() {
@@ -1277,12 +1335,7 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
       ),
     );
     if (chapter == null || !mounted) return;
-    final current = _controller.currentChapter;
-    // Rebuilding the paged reader also discards its zoom and pan. The
-    // controller deliberately treats choosing the current chapter as a no-op.
-    if (chapter.id == current.id && chapter.url == current.url) return;
-    await _controller.openChapter(chapter);
-    if (mounted) setState(() => _readerEpoch++);
+    await _openReaderChapter(chapter);
   });
 
   bool get _readerOverlayOpen => _settingsPanelOpen || _showNavigationOverlay;
@@ -1320,7 +1373,11 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
           child: Semantics(
             container: true,
             button: true,
-            label: 'إغلاق إعدادات القارئ',
+            label: appText(
+              context,
+              english: 'Close reader settings',
+              arabic: 'إغلاق إعدادات القارئ',
+            ),
             onTap: _closeReaderOverlay,
             onDismiss: _closeReaderOverlay,
             child: GestureDetector(
@@ -1428,15 +1485,23 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
-        content: Text('استخدام هذه الصورة كغلاف؟'),
+        content: Text(
+          appText(
+            dialogContext,
+            english: 'Use this image as the cover?',
+            arabic: 'استخدام هذه الصورة كغلاف؟',
+          ),
+        ),
         actions: <Widget>[
           TextButton(
             onPressed: () => Navigator.of(dialogContext).pop(false),
-            child: Text('إلغاء'),
+            child: Text(
+              appText(dialogContext, english: 'Cancel', arabic: 'إلغاء'),
+            ),
           ),
           TextButton(
             onPressed: () => Navigator.of(dialogContext).pop(true),
-            child: Text('موافق'),
+            child: Text(appText(dialogContext, english: 'OK', arabic: 'موافق')),
           ),
         ],
       ),
@@ -1458,12 +1523,30 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
           );
       await covers.setCover(manga.url, file.uri.toString());
       if (!mounted) return;
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text('تم تحديث الغلاف')));
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            appText(
+              context,
+              english: 'Cover updated',
+              arabic: 'تم تحديث الغلاف',
+            ),
+          ),
+        ),
+      );
     } catch (_) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text('تعذر تحديث الغلاف')));
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            appText(
+              context,
+              english: 'Could not update the cover',
+              arabic: 'تعذر تحديث الغلاف',
+            ),
+          ),
+        ),
+      );
     }
   }
 
@@ -1479,8 +1562,17 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
           );
     } catch (_) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text('تعذرت مشاركة الصورة')));
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            appText(
+              context,
+              english: 'Could not share the image',
+              arabic: 'تعذرت مشاركة الصورة',
+            ),
+          ),
+        ),
+      );
     }
   }
 
@@ -1494,12 +1586,30 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
             chapterName: _controller.currentChapter.name,
           );
       if (!mounted) return;
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text('تم حفظ الصورة: ${file.path}')));
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            appText(
+              context,
+              english: 'Image saved: ${file.path}',
+              arabic: 'تم حفظ الصورة: ${file.path}',
+            ),
+          ),
+        ),
+      );
     } catch (_) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text('تعذر حفظ الصورة')));
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            appText(
+              context,
+              english: 'Could not save the image',
+              arabic: 'تعذر حفظ الصورة',
+            ),
+          ),
+        ),
+      );
     }
   }
 
@@ -1517,7 +1627,7 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
     MangaChapter? next,
     MangaReaderMode? mode,
   ) {
-    final mangaName = widget.manga.title;
+    final mangaName = catalogDisplayTitle(context, widget.manga);
     final handoff = mode == null && next != null
         ? _streamPreparingNext
               ? MangaReaderChapterHandoffState.loading
@@ -1702,7 +1812,11 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
     child: Semantics(
       container: true,
       liveRegion: true,
-      label: 'جارٍ تحميل صفحات الفصل',
+      label: appText(
+        context,
+        english: 'Loading chapter pages',
+        arabic: 'جارٍ تحميل صفحات الفصل',
+      ),
       child: const AppLoadingIndicator(),
     ),
   );
@@ -1722,8 +1836,16 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
       return _readerFeedback(
         context,
         title: _controller.error is MangaReaderSourceUnavailable
-            ? 'مصدر المانجا غير متاح'
-            : 'تعذر تحميل صفحات الفصل',
+            ? appText(
+                context,
+                english: 'Manga source unavailable',
+                arabic: 'مصدر المانجا غير متاح',
+              )
+            : appText(
+                context,
+                english: 'Could not load chapter pages',
+                arabic: 'تعذر تحميل صفحات الفصل',
+              ),
         offsetRetry: true,
       );
     }
@@ -1753,43 +1875,32 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
       '$_readerEpoch-$grouping-${_streamModeActive ? _streamGeneration : 0}',
     );
 
-    return switch (_controller.mode) {
-      MangaReaderMode.vertical => MangaPagedReader(
-        key: key,
-        pages: _controller.pages,
-        initialPage: _controller.pageIndex,
-        rtl: false,
-        scrollDirection: Axis.vertical,
-        doublePage: doublePage,
-        settings: settings,
-        navigationController: _zoomNavigationController,
-        splitNavigator: _splitNavigator,
-        trailingPage: _chapterTransitionPage(),
-        onTrailingAdvance: _controller.canNext ? _openNextChapter : null,
-        onPageChanged: (value) => _onPageChanged(value, settings),
-      ),
-      MangaReaderMode.pagedLtr => MangaPagedReader(
-        key: key,
-        pages: _controller.pages,
-        initialPage: _controller.pageIndex,
-        rtl: false,
-        doublePage: doublePage,
-        settings: settings,
-        navigationController: _zoomNavigationController,
-        splitNavigator: _splitNavigator,
-        trailingPage: _chapterTransitionPage(),
-        onTrailingAdvance: _controller.canNext ? _openNextChapter : null,
-        onPageChanged: (value) => _onPageChanged(value, settings),
-      ),
+    final clamped = _controller.clampedResumeArtwork;
+    final resumeArtwork = clamped == null
+        ? null
+        : (
+            page: clamped.page,
+            pageIndex: clamped.pageIndex,
+            generation: clamped.loadGeneration,
+            onVisible: () => _controller.confirmClampedResumeArtwork(clamped),
+          );
+    final mode = _controller.mode;
+    return switch (mode) {
+      MangaReaderMode.vertical ||
+      MangaReaderMode.pagedLtr ||
       MangaReaderMode.pagedRtl => MangaPagedReader(
         key: key,
         pages: _controller.pages,
         initialPage: _controller.pageIndex,
-        rtl: true,
+        rtl: mode == MangaReaderMode.pagedRtl,
+        scrollDirection: mode == MangaReaderMode.vertical
+            ? Axis.vertical
+            : Axis.horizontal,
         doublePage: doublePage,
         settings: settings,
         navigationController: _zoomNavigationController,
         splitNavigator: _splitNavigator,
+        resumeArtwork: resumeArtwork,
         trailingPage: _chapterTransitionPage(),
         onTrailingAdvance: _controller.canNext ? _openNextChapter : null,
         onPageChanged: (value) => _onPageChanged(value, settings),
@@ -1817,24 +1928,13 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
         !_streamReady
             ? _readerLoading()
             : _webtoonBody(key, settings, doublePage),
-      MangaReaderMode.horizontalContinuous => MangaContinuousReader(
-        key: key,
-        pages: _controller.pages,
-        initialPage: _controller.pageIndex,
-        scrollDirection: Axis.horizontal,
-        reverse: false,
-        settings: settings,
-        controller: _continuousController,
-        trailingPage: _chapterTransitionPage(),
-        onTrailingAdvance: _controller.canNext ? _openNextChapter : null,
-        onPageChanged: (value) => _onPageChanged(value, settings),
-      ),
+      MangaReaderMode.horizontalContinuous ||
       MangaReaderMode.horizontalContinuousRtl => MangaContinuousReader(
         key: key,
         pages: _controller.pages,
         initialPage: _controller.pageIndex,
         scrollDirection: Axis.horizontal,
-        reverse: true,
+        reverse: mode == MangaReaderMode.horizontalContinuousRtl,
         settings: settings,
         controller: _continuousController,
         trailingPage: _chapterTransitionPage(),
@@ -1899,8 +1999,9 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
   Widget _topChrome(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     final key = (
-      mangaTitle: widget.manga.title,
-      chapterName: _controller.currentChapter.displayName,
+      mangaTitle: catalogDisplayTitle(context, widget.manga),
+      chapterName: localizedChapterLabel(context, _controller.currentChapter),
+      english: appUsesEnglish(context),
       loading: _controller.isLoading,
       background: colors.surfaceContainerLow,
       foreground: colors.onSurface,
@@ -1976,13 +2077,27 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
                 _ReaderMenuTrigger(
                   (style) => IconButton(
                     style: style,
-                    tooltip: 'الفصول',
+                    tooltip: appText(
+                      context,
+                      english: 'Chapters',
+                      arabic: 'الفصول',
+                    ),
                     onPressed: _showChapterList,
                     icon: const Icon(Icons.format_list_numbered_rounded),
                   ),
                 ),
                 IconButton(
-                  tooltip: key.loading ? 'جارٍ تحميل الصفحات' : 'تحديث الصفحات',
+                  tooltip: key.loading
+                      ? appText(
+                          context,
+                          english: 'Loading pages',
+                          arabic: 'جارٍ تحميل الصفحات',
+                        )
+                      : appText(
+                          context,
+                          english: 'Refresh pages',
+                          arabic: 'تحديث الصفحات',
+                        ),
                   onPressed: key.loading ? null : _refreshReader,
                   icon: const Icon(Icons.refresh_rounded),
                 ),
@@ -2051,38 +2166,54 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
       foregroundColor: key.foreground,
     );
 
-    final previous = IconButton(
-      key: const ValueKey<String>('manga-reader-previous-chapter'),
+    // Side navigation stays top to bottom; only the bottom dock mirrors.
+    final (previousIcon, nextIcon) = key.vertical
+        ? (
+            Icons.keyboard_double_arrow_up_rounded,
+            Icons.keyboard_double_arrow_down_rounded,
+          )
+        : key.mode.isRtl
+        ? (Icons.skip_next_rounded, Icons.skip_previous_rounded)
+        : (Icons.skip_previous_rounded, Icons.skip_next_rounded);
+
+    IconButton chapterButton({
+      required Key buttonKey,
+      required String english,
+      required String arabic,
+      required IconData glyph,
+      required VoidCallback? onPressed,
+    }) => IconButton(
+      key: buttonKey,
       style: round,
-      tooltip: 'الفصل السابق',
-      onPressed: key.canPrevious ? _openPreviousChapter : null,
-      icon: Icon(
-        key.vertical
-            ? Icons.keyboard_double_arrow_up_rounded
-            : key.mode.isRtl
-            ? Icons.skip_next_rounded
-            : Icons.skip_previous_rounded,
-      ),
+      tooltip: appText(context, english: english, arabic: arabic),
+      onPressed: onPressed,
+      icon: Icon(glyph),
     );
-    final next = IconButton(
-      key: const ValueKey<String>('manga-reader-next-chapter'),
-      style: round,
-      tooltip: 'الفصل التالي',
+
+    final previous = chapterButton(
+      buttonKey: const ValueKey<String>('manga-reader-previous-chapter'),
+      english: 'Previous chapter',
+      arabic: 'الفصل السابق',
+      glyph: previousIcon,
+      onPressed: key.canPrevious ? _openPreviousChapter : null,
+    );
+    final next = chapterButton(
+      buttonKey: const ValueKey<String>('manga-reader-next-chapter'),
+      english: 'Next chapter',
+      arabic: 'الفصل التالي',
+      glyph: nextIcon,
       onPressed: key.canNext ? _openNextChapter : null,
-      icon: Icon(
-        key.vertical
-            ? Icons.keyboard_double_arrow_down_rounded
-            : key.mode.isRtl
-            ? Icons.skip_previous_rounded
-            : Icons.skip_next_rounded,
-      ),
     );
     // One button for every reader setting, as Harbor has it: the mode,
     // direction, fit and background are in the panel it opens rather than in
     // a row of icons of their own.
     final settingsButton = IconButton(
       key: const ValueKey<String>('manga-reader-settings-button'),
-      tooltip: 'إعدادات القارئ',
+      tooltip: appText(
+        context,
+        english: 'Reader settings',
+        arabic: 'إعدادات القارئ',
+      ),
       isSelected: key.settingsOpen,
       onPressed: () => _toggleSettingsPanel(),
       icon: const Icon(Icons.settings_outlined),
@@ -2097,7 +2228,11 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
         (style) => PopupMenuButton<MangaReaderMode>(
           style: style,
           key: const ValueKey<String>('manga-reader-bar-mode'),
-          tooltip: 'وضع القراءة',
+          tooltip: appText(
+            context,
+            english: 'Reading mode',
+            arabic: 'وضع القراءة',
+          ),
           icon: const Icon(Icons.auto_stories_outlined),
           initialValue: key.mode,
           onSelected: (mode) {
@@ -2126,7 +2261,7 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
         ),
       IconButton(
         key: const ValueKey<String>('manga-reader-bar-crop'),
-        tooltip: 'قص الحواف',
+        tooltip: appText(context, english: 'Crop borders', arabic: 'قص الحواف'),
         isSelected: key.cropBorders,
         onPressed: () => ref
             .read(mangaReaderSettingsProvider.notifier)
@@ -2214,6 +2349,7 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
             : null,
         cropBorders: settings.cropBorders,
         settingsOpen: _settingsPanelOpen,
+        english: appUsesEnglish(context),
         chapterBackground: colors.surfaceContainerHighest,
         foreground: colors.onSurface,
         selectedForeground: colors.primary,
@@ -2230,6 +2366,7 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
         semanticFormatterCallback: (v) => mangaReaderPageSemantics(
           _pageLabel(v.round(), doublePage, settings),
           _controller.pages.length,
+          english: appUsesEnglish(context),
         ),
         onChangeStart: max <= 0
             ? null
@@ -2347,19 +2484,18 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
     final wide =
         safeWidth >= 720 ||
         (_controller.pages.isEmpty && _usesCompactRecoveryDock(media));
+    final chapterScrubberRow = Row(
+      textDirection: readerDirection,
+      children: <Widget>[
+        previous,
+        Expanded(child: pageSlider),
+        next,
+      ],
+    );
     final dock = wide
         ? Row(
             children: <Widget>[
-              Expanded(
-                child: Row(
-                  textDirection: readerDirection,
-                  children: <Widget>[
-                    previous,
-                    Expanded(child: pageSlider),
-                    next,
-                  ],
-                ),
-              ),
+              Expanded(child: chapterScrubberRow),
               divider(vertical: false),
               ...actions,
             ],
@@ -2367,14 +2503,7 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
         : Column(
             mainAxisSize: MainAxisSize.min,
             children: <Widget>[
-              Row(
-                textDirection: readerDirection,
-                children: <Widget>[
-                  previous,
-                  Expanded(child: pageSlider),
-                  next,
-                ],
-              ),
+              chapterScrubberRow,
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                 children: actions,

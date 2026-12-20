@@ -5,7 +5,31 @@ import 'package:flutter/widgets.dart';
 import '../../../../core/utils/responsive_breakpoints.dart';
 import '../../../../shared/widgets/paged_rail.dart';
 
-/// Home's uniformly spaced, right-to-left shelves. Retain the reader's place
+import 'home_section_header.dart';
+
+/// Frames a ready Home shelf from the right without owning the rail or routing.
+Widget buildHomeShelfFrame({
+  required String title,
+  required double railHeight,
+  required Widget? rail,
+  VoidCallback? onViewAll,
+}) => Directionality(
+  textDirection: TextDirection.rtl,
+  child: Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      HomeSectionHeader(
+        title: title,
+        action: onViewAll == null
+            ? null
+            : HomeViewAllButton(section: title, onTap: onViewAll),
+      ),
+      if (rail != null) SizedBox(height: railHeight, child: rail),
+    ],
+  ),
+);
+
+/// Home's uniformly spaced shelves. Retain the reader's place
 /// through background refreshes, not a raw pixel offset into unrelated works.
 class HomeShelfRail<T> extends StatefulWidget {
   const HomeShelfRail({
@@ -125,10 +149,11 @@ class _HomeShelfRailState<T> extends State<HomeShelfRail<T>> {
             math.max(600.0, MediaQuery.sizeOf(context).width + widget.stride),
           )
         : 1200.0,
-    // Each child already owns its trailing gap inside the fixed stride.
-    padding: EdgeInsets.only(
-      right: widget.inset,
-      left: math.max(0.0, widget.inset - widget.gap),
-    ),
+    // Each child owns its trailing gap inside the fixed stride. Resolve the
+    // asymmetric padding in the same direction as the horizontal viewport.
+    padding: EdgeInsetsDirectional.only(
+      start: widget.inset,
+      end: math.max(0.0, widget.inset - widget.gap),
+    ).resolve(Directionality.of(context)),
   );
 }

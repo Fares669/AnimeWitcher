@@ -594,6 +594,7 @@ class _CustomListContentsScreenState
                       dashed: true,
                     ),
                     selection: controls?.stateFor(item),
+                    enableKeyboardSelection: controls != null,
                     onTap: () {
                       if (!_ownsScope(
                         ref.read(customListScopeProvider),
@@ -1111,10 +1112,22 @@ class _CoverPickerDialog extends StatefulWidget {
 }
 
 class _CoverPickerDialogState extends State<_CoverPickerDialog> {
+  final _choicesScroll = ScrollController();
   late bool _showPosters = widget.selected.isPoster;
   late CustomListCover _draft = widget.selected;
   bool _saving = false;
   String? _error;
+
+  int get _posterRowCount {
+    final posters = widget.posterCandidates;
+    return posters.isEmpty ? 0 : 2 + (_showPosters ? posters.length : 0);
+  }
+
+  @override
+  void dispose() {
+    _choicesScroll.dispose();
+    super.dispose();
+  }
 
   void _select(CustomListCover cover) {
     if (widget.onSave == null) {
@@ -1145,6 +1158,7 @@ class _CoverPickerDialogState extends State<_CoverPickerDialog> {
         _saving = false;
         _error = _listErrorText(context, error);
       });
+      if (_choicesScroll.hasClients) _choicesScroll.jumpTo(0);
     }
   }
 
@@ -1169,11 +1183,9 @@ class _CoverPickerDialogState extends State<_CoverPickerDialog> {
 
   Widget _choices(Color accent) {
     final posters = widget.posterCandidates;
-    final posterRows = posters.isEmpty
-        ? 0
-        : 2 + (_showPosters ? posters.length : 0);
+    final posterRows = _posterRowCount;
     final styles = CustomListCover.pickerOrder;
-    return ListView.builder(
+    return SliverList.builder(
       itemCount: posterRows + styles.length,
       itemBuilder: (context, index) {
         if (index >= posterRows) {
@@ -1234,26 +1246,66 @@ class _CoverPickerDialogState extends State<_CoverPickerDialog> {
 
   @override
   Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final title = _chooseCoverLabel(context);
+    final media = MediaQuery.of(context);
+    // At accessibility text sizes a pinned heading and stacked actions can
+    // take more than the entire height. Let only the heading scroll with the
+    // list in short windows; keeping actions pinned makes retry reachable.
+    final scrollHeading =
+        media.size.height - media.viewInsets.vertical < 420 &&
+        media.textScaler.scale(14) > 28;
     return PopScope(
       canPop: !_saving,
       child: AlertDialog(
-        title: Text(_chooseCoverLabel(context)),
+        semanticLabel: scrollHeading ? title : null,
+        title: scrollHeading ? null : Text(title),
+        insetPadding: scrollHeading
+            ? const EdgeInsets.symmetric(horizontal: 16, vertical: 12)
+            : null,
         contentPadding: const EdgeInsets.fromLTRB(12, 12, 12, 4),
         content: SizedBox(
           width: 320,
           height: 400,
-          child: Column(
-            children: [
-              Expanded(child: _choices(colors.primary)),
+          child: CustomScrollView(
+            controller: _choicesScroll,
+            semanticChildCount:
+                _posterRowCount + CustomListCover.pickerOrder.length,
+            slivers: [
+              // Keep feedback in the choices' scroll area so large text
+              // cannot displace the choices in a short dialog.
               if (_error != null)
-                Padding(
-                  padding: const EdgeInsets.all(8),
-                  child: Semantics(
-                    liveRegion: true,
-                    child: Text(_error!, style: TextStyle(color: colors.error)),
+                SliverToBoxAdapter(
+                  child: Padding(
+                    padding: const EdgeInsets.all(8),
+                    child: Semantics(
+                      liveRegion: true,
+                      child: Text(
+                        _error!,
+                        style: TextStyle(color: colors.error),
+                      ),
+                    ),
                   ),
                 ),
+              if (scrollHeading)
+                SliverToBoxAdapter(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
+                    child: Semantics(
+                      header: true,
+                      child: Text(
+                        title,
+                        style:
+                            theme.dialogTheme.titleTextStyle ??
+                            (theme.useMaterial3
+                                ? theme.textTheme.headlineSmall
+                                : theme.textTheme.titleLarge),
+                      ),
+                    ),
+                  ),
+                ),
+              _choices(colors.primary),
             ],
           ),
         ),

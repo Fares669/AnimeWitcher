@@ -6,6 +6,7 @@ import 'package:animewitcher/core/theme/app_theme.dart';
 import 'package:animewitcher/core/utils/localized_text.dart';
 import 'package:animewitcher/features/player/data/anime4k.dart';
 import 'package:animewitcher/features/details/presentation/source_picker.dart';
+import 'package:animewitcher/shared/widgets/source_picker_skeleton.dart';
 
 import '../../data/adaptive_line_source.dart';
 import '../playback_settings_speed_labels.dart';
@@ -37,6 +38,7 @@ class PlayerSettingsPanel extends StatefulWidget {
     this.onAdaptiveLines,
     this.qualityLabel,
     this.recoverSource = false,
+    this.focusRecoveryOnOpen = false,
     this.loadQualityChoices,
     this.qualityContext,
     this.qualitySelection,
@@ -69,6 +71,9 @@ class PlayerSettingsPanel extends StatefulWidget {
   /// On startup or failure, open the server list in one tap. Its Back
   /// button still leads to the ordinary settings, not out of the episode.
   final bool recoverSource;
+
+  /// A keyboard-opened recovery list starts at its existing Back action.
+  final bool focusRecoveryOnOpen;
 
   /// Every source the episode has, fetched when the quality list opens —
   /// the same list the picker before playback shows.
@@ -293,6 +298,7 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
     List<PlayerPanelChoice> choices,
     Color accent,
     double maxHeight,
+    bool english,
     PlayerPanelChoice? selection,
     Widget body,
   })?
@@ -342,11 +348,38 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
         () => widget.loadQualityChoices?.call() ?? const <PlayerPanelChoice>[],
       ).then(_QualitySources.fromChoices);
 
+  @override
+  void initState() {
+    super.initState();
+    // The direct recovery list bypasses the top-level autofocus tab and
+    // _openSub. Transfer focus once, not when the inventory/frame arrives.
+    if (widget.focusRecoveryOnOpen && _sub == _Sub.quality) {
+      _scheduleFocus(_subBackFocus, _Sub.quality);
+    }
+  }
+
   void _scheduleFocus(FocusNode node, _Sub expected) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && _sub == expected && node.context != null) {
+      if (mounted &&
+          _sub == expected &&
+          node.context != null &&
+          ModalRoute.isCurrentOf(context) != false) {
         node.requestFocus();
       }
+    });
+  }
+
+  void _revealQualityBack() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _sub != _Sub.quality) return;
+      final target = _subBackFocus.context;
+      if (target == null) return;
+      // The inventory skeleton is taller than the old spinner. Do not retain
+      // the main panel's bottom scroll position or move touch focus.
+      Scrollable.ensureVisible(
+        target,
+        alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtStart,
+      );
     });
   }
 
@@ -354,6 +387,7 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
     final wasFocused = _retryFocus.hasFocus;
     setState(() => _qualityFuture = null);
     if (wasFocused) _scheduleFocus(_subBackFocus, _Sub.quality);
+    _revealQualityBack();
   }
 
   void _returnToMain() {
@@ -394,6 +428,7 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
       }
     });
     if (keyboardOwnsTrigger) _scheduleFocus(_subBackFocus, target);
+    if (target == _Sub.quality) _revealQualityBack();
   }
 
   KeyEventResult _handlePanelKey(FocusNode _, KeyEvent event) {
@@ -578,7 +613,10 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
                           arabic: 'الجودة',
                         ),
                         value: widget.qualityLabel!.isNotEmpty
-                            ? widget.qualityLabel!
+                            ? sourceQualityDisplayLabel(
+                                context,
+                                widget.qualityLabel!,
+                              )
                             : appText(
                                 context,
                                 english: 'Unknown',
@@ -668,7 +706,14 @@ extension on _PlayerSettingsPanelState {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Semantics(
-          label: 'رجوع إلى إعدادات المشغّل',
+          label: appText(
+            context,
+            english: 'Back to player settings',
+            arabic: 'رجوع إلى إعدادات المشغّل',
+          ),
+          textDirection: appUsesEnglish(context)
+              ? TextDirection.ltr
+              : TextDirection.rtl,
           button: true,
           child: InkWell(
             borderRadius: BorderRadius.circular(8),
@@ -712,20 +757,23 @@ extension on _PlayerSettingsPanelState {
             future: _qualityFuture ??= _loadQuality(),
             builder: (context, snapshot) {
               if (snapshot.connectionState != ConnectionState.done) {
-                return Semantics(
-                  liveRegion: true,
-                  label: appText(
-                    context,
-                    english: 'Loading episode sources',
-                    arabic: 'جارٍ تحميل مصادر الحلقة',
-                  ),
-                  child: const Padding(
-                    padding: EdgeInsets.all(18),
-                    child: Center(
-                      child: SizedBox.square(
-                        dimension: 22,
-                        child: CircularProgressIndicator(strokeWidth: 2.4),
-                      ),
+                return ConstrainedBox(
+                  constraints: BoxConstraints(maxHeight: _qualityListMaxHeight),
+                  child: ListView.builder(
+                    primary: false,
+                    shrinkWrap: true,
+                    padding: EdgeInsets.zero,
+                    itemCount: SourcePickerSkeletonGroup.groupCount,
+                    itemBuilder: (context, index) => SourcePickerSkeletonGroup(
+                      index: index,
+                      compact: true,
+                      loadingLabel: index == 0
+                          ? appText(
+                              context,
+                              english: 'Loading episode sources',
+                              arabic: 'جارٍ تحميل مصادر الحلقة',
+                            )
+                          : null,
                     ),
                   ),
                 );
@@ -836,7 +884,7 @@ extension on _PlayerSettingsPanelState {
                 for (final option in languages)
                   ChoiceChip(
                     key: ValueKey('player-source-language-${option.name}'),
-                    label: Text(option.label),
+                    label: Text(option.labelFor(context)),
                     selected: option == language,
                     onSelected: (selected) {
                       if (selected) _selectSourceLanguage(option);
@@ -857,7 +905,7 @@ extension on _PlayerSettingsPanelState {
                   for (final option in modes)
                     ChoiceChip(
                       key: ValueKey('player-source-mode-${option.name}'),
-                      label: Text(option.label),
+                      label: Text(option.labelFor(context)),
                       materialTapTargetSize: MaterialTapTargetSize.padded,
                       visualDensity: VisualDensity.standard,
                       labelPadding: const EdgeInsets.symmetric(horizontal: 1),
@@ -880,16 +928,19 @@ extension on _PlayerSettingsPanelState {
     );
   }
 
+  // The pending list and completed rows share the same height budget, so
+  // a phone on its side can still scroll without growing the floating panel.
+  double get _qualityListMaxHeight =>
+      (MediaQuery.sizeOf(context).height * 0.4).clamp(120.0, 260.0).toDouble();
+
   Widget _choiceItems(
     List<PlayerPanelChoice> list,
     Color accent, {
     bool retainQualityRows = false,
     PlayerPanelChoice? selection,
   }) {
-    // A phone on its side is short: the list scrolls within it.
-    final maxHeight = (MediaQuery.sizeOf(context).height * 0.4)
-        .clamp(120.0, 260.0)
-        .toDouble();
+    final maxHeight = _qualityListMaxHeight;
+    final english = appUsesEnglish(context);
     // Only the grouped, app-owned completed snapshot is reused. Keep one
     // current list with the same focusable rows and callbacks.
     final previous = retainQualityRows ? _qualityRows : null;
@@ -897,7 +948,8 @@ extension on _PlayerSettingsPanelState {
         previous.selection == selection &&
         identical(previous.choices, list) &&
         previous.accent == accent &&
-        previous.maxHeight == maxHeight) {
+        previous.maxHeight == maxHeight &&
+        previous.english == english) {
       return previous.body;
     }
 
@@ -936,11 +988,12 @@ extension on _PlayerSettingsPanelState {
       return [
         name(index),
         if (number > 0) '$number',
-        ?item.sectionLabel,
+        if (item.sectionLabel case final section?)
+          sourceQualityDisplayLabel(context, section),
         if (item.language != null &&
             item.language != StreamSourceLanguage.unknown)
-          item.language!.label,
-        ?item.audioType?.label,
+          item.language!.labelFor(context),
+        ?item.audioType?.labelFor(context),
       ].join(', ');
     }
 
@@ -990,7 +1043,10 @@ extension on _PlayerSettingsPanelState {
                   child: Semantics(
                     header: true,
                     child: Text(
-                      list[index].sectionLabel!,
+                      sourceQualityDisplayLabel(
+                        context,
+                        list[index].sectionLabel!,
+                      ),
                       style: const TextStyle(
                         color: AppTheme.darkWarmOnSurface,
                         fontSize: 15,
@@ -1101,6 +1157,7 @@ extension on _PlayerSettingsPanelState {
         choices: list,
         accent: accent,
         maxHeight: maxHeight,
+        english: english,
         selection: selection,
         body: body,
       );

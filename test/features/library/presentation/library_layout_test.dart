@@ -12,6 +12,7 @@ import '../../../support/debug_shots.dart';
 import 'dart:collection';
 
 import 'package:animewitcher/core/providers/device_info_provider.dart';
+import 'package:animewitcher/core/utils/layout_constants.dart';
 import 'package:animewitcher/features/library/presentation/widgets/library_side_list.dart';
 import 'package:animewitcher/core/storage/library_category.dart';
 import 'package:animewitcher/core/account/account_providers.dart';
@@ -2196,6 +2197,95 @@ void main() {
     await tester.pump(const Duration(milliseconds: 100));
   });
 
+  testWidgets(
+    'Wide Library keeps the shelf heading above the first row after resize and selection',
+    (tester) async {
+      await _pump(
+        tester,
+        size: const Size(1920, 1080),
+        kind: 'anime',
+        extraAnime: 16,
+      );
+
+      void checkHeading(MultimediaItem first) {
+        final title = tester.getRect(
+          find.byKey(const ValueKey('library-pane-title')),
+        );
+        final poster = tester.getRect(find.byKey(ValueKey(first.url)));
+        expect(title.top, greaterThan(0));
+        expect(
+          title.bottom,
+          lessThanOrEqualTo(LayoutConstants.dashboardHeaderHeight),
+        );
+        expect(
+          poster.top,
+          LayoutConstants.dashboardHeaderHeight + LayoutConstants.spacingMd,
+        );
+      }
+
+      checkHeading(_item('Frieren'));
+      tester.view.physicalSize = const Size(1366, 768);
+      await tester.pumpAndSettle();
+      checkHeading(_item('Frieren'));
+      tester.view.physicalSize = const Size(1024, 768);
+      await tester.pumpAndSettle();
+      checkHeading(_item('Frieren'));
+
+      final manga = find.byKey(const ValueKey('library-side-manga-watching'));
+      await tester.ensureVisible(manga);
+      await tester.pumpAndSettle();
+      await tester.tap(manga);
+      await tester.pumpAndSettle();
+      checkHeading(_item('Berserk', type: MultimediaContentType.manga));
+    },
+    variant: const TargetPlatformVariant({
+      TargetPlatform.windows,
+      TargetPlatform.macOS,
+      TargetPlatform.linux,
+      TargetPlatform.iOS,
+      TargetPlatform.android,
+    }),
+  );
+
+  testWidgets(
+    'Wide Library heading grows for 200% text and can scroll at 300%',
+    (tester) async {
+      tester.platformDispatcher.textScaleFactorTestValue = 2;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      const size = Size(800, 360);
+      await _pump(tester, size: size, kind: 'anime', showPageMenuButtons: true);
+      final title = find.byKey(const ValueKey('library-pane-title'));
+      final viewport = find
+          .ancestor(of: title, matching: find.byType(Scrollable))
+          .first;
+      final position = tester.state<ScrollableState>(viewport).position;
+      final first = find.byKey(ValueKey(_item('Frieren').url));
+      final largerHeaderEnd = tester.getTopLeft(first).dy;
+      expect(
+        largerHeaderEnd,
+        greaterThan(
+          LayoutConstants.dashboardHeaderHeight + LayoutConstants.spacingMd,
+        ),
+      );
+      expect(
+        largerHeaderEnd,
+        lessThanOrEqualTo(size.height * .45 + LayoutConstants.spacingMd),
+      );
+
+      tester.platformDispatcher.textScaleFactorTestValue = 3;
+      await tester.pumpAndSettle();
+      expect(position.maxScrollExtent, greaterThan(0));
+      expect(
+        tester.getTopLeft(first).dy,
+        lessThanOrEqualTo(size.height * .45 + LayoutConstants.spacingMd),
+      );
+      await tester.drag(viewport, const Offset(0, -180));
+      await tester.pumpAndSettle();
+      expect(position.pixels, greaterThan(0));
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+  );
+
   testWidgets('PC: every list in the side column, both halves', (tester) async {
     await _pump(
       tester,
@@ -2344,13 +2434,13 @@ void main() {
       find.byKey(const ValueKey('library-grid-manga-pinned')),
       findsOneWidget,
     );
-    final grid = tester.widget<GridView>(
+    final grid = tester.widget<SliverGrid>(
       find.descendant(
         of: find.byKey(const ValueKey('library-grid-manga-pinned')),
-        matching: find.byType(GridView),
+        matching: find.byType(SliverGrid),
       ),
     );
-    expect(grid.childrenDelegate.estimatedChildCount, 12);
+    expect(grid.delegate.estimatedChildCount, 12);
     expect(find.text('عرض الكل'), findsNothing);
     await tester.pump(const Duration(milliseconds: 100));
   });

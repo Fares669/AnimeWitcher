@@ -3,7 +3,9 @@ import 'package:animewitcher/l10n/generated/app_localizations.dart';
 
 import '../../../core/domain/entity/multimedia_item.dart';
 import '../../../core/utils/episode_label.dart';
-import '../../../shared/widgets/loading_indicator.dart';
+import '../../../core/utils/localized_text.dart';
+import '../../../core/utils/media_display_labels.dart';
+import '../../../shared/widgets/source_picker_skeleton.dart';
 import '../../../shared/widgets/taskbar_visibility.dart';
 
 Future<StreamResult?> showStreamSourcePicker(
@@ -30,20 +32,30 @@ Future<StreamResult?> showStreamSourcePicker(
 
 /// Uses the server-provided episode label as the picker title when available.
 /// The generic title remains the safe fallback for non-episode content.
-String sourcePickerHeader(String? episodeLabel) {
+String sourcePickerHeader(
+  String? episodeLabel, {
+  String fallback = 'اختر المصدر',
+}) {
   final label = episodeLabel ?? '';
   if (label.trim().isNotEmpty) return label;
-  return 'اختر المصدر';
+  return fallback;
 }
 
 /// Primary server label for the source picker, or null when there is no episode.
-String? episodePickerTitle(Episode? episode) {
+String? episodePickerTitle(Episode? episode, {BuildContext? context}) {
   if (episode == null) return null;
-  final label = formatEpisodePrimaryLabel(
-    episode: episode.episode,
-    isFinal: episode.isFinal,
-    serverName: episode.serverName,
-  );
+  final label = context == null
+      ? formatEpisodePrimaryLabel(
+          episode: episode.episode,
+          isFinal: episode.isFinal,
+          serverName: episode.serverName,
+        )
+      : localizedEpisodeLabel(
+          context,
+          episode: episode.episode,
+          isFinal: episode.isFinal,
+          serverName: episode.serverName,
+        ).primary;
   return label.isEmpty ? null : label;
 }
 
@@ -138,23 +150,24 @@ class _SourcePickerSheetState extends State<_SourcePickerSheet> {
                 future: widget.sourcesFuture,
                 builder: (context, snapshot) {
                   if (snapshot.connectionState != ConnectionState.done) {
+                    if (widget.sources.isNotEmpty) {
+                      return _buildSourcesBody(context, widget.sources);
+                    }
                     return _sheetList(
                       context,
-                      headers: const [
-                        Padding(
-                          padding: EdgeInsets.fromLTRB(20, 28, 20, 32),
-                          child: Center(
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                AppLoadingIndicator(),
-                                SizedBox(height: 16),
-                                _SourcePickerLoadingLabel(),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ],
+                      // A swipe through anonymous placeholders should not
+                      // leave the real list scrolled past its first quality.
+                      viewportKey: const ValueKey('source-picker-loading'),
+                      headers: const [],
+                      rowCount: SourcePickerSkeletonGroup.groupCount,
+                      rowBuilder: (context, index) => SourcePickerSkeletonGroup(
+                        key: ValueKey(index),
+                        index: index,
+                        loadingLabel: index == 0
+                            ? AppLocalizations.of(context)?.loading ??
+                                  'جارٍ التحميل...'
+                            : null,
+                      ),
                     );
                   }
                   if (snapshot.hasError) {
@@ -163,8 +176,16 @@ class _SourcePickerSheetState extends State<_SourcePickerSheet> {
                       headers: [
                         _SourcePickerMessage(
                           widget.forDownload
-                              ? 'تعذر تحميل مصادر التنزيل'
-                              : 'تعذر تحميل مصادر التشغيل',
+                              ? appText(
+                                  context,
+                                  english: 'Could not load download sources',
+                                  arabic: 'تعذر تحميل مصادر التنزيل',
+                                )
+                              : appText(
+                                  context,
+                                  english: 'Could not load playback sources',
+                                  arabic: 'تعذر تحميل مصادر التشغيل',
+                                ),
                         ),
                       ],
                     );
@@ -183,11 +204,13 @@ class _SourcePickerSheetState extends State<_SourcePickerSheet> {
   /// reachable in landscape and at large accessibility text sizes.
   Widget _sheetList(
     BuildContext context, {
+    Key? viewportKey,
     required List<Widget> headers,
     int rowCount = 0,
     IndexedWidgetBuilder? rowBuilder,
   }) {
     return CustomScrollView(
+      key: viewportKey,
       primary: false,
       shrinkWrap: true,
       slivers: [
@@ -195,7 +218,14 @@ class _SourcePickerSheetState extends State<_SourcePickerSheet> {
           child: Padding(
             padding: const EdgeInsets.fromLTRB(20, 4, 20, 14),
             child: Text(
-              sourcePickerHeader(widget.episodeLabel),
+              sourcePickerHeader(
+                widget.episodeLabel,
+                fallback: appText(
+                  context,
+                  english: 'Choose a source',
+                  arabic: 'اختر المصدر',
+                ),
+              ),
               textAlign: TextAlign.center,
               style: Theme.of(context).textTheme.headlineSmall
                   ?.copyWith(fontWeight: FontWeight.bold),
@@ -222,8 +252,16 @@ class _SourcePickerSheetState extends State<_SourcePickerSheet> {
         headers: [
           _SourcePickerMessage(
             widget.forDownload
-                ? 'لم يتم العثور على مصادر تنزيل.'
-                : 'لم يتم العثور على مصادر تشغيل.',
+                ? appText(
+                    context,
+                    english: 'No download sources found.',
+                    arabic: 'لم يتم العثور على مصادر تنزيل.',
+                  )
+                : appText(
+                    context,
+                    english: 'No playback sources found.',
+                    arabic: 'لم يتم العثور على مصادر تشغيل.',
+                  ),
           ),
         ],
       );
@@ -281,7 +319,7 @@ class _SourcePickerSheetState extends State<_SourcePickerSheet> {
                   for (final option in languages)
                     ChoiceChip(
                       key: ValueKey('source-picker-language-${option.name}'),
-                      label: Text(option.label),
+                      label: Text(option.labelFor(context)),
                       selected: option == language,
                       onSelected: (_) => setState(() {
                         _reuseSourceRows = true;
@@ -305,7 +343,7 @@ class _SourcePickerSheetState extends State<_SourcePickerSheet> {
                   for (final option in audioTypes)
                     ChoiceChip(
                       key: ValueKey('source-picker-mode-${option.name}'),
-                      label: Text(option.label),
+                      label: Text(option.labelFor(context)),
                       visualDensity: VisualDensity.compact,
                       labelPadding: const EdgeInsets.symmetric(horizontal: 2),
                       selected: audioType == option,
@@ -323,7 +361,9 @@ class _SourcePickerSheetState extends State<_SourcePickerSheet> {
       rowBuilder: (context, index) {
         final row = rows[index];
         if (row.heading != null) {
-          return _SourceQualityHeader(label: row.heading!);
+          return _SourceQualityHeader(
+            label: sourceQualityDisplayLabel(context, row.heading!),
+          );
         }
         final source = row.source!;
         return ListTile(
@@ -347,20 +387,28 @@ class _SourcePickerSheetState extends State<_SourcePickerSheet> {
 /// Interpret explicit language and audio labels on source names.
 /// Never infer audio language from URL, host, or available subtitle tracks.
 enum StreamSourceLanguage {
-  arabic('العربية'),
-  english('الإنجليزية'),
-  unknown('غير محدد');
+  arabic('العربية', 'Arabic'),
+  english('الإنجليزية', 'English'),
+  unknown('غير محدد', 'Unspecified');
 
-  const StreamSourceLanguage(this.label);
+  const StreamSourceLanguage(this.label, this._englishLabel);
   final String label;
+  final String _englishLabel;
+
+  String labelFor(BuildContext context) =>
+      appText(context, english: _englishLabel, arabic: label);
 }
 
 enum StreamSourceAudioType {
-  subtitles('ترجمة'),
-  dubbed('دبلجة');
+  subtitles('ترجمة', 'Subtitled'),
+  dubbed('دبلجة', 'Dubbed');
 
-  const StreamSourceAudioType(this.label);
+  const StreamSourceAudioType(this.label, this._englishLabel);
   final String label;
+  final String _englishLabel;
+
+  String labelFor(BuildContext context) =>
+      appText(context, english: _englishLabel, arabic: label);
 }
 
 class StreamSourceAudioMetadata {
@@ -449,21 +497,6 @@ List<StreamResult> filterStreamSourcesByAudio(
       source,
 ];
 
-class _SourcePickerLoadingLabel extends StatelessWidget {
-  const _SourcePickerLoadingLabel();
-
-  @override
-  Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context);
-    return Text(
-      l10n?.loading ?? 'جارٍ التحميل...',
-      textAlign: TextAlign.center,
-      style: Theme.of(context).textTheme.bodyLarge
-          ?.copyWith(fontWeight: FontWeight.w500),
-    );
-  }
-}
-
 class _SourcePickerMessage extends StatelessWidget {
   final String message;
 
@@ -535,6 +568,17 @@ List<StreamSourceQualityGroup> groupStreamSourcesByQuality(
   ];
 }
 
+/// Formats the built-in unknown quality marker without changing source
+/// grouping, selection keys, supplied quality strings, or numeric resolution.
+String sourceQualityDisplayLabel(BuildContext context, String label) =>
+    label == _unknownSourceQuality
+    ? appText(
+        context,
+        english: 'Unknown quality',
+        arabic: _unknownSourceQuality,
+      )
+    : label;
+
 String streamSourceQualityLabel(StreamResult source) =>
     _qualityLabel(source.quality);
 
@@ -584,13 +628,15 @@ int _qualityScore(String? quality) {
   return -1;
 }
 
+const _unknownSourceQuality = 'غير معروف';
+
 String _qualityLabel(String? quality, [int? qualityScore]) {
   final score = qualityScore ?? _qualityScore(quality);
   if (score > 0) return '${score}p';
 
   final raw = quality?.trim();
   if (raw != null && raw.isNotEmpty) return raw;
-  return 'غير معروف';
+  return _unknownSourceQuality;
 }
 
 class _SourcePickerEntry {

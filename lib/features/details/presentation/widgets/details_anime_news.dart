@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:animewitcher/core/utils/localized_text.dart';
+import 'package:animewitcher/core/utils/catalog_title.dart';
 
 import '../../../../core/account/animewitcher_comment_models.dart';
 import '../../../../core/account/animewitcher_sync_ids.dart';
@@ -35,7 +37,7 @@ class DetailsAnimeNews extends ConsumerWidget {
     return DetailsAnimeNewsSection(
       key: ValueKey((provider, id)),
       animeId: id,
-      animeTitle: item.title,
+      animeTitle: catalogDisplayTitle(context, item),
       loadPage: (offset) => provider.getAnimeNewsPage(id, offset: offset),
     );
   }
@@ -69,6 +71,7 @@ class _DetailsAnimeNewsSectionState extends State<DetailsAnimeNewsSection> {
   ScrollPosition? _position;
   ProviderNewsPage? _preview;
   NewsSection? _visibleRail;
+  bool? _railEnglish;
   Object? _request;
   ({int offset, bool failed})? _remaining;
   bool _openingList = false;
@@ -220,7 +223,9 @@ class _DetailsAnimeNewsSectionState extends State<DetailsAnimeNewsSection> {
     final load = widget.loadPage;
     final title = widget.animeTitle.trim();
     final list = NewsListScreen(
-      title: title.isEmpty ? 'أخبار الأنمي' : 'أخبار $title',
+      title: title.isEmpty
+          ? appText(context, english: 'Anime News', arabic: 'أخبار الأنمي')
+          : appText(context, english: '$title News', arabic: 'أخبار $title'),
       initialItems: preview.items,
       initialNextOffset: preview.nextOffset,
       initialHasMore: preview.hasMore,
@@ -251,8 +256,13 @@ class _DetailsAnimeNewsSectionState extends State<DetailsAnimeNewsSection> {
     final hasOverflow = preview.items.length > _previewLimit;
     // Heading metadata can replace the parent widget without changing any
     // rail input. The View All callback still reads the latest route title.
+    final english = appUsesEnglish(context);
+    if (_railEnglish != english) {
+      _visibleRail = null;
+      _railEnglish = english;
+    }
     final rail = _visibleRail ??= NewsSection(
-      title: 'أخبار الأنمي',
+      title: appText(context, english: 'Anime News', arabic: 'أخبار الأنمي'),
       showTitleAccent: false,
       items: hasOverflow
           ? preview.items.take(_previewLimit).toList(growable: false)
@@ -276,8 +286,16 @@ class _DetailsAnimeNewsSectionState extends State<DetailsAnimeNewsSection> {
               ),
               label: Text(
                 remaining.failed
-                    ? 'إعادة محاولة تحميل بقية الأخبار'
-                    : 'متابعة تحميل الأخبار',
+                    ? appText(
+                        context,
+                        english: 'Retry loading more news',
+                        arabic: 'إعادة محاولة تحميل بقية الأخبار',
+                      )
+                    : appText(
+                        context,
+                        english: 'Load more news',
+                        arabic: 'متابعة تحميل الأخبار',
+                      ),
                 textAlign: TextAlign.center,
               ),
             ),

@@ -25,6 +25,9 @@ enum BufferWatchdogStage {
 class PlaybackRecoveryPolicy {
   PlaybackRecoveryPolicy._();
 
+  /// Initial wait for the renderer to begin delivering data or playback.
+  static const Duration startupResponseWindow = Duration(seconds: 30);
+
   /// Stuck-buffering age before the seek is re-issued.
   static const Duration bufferNudgeAfter = Duration(seconds: 12);
 

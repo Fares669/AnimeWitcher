@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import '../../../support/arabic_surface_capture.dart';
 import '../../../support/widget_completion.dart';
 
 import 'package:animewitcher/core/domain/entity/manga.dart';
@@ -9,6 +10,7 @@ import 'package:animewitcher/core/services/download_v2/download_v2_identity.dart
 import 'package:animewitcher/core/services/download_v2/download_v2_models.dart';
 import 'package:animewitcher/core/services/notification_service.dart';
 import 'package:animewitcher/core/storage/manga_reading_repository.dart';
+import 'package:animewitcher/core/theme/app_theme.dart';
 import 'package:animewitcher/core/utils/download_progress_data.dart';
 import 'package:animewitcher/features/details/presentation/widgets/download_progress_dialog.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
@@ -20,6 +22,7 @@ import 'package:animewitcher/features/manga/reader/manga_reader_settings.dart';
 import 'package:animewitcher/features/manga/reader/manga_reader_settings_provider.dart';
 import 'package:background_downloader/background_downloader.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -109,6 +112,120 @@ final class _BranchReadRecorder extends MangaReadingRepository {
 }
 
 void main() {
+  for (final size in [const Size(320, 568), const Size(568, 375)]) {
+    testWidgets('large Arabic chapter selection actions fit in $size', (
+      tester,
+    ) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = size;
+      addTearDown(tester.view.reset);
+      await tester.runAsync(loadArabicSurfaceFonts);
+      const shot = ValueKey('manga-chapter-dock-shot');
+      final storage = _MemoryStorage();
+      final repository = _BranchReadRecorder(storage);
+      final notifications = NotificationService();
+      addTearDown(notifications.dispose);
+      const chapters = [
+        MangaChapter(
+          id: '1',
+          mangaId: 'm1',
+          url: '/chapter/1',
+          name: 'الفصل الأول',
+        ),
+        MangaChapter(
+          id: '2',
+          mangaId: 'm1',
+          url: '/chapter/2',
+          name: 'الفصل الثاني',
+        ),
+      ];
+      List<MangaChapter>? submitted;
+      final selection = ValueNotifier<Widget?>(null);
+      addTearDown(selection.dispose);
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            storageServiceProvider.overrideWithValue(storage),
+            notificationServiceProvider.overrideWithValue(notifications),
+            mangaReadingRepositoryProvider.overrideWithValue(repository),
+            mangaReaderSettingsProvider.overrideWith(
+              () => _SwipeSettings(const MangaReaderSettings()),
+            ),
+          ],
+          child: MaterialApp(
+            locale: const Locale('ar'),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            theme: AppTheme.createDarkTheme(null),
+            builder: (context, child) => MediaQuery(
+              data: MediaQuery.of(context)
+                  .copyWith(textScaler: const TextScaler.linear(3)),
+              child: RepaintBoundary(key: shot, child: child!),
+            ),
+            home: Scaffold(
+              bottomNavigationBar: ValueListenableBuilder<Widget?>(
+                valueListenable: selection,
+                builder: (_, dock, _) => dock ?? const SizedBox.shrink(),
+              ),
+              body: CustomScrollView(
+                slivers: [
+                  MangaChapterList(
+                    embedded: true,
+                    chapters: chapters,
+                    onSelectionBarChanged: (dock) => selection.value = dock,
+                    onDownloadSelected: (rows) async {
+                      submitted = rows;
+                      return 0;
+                    },
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final chapter = find.text('الفصل الأول', findRichText: true);
+      await tester.ensureVisible(chapter);
+      await tester.longPress(chapter);
+      await tester.pumpAndSettle();
+      await captureArabicSurface(
+        tester,
+        shot,
+        'manga-chapter-dock-${size.width.round()}x${size.height.round()}',
+      );
+      expect(tester.takeException(), isNull);
+      expect(find.text('تم تحديد 1'), findsOneWidget);
+      final read = find.text('تمت قراءته');
+      final unread = find.text('غير مقروء');
+      final download = find.byKey(const ValueKey('batch-download-chapters'));
+      final selectAll = find.byTooltip('تحديد جميع الفصول');
+      for (final control in [read, unread, download, selectAll]) {
+        expect(control.hitTestable(), findsOneWidget);
+        final rect = tester.getRect(control);
+        expect(rect.top, greaterThanOrEqualTo(0));
+        expect(rect.bottom, lessThanOrEqualTo(size.height));
+      }
+      for (final label in [read, unread, find.text('تنزيل 1 فصل')]) {
+        final paragraph = tester.renderObject<RenderParagraph>(label);
+        final labelExtent = TextSelection(
+          baseOffset: 0,
+          extentOffset: paragraph.text.toPlainText().length,
+        );
+        expect(paragraph.didExceedMaxLines, isFalse);
+        for (final glyphs in paragraph.getBoxesForSelection(labelExtent)) {
+          expect(glyphs.bottom, lessThanOrEqualTo(paragraph.size.height + 1));
+        }
+      }
+      await tester.tap(selectAll);
+      await tester.pumpAndSettle();
+      await tester.tap(download);
+      await tester.pumpAndSettle();
+      expect(submitted?.map((row) => row.id), ['1', '2']);
+      await tester.pump(NotificationService.defaultDuration);
+    });
+  }
+
   testWidgets('Manga mark-read batches normalize contiguous ownership once', (
     tester,
   ) async {

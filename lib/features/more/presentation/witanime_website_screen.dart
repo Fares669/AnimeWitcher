@@ -6,6 +6,7 @@ import '../../../core/account/witanime_account_models.dart';
 import '../../../core/extensions/providers/witanime_provider.dart';
 import '../../../core/extensions/providers/witanime_support_service.dart';
 import '../../../core/services/notification_service.dart';
+import '../../../core/utils/localized_text.dart';
 import '../../../shared/widgets/app_page_header.dart';
 import '../../settings/presentation/widgets/settings_widgets.dart';
 import '../../settings/presentation/widgets/witanime_auth_webview_screen.dart';
@@ -17,18 +18,38 @@ class WitanimeWebsiteScreen extends StatelessWidget {
   final Future<bool> Function(Uri)? openLink;
 
   static const _account = [
-    (Icons.login_rounded, 'تسجيل الدخول', '/login'),
-    (Icons.person_add_alt_1_rounded, 'إنشاء حساب', '/register'),
-    (Icons.lock_reset_rounded, 'استعادة كلمة المرور', '/forgot-password'),
-    (Icons.person_outline_rounded, 'الملف الشخصي', '/profile'),
-    (Icons.bookmarks_outlined, 'القوائم والمفضلة', '/profile/lists'),
+    (Icons.login_rounded, 'تسجيل الدخول', 'Sign in', '/login'),
+    (
+      Icons.person_add_alt_1_rounded,
+      'إنشاء حساب',
+      'Create account',
+      '/register',
+    ),
+    (
+      Icons.lock_reset_rounded,
+      'استعادة كلمة المرور',
+      'Reset password',
+      '/forgot-password',
+    ),
+    (Icons.person_outline_rounded, 'الملف الشخصي', 'Profile', '/profile'),
+    (
+      Icons.bookmarks_outlined,
+      'القوائم والمفضلة',
+      'Lists and favorites',
+      '/profile/lists',
+    ),
   ];
   static const _support = [
-    (Icons.add_to_queue_rounded, 'طلب أنمي', '/request'),
-    (Icons.mail_outline_rounded, 'التواصل', '/contact'),
-    (Icons.description_outlined, 'شروط الاستخدام', '/terms'),
-    (Icons.privacy_tip_outlined, 'سياسة الخصوصية', '/privacy'),
-    (Icons.copyright_rounded, 'حقوق الملكية', '/dmca'),
+    (Icons.add_to_queue_rounded, 'طلب أنمي', 'Request anime', '/request'),
+    (Icons.mail_outline_rounded, 'التواصل', 'Contact', '/contact'),
+    (Icons.description_outlined, 'شروط الاستخدام', 'Terms of use', '/terms'),
+    (
+      Icons.privacy_tip_outlined,
+      'سياسة الخصوصية',
+      'Privacy policy',
+      '/privacy',
+    ),
+    (Icons.copyright_rounded, 'حقوق الملكية', 'Copyright', '/dmca'),
   ];
 
   static WitanimeAuthAction? _authActionForPath(String path) => switch (path) {
@@ -51,11 +72,25 @@ class WitanimeWebsiteScreen extends StatelessWidget {
       try {
         ProviderScope.containerOf(context, listen: false)
             .read(notificationServiceProvider)
-            .showSuccess('تم ربط حساب Witanime: ${result.profile.displayName}');
+            .showSuccess(
+              appText(
+                context,
+                english:
+                    'Witanime account linked: ${result.profile.displayName}',
+                arabic: 'تم ربط حساب Witanime: ${result.profile.displayName}',
+              ),
+            );
       } catch (_) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('تم ربط حساب Witanime: ${result.profile.displayName}'),
+            content: Text(
+              appText(
+                context,
+                english:
+                    'Witanime account linked: ${result.profile.displayName}',
+                arabic: 'تم ربط حساب Witanime: ${result.profile.displayName}',
+              ),
+            ),
           ),
         );
       }
@@ -72,8 +107,17 @@ class WitanimeWebsiteScreen extends StatelessWidget {
       // The platform may be unable to launch a browser.
     }
     if (!context.mounted) return;
-    ScaffoldMessenger.of(context)
-        .showSnackBar(const SnackBar(content: Text('تعذر فتح موقع Witanime.')));
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          appText(
+            context,
+            english: 'Could not open the Witanime website.',
+            arabic: 'تعذر فتح موقع Witanime.',
+          ),
+        ),
+      ),
+    );
   }
 
   Future<void> _openSupportForm(
@@ -90,7 +134,9 @@ class WitanimeWebsiteScreen extends StatelessWidget {
       await _open(context, path);
       return;
     }
+    if (!context.mounted) return;
     final activeContainer = container;
+    final english = appUsesEnglish(context);
     await showDialog<void>(
       context: context,
       builder: (_) => _WitanimeSupportFormDialog(
@@ -109,7 +155,9 @@ class WitanimeWebsiteScreen extends StatelessWidget {
           if (result.accepted) {
             activeContainer
                 .read(notificationServiceProvider)
-                .showSuccess(result.message);
+                .showSuccess(
+                  english ? 'Request sent to Witanime.' : result.message,
+                );
             return true;
           }
           if (result.requiresBrowserVerification) {
@@ -118,7 +166,11 @@ class WitanimeWebsiteScreen extends StatelessWidget {
           }
           activeContainer
               .read(notificationServiceProvider)
-              .showError(result.message);
+              .showError(
+                english
+                    ? 'Could not send this form to Witanime. Try again or use the official website.'
+                    : result.message,
+              );
           return false;
         },
       ),
@@ -128,16 +180,16 @@ class WitanimeWebsiteScreen extends StatelessWidget {
   Widget _group(
     BuildContext context,
     String title,
-    List<(IconData, String, String)> actions,
+    List<(IconData, String, String, String)> actions,
   ) => SettingsGroup(
     title: title,
     children: [
       for (var i = 0; i < actions.length; i++)
         SettingsTile(
           icon: actions[i].$1,
-          title: actions[i].$2,
+          title: appUsesEnglish(context) ? actions[i].$3 : actions[i].$2,
           trailing: const Icon(Icons.open_in_new_rounded, size: 18),
-          onTap: () => _open(context, actions[i].$3),
+          onTap: () => _open(context, actions[i].$4),
           isLast: i == actions.length - 1,
         ),
     ],
@@ -160,32 +212,72 @@ class WitanimeWebsiteScreen extends StatelessWidget {
           100,
         ),
         children: [
-          _group(context, 'حساب Witanime على الموقع', _account),
+          _group(
+            context,
+            appText(
+              context,
+              english: 'Witanime account on the website',
+              arabic: 'حساب Witanime على الموقع',
+            ),
+            _account,
+          ),
           const SizedBox(height: 16),
-          _group(context, 'الدعم', _support),
+          _group(
+            context,
+            appText(context, english: 'Support', arabic: 'الدعم'),
+            _support,
+          ),
           const SizedBox(height: 16),
           SettingsGroup(
-            title: 'نماذج الدعم داخل التطبيق',
+            title: appText(
+              context,
+              english: 'Support forms in the app',
+              arabic: 'نماذج الدعم داخل التطبيق',
+            ),
             children: [
               SettingsTile(
                 icon: Icons.add_to_queue_rounded,
-                title: 'طلب أنمي من التطبيق',
+                title: appText(
+                  context,
+                  english: 'Request anime in the app',
+                  arabic: 'طلب أنمي من التطبيق',
+                ),
                 onTap: () => _openSupportForm(
                   context,
                   path: '/request',
-                  title: 'طلب أنمي',
-                  primaryLabel: 'اسم الأنمي',
+                  title: appText(
+                    context,
+                    english: 'Request anime',
+                    arabic: 'طلب أنمي',
+                  ),
+                  primaryLabel: appText(
+                    context,
+                    english: 'Anime title',
+                    arabic: 'اسم الأنمي',
+                  ),
                   primaryKey: 'title',
                 ),
               ),
               SettingsTile(
                 icon: Icons.support_agent_rounded,
-                title: 'مراسلة الدعم من التطبيق',
+                title: appText(
+                  context,
+                  english: 'Contact support in the app',
+                  arabic: 'مراسلة الدعم من التطبيق',
+                ),
                 onTap: () => _openSupportForm(
                   context,
                   path: '/contact',
-                  title: 'التواصل مع Witanime',
-                  primaryLabel: 'الموضوع',
+                  title: appText(
+                    context,
+                    english: 'Contact Witanime',
+                    arabic: 'التواصل مع Witanime',
+                  ),
+                  primaryLabel: appText(
+                    context,
+                    english: 'Subject',
+                    arabic: 'الموضوع',
+                  ),
                   primaryKey: 'subject',
                 ),
                 isLast: true,
@@ -248,8 +340,12 @@ class _WitanimeSupportFormDialogState
               controller: _messageController,
               enabled: !_submitting,
               maxLines: 3,
-              decoration: const InputDecoration(
-                labelText: 'تفاصيل إضافية',
+              decoration: InputDecoration(
+                labelText: appText(
+                  context,
+                  english: 'Additional details',
+                  arabic: 'تفاصيل إضافية',
+                ),
                 border: OutlineInputBorder(),
               ),
             ),
@@ -259,7 +355,7 @@ class _WitanimeSupportFormDialogState
       actions: [
         TextButton(
           onPressed: _submitting ? null : () => Navigator.of(context).pop(),
-          child: const Text('إلغاء'),
+          child: Text(appText(context, english: 'Cancel', arabic: 'إلغاء')),
         ),
         FilledButton(
           onPressed: _submitting
@@ -279,7 +375,7 @@ class _WitanimeSupportFormDialogState
                     setState(() => _submitting = false);
                   }
                 },
-          child: const Text('إرسال'),
+          child: Text(appText(context, english: 'Send', arabic: 'إرسال')),
         ),
       ],
     );

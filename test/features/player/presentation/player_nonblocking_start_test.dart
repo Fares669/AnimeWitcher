@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:collection';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:animewitcher/core/account/account_providers.dart';
@@ -7,7 +8,18 @@ import 'package:animewitcher/core/account/animewitcher_account_service.dart';
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/extensions/base_provider.dart';
 import 'package:animewitcher/core/extensions/extension_manager.dart';
+import 'package:animewitcher/core/extensions/provider_stream_exception.dart';
 import 'package:animewitcher/core/providers/anime_data_source_settings_provider.dart';
+import 'package:animewitcher/core/providers/device_info_provider.dart';
+import 'package:animewitcher/core/navigation/taskbar_destination.dart';
+import 'package:animewitcher/core/router/app_router.dart';
+import 'package:animewitcher/core/services/download_v2/background_downloader_gateway.dart';
+import 'package:animewitcher/core/services/download_v2/download_manager_v2.dart';
+import 'package:animewitcher/core/services/download_v2/download_v2_identity.dart';
+import 'package:animewitcher/core/services/download_v2/download_v2_models.dart';
+import 'package:animewitcher/core/services/download_v2/download_v2_provider.dart';
+import 'package:animewitcher/core/services/download_v2/logical_download_store_v2.dart';
+import 'package:animewitcher/core/services/notification_service.dart';
 import 'package:animewitcher/core/storage/history_repository.dart';
 import 'package:animewitcher/core/storage/settings_repository.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
@@ -16,27 +28,63 @@ import 'package:animewitcher/features/details/presentation/downloaded_file_provi
 import 'package:animewitcher/features/details/presentation/playback_launcher.dart';
 import 'package:animewitcher/features/details/presentation/widgets/episode_card.dart';
 import 'package:animewitcher/features/library/presentation/downloads_provider.dart';
+import 'package:animewitcher/features/library/presentation/downloads_screen.dart';
+import 'package:animewitcher/features/library/presentation/widgets/completed_download_episode_card.dart';
 import 'package:animewitcher/features/player/presentation/widgets/episode_watch_page.dart';
+import 'package:animewitcher/features/player/presentation/widgets/animewitcher_player_controls.dart';
+import 'package:animewitcher/features/player/presentation/widgets/player_control_components.dart' show PlayerIconButton;
+import 'package:animewitcher/features/player/presentation/widgets/player_side_panel.dart' show PlayerEpisodesPanel;
+import 'package:animewitcher/features/player/presentation/widgets/player_stream_widgets.dart' show PlayerChromeFade, PlayerPlayPauseButton;
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/features/player/presentation/player_episode_rows.dart';
+import 'package:animewitcher/features/player/presentation/episode_navigation.dart';
+import 'package:animewitcher/features/home/presentation/widgets/continue_watching_card.dart';
+import 'package:animewitcher/features/home/presentation/home_provider.dart';
+import 'package:animewitcher/features/home/presentation/home_state.dart';
+import 'package:animewitcher/features/onboarding/first_run_setup_screen.dart';
+import 'package:animewitcher/features/search/data/mal_rankings.dart';
+import 'package:animewitcher/shared/widgets/card_flight.dart';
+import 'package:animewitcher/shared/widgets/app_scaffold.dart';
+import 'package:animewitcher/shared/widgets/custom_bottom_nav.dart';
+import 'package:animewitcher/shared/widgets/paged_rail.dart';
 import 'package:animewitcher/features/library/presentation/history_provider.dart';
 import 'package:animewitcher/features/player/presentation/player_controller_base.dart';
+import 'package:animewitcher/features/player/presentation/player_platform_service.dart';
+import 'package:animewitcher/features/player/presentation/player_gesture_handler.dart';
+import 'package:animewitcher/features/player/presentation/player_screen.dart';
+import 'package:animewitcher/shared/widgets/app_back_button.dart';
 import 'package:animewitcher/features/settings/presentation/general_settings_provider.dart';
 import 'package:animewitcher/features/settings/presentation/player_settings_provider.dart';
+import 'package:animewitcher/core/storage/episode_watch_repository.dart';
+import 'package:animewitcher/features/player/presentation/player_controller.dart'
+    as app_player;
+import 'package:background_downloader/background_downloader.dart' show TaskStatus;
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderOpacity;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
 import 'package:http/http.dart' as http;
 import 'package:media_kit/media_kit.dart' as media;
+import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:video_view/video_view.dart' as vv;
 
 import '../../../support/arabic_surface_capture.dart';
 import '../../../support/memory_storage_service.dart';
+import '../../../core/services/download_v2/download_v2_test_support.dart';
+
+part 'player_migrated_saved_cases.dart';
+part 'player_home_return_cases.dart';
+part 'player_home_pending_open_cases.dart';
+part 'player_home_pending_ownership_cases.dart';
 
 part 'player_seek_controller_cases.dart';
+part 'player_silent_start_cases.dart';
+part 'player_latest_episode_intent_cases.dart';
+part 'player_fullscreen_startup_episodes_cases.dart';
 
 class _ProbeFixture {
   final clients = <_ProbeClient>[];
@@ -421,6 +469,12 @@ class _Streams extends Fake implements media.PlayerStream {
   @override
   Stream<bool> get completed => const Stream.empty();
   @override
+  Stream<int?> get width => const Stream.empty();
+  @override
+  Stream<int?> get height => const Stream.empty();
+  @override
+  Stream<Duration> get buffer => const Stream.empty();
+  @override
   final Stream<bool> buffering;
   @override
   Stream<double> get rate => const Stream.empty();
@@ -537,6 +591,18 @@ class _SettingsRepository extends Fake implements SettingsRepository {
 
 class _HistoryRepository extends Fake implements HistoryRepository {
   int position = 0;
+
+  @override
+  HistoryItem? getWatchHistoryItem(MultimediaItem item) => null;
+
+  @override
+  ({int position, int duration}) getEpisodeTimeline(
+    String url, {
+    String? mainUrl,
+    int? season,
+    int? episode,
+  }) => (position: position, duration: 0);
+
   @override
   int getEpisodePosition(
     String url, {
@@ -544,6 +610,14 @@ class _HistoryRepository extends Fake implements HistoryRepository {
     int? season,
     int? episode,
   }) => position;
+  @override
+  int getEpisodeDuration(
+    String url, {
+    String? mainUrl,
+    int? season,
+    int? episode,
+  }) => 0;
+
   @override
   int getPosition(String url) => position;
 }
@@ -566,6 +640,9 @@ class _Account extends Fake implements AnimeWitcherAccountService {
 }
 
 class _History extends WatchHistory {
+  final openedEpisodes = <String>[];
+  Future<void>? pendingOpenWrite;
+
   @override
   List<HistoryItem> build() => const [];
   @override
@@ -578,7 +655,10 @@ class _History extends WatchHistory {
     String? episodeServerName,
     String? episodeServerNumber,
     String? episodePosterUrl,
-  }) async {}
+  }) async {
+    if (lastEpisodeUrl != null) openedEpisodes.add(lastEpisodeUrl);
+    await pendingOpenWrite;
+  }
 }
 
 class _ContinueWatching extends ContinueWatchingNotifier {
@@ -659,6 +739,14 @@ class _RowStorage extends MemoryStorageService {
   }) => 0;
 }
 
+class _RowWatched extends Fake implements EpisodeWatchRepository {
+  @override
+  bool? getExplicitState(String mainUrl, Episode episode) => null;
+
+  @override
+  bool isWatched(String mainUrl, Episode episode) => false;
+}
+
 class _RowDownloads extends DownloadsNotifier {
   @override
   Future<List<DownloadItem>> build() async => [];
@@ -666,6 +754,7 @@ class _RowDownloads extends DownloadsNotifier {
 
 class _Files extends DownloadedFiles {
   bool saved = true;
+  final fixtures = <String, File>{};
   @override
   Future<void> checkFile(MultimediaItem item, {Episode? episode}) async {}
 
@@ -676,7 +765,9 @@ class _Files extends DownloadedFiles {
     MultimediaItem item, {
     Episode? episode,
     String? logicalId,
-  }) async => saved ? File('/saved/${episode!.url}.mp4') : null;
+  }) async => saved
+      ? fixtures[episode!.url] ?? File('/saved/${episode.url}.mp4')
+      : null;
 }
 
 Episode _episode(
@@ -831,6 +922,23 @@ void main() {
       source: 'Second',
     );
 
+    const third = StreamResult(
+      url: 'https://video.test/link-c',
+      source: 'Third',
+      requiresResolution: true,
+    );
+
+    Future<File> fixtureClip(String tag) async {
+      final file = File.fromUri(
+        testDirectory.uri.resolve('auto-start-$tag.y4m'),
+      );
+      return file.writeAsBytes([
+        ...ascii.encode('YUV4MPEG2 W4 H4 F2:1 Ip A1:1 C420jpeg\nFRAME\n'),
+        ...List.filled(16, 48),
+        ...List.filled(8, 128),
+      ]);
+    }
+
     Future<void> start(Future<List<StreamResult>> firstResult) {
       final episode = _episode(1);
       player.value = player.value.copyWith(
@@ -881,6 +989,18 @@ void main() {
       },
     );
 
+    _silentStartupControllerCases(
+      () => (
+        catalog: catalog,
+        player: player,
+        controller: controller,
+        history: history,
+        container: container,
+      ),
+      startAutomatic,
+      fixtureClip,
+    );
+
     test(
       'automatic priority and fallback still apply until a manual choice',
       () async {
@@ -893,6 +1013,428 @@ void main() {
         expect(controller.currentState.currentStream?.refreshUrl, link.url);
       },
     );
+
+    test(
+      'automatic startup tries the second server after the first open fails',
+      () async {
+        final a = await fixtureClip('a');
+        final b = await fixtureClip('b');
+        history.position = 42000;
+        player.value = player.value.copyWith(
+          duration: const Duration(minutes: 24),
+        );
+        catalog.choices = [link, first];
+        catalog.results[first.url] = Future.value([
+          StreamResult(url: a.path, source: 'First'),
+        ]);
+        catalog.results[link.url] = Future.value([
+          StreamResult(url: b.path, source: 'Second'),
+        ]);
+        final firstOpen = Completer<void>();
+        player.pendingOpen = firstOpen;
+        final startup = startAutomatic();
+        try {
+          await player.openEnteredSignal.future.timeout(
+            const Duration(seconds: 5),
+          );
+          expect(player.opened, [a.path]);
+          expect(catalog.extractions, [first.url]);
+          expect(controller.hasConfirmedPlaybackFrame, isFalse);
+          player.pendingOpen = null;
+          firstOpen.completeError(const HttpException('fixture open failed'));
+          await startup;
+          await flush();
+          expect(catalog.sourceRequests, ['episode-1']);
+          expect(catalog.extractions, [first.url, link.url]);
+          await player.openedSignal.future.timeout(const Duration(seconds: 5));
+          expect(player.opened, [a.path, b.path]);
+          await player.seekSignal.future.timeout(const Duration(seconds: 5));
+          await flush();
+          expect(player.seeks, [const Duration(seconds: 42)]);
+          expect(player.state.position, const Duration(seconds: 42));
+          expect(controller.currentState.currentStream?.refreshUrl, link.url);
+          expect(controller.hasConfirmedPlaybackFrame, isTrue);
+          expect(controller.currentState.errorMessage, isNull);
+          expect(controller.currentState.activeEpisodeUrl, 'episode-1');
+          expect(
+            container.read(generalSettingsProvider).autoSelectStreamSource,
+            isTrue,
+          );
+        } finally {
+          player.pendingOpen = null;
+          if (!firstOpen.isCompleted) firstOpen.complete();
+          await startup;
+        }
+      },
+    );
+
+    test(
+      'a working automatic source does not extract another server',
+      () async {
+        final a = await fixtureClip('primary-only');
+        catalog.choices = [link, first];
+        catalog.results[first.url] = Future.value([
+          StreamResult(url: a.path, source: 'First'),
+        ]);
+        await startAutomatic();
+        player.advance(const Duration(milliseconds: 100));
+        await flush();
+        expect(controller.hasConfirmedPlaybackFrame, isTrue);
+        expect(player.opened, [a.path]);
+        expect(catalog.sourceRequests, ['episode-1']);
+        expect(catalog.extractions, [first.url]);
+      },
+    );
+
+    for (final manualSucceeds in [true, false]) {
+      test(
+        'manual choice owns pending auto fallback (success=$manualSucceeds)',
+        () async {
+          final a = await fixtureClip('ownership-a');
+          final b = await fixtureClip('ownership-b');
+          final c = await fixtureClip('ownership-c');
+          final backup = Completer<List<StreamResult>>();
+          final manual = Completer<List<StreamResult>>();
+          catalog.choices = [link, third, first];
+          catalog.results[first.url] = Future.value([
+            StreamResult(url: a.path, source: 'First'),
+          ]);
+          catalog.results[link.url] = backup.future;
+          catalog.results[third.url] = manual.future;
+          await startAutomatic();
+          expect(controller.hasConfirmedPlaybackFrame, isFalse);
+          // Backends can also publish their terminal error after open returns.
+          player.errors.add('Failed to read the test media');
+          await flush();
+          expect(catalog.extractions, [first.url, link.url]);
+          expect(await controller.episodeSources(), catalog.choices);
+          expect(catalog.sourceRequests, ['episode-1']);
+          // Retired A's late events must not stop or duplicate the B request.
+          player.advance(const Duration(seconds: 1));
+          player.errors.add('Late failure from the retired test media');
+          await flush();
+          expect(controller.hasConfirmedPlaybackFrame, isFalse);
+          expect(catalog.extractions, [first.url, link.url]);
+
+          final selection = controller.switchToSource(third);
+          try {
+            await flush();
+            expect(catalog.extractions, [first.url, link.url, third.url]);
+            backup.complete([StreamResult(url: b.path, source: 'Second')]);
+            await flush();
+            expect(player.opened, [a.path]);
+            expect(
+              controller.currentState.uiPhase.kind,
+              isNot(PlaybackUiPhaseKind.error),
+            );
+            manual.complete([
+              if (manualSucceeds) StreamResult(url: c.path, source: 'Third'),
+            ]);
+            expect(await selection, manualSucceeds);
+            if (manualSucceeds) {
+              player.advance(const Duration(milliseconds: 100));
+              expect(controller.hasConfirmedPlaybackFrame, isTrue);
+              expect(player.opened, [a.path, c.path]);
+            } else {
+              expect(player.opened, [a.path]);
+              expect(
+                controller.currentState.uiPhase.kind,
+                PlaybackUiPhaseKind.error,
+              );
+              expect(controller.canChooseEpisodeSource, isTrue);
+            }
+            expect(controller.currentState.activeEpisodeUrl, 'episode-1');
+            expect(catalog.sourceRequests, ['episode-1']);
+            expect(
+              container.read(generalSettingsProvider).autoSelectStreamSource,
+              isTrue,
+            );
+          } finally {
+            if (!backup.isCompleted) backup.complete(const []);
+            if (!manual.isCompleted) manual.complete(const []);
+            await selection;
+          }
+        },
+      );
+    }
+
+    test(
+      'a terminal rate limit during auto fallback does not try another server',
+      () async {
+        final a = await fixtureClip('rate-limited-a');
+        final backup = Completer<List<StreamResult>>();
+        catalog.choices = [link, third, first];
+        catalog.results[first.url] = Future.value([
+          StreamResult(url: a.path, source: 'First'),
+        ]);
+        catalog.results[link.url] = backup.future;
+        await startAutomatic();
+        player.errors.add('Failed to read the test media');
+        await flush();
+        expect(catalog.extractions, [first.url, link.url]);
+        backup.completeError(
+          const ProviderRateLimitException('fixture rate limit'),
+        );
+        await flush();
+        expect(controller.currentState.errorMessage, 'fixture rate limit');
+        expect(controller.currentState.uiPhase.kind, PlaybackUiPhaseKind.error);
+        expect(controller.canChooseEpisodeSource, isTrue);
+        expect(player.opened, [a.path]);
+        expect(catalog.extractions, [first.url, link.url]);
+        expect(catalog.sourceRequests, ['episode-1']);
+      },
+    );
+
+    test('a failed downloaded file does not use Auto Select', () async {
+      final a = await fixtureClip('downloaded');
+      final episode = _episode(1);
+      catalog.choices = [first, link];
+      final rejectedOpen = Completer<void>();
+      player.pendingOpen = rejectedOpen;
+      final startup = controller.init(
+        player: player,
+        item: _item([episode]),
+        videoUrl: a.path,
+        episode: episode,
+        autoSelectEpisodeSource: true,
+      );
+      try {
+        await player.openEnteredSignal.future.timeout(
+          const Duration(seconds: 5),
+        );
+        player.pendingOpen = null;
+        rejectedOpen.completeError(const HttpException('fixture open failed'));
+        await startup;
+        await flush();
+        expect(player.opened, [a.path]);
+        expect(controller.currentState.uiPhase.kind, PlaybackUiPhaseKind.error);
+        expect(catalog.sourceRequests, isEmpty);
+        expect(catalog.extractions, isEmpty);
+      } finally {
+        player.pendingOpen = null;
+        if (!rejectedOpen.isCompleted) rejectedOpen.complete();
+        await startup;
+      }
+    });
+
+    test(
+      'an unusable backup is skipped before opening the next mirror',
+      () async {
+        final a = await fixtureClip('unusable-a');
+        final c = await fixtureClip('unusable-c');
+        catalog.choices = [link, third, first];
+        catalog.results[first.url] = Future.value([
+          StreamResult(url: a.path, source: 'First'),
+        ]);
+        catalog.results[link.url] = Future.value([
+          const StreamResult(url: ' ', source: 'Blank'),
+          const StreamResult(
+            url: 'fixture:unresolved',
+            source: 'Link',
+            requiresResolution: true,
+          ),
+        ]);
+        catalog.results[third.url] = Future.value([
+          StreamResult(url: c.path, source: 'Third'),
+        ]);
+        await startAutomatic();
+        player.errors.add('Failed to read the test media');
+        for (var i = 0; i < 50 && player.opened.length < 2; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+        expect(player.opened, [a.path, c.path]);
+        expect(catalog.extractions, [first.url, link.url, third.url]);
+        expect(catalog.sourceRequests, ['episode-1']);
+      },
+    );
+
+    testWidgets('automatic fallback recovers the actual Arabic watch page', (
+      tester,
+    ) async {
+      tester.view
+        ..devicePixelRatio = 1
+        ..physicalSize = const Size(428, 926);
+      addTearDown(tester.view.reset);
+      final clips = (await tester.runAsync(() async {
+        await loadArabicSurfaceFonts();
+        await (FontLoader('packages/lucide_icons_flutter/Lucide200')..addFont(
+              rootBundle.load(
+                'packages/lucide_icons_flutter/assets/build_font/LucideVariable-w200.ttf',
+              ),
+            ))
+            .load();
+        return [await fixtureClip('visible-a'), await fixtureClip('visible-b')];
+      }))!;
+      catalog.choices = [link, first];
+      catalog.results[first.url] = Future.value([
+        StreamResult(url: clips.first.path, source: 'First'),
+      ]);
+      final backup = Completer<List<StreamResult>>();
+      catalog.results[link.url] = backup.future;
+      final episode = _episode(1).copyWith(name: 'الرحلة الأولى');
+      final item = _item([episode]).copyWith(title: 'مدينة النجوم');
+      final scope = ProviderContainer(
+        overrides: [
+          storageServiceProvider.overrideWithValue(_RowStorage()),
+          episodeWatchRepositoryProvider.overrideWithValue(_RowWatched()),
+          watchHistoryProvider.overrideWith(_History.new),
+          continueWatchingProvider.overrideWith(_ContinueWatching.new),
+          downloadsProvider.overrideWith(_RowDownloads.new),
+          downloadedFilesProvider.overrideWith(_Files.new),
+          extensionManagerProvider.overrideWith(() => _Extensions(catalog)),
+          activeProviderProvider.overrideWithValue(catalog),
+          animeDataSourceSettingsProvider.overrideWith(_ArtworkSettings.new),
+          playerSettingsProvider.overrideWith(_Settings.new),
+          generalSettingsProvider.overrideWith(_Automatic.new),
+          settingsRepositoryProvider.overrideWithValue(_SettingsRepository()),
+          historyRepositoryProvider.overrideWithValue(history),
+          animeWitcherAccountServiceProvider.overrideWithValue(account),
+          deviceProfileProvider.overrideWithValue(
+            const AsyncData(DeviceProfile()),
+          ),
+        ],
+      );
+      addTearDown(scope.dispose);
+      final visible = scope.read(app_player.playerControllerProvider.notifier);
+      final watch = scope.listen(
+        app_player.playerControllerProvider,
+        (_, _) {},
+      );
+      addTearDown(watch.close);
+      final messenger = tester.binding.defaultBinaryMessenger;
+      for (final channel in const [
+        MethodChannel('com.yosemiteyss.flutter_volume_controller/method'),
+        MethodChannel('com.yosemiteyss.flutter_volume_controller/event'),
+      ]) {
+        messenger.setMockMethodCallHandler(channel, (_) async => null);
+        addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      }
+      final rejectedOpen = Completer<void>();
+      player.pendingOpen = rejectedOpen;
+      Future<void>? startup;
+      const boundary = ValueKey('auto-server-fallback-visual');
+      const gear = ValueKey('playerSettingsButton');
+      final platform = PlayerPlatformService(nativePip: false);
+      Future<void> pumpBackend() async {
+        // Both stock and fixed screenshots advance the same visual clock.
+        for (var i = 0; i < 10; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 25)),
+          );
+          await tester.pump(const Duration(milliseconds: 30));
+        }
+      }
+
+      try {
+        startup = visible.init(
+          player: player,
+          item: item,
+          videoUrl: episode.url,
+          episode: episode,
+          autoSelectEpisodeSource: true,
+        );
+        await pumpBackend();
+        expect(player.opened, [clips.first.path]);
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: scope,
+            child: RepaintBoundary(
+              key: boundary,
+              child: MaterialApp(
+                debugShowCheckedModeBanner: false,
+                locale: const Locale('ar'),
+                theme: AppTheme.createPaletteTheme(AppTheme.oceanPalette),
+                localizationsDelegates: AppLocalizations.localizationsDelegates,
+                supportedLocales: AppLocalizations.supportedLocales,
+                home: Consumer(
+                  builder: (_, ref, _) {
+                    final playback = ref.watch(
+                      app_player.playerControllerProvider,
+                    );
+                    return EpisodeWatchPage(
+                      item: item,
+                      episodes: playback.episodes,
+                      current: visible.currentEpisode,
+                      expanded: false,
+                      onPlay: (_) => fail('Fallback must not need another tap'),
+                      player: Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          // Shared bundled demo still, not a decoded fixture frame.
+                          const Image(
+                            image: AssetImage(
+                              'assets/images/anime4k_sample.jpg',
+                            ),
+                            fit: BoxFit.cover,
+                          ),
+                          AnimeWitcherPlayerControls(
+                            player: player,
+                            title: item.title,
+                            platformService: platform,
+                            waitingForEpisodeFrame:
+                                playback.uiPhase.fullscreenBlocking ||
+                                !visible.hasConfirmedPlaybackFrame,
+                            episodePlaybackError: playback.errorMessage,
+                            onToggleEpisodeFullscreen: () {},
+                            onBackPointer: () {},
+                            onResize: (_) {},
+                          ),
+                        ],
+                      ),
+                    );
+                  },
+                ),
+              ),
+            ),
+          ),
+        );
+        final page = tester.element(find.byType(EpisodeWatchPage));
+        player.pendingOpen = null;
+        rejectedOpen.completeError(const HttpException('fixture open failed'));
+        await pumpBackend();
+        await captureArabicSurface(
+          tester,
+          boundary,
+          'auto-server-fallback-pending',
+        );
+        final reachedBackup = catalog.extractions.length == 2;
+        if (reachedBackup) {
+          expect(find.byKey(gear).hitTestable(), findsOneWidget);
+          expect(find.text('جارٍ البحث عن مصادر التشغيل'), findsOneWidget);
+          expect(player.opened, [clips.first.path]);
+        }
+        backup.complete([StreamResult(url: clips.last.path, source: 'Second')]);
+        await pumpBackend();
+        if (player.opened.contains(clips.last.path)) {
+          player.advance(const Duration(milliseconds: 100));
+        }
+        await tester.pump(const Duration(milliseconds: 300));
+        await captureArabicSurface(
+          tester,
+          boundary,
+          'auto-server-fallback-ready',
+        );
+        expect(catalog.sourceRequests, [episode.url]);
+        expect(catalog.extractions, [first.url, link.url]);
+        expect(player.opened, [clips.first.path, clips.last.path]);
+        expect(visible.hasConfirmedPlaybackFrame, isTrue);
+        expect(visible.currentEpisode, episode);
+        expect(visible.currentState.uiPhase.isIdle, isTrue);
+        expect(find.text('تعذّر تشغيل المصدر'), findsNothing);
+        expect(tester.element(find.byType(EpisodeWatchPage)), same(page));
+      } finally {
+        player.pendingOpen = null;
+        if (!rejectedOpen.isCompleted) rejectedOpen.complete();
+        if (!backup.isCompleted) backup.complete(const []);
+        await tester.pump();
+        if (startup != null) {
+          await tester.runAsync(
+            () => startup!.timeout(const Duration(seconds: 5)),
+          );
+        }
+        await tester.pumpWidget(const SizedBox.shrink());
+      }
+    });
 
     test(
       'empty automatic inventory reopens choices on the same episode',
@@ -1160,6 +1702,252 @@ void main() {
       expect(player.opened.skip(1), [second.url]);
     });
 
+    testWidgets(
+      'a saved episode row leaves loading without waiting for history',
+      (tester) async {
+        tester.view
+          ..physicalSize = const Size(428, 926)
+          ..devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        await tester.runAsync(loadArabicSurfaceFonts);
+        final episodes = [
+          _episode(1).copyWith(name: 'الرحلة الأولى'),
+          _episode(2).copyWith(name: 'وصول القطار'),
+        ];
+        final files = _Files();
+        final journal = _History();
+        final scope = ProviderContainer(
+          overrides: [
+            extensionManagerProvider.overrideWith(() => _Extensions(catalog)),
+            activeProviderProvider.overrideWithValue(catalog),
+            animeDataSourceSettingsProvider.overrideWith(_ArtworkSettings.new),
+            playerSettingsProvider.overrideWith(_Settings.new),
+            generalSettingsProvider.overrideWith(_Automatic.new),
+            settingsRepositoryProvider.overrideWithValue(_SettingsRepository()),
+            storageServiceProvider.overrideWithValue(_RowStorage()),
+            historyRepositoryProvider.overrideWithValue(history),
+            animeWitcherAccountServiceProvider.overrideWithValue(account),
+            episodeWatchRepositoryProvider.overrideWithValue(_RowWatched()),
+            watchHistoryProvider.overrideWith(() => journal),
+            continueWatchingProvider.overrideWith(_ContinueWatching.new),
+            downloadedFilesProvider.overrideWith(() => files),
+            downloadsProvider.overrideWith(_RowDownloads.new),
+            deviceProfileProvider.overrideWithValue(
+              const AsyncData(DeviceProfile()),
+            ),
+          ],
+        );
+        addTearDown(scope.dispose);
+        final visibleController = scope.read(
+          app_player.playerControllerProvider.notifier,
+        );
+        final subscription = scope.listen(
+          app_player.playerControllerProvider,
+          (_, _) {},
+        );
+        addTearDown(subscription.close);
+        await tester.runAsync(() async {
+          final directory = await testDirectory.createTemp('row-');
+          for (final (index, episode) in episodes.indexed) {
+            final file = File('${directory.path}/${episode.url}.y4m');
+            await file.writeAsBytes([
+              ...ascii.encode('YUV4MPEG2 W4 H4 F2:1 Ip A1:1 C420jpeg\n'),
+              ...ascii.encode('FRAME\n'),
+              ...List.filled(16, 48 + index * 64),
+              ...List.filled(8, 128),
+            ]);
+            files.fixtures[episode.url] = file;
+          }
+        });
+        final diskWrite = Completer<void>();
+        final item = _item(episodes).copyWith(title: 'مدينة النجوم');
+        final firstPath = files.fixtures[episodes.first.url]!.path;
+        final secondPath = files.fixtures[episodes.last.url]!.path;
+        Iterable<String> openedPaths() => player.opened.map(
+          (url) => url.startsWith('file:') ? Uri.parse(url).toFilePath() : url,
+        );
+        await tester.runAsync(() async {
+          await visibleController
+              .init(
+                player: player,
+                item: item,
+                videoUrl: firstPath,
+                episode: episodes.first,
+              )
+              .timeout(const Duration(seconds: 5));
+          player.advance(const Duration(seconds: 5));
+        });
+        expect(visibleController.hasConfirmedPlaybackFrame, isTrue);
+        const boundary = ValueKey('saved-episode-startup-surface');
+        final platform = PlayerPlatformService(nativePip: false);
+        final messenger = tester.binding.defaultBinaryMessenger;
+        for (final channel in const [
+          MethodChannel('com.yosemiteyss.flutter_volume_controller/method'),
+          MethodChannel('com.yosemiteyss.flutter_volume_controller/event'),
+        ]) {
+          messenger.setMockMethodCallHandler(channel, (_) async => null);
+          addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+        }
+        Future<void>? changed;
+        Future<void> startRow(Episode episode) async {
+          await visibleController.replaceEpisodeAutomatically(episode);
+        }
+
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: scope,
+            child: RepaintBoundary(
+              key: boundary,
+              child: MaterialApp(
+                debugShowCheckedModeBanner: false,
+                locale: const Locale('ar'),
+                theme: AppTheme.createPaletteTheme(AppTheme.oceanPalette),
+                localizationsDelegates: AppLocalizations.localizationsDelegates,
+                supportedLocales: AppLocalizations.supportedLocales,
+                home: Consumer(
+                  builder: (_, ref, _) {
+                    final state = ref.watch(
+                      app_player.playerControllerProvider,
+                    );
+                    return EpisodeWatchPage(
+                      item: item,
+                      episodes: episodes,
+                      current: visibleController.currentEpisode,
+                      expanded: false,
+                      onPlay: (episode) => changed = startRow(episode),
+                      player: Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          // Bundle demo artwork stands in for the test backend.
+                          const Image(
+                            image: AssetImage(
+                              'assets/images/anime4k_sample.jpg',
+                            ),
+                            fit: BoxFit.cover,
+                          ),
+                          AnimeWitcherPlayerControls(
+                            player: player,
+                            title: item.title,
+                            platformService: platform,
+                            waitingForEpisodeFrame:
+                                state.uiPhase.fullscreenBlocking ||
+                                !visibleController.hasConfirmedPlaybackFrame,
+                            onToggleEpisodeFullscreen: () {},
+                            onBackPointer: () {},
+                            onResize: (_) {},
+                          ),
+                        ],
+                      ),
+                    );
+                  },
+                ),
+              ),
+            ),
+          ),
+        );
+        final row = find.byWidgetPredicate(
+          (w) => w is EpisodeCard && w.episode == episodes.last,
+        );
+        await tester.ensureVisible(row);
+        await tester.pumpAndSettle();
+        expect(row.hitTestable(), findsOneWidget);
+        final deck = tester.element(find.byType(EpisodeWatchPage));
+        journal.pendingOpenWrite = diskWrite.future;
+        const loading = 'جارٍ تحميل الحلقة التالية';
+        try {
+          await tester.tap(row);
+          await tester.pump();
+          // B's local payload worker may need real I/O time. The held journal
+          // remains pending in both runs; the fake transport alone reports frame.
+          for (var i = 0; i < 10; i++) {
+            await tester.runAsync(
+              () => Future<void>.delayed(const Duration(milliseconds: 25)),
+            );
+            await tester.pump(const Duration(milliseconds: 30));
+          }
+          if (openedPaths().contains(secondPath)) {
+            player.advance(const Duration(milliseconds: 100));
+          }
+          await tester.pump(const Duration(milliseconds: 300));
+          await captureArabicSurface(
+            tester,
+            boundary,
+            'offline-episode-history',
+          );
+          expect(journal.openedEpisodes, [episodes.last.url]);
+          expect(diskWrite.isCompleted, isFalse);
+          expect(openedPaths(), [firstPath, secondPath]);
+          expect(find.text(loading), findsNothing);
+          expect(visibleController.hasConfirmedPlaybackFrame, isTrue);
+          expect(tester.widget<EpisodeCard>(row).isCurrent, isTrue);
+          expect(tester.element(find.byType(EpisodeWatchPage)), same(deck));
+          expect(catalog.sourceRequests, isEmpty);
+          expect(catalog.extractions, isEmpty);
+        } finally {
+          diskWrite.complete();
+          await tester.pump();
+          if (changed != null) {
+            for (var i = 0; i < 10 && player.opened.length < 2; i++) {
+              await tester.runAsync(
+                () => Future<void>.delayed(const Duration(milliseconds: 25)),
+              );
+              await tester.pump(const Duration(milliseconds: 30));
+            }
+          }
+          await tester.pumpWidget(const SizedBox.shrink());
+        }
+      },
+    );
+
+    for (final rejectJournal in [false, true]) {
+      test(
+        'a downloaded episode does not wait for or fail with history '
+        '(write rejected: $rejectJournal)',
+        () async {
+          final first = _episode(1);
+          final second = _episode(2);
+          await startSource(local: true);
+          expect(controller.currentEpisode, first);
+          expect(controller.hasConfirmedPlaybackFrame, isTrue);
+
+          final journal =
+              container.read(watchHistoryProvider.notifier) as _History;
+          final diskWrite = Completer<void>();
+          journal.pendingOpenWrite = diskWrite.future;
+          final change = controller.loadEpisode(second);
+          try {
+            // The local payload probe runs on its worker isolate. Await the
+            // backend under a bound, with the storage completion still held.
+            await change.timeout(const Duration(seconds: 5));
+            expect(journal.openedEpisodes, [second.url]);
+            expect(controller.currentEpisode?.url, second.url);
+            expect(diskWrite.isCompleted, isFalse);
+            expect(player.opened, ['/saved/episode.mp4', '/saved/episode-2.mp4']);
+            player.advance(const Duration(milliseconds: 100));
+            await flush();
+            expect(controller.hasConfirmedPlaybackFrame, isTrue);
+            expect(controller.currentState.uiPhase.fullscreenBlocking, isFalse);
+            expect(catalog.sourceRequests, isEmpty);
+            expect(catalog.extractions, isEmpty);
+            if (rejectJournal) {
+              diskWrite.completeError(StateError('simulated local write failure'));
+            } else {
+              diskWrite.complete();
+            }
+            await flush();
+            expect(controller.hasConfirmedPlaybackFrame, isTrue);
+            expect(controller.currentState.errorMessage, isNull);
+            expect(controller.currentEpisode, second);
+          } finally {
+            if (!diskWrite.isCompleted) diskWrite.complete();
+            await change;
+          }
+          expect(journal.openedEpisodes, [second.url]);
+          expect(player.opened, hasLength(2));
+        },
+      );
+    }
+
     test('a downloaded next episode still needs no provider sources', () async {
       await startSource();
       await controller.replaceEpisodeAutomatically(_episode(2));
@@ -1168,6 +1956,41 @@ void main() {
       expect(catalog.sourceRequests, isEmpty);
       expect(catalog.extractions, isEmpty);
     });
+
+    test(
+      'a saved choice cannot open a path that later fails validation',
+      () async {
+        await startSource(local: true);
+        final next = _episode(2);
+        final files =
+            container.read(downloadedFilesProvider.notifier) as _Files;
+        final previous = controller.currentState.sourceSessionId;
+        final notices = container.read(notificationServiceProvider);
+        addTearDown(notices.clearToasts);
+        final saved = await files.resolveEpisodeFileForPlayback(
+          controller.multimediaItem!,
+          episode: next,
+        );
+        final choice = SavedEpisodePlaybackSource(saved!.path);
+        files.saved = false;
+        await controller.replaceEpisode(next, choice);
+        expect(controller.currentEpisode, _episode(1));
+        expect(controller.currentState.sourceSessionId, previous);
+        expect(player.opened, ['/saved/episode.mp4']);
+        expect(catalog.sourceRequests, isEmpty);
+        expect(catalog.extractions, isEmpty);
+        expect(notices.toasts, hasLength(1));
+        final journal =
+            container.read(watchHistoryProvider.notifier) as _History;
+        expect(journal.openedEpisodes, isEmpty);
+
+        files.saved = true;
+        await controller.replaceEpisode(next, choice);
+        expect(controller.currentEpisode, next);
+        expect(player.opened, ['/saved/episode.mp4', saved.path]);
+        expect(journal.openedEpisodes, [next.url]);
+      },
+    );
   });
 
   group('quality controller', () {
@@ -2983,6 +3806,40 @@ void main() {
     },
   );
 
+  test('a short seek needs a landing but an explicit restart still seeks to zero', () async {
+    final episode = _episode(1);
+    history.position = 4000;
+    player.settleSeek = false;
+    player.value = player.value.copyWith(
+      duration: const Duration(minutes: 20),
+    );
+    final startup = controller.init(
+      player: player,
+      item: _item([episode]),
+      videoUrl: '/saved/episode.mp4',
+      episode: episode,
+    );
+    await player.seekSignal.future.timeout(const Duration(seconds: 1));
+    await flush();
+    final wasHeldAtZero = !player.state.playing &&
+        !controller.hasConfirmedPlaybackFrame &&
+        controller.currentState.uiPhase.fullscreenBlocking;
+    player.advance(const Duration(milliseconds: 3900));
+    await startup.timeout(const Duration(seconds: 1));
+    expect(wasHeldAtZero, isTrue);
+    expect(player.seeks, [const Duration(seconds: 4)]);
+    expect(player.state.playing, isTrue);
+    expect(controller.currentState.uiPhase.isIdle, isTrue);
+
+    player.settleSeek = true;
+    await controller.seekTo(Duration.zero);
+    expect(player.seeks, [const Duration(seconds: 4), Duration.zero]);
+    expect(player.state.position, Duration.zero);
+    expect(controller.currentState.uiPhase.isIdle, isTrue);
+    expect(player.opened, ['/saved/episode.mp4']);
+    expect(catalog.sourceRequests, isEmpty);
+  });
+
   Future<void> startCatalog(
     List<Episode> episodes, {
     String animeUrl = 'anime-a',
@@ -3403,6 +4260,39 @@ void main() {
     expect(enriched[4].posterUrl, savedPoster);
     expect(enriched[5].posterUrl, newPoster);
     expect(enriched[6], same(imported[6]));
+  });
+
+  test('canonical player catalog keeps a verified title until artwork refresh',
+      () async {
+    final episode = _episode(1).copyWith(name: 'رحلة البداية');
+    final fromDetails = episode.copyWith(
+      posterUrl: 'https://image.test/first.jpg',
+      aniZipEnglishTitle: 'The First Journey',
+    );
+    final second = _episode(2);
+    await startCatalog([fromDetails, second]);
+    final session = controller.currentState.sourceSessionId;
+
+    catalog.episodes.single.complete([episode, second]);
+    await flush();
+    expect(controller.currentEpisode?.aniZipEnglishTitle, 'The First Journey');
+    expect(controller.currentState.episodes.last, same(second));
+
+    catalog.artwork.single.complete([
+      episode.copyWith(
+        posterUrl: 'https://image.test/first.jpg',
+        aniZipEnglishTitle: 'A New Journey',
+      ),
+    ]);
+    await flush();
+    final active = controller.currentEpisode!;
+    expect(active.aniZipEnglishTitle, 'A New Journey');
+    expect(active.name, 'رحلة البداية');
+    expect(active.url, episode.url);
+    expect(controller.currentState.sourceSessionId, session);
+    expect(catalog.artwork, hasLength(1));
+    expect(catalog.episodes, hasLength(1));
+    expect(player.opened, ['/saved/episode.mp4']);
   });
 
   test('artwork arriving first is retained when the catalog follows', () async {

@@ -145,17 +145,41 @@ class _AnimeWitcherPrivacySettingsScreenState
         context: context,
         builder: (dialog) => AlertDialog(
           scrollable: true,
-          title: const Text('مغادرة دون حفظ؟'),
-          content: const Text('لم تُحفظ خيارات الخصوصية التي غيّرتها.'),
+          title: Text(
+            appText(
+              context,
+              english: 'Leave without saving?',
+              arabic: 'مغادرة دون حفظ؟',
+            ),
+          ),
+          content: Text(
+            appText(
+              context,
+              english: 'Your privacy changes haven’t been saved.',
+              arabic: 'لم تُحفظ خيارات الخصوصية التي غيّرتها.',
+            ),
+          ),
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(dialog, true),
-              child: const Text('تجاهل التغييرات'),
+              child: Text(
+                appText(
+                  context,
+                  english: 'Discard changes',
+                  arabic: 'تجاهل التغييرات',
+                ),
+              ),
             ),
             FilledButton(
               autofocus: true,
               onPressed: () => Navigator.pop(dialog, false),
-              child: const Text('متابعة التعديل'),
+              child: Text(
+                appText(
+                  context,
+                  english: 'Keep editing',
+                  arabic: 'متابعة التعديل',
+                ),
+              ),
             ),
           ],
         ),
@@ -179,13 +203,24 @@ class _AnimeWitcherPrivacySettingsScreenState
       });
       if (!_ownsDraft) {
         return Scaffold(
-          appBar: AppPageAppBar.adaptive(context, title: 'الخصوصية والمحتوى'),
-          body: const SafeArea(
+          appBar: AppPageAppBar.adaptive(
+            context,
+            title: appText(
+              context,
+              english: 'Privacy and content',
+              arabic: 'الخصوصية والمحتوى',
+            ),
+          ),
+          body: SafeArea(
             child: Center(
               child: SingleChildScrollView(
-                padding: EdgeInsets.all(24),
+                padding: const EdgeInsets.all(24),
                 child: Text(
-                  'تغيّر الحساب. افتح إعدادات الخصوصية من جديد.',
+                  appText(
+                    context,
+                    english: 'Your account changed. Reopen Privacy and content to continue.',
+                    arabic: 'تغيّر الحساب. افتح إعدادات الخصوصية من جديد.',
+                  ),
                   textAlign: TextAlign.center,
                 ),
               ),
@@ -327,11 +362,15 @@ class _AnimeWitcherPrivacySettingsScreenState
                     FilledButton.icon(
                       onPressed: _saving || !_hasChanges ? null : _save,
                       icon: _saving
-                          ? const SizedBox.square(
+                          ? SizedBox.square(
                               dimension: 18,
                               child: CircularProgressIndicator(
                                 strokeWidth: 2,
-                                semanticsLabel: 'جارٍ الحفظ',
+                                semanticsLabel: appText(
+                                  context,
+                                  english: 'Saving',
+                                  arabic: 'جارٍ الحفظ',
+                                ),
                               ),
                             )
                           : const Icon(Icons.save_outlined),

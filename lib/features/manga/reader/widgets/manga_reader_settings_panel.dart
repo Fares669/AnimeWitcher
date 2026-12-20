@@ -1,6 +1,9 @@
 import 'dart:ui' show SemanticsRole;
 
 import 'package:flutter/material.dart';
+
+import '../../../../core/utils/localized_text.dart';
+
 import 'package:flutter/rendering.dart' show RenderAbstractViewport;
 
 import '../manga_reader_settings.dart';
@@ -98,14 +101,20 @@ MangaReaderMode? mangaReaderModeWithDirection(
 };
 
 /// A mode's name, as the reader has always called it.
-String mangaReaderModeName(MangaReaderMode mode) => switch (mode) {
-  MangaReaderMode.vertical => 'عمودي',
-  MangaReaderMode.pagedLtr => 'من اليسار لليمين',
-  MangaReaderMode.pagedRtl => 'من اليمين لليسار',
-  MangaReaderMode.verticalContinuous => 'عمودي مستمر',
-  MangaReaderMode.webtoon => 'ويب تون',
-  MangaReaderMode.horizontalContinuous => 'أفقي مستمر',
-  MangaReaderMode.horizontalContinuousRtl => 'أفقي مستمر (RTL)',
+String mangaReaderModeName(
+  MangaReaderMode mode, {
+  bool english = false,
+}) => switch (mode) {
+  MangaReaderMode.vertical => english ? 'Vertical' : 'عمودي',
+  MangaReaderMode.pagedLtr => english ? 'Left to right' : 'من اليسار لليمين',
+  MangaReaderMode.pagedRtl => english ? 'Right to left' : 'من اليمين لليسار',
+  MangaReaderMode.verticalContinuous =>
+    english ? 'Continuous vertical' : 'عمودي مستمر',
+  MangaReaderMode.webtoon => english ? 'Webtoon' : 'ويب تون',
+  MangaReaderMode.horizontalContinuous =>
+    english ? 'Continuous horizontal' : 'أفقي مستمر',
+  MangaReaderMode.horizontalContinuousRtl =>
+    english ? 'Continuous horizontal (RTL)' : 'أفقي مستمر (RTL)',
 };
 
 class _MangaReaderSettingsPanelState extends State<MangaReaderSettingsPanel> {
@@ -140,7 +149,9 @@ class _MangaReaderSettingsPanelState extends State<MangaReaderSettingsPanel> {
 
   ColorScheme get _colors => Theme.of(context).colorScheme;
 
-  String _t(String en, String ar) => ar;
+  bool get _english => appUsesEnglish(context);
+
+  String _t(String en, String ar) => _english ? en : ar;
 
   void _update(MangaReaderSettings Function(MangaReaderSettings) change) =>
       widget.onUpdate(change);
@@ -400,6 +411,20 @@ class _MangaReaderSettingsPanelState extends State<MangaReaderSettingsPanel> {
     onChanged: (next) => onChanged(next ?? false),
   );
 
+  Align _useDefaultButton({
+    required Key key,
+    required VoidCallback? onPressed,
+    required String label,
+  }) => Align(
+    alignment: AlignmentDirectional.centerStart,
+    child: TextButton(
+      key: key,
+      style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
+      onPressed: onPressed,
+      child: Text(label),
+    ),
+  );
+
   Widget _sliderCaption(String label) {
     const style = TextStyle(fontSize: 15);
     if (label.contains(' ')) return Text(label, style: style);
@@ -491,7 +516,7 @@ class _MangaReaderSettingsPanelState extends State<MangaReaderSettingsPanel> {
             if (widget.onDefaultMode != null)
               (null, _t('Default', 'الافتراضي')),
             for (final value in MangaReaderMode.values)
-              (value, mangaReaderModeName(value)),
+              (value, mangaReaderModeName(value, english: _english)),
           ],
           isSelected: (value) => value == null
               ? widget.modeIsDefault
@@ -574,29 +599,26 @@ class _MangaReaderSettingsPanelState extends State<MangaReaderSettingsPanel> {
           if (auto != null && setAuto != null) ...<Widget>[
             _check(
               keyName: 'auto-scroll',
-              label: 'التمرير التلقائي',
+              label: _t('Auto-scroll', 'التمرير التلقائي'),
               value: auto.enabled,
               onChanged: (value) => setAuto(value, auto.speed),
             ),
             if (auto.enabled)
               _slider(
                 keyName: 'auto-scroll-speed',
-                label: 'سرعة التمرير التلقائي',
+                label: _t('Auto-scroll speed', 'سرعة التمرير التلقائي'),
                 value: auto.speed,
                 min: 2,
                 max: 30,
                 onChanged: (speed) => setAuto(true, speed),
               ),
             if (widget.onUseDefaultAutoScroll != null)
-              Align(
-                alignment: AlignmentDirectional.centerStart,
-                child: TextButton(
-                  key: const ValueKey<String>(
-                    'manga-reader-auto-scroll-global',
-                  ),
-                  style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
-                  onPressed: widget.onUseDefaultAutoScroll,
-                  child: const Text('استخدام إعداد التمرير العام'),
+              _useDefaultButton(
+                key: const ValueKey<String>('manga-reader-auto-scroll-global'),
+                onPressed: widget.onUseDefaultAutoScroll,
+                label: _t(
+                  'Use default auto-scroll',
+                  'استخدام إعداد التمرير العام',
                 ),
               ),
           ],
@@ -720,13 +742,12 @@ class _MangaReaderSettingsPanelState extends State<MangaReaderSettingsPanel> {
       onChanged: widget.onDoublePage,
     ),
     if (widget.onUseDefaultDoublePage != null)
-      Align(
-        alignment: AlignmentDirectional.centerStart,
-        child: TextButton(
-          key: const ValueKey<String>('manga-reader-double-page-global'),
-          style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
-          onPressed: widget.onUseDefaultDoublePage,
-          child: const Text('استخدام إعداد الصفحتين العام'),
+      _useDefaultButton(
+        key: const ValueKey<String>('manga-reader-double-page-global'),
+        onPressed: widget.onUseDefaultDoublePage,
+        label: _t(
+          'Use default double-page setting',
+          'استخدام إعداد الصفحتين العام',
         ),
       ),
     _check(
@@ -810,7 +831,7 @@ class _MangaReaderSettingsPanelState extends State<MangaReaderSettingsPanel> {
         _chips<MangaReaderMode>(
           options: <(MangaReaderMode, String)>[
             for (final value in navigatorModes)
-              (value, mangaReaderModeName(value)),
+              (value, mangaReaderModeName(value, english: _english)),
           ],
           isSelected: settings.usesVerticalBar,
           keyPrefix: 'vertical-bar',
@@ -895,7 +916,7 @@ class _MangaReaderSettingsPanelState extends State<MangaReaderSettingsPanel> {
             min: 50,
             max: 500,
             divisions: 9,
-            format: (v) => '$v مللي ثانية',
+            format: (v) => _t('$v ms', '$v مللي ثانية'),
             onChanged: (value) =>
                 _update((s) => s.copyWith(flashDurationMs: value.round())),
           ),
@@ -905,7 +926,7 @@ class _MangaReaderSettingsPanelState extends State<MangaReaderSettingsPanel> {
             value: settings.flashInterval.toDouble(),
             min: 1,
             max: 10,
-            format: (v) => '$v صفحات',
+            format: (v) => _t('$v ${v == 1 ? 'page' : 'pages'}', '$v صفحات'),
             onChanged: (value) =>
                 _update((s) => s.copyWith(flashInterval: value.round())),
           ),

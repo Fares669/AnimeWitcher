@@ -4,6 +4,32 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  testWidgets('English support labels preserve the original destinations', (
+    tester,
+  ) async {
+    final opened = <Uri>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        locale: const Locale('en'),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: WitanimeWebsiteScreen(
+          openLink: (uri) async {
+            opened.add(uri);
+            return false;
+          },
+        ),
+      ),
+    );
+    expect(find.text('Witanime account on the website'), findsOneWidget);
+    await tester.tap(find.text('Sign in'));
+    await tester.pumpAndSettle();
+    expect(opened.single.path, '/login');
+    expect(find.text('Could not open the Witanime website.'), findsOneWidget);
+    expect(find.text('تعذر فتح موقع Witanime.'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets(
     'Witanime account and support open their official browser pages',
     (tester) async {

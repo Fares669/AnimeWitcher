@@ -13,9 +13,11 @@ import '../../network/next_airing_timeout.dart';
 import '../../network/stale_connection_retry.dart';
 import '../../storage/settings_repository.dart';
 import '../../utils/franchise_works.dart';
+import '../../utils/native_anime_catalogue_ids.dart';
 import '../../utils/airing_time.dart';
 import '../../utils/digit_normalization.dart';
 import '../../utils/storyblok_image.dart';
+import '../../utils/anizip_episode_titles.dart';
 import '../../utils/episode_label.dart';
 import '../../utils/artwork_host_fallback.dart';
 import '../../utils/safe_uri.dart';
@@ -26,6 +28,8 @@ import 'animewitcher_manga_mapping.dart';
 import 'animewitcher_studio_filter_values.dart';
 import 'mediafire_utils.dart';
 import 'server_extraction_utils.dart';
+import 'witanime_playback.dart';
+import 'witanime_transport.dart';
 
 class AnimeWitcherSeasonConfig extends ProviderSeasonConfig {
   const AnimeWitcherSeasonConfig({
@@ -131,6 +135,9 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
        _algoliaApiKey = algoliaSearchApiKey.trim();
 
   final Dio _dio;
+  late final _goFileResolver = WitanimePlaybackResolver(
+    DioWitanimeTransport(dio: _dio),
+  );
   final SettingsRepository _settings;
   final AnimeWitcherMalIdResolver? _resolveAnimeByMalIds;
   final bool Function() _isEcchiHidden;
@@ -3947,67 +3954,13 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     if (cached == null ||
         !_latestMangaExpiresAt.isAfter(now) ||
         cached.length < needed) {
-      final sections = await _fetchOfficialHomeSections();
-      AnimeWitcherHomeSection? recentMangaSection;
-      for (final section in sections) {
-        final type = section.type.trim().toLowerCase();
-        final text = '${section.title} ${section.type} ${section.indexName}'
-            .toLowerCase();
-        if (type == 'manga_recent' ||
-            text.contains('manga_recent') ||
-            text.contains('فصول المانجا') ||
-            text.contains('فصول جديدة')) {
-          recentMangaSection = section;
-          break;
-        }
-      }
-      if (recentMangaSection == null ||
-          recentMangaSection.indexName.trim().isEmpty) {
-        throw StateError(
-          'AnimeWitcher Manga recent home section is unavailable.',
-        );
-      }
-
-      // v1.4.9 does not read a Firestore manga_recent collection here.
-      // HomeFragment.setupRecentMangaSection passes the remote home section's
-      // index_name to the normal Algolia search path and requests these fields.
+      final section = await _latestMangaHomeSection();
+      // Keep requests for the compact shelf bounded by its remote preview
+      // limit. Opening View All uses that same index, but a separate load.
       final fetchLimit = (needed + 1)
-          .clamp(1, recentMangaSection.hitsPerPage.clamp(1, 100))
+          .clamp(1, section.hitsPerPage.clamp(1, 100))
           .toInt();
-      final payload = await _algoliaQuery(
-        recentMangaSection.indexName,
-        query: '',
-        page: 0,
-        hitsPerPage: fetchLimit,
-        maxHitsPerPage: 100,
-        attributes: const <String>[
-          'poster_url',
-          'poster_url_aniList',
-          'date',
-          'objectID',
-          'manga_id',
-          'manga_name',
-          'chapter_id',
-          'chapter_name',
-          'type',
-        ],
-        throwOnFailure: true,
-      );
-
-      final items = <MangaLatestChapter>[];
-      final seen = <String>{};
-      for (final raw in _list(payload['hits'])) {
-        final hit = _map(raw);
-        if (hit.isEmpty) continue;
-        final latest = mapAnimeWitcherRecentMangaHit(
-          Map<String, Object?>.from(hit),
-        );
-        if (latest == null) continue;
-        final key = '${latest.manga.url}|${latest.chapter.id}';
-        if (seen.add(key)) items.add(latest);
-      }
-
-      cached = List<MangaLatestChapter>.unmodifiable(items);
+      cached = await _loadLatestManga(section.indexName, hitsPerPage: fetchLimit);
       _latestMangaCache = cached;
       _latestMangaExpiresAt = now.add(_episodeDataTtl);
     }
@@ -4027,6 +3980,91 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
       nextOffset: end,
       hasMore: end < cached.length,
     );
+  }
+
+  @override
+  Future<MangaLatestChapterPage> getLatestMangaViewAllPage({
+    int offset = 0,
+  }) async {
+    if (offset > 0) {
+      return MangaLatestChapterPage(
+        items: const <MangaLatestChapter>[],
+        nextOffset: offset,
+        hasMore: false,
+      );
+    }
+    final section = await _latestMangaHomeSection();
+    // Android 1.5.2's New Chapters View More requests page zero with 200 hits
+    // and does not append another page on scroll. Leave the shelf cache alone.
+    final items = await _loadLatestManga(
+      section.indexName,
+      hitsPerPage: _homeViewMoreHitsPerPage,
+      viewAll: true,
+    );
+    return MangaLatestChapterPage(
+      items: items,
+      nextOffset: items.length,
+      hasMore: false,
+    );
+  }
+
+  Future<AnimeWitcherHomeSection> _latestMangaHomeSection() async {
+    final sections = await _fetchOfficialHomeSections();
+    for (final section in sections) {
+      final type = section.type.trim().toLowerCase();
+      final text = '${section.title} ${section.type} ${section.indexName}'
+          .toLowerCase();
+      if (type == 'manga_recent' ||
+          text.contains('manga_recent') ||
+          text.contains('فصول المانجا') ||
+          text.contains('فصول جديدة')) {
+        if (section.indexName.trim().isNotEmpty) return section;
+        break;
+      }
+    }
+    throw StateError('AnimeWitcher Manga recent home section is unavailable.');
+  }
+
+  Future<List<MangaLatestChapter>> _loadLatestManga(
+    String index, {
+    required int hitsPerPage,
+    bool viewAll = false,
+  }) async {
+    final payload = await _algoliaQuery(
+      index,
+      query: '',
+      page: 0,
+      hitsPerPage: hitsPerPage,
+      maxHitsPerPage: viewAll ? _homeViewMoreHitsPerPage : 100,
+      attributes: <String>[
+        'poster_url',
+        'poster_url_aniList',
+        'date',
+        'objectID',
+        'manga_id',
+        'manga_name',
+        'chapter_id',
+        'chapter_name',
+        'type',
+        if (viewAll) 'title',
+      ],
+      throwOnFailure: true,
+    );
+
+    final items = <MangaLatestChapter>[];
+    final seen = <String>{};
+    final hits = _list(payload['hits']);
+    for (final raw in viewAll ? hits.take(hitsPerPage) : hits) {
+      final hit = _map(raw);
+      if (hit.isEmpty) continue;
+      final latest = mapAnimeWitcherRecentMangaHit(
+        Map<String, Object?>.from(hit),
+      );
+      if (latest == null) continue;
+      final key = '${latest.manga.url}|${latest.chapter.id}';
+      if (seen.add(key)) items.add(latest);
+    }
+    return List<MangaLatestChapter>.unmodifiable(items);
   }
 
   AnimeWitcherHomeSection _officialHomeSection(dynamic raw) {
@@ -4643,6 +4681,24 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     if (key.isNotEmpty) _preparedCatalogReads[key] = fields;
   }
 
+  final _verifiedNativeCatalogueIdsBySource = Expando<NativeAnimeCatalogueIds>();
+
+  Map<String, dynamic> _mergeDetailCatalogue(
+    _AnimeRoute route,
+    Map<String, dynamic> authoritative, {
+    bool verifiedWork = true,
+  }) {
+    final merged = _mergeMaps(route.hit, authoritative);
+    if (verifiedWork) {
+      final ids = verifyNativeAnimeCatalogueIds(
+        authoritative,
+        _map(authoritative['details']),
+      );
+      if (ids != null) _verifiedNativeCatalogueIdsBySource[merged] = ids;
+    }
+    return merged;
+  }
+
   Future<Map<String, dynamic>> _detailSource(String url) async {
     final route = _parseAnimeUrl(url);
     if (route.animeId.isEmpty) {
@@ -4664,7 +4720,7 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
       if (batch != null) {
         final document = _firestoreFields(await batch);
         if (document.isNotEmpty) {
-          final source = _mergeMaps(route.hit, document);
+          final source = _mergeDetailCatalogue(route, document);
           _detailSourceCache[key] = source;
           _detailSourceExpiresAt[key] = DateTime.now().add(_detailDataTtl);
           return source;
@@ -4677,13 +4733,18 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
         path: '/1/indexes/series/${Uri.encodeComponent(key)}',
       );
       if (_isAlgoliaSeriesObject(algolia)) {
-        final source = _mergeMaps(route.hit, algolia!);
+        final canonicalId = _text(algolia!['objectID'] ?? algolia['anime_id']);
+        final source = _mergeDetailCatalogue(
+          route,
+          algolia,
+          verifiedWork: canonicalId == key,
+        );
         _detailSourceCache[key] = source;
         _detailSourceExpiresAt[key] = DateTime.now().add(_detailDataTtl);
         return source;
       }
       final document = await _fetchAnimeDocument(key);
-      final source = _mergeMaps(route.hit, document);
+      final source = _mergeDetailCatalogue(route, document);
       if (source.isEmpty) {
         throw StateError('AnimeWitcher anime was not found');
       }
@@ -4939,6 +5000,7 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
       contentRating: age.isEmpty ? null : age,
       imdbId: imdbId.isEmpty ? null : imdbId,
       syncData: syncData.isEmpty ? null : syncData,
+      nativeCatalogueIds: _verifiedNativeCatalogueIdsBySource[source],
       source: 'AnimeWitcher',
       catalogType: _catalogTypeFromHit(source),
       isDubbed: _isDubbedHit(source),
@@ -6035,17 +6097,18 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
       item['image_url'] ??
       item['thumbnail'];
 
-  Object? Function(int) _aniZipEpisodeArtworkLookup(
-    Map<String, dynamic> episodes,
-  ) {
+  ({Object? artwork, Map<String, dynamic>? exactRow}) Function(int)
+  _aniZipEpisodeArtworkLookup(Map<String, dynamic> episodes) {
     Map<int, Object?>? byAbsolute;
     Iterator<dynamic>? remaining;
 
     return (number) {
-      if (number <= 0) return null;
+      if (number <= 0) return (artwork: null, exactRow: null);
       final direct = _map(episodes['$number']);
       // A nonempty exact key wins even if it has no usable artwork.
-      if (direct.isNotEmpty) return _aniZipArtworkValue(direct);
+      if (direct.isNotEmpty) {
+        return (artwork: _aniZipArtworkValue(direct), exactRow: direct);
+      }
 
       // All-hit payloads never allocate the index or scan absolute numbers.
       // Resume a scan only as far as a miss needs, keeping the first entry
@@ -6055,10 +6118,11 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
         remaining = episodes.values.iterator;
       }
       final index = byAbsolute!;
-      if (index.containsKey(number)) return index[number];
-
+      if (index.containsKey(number)) {
+        return (artwork: index[number], exactRow: null);
+      }
       final entries = remaining;
-      if (entries == null) return null;
+      if (entries == null) return (artwork: null, exactRow: null);
       while (entries.moveNext()) {
         final item = _map(entries.current);
         final absolute = _positiveInt(
@@ -6066,10 +6130,10 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
         );
         if (absolute <= 0 || index.containsKey(absolute)) continue;
         final image = index[absolute] = _aniZipArtworkValue(item);
-        if (absolute == number) return image;
+        if (absolute == number) return (artwork: image, exactRow: null);
       }
       remaining = null;
-      return null;
+      return (artwork: null, exactRow: null);
     };
   }
 
@@ -6127,10 +6191,42 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
       if (episodes.isEmpty) {
         return _animeWitcherEpisodeMetadata(route, resolvedRecords);
       }
+      // Old lookup fallbacks still help artwork, but must not give a different
+      // anime's English episode heading to this current work.
+      final declaredMalId = _map(payload['mappings'])['mal_id'];
+      final hasVerifiedTitleWork =
+          _verifiedNativeCatalogueIdsBySource[source]?.malId == malId &&
+          (declaredMalId == null ||
+              int.tryParse(_text(declaredMalId).trim()) == malId);
       final artworkFor = _aniZipEpisodeArtworkLookup(episodes);
       final output = <Episode>[];
+      AniZipEnglishEpisodeTitles? titles;
+      Set<int>? duplicates;
       for (final record in resolvedRecords) {
-        final image = _text(artworkFor(record.number));
+        final match = artworkFor(record.number);
+        final image = _text(match.artwork);
+        final useArtwork = _useAniZipEpisodeImages && image.isNotEmpty;
+        String? englishTitle;
+        final row = match.exactRow;
+        if (hasVerifiedTitleWork &&
+            useArtwork &&
+            match.artwork is String &&
+            row != null &&
+            AniZipEnglishEpisodeTitles.containsEnglishField(row)) {
+          // A missing/fractional number derived from a document id or a
+          // truncated season special is not proof of title correspondence.
+          if (aniZipMatchesSourceEpisodeNumber(
+                record.serverNumber,
+                record.number,
+              ) &&
+              !(duplicates ??= duplicateAniZipSourceEpisodeNumbers(
+                resolvedRecords.map((record) => record.number),
+              )).contains(record.number)) {
+            englishTitle = (titles ??= AniZipEnglishEpisodeTitles(
+              episodes,
+            )).forEpisode(record.number, sourceSeason: 1);
+          }
+        }
         output.add(
           Episode(
             name: record.title,
@@ -6140,9 +6236,10 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
                 safeEncodeUriComponent(record.id),
             season: 1,
             episode: record.number,
-            posterUrl: _useAniZipEpisodeImages && image.isNotEmpty
+            posterUrl: useArtwork
                 ? image
                 : (record.image.isEmpty ? null : record.image),
+            aniZipEnglishTitle: englishTitle,
             isFiller: record.isFiller,
             isFinal: record.isFinal,
             serverName: record.serverName,
@@ -6223,6 +6320,7 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
   String _serverFamily(dynamic raw) {
     final value = raw is _ServerRecord ? raw.name : _text(raw);
     final name = value.trim().toUpperCase().replaceAll(RegExp(r'\s+'), ' ');
+    if (name == 'GF' || name == 'GOFILE' || name == 'GO FILE') return 'GF';
     if (name == 'PD' || name == 'PIXELDRAIN' || name == 'PIXEL DRAIN')
       return 'PD';
     if (name == 'ST' || name == 'STREAMTAPE' || name == 'STREAM TAPE')
@@ -6842,11 +6940,9 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
         return const <StreamResult>[];
       }
 
-      // AnimeWitcher's original generic GF path hands the extracted URL to
-      // the player directly. Do not attach the GF page as Referer: AnimeWitcher
-      // forwards provider headers to both playback and downloads, and that
-      // extra Referer can make otherwise valid GF links reject the request.
+      // Legacy GF wrappers may expose a GoFile share instead of a media URL.
       if (rawName == 'GF') {
+        if (_isGoFileUrl(finalUrl)) return _resolveGoFile(server, finalUrl);
         return <StreamResult>[_serverStream(server, finalUrl)];
       }
 
@@ -6865,8 +6961,44 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     }
   }
 
+  bool _isGoFileUrl(String link) {
+    final uri = Uri.tryParse(link);
+    if (uri == null || (uri.scheme != 'https' && uri.scheme != 'http')) {
+      return false;
+    }
+    return uri.host == 'gofile.io' || uri.host.endsWith('.gofile.io');
+  }
+
+  Future<List<StreamResult>> _resolveGoFile(
+    _ServerRecord server,
+    String link,
+  ) async {
+    final streams = await _goFileResolver.resolveHostedLink(
+      link,
+      link,
+      WitanimeSourceToken(
+        kind: 'download',
+        watchUrl: link,
+        token: link,
+        label: 'GoFile',
+        tier: server.quality,
+      ),
+    );
+    return [
+      for (final stream in streams)
+        _serverStream(server, stream.url, headers: stream.headers),
+    ];
+  }
+
   Future<List<StreamResult>> _resolveServer(_ServerRecord server) async {
     final family = _serverFamily(server);
+    // A GoFile share can end in .mp4 or be marked direct in Firestore.
+    if (family == 'GF') {
+      for (final raw in [server.link, server.originalLink]) {
+        final link = prepareExtractedMediaUrl(raw);
+        if (_isGoFileUrl(link)) return _resolveGoFile(server, link);
+      }
+    }
     if (server.directLink || _isDirectMediaUrl(server.link)) {
       return <StreamResult>[
         _serverStream(
@@ -6963,7 +7095,15 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     if (servers.isEmpty) return const <StreamResult>[];
 
     // No preferred server: legacy callers receive every server that resolves.
-    final groups = await Future.wait(servers.map(_resolveServer));
+    final groups = await Future.wait(servers.map((server) async {
+      if (_serverFamily(server) != 'GF') return _resolveServer(server);
+      try {
+        return await _resolveServer(server);
+      } catch (_) {
+        // A failed GoFile session must not hide other playable servers.
+        return const <StreamResult>[];
+      }
+    }));
     final seen = <String>{};
     final output = <StreamResult>[];
     for (final group in groups) {

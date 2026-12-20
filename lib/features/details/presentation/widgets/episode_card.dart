@@ -3,6 +3,7 @@ import 'dart:math' as math;
 
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
+import 'package:animewitcher/core/utils/catalog_episode_display.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -15,11 +16,13 @@ import 'package:animewitcher/core/utils/artwork_quality.dart';
 import 'package:animewitcher/core/utils/episode_label.dart';
 import 'package:animewitcher/core/utils/image_fallbacks.dart';
 import 'package:animewitcher/core/utils/layout_constants.dart';
+import 'package:animewitcher/core/utils/media_display_labels.dart';
 import 'package:animewitcher/core/utils/responsive_breakpoints.dart';
 
 import 'package:animewitcher/shared/widgets/card_flight.dart';
 import 'package:animewitcher/shared/widgets/episode_filler_badge.dart';
 import 'package:animewitcher/shared/widgets/episode_watch_presentation.dart';
+import 'package:animewitcher/core/utils/localized_text.dart';
 
 import '../../../../shared/widgets/thumbnail_error_placeholder.dart';
 import '../../../../shared/widgets/shimmer_placeholder.dart';
@@ -30,6 +33,19 @@ import 'episode_actions.dart';
 import 'witanime_report_dialog.dart';
 import '../../../../l10n/generated/app_localizations.dart';
 
+extension _EpisodeContentTrack on Widget {
+  Widget withEpisodeTrackWidth(double? maxWidth) {
+    if (maxWidth == null) return this;
+    return Align(
+      alignment: AlignmentDirectional.topStart,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxWidth: maxWidth),
+        child: this,
+      ),
+    );
+  }
+}
+
 class EpisodeLoadingRow extends StatelessWidget {
   const EpisodeLoadingRow({
     super.key,
@@ -38,6 +54,7 @@ class EpisodeLoadingRow extends StatelessWidget {
     this.plain = true,
     this.showDescription = true,
     this.showComments = true,
+    this.maxContentWidth,
   });
 
   final int index;
@@ -45,6 +62,7 @@ class EpisodeLoadingRow extends StatelessWidget {
   final bool plain;
   final bool showDescription;
   final bool showComments;
+  final double? maxContentWidth;
 
   @override
   Widget build(BuildContext context) {
@@ -105,7 +123,7 @@ class EpisodeLoadingRow extends StatelessWidget {
               ),
             Positioned.fill(child: ShimmerPlaceholder(shapeBorder: shape)),
           ],
-        ),
+        ).withEpisodeTrackWidth(maxContentWidth),
       ),
     );
   }
@@ -331,6 +349,10 @@ class EpisodeCard extends HookConsumerWidget {
   /// of the card, with the title underneath it.
   final bool vertical;
 
+  /// Limit the inner still, caption and actions while keeping the full row
+  /// interactive and preserving its existing CardFlight surface.
+  final double? maxContentWidth;
+
   const EpisodeCard({
     super.key,
     required this.episode,
@@ -342,6 +364,7 @@ class EpisodeCard extends HookConsumerWidget {
     this.isCurrent = false,
     this.onPlay,
     this.selection,
+    this.maxContentWidth,
   });
 
   @override
@@ -350,10 +373,16 @@ class EpisodeCard extends HookConsumerWidget {
 
     // Progress, focus and selection can rebuild a card without changing its
     // raw episode labels. The two display lines have independent inputs.
-    final episodeTitle = useMemoized(() => realEpisodeTitle(episode.name), [
-      episode.name,
-    ]);
-    final episodeNumberLabel = useMemoized(
+    final english = appUsesEnglish(context);
+    final episodeTitle = useMemoized(
+      () => episodeCreativeDisplayTitle(
+        english: english,
+        title: episode.name,
+        aniZipEnglishTitle: episode.aniZipEnglishTitle,
+      ),
+      [english, episode.name, episode.aniZipEnglishTitle],
+    );
+    final rawEpisodeNumberLabel = useMemoized(
       () => formatEpisodePrimaryLabel(
         episode: episode.episode,
         isFinal: episode.isFinal,
@@ -361,6 +390,9 @@ class EpisodeCard extends HookConsumerWidget {
       ),
       [episode.episode, episode.isFinal, episode.serverName],
     );
+    final episodeNumberLabel = english
+        ? englishCatalogEpisodeLabel(rawEpisodeNumberLabel)
+        : rawEpisodeNumberLabel;
     final hasPrimaryLabel = episodeNumberLabel.isNotEmpty;
     final hasServerName = episodeTitle.isNotEmpty;
     final historyRepo = ref.watch(historyRepositoryProvider);
@@ -665,7 +697,7 @@ class EpisodeCard extends HookConsumerWidget {
                         bodyFocusNode,
                       ),
                   ],
-                ),
+                ).withEpisodeTrackWidth(maxContentWidth),
                 if (showDescription &&
                     episode.description != null &&
                     episode.description!.isNotEmpty) ...[
@@ -724,7 +756,11 @@ class EpisodeCard extends HookConsumerWidget {
           const SizedBox(height: _actionSpacing),
           ExcludeFocus(
             child: EpisodeActionChip(
-              tooltip: 'تعليقات الحلقة',
+              tooltip: appText(
+                context,
+                english: 'Episode comments',
+                arabic: 'تعليقات الحلقة',
+              ),
               icon: Icons.chat_bubble_outline_rounded,
               onPressed: openComments,
             ),
@@ -734,7 +770,11 @@ class EpisodeCard extends HookConsumerWidget {
           const SizedBox(height: _actionSpacing),
           ExcludeFocus(
             child: EpisodeActionChip(
-              tooltip: 'الإبلاغ عن مشكلة',
+              tooltip: appText(
+                context,
+                english: 'Report an issue',
+                arabic: 'الإبلاغ عن مشكلة',
+              ),
               icon: Icons.flag_outlined,
               onPressed: () => unawaited(
                 showWitanimeReportDialog(
@@ -856,42 +896,9 @@ class EpisodeCard extends HookConsumerWidget {
               ),
             ),
           ),
-        if (progress > 0)
-          Positioned(
-            left: 0,
-            right: 0,
-            bottom: 0,
-            child: LinearProgressIndicator(
-              value: progress,
-              minHeight: 3,
-              backgroundColor: Colors.black26,
-              valueColor: AlwaysStoppedAnimation<Color>(
-                Theme.of(context).colorScheme.primary,
-              ),
-            ),
-          ),
+        if (progress > 0) buildEpisodeWatchProgressOverlay(context, progress),
         if (statusBadge != null)
-          Positioned(
-            top: 8,
-            left: 8,
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-              decoration: BoxDecoration(
-                color: Theme.of(context).colorScheme.primary
-                    .withValues(alpha: 0.9),
-                borderRadius: BorderRadius.circular(4),
-              ),
-              child: Text(
-                statusBadge,
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 9,
-                  fontWeight: FontWeight.bold,
-                  letterSpacing: 0.5,
-                ),
-              ),
-            ),
-          ),
+          buildEpisodeWatchBadgeOverlay(context, statusBadge),
       ],
     );
   }

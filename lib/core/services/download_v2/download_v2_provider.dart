@@ -9,6 +9,7 @@ import '../../account/animewitcher_comment_models.dart'
     show animeWitcherNativeProviderId;
 import '../../extensions/base_provider.dart';
 import '../../extensions/extension_manager.dart';
+import '../../providers/locale_provider.dart';
 import '../../storage/settings_repository.dart';
 import '../../storage/storage_service.dart';
 import '../download_url_refresh.dart';
@@ -34,6 +35,16 @@ final packageBackgroundDownloaderGatewayV2Provider =
       return PackageBackgroundDownloaderGateway(
         notificationPreferences: () =>
             ref.read(settingsRepositoryProvider).getDownloadNotificationPrefs(),
+        englishNotifications: () {
+          final preference = ref.read(localeProvider);
+          final locale =
+              preference.localeOverride ??
+              resolveAppLocale(
+                WidgetsBinding.instance.platformDispatcher.locales,
+                const [kAppLocale, Locale('en')],
+              );
+          return locale.languageCode == 'en';
+        },
         diagnostics: ref.read(downloadDiagnosticsV2Provider),
       );
     });

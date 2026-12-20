@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:animewitcher/core/utils/localized_text.dart';
 
 /// The result of the comment edit dialog: the new text and whether it
 /// carries a spoiler.
@@ -90,7 +91,9 @@ class _CommentEditDialogState extends State<_CommentEditDialog> {
             minLines: 3,
             maxLines: 7,
             maxLength: 500,
-            textDirection: TextDirection.rtl,
+            textDirection: appUsesEnglish(context)
+                ? TextDirection.ltr
+                : TextDirection.rtl,
             decoration: InputDecoration(
               hintText: widget.hint,
               border: const OutlineInputBorder(),
@@ -100,7 +103,13 @@ class _CommentEditDialogState extends State<_CommentEditDialog> {
             CheckboxListTile(
               value: _spoiler,
               contentPadding: EdgeInsets.zero,
-              title: const Text('يحتوي على حرق'),
+              title: Text(
+                appText(
+                  context,
+                  english: 'Contains spoilers',
+                  arabic: 'يحتوي على حرق',
+                ),
+              ),
               onChanged: (value) => setState(() => _spoiler = value == true),
             ),
         ],
@@ -109,11 +118,11 @@ class _CommentEditDialogState extends State<_CommentEditDialog> {
     actions: <Widget>[
       TextButton(
         onPressed: () => Navigator.pop(context),
-        child: const Text('إلغاء'),
+        child: Text(appText(context, english: 'Cancel', arabic: 'إلغاء')),
       ),
       FilledButton(
         onPressed: _canSave ? _save : null,
-        child: const Text('حفظ'),
+        child: Text(appText(context, english: 'Save', arabic: 'حفظ')),
       ),
     ],
   );

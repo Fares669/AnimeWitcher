@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
+import 'package:animewitcher/core/utils/localized_text.dart';
+import 'package:animewitcher/core/utils/catalog_vocabulary.dart';
 
 import '../../../../core/domain/entity/multimedia_item.dart';
 import '../../../../core/extensions/base_provider.dart';
@@ -8,6 +10,8 @@ import '../../../../core/extensions/providers/animewitcher_native_provider.dart'
 import '../../../../core/utils/digit_normalization.dart';
 import '../../../../shared/widgets/details_information_grid.dart';
 import '../../../home/presentation/view_all_screen.dart';
+
+final _isoDate = RegExp(r'^\d{4}-\d{2}-\d{2}$');
 
 /// Trims empty, unknown, and "?" placeholders out of details metadata.
 String? cleanAnimeInfoValue(dynamic raw) {
@@ -81,7 +85,7 @@ class AnimeInformationSection extends StatelessWidget {
     return null;
   }
 
-  String? _durationLabel(Map<String, String> data) {
+  String? _durationLabel(BuildContext context, Map<String, String> data) {
     final raw = cleanAnimeInfoValue(data['awDuration']);
     int? minutes;
     if (raw != null) {
@@ -92,7 +96,12 @@ class AnimeInformationSection extends StatelessWidget {
     if (minutes == null || minutes <= 0) minutes = item.duration;
     if (minutes == null || minutes <= 0) return null;
 
-    return '$minutes دقيقة';
+    final formatted = MaterialLocalizations.of(context).formatDecimal(minutes);
+    return appText(
+      context,
+      english: "$formatted ${minutes == 1 ? 'minute' : 'minutes'}",
+      arabic: '$minutes دقيقة',
+    );
   }
 
   void _openStudioResults(BuildContext context, String studio) {
@@ -139,6 +148,7 @@ class AnimeInformationSection extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final english = appUsesEnglish(context);
     final data = item.syncData ?? const <String, String>{};
     final colors = Theme.of(context).colorScheme;
 
@@ -151,7 +161,7 @@ class AnimeInformationSection extends StatelessWidget {
       final cleaned = cleanAnimeInfoValue(value);
       if (cleaned == null) return null;
       return _AnimeInfoEntry(
-        label: ar,
+        label: appText(context, english: en, arabic: ar),
         value: cleaned,
         showFullValue: showFullValue,
       );
@@ -161,22 +171,53 @@ class AnimeInformationSection extends StatelessWidget {
       syncSource: _read(data, const ['awSource']),
       itemSource: item.source,
     );
-    final startDate = _read(data, const ['awStartDate']);
-    final endDate = _read(data, const ['awEndDate']);
+    String? showDate(String? raw) {
+      // Ignore dates that are unavailable, incomplete, or provider prose.
+      if (!english || raw == null || !_isoDate.hasMatch(raw)) return raw;
+      final date = DateTime.tryParse(raw);
+      if (date == null || date.toIso8601String().substring(0, 10) != raw)
+        return raw;
+      return MaterialLocalizations.of(context).formatCompactDate(date);
+    }
+
+    final startDate = showDate(_read(data, const ['awStartDate']));
+    final endDate = showDate(_read(data, const ['awEndDate']));
     final country = _read(data, const ['awCountry']);
     final studios = normalizedAnimeStudios(_read(data, const ['awStudio']));
 
     final entries = <_AnimeInfoEntry?>[
-      entry('المصدر', 'Source', source),
-      entry('البلد', 'Country', country),
-      entry('مدة الحلقة', 'Episode duration', _durationLabel(data)),
+      entry(
+        'المصدر',
+        'Source',
+        source == null || !english
+            ? source
+            : catalogEnglishLabel('sources', source),
+      ),
+      entry(
+        'البلد',
+        'Country',
+        country == null || !english
+            ? country
+            : catalogEnglishLabel('countries', country),
+      ),
+      entry('مدة الحلقة', 'Episode duration', _durationLabel(context, data)),
       if (startDate != null || endDate != null) ...[
-        _AnimeInfoEntry(label: 'بداية العرض', value: startDate ?? '?'),
-        _AnimeInfoEntry(label: 'نهاية العرض', value: endDate ?? '?'),
+        _AnimeInfoEntry(
+          label: appText(context, english: 'Aired from', arabic: 'بداية العرض'),
+          value: startDate ?? '?',
+        ),
+        _AnimeInfoEntry(
+          label: appText(
+            context,
+            english: 'Aired until',
+            arabic: 'نهاية العرض',
+          ),
+          value: endDate ?? '?',
+        ),
       ],
       if (studios.isNotEmpty)
         _AnimeInfoEntry(
-          label: 'الاستديو',
+          label: appText(context, english: 'Studio', arabic: 'الاستديو'),
           value: studios.join(', '),
           actionValues: studios,
           onValueTap: (studio) => _openStudioResults(context, studio),
@@ -223,68 +264,52 @@ class _AnimeInfoValue extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
-    final textTheme = Theme.of(context).textTheme;
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final textTheme = theme.textTheme;
     final hasActions =
         entry.actionValues.isNotEmpty && entry.onValueTap != null;
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Text(
-          entry.label,
-          style: textTheme.titleSmall?.copyWith(
-            color: colors.onSurface,
-            fontWeight: FontWeight.w700,
-          ),
-        ),
-        const SizedBox(height: 4),
-        if (hasActions)
-          Wrap(
-            spacing: 7,
-            runSpacing: 7,
-            children: [
-              for (final value in entry.actionValues)
-                Material(
-                  color: colors.primary,
-                  borderRadius: BorderRadius.circular(999),
-                  clipBehavior: Clip.antiAlias,
-                  child: InkWell(
-                    onTap: () => entry.onValueTap!(value),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 6,
-                      ),
-                      child: Text(
-                        value,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: textTheme.labelMedium?.copyWith(
-                          color: colors.onPrimary,
-                          fontWeight: FontWeight.w600,
-                          height: 1,
+    return buildDetailsInformationCell(
+      theme: theme,
+      label: entry.label,
+      value: hasActions
+          ? Wrap(
+              spacing: 7,
+              runSpacing: 7,
+              children: [
+                for (final value in entry.actionValues)
+                  Material(
+                    color: colors.primary,
+                    borderRadius: BorderRadius.circular(999),
+                    clipBehavior: Clip.antiAlias,
+                    child: InkWell(
+                      onTap: () => entry.onValueTap!(value),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 6,
+                        ),
+                        child: Text(
+                          value,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: textTheme.labelMedium?.copyWith(
+                            color: colors.onPrimary,
+                            fontWeight: FontWeight.w600,
+                            height: 1,
+                          ),
                         ),
                       ),
                     ),
                   ),
-                ),
-            ],
-          )
-        else
-          Text(
-            entry.value,
-            maxLines: entry.showFullValue ? null : 2,
-            overflow: entry.showFullValue
-                ? TextOverflow.visible
-                : TextOverflow.ellipsis,
-            style: textTheme.bodyMedium?.copyWith(
-              color: colors.onSurfaceVariant,
-              height: 1.25,
+              ],
+            )
+          : buildDetailsInformationValue(
+              theme: theme,
+              value: entry.value,
+              wrapValue: entry.showFullValue,
             ),
-          ),
-      ],
     );
   }
 }

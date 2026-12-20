@@ -160,10 +160,31 @@ class FirestoreRestClient {
     fieldMask: const ['statistics.not_seen_notif'],
   );
 
+  /// The originating thread only needs the confirmed parent reply count.
+  Future<FirestoreDocument?> getCommentReplyCountDocument(
+    String parentPath,
+    String idToken,
+  ) => _getDocument(
+    parentPath,
+    idToken,
+    fieldMask: const ['replies', 'comments', 'published'],
+    accepts: (raw) {
+      final fields = _map(_map(raw)['fields']);
+      final value = _map(
+        fields.containsKey('replies') ? fields['replies'] : fields['comments'],
+      );
+      // The generic decoder defaults an invalid integer to zero. A count
+      // refresh must instead leave the current badge untouched.
+      return !value.containsKey('integerValue') ||
+          int.tryParse(value['integerValue'].toString()) != null;
+    },
+  );
+
   Future<FirestoreDocument?> _getDocument(
     String path,
     String idToken, {
     List<String>? fieldMask,
+    bool Function(Object?)? accepts,
   }) async {
     try {
       final response = await _dio.get<dynamic>(
@@ -173,6 +194,7 @@ class FirestoreRestClient {
             : <String, dynamic>{'mask.fieldPaths': fieldMask},
         options: _options(idToken),
       );
+      if (accepts?.call(response.data) == false) return null;
       final document = _decodeDocument(response.data);
       return document == null
           ? null
@@ -334,6 +356,20 @@ class FirestoreRestClient {
     String token, {
     CancelToken? cancelToken,
   }) => _batchGetExactDocuments(paths, token, cancelToken: cancelToken);
+
+  /// Read only the distribution and the signed-in user's vote. No listing
+  /// of voters and no full episode metadata on the player startup path.
+  Future<Map<String, Map<String, dynamic>?>> batchGetEpisodeRating(
+    String episodePath,
+    String votePath,
+    String token, {
+    CancelToken? cancelToken,
+  }) => _batchGetExactDocuments(
+    [episodePath, votePath],
+    token,
+    fieldMask: const ['rate'],
+    cancelToken: cancelToken,
+  );
 
   /// Read only category metadata for the exact canonical user_anime documents
   /// needed by Home; favorites, titles, and other private fields stay out.

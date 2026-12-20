@@ -3,7 +3,11 @@ import 'dart:ui' show SemanticsAction;
 
 import 'package:animewitcher/features/player/presentation/player_controller.dart';
 import 'package:animewitcher/features/player/presentation/player_gesture_handler.dart';
+import 'package:animewitcher/features/player/presentation/widgets/player_control_components.dart';
+import 'package:animewitcher/features/player/presentation/widgets/player_ltr.dart';
+import 'package:animewitcher/features/player/presentation/widgets/player_osd_overlay.dart';
 import 'package:animewitcher/features/player/presentation/widgets/player_stream_widgets.dart';
+import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -65,6 +69,202 @@ void main() {
   }
 
   group('level journey', () => _registerVolumeTrackJourneys(mount, tapLevel));
+
+  Future<void> mountLocalized(
+    WidgetTester tester,
+    _DeviceVolume controller,
+    Locale locale,
+  ) async {
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [playerControllerProvider.overrideWith(() => controller)],
+        child: MaterialApp(
+          locale: locale,
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Scaffold(
+            body: PlayerLtr(
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  const Center(child: PlayerVolumeControl()),
+                  PlayerOSDVolumeOverlay(
+                    getDuration: () => Duration.zero,
+                    formatDuration: (_) => '',
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+  }
+
+  for (final (language, name, direction) in const [
+    ('en', 'Volume level', TextDirection.ltr),
+    ('ar', 'مستوى الصوت', TextDirection.rtl),
+  ]) {
+    testWidgets('desktop volume $language semantics keep the track LTR', (
+      tester,
+    ) async {
+      final controller = _DeviceVolume();
+      await mountLocalized(tester, controller, Locale(language));
+      final control = find.byType(PlayerVolumeControl);
+      expect(AppLocalizations.of(tester.element(control))?.localeName, language);
+      if (language == 'en') {
+        expect(find.semantics.byLabel('مستوى الصوت'), findsNothing);
+      }
+      final slider = find.semantics.byLabel(name);
+      expect(slider, findsOne);
+      final info = slider.evaluate().single.getSemanticsData();
+      expect(info.textDirection, direction);
+      expect(info.value, '20%');
+      expect(info.hasAction(SemanticsAction.increase), isTrue);
+      expect(
+        Directionality.of(tester.element(find.byTooltip('20%'))),
+        TextDirection.ltr,
+      );
+      tester.semantics.increase(slider);
+      await tester.pumpAndSettle();
+      expect(controller.writes, [.25]);
+      expect(slider.evaluate().single.getSemanticsData().value, '25%');
+    });
+  }
+
+  testWidgets('desktop volume English read failure uses the live toast', (
+    tester,
+  ) async {
+    final pendingRead = Completer<double>();
+    final controller = _DeviceVolume()..readGate = pendingRead;
+    await mountLocalized(tester, controller, const Locale('en'));
+    try {
+      pendingRead.completeError(StateError('Device read rejected'));
+      await tester.idle();
+      await tester.pump();
+      expect(find.text('تعذّر قراءة صوت الجهاز'), findsNothing);
+      expect(find.text("Couldn't read device volume"), findsOneWidget);
+      expect(controller.writes, isEmpty);
+      expect(tester.takeException(), isNull);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+    }
+  });
+
+  testWidgets('desktop volume English write failure restores the level', (
+    tester,
+  ) async {
+    final controller = _DeviceVolume()..fail = true;
+    await mountLocalized(tester, controller, const Locale('en'));
+    try {
+      await tapLevel(tester, .8);
+      await tester.idle();
+      await tester.pump();
+      expect(find.text('تعذّر تغيير صوت الجهاز'), findsNothing);
+      expect(find.text("Couldn't change device volume"), findsOneWidget);
+      expect(find.byTooltip('20%'), findsOneWidget);
+      expect(controller.writes, [closeTo(.8, .001)]);
+      expect(tester.takeException(), isNull);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+    }
+  });
+
+  testWidgets('a pending native read cannot restore an invented volume', (
+    tester,
+  ) async {
+    final pendingRead = Completer<double>();
+    final controller = _DeviceVolume()
+      ..device = .2
+      ..readGate = pendingRead;
+    await mount(tester, controller);
+    final speaker = find.byType(PlayerIconButton);
+    expect(speaker, findsOneWidget);
+
+    // The test double records numbers only; no native output is used.
+    for (var press = 0; press < 2; press++) {
+      await tester.tap(speaker, warnIfMissed: false);
+      await tester.pump();
+    }
+    expect(controller.writes, isEmpty);
+    expect(find.byTooltip('100%'), findsNothing);
+
+    controller.readGate = null;
+    pendingRead.complete(.2);
+    await tester.idle();
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('20%'), findsOneWidget);
+    await tester.tap(speaker);
+    await tester.pumpAndSettle();
+    await tester.tap(speaker);
+    await tester.pumpAndSettle();
+    expect(controller.writes, [0.0, .2]);
+    expect(find.byTooltip('20%'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('a muted device has no invented restore level', (tester) async {
+    final controller = _DeviceVolume()..device = 0;
+    await mount(tester, controller);
+    expect(find.byTooltip('0%'), findsOneWidget);
+    final speaker = find.byType(PlayerIconButton);
+    await tester.tap(speaker, warnIfMissed: false);
+    await tester.pumpAndSettle();
+    expect(controller.writes, isEmpty);
+
+    await tapLevel(tester, .25);
+    await tester.tap(speaker);
+    await tester.pumpAndSettle();
+    await tester.tap(speaker);
+    await tester.pumpAndSettle();
+    expect(controller.writes, [closeTo(.25, .001), 0.0, closeTo(.25, .001)]);
+  });
+
+  testWidgets('pending volume has no inferred relative adjustment', (
+    tester,
+  ) async {
+    final pendingRead = Completer<double>();
+    final controller = _DeviceVolume()..readGate = pendingRead;
+    await mount(tester, controller);
+    final level = find.semantics.byLabel('مستوى الصوت');
+    expect(level, findsOne);
+    final initial = level.evaluate().single.getSemanticsData();
+    if (initial.hasAction(SemanticsAction.decrease)) {
+      tester.semantics.decrease(level);
+      await tester.pumpAndSettle();
+    }
+    expect(controller.writes, isEmpty);
+    expect(initial.hasAction(SemanticsAction.decrease), isFalse);
+    expect(initial.hasAction(SemanticsAction.increase), isFalse);
+
+    controller.readGate = null;
+    pendingRead.complete(.2);
+    await tester.idle();
+    await tester.pumpAndSettle();
+    expect(level.evaluate().single.getSemanticsData().value, '20%');
+    tester.semantics.decrease(level);
+    await tester.pumpAndSettle();
+    expect(controller.writes, [closeTo(.15, .001)]);
+  });
+
+  testWidgets('an explicit track click still works during the native read', (
+    tester,
+  ) async {
+    final pendingRead = Completer<double>();
+    final controller = _DeviceVolume()..readGate = pendingRead;
+    await mount(tester, controller);
+    controller.readGate = null;
+    await tapLevel(tester, .4);
+    pendingRead.complete(.2);
+    await tester.idle();
+    await tester.pumpAndSettle();
+    expect(controller.writes, [closeTo(.4, .001)]);
+    expect(find.byTooltip('40%'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets('playback state does not redraw the unchanged device volume', (
     tester,

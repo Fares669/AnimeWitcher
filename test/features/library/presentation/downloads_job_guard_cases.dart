@@ -1,5 +1,17 @@
 part of 'downloads_tab_test.dart';
 
+class _HeldQueueRetryDownloads extends _JourneyDownloads {
+  _HeldQueueRetryDownloads(super.items);
+
+  final firstRetry = Completer<void>();
+
+  @override
+  Future<void> retryDownload(String taskId) {
+    retriedIds.add(taskId);
+    return retriedIds.length == 1 ? firstRetry.future : Future<void>.value();
+  }
+}
+
 // Use the same navigated, local-only queue as the archive interaction tests.
 // These checks use synthetic items and errors; no download or playback starts.
 void downloadsJobGuardCases() {
@@ -149,6 +161,200 @@ void downloadsJobGuardCases() {
               .onPressed,
           isNotNull,
         );
+      },
+    );
+    testWidgets(
+      'pending row Retry stays owned and reports its failure after a tab round trip',
+      (t) async {
+        const failedId = 'held-failed-episode';
+        const peerId = 'other-paused-episode';
+        final failed = _item(
+          taskId: failedId,
+          timestamp: 1,
+          status: TaskStatus.failed,
+          logicalId: 'held-failed-episode-v2',
+        );
+        final peer = _itemTen(
+          taskId: peerId,
+          timestamp: 2,
+          status: TaskStatus.paused,
+        );
+        final saved = _item(
+          taskId: 'already-saved-episode',
+          timestamp: 3,
+          status: TaskStatus.complete,
+          logicalId: 'already-saved-episode-v2',
+          metaData: 'episode://already-saved',
+          episode: Episode(
+            name: 'الحلقة 11',
+            url: 'episode://already-saved',
+            episode: 11,
+            season: 1,
+          ),
+        );
+        final n = _HeldQueueRetryDownloads([failed, peer, saved]);
+        final sink = messages();
+        await _openDownloadJourney(t, n, notifications: sink);
+        final l10n = AppLocalizations.of(
+          t.element(find.byType(DownloadsScreen)),
+        )!;
+        Finder inRow(String id, Finder action) => find
+            .descendant(of: find.byKey(ValueKey(id)), matching: action)
+            .hitTestable();
+        final retry = inRow(
+          failedId,
+          find.widgetWithIcon(IconButton, Icons.refresh_rounded),
+        );
+        final resume = inRow(
+          peerId,
+          find.widgetWithIcon(IconButton, Icons.play_arrow_rounded),
+        );
+        final pending = n.firstRetry;
+        try {
+          expect(retry, findsOneWidget);
+          await t.tap(retry);
+          await t.pumpAndSettle();
+          expect(n.retriedIds, [failedId]);
+          expect(t.widget<IconButton>(retry).onPressed, isNull);
+
+          await t.tap(find.text(l10n.downloadsTabCompleted).hitTestable());
+          await t.pumpAndSettle();
+          expect(retry, findsNothing);
+          await t.tap(find.text(saved.item.title).hitTestable());
+          await t.pumpAndSettle();
+          expect(find.byKey(ValueKey(saved.id)).hitTestable(), findsOneWidget);
+
+          await t.tap(find.text(l10n.downloads).hitTestable());
+          await t.pumpAndSettle();
+          expect(retry, findsOneWidget);
+          expect(resume, findsOneWidget);
+          expect(pending.isCompleted, isFalse);
+          final reenabled = t.widget<IconButton>(retry).onPressed != null;
+          await _journeyShot(t, 'queue-retry-returned-pending');
+
+          await t.tap(retry);
+          await t.pumpAndSettle();
+          final callsWhilePending = List<String>.of(n.retriedIds);
+          await t.tap(resume);
+          await t.pumpAndSettle();
+          expect(n.resumedIds, [peerId]);
+          expect(n.removeCalls, 0);
+
+          pending.completeError(
+            StateError('Request failed\nNative trace fixture'),
+          );
+          await t.pumpAndSettle();
+          final feedback = sink.toasts.map((toast) => toast.message).toList();
+          final reactivated = t.widget<IconButton>(retry).onPressed != null;
+          debugPrint(
+            'QUEUE_RETRY_TAB reenabled=$reenabled calls=$callsWhilePending '
+            'feedback=$feedback restored=$reactivated',
+          );
+          expect(t.widget<IconButton>(retry).onPressed, isNotNull);
+          expect(
+            reenabled,
+            isFalse,
+            reason: 'Retry still owns the same active task',
+          );
+          expect(callsWhilePending, [failedId]);
+          expect(feedback, ['تعذّرت إعادة التنزيل. حاول مرة أخرى.']);
+          await t.tap(retry);
+          await t.pumpAndSettle();
+          expect(n.retriedIds, [failedId, failedId]);
+          expect(t.takeException(), isNull);
+        } finally {
+          if (!pending.isCompleted) pending.complete();
+        }
+      },
+    );
+    testWidgets('a queue Retry fails silently while Completed is current', (
+      t,
+    ) async {
+      final n = _HeldQueueRetryDownloads([
+        job(TaskStatus.failed),
+        _item(taskId: 'already-saved', timestamp: 2, logicalId: 'saved-v2'),
+      ]);
+      final sink = messages();
+      await _openDownloadJourney(
+        t,
+        n,
+        notifications: sink,
+        locale: const Locale('en'),
+      );
+      final l10n = AppLocalizations.of(
+        t.element(find.byType(DownloadsScreen)),
+      )!;
+      final retry = find
+          .widgetWithIcon(IconButton, Icons.refresh_rounded)
+          .hitTestable();
+      final pending = n.firstRetry;
+      try {
+        await t.tap(retry);
+        await t.pumpAndSettle();
+        expect(n.retriedIds, [jobId]);
+
+        await t.tap(find.text(l10n.downloadsTabCompleted).hitTestable());
+        await t.pump(const Duration(milliseconds: 16));
+        pending.completeError(StateError('Offline\nTransport fixture'));
+        await t.pumpAndSettle();
+
+        expect(find.text('Black Torch').hitTestable(), findsOneWidget);
+        expect(retry, findsNothing);
+        expect(sink.toasts, isEmpty);
+        expect(n.removeCalls, 0);
+        await t.tap(find.text(l10n.downloads).hitTestable());
+        await t.pumpAndSettle();
+        expect(t.widget<IconButton>(retry).onPressed, isNotNull);
+        await t.tap(retry);
+        await t.pumpAndSettle();
+        expect(n.retriedIds, [jobId, jobId]);
+        expect(t.takeException(), isNull);
+      } finally {
+        if (!pending.isCompleted) pending.complete();
+      }
+    });
+    testWidgets(
+      'a new queue task generation does not inherit the previous Retry',
+      (t) async {
+        final failed = job(TaskStatus.failed);
+        final replacement = _item(
+          taskId: 'new-generation',
+          status: TaskStatus.failed,
+          timestamp: failed.timestamp,
+          logicalId: failed.logicalId,
+        );
+        final n = _HeldQueueRetryDownloads([failed]);
+        final sink = messages();
+        await _openDownloadJourney(t, n, notifications: sink);
+        final retry = find
+            .widgetWithIcon(IconButton, Icons.refresh_rounded)
+            .hitTestable();
+        final pending = n.firstRetry;
+        try {
+          await t.tap(retry);
+          await t.pumpAndSettle();
+          expect(n.retriedIds, [failed.id]);
+          n.publish([replacement]);
+          await t.pumpAndSettle();
+
+          expect(find.byKey(ValueKey(failed.id)), findsNothing);
+          expect(
+            find.byKey(ValueKey(replacement.id)).hitTestable(),
+            findsOneWidget,
+          );
+          expect(t.widget<IconButton>(retry).onPressed, isNotNull);
+          await t.tap(retry);
+          await t.pumpAndSettle();
+
+          pending.completeError(StateError('Old command\nTransport fixture'));
+          await t.pumpAndSettle();
+          expect(n.retriedIds, [failed.id, replacement.id]);
+          expect(sink.toasts, isEmpty);
+          expect(n.removeCalls, 0);
+          expect(t.takeException(), isNull);
+        } finally {
+          if (!pending.isCompleted) pending.complete();
+        }
       },
     );
     testWidgets(

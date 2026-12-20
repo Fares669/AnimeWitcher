@@ -9,6 +9,7 @@ import '../../../core/extensions/base_provider.dart';
 import '../../../core/domain/entity/multimedia_item.dart';
 import '../../../core/utils/artwork_quality.dart';
 import '../../../core/utils/catalog_request_window.dart';
+import '../../../core/utils/localized_text.dart';
 import '../../../l10n/generated/app_localizations.dart';
 import '../../home/presentation/widgets/news_card.dart';
 import 'news_utils.dart';
@@ -18,7 +19,7 @@ class NewsListScreen extends StatefulWidget {
     super.key,
     required this.initialItems,
     required this.loadPage,
-    this.title = 'الأخبار',
+    this.title,
     this.initialNextOffset = 0,
     this.initialHasMore = true,
     this.refreshReplacesPagination = false,
@@ -26,7 +27,7 @@ class NewsListScreen extends StatefulWidget {
     this.onAnimeTap,
   });
 
-  final String title;
+  final String? title;
   final List<NewsItem> initialItems;
   final int initialNextOffset;
   final bool initialHasMore;
@@ -61,7 +62,7 @@ class _NewsListScreenState extends State<NewsListScreen> {
   // header widget so its theme-aware tree only rebuilds for its own inputs.
   AppPageAppBar _makeAppBar() => AppPageAppBar.adaptive(
     context,
-    title: widget.title,
+    title: widget.title ?? appText(context, english: 'News', arabic: 'الأخبار'),
     onBack: () => Navigator.of(context).maybePop(),
   );
   late List<NewsItem> _items;
@@ -100,7 +101,7 @@ class _NewsListScreenState extends State<NewsListScreen> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    // Refresh on theme or text-scale changes, not on normal article appends.
+    // Refresh on theme, locale or text-scale changes, not on article appends.
     _appBar = _makeAppBar();
   }
 
@@ -349,7 +350,13 @@ class _NewsListScreenState extends State<NewsListScreen> {
                 child: ListTile(
                   key: const ValueKey('news-refresh-notice'),
                   tileColor: Theme.of(context).colorScheme.surfaceContainerHigh,
-                  title: const Text('تعذّر تحديث الأخبار'),
+                  title: Text(
+                    appText(
+                      context,
+                      english: 'Could not refresh the news',
+                      arabic: 'تعذّر تحديث الأخبار',
+                    ),
+                  ),
                   trailing: IconButton(
                     tooltip: AppLocalizations.of(context)!.retry,
                     icon: const Icon(Icons.refresh_rounded),
@@ -491,12 +498,9 @@ class _NewsListScreenState extends State<NewsListScreen> {
   }) {
     if (index >= _items.length) {
       if (_pageLoadFailed) {
-        return Center(
-          child: TextButton.icon(
-            onPressed: _pageAction(retry: true),
-            icon: const Icon(Icons.refresh_rounded),
-            label: const Text('إعادة محاولة تحميل المزيد'),
-          ),
+        return _NewsPageButton(
+          retry: true,
+          onPressed: _pageAction(retry: true),
         );
       }
       if (_isLoading) {
@@ -508,13 +512,7 @@ class _NewsListScreenState extends State<NewsListScreen> {
 
       // Also reachable by keyboard, or when the returned page is shorter than
       // the viewport and there is nothing to scroll to trigger a fetch.
-      return Center(
-        child: TextButton.icon(
-          onPressed: _pageAction(),
-          icon: const Icon(Icons.expand_more_rounded),
-          label: const Text('تحميل المزيد'),
-        ),
-      );
+      return _NewsPageButton(onPressed: _pageAction());
     }
 
     final item = _items[index];
@@ -591,21 +589,37 @@ class _NewsMessage extends StatelessWidget {
           ),
           const SizedBox(height: 16),
           Text(
-            failed
-                ? 'تعذّر تحميل الأخبار'
-                : hasMore
-                ? 'لا توجد أخبار في هذه الصفحة'
-                : 'لا توجد أخبار حاليًا',
+            appText(
+              context,
+              english: failed
+                  ? 'Could not load the news'
+                  : hasMore
+                  ? 'No articles on this page'
+                  : 'No news yet',
+              arabic: failed
+                  ? 'تعذّر تحميل الأخبار'
+                  : hasMore
+                  ? 'لا توجد أخبار في هذه الصفحة'
+                  : 'لا توجد أخبار حاليًا',
+            ),
             textAlign: TextAlign.center,
             style: theme.textTheme.titleLarge,
           ),
           const SizedBox(height: 8),
           Text(
-            failed
-                ? 'أعِد المحاولة لعرض أحدث الأخبار.'
-                : hasMore
-                ? 'يمكنك الانتقال إلى الصفحة التالية.'
-                : 'ستظهر الأخبار الجديدة هنا عند توفرها.',
+            appText(
+              context,
+              english: failed
+                  ? 'Try again to see the latest news.'
+                  : hasMore
+                  ? 'You can load the next page.'
+                  : 'New articles will appear here.',
+              arabic: failed
+                  ? 'أعِد المحاولة لعرض أحدث الأخبار.'
+                  : hasMore
+                  ? 'يمكنك الانتقال إلى الصفحة التالية.'
+                  : 'ستظهر الأخبار الجديدة هنا عند توفرها.',
+            ),
             textAlign: TextAlign.center,
             style: theme.textTheme.bodyMedium?.copyWith(
               color: colors.onSurfaceVariant,
@@ -619,7 +633,9 @@ class _NewsMessage extends StatelessWidget {
                 failed ? Icons.refresh_rounded : Icons.expand_more_rounded,
               ),
               label: Text(
-                failed ? AppLocalizations.of(context)!.retry : 'تحميل المزيد',
+                failed
+                    ? AppLocalizations.of(context)!.retry
+                    : _loadMoreLabel(context),
               ),
             ),
           ],
@@ -628,3 +644,32 @@ class _NewsMessage extends StatelessWidget {
     );
   }
 }
+
+// The realized footer, rather than a retained list or grid builder, observes
+// language changes. The same request cursor and controls remain mounted.
+class _NewsPageButton extends StatelessWidget {
+  const _NewsPageButton({required this.onPressed, this.retry = false});
+
+  final VoidCallback onPressed;
+  final bool retry;
+
+  @override
+  Widget build(BuildContext context) => Center(
+    child: TextButton.icon(
+      onPressed: onPressed,
+      icon: Icon(retry ? Icons.refresh_rounded : Icons.expand_more_rounded),
+      label: Text(
+        retry
+            ? appText(
+                context,
+                english: 'Retry loading more',
+                arabic: 'إعادة محاولة تحميل المزيد',
+              )
+            : _loadMoreLabel(context),
+      ),
+    ),
+  );
+}
+
+String _loadMoreLabel(BuildContext context) =>
+    appText(context, english: 'Load more', arabic: 'تحميل المزيد');

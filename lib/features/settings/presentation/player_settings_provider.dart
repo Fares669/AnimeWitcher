@@ -1,7 +1,7 @@
 import 'package:path/path.dart' as p;
-import 'package:path_provider/path_provider.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
+import '../../../core/storage/application_support.dart';
 import '../../../core/storage/settings_repository.dart';
 import '../../player/data/anime4k.dart';
 import '../../player/data/adaptive_line_source.dart';
@@ -27,7 +27,7 @@ Future<String> _currentAnime4kShaderDirectory(String stored) async {
     return trimmed;
   }
 
-  final support = await getApplicationSupportDirectory();
+  final support = await localApplicationSupport();
   return p.join(support.path, _anime4kManagedFolderName);
 }
 
@@ -592,10 +592,12 @@ class PlayerSettingsNotifier extends _$PlayerSettingsNotifier {
       storedAnime4kShaderDirectory,
     );
     if (anime4kShaderDirectory != storedAnime4kShaderDirectory) {
-      await storage.setPlayerSetting(
-        'player_anime4k_shader_dir',
-        anime4kShaderDirectory,
-      );
+      // The corrected path is already available to this player. A best-effort
+      // container migration must not gate local playback on a Hive disk write
+      // queued behind DNS. A failed write will be retried on the next load.
+      storage
+          .setPlayerSetting('player_anime4k_shader_dir', anime4kShaderDirectory)
+          .ignore();
     }
     final autoSkipCredits =
         storage.getPlayerSetting<bool>(

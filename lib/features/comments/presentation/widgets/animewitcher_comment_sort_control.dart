@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'package:animewitcher/core/account/animewitcher_comment_models.dart';
+import 'package:animewitcher/core/utils/localized_text.dart';
 import 'package:animewitcher/shared/widgets/apple_liquid_glass.dart';
 import 'package:animewitcher/shared/widgets/animated_sort_menu_button.dart';
 
@@ -53,11 +54,12 @@ class AnimeWitcherCommentSortControl extends StatelessWidget {
   final List<AppleNativeMenuItem> items;
   final ValueChanged<String> onSelected;
 
-  static String labelFor(AnimeWitcherCommentSort sort) {
+  static String labelFor(AnimeWitcherCommentSort sort, {bool english = false}) {
     return switch (sort) {
-      AnimeWitcherCommentSort.newest => 'الأحدث',
-      AnimeWitcherCommentSort.oldest => 'الأقدم',
-      AnimeWitcherCommentSort.mostLiked => 'الأكثر اعجابا',
+      AnimeWitcherCommentSort.newest => english ? 'Newest' : 'الأحدث',
+      AnimeWitcherCommentSort.oldest => english ? 'Oldest' : 'الأقدم',
+      AnimeWitcherCommentSort.mostLiked =>
+        english ? 'Most liked' : 'الأكثر اعجابا',
     };
   }
 
@@ -77,11 +79,11 @@ class AnimeWitcherCommentSortControl extends StatelessWidget {
     };
   }
 
-  static List<AppleNativeMenuItem> menuItems() => [
+  static List<AppleNativeMenuItem> menuItems({bool english = false}) => [
     for (final sort in AnimeWitcherCommentSort.values)
       AppleNativeMenuItem(
         value: sort.name,
-        label: labelFor(sort),
+        label: labelFor(sort, english: english),
         systemImage: systemImageFor(sort),
         icon: fallbackIconFor(sort),
       ),
@@ -110,7 +112,7 @@ class AnimeWitcherCommentSortControl extends StatelessWidget {
         menuTintColor: colors.primary,
         onPressed: null,
         selectedMenuValue: sort.name,
-        menuItems: menuItems(),
+        menuItems: menuItems(english: appUsesEnglish(context)),
         onMenuSelected: onSelected,
       ),
     ];

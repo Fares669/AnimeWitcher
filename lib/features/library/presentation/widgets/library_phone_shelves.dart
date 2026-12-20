@@ -837,7 +837,11 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
                         builder: (_) => _listBody(
                           kind!,
                           tab,
-                          isActive: tab.key == selected?.key,
+                          // A warp can mount this older builder after the
+                          // tab tap updates the selected shelf. Read the
+                          // current key so it does not land as an inactive
+                          // grid and need a second build at settle.
+                          isActive: tab.key == _effectiveTab(tabs)?.key,
                         ),
                       ),
                   ],
@@ -846,13 +850,10 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
             }
 
             final toolbarTheme = AppBarTheme.of(tabContext);
-            final filterButton = IconButton(
+            final filterButton = buildLibraryFilterButton(
+              context,
               key: const ValueKey<String>('library-filter'),
-              tooltip: _t(context, 'Filter', 'تصفية'),
-              icon: Icon(
-                Icons.tune_rounded,
-                color: libraryForegroundAccent(colors),
-              ),
+              colors: colors,
               onPressed: () => _openFilterSheet(tabContext),
             );
             return Scaffold(

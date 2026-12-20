@@ -1,5 +1,9 @@
 import 'package:flutter/material.dart';
 
+import '../../../../core/utils/media_display_labels.dart';
+
+import 'package:flutter/rendering.dart' show RenderAbstractViewport;
+
 import '../../../../core/domain/entity/manga.dart';
 import '../../../../core/utils/digit_normalization.dart';
 import '../../../../l10n/generated/app_localizations.dart';
@@ -25,7 +29,11 @@ class MangaReaderChapterPicker extends StatelessWidget {
     unicode: true,
   );
 
-  static String? _spokenName(String title, double? number) {
+  static String? _spokenName(
+    String title,
+    double? number, {
+    required bool english,
+  }) {
     if (number == null || !number.isFinite) return null;
     final trimmed = title.trim();
     final match = _numberedTitle.firstMatch(trimmed);
@@ -39,18 +47,19 @@ class MangaReaderChapterPicker extends StatelessWidget {
       if (double.tryParse(written) == number) return null;
     }
     final label = number == number.truncateToDouble() ? number.toInt() : number;
-    return 'الفصل $label، $title';
+    return english ? 'Chapter $label, $title' : 'الفصل $label، $title';
   }
 
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     final route = ModalRoute.of(context);
+    final l10n = AppLocalizations.of(context);
     final selectedBackground = colors.primary.withValues(alpha: 0.13);
 
     Widget row(int i) {
       final chapter = chapters[i];
-      final title = chapter.displayName;
+      final title = localizedChapterLabel(context, chapter);
       final selected = i == currentIndex;
       return ListTile(
         selected: selected,
@@ -61,7 +70,14 @@ class MangaReaderChapterPicker extends StatelessWidget {
           borderRadius: BorderRadius.all(Radius.circular(12)),
         ),
         trailing: selected ? const Icon(Icons.menu_book_rounded) : null,
-        title: Text(title, semanticsLabel: _spokenName(title, chapter.number)),
+        title: Text(
+          title,
+          semanticsLabel: _spokenName(
+            title,
+            chapter.number,
+            english: l10n?.localeName == 'en',
+          ),
+        ),
         onTap: () {
           // A second activation during dismissal must not pop the reader
           // below this sheet (or another route placed above it).
@@ -77,7 +93,7 @@ class MangaReaderChapterPicker extends StatelessWidget {
       child: Padding(
         padding: const EdgeInsetsDirectional.fromSTEB(16, 0, 16, 8),
         child: Text(
-          AppLocalizations.of(context)?.chapters ?? 'الفصول',
+          l10n?.chapters ?? 'الفصول',
           style: Theme.of(context).textTheme.titleMedium,
         ),
       ),
@@ -90,7 +106,11 @@ class MangaReaderChapterPicker extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               heading,
-              for (var i = 0; i < chapters.length; i++) row(i),
+              for (var i = 0; i < chapters.length; i++)
+                if (i == currentIndex)
+                  _KeepChapterVisible(child: row(i))
+                else
+                  row(i),
             ],
           ),
         ),
@@ -141,4 +161,63 @@ class MangaReaderChapterPicker extends StatelessWidget {
       ),
     );
   }
+}
+
+// A short catalogue wraps its rows rather than anchoring a lazy sliver. Keep
+// the focused row reachable when the sheet opens, resizes or reflows its text.
+class _KeepChapterVisible extends StatefulWidget {
+  const _KeepChapterVisible({required this.child});
+
+  final Widget child;
+
+  @override
+  State<_KeepChapterVisible> createState() => _KeepChapterVisibleState();
+}
+
+class _KeepChapterVisibleState extends State<_KeepChapterVisible> {
+  (Size, TextScaler)? _viewport;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final viewport = (
+      MediaQuery.sizeOf(context),
+      MediaQuery.textScalerOf(context),
+    );
+    if (_viewport == viewport) return;
+    _viewport = viewport;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
+      final scroll = Scrollable.maybeOf(context);
+      if (scroll == null) return;
+      final focused = FocusManager.instance.primaryFocus?.context;
+      final target =
+          focused != null &&
+              focused.mounted &&
+              identical(Scrollable.maybeOf(focused), scroll)
+          ? focused
+          : context;
+      final render = target.findRenderObject();
+      if (render == null || !render.attached) return;
+      final viewport = RenderAbstractViewport.maybeOf(render);
+      if (viewport == null) return;
+      final position = scroll.position;
+      final first = viewport.getOffsetToReveal(render, 0).offset;
+      final last = viewport.getOffsetToReveal(render, 1).offset;
+      final pixels = position.pixels;
+      // Make the smallest adjustment; if a row is taller than the viewport,
+      // reveal its beginning and let the rest remain scrollable.
+      final next = first < pixels
+          ? first
+          : (last > pixels ? (first < last ? first : last) : pixels);
+      final offset = next.clamp(
+        position.minScrollExtent,
+        position.maxScrollExtent,
+      );
+      if (offset != pixels) position.jumpTo(offset.toDouble());
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
 }

@@ -23,6 +23,7 @@ import '../extensions/base_provider.dart';
 import '../extensions/providers/anime3rb_provider.dart';
 import '../extensions/providers/witanime_provider.dart';
 import '../navigation/taskbar_destination.dart';
+import '../utils/localized_text.dart';
 import '../account/animewitcher_comment_models.dart'
     show animeWitcherNativeProviderId;
 
@@ -223,6 +224,7 @@ sealed class _CardExtra {
         chapter: e.chapter,
         chapters: e.chapters,
         localChapterDirectory: e.localChapterDirectory,
+        localChapterArchiveRefresh: e.localChapterArchiveRefresh,
         flight: origin,
       ),
       PlayerRouteExtra e => PlayerRouteExtra(
@@ -265,6 +267,13 @@ class MangaDetailsRouteExtra extends _CardExtra {
 /// Opening a title's details page — the one way every card, rail and
 /// list does it, so the route's construction lives in a single place.
 extension OpenDetailsRoute on MultimediaItem {
+  /// Opens mixed catalog cards through their existing typed Details route.
+  Future<void> openCatalogDetails(BuildContext context) =>
+      contentType == MultimediaContentType.manga
+      ? MangaDetailsRoute($extra: MangaDetailsRouteExtra(item: this))
+            .push<void>(context)
+      : openDetails(context);
+
   Future<void> openDetails(BuildContext context, {bool autoPlay = false}) {
     final watch = switch (provider) {
       WitanimeProvider.id
@@ -298,12 +307,16 @@ class MangaReaderRouteExtra extends _CardExtra {
     required this.chapter,
     required this.chapters,
     this.localChapterDirectory,
+    this.localChapterArchiveRefresh,
   });
 
   final MultimediaItem manga;
   final MangaChapter chapter;
   final List<MangaChapter> chapters;
   final String? localChapterDirectory;
+
+  /// A provisional path stays tied to its archive without retaining all rows.
+  final WeakReference<Object>? localChapterArchiveRefresh;
 }
 
 class PlayerRouteExtra extends _CardExtra {
@@ -475,9 +488,7 @@ class DetailsRoute extends _AppGoRouteData with $DetailsRoute {
   Widget _screen() {
     final extra = resolvedExtra;
     if (extra == null) {
-      return const Scaffold(
-        body: Center(child: Text('Invalid anime details link')),
-      );
+      return const _InvalidDetailsLink();
     }
     return DetailsScreen(
       key: ValueKey<String>(
@@ -490,6 +501,23 @@ class DetailsRoute extends _AppGoRouteData with $DetailsRoute {
       resumeSeason: extra.resumeSeason,
     );
   }
+}
+
+class _InvalidDetailsLink extends StatelessWidget {
+  const _InvalidDetailsLink();
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    body: Center(
+      child: Text(
+        appText(
+          context,
+          english: 'Invalid anime details link',
+          arabic: 'رابط تفاصيل الأنمي غير صالح.',
+        ),
+      ),
+    ),
+  );
 }
 
 @TypedGoRoute<MangaDetailsRoute>(path: '/manga-details')
@@ -534,11 +562,13 @@ class MangaReaderRoute extends _AppGoRouteData with $MangaReaderRoute {
         $extra.chapter.id,
         $extra.chapter.url,
         $extra.localChapterDirectory,
+        $extra.localChapterArchiveRefresh,
       )),
       manga: $extra.manga,
       chapter: $extra.chapter,
       chapters: $extra.chapters,
       localChapterDirectory: $extra.localChapterDirectory,
+      localChapterArchiveRefresh: $extra.localChapterArchiveRefresh,
     );
   }
 }

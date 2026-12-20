@@ -10,6 +10,8 @@ void requireLibrarySignIn(bool signedIn) {
   }
 }
 
-String librarySignInRequiredMessage() {
-  return 'سجل الدخول لإضافة الأعمال إلى المفضلة والقوائم';
+String librarySignInRequiredMessage({bool english = false}) {
+  return english
+      ? 'Sign in to add titles to favorites and lists'
+      : 'سجل الدخول لإضافة الأعمال إلى المفضلة والقوائم';
 }

@@ -81,12 +81,43 @@ final class _Secure extends SecureTokenStorage {
 }
 
 final class _Source extends AnimeWitcherNativeProvider {
-  _Source(StorageService storage, List<String> unexpected)
-    : super(
+  _Source(
+    StorageService storage,
+    List<String> unexpected,
+    List<String> homeLayoutRequests,
+  ) : super(
         Dio()
           ..interceptors.add(
             InterceptorsWrapper(
               onRequest: (options, handler) {
+                if (options.uri.path.endsWith('/Settings/home_sections2')) {
+                  homeLayoutRequests.add(options.uri.pathSegments.last);
+                  handler.resolve(
+                    Response<Object?>(
+                      requestOptions: options,
+                      statusCode: 200,
+                      data: const {
+                        'fields': {
+                          'sections': {
+                            'arrayValue': {
+                              'values': [
+                                {
+                                  'mapValue': {
+                                    'fields': {
+                                      'title': {'stringValue': 'أكمل المشاهدة'},
+                                      'type': {'stringValue': 'continue_watching'},
+                                    },
+                                  },
+                                },
+                              ],
+                            },
+                          },
+                        },
+                      },
+                    ),
+                  );
+                  return;
+                }
                 unexpected.add(options.path);
                 handler.reject(DioException(requestOptions: options));
               },
@@ -282,7 +313,8 @@ void main() {
     });
 
     final unexpected = <String>[];
-    final source = _Source(storage, unexpected);
+    final homeLayoutRequests = <String>[];
+    final source = _Source(storage, unexpected, homeLayoutRequests);
     final account = AnimeWitcherAccountService(
       storage: storage,
       secureStorage: _Secure(storage),
@@ -443,6 +475,7 @@ void main() {
     expect(persisted.get('EP_${_episodeUrl(0)}'), isNull);
     expect(container.read(watchHistoryProvider).single.item.url, _url(0));
     expect(account.isSignedIn, isFalse);
+    expect(homeLayoutRequests, ['home_sections2']);
     expect(unexpected, isEmpty);
     final afterComplete = await _hash(tester);
     if (_witness) {

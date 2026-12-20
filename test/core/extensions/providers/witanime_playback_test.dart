@@ -3,16 +3,20 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:animewitcher/core/extensions/providers/animewitcher_native_provider.dart';
 import 'package:animewitcher/core/extensions/providers/witanime_crypto.dart';
 import 'package:animewitcher/core/extensions/providers/witanime_mega_proxy.dart';
 import 'package:animewitcher/core/extensions/providers/witanime_playback.dart';
 import 'package:animewitcher/core/extensions/providers/witanime_provider.dart';
 import 'package:animewitcher/core/extensions/providers/witanime_transport.dart';
 import 'package:animewitcher/core/services/download_url_refresh.dart';
+import 'package:animewitcher/core/storage/settings_repository.dart';
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:dio/dio.dart';
 import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import '../../../support/memory_storage_service.dart';
 
 class _FakeWitanimeTransport implements WitanimeTransport {
   _FakeWitanimeTransport(this.handler);
@@ -1576,6 +1580,55 @@ void main() {
         ),
       ),
     );
+  });
+
+  test('AnimeWitcher GF resolves GoFile shares and refreshes downloads', () async {
+    const share = 'https://gofile.io/d/GfCode1/ep12.mp4';
+    const cdn = 'https://store1.gofile.io/download/web/f1/ep12.mp4';
+    final dio = Dio();
+    addTearDown(() => dio.close(force: true));
+    final paths = <String>[];
+    dio.httpClientAdapter = _Adapter((options) async {
+      expect(options.uri.host, 'api.gofile.io');
+      paths.add(options.uri.path);
+      final data = switch (options.uri.path) {
+        '/accounts' => {'token': 'guest'},
+        '/contents/GfCode1' => {'type': 'file', 'name': 'ep12.mp4', 'link': cdn},
+        _ => throw StateError('Unexpected request ${options.uri}'),
+      };
+      return ResponseBody.fromString(
+        jsonEncode({'status': 'ok', 'data': data}),
+        200,
+        headers: {
+          Headers.contentTypeHeader: ['application/json'],
+        },
+      );
+    });
+    final provider = AnimeWitcherNativeProvider(
+      dio,
+      SettingsRepository(MemoryStorageService()),
+    );
+    final payload = jsonEncode({
+      'name': 'GF',
+      'link': share,
+      'quality': 'FHD',
+      'direct_link': true,
+    });
+    final encoded = base64Url.encode(utf8.encode(payload)).replaceAll('=', '');
+    final source = 'animewitcher-source://$encoded';
+    final stream = (await provider.loadStreams(source)).single;
+    expect(stream.url, cdn);
+    expect(stream.source, 'GF');
+    expect(stream.quality, '1080');
+    expect(stream.headers?['Cookie'], 'accountToken=guest');
+    expect(stream.headers?['Referer'], 'https://gofile.io/');
+    expect(stream.headers?['Origin'], 'https://gofile.io');
+    final refresh = stream.refreshUrl!;
+    expect(provider.isExplicitStreamSelection(refresh), isTrue);
+    final renewed = (await provider.loadStreams(refresh)).single;
+    expect(renewed.url, cdn);
+    expect(renewed.headers, stream.headers);
+    expect(paths, ['/accounts', '/contents/GfCode1', '/contents/GfCode1']);
   });
 
   test('DioWitanimeTransport preserves application/json GET responses for GoFile and other JSON APIs', () async {

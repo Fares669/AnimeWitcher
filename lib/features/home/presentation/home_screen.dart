@@ -18,7 +18,7 @@ import 'home_sections_provider.dart';
 import 'home_section_titles.dart';
 import 'home_state.dart';
 import 'latest_episodes_provider.dart';
-import '../../manga/presentation/manga_view_all_screen.dart';
+import '../../manga/presentation/new_chapters_view_all.dart';
 import '../../news/presentation/open_news.dart';
 
 import 'package:animewitcher/features/home/presentation/widgets/continue_watching_section.dart';
@@ -492,7 +492,11 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     }
     if (hasNews) {
       insert(entries.isEmpty ? 0 : newsAfterIndex + 1, [
-        _buildNewsRail(context, provider, 'الأخبار'),
+        _buildNewsRail(
+          context,
+          provider,
+          appText(context, english: 'News', arabic: 'الأخبار'),
+        ),
       ]);
     }
     // Keep observing all three ranking seeds from Home rather than starting
@@ -699,7 +703,11 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
           source,
           entry.key,
           entry.value,
-          title: 'أحدث الحلقات (${source.name})',
+          title: appText(
+            context,
+            english: 'Latest Episodes (${source.name})',
+            arabic: 'أحدث الحلقات (${source.name})',
+          ),
           forcePortrait: isLatestAddedSectionTitle(entry.key),
         ),
       );
@@ -740,6 +748,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     final locale = Localizations.localeOf(context);
     final content = state is HomeSuccess ? state : null;
     final builders = <(String, WidgetBuilder)>[];
+    var hasPendingVisibleRail = false;
     for (final slot in visible) {
       final id = slot.id;
       final title = slot.descriptor.titleFor(locale);
@@ -766,6 +775,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
               ref.invalidate(provider);
             }),
           ));
+        } else if (data.isLoading) {
+          hasPendingVisibleRail = true;
         }
         continue;
       }
@@ -779,6 +790,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                 builder: (context, ref, _) => ContinueWatchingSection(
                   title: title,
                   items: ref.watch(continueWatchingProvider),
+                  usesLiveHistory: true,
                   topPadding: isWidescreen ? 0 : null,
                 ),
               ),
@@ -813,6 +825,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                 () => ref.invalidate(originalHomeCharactersProvider),
               ),
             ));
+          } else if (characters.isLoading) {
+            hasPendingVisibleRail = true;
           }
         case 'news':
           if (content != null && content.news.isNotEmpty) {
@@ -919,7 +933,19 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                     key is ValueKey<String> ? indices[key.value] : null,
               ),
             ),
-            if (builders.isEmpty)
+            // The native catalogue can settle before another enabled shelf.
+            // Keep the scroll host and show loading instead of a false empty.
+            if (builders.isEmpty && content != null && hasPendingVisibleRail)
+              SliverToBoxAdapter(
+                child: Semantics(
+                  container: true,
+                  liveRegion: true,
+                  excludeSemantics: true,
+                  label: AppLocalizations.of(context)!.loading,
+                  child: IgnorePointer(child: _buildListShimmer(context)),
+                ),
+              )
+            else if (builders.isEmpty)
               SliverFillRemaining(
                 hasScrollBody: false,
                 child: allHidden
@@ -1024,25 +1050,12 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     pushOverTaskbar<void>(
       context,
       MaterialPageRoute<void>(
-        builder: (_) => MangaViewAllScreen<MangaLatestChapter>(
+        builder: (_) => buildNewChaptersViewAllScreen(
           title: title,
-          load: (offset) async {
-            final page = await source.getLatestMangaPage(
-              offset: offset,
-              limit: 30,
-            );
-            return (
-              items: page.items,
-              nextOffset: page.nextOffset,
-              hasMore: page.hasMore,
-            );
-          },
-          itemKey: (entry) => '${entry.manga.url}#${entry.chapter.id}',
-          itemBuilder: (context, entry, index) => LatestMangaChapterCard(
-            entry: entry,
-            heroTag: 'home_chapters_all_${entry.manga.url}_${entry.chapter.id}',
-            onTap: () => _openManga(context, entry.manga),
-          ),
+          loadLatestPage: source.getLatestMangaViewAllPage,
+          heroTagFor: (entry, _) =>
+              'home_chapters_all_${entry.manga.url}_${entry.chapter.id}',
+          onOpenManga: _openManga,
         ),
       ),
     );
@@ -1108,6 +1121,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                   builder: (context, ref, _) => ContinueWatchingSection(
                     title: l10n.continueWatching,
                     items: ref.watch(continueWatchingProvider),
+                    usesLiveHistory: true,
                     topPadding: isWidescreen ? 0 : null,
                   ),
                 ),
@@ -1156,14 +1170,22 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
             Semantics(
               header: true,
               child: Text(
-                'لا توجد أعمال معروضة الآن',
+                appText(
+                  context,
+                  english: 'Nothing to show right now',
+                  arabic: 'لا توجد أعمال معروضة الآن',
+                ),
                 textAlign: TextAlign.center,
                 style: theme.textTheme.titleLarge,
               ),
             ),
             const SizedBox(height: 8),
             Text(
-              'حدّث الصفحة لعرض أحدث الأعمال.',
+              appText(
+                context,
+                english: 'Refresh to see the latest titles.',
+                arabic: 'حدّث الصفحة لعرض أحدث الأعمال.',
+              ),
               textAlign: TextAlign.center,
               style: theme.textTheme.bodyMedium,
             ),
@@ -1171,7 +1193,9 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
             FilledButton.icon(
               onPressed: _refresh,
               icon: const Icon(Icons.refresh_rounded),
-              label: const Text('تحديث'),
+              label: Text(
+                appText(context, english: 'Refresh', arabic: 'تحديث'),
+              ),
             ),
           ],
         ),
@@ -1280,14 +1304,21 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
 
   Widget _buildLoading(BuildContext context, {bool hasFeatured = true}) =>
       _withGradientEdgeHint(
-        CustomScrollView(
-          controller: _scrollController,
-          slivers: [
-            if (hasFeatured)
-              SliverToBoxAdapter(child: _buildCarouselShimmer(context)),
-            for (var i = 0; i < 3; i++)
-              SliverToBoxAdapter(child: _buildListShimmer(context)),
-          ],
+        Semantics(
+          // Announce the whole placeholder once, not its decorative rails.
+          container: true,
+          liveRegion: true,
+          excludeSemantics: true,
+          label: AppLocalizations.of(context)!.loading,
+          child: CustomScrollView(
+            controller: _scrollController,
+            slivers: [
+              if (hasFeatured)
+                SliverToBoxAdapter(child: _buildCarouselShimmer(context)),
+              for (var i = 0; i < 3; i++)
+                SliverToBoxAdapter(child: _buildListShimmer(context)),
+            ],
+          ),
         ),
       );
 

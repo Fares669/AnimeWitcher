@@ -35,13 +35,14 @@ class DownloadsScreen extends ConsumerWidget {
     final titleDirection = TextDirection.rtl;
     final titleAlignment = Alignment.centerRight;
 
-    if (isWidescreen) {
-      return Scaffold(
-        backgroundColor: Colors.transparent,
-        body: SafeArea(
-          bottom: false,
-          child: Column(
-            children: [
+    return Scaffold(
+      backgroundColor: isWidescreen ? Colors.transparent : null,
+      body: SafeArea(
+        bottom: false,
+        child: Column(
+          children: [
+            // On handsets the tabs already serve as the page header.
+            if (isWidescreen)
               Padding(
                 padding: const EdgeInsets.only(top: 8),
                 child: Container(
@@ -70,16 +71,15 @@ class DownloadsScreen extends ConsumerWidget {
                   ),
                 ),
               ),
-              const Expanded(child: DownloadsTab()),
-            ],
-          ),
+            // Only the heading changes at the breakpoint. Keep the tab,
+            // scroll position and expanded archive on the same subtree.
+            const Expanded(
+              key: ValueKey('downloads-body'),
+              child: DownloadsTab(),
+            ),
+          ],
         ),
-      );
-    }
-
-    // On handsets the tab strip is the page header. Avoid repeating
-    // "Downloads" in a separate AppBar and keep the two tabs immediately
-    // below the system safe area.
-    return Scaffold(body: SafeArea(bottom: false, child: const DownloadsTab()));
+      ),
+    );
   }
 }

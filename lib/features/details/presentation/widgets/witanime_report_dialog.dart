@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:url_launcher/url_launcher.dart';
+import 'package:animewitcher/core/utils/localized_text.dart';
 
 import '../../../../core/extensions/providers/witanime_support_service.dart';
 import '../../../../core/services/notification_service.dart';
@@ -99,20 +100,36 @@ class _WitanimeReportDialogState extends ConsumerState<_WitanimeReportDialog> {
             details: _detailsController.text,
           );
     } catch (_) {
-      _showFailure('تعذر إرسال البلاغ. حاول مرة أخرى.');
+      if (!mounted) return;
+      _showFailure(
+        appText(
+          context,
+          english: 'Could not send the report. Try again.',
+          arabic: 'تعذر إرسال البلاغ. حاول مرة أخرى.',
+        ),
+      );
       return;
     }
     if (!mounted) return;
     final notifications = ref.read(notificationServiceProvider);
+    String message() => appText(
+      context,
+      arabic: result.message,
+      english: result.accepted
+          ? 'Report sent to WitAnime.'
+          : result.requiresBrowserVerification
+          ? 'Open the official WitAnime site to finish sending the report.'
+          : 'Could not send the report. Try again.',
+    );
     if (result.accepted) {
       _closeReport();
-      notifications.showSuccess(result.message);
+      notifications.showSuccess(message());
       return;
     }
     if (result.requiresBrowserVerification && result.fallbackUri != null) {
       if (ModalRoute.of(context)?.isCurrent != true) {
         // Do not open an external app over a screen the viewer navigated to.
-        _showFailure(result.message);
+        _showFailure(message());
         return;
       }
       bool opened;
@@ -128,26 +145,42 @@ class _WitanimeReportDialogState extends ConsumerState<_WitanimeReportDialog> {
       }
       if (!mounted) return;
       if (!opened) {
-        _showFailure('تعذر فتح موقع Witanime.');
+        _showFailure(
+          appText(
+            context,
+            english: 'Could not open the WitAnime website.',
+            arabic: 'تعذر فتح موقع Witanime.',
+          ),
+        );
       } else {
         _closeReport();
-        notifications.showInfo(result.message);
+        notifications.showInfo(message());
       }
       return;
     }
-    _showFailure(result.message);
+    _showFailure(message());
   }
 
   @override
   Widget build(BuildContext context) {
-    const note = 'تفاصيل إضافية (اختياري)';
+    final note = appText(
+      context,
+      english: 'Additional details (optional)',
+      arabic: 'تفاصيل إضافية (اختياري)',
+    );
     final largeText = MediaQuery.textScalerOf(context).scale(16) > 20;
     return PopScope(
       canPop: !_submitting,
       child: AlertDialog(
         scrollable: true,
         insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
-        title: Text('الإبلاغ عن مشكلة · ${widget.title}'),
+        title: Text(
+          appText(
+            context,
+            english: 'Report an issue · ${widget.title}',
+            arabic: 'الإبلاغ عن مشكلة · ${widget.title}',
+          ),
+        ),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -171,14 +204,30 @@ class _WitanimeReportDialogState extends ConsumerState<_WitanimeReportDialog> {
                       dense: true,
                       contentPadding: EdgeInsets.zero,
                       value: option,
-                      title: Text(option.label),
+                      title: Text(
+                        appText(
+                          context,
+                          arabic: option.label,
+                          english: switch (option) {
+                            WitanimeReportReason.brokenStream =>
+                              'Link does not work',
+                            WitanimeReportReason.subtitleOrAudio =>
+                              'Subtitles or audio out of sync',
+                            WitanimeReportReason.lowQuality =>
+                              'Poor video quality',
+                            WitanimeReportReason.wrongEpisode =>
+                              'Wrong episode',
+                            WitanimeReportReason.other => 'Other issue',
+                          },
+                        ),
+                      ),
                     ),
                 ],
               ),
             ),
             const SizedBox(height: 8),
             if (largeText) ...[
-              const ExcludeSemantics(child: Text(note)),
+              ExcludeSemantics(child: Text(note)),
               const SizedBox(height: 8),
             ],
             Semantics(
@@ -216,19 +265,29 @@ class _WitanimeReportDialogState extends ConsumerState<_WitanimeReportDialog> {
                 : () {
                     if (!_submitting) _closeReport();
                   },
-            child: const Text('إلغاء'),
+            child: Text(appText(context, english: 'Cancel', arabic: 'إلغاء')),
           ),
           FilledButton(
             onPressed: _submitting ? null : _submit,
             child: _submitting
-                ? const SizedBox.square(
+                ? SizedBox.square(
                     dimension: 18,
                     child: CircularProgressIndicator(
-                      semanticsLabel: 'جارٍ إرسال البلاغ',
+                      semanticsLabel: appText(
+                        context,
+                        english: 'Sending report',
+                        arabic: 'جارٍ إرسال البلاغ',
+                      ),
                       strokeWidth: 2,
                     ),
                   )
-                : const Text('إرسال البلاغ'),
+                : Text(
+                    appText(
+                      context,
+                      english: 'Send report',
+                      arabic: 'إرسال البلاغ',
+                    ),
+                  ),
           ),
         ],
       ),

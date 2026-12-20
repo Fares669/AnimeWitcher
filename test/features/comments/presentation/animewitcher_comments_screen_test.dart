@@ -233,7 +233,11 @@ const _target = AnimeWitcherCommentTarget(
   title: 'Jigokuraku',
 );
 
-Widget _app({required _FakeAccountService service, required Widget home}) {
+Widget _app({
+  required _FakeAccountService service,
+  required Widget home,
+  Locale locale = const Locale('ar'),
+}) {
   return ProviderScope(
     overrides: [
       activeProviderProvider.overrideWith(_NativeSelection.new),
@@ -243,7 +247,7 @@ Widget _app({required _FakeAccountService service, required Widget home}) {
       ),
     ],
     child: MaterialApp(
-      locale: const Locale('ar'),
+      locale: locale,
       localizationsDelegates: AppLocalizations.localizationsDelegates,
       supportedLocales: AppLocalizations.supportedLocales,
       theme: ThemeData(
@@ -283,6 +287,36 @@ void main() {
     }
   });
   tearDownAll(() => avatarCacheRoot.delete(recursive: true));
+
+  testWidgets('English comment controls retain the original author and text', (
+    tester,
+  ) async {
+    final service = _FakeAccountService(
+      comments: [_comment(id: 'original', text: 'تعليق أصلي من المستخدم')],
+    );
+    await tester.pumpWidget(
+      _app(
+        service: service,
+        locale: const Locale('en'),
+        home: const AnimeWitcherCommentsScreen(target: _target),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Comments'), findsOneWidget);
+    expect(find.text('Write a comment…'), findsOneWidget);
+    expect(find.text('تعليق أصلي من المستخدم'), findsOneWidget);
+    expect(find.text('فايز'), findsOneWidget);
+    expect(find.text('2 hours ago'), findsOneWidget);
+    await tester.tap(find.byTooltip('Manage comment'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Edit'));
+    await tester.pumpAndSettle();
+    expect(find.text('Edit comment'), findsOneWidget);
+    expect(find.text('Contains spoilers'), findsOneWidget);
+    expect(find.text('Save'), findsOneWidget);
+    expect(find.text('Cancel'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
 
   for (final variant in [TargetPlatform.linux, TargetPlatform.windows]) {
     testWidgets(
@@ -566,7 +600,6 @@ void main() {
   testWidgets('C020 spoiler button announces its current setting', (
     tester,
   ) async {
-
     await startOwn(tester, _FakeAccountService(comments: []));
     final flame = find.byTooltip('يحتوي على حرق');
     expect(

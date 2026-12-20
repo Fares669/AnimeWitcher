@@ -1,0 +1,2 @@
+# Git must not insert CR before the blank context lines in this bundled patch.
+/windows/media_kit/resize_continuity.patch text eol=lf

@@ -9,6 +9,26 @@ class _WindowController extends _RouteController {
   final volumes = <double>[];
   int toggles = 0;
 
+  // A real series can only report a picker after it owns a multimedia item.
+  late final _show = MultimediaItem(
+    title: 'اختبار المشغّل',
+    url: 'fixture-show',
+    posterUrl: '',
+    contentType: MultimediaContentType.series,
+    episodes: [
+      for (final number in [1, 2])
+        Episode(
+          name: 'Episode $number',
+          url: 'fixture-episode-$number',
+          episode: number,
+          season: 1,
+        ),
+    ],
+  );
+
+  @override
+  MultimediaItem? get multimediaItem => series ? _show : null;
+
   @override
   bool get hasEpisodePicker => series;
 

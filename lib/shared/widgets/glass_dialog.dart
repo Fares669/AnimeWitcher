@@ -11,6 +11,8 @@ import 'dart:ui';
 
 import 'package:flutter/material.dart';
 
+import '../../core/utils/localized_text.dart';
+
 /// Shows [builder]'s dialog over a blurred page.
 ///
 /// A drop-in replacement for [showDialog]: same return, same barrier
@@ -77,14 +79,18 @@ Future<void> showGlassPreferencePicker({
               if (!firstRun)
                 TextButton(
                   onPressed: () => Navigator.of(dialogContext).pop(),
-                  child: const Text('إلغاء'),
+                  child: Text(
+                    appText(context, english: 'Cancel', arabic: 'إلغاء'),
+                  ),
                 ),
               FilledButton(
                 onPressed: () {
                   onConfirm();
                   Navigator.of(dialogContext).pop();
                 },
-                child: const Text('تطبيق'),
+                child: Text(
+                  appText(context, english: 'Apply', arabic: 'تطبيق'),
+                ),
               ),
             ],
           );

@@ -1,11 +1,13 @@
 import 'dart:ui' show SemanticsAction;
 
 import 'package:animewitcher/core/theme/app_theme.dart';
+import 'package:animewitcher/features/player/presentation/player_gesture_handler.dart';
 import 'package:animewitcher/features/player/presentation/widgets/hotstar_edge_rail.dart';
 import 'package:animewitcher/features/player/presentation/widgets/player_ltr.dart';
 import 'package:animewitcher/features/player/presentation/widgets/player_osd_overlay.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../../../../support/arabic_surface_capture.dart';
@@ -40,8 +42,69 @@ const _rails = [
   ),
 ];
 
+class _SwipeSeek extends PlayerGestureHandler {
+  _SwipeSeek(this.seek);
+
+  final PlayerGestureState seek;
+
+  @override
+  PlayerGestureState build() => seek;
+}
+
+String _formatClock(Duration value) =>
+    '${value.inMinutes}:${(value.inSeconds % 60).toString().padLeft(2, '0')}';
+
 void main() {
   setUpAll(loadArabicSurfaceFonts);
+
+  for (final (language, direction, label, value) in [
+    ('en', TextDirection.ltr, 'Playback position', '1:40, Back 0:20'),
+    ('ar', TextDirection.rtl, 'موضع التشغيل', '1:40، رجوع 0:20'),
+  ]) {
+    testWidgets('picture-swipe seek uses the $language announcement', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            playerGestureHandlerProvider.overrideWith(
+              () => _SwipeSeek(
+                const PlayerGestureState(
+                  swipeSeekStartValue: Duration(minutes: 2),
+                  swipeSeekValue: Duration(seconds: 100),
+                ),
+              ),
+            ),
+          ],
+          child: MaterialApp(
+            locale: Locale(language),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: PlayerLtr(
+                child: PlayerOSDVolumeOverlay(
+                  getDuration: () => const Duration(minutes: 5),
+                  formatDuration: _formatClock,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final labelNode = find.semantics.byLabel(label);
+      expect(labelNode, findsOne);
+      final data = labelNode.evaluate().single.getSemanticsData();
+      expect(data.value, value);
+      expect(data.textDirection, direction);
+      expect(
+        tester.widget<Text>(find.text('1:40 [-0:20]')).textDirection,
+        TextDirection.ltr,
+      );
+      expect(tester.takeException(), isNull);
+    });
+  }
 
   for (final (language, scenario) in [
     ('en', 'P587 English OSD announces volume and brightness in English'),

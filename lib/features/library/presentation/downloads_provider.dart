@@ -141,17 +141,24 @@ bool downloadsPointAtSameTarget(DownloadItem a, DownloadItem b) {
 
 DownloadItem? completedMangaChapterDownload(
   List<DownloadItem> downloads,
-  MangaChapter chapter,
-) {
+  MangaChapter chapter, {
+  bool preferExactIdentity = false,
+}) {
   late final query = _MangaChapterDownloadQuery(chapter);
+  DownloadItem? urlMatch;
   for (final item in downloads) {
-    if (item.status == TaskStatus.complete &&
-        item.mediaKind == DownloadMediaKind.mangaChapter &&
-        query.matches(item)) {
-      return item;
+    if (item.status != TaskStatus.complete ||
+        item.mediaKind != DownloadMediaKind.mangaChapter) {
+      continue;
     }
+    if (query.matchesIdentity(item)) return item;
+    if (urlMatch != null || !query.matchesUrl(item)) continue;
+    if (!preferExactIdentity) return item;
+    // A reused URL must not hide a later exact chapter when opening local
+    // pages. This is only a path hint; the reader still verifies the manifest.
+    urlMatch = item;
   }
-  return null;
+  return urlMatch;
 }
 
 bool mangaChapterDownloadAlreadyPresent(
@@ -195,19 +202,21 @@ final class _MangaChapterDownloadQuery {
         ).value
       : null;
 
-  bool matches(DownloadItem item) {
+  bool matches(DownloadItem item) => matchesIdentity(item) || matchesUrl(item);
+
+  bool matchesIdentity(DownloadItem item) {
     final id = logicalId;
     if (id != null && item.logicalId?.trim() == id) return true;
     final downloadedChapter = item.chapter;
-    if (downloadedChapter != null &&
+    return downloadedChapter != null &&
         downloadedChapter.mangaId.trim() == mangaId &&
-        downloadedChapter.id.trim() == chapterId) {
-      return true;
-    }
-    return chapterUrl.isNotEmpty &&
-        (item.trackingUrl.trim() == chapterUrl ||
-            downloadedChapter?.url.trim() == chapterUrl);
+        downloadedChapter.id.trim() == chapterId;
   }
+
+  bool matchesUrl(DownloadItem item) =>
+      chapterUrl.isNotEmpty &&
+      (item.trackingUrl.trim() == chapterUrl ||
+          item.chapter?.url.trim() == chapterUrl);
 }
 
 DownloadItem? completedEpisodeDownload(
@@ -1126,6 +1135,65 @@ class DownloadsNotifier extends _$DownloadsNotifier {
   Future<void> removeDownload(DownloadItem item) async {
     if (!await removeDownloads(<DownloadItem>[item])) {
       throw StateError('Unable to delete download while it is in use');
+    }
+  }
+
+  /// A retained row can suggest one directory while the archive refreshes.
+  /// Require the same completed durable owner before offering the hint. The
+  /// caller must still check its manifest and stop using it on a newer snapshot.
+  Future<({String directory, WeakReference<Object> refreshOwner})?>
+  mangaReaderDirectoryDuringRefresh(MangaChapter chapter) async {
+    final archive = state;
+    final owner = ref;
+    if (!archive.isLoading || !archive.hasValue || archive.hasError)
+      return null;
+    final mangaId = chapter.mangaId.trim();
+    final chapterId = chapter.id.trim();
+    if (mangaId.isEmpty || chapterId.isEmpty) return null;
+    final logicalId = logicalDownloadIdForMangaChapter(
+      mangaId: mangaId,
+      chapterId: chapterId,
+    );
+    final row = archive.value
+        ?.where(
+          (item) =>
+              item.logicalId == logicalId.value &&
+              item.mediaKind == DownloadMediaKind.mangaChapter &&
+              item.status == TaskStatus.complete,
+        )
+        .firstOrNull;
+    final directory = row?.destinationPath.trim() ?? '';
+    if (row == null || directory.isEmpty || _isRemovalPending(row)) return null;
+
+    try {
+      final record = await owner
+          .read(logicalDownloadStoreV2Provider)
+          .get(logicalId);
+      if (!owner.mounted ||
+          !identical(archive, state) ||
+          _isRemovalPending(row) ||
+          record == null ||
+          record.logicalId != logicalId ||
+          record.mediaKind != DownloadMediaKind.mangaChapter ||
+          record.mediaId.trim() != mangaId ||
+          record.unitKey.trim() != chapterId ||
+          record.taskId != row.id ||
+          record.completedAtMillis == null ||
+          record.intent == DownloadUserIntent.canceled ||
+          record.destinationPath.trim() != directory ||
+          !owner.read(downloadManagerV2Provider.exists) ||
+          !owner
+              .read(downloadManagerV2Provider)
+              .canAccessSourceDescriptor(record.sourceDescriptor)) {
+        return null;
+      }
+      return (
+        directory: directory,
+        refreshOwner: WeakReference<Object>(archive),
+      );
+    } catch (_) {
+      // The regular archive lookup still owns missing or unreadable records.
+      return null;
     }
   }
 

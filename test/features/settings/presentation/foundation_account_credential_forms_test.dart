@@ -58,7 +58,11 @@ Finder _field(String label) => find.byWidgetPredicate(
   (widget) => widget is TextField && widget.decoration?.labelText == label,
 );
 
-Future<_Account> _open(WidgetTester tester, {bool password = false}) async {
+Future<_Account> _open(
+  WidgetTester tester, {
+  bool password = false,
+  Locale locale = const Locale('ar'),
+}) async {
   tester.view.physicalSize = const Size(390, 844);
   tester.view.devicePixelRatio = 1;
   debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
@@ -73,7 +77,7 @@ Future<_Account> _open(WidgetTester tester, {bool password = false}) async {
         animeWitcherAccountControllerProvider.overrideWith(() => notifier),
       ],
       child: MaterialApp(
-        locale: const Locale('ar'),
+        locale: locale,
         localizationsDelegates: AppLocalizations.localizationsDelegates,
         supportedLocales: AppLocalizations.supportedLocales,
         home: Builder(
@@ -128,6 +132,19 @@ Finder _submit(bool password) => find.ancestor(
 );
 
 void main() {
+  testWidgets('English email validation stays on the form', (t) async {
+    final account = await _open(t, locale: const Locale('en'));
+    final email = _field('New email address');
+    expect(t.widget<TextField>(email).textDirection, TextDirection.ltr);
+    await t.enterText(email, 'not-an-address');
+    await t.enterText(_field('Current password'), 'dummy-current');
+    await t.tap(find.text('Send verification link'));
+    await t.pumpAndSettle();
+    expect(find.text('Enter a valid email address.'), findsOneWidget);
+    expect(account.mailRequests, isEmpty);
+    expect(t.takeException(), isNull);
+  });
+
   testWidgets(
     '1100 the Arabic email editor keeps address character order and disables substitutions',
     (t) async {

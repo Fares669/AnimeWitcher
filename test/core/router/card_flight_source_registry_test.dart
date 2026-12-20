@@ -126,7 +126,13 @@ void main() {
     expect(fixture.render(t), same(originalBox));
     expect(originalBox.attached, isTrue);
     await fixture.back(t);
-    expect(_clipNow(t), isNull);
+    final clip = _clipNow(t)!.outerRect;
+    final viewport = t.getSize(_clip);
+    expect(
+      (clip.center - viewport.center(Offset.zero)).distance,
+      lessThan(.001),
+    );
+    expect(clip.width, inExclusiveRange(0, viewport.width));
     expect(_lift, findsNothing);
     expect(originalBox.opacity, 1);
     await t.pumpAndSettle();
@@ -142,18 +148,19 @@ void main() {
     final box = fixture.render(t);
     await fixture.enter(t);
     await fixture.back(t);
-    final clip = _clipNow(t);
-    expect(clip, isNotNull);
+    final clip = _clipNow(t)!;
     fixture.current.value = null;
     await t.pump();
+    expect(_clipNow(t), clip);
     await t.pump(const Duration(milliseconds: 8));
     expect(box.attached, isFalse);
-    expect(_clipNow(t), clip);
+    final redirect = _clipNow(t)!;
+    expect(redirect.width, lessThan(clip.width));
     fixture.current.value = 'original';
     await t.pump(const Duration(milliseconds: 24));
     expect(fixture.render(t), isNot(same(box)));
     expect(fixture.render(t).opacity, 1);
-    expect(_clipNow(t), clip);
+    expect(_clipNow(t)!.width, lessThan(redirect.width));
     expect(_lift, findsNothing);
     await t.pumpAndSettle();
     expect(fixture.checks, 1, reason: 'never resolve again on a Back tick');

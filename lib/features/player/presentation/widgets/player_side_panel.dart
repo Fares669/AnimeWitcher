@@ -1,6 +1,9 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+
+import '../../../../core/utils/media_display_labels.dart';
+
 import 'package:flutter/rendering.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 
@@ -18,6 +21,7 @@ import '../../../../core/storage/episode_watch_repository.dart';
 import '../../../../core/account/account_providers.dart';
 import '../../../../core/services/download_v2/download_v2_models.dart';
 import '../../../../core/services/notification_service.dart';
+import '../../../../core/utils/localized_text.dart';
 import '../../../../core/utils/download_progress_data.dart'
     show DownloadProgressData, visibleDownloadFraction;
 import '../../../library/presentation/download_delete_confirmation.dart';
@@ -67,14 +71,21 @@ DownloadItem? _activeEpisodeDownload(
   });
 }
 
-String _playerEpisodeDownloadTitle(MultimediaItem item, Episode episode) =>
-    formatEpisodeLabel(
-      episode: episode.episode,
-      title: episode.name,
-      isFinal: episode.isFinal,
-      serverName: episode.serverName,
-      whenEmpty: () => item.title,
-    );
+String _playerEpisodeDownloadTitle(
+  BuildContext context,
+  MultimediaItem item,
+  Episode episode,
+) {
+  final label = localizedEpisodeLabel(
+    context,
+    episode: episode.episode,
+    title: episode.name,
+    aniZipEnglishTitle: episode.aniZipEnglishTitle,
+    isFinal: episode.isFinal,
+    serverName: episode.serverName,
+  );
+  return label.isEmpty ? item.title : label.full;
+}
 
 void _showPendingEpisodeDownloadProgress(
   BuildContext context,
@@ -146,7 +157,7 @@ void _showPendingEpisodeDownloadProgress(
             }),
           ],
           child: DownloadProgressDialog(
-            title: _playerEpisodeDownloadTitle(parentItem, episode),
+            title: _playerEpisodeDownloadTitle(context, parentItem, episode),
             trackingUrl: logicalId,
           ),
         );
@@ -325,6 +336,42 @@ class _PanelSurface extends StatelessWidget {
 
   const _PanelSurface({required this.child});
 
+  // Reuse the two immutable edge passes, in hairline-then-wash paint order.
+  static final _hairlineEdge = _rightEdge(.5, .12, const [0, .15, .85, 1]);
+  static final _softEdge = _rightEdge(1.5, .04, const [0, .20, .80, 1]);
+
+  static Widget _rightEdge(double width, double alpha, List<double> stops) {
+    final fade = LinearGradient(
+      begin: Alignment.topCenter,
+      end: Alignment.bottomCenter,
+      colors: const [
+        Colors.transparent,
+        Colors.white,
+        Colors.white,
+        Colors.transparent,
+      ],
+      stops: stops,
+    );
+    return Positioned.fill(
+      child: IgnorePointer(
+        child: ShaderMask(
+          shaderCallback: fade.createShader,
+          blendMode: BlendMode.dstIn,
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              border: Border(
+                right: BorderSide(
+                  color: Colors.white.withValues(alpha: alpha),
+                  width: width,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return DecoratedBox(
@@ -383,66 +430,8 @@ class _PanelSurface extends StatelessWidget {
               ),
             ),
           ),
-          Positioned.fill(
-            child: IgnorePointer(
-              child: ShaderMask(
-                shaderCallback: (rect) {
-                  return const LinearGradient(
-                    begin: Alignment.topCenter,
-                    end: Alignment.bottomCenter,
-                    colors: [
-                      Colors.transparent,
-                      Colors.white,
-                      Colors.white,
-                      Colors.transparent,
-                    ],
-                    stops: [0.0, 0.15, 0.85, 1.0],
-                  ).createShader(rect);
-                },
-                blendMode: BlendMode.dstIn,
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    border: Border(
-                      right: BorderSide(
-                        color: Colors.white.withValues(alpha: 0.12),
-                        width: 0.5,
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ),
-          Positioned.fill(
-            child: IgnorePointer(
-              child: ShaderMask(
-                shaderCallback: (rect) {
-                  return const LinearGradient(
-                    begin: Alignment.topCenter,
-                    end: Alignment.bottomCenter,
-                    colors: [
-                      Colors.transparent,
-                      Colors.white,
-                      Colors.white,
-                      Colors.transparent,
-                    ],
-                    stops: [0.0, 0.20, 0.80, 1.0],
-                  ).createShader(rect);
-                },
-                blendMode: BlendMode.dstIn,
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    border: Border(
-                      right: BorderSide(
-                        color: Colors.white.withValues(alpha: 0.04),
-                        width: 1.5,
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ),
+          _hairlineEdge,
+          _softEdge,
           Positioned.fill(child: child),
         ],
       ),
@@ -455,11 +444,13 @@ class PlayerEpisodesPanel extends ConsumerStatefulWidget {
   final bool isTv;
   final bool isVisible;
   final VoidCallback onClose;
+  final Future<void> Function(Episode)? onChooseStartupEpisode;
 
   const PlayerEpisodesPanel({
     super.key,
     required this.item,
     required this.onClose,
+    this.onChooseStartupEpisode,
     this.isTv = false,
     this.isVisible = true,
   });
@@ -654,6 +645,14 @@ class _PlayerEpisodesPanelState extends ConsumerState<PlayerEpisodesPanel> {
     }
 
     try {
+      // An Episode page explicitly allows replacing a still-loading episode.
+      // The ordinary ready drawer retains its existing source chooser.
+      final chooseStartupEpisode = widget.onChooseStartupEpisode;
+      if (chooseStartupEpisode != null) {
+        final current = currentChoice();
+        if (current != null) await chooseStartupEpisode(current);
+        return;
+      }
       final selected = await ref
           .read(playbackLauncherProvider)
           .chooseSourceForItem(context, item, episode.url, episode: episode);
@@ -797,7 +796,11 @@ class _PlayerEpisodesPanelState extends ConsumerState<PlayerEpisodesPanel> {
                           ),
                           onPressed: () =>
                               _jumpToCurrent(anchorIndex, currentUrl),
-                          tooltip: 'انتقل إلى الحلقة الحالية',
+                          tooltip: appText(
+                            context,
+                            english: 'Jump to current episode',
+                            arabic: 'انتقل إلى الحلقة الحالية',
+                          ),
                           icon: const Icon(Icons.my_location_rounded),
                           color: HotstarPlayerStyle.secondaryText,
                         ),
@@ -919,7 +922,11 @@ class _EpisodeRowState extends ConsumerState<_EpisodeRow> {
           .checkFile(widget.parentItem, episode: widget.episode);
     } catch (error) {
       if (mounted) {
-        showDownloadActionError(ref.read(notificationServiceProvider), error);
+        showDownloadActionError(
+          context,
+          ref.read(notificationServiceProvider),
+          error,
+        );
       }
     } finally {
       _deletingDownload = false;
@@ -938,7 +945,11 @@ class _EpisodeRowState extends ConsumerState<_EpisodeRow> {
     if (isDownloaded && !isDownloading) {
       return EpisodeActionChip(
         size: targetSize,
-        tooltip: 'حذف الحلقة',
+        tooltip: appText(
+          context,
+          english: 'Delete episode',
+          arabic: 'حذف الحلقة',
+        ),
         icon: Icons.delete_outline_rounded,
         color: Theme.of(context).colorScheme.error,
         onPressed: onPressed,
@@ -996,7 +1007,11 @@ class _EpisodeRowState extends ConsumerState<_EpisodeRow> {
 
     return EpisodeActionChip(
       size: targetSize,
-      tooltip: 'تنزيل الحلقة',
+      tooltip: appText(
+        context,
+        english: 'Download episode',
+        arabic: 'تنزيل الحلقة',
+      ),
       icon: Icons.save_alt_rounded,
       color: HotstarPlayerStyle.secondaryText,
       onPressed: onPressed,
@@ -1096,7 +1111,7 @@ class _EpisodeRowState extends ConsumerState<_EpisodeRow> {
         } else if (selectedProgress != null) {
           DownloadProgressDialog.show(
             context,
-            _playerEpisodeDownloadTitle(widget.parentItem, ep),
+            _playerEpisodeDownloadTitle(context, widget.parentItem, ep),
             ep.url,
           );
         }
@@ -1117,13 +1132,19 @@ class _EpisodeRowState extends ConsumerState<_EpisodeRow> {
     final accent = Theme.of(context).colorScheme.primary;
 
     const rowDirection = TextDirection.rtl;
-    final label = resolveEpisodeLabel(
+    final label = localizedEpisodeLabel(
+      context,
       episode: ep.episode,
       title: ep.name,
+      aniZipEnglishTitle: ep.aniZipEnglishTitle,
       serverName: ep.serverName,
       isFinal: ep.isFinal,
     );
     final title = label.secondary;
+    // Classification must use the source's label, not its translated text.
+    final standaloneLabel = isStandaloneEpisodeLabel(
+      ep.serverName.trim().isNotEmpty ? ep.serverName : ep.name,
+    );
     final thumbnail = _EpisodeThumbnail(
       posterUrl: ep.posterUrl,
       isCurrent: widget.isCurrent,
@@ -1159,8 +1180,7 @@ class _EpisodeRowState extends ConsumerState<_EpisodeRow> {
                 ),
               ),
             if (ep.isFiller) const _FillerBadge(),
-            if (ep.dubStatus != DubStatus.none &&
-                !isStandaloneEpisodeLabel(label.primary))
+            if (ep.dubStatus != DubStatus.none && !standaloneLabel)
               _DubBadge(dubStatus: ep.dubStatus, isCurrent: widget.isCurrent),
           ],
         ),
@@ -1281,9 +1301,9 @@ class _FillerBadge extends StatelessWidget {
         color: const Color(0xFFD32F2F),
         borderRadius: BorderRadius.circular(4),
       ),
-      child: const Text(
-        'فلر',
-        style: TextStyle(
+      child: Text(
+        appText(context, english: 'Filler', arabic: 'فلر'),
+        style: const TextStyle(
           color: Colors.white,
           fontSize: 9,
           fontWeight: FontWeight.w800,

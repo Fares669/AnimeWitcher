@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:animewitcher/core/utils/localized_text.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/account/anime3rb_account_models.dart';
@@ -16,7 +17,10 @@ import '../../../shared/widgets/animated_sort_menu_button.dart';
 import '../../../shared/widgets/app_page_header.dart';
 import '../../../shared/widgets/apple_liquid_glass.dart';
 import 'widgets/animewitcher_comment_sort_control.dart';
+import 'widgets/comment_empty_body.dart';
+import 'widgets/comment_initial_load_error.dart';
 import 'widgets/comment_list_skeleton.dart';
+import 'widgets/comment_composer_layout.dart';
 import '../../../shared/widgets/loading_indicator.dart';
 import '../../../shared/widgets/mouse_drag_refresh_indicator.dart';
 import '../../home/presentation/widgets/home_section_header.dart';
@@ -139,7 +143,13 @@ class _Anime3rbCommentsScreenState
     } catch (error) {
       if (!mounted) return;
       setState(() => _loadingMore = false);
-      ref.read(notificationServiceProvider).showError(error.toString());
+      ref
+          .read(notificationServiceProvider)
+          .showError(
+            appUsesEnglish(context)
+                ? 'Could not complete the comment action. Try again.'
+                : error.toString(),
+          );
     }
   }
 
@@ -199,11 +209,25 @@ class _Anime3rbCommentsScreenState
         if (_totalCount != null) _totalCount = _totalCount! + 1;
         _publishing = false;
       });
-      ref.read(notificationServiceProvider).showSuccess('تم نشر التعليق.');
+      ref
+          .read(notificationServiceProvider)
+          .showSuccess(
+            appText(
+              context,
+              english: 'Comment posted.',
+              arabic: 'تم نشر التعليق.',
+            ),
+          );
     } catch (error) {
       if (!mounted) return;
       setState(() => _publishing = false);
-      ref.read(notificationServiceProvider).showError(error.toString());
+      ref
+          .read(notificationServiceProvider)
+          .showError(
+            appUsesEnglish(context)
+                ? 'Could not complete the comment action. Try again.'
+                : error.toString(),
+          );
     }
   }
 
@@ -213,7 +237,13 @@ class _Anime3rbCommentsScreenState
     if (!account.isSignedIn) {
       ref
           .read(notificationServiceProvider)
-          .showInfo('سجّل الدخول إلى Anime3rb للتصويت على التعليقات.');
+          .showInfo(
+            appText(
+              context,
+              english: 'Sign in to Anime3rb to vote on comments.',
+              arabic: 'سجّل الدخول إلى Anime3rb للتصويت على التعليقات.',
+            ),
+          );
       return;
     }
     setState(() => _pendingVotes.add(comment.uuid));
@@ -227,7 +257,13 @@ class _Anime3rbCommentsScreenState
       });
     } catch (error) {
       if (!mounted) return;
-      ref.read(notificationServiceProvider).showError(error.toString());
+      ref
+          .read(notificationServiceProvider)
+          .showError(
+            appUsesEnglish(context)
+                ? 'Could not complete the comment action. Try again.'
+                : error.toString(),
+          );
     } finally {
       if (mounted) setState(() => _pendingVotes.remove(comment.uuid));
     }
@@ -293,7 +329,13 @@ class _Anime3rbCommentsScreenState
       });
     } catch (error) {
       if (!mounted) return;
-      ref.read(notificationServiceProvider).showError(error.toString());
+      ref
+          .read(notificationServiceProvider)
+          .showError(
+            appUsesEnglish(context)
+                ? 'Could not complete the comment action. Try again.'
+                : error.toString(),
+          );
     } finally {
       if (mounted) setState(() => _loadingReplies.remove(uuid));
     }
@@ -304,7 +346,13 @@ class _Anime3rbCommentsScreenState
     if (!account.isSignedIn) {
       ref
           .read(notificationServiceProvider)
-          .showInfo('سجّل الدخول إلى Anime3rb لإضافة رد.');
+          .showInfo(
+            appText(
+              context,
+              english: 'Sign in to Anime3rb to reply.',
+              arabic: 'سجّل الدخول إلى Anime3rb لإضافة رد.',
+            ),
+          );
       return;
     }
     final controller = TextEditingController();
@@ -313,21 +361,31 @@ class _Anime3rbCommentsScreenState
       context: context,
       builder: (dialogContext) => StatefulBuilder(
         builder: (dialogContext, setDialogState) => AlertDialog(
-          title: Text('رد على ${parent.author.name}'),
+          title: Text(
+            appText(
+              context,
+              english: 'Reply to ${parent.author.name}',
+              arabic: 'رد على ${parent.author.name}',
+            ),
+          ),
           content: TextField(
             controller: controller,
             enabled: !busy,
             maxLines: 4,
             autofocus: true,
-            decoration: const InputDecoration(
-              hintText: 'اكتب ردك هنا...',
+            decoration: InputDecoration(
+              hintText: appText(
+                context,
+                english: 'Write your reply…',
+                arabic: 'اكتب ردك هنا...',
+              ),
               border: OutlineInputBorder(),
             ),
           ),
           actions: [
             TextButton(
               onPressed: busy ? null : () => Navigator.of(dialogContext).pop(),
-              child: const Text('إلغاء'),
+              child: Text(appText(context, english: 'Cancel', arabic: 'إلغاء')),
             ),
             FilledButton(
               onPressed: busy
@@ -351,7 +409,11 @@ class _Anime3rbCommentsScreenState
                         setDialogState(() => busy = false);
                         ref
                             .read(notificationServiceProvider)
-                            .showError(error.toString());
+                            .showError(
+                              appUsesEnglish(context)
+                                  ? 'Could not complete the comment action. Try again.'
+                                  : error.toString(),
+                            );
                       }
                     },
               child: busy
@@ -359,7 +421,7 @@ class _Anime3rbCommentsScreenState
                       dimension: 18,
                       child: CircularProgressIndicator(strokeWidth: 2),
                     )
-                  : const Text('إرسال'),
+                  : Text(appText(context, english: 'Send', arabic: 'إرسال')),
             ),
           ],
         ),
@@ -386,7 +448,9 @@ class _Anime3rbCommentsScreenState
       context: context,
       builder: (dialogContext) => StatefulBuilder(
         builder: (dialogContext, setDialogState) => AlertDialog(
-          title: const Text('تعديل التعليق'),
+          title: Text(
+            appText(context, english: 'Edit comment', arabic: 'تعديل التعليق'),
+          ),
           content: TextField(
             controller: controller,
             enabled: !busy,
@@ -397,7 +461,7 @@ class _Anime3rbCommentsScreenState
           actions: [
             TextButton(
               onPressed: busy ? null : () => Navigator.of(dialogContext).pop(),
-              child: const Text('إلغاء'),
+              child: Text(appText(context, english: 'Cancel', arabic: 'إلغاء')),
             ),
             FilledButton(
               onPressed: busy
@@ -421,10 +485,14 @@ class _Anime3rbCommentsScreenState
                         setDialogState(() => busy = false);
                         ref
                             .read(notificationServiceProvider)
-                            .showError(error.toString());
+                            .showError(
+                              appUsesEnglish(context)
+                                  ? 'Could not complete the comment action. Try again.'
+                                  : error.toString(),
+                            );
                       }
                     },
-              child: const Text('حفظ'),
+              child: Text(appText(context, english: 'Save', arabic: 'حفظ')),
             ),
           ],
         ),
@@ -439,16 +507,24 @@ class _Anime3rbCommentsScreenState
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
-        title: const Text('حذف التعليق'),
-        content: const Text('لا يمكن التراجع عن حذف التعليق.'),
+        title: Text(
+          appText(context, english: 'Delete comment', arabic: 'حذف التعليق'),
+        ),
+        content: Text(
+          appText(
+            context,
+            english: 'This cannot be undone.',
+            arabic: 'لا يمكن التراجع عن حذف التعليق.',
+          ),
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(dialogContext).pop(false),
-            child: const Text('إلغاء'),
+            child: Text(appText(context, english: 'Cancel', arabic: 'إلغاء')),
           ),
           FilledButton(
             onPressed: () => Navigator.of(dialogContext).pop(true),
-            child: const Text('حذف'),
+            child: Text(appText(context, english: 'Delete', arabic: 'حذف')),
           ),
         ],
       ),
@@ -460,10 +536,24 @@ class _Anime3rbCommentsScreenState
           .deleteComment(widget.target, commentUuid: comment.uuid);
       if (!mounted) return;
       setState(() => _removeCommentFromTree(comment));
-      ref.read(notificationServiceProvider).showSuccess('تم حذف التعليق.');
+      ref
+          .read(notificationServiceProvider)
+          .showSuccess(
+            appText(
+              context,
+              english: 'Comment deleted.',
+              arabic: 'تم حذف التعليق.',
+            ),
+          );
     } catch (error) {
       if (!mounted) return;
-      ref.read(notificationServiceProvider).showError(error.toString());
+      ref
+          .read(notificationServiceProvider)
+          .showError(
+            appUsesEnglish(context)
+                ? 'Could not complete the comment action. Try again.'
+                : error.toString(),
+          );
     }
   }
 
@@ -483,7 +573,13 @@ class _Anime3rbCommentsScreenState
     for (final s in Anime3rbCommentSort.values)
       AppleNativeMenuItem(
         value: s.name,
-        label: s.label,
+        label: !appUsesEnglish(context)
+            ? s.label
+            : switch (s) {
+                Anime3rbCommentSort.popular => 'Most liked',
+                Anime3rbCommentSort.latest => 'Newest',
+                Anime3rbCommentSort.oldest => 'Oldest',
+              },
         systemImage: _sortSystemImage(s),
         icon: _sortFallbackIcon(s),
       ),
@@ -526,7 +622,11 @@ class _Anime3rbCommentsScreenState
             trailingButtons: [
               AppleLiquidGlassToolbarButton(
                 width: AnimeWitcherCommentSortControl.size,
-                tooltip: 'ترتيب التعليقات',
+                tooltip: appText(
+                  context,
+                  english: 'Sort comments',
+                  arabic: 'ترتيب التعليقات',
+                ),
                 icon: _sortFallbackIcon(_sort),
                 systemImage: _sortSystemImage(_sort),
                 title: null,
@@ -546,7 +646,7 @@ class _Anime3rbCommentsScreenState
     return Scaffold(
       extendBodyBehindAppBar: true,
       appBar: AppPageAppBar(
-        title: 'التعليقات',
+        title: appText(context, english: 'Comments', arabic: 'التعليقات'),
         onBack: () => Navigator.of(context).pop(),
         actions: appleUsesPersistentLiquidGlassHeader
             ? const <Widget>[]
@@ -557,7 +657,11 @@ class _Anime3rbCommentsScreenState
                     width: AnimeWitcherCommentSortControl.width,
                     height: AnimeWitcherCommentSortControl.size,
                     child: AnimatedSortMenuButton(
-                      tooltip: 'ترتيب التعليقات',
+                      tooltip: appText(
+                        context,
+                        english: 'Sort comments',
+                        arabic: 'ترتيب التعليقات',
+                      ),
                       selectedValue: _sort.name,
                       items: _sortMenuItems(),
                       onSelected: _applySortByName,
@@ -597,46 +701,25 @@ class _Anime3rbCommentsScreenState
       return CommentListSkeleton(topInset: topInset, showDownvote: true);
     }
     if (_error != null && _comments.isEmpty) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Icon(Icons.cloud_off_rounded, size: 40),
-              const SizedBox(height: 10),
-              const Text('تعذر تحميل التعليقات.', textAlign: TextAlign.center),
-              const SizedBox(height: 10),
-              FilledButton.tonalIcon(
-                onPressed: _loadInitial,
-                icon: const Icon(Icons.refresh_rounded),
-                label: const Text('إعادة المحاولة'),
-              ),
-            ],
-          ),
+      return CommentInitialLoadError(
+        message: appText(
+          context,
+          english: 'Could not load comments.',
+          arabic: 'تعذر تحميل التعليقات.',
         ),
+        onRetry: _loadInitial,
       );
     }
     if (_comments.isEmpty) {
-      return MouseDragRefreshIndicator(
-        onRefresh: _loadInitial,
-        child: ListView(
-          physics: const AlwaysScrollableScrollPhysics(),
-          padding: EdgeInsets.only(top: topInset),
-          children: [
-            SizedBox(height: MediaQuery.sizeOf(context).height * 0.25),
-            Padding(
-              padding: const EdgeInsets.all(24),
-              child: Text(
-                'لا توجد تعليقات منشورة بعد.',
-                textAlign: TextAlign.center,
-                style: Theme.of(context).textTheme.bodyLarge?.copyWith(
-                  color: Theme.of(context).colorScheme.onSurfaceVariant,
-                ),
-              ),
-            ),
-          ],
+      return buildCommentEmptyBody(
+        context,
+        topInset: topInset,
+        message: appText(
+          context,
+          english: 'No published comments yet.',
+          arabic: 'لا توجد تعليقات منشورة بعد.',
         ),
+        onRefresh: _loadInitial,
       );
     }
 
@@ -668,120 +751,107 @@ class _Anime3rbCommentsScreenState
   Widget _buildComposer(BuildContext context, bool signedIn) {
     final colors = Theme.of(context).colorScheme;
     if (_isTopicClosed) {
-      return SafeArea(
-        top: false,
-        child: Container(
-          decoration: BoxDecoration(
-            color: colors.surface,
-            border: Border(
-              top: BorderSide(color: Theme.of(context).dividerColor),
+      return buildCommentComposerFrame(
+        context,
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 14),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(
+              Icons.comments_disabled_outlined,
+              size: 18,
+              color: colors.onSurfaceVariant,
             ),
-          ),
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 14),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Icon(
-                Icons.comments_disabled_outlined,
-                size: 18,
-                color: colors.onSurfaceVariant,
+            const SizedBox(width: 8),
+            Text(
+              appText(
+                context,
+                english: 'Comments are turned off for this item.',
+                arabic: 'تم إيقاف التعليقات على هذا المحتوى.',
               ),
-              const SizedBox(width: 8),
-              Text(
-                'تم إيقاف التعليقات على هذا المحتوى.',
-                style: Theme.of(context).textTheme.bodyMedium
-                    ?.copyWith(color: colors.onSurfaceVariant),
-              ),
-            ],
-          ),
+              style: Theme.of(context).textTheme.bodyMedium
+                  ?.copyWith(color: colors.onSurfaceVariant),
+            ),
+          ],
         ),
       );
     }
-    return SafeArea(
-      top: false,
-      child: Container(
-        decoration: BoxDecoration(
-          color: colors.surface,
-          border: Border(
-            top: BorderSide(color: Theme.of(context).dividerColor),
-          ),
-        ),
-        padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
-        child: signedIn
-            ? Row(
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: [
-                  Expanded(
-                    child: TextField(
-                      controller: _composerController,
-                      enabled: !_publishing,
-                      minLines: 1,
-                      maxLines: 4,
-                      textDirection: TextDirection.rtl,
-                      decoration: InputDecoration(
-                        hintText: 'اكتب تعليقًا...',
-                        filled: true,
-                        fillColor: colors.surfaceContainerLow,
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(20),
-                          borderSide: BorderSide.none,
-                        ),
-                        enabledBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(20),
-                          borderSide: BorderSide.none,
-                        ),
-                        focusedBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(20),
-                          borderSide: BorderSide(
-                            color: colors.primary,
-                            width: 1.5,
-                          ),
-                        ),
-                      ),
+    return buildCommentComposerFrame(
+      context,
+      child: signedIn
+          ? buildCommentComposerEditor(
+              field: TextField(
+                controller: _composerController,
+                enabled: !_publishing,
+                minLines: 1,
+                maxLines: 4,
+                textDirection: TextDirection.rtl,
+                decoration: InputDecoration(
+                  hintText: appText(
+                    context,
+                    english: 'Write a comment…',
+                    arabic: 'اكتب تعليقًا...',
+                  ),
+                  filled: true,
+                  fillColor: colors.surfaceContainerLow,
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(20),
+                    borderSide: BorderSide.none,
+                  ),
+                  enabledBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(20),
+                    borderSide: BorderSide.none,
+                  ),
+                  focusedBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(20),
+                    borderSide: BorderSide(
+                      color: colors.primary,
+                      width: 1.5,
                     ),
                   ),
-                  const SizedBox(width: 6),
-                  IconButton.filled(
-                    tooltip: 'نشر',
-                    onPressed: _publishing ? null : _publishComment,
-                    icon: _publishing
-                        ? const SizedBox(
-                            width: 18,
-                            height: 18,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : const Icon(Icons.send_rounded),
-                  ),
-                ],
-              )
-            : Padding(
-                padding: const EdgeInsets.symmetric(vertical: 4),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    Icon(
-                      Icons.lock_outline_rounded,
-                      size: 18,
-                      color: colors.onSurfaceVariant,
-                    ),
-                    const SizedBox(width: 8),
-                    Flexible(
-                      child: Text(
-                        'سجّل الدخول إلى Anime3rb لإضافة تعليق.',
-                        textAlign: TextAlign.center,
-                        style: Theme.of(context).textTheme.bodyMedium
-                            ?.copyWith(color: colors.onSurfaceVariant),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    TextButton(
-                      onPressed: _openSignIn,
-                      child: const Text('تسجيل الدخول'),
-                    ),
-                  ],
                 ),
               ),
-      ),
+              sendTooltip: appText(context, english: 'Post', arabic: 'نشر'),
+              onSend: _publishComment,
+              publishing: _publishing,
+            )
+          : Padding(
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(
+                    Icons.lock_outline_rounded,
+                    size: 18,
+                    color: colors.onSurfaceVariant,
+                  ),
+                  const SizedBox(width: 8),
+                  Flexible(
+                    child: Text(
+                      appText(
+                        context,
+                        english: 'Sign in to Anime3rb to leave a comment.',
+                        arabic: 'سجّل الدخول إلى Anime3rb لإضافة تعليق.',
+                      ),
+                      textAlign: TextAlign.center,
+                      style: Theme.of(context).textTheme.bodyMedium
+                          ?.copyWith(color: colors.onSurfaceVariant),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  TextButton(
+                    onPressed: _openSignIn,
+                    child: Text(
+                      appText(
+                        context,
+                        english: 'Sign in',
+                        arabic: 'تسجيل الدخول',
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
     );
   }
 
@@ -866,7 +936,7 @@ class _Anime3rbCommentsScreenState
                         if (comment.createdAt != null) ...[
                           const SizedBox(height: 2),
                           Text(
-                            '${formatArabicRelativeTime(comment.createdAt!)}${comment.isEdited ? ' · معدّل' : ''}',
+                            '${formatRelativeTime(comment.createdAt!, english: appUsesEnglish(context))}${comment.isEdited ? appText(context, english: ' · Edited', arabic: ' · معدّل') : ''}',
                             style: theme.textTheme.bodySmall?.copyWith(
                               color: colors.onSurfaceVariant,
                             ),
@@ -877,16 +947,30 @@ class _Anime3rbCommentsScreenState
                   ),
                   if (isMine && !comment.isDeleted)
                     PopupMenuButton<String>(
-                      tooltip: 'إدارة التعليق',
+                      tooltip: appText(
+                        context,
+                        english: 'Manage comment',
+                        arabic: 'إدارة التعليق',
+                      ),
                       onSelected: (action) {
                         if (action == 'edit') unawaited(_editComment(comment));
                         if (action == 'delete') {
                           unawaited(_deleteComment(comment));
                         }
                       },
-                      itemBuilder: (_) => const [
-                        PopupMenuItem(value: 'edit', child: Text('تعديل')),
-                        PopupMenuItem(value: 'delete', child: Text('حذف')),
+                      itemBuilder: (_) => [
+                        PopupMenuItem(
+                          value: 'edit',
+                          child: Text(
+                            appText(context, english: 'Edit', arabic: 'تعديل'),
+                          ),
+                        ),
+                        PopupMenuItem(
+                          value: 'delete',
+                          child: Text(
+                            appText(context, english: 'Delete', arabic: 'حذف'),
+                          ),
+                        ),
                       ],
                     ),
                 ],
@@ -914,7 +998,7 @@ class _Anime3rbCommentsScreenState
                     count: comment.upvotesCount,
                     active: comment.userVote == 1,
                     busy: voteBusy,
-                    tooltip: 'إعجاب',
+                    tooltip: appText(context, english: 'Like', arabic: 'إعجاب'),
                     onTap: () => _toggleVote(comment, 1),
                   ),
                   const SizedBox(width: 8),
@@ -925,7 +1009,11 @@ class _Anime3rbCommentsScreenState
                     count: comment.downvotesCount,
                     active: comment.userVote == -1,
                     busy: voteBusy,
-                    tooltip: 'لم يعجبني',
+                    tooltip: appText(
+                      context,
+                      english: 'Dislike',
+                      arabic: 'لم يعجبني',
+                    ),
                     onTap: () => _toggleVote(comment, -1),
                   ),
                   if (!isReply) ...[
@@ -934,7 +1022,17 @@ class _Anime3rbCommentsScreenState
                       icon: Icons.chat_bubble_outline_rounded,
                       count: comment.repliesCount,
                       active: expanded,
-                      tooltip: expanded ? 'إخفاء الردود' : 'الردود',
+                      tooltip: expanded
+                          ? appText(
+                              context,
+                              english: 'Hide replies',
+                              arabic: 'إخفاء الردود',
+                            )
+                          : appText(
+                              context,
+                              english: 'Replies',
+                              arabic: 'الردود',
+                            ),
                       onTap: () {
                         if (comment.repliesCount > 0) {
                           unawaited(_toggleReplies(comment));
@@ -946,7 +1044,11 @@ class _Anime3rbCommentsScreenState
                     if (!comment.isDeleted && comment.repliesCount > 0) ...[
                       const SizedBox(width: 6),
                       Tooltip(
-                        message: 'إضافة رد',
+                        message: appText(
+                          context,
+                          english: 'Add reply',
+                          arabic: 'إضافة رد',
+                        ),
                         child: InkWell(
                           onTap: () => _replyTo(comment),
                           borderRadius: BorderRadius.circular(20),
@@ -995,7 +1097,13 @@ class _Anime3rbCommentsScreenState
                       onPressed: loadingReplies
                           ? null
                           : () => _loadReplies(comment),
-                      child: const Text('عرض المزيد من الردود'),
+                      child: Text(
+                        appText(
+                          context,
+                          english: 'Show more replies',
+                          arabic: 'عرض المزيد من الردود',
+                        ),
+                      ),
                     ),
                   ),
               ],
@@ -1138,7 +1246,13 @@ class _Anime3rbDetailsCommentsPreviewState
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         HomeSectionHeader(
-          title: _total != null ? 'التعليقات ($_total)' : 'التعليقات',
+          title: _total != null
+              ? appText(
+                  context,
+                  english: 'Comments ($_total)',
+                  arabic: 'التعليقات ($_total)',
+                )
+              : appText(context, english: 'Comments', arabic: 'التعليقات'),
           action: HomeViewAllButton(
             onTap: () => Navigator.of(context).push(
               MaterialPageRoute<void>(
@@ -1159,10 +1273,22 @@ class _Anime3rbDetailsCommentsPreviewState
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Text('تعذر تحميل التعليقات'),
+                Text(
+                  appText(
+                    context,
+                    english: 'Could not load comments.',
+                    arabic: 'تعذر تحميل التعليقات',
+                  ),
+                ),
                 TextButton(
                   onPressed: _load,
-                  child: const Text('إعادة المحاولة'),
+                  child: Text(
+                    appText(
+                      context,
+                      english: 'Try again',
+                      arabic: 'إعادة المحاولة',
+                    ),
+                  ),
                 ),
               ],
             ),
@@ -1177,7 +1303,13 @@ class _Anime3rbDetailsCommentsPreviewState
                 ),
               ),
               icon: const Icon(Icons.chat_bubble_outline_rounded),
-              label: const Text('لا توجد تعليقات بعد · أضف أول تعليق'),
+              label: Text(
+                appText(
+                  context,
+                  english: 'No comments yet · Add the first comment',
+                  arabic: 'لا توجد تعليقات بعد · أضف أول تعليق',
+                ),
+              ),
             ),
           )
         else
@@ -1218,7 +1350,10 @@ class _Anime3rbDetailsCommentsPreviewState
                             final date = time == null
                                 ? null
                                 : Text(
-                                    formatArabicRelativeTime(time),
+                                    formatRelativeTime(
+                                      time,
+                                      english: appUsesEnglish(context),
+                                    ),
                                     style: Theme.of(context)
                                         .textTheme
                                         .bodySmall,

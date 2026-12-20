@@ -13,12 +13,18 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/account/account_providers.dart';
 import '../../core/navigation/taskbar_destination.dart';
 import '../../core/utils/account_profile_cover.dart';
+import '../../core/utils/localized_text.dart';
 import '../../l10n/generated/app_localizations.dart';
 import 'account_avatar_button.dart';
 import 'account_notifications_button.dart';
 
 const double _sideMenuMaxWidth = 320;
+const double _sideMenuLabelBaseSize = 14;
+const double _sideMenuLargeLabelSize = 20;
 const _sideMenuAccountInset = EdgeInsets.fromLTRB(8, 8, 12, 8);
+
+double _scaledSideMenuLabelSize(BuildContext context) =>
+    MediaQuery.textScalerOf(context).scale(_sideMenuLabelBaseSize);
 
 /// A cover photo keeps its fetch and error behavior, but only decodes the
 /// physical pixels needed for the drawer. The drawer's closed/Offstage state
@@ -242,7 +248,7 @@ class AppSideMenuButton extends StatelessWidget {
     return Padding(
       padding: padding,
       child: Tooltip(
-        message: 'القائمة',
+        message: appText(context, english: 'Menu', arabic: 'القائمة'),
         child: slide == null
             ? button
             : _SlidingMenuPaint(slide: slide, child: button),
@@ -305,9 +311,21 @@ class AppSideMenuShell extends StatefulWidget {
 
   final bool showPageMenuButtons;
 
-  /// The menu's width: most of a phone, never more than a comfortable column.
-  static double menuWidthFor(double screenWidth) =>
-      math.min(screenWidth * 0.8, _sideMenuMaxWidth);
+  /// The menu keeps its normal column, with more room for enlarged labels.
+  static double menuWidthFor(
+    double screenWidth, {
+    double scaledLabelSize = _sideMenuLabelBaseSize,
+  }) {
+    final ordinaryLimit = screenWidth * 0.8;
+    if (scaledLabelSize < _sideMenuLargeLabelSize) {
+      return math.min(ordinaryLimit, _sideMenuMaxWidth);
+    }
+    final labelGrowth = (scaledLabelSize - _sideMenuLabelBaseSize).clamp(0, 28);
+    return math.min(
+      math.max(ordinaryLimit, screenWidth - kMinInteractiveDimension),
+      _sideMenuMaxWidth + labelGrowth * 6,
+    );
+  }
 
   @override
   State<AppSideMenuShell> createState() => _AppSideMenuShellState();
@@ -433,9 +451,13 @@ class _AppSideMenuShellState extends State<AppSideMenuShell>
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
+    final scaledLabelSize = _scaledSideMenuLabelSize(context);
     return LayoutBuilder(
       builder: (context, constraints) {
-        final width = AppSideMenuShell.menuWidthFor(constraints.maxWidth);
+        final width = AppSideMenuShell.menuWidthFor(
+          constraints.maxWidth,
+          scaledLabelSize: scaledLabelSize,
+        );
         GestureDetector draggable({
           Key? key,
           Widget? child,
@@ -756,8 +778,14 @@ class _AppSideMenuPanelState extends State<AppSideMenuPanel> {
     );
     final title = signedIn
         ? (userName.isNotEmpty ? userName : 'AnimeWitcher')
-        : 'تسجيل الدخول';
-    final subtitle = signedIn ? '' : 'مزامنة القوائم والتقدم';
+        : appText(context, english: 'Sign in', arabic: 'تسجيل الدخول');
+    final subtitle = signedIn
+        ? ''
+        : appText(
+            context,
+            english: 'Sync lists & progress',
+            arabic: 'مزامنة القوائم والتقدم',
+          );
 
     return Padding(
       padding: _sideMenuAccountInset,
@@ -810,14 +838,16 @@ class _AppSideMenuPanelState extends State<AppSideMenuPanel> {
                               ),
                             ),
                             if (subtitle.isNotEmpty)
-                              Text(
-                                subtitle,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: theme.textTheme.bodySmall?.copyWith(
-                                  color: cover.isNotEmpty
-                                      ? Colors.white70
-                                      : colors.onSurfaceVariant,
+                              Flexible(
+                                child: Text(
+                                  subtitle,
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: theme.textTheme.bodySmall?.copyWith(
+                                    color: cover.isNotEmpty
+                                        ? Colors.white70
+                                        : colors.onSurfaceVariant,
+                                  ),
                                 ),
                               ),
                           ],
@@ -843,7 +873,7 @@ class _AppSideMenuPanelState extends State<AppSideMenuPanel> {
     );
     return IconButton(
       key: const ValueKey<String>('app-side-menu-close'),
-      tooltip: 'إغلاق',
+      tooltip: AppLocalizations.of(context)?.close ?? 'إغلاق',
       onPressed: _closeMenu,
       icon: Icon(
         Icons.close_rounded,
@@ -1020,6 +1050,8 @@ class _SideMenuRow extends StatelessWidget {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final accent = colors.primary;
+    final wrapLabel =
+        _scaledSideMenuLabelSize(context) >= _sideMenuLargeLabelSize;
     return Padding(
       padding: const EdgeInsets.fromLTRB(12, 0, 12, 4),
       child: Semantics(
@@ -1046,8 +1078,10 @@ class _SideMenuRow extends StatelessWidget {
                     child: ExcludeSemantics(
                       child: Text(
                         label,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
+                        maxLines: wrapLabel ? null : 1,
+                        overflow: wrapLabel
+                            ? TextOverflow.clip
+                            : TextOverflow.ellipsis,
                         style: theme.textTheme.titleMedium?.copyWith(
                           color: selected ? colors.onSurface : null,
                           fontWeight: selected

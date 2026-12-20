@@ -378,6 +378,58 @@ void main() {
     expect(config.canceled, isNull);
     expect(config.error, isNotNull);
   });
+  test('V2 notification templates follow English or Arabic without changing transport', () async {
+    final downloader = FileDownloader();
+    final task = await packageTaskForV2(
+      const DownloadTaskSpecV2(
+        taskId: 'aw_v2_locale_g1',
+        url: 'https://example.invalid/video.mp4',
+        destinationPath: 'downloads/video.mp4',
+        headers: <String, String>{},
+        allowPause: true,
+        retries: 2,
+        parallelChunks: 1,
+      ),
+    );
+    await configurePackageNotificationsV2(
+      downloader,
+      DownloadNotificationPrefs.enabled,
+      english: true,
+      isIos: true,
+    );
+    final english = downloader.notificationConfigForTask(task)!;
+    expect(english.running?.body, 'Downloading…');
+    expect(english.running?.title, '{displayName}');
+    expect(english.complete?.body, 'Download complete');
+    expect(english.error?.body, 'Download paused');
+    expect(english.paused?.body, 'Download paused');
+    expect(english.canceled?.body, 'Download canceled');
+
+    await configurePackageNotificationsV2(
+      downloader,
+      DownloadNotificationPrefs.enabled,
+      english: true,
+      isIos: false,
+    );
+    final android = downloader.notificationConfigForTask(task)!;
+    expect(
+      android.running?.body,
+      '{progress} • {networkSpeed} • {timeRemaining}',
+    );
+    expect(android.complete?.body, 'Download complete');
+
+    await configurePackageNotificationsV2(
+      downloader,
+      DownloadNotificationPrefs.enabled,
+      isIos: true,
+    );
+    final arabic = downloader.notificationConfigForTask(task)!;
+    expect(arabic.running?.body, 'جارٍ التنزيل...');
+    expect(arabic.complete?.body, 'اكتمل التنزيل');
+    expect(arabic.paused?.body, 'التنزيل متوقف مؤقتاً');
+    expect(arabic.canceled?.body, 'تم إلغاء التنزيل');
+    expect(task.group, kDownloadV2PackageGroup);
+  });
   test('all-off notifications use a silent non-UIDT package group', () async {
     final downloader = FileDownloader();
     await configurePackageNotificationsV2(

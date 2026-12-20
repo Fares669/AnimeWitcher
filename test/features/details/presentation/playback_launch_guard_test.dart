@@ -19,9 +19,13 @@ import 'package:animewitcher/features/details/presentation/playback_launcher.dar
 import 'package:animewitcher/features/details/presentation/widgets/episode_action_chip.dart';
 import 'package:animewitcher/features/library/presentation/history_provider.dart';
 import 'package:animewitcher/features/home/presentation/widgets/continue_watching_card.dart';
+import 'package:animewitcher/core/services/download_v2/download_v2_identity.dart';
 import 'package:animewitcher/core/services/download_v2/download_v2_models.dart';
+import 'package:animewitcher/core/services/download_v2/download_v2_provider.dart';
+import 'package:animewitcher/core/services/download_v2/logical_download_store_v2.dart';
 import 'package:animewitcher/features/library/presentation/downloads_provider.dart';
 import 'package:animewitcher/features/library/presentation/download_progress_v2_provider.dart';
+import 'package:animewitcher/features/library/presentation/downloads_screen.dart';
 import 'package:animewitcher/features/library/presentation/widgets/downloads_tab.dart';
 import 'package:animewitcher/features/library/presentation/widgets/completed_download_episode_card.dart';
 import 'package:animewitcher/features/settings/presentation/general_settings_provider.dart';
@@ -48,6 +52,8 @@ class _History extends WatchHistory {
   _History(this.pending);
   final Future<void> pending;
   int calls = 0;
+  final opened = <(String?, int?, int?)>[];
+
   @override
   List<HistoryItem> build() => const [];
   @override
@@ -62,6 +68,7 @@ class _History extends WatchHistory {
     String? episodePosterUrl,
   }) {
     calls++;
+    opened.add((lastEpisodeUrl, season, episode));
     return pending;
   }
 }
@@ -103,6 +110,56 @@ class _Files extends DownloadedFiles {
   }) {
     return resolveFile(item, episode: episode);
   }
+}
+
+class _ResumeArchive extends Fake implements LogicalDownloadStoreV2 {
+  final store = InMemoryLogicalDownloadStoreV2();
+  Future<List<LogicalDownloadRecordV2>> Function(int read)? onRead;
+  int reads = 0;
+
+  @override
+  Future<List<LogicalDownloadRecordV2>> all() {
+    final read = ++reads;
+    return onRead?.call(read) ?? store.all();
+  }
+}
+
+Future<File> _saveResumeRecord(
+  WidgetTester tester,
+  _ResumeArchive archive,
+  MultimediaItem item,
+  Episode episode,
+) async {
+  final saved = await tester.runAsync(() async {
+    final root = await Directory.systemTemp.createTemp('aw-resume-preflight-');
+    addTearDown(() => root.delete(recursive: true));
+    const bytes = [0, 0, 0, 12, 102, 116, 121, 112, 105, 115, 111, 109];
+    final file = await File('${root.path}/episode.mp4').writeAsBytes(bytes);
+    final id = logicalDownloadIdFor(
+      animeId: item.url,
+      episodeKey: episode.url,
+      variantKey: 'fixture',
+    );
+    await archive.store.put(
+      LogicalDownloadRecordV2(
+        schemaVersion: kLogicalDownloadSchemaVersionV2,
+        logicalId: id,
+        mediaId: item.url,
+        unitKey: episode.url,
+        variantKey: 'fixture',
+        generation: 1,
+        taskId: taskIdForGeneration(id, 1),
+        intent: DownloadUserIntent.active,
+        destinationPath: file.path,
+        sourceDescriptor: {'providerId': item.provider},
+        updatedAtMillis: 1,
+        expectedBytes: bytes.length,
+        completedAtMillis: 1,
+      ),
+    );
+    return file;
+  });
+  return saved!;
 }
 
 class _PlayerPushes extends NavigatorObserver {
@@ -192,6 +249,9 @@ class _Extensions extends ExtensionManager {
 class _Provider extends AnimeWitcherProvider {
   final sources = Completer<List<StreamResult>>();
   final catalog = Completer<List<Episode>>();
+  final catalogRequests = <String>[];
+  final sourceRequests = <String>[];
+
   @override
   String get packageName => 'test.playback';
   @override
@@ -214,9 +274,16 @@ class _Provider extends AnimeWitcherProvider {
   @override
   Future<MultimediaItem> getDetails(String url) async => _item;
   @override
-  Future<List<Episode>> getEpisodes(String url) => catalog.future;
+  Future<List<Episode>> getEpisodes(String url) {
+    catalogRequests.add(url);
+    return catalog.future;
+  }
+
   @override
-  Future<List<StreamResult>> loadStreamSources(String url) => sources.future;
+  Future<List<StreamResult>> loadStreamSources(String url) {
+    sourceRequests.add(url);
+    return sources.future;
+  }
   @override
   Future<List<StreamResult>> loadStreams(String url) async => const [];
 }
@@ -242,6 +309,7 @@ class _Harness {
     Future<List<DownloadItem>>? pendingRows,
     bool requireEpisode = false,
     String? requireArchiveLookup,
+    LogicalDownloadStoreV2? archiveStore,
     AnimeWitcherProvider? provider,
     bool auto = true,
     bool tv = false,
@@ -262,7 +330,10 @@ class _Harness {
           ref.onDispose(notifications.clearToasts);
           return notifications;
         }),
-        downloadedFilesProvider.overrideWith(() => files),
+        if (archiveStore == null)
+          downloadedFilesProvider.overrideWith(() => files)
+        else
+          logicalDownloadStoreV2Provider.overrideWithValue(archiveStore),
         detailsControllerProvider(_item.url).overrideWith(_Details.new),
         downloadsProvider.overrideWith(
           () => _Downloads(pendingRows ?? Future.value(rows ?? const [])),
@@ -313,13 +384,16 @@ class _Harness {
   late BuildContext origin;
   PlayerRouteExtra? opened;
 
-  Future<void> mount(WidgetTester tester) async {
+  Future<void> mount(
+    WidgetTester tester, {
+    Locale locale = const Locale('ar'),
+  }) async {
     await tester.pumpWidget(
       UncontrolledProviderScope(
         container: container,
         child: MaterialApp.router(
           routerConfig: router,
-          locale: const Locale('ar'),
+          locale: locale,
           localizationsDelegates: AppLocalizations.localizationsDelegates,
           supportedLocales: AppLocalizations.supportedLocales,
         ),
@@ -1068,6 +1142,175 @@ void main() {
   }
 
   testWidgets(
+    'Continue Watching opens after one normalized same-key archive miss',
+    (t) async {
+      final provider = _Provider();
+      final episode = _episode(7).copyWith(season: 2);
+      final item = _item.copyWith(
+        contentType: MultimediaContentType.anime,
+        provider: provider.packageName,
+        episodes: [episode.copyWith(url: 'episode://season-1/7', season: 1), episode],
+      );
+      final bookmark = HistoryItem(
+        item: item,
+        timestamp: 1,
+        position: 42000,
+        duration: 1200000,
+        lastEpisodeUrl: '  ${episode.url}  ',
+        season: episode.season,
+        episode: episode.episode,
+      );
+      final first = Completer<List<LogicalDownloadRecordV2>>();
+      final duplicate = Completer<List<LogicalDownloadRecordV2>>();
+      final archive = _ResumeArchive();
+      final app = _Harness(
+        provider: provider,
+        archiveStore: archive,
+        home: Align(
+          alignment: Alignment.topCenter,
+          child: SizedBox(
+            height: 160,
+            child: ContinueWatchingCard(historyItem: bookmark),
+          ),
+        ),
+      );
+      await app.mount(t);
+      final card = find.byType(ContinueWatchingCard);
+      final original = t.element(card);
+      final baseline = archive.reads;
+      archive.onRead = (read) => switch (read - baseline) {
+        1 => first.future,
+        2 => duplicate.future,
+        _ => archive.store.all(),
+      };
+      try {
+        await t.tap(card);
+        await t.pump();
+        expect(archive.reads - baseline, 1);
+        expect(app.pushes.count, 0);
+        await t.tap(card);
+        await t.pump();
+        expect(archive.reads - baseline, 1);
+
+        first.complete(const []);
+        await t.pump();
+        await t.pump(const Duration(milliseconds: 650));
+        debugPrint(
+          'RESUME_PREFLIGHT C31 reads=${archive.reads - baseline} '
+          'held=${!duplicate.isCompleted} pushes=${app.pushes.count}',
+        );
+        expect(duplicate.isCompleted, isFalse);
+        expect(
+          app.pushes.count,
+          1,
+          reason: 'One completed negative lookup should not wait for a repeat',
+        );
+        expect(archive.reads - baseline, 1);
+        expect(app.opened?.episode, same(episode));
+        expect(app.opened?.videoUrl, episode.url);
+        expect(app.opened?.progressUrl, episode.url);
+        expect(app.opened?.autoSelectEpisodeSource, isTrue);
+        final expectedOpen = (episode.url, 2, 7);
+        expect(app.watchHistory.opened, [expectedOpen]);
+
+        app.router.pop();
+        await t.pumpAndSettle();
+        expect(card.hitTestable(), findsOneWidget);
+        expect(t.element(card), same(original));
+        expect(t.widget<ContinueWatchingCard>(card).historyItem.position, 42000);
+
+        // A failed read is not a cache miss. This user action still produces
+        // an error without launching or silently falling back to the network.
+        archive.onRead = (_) => Future.error(StateError('archive unavailable'));
+        final beforeError = archive.reads;
+        await t.tap(card);
+        await t.pumpAndSettle();
+        expect(archive.reads - beforeError, 1);
+        expect(app.pushes.count, 1);
+        expect(app.notifications.messages, [
+          'تعذّر استئناف المشاهدة. حاول مرة أخرى.',
+        ]);
+        expect(app.watchHistory.opened, [expectedOpen]);
+
+        // A true later tap must revalidate the now present exact local file,
+        // not inherit the previous launch's miss or its failed-read result.
+        archive.onRead = null;
+        final localFile = await _saveResumeRecord(t, archive, item, episode);
+        final beforeRetry = archive.reads;
+        await t.tap(card);
+        await pumpUntil(t, () => app.pushes.count == 2, 'verified local resume');
+        expect(archive.reads - beforeRetry, 1);
+        expect(Uri.parse(app.opened!.videoUrl).toFilePath(), localFile.path);
+        expect(app.opened?.progressUrl, episode.url);
+        expect(app.opened?.episode, same(episode));
+        expect(app.opened?.autoSelectEpisodeSource, isFalse);
+        expect(app.watchHistory.opened, [expectedOpen, expectedOpen]);
+        expect(provider.catalogRequests, isEmpty);
+        expect(provider.sourceRequests, isEmpty);
+        app.router.pop();
+        await t.pumpAndSettle();
+      } finally {
+        if (!first.isCompleted) first.complete(const []);
+        if (!duplicate.isCompleted) duplicate.complete(const []);
+        await t.pump();
+        await app.dispose(t);
+      }
+    },
+  );
+
+  testWidgets(
+    'Continue Watching still probes a catalogue key mapped from a legacy bookmark',
+    (t) async {
+      final provider = _Provider();
+      final episode = _episode(7).copyWith(season: 2);
+      provider.catalog.complete([episode.copyWith(season: 1), episode]);
+      final item = _item.copyWith(
+        contentType: MultimediaContentType.anime,
+        provider: provider.packageName,
+      );
+      final archive = _ResumeArchive();
+      final localFile = await _saveResumeRecord(t, archive, item, episode);
+      final app = _Harness(
+        provider: provider,
+        archiveStore: archive,
+        home: Align(
+          alignment: Alignment.topCenter,
+          child: SizedBox(
+            height: 160,
+            child: ContinueWatchingCard(
+              historyItem: HistoryItem(
+                item: item,
+                timestamp: 1,
+                position: 42000,
+                duration: 1200000,
+                lastEpisodeUrl: '  ',
+                season: 2,
+                episode: 7,
+              ),
+            ),
+          ),
+        ),
+      );
+      try {
+        await app.mount(t);
+        final baseline = archive.reads;
+        await t.tap(find.byType(ContinueWatchingCard));
+        await pumpUntil(t, () => app.pushes.count == 1, 'mapped local resume');
+        expect(provider.catalogRequests, [item.url]);
+        expect(archive.reads - baseline, 1);
+        expect(Uri.parse(app.opened!.videoUrl).toFilePath(), localFile.path);
+        expect(app.opened?.progressUrl, episode.url);
+        expect(app.opened?.episode, same(episode));
+        expect(provider.sourceRequests, isEmpty);
+        app.router.pop();
+        await t.pumpAndSettle();
+      } finally {
+        await app.dispose(t);
+      }
+    },
+  );
+
+  testWidgets(
     'Continue Watching card opens the same saved episode list as Downloads',
     (tester) async {
       final item = MultimediaItem(
@@ -1222,6 +1465,126 @@ void main() {
         timestamp: ep.episode,
       );
 
+  for (final scenario in [
+    'no archive projection',
+    'stale season first',
+    'stale audio edition',
+    'exact archived enrichment',
+    'legacy bookmark',
+  ]) {
+    testWidgets('local Resume keeps episode identity with $scenario', (t) async {
+      final provider = _Provider();
+      final resumed = _episode(7).copyWith(
+        name: 'جسر المدينة',
+        season: 2,
+        dubStatus: DubStatus.dubbed,
+      );
+      final earlierSeason = resumed.copyWith(
+        name: 'عودة القطار',
+        season: 1,
+        dubStatus: DubStatus.subbed,
+      );
+      final otherEdition = resumed.copyWith(
+        name: 'نسخة مترجمة',
+        dubStatus: DubStatus.subbed,
+      );
+      final richer = resumed.copyWith(name: 'جسر المدينة الطويل');
+      final legacy = scenario == 'legacy bookmark';
+      final item = _item.copyWith(
+        title: 'مدينة النجوم',
+        contentType: MultimediaContentType.anime,
+        provider: provider.packageName,
+        episodes: legacy ? null : [earlierSeason, resumed],
+      );
+      final rows = switch (scenario) {
+        'stale season first' => [
+          catalogueRow('earlier-season', item, earlierSeason),
+          catalogueRow('exact-enriched', item, richer),
+        ],
+        'stale audio edition' => [catalogueRow('other-audio', item, otherEdition)],
+        'exact archived enrichment' || 'legacy bookmark' => [
+          catalogueRow('exact-enriched', item, richer),
+        ],
+        _ => <DownloadItem>[],
+      };
+      final expected = switch (scenario) {
+        'stale season first' ||
+        'exact archived enrichment' ||
+        'legacy bookmark' => richer,
+        _ => resumed,
+      };
+      final archive = _ResumeArchive();
+      // This fixture has one byte-verified local file for the shared provider
+      // key. It judges the route and history metadata, not media provenance.
+      final file = await _saveResumeRecord(t, archive, item, resumed);
+      final history = HistoryItem(
+        item: item,
+        timestamp: 1,
+        position: 42000,
+        duration: 1200000,
+        lastEpisodeUrl: resumed.url,
+        season: legacy ? null : 2,
+        episode: 7,
+      );
+      final app = _Harness(
+        provider: provider,
+        archiveStore: archive,
+        rows: rows,
+        home: Align(
+          alignment: Alignment.topCenter,
+          child: SizedBox(
+            height: 160,
+            child: ContinueWatchingCard(historyItem: history),
+          ),
+        ),
+      );
+      try {
+        await app.mount(t);
+        final card = find.byType(ContinueWatchingCard);
+        final origin = t.element(card);
+        final baseline = archive.reads;
+        await t.tap(card);
+        await pumpUntil(t, () => app.pushes.count == 1, 'positive local resume');
+        final extra = app.opened!;
+        final episode = extra.episode!;
+        final fileMatched = Uri.parse(extra.videoUrl).toFilePath() == file.path;
+        debugPrint(
+          'C33_LOCAL_RESUME $scenario '
+          'fileMatched=$fileMatched progress=${extra.progressUrl} '
+          'season=${episode.season} episode=${episode.episode} dub=${episode.dubStatus.name} '
+          'history=${app.watchHistory.opened}',
+        );
+        expect(fileMatched, isTrue);
+        expect(extra.progressUrl, resumed.url);
+        expect(extra.item.url, item.url);
+        expect(archive.reads - baseline, 1);
+        expect(provider.catalogRequests, isEmpty);
+        expect(provider.sourceRequests, isEmpty);
+        expect(app.notifications.errors, 0);
+        expect(
+          (episode.season, episode.episode, episode.dubStatus, episode.name),
+          (2, 7, DubStatus.dubbed, expected.name),
+        );
+        expect(app.watchHistory.opened, [(resumed.url, 2, 7)]);
+        expect(
+          extra.item.episodes?.where(
+            (row) => row.url == resumed.url &&
+                row.season == 2 && row.episode == 7 &&
+                row.dubStatus == DubStatus.dubbed,
+          ),
+          hasLength(1),
+        );
+        app.router.pop();
+        await t.pumpAndSettle();
+        expect(card.hitTestable(), findsOneWidget);
+        expect(t.element(card), same(origin));
+        expect(t.widget<ContinueWatchingCard>(card).historyItem.position, 42000);
+      } finally {
+        await app.dispose(t);
+      }
+    });
+  }
+
   Future<_Harness> launchLocalFromHistory(
     WidgetTester t,
     MultimediaItem item,
@@ -1337,6 +1700,7 @@ void main() {
     WidgetTester t,
     Future<File?> result, {
     List<DownloadItem>? rows,
+    Future<PlayerSettings>? settings,
     String? requireArchiveLookup,
   }) async {
     t.view.physicalSize = const Size(1000, 800);
@@ -1353,6 +1717,7 @@ void main() {
     });
     final app = _Harness(
       file: result,
+      settings: settings,
       rows:
           rows ??
           [
@@ -1371,7 +1736,310 @@ void main() {
   }
 
   testWidgets(
-    'UI679 choosing a missing archived file explains and removes only its fake record',
+    'swiping off Completed retires its open and permits a fresh distinct tap',
+    (t) async {
+      final media = _item.copyWith(contentType: MultimediaContentType.series);
+      final a = _episode(1).copyWith(season: 2);
+      final b = _episode(2).copyWith(season: 2);
+      final archive = _ResumeArchive();
+      await _saveResumeRecord(t, archive, media, a);
+      final expected = await _saveResumeRecord(t, archive, media, b);
+      final snapshot = await archive.store.all();
+      final oldRead = Completer<List<LogicalDownloadRecordV2>>();
+      final freshRead = Completer<List<LogicalDownloadRecordV2>>();
+      final app = _Harness(
+        archiveStore: archive,
+        rows: [
+          catalogueRow('departed-episode', media, a),
+          catalogueRow('deliberate-episode', media, b),
+        ],
+        home: const DownloadsScreen(),
+      );
+      try {
+        t.view.physicalSize = const Size(428, 926);
+        t.view.devicePixelRatio = 1;
+        addTearDown(t.view.reset);
+        await app.mount(t);
+        final l10n = AppLocalizations.of(
+          t.element(find.byType(DownloadsScreen)),
+        )!;
+        final tabView = find.byType(TabBarView);
+        final tabs = t.widget<TabBarView>(tabView).controller!;
+        await t.tap(find.text(l10n.downloadsTabCompleted).hitTestable());
+        await t.pumpAndSettle();
+        await t.tap(find.text(media.title).hitTestable());
+        await t.pumpAndSettle();
+
+        final baseline = archive.reads;
+        archive.onRead = (read) => switch (read - baseline) {
+          1 => oldRead.future,
+          2 => freshRead.future,
+          _ => archive.store.all(),
+        };
+        await t.tap(_downloadPlaybackSurface('departed-episode').hitTestable());
+        await t.pump();
+        expect(archive.reads - baseline, 1);
+        await t.fling(tabView, const Offset(-360, 0), 1400);
+        await t.pumpAndSettle();
+        expect(tabs.index, 0);
+
+        await t.tap(find.text(l10n.downloadsTabCompleted).hitTestable());
+        await t.pumpAndSettle();
+        final fresh = _downloadPlaybackSurface(
+          'deliberate-episode',
+        ).hitTestable();
+        await t.tap(fresh);
+        await t.pump();
+        expect(archive.reads - baseline, 2);
+        expect(oldRead.isCompleted, isFalse);
+        expect(app.pushes.count, 0);
+
+        // A's failure arrives while B owns the slot. The old finalizer must
+        // neither toast over this new visit nor unlock B.
+        oldRead.completeError(const FileSystemException('old archive lookup'));
+        await t.pump();
+        expect(app.notifications.messages, isEmpty);
+        expect(app.watchHistory.opened, isEmpty);
+        await t.tap(fresh);
+        await t.pump();
+        expect(archive.reads - baseline, 2);
+        freshRead.complete(snapshot);
+        await pumpUntil(t, () => app.pushes.count == 1, 'fresh archived episode');
+        expect(app.opened?.episode, b);
+        expect(app.opened?.progressUrl, b.url);
+        expect(Uri.parse(app.opened!.videoUrl).toFilePath(), expected.path);
+        expect(app.watchHistory.opened, [(b.url, 2, 2)]);
+        app.router.pop();
+        await t.pumpAndSettle();
+        expect(fresh, findsOneWidget);
+        expect(
+          (app.container.read(downloadsProvider.notifier) as _Downloads)
+              .removedIds,
+          isEmpty,
+        );
+        expect(t.takeException(), isNull);
+      } finally {
+        if (!oldRead.isCompleted) oldRead.complete(snapshot);
+        if (!freshRead.isCompleted) freshRead.complete(snapshot);
+        await t.pump();
+        await app.dispose(t);
+        await t.pump(const Duration(seconds: 10));
+      }
+    },
+  );
+
+  testWidgets(
+    'leaving Completed after lookup still retires the launch before settings',
+    (t) async {
+      final settings = Completer<PlayerSettings>();
+      final app = await mountArchiveFiles(
+        t,
+        Future.value(File('/tmp/saved.mp4')),
+        settings: settings.future,
+      );
+      try {
+        final row = _downloadPlaybackSurface('missing-saved-item').hitTestable();
+        final outgoing = t.element(row);
+        final l10n = AppLocalizations.of(outgoing)!;
+        final before = app.files.calls;
+        await t.tap(row);
+        await t.pump();
+        expect(app.files.calls - before, 1);
+        expect(app.container.read(playerSettingsProvider).isLoading, isTrue);
+        await t.tap(find.text(l10n.downloads).hitTestable());
+        await t.pump(const Duration(milliseconds: 16));
+        expect(outgoing.mounted, isTrue);
+        settings.complete(const PlayerSettings());
+        await t.pump();
+        await t.pumpAndSettle();
+        expect(app.pushes.count, 0);
+        expect(app.watchHistory.opened, isEmpty);
+        expect(app.notifications.messages, isEmpty);
+        expect(t.takeException(), isNull);
+      } finally {
+        if (!settings.isCompleted) settings.complete(const PlayerSettings());
+        await app.dispose(t);
+        await t.pump(const Duration(seconds: 10));
+      }
+    },
+  );
+
+  for (final (fault, language) in [
+    ('size mismatch', 'ar'),
+    ('missing file', 'en'),
+    ('unmatched durable record', 'en'),
+  ]) {
+    testWidgets(
+      'Completed keeps the selected record after a local $fault and retries',
+      (t) async {
+        final root = (await t.runAsync(
+          () => Directory.systemTemp.createTemp('aw-archive-real-integrity-'),
+        ))!;
+        final previousPaths = PathProviderPlatform.instance;
+        PathProviderPlatform.instance = _Paths(root.path);
+        final file = File('${root.path}/episode.mp4');
+        const validBytes = <int>[
+          0,
+          0,
+          0,
+          12,
+          102,
+          116,
+          121,
+          112,
+          105,
+          115,
+          111,
+          109,
+        ];
+        final sourceEpisode = _episode(1).copyWith(season: 2);
+        const tracking = 'episode://saved-origin-key';
+        final logical = logicalDownloadIdFor(
+          animeId: _item.url,
+          episodeKey: tracking,
+          variantKey: 'fixture',
+        );
+        final record = LogicalDownloadRecordV2(
+          schemaVersion: kLogicalDownloadSchemaVersionV2,
+          logicalId: logical,
+          mediaId: _item.url,
+          unitKey: tracking,
+          variantKey: 'fixture',
+          generation: 1,
+          taskId: taskIdForGeneration(logical, 1),
+          intent: DownloadUserIntent.active,
+          destinationPath: file.path,
+          sourceDescriptor: const {},
+          updatedAtMillis: 1,
+          expectedBytes: validBytes.length,
+          completedAtMillis: 1,
+        );
+        final store = InMemoryLogicalDownloadStoreV2();
+        await t.runAsync(() async {
+          await file.writeAsBytes(validBytes);
+          await store.put(record);
+        });
+        final row = DownloadItem(
+          task: DownloadTask(
+            taskId: record.taskId,
+            url: 'https://downloads.invalid/fixture.mp4',
+          ),
+          status: TaskStatus.complete,
+          progress: 1,
+          item: _item,
+          episode: sourceEpisode,
+          timestamp: 1,
+          logicalId: logical.value,
+          trackingUrl: tracking,
+          destinationPath: file.path,
+        );
+        final app = _Harness(
+          rows: [row],
+          archiveStore: store,
+          home: const DownloadsScreen(),
+        );
+        try {
+          t.view.physicalSize = const Size(430, 940);
+          t.view.devicePixelRatio = 1;
+          addTearDown(t.view.reset);
+          await app.mount(t, locale: Locale(language));
+          final l10n = AppLocalizations.of(
+            t.element(find.byType(DownloadsScreen)),
+          )!;
+          await t.tap(find.text(l10n.downloadsTabCompleted).hitTestable());
+          await t.pumpAndSettle();
+          await t.tap(find.text('Saved show').hitTestable());
+          await t.pumpAndSettle();
+          final surface = _downloadPlaybackSurface(row.id);
+          expect(surface.hitTestable(), findsOneWidget);
+          // Change the file or metadata after the UI has published Complete.
+          final changedBytes = validBytes.take(8).toList();
+          switch (fault) {
+            case 'size mismatch':
+              await t.runAsync(() => file.writeAsBytes(changedBytes));
+            case 'missing file':
+              await t.runAsync(file.delete);
+            case 'unmatched durable record':
+              await store.remove(logical);
+          }
+          await t.tap(surface.hitTestable());
+          await pumpUntil(
+            t,
+            () => app.notifications.messages.isNotEmpty,
+            'unplayable archive feedback',
+          );
+          final downloads =
+              app.container.read(downloadsProvider.notifier) as _Downloads;
+          final contents = await t.runAsync(() async {
+            return await file.exists() ? await file.readAsBytes() : null;
+          });
+          debugPrint(
+            'C22_ARCHIVE_OPEN $fault bytes=${contents?.length} '
+            'removals=${downloads.removedIds.length} launches=${app.pushes.count} '
+            'message=${app.notifications.messages.single}',
+          );
+          expect(contents, switch (fault) {
+            'size mismatch' => changedBytes,
+            'missing file' => isNull,
+            _ => validBytes,
+          });
+          expect(downloads.removedIds, isEmpty);
+          expect(app.pushes.count, 0);
+          expect(app.watchHistory.calls, 0);
+          expect(app.notifications.messages, [
+            language == 'en'
+                ? 'Could not open the saved file. Try again.'
+                : 'تعذّر فتح الملف المحفوظ. حاول مجددًا.',
+          ]);
+          expect(surface.hitTestable(), findsOneWidget);
+          expect(
+            (await store.get(logical))?.toJson(),
+            fault == 'unmatched durable record' ? isNull : record.toJson(),
+          );
+
+          await t.runAsync(() async {
+            await file.writeAsBytes(validBytes);
+            await store.put(record);
+          });
+          await t.tap(surface.hitTestable());
+          await pumpUntil(
+            t,
+            () => app.opened != null,
+            'same archived file retry',
+          );
+          expect(app.pushes.count, 1);
+          expect(Uri.parse(app.opened!.videoUrl).toFilePath(), file.path);
+          expect(app.opened?.episode?.season, 2);
+          expect(app.opened?.progressUrl, sourceEpisode.url);
+          expect(app.watchHistory.calls, 1);
+          expect(downloads.removedIds, isEmpty);
+          expect(t.takeException(), isNull);
+          app.router.pop();
+          await t.pumpAndSettle();
+
+          if (fault == 'missing file') {
+            // Explicit deletion still confirms and reaches the exact row.
+            await t.tap(find.byTooltip('Delete episode').hitTestable());
+            await t.pumpAndSettle();
+            expect(downloads.removedIds, isEmpty);
+            await t.tap(
+              find.widgetWithText(FilledButton, l10n.delete).hitTestable(),
+            );
+            await t.pumpAndSettle();
+            expect(downloads.removedIds, [row.id]);
+          }
+        } finally {
+          await app.dispose(t);
+          await t.pump(const Duration(seconds: 10));
+          PathProviderPlatform.instance = previousPaths;
+          await t.runAsync(() => root.delete(recursive: true));
+        }
+      },
+    );
+  }
+
+  testWidgets(
+    'UI679 an unresolved archive lookup reports failure and keeps both records',
     (t) async {
       final app = await mountArchiveFiles(t, Future.value(null));
       await t.tap(_downloadPlaybackSurface('missing-saved-item'));
@@ -1380,11 +2048,12 @@ void main() {
           app.container.read(downloadsProvider.notifier) as _Downloads;
       expect(app.pushes.count, 0);
       expect(app.files.calls, 1);
-      expect(downloads.removedIds, ['missing-saved-item']);
+      expect(downloads.removedIds, isEmpty);
       expect(
         app.notifications.messages.single,
-        'الملف غير موجود على القرص. جارٍ إزالة السجل.',
+        'تعذّر فتح الملف المحفوظ. حاول مجددًا.',
       );
+      expect(_downloadPlaybackSurface('missing-saved-item'), findsOneWidget);
       expect(_downloadPlaybackSurface('separate-saved-item'), findsOneWidget);
       await app.dispose(t);
     },

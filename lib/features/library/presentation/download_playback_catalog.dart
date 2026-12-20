@@ -3,6 +3,7 @@ import 'package:background_downloader/background_downloader.dart';
 import '../../../core/domain/entity/multimedia_item.dart';
 import '../../../core/services/download_v2/download_v2_models.dart';
 import '../../../core/utils/episode_order.dart';
+import '../../player/presentation/episode_navigation.dart';
 import 'downloads_provider.dart';
 
 bool _isMovie(MultimediaItem item) =>
@@ -69,13 +70,17 @@ bool _isCompletedVideo(DownloadItem row) =>
 DownloadItem? savedDownloadForResume(
   MultimediaItem item,
   String trackingUrl,
-  Iterable<DownloadItem> downloads,
-) {
+  Iterable<DownloadItem> downloads, {
+  bool Function(Episode)? matchesEpisode,
+}) {
   DownloadItem? weak;
   for (final row in downloads) {
+    final episode = row.episode;
     if (!_isCompletedVideo(row) ||
         (row.trackingUrl.trim() != trackingUrl &&
-            row.episode?.url.trim() != trackingUrl)) {
+            episode?.url.trim() != trackingUrl) ||
+        (matchesEpisode != null &&
+            (episode == null || !matchesEpisode(episode)))) {
       continue;
     }
     final match = _savedCatalogMatch(row.item, item);
@@ -84,6 +89,46 @@ DownloadItem? savedDownloadForResume(
   }
   // Prefer existing playback metadata to inventing a winner for a recycled URL.
   return weak != null && !_isReusedSavedWorkUrl(item, downloads) ? weak : null;
+}
+
+/// Match a legacy file key only when the visible archive identifies the exact
+/// episode and its metadata was bound to that logical record.
+DownloadItem? savedEpisodeAliasForPlayback(
+  MultimediaItem item,
+  Episode episode,
+  List<DownloadItem> downloads,
+) {
+  final canonical = episode.url.trim();
+  if (canonical.isEmpty || episode.isResumeHint) return null;
+  DownloadItem? selected;
+  bool? reusedUrl;
+  for (final row in downloads) {
+    final tracked = row.trackingUrl.trim();
+    final saved = row.episode;
+    if (!_isCompletedVideo(row) ||
+        !row.artworkMetadataVerified ||
+        row.logicalId?.trim().isNotEmpty != true ||
+        tracked.isEmpty ||
+        tracked == canonical ||
+        saved?.isResumeHint != false ||
+        !samePlaybackEpisode(saved, episode)) {
+      continue;
+    }
+    final match = _savedCatalogMatch(row.item, item);
+    if (match == _WorkMatch.different ||
+        (match == _WorkMatch.weakUrl &&
+            (reusedUrl ??= _isReusedSavedWorkUrl(item, downloads)))) {
+      continue;
+    }
+    if (selected != null &&
+        (selected.logicalId != row.logicalId ||
+            selected.id != row.id ||
+            selected.trackingUrl.trim() != tracked)) {
+      return null;
+    }
+    selected = row;
+  }
+  return selected;
 }
 
 /// Shared episode list for launching a downloaded video from either screen.

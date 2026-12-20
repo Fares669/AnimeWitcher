@@ -13,6 +13,7 @@ import 'package:webview_flutter_wkwebview/webview_flutter_wkwebview.dart';
 import '../../../features/settings/presentation/widgets/anime3rb_auth_webview_screen.dart';
 import '../../router/app_router.dart';
 import '../../services/app_diagnostics.dart';
+import '../../utils/anime3rb_verification_copy.dart';
 import 'anime3rb_playback.dart';
 import 'anime3rb_transport.dart';
 
@@ -433,12 +434,16 @@ class Anime3rbWebViewSolver {
   Future<Anime3rbChallengeSolution?> _runCloudflareSession(Uri uri) async {
     if (_useNativeIosBridge) {
       try {
+        final copy = anime3rbVerificationCopy(
+          rootNavigatorKey.currentContext,
+          Anime3rbVerificationSection.site,
+        );
         final raw = await _nativeIosChannel.invokeMethod<Object?>(
           'solveChallenge',
           <String, Object?>{
             'url': uri.toString(),
-            'title': 'التحقق من Anime3rb',
-            'subtitle': 'أكمل التحقق الأمني للمتابعة في التصفح والتحميل.',
+            'title': copy.title,
+            'subtitle': copy.subtitle,
             'timeoutSeconds': 90,
           },
         );
@@ -481,8 +486,7 @@ class Anime3rbWebViewSolver {
 
     final solution = await _withWebViewOverlay<Anime3rbChallengeSolution>(
       initialUri: uri,
-      title: 'التحقق من Anime3rb',
-      subtitle: 'أكمل التحقق الأمني للمتابعة في التصفح والتحميل.',
+      verificationSection: Anime3rbVerificationSection.site,
       invisibleGracePeriod: const Duration(milliseconds: 2200),
       totalTimeout: const Duration(seconds: 90),
       parkOnSuccess: isAnime3rbSite,
@@ -621,8 +625,7 @@ class Anime3rbWebViewSolver {
       requestHeaders: const <String, String>{
         'Referer': 'https://anime3rb.com/',
       },
-      title: 'التحقق من مشغّل Vid3rb',
-      subtitle: 'أكمل التحقق الأمني لتحميل سيرفرات المشاهدة والتحميل.',
+      verificationSection: Anime3rbVerificationSection.player,
       invisibleGracePeriod: const Duration(milliseconds: 5500),
       totalTimeout: const Duration(seconds: 90),
       onPageStartedHook: (controller) async {
@@ -868,8 +871,7 @@ class Anime3rbWebViewSolver {
   Future<T?> _withWebViewOverlay<T>({
     required Uri initialUri,
     Map<String, String> requestHeaders = const <String, String>{},
-    required String title,
-    required String subtitle,
+    required Anime3rbVerificationSection verificationSection,
     required Duration invisibleGracePeriod,
     required Duration totalTimeout,
     bool parkOnSuccess = false,
@@ -1080,6 +1082,10 @@ class Anime3rbWebViewSolver {
           return ValueListenableBuilder<bool>(
             valueListenable: visible,
             builder: (context, isVisible, innerChild) {
+              final copy = anime3rbVerificationCopy(
+                context,
+                verificationSection,
+              );
               final size = MediaQuery.sizeOf(context);
               final maxWidth = (size.width - 32).clamp(280.0, 520.0);
               final maxHeight = (size.height * 0.72).clamp(360.0, 620.0);
@@ -1127,23 +1133,23 @@ class Anime3rbWebViewSolver {
                                           mainAxisSize: MainAxisSize.min,
                                           children: [
                                             Text(
-                                              title,
-                                              style: Theme.of(
-                                                context,
-                                              ).textTheme.titleMedium,
+                                              copy.title,
+                                              style: Theme.of(context)
+                                                  .textTheme
+                                                  .titleMedium,
                                             ),
                                             const SizedBox(height: 2),
                                             Text(
-                                              subtitle,
-                                              style: Theme.of(
-                                                context,
-                                              ).textTheme.bodySmall,
+                                              copy.subtitle,
+                                              style: Theme.of(context)
+                                                  .textTheme
+                                                  .bodySmall,
                                             ),
                                           ],
                                         ),
                                       ),
                                       IconButton(
-                                        tooltip: 'إعادة التحميل',
+                                        tooltip: copy.reload,
                                         icon: const Icon(Icons.refresh_rounded),
                                         onPressed: () => unawaited(() async {
                                           if (onRefreshPressed != null) {
@@ -1156,7 +1162,7 @@ class Anime3rbWebViewSolver {
                                         }()),
                                       ),
                                       IconButton(
-                                        tooltip: 'إغلاق',
+                                        tooltip: copy.close,
                                         icon: const Icon(Icons.close),
                                         onPressed: () => finish(
                                           null,

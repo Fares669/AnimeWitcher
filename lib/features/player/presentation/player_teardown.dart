@@ -30,6 +30,24 @@ bool dismissPlayerExitRoute(
   return true;
 }
 
+/// A presented frame implies an initialized native handle. Silence this
+/// player without taking media_kit's global lock or clearing its texture.
+/// Player.dispose() performs the final stop once the page is offscreen.
+Future<void> pausePlayerForReturn(Player player) async {
+  try {
+    final native = player.platform;
+    if (native is NativePlayer) {
+      await native.setProperty('mute', 'yes', waitForInitialization: false);
+      await native.setProperty('pause', 'yes', waitForInitialization: false);
+    } else {
+      await player.pause().timeout(const Duration(seconds: 2));
+    }
+  } catch (error) {
+    if (kDebugMode) debugPrint('Player pause before return: $error');
+    await stopPlayerBeforeExit(player);
+  }
+}
+
 Future<void> stopPlayerBeforeExit(Player player) async {
   Future<void> stop() async {
     final native = player.platform;

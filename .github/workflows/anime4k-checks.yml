@@ -30,6 +30,7 @@ on:
       - 'scripts/fixtures/**'
       - 'scripts/test_frame_publication_patches.rb'
       - 'scripts/test_source_grid_patches.rb'
+      - 'scripts/*apple_video*'
       - 'scripts/windows_mpv.py'
       - 'test/features/player/**'
       - 'test/features/settings/presentation/**'

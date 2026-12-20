@@ -1,7 +1,8 @@
 import 'package:flutter/material.dart';
+import 'package:animewitcher/core/utils/catalog_text_direction.dart';
+import 'package:animewitcher/core/utils/localized_text.dart';
 
 import 'comment_thread_state.dart';
-import '../../../core/utils/relative_time.dart';
 
 import 'package:animewitcher/shared/widgets/mouse_drag_refresh_indicator.dart';
 import 'package:animewitcher/shared/widgets/apple_liquid_glass.dart';
@@ -14,25 +15,37 @@ import 'package:animewitcher/core/account/animewitcher_comment_models.dart';
 import 'package:animewitcher/core/account/animewitcher_reply_mention.dart';
 import 'package:animewitcher/core/account/firestore_rest_client.dart';
 
+import 'widgets/animewitcher_comment_author_header.dart';
 import 'widgets/animewitcher_comment_sort_control.dart';
+import 'widgets/animewitcher_composer_field.dart';
 import 'widgets/comment_context_tag.dart';
+import 'widgets/comment_list_skeleton.dart';
+import 'widgets/comment_composer_layout.dart';
 import 'widgets/comment_reaction_button.dart';
-import '../../../core/utils/avatar_image.dart';
 
 class AnimeWitcherRepliesScreen extends ConsumerStatefulWidget {
   const AnimeWitcherRepliesScreen({
     super.key,
     required this.parentComment,
     this.showParent = false,
+    this.onReplyPublished,
   });
 
   final AnimeWitcherComment parentComment;
   final bool showParent;
+  final VoidCallback? onReplyPublished;
 
-  static Future<void> open(BuildContext context, AnimeWitcherComment comment) {
+  static Future<void> open(
+    BuildContext context,
+    AnimeWitcherComment comment, {
+    VoidCallback? onReplyPublished,
+  }) {
     return Navigator.of(context).push<void>(
       MaterialPageRoute<void>(
-        builder: (_) => AnimeWitcherRepliesScreen(parentComment: comment),
+        builder: (_) => AnimeWitcherRepliesScreen(
+          parentComment: comment,
+          onReplyPublished: onReplyPublished,
+        ),
       ),
     );
   }
@@ -94,7 +107,14 @@ class _AnimeWitcherRepliesScreenState
     final service = ref.read(animeWitcherAccountServiceProvider);
 
     if (!service.isSignedIn) {
-      showCommentMessage('يجب تسجيل الدخول', isInfo: true);
+      showCommentMessage(
+        appText(
+          context,
+          english: 'Sign in to continue.',
+          arabic: 'يجب تسجيل الدخول',
+        ),
+        isInfo: true,
+      );
       return;
     }
     if (reply.userId == service.snapshot.profile?.documentId) return;
@@ -107,7 +127,7 @@ class _AnimeWitcherRepliesScreenState
       if (index >= 0) setState(() => pager.replaceAt(index, updated));
     } catch (error) {
       if (mounted) {
-        showCommentMessage(_replyErrorText(error), isError: true);
+        showCommentMessage(_replyErrorText(context, error), isError: true);
       }
     } finally {
       if (mounted) setState(() => _pendingLikes.remove(reply.path));
@@ -121,21 +141,33 @@ class _AnimeWitcherRepliesScreenState
     if (text.isEmpty) return;
 
     final userTagId = _userTagId;
+    final service = ref.read(animeWitcherAccountServiceProvider);
+    final session = service.animeLibrarySessionIdentity;
+    final route = ModalRoute.of(context);
+    bool stillOwnsReply() =>
+        route?.isActive != false &&
+        identical(ref.read(animeWitcherAccountServiceProvider), service) &&
+        service.animeLibrarySessionIdentity == session;
     setState(() => _publishing = true);
     try {
-      await ref
-          .read(animeWitcherAccountServiceProvider)
-          .publishReply(widget.parentComment, text, userTagId: userTagId);
-      if (!mounted) return;
+      await service.publishReply(
+        widget.parentComment,
+        text,
+        userTagId: userTagId,
+      );
+      if (!mounted || !stillOwnsReply()) return;
+      widget.onReplyPublished?.call();
       if (_replyController.text == draft && _userTagId == userTagId) {
         _replyController.clear();
         setState(() => _userTagId = null);
       }
-      showCommentMessage('تم إرسال الرد.');
+      showCommentMessage(
+        appText(context, english: 'Reply sent.', arabic: 'تم إرسال الرد.'),
+      );
       await reloadThread();
     } catch (error) {
-      if (mounted) {
-        showCommentMessage(_replyErrorText(error), isError: true);
+      if (mounted && stillOwnsReply()) {
+        showCommentMessage(_replyErrorText(context, error), isError: true);
       }
     } finally {
       if (mounted) setState(() => _publishing = false);
@@ -156,7 +188,14 @@ class _AnimeWitcherRepliesScreenState
     final service = ref.read(animeWitcherAccountServiceProvider);
 
     if (!service.isSignedIn) {
-      showCommentMessage('يجب تسجيل الدخول', isInfo: true);
+      showCommentMessage(
+        appText(
+          context,
+          english: 'Sign in to continue.',
+          arabic: 'يجب تسجيل الدخول',
+        ),
+        isInfo: true,
+      );
       return;
     }
     if (widget.parentComment.repliesClosed) return;
@@ -207,7 +246,11 @@ class _AnimeWitcherRepliesScreenState
             backFallbackColor: colors.surfaceContainerHigh,
             trailingButtons: AnimeWitcherCommentSortControl.persistentButtons(
               context: context,
-              tooltip: 'ترتيب الردود',
+              tooltip: appText(
+                context,
+                english: 'Sort replies',
+                arabic: 'ترتيب الردود',
+              ),
               sort: threadSort,
               onSelected: selectThreadSort,
             ),
@@ -219,14 +262,20 @@ class _AnimeWitcherRepliesScreenState
     return Scaffold(
       extendBodyBehindAppBar: true,
       appBar: AppPageAppBar(
-        title: 'الردود',
+        title: appText(context, english: 'Replies', arabic: 'الردود'),
         onBack: () => Navigator.of(context).pop(),
         actions: appleUsesPersistentLiquidGlassHeader
             ? const <Widget>[]
             : AnimeWitcherCommentSortControl.appBarActions(
-                tooltip: 'ترتيب الردود',
+                tooltip: appText(
+                  context,
+                  english: 'Sort replies',
+                  arabic: 'ترتيب الردود',
+                ),
                 selectedValue: threadSort.name,
-                items: AnimeWitcherCommentSortControl.menuItems(),
+                items: AnimeWitcherCommentSortControl.menuItems(
+                  english: appUsesEnglish(context),
+                ),
                 onSelected: selectThreadSort,
               ),
       ),
@@ -241,8 +290,9 @@ class _AnimeWitcherRepliesScreenState
 
   Widget _buildRepliesBody(BuildContext context) {
     if (widget.showParent) return _buildNotificationThread(context);
+    final topInset = appPageHeaderContentTopInset(context);
     if (pager.loadingInitial) {
-      return const Center(child: CircularProgressIndicator());
+      return CommentListSkeleton(topInset: topInset);
     }
     if (pager.loadError != null && pager.items.isEmpty) {
       return Center(
@@ -253,12 +303,24 @@ class _AnimeWitcherRepliesScreenState
             children: [
               const Icon(Icons.cloud_off_rounded, size: 40),
               const SizedBox(height: 10),
-              Text('تعذر تحميل الردود.'),
+              Text(
+                appText(
+                  context,
+                  english: 'Could not load replies.',
+                  arabic: 'تعذر تحميل الردود.',
+                ),
+              ),
               const SizedBox(height: 10),
               FilledButton.tonalIcon(
                 onPressed: reloadThread,
                 icon: const Icon(Icons.refresh_rounded),
-                label: Text('إعادة المحاولة'),
+                label: Text(
+                  appText(
+                    context,
+                    english: 'Try again',
+                    arabic: 'إعادة المحاولة',
+                  ),
+                ),
               ),
             ],
           ),
@@ -270,11 +332,15 @@ class _AnimeWitcherRepliesScreenState
         onRefresh: reloadThread,
         child: ListView(
           physics: const AlwaysScrollableScrollPhysics(),
-          padding: EdgeInsets.only(top: appPageHeaderContentTopInset(context)),
+          padding: EdgeInsets.only(top: topInset),
           children: [
             SizedBox(height: MediaQuery.sizeOf(context).height * 0.24),
             Text(
-              'لا توجد ردود بعد.',
+              appText(
+                context,
+                english: 'No replies yet.',
+                arabic: 'لا توجد ردود بعد.',
+              ),
               textAlign: TextAlign.center,
               style: Theme.of(context).textTheme.bodyLarge?.copyWith(
                 color: Theme.of(context).colorScheme.onSurfaceVariant,
@@ -290,27 +356,15 @@ class _AnimeWitcherRepliesScreenState
       child: ListView.separated(
         controller: threadScroll,
         physics: const AlwaysScrollableScrollPhysics(),
-        padding: EdgeInsets.fromLTRB(
-          12,
-          appPageHeaderContentTopInset(context) + 12,
-          12,
-          24,
-        ),
+        padding: EdgeInsets.fromLTRB(12, topInset + 12, 12, 24),
         itemCount:
             pager.items.length + (pager.hasMore || pager.loadingMore ? 1 : 0),
         separatorBuilder: (_, __) => const SizedBox(height: 8),
         itemBuilder: (context, index) {
           if (index >= pager.items.length) {
-            return const Padding(
-              padding: EdgeInsets.symmetric(vertical: 18),
-              child: Center(
-                child: SizedBox(
-                  width: 24,
-                  height: 24,
-                  child: CircularProgressIndicator(strokeWidth: 2.2),
-                ),
-              ),
-            );
+            // Keep the prefetch sentinel, but show loading only during a fetch.
+            if (!pager.loadingMore) return const SizedBox(height: 60);
+            return const CommentListSkeleton.footer();
           }
           return _buildReplyCard(context, pager.items[index]);
         },
@@ -323,7 +377,13 @@ class _AnimeWitcherRepliesScreenState
     final showText = !parent.spoiler || _parentRevealed;
     final header = <Widget>[
       Text(
-        parent.isReview ? 'المراجعة' : 'التعليق الأصلي',
+        parent.isReview
+            ? appText(context, english: 'Review', arabic: 'المراجعة')
+            : appText(
+                context,
+                english: 'Original comment',
+                arabic: 'التعليق الأصلي',
+              ),
         textAlign: TextAlign.right,
         style: Theme.of(context).textTheme.titleSmall,
       ),
@@ -341,24 +401,44 @@ class _AnimeWitcherRepliesScreenState
         TextButton.icon(
           onPressed: () => setState(() => _parentRevealed = true),
           icon: const Icon(Icons.visibility_off_outlined),
-          label: const Text('تعليق يحتوي على حرق — اضغط للعرض'),
+          label: Text(
+            appText(
+              context,
+              english: 'Comment contains spoilers. Show comment',
+              arabic: 'تعليق يحتوي على حرق — اضغط للعرض',
+            ),
+          ),
         ),
       const SizedBox(height: 16),
       if (pager.loadingInitial)
-        const Center(child: CircularProgressIndicator())
-      else if (pager.loadError != null)
+        const CommentListSkeleton.footer()
+      else if (pager.initialLoadError != null)
         TextButton(
           onPressed: reloadThread,
-          child: const Text('تعذر تحميل الردود. إعادة المحاولة'),
+          child: Text(
+            appText(
+              context,
+              english: 'Could not load replies. Try again',
+              arabic: 'تعذر تحميل الردود. إعادة المحاولة',
+            ),
+          ),
         )
       else if (pager.items.isEmpty)
-        const Text('لا توجد ردود بعد.', textAlign: TextAlign.center),
+        Text(
+          appText(
+            context,
+            english: 'No replies yet.',
+            arabic: 'لا توجد ردود بعد.',
+          ),
+          textAlign: TextAlign.center,
+        ),
     ];
     final replies = pager.items;
     // Keep the same individual sliver children (including the final gap),
     // without building offscreen reply cards whenever the thread changes.
     final replySlots = pager.loadingInitial ? 0 : replies.length * 2;
-    final hasFooter = !pager.loadingInitial && pager.loadingMore;
+    final hasFooter =
+        !pager.loadingInitial && (pager.loadingMore || canRetryThreadAppend);
     return MouseDragRefreshIndicator(
       onRefresh: reloadThread,
       child: ListView.builder(
@@ -375,7 +455,23 @@ class _AnimeWitcherRepliesScreenState
           if (index < header.length) return header[index];
           final slot = index - header.length;
           if (slot >= replySlots) {
-            return const Center(child: CircularProgressIndicator());
+            if (pager.loadingMore) return const CommentListSkeleton.footer();
+            return Center(
+              child: Semantics(
+                liveRegion: true,
+                child: TextButton(
+                  onPressed: retryThreadAppend,
+                  child: Text(
+                    appText(
+                      context,
+                      english: 'Could not load more replies. Try again',
+                      arabic: 'تعذر تحميل المزيد من الردود. إعادة المحاولة',
+                    ),
+                    textAlign: TextAlign.center,
+                  ),
+                ),
+              ),
+            );
           }
           if (slot.isOdd) return const SizedBox(height: 8);
           return _buildReplyCard(context, replies[slot ~/ 2]);
@@ -391,245 +487,207 @@ class _AnimeWitcherRepliesScreenState
   }) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
-    final photo = reply.userPhotoUrl?.trim() ?? '';
     final pending = _pendingLikes.contains(reply.path);
     // The notification thread handles its parent separately above the replies.
     final hideBody =
         showActions && reply.spoiler && !_revealedSpoilers.contains(reply.path);
 
-    return Material(
-      color: colors.surfaceContainerLow,
-      borderRadius: BorderRadius.circular(16),
-      clipBehavior: Clip.antiAlias,
-      child: Padding(
-        padding: const EdgeInsets.all(12),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Directionality(
-              textDirection: TextDirection.rtl,
-              child: Row(
-                children: [
-                  CircleAvatar(
-                    radius: 20,
-                    backgroundColor: colors.surfaceContainerHighest,
-                    backgroundImage: avatarImage(context, photo, radius: 20),
-                    child: photo.isEmpty
-                        ? Icon(
-                            Icons.person_rounded,
-                            color: colors.onSurfaceVariant,
-                          )
-                        : null,
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          reply.userName,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.titleSmall?.copyWith(
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          formatArabicRelativeTime(reply.date),
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: colors.onSurfaceVariant,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
+    return buildAnimeWitcherThreadCard(
+      colors: colors,
+      children: [
+        buildAnimeWitcherCommentAuthorHeader(context, reply, theme: theme),
+        const SizedBox(height: 10),
+        if (hideBody)
+          Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: TextButton.icon(
+              onPressed: () =>
+                  setState(() => _revealedSpoilers.add(reply.path)),
+              icon: const Icon(Icons.visibility_off_outlined),
+              label: Text(
+                appText(
+                  context,
+                  english: 'Reply contains spoilers. Show reply',
+                  arabic: 'رد يحتوي على حرق — إظهار',
+                ),
               ),
             ),
-            const SizedBox(height: 10),
-            if (hideBody)
-              Align(
-                alignment: AlignmentDirectional.centerStart,
-                child: TextButton.icon(
-                  onPressed: () =>
-                      setState(() => _revealedSpoilers.add(reply.path)),
-                  icon: const Icon(Icons.visibility_off_outlined),
-                  label: const Text('رد يحتوي على حرق — إظهار'),
+          )
+        else
+          Text(
+            reply.text,
+            textDirection: catalogTextDirection(
+              reply.text,
+              fallback: Directionality.of(context),
+            ),
+            textAlign: TextAlign.start,
+            style: theme.textTheme.bodyMedium?.copyWith(height: 1.45),
+          ),
+        if (showActions) const SizedBox(height: 8),
+        if (showActions)
+          Directionality(
+            textDirection: appUsesEnglish(context)
+                ? TextDirection.ltr
+                : TextDirection.rtl,
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                IconButton(
+                  key: ValueKey<String>('reply-mention-${reply.path}'),
+                  tooltip: appText(context, english: 'Reply', arabic: 'رد'),
+                  onPressed: () => _mentionReply(reply),
+                  constraints: const BoxConstraints(
+                    minWidth: kMinInteractiveDimension,
+                    minHeight: kMinInteractiveDimension,
+                  ),
+                  icon: Icon(
+                    Icons.reply_rounded,
+                    size: 19,
+                    color: colors.onSurfaceVariant,
+                  ),
                 ),
-              )
-            else
-              Directionality(
-                textDirection: TextDirection.rtl,
-                child: Text(
-                  reply.text,
-                  textAlign: TextAlign.start,
-                  style: theme.textTheme.bodyMedium?.copyWith(height: 1.45),
+                const SizedBox(width: 8),
+                CommentReactionButton(
+                  icon: reply.likedByMe
+                      ? Icons.favorite_rounded
+                      : Icons.favorite_border_rounded,
+                  count: reply.likes,
+                  tooltip: reply.likedByMe
+                      ? appText(
+                          context,
+                          english: 'Unlike',
+                          arabic: 'إلغاء الإعجاب',
+                        )
+                      : appText(context, english: 'Like', arabic: 'إعجاب'),
+                  selected: reply.likedByMe,
+                  busy: pending,
+                  onTap: () => _toggleLike(reply),
                 ),
-              ),
-            if (showActions) const SizedBox(height: 8),
-            if (showActions)
-              Directionality(
-                textDirection: TextDirection.rtl,
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.end,
-                  children: [
-                    IconButton(
-                      key: ValueKey<String>('reply-mention-${reply.path}'),
-                      tooltip: 'رد',
-                      onPressed: () => _mentionReply(reply),
-                      constraints: const BoxConstraints(
-                        minWidth: kMinInteractiveDimension,
-                        minHeight: kMinInteractiveDimension,
-                      ),
-                      icon: Icon(
-                        Icons.reply_rounded,
-                        size: 19,
-                        color: colors.onSurfaceVariant,
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    CommentReactionButton(
-                      icon: reply.likedByMe
-                          ? Icons.favorite_rounded
-                          : Icons.favorite_border_rounded,
-                      count: reply.likes,
-                      tooltip: reply.likedByMe ? 'إلغاء الإعجاب' : 'إعجاب',
-                      selected: reply.likedByMe,
-                      busy: pending,
-                      onTap: () => _toggleLike(reply),
-                    ),
-                  ],
-                ),
-              ),
-          ],
-        ),
-      ),
+              ],
+            ),
+          ),
+      ],
     );
   }
 
   Widget _buildComposer(BuildContext context, bool isSignedIn) {
     final colors = Theme.of(context).colorScheme;
     if (widget.parentComment.repliesClosed) {
-      return SafeArea(
-        top: false,
-        child: Container(
-          width: double.infinity,
-          padding: const EdgeInsets.all(14),
-          decoration: BoxDecoration(
-            color: colors.surface,
-            border: Border(
-              top: BorderSide(color: Theme.of(context).dividerColor),
-            ),
+      return buildCommentComposerFrame(
+        context,
+        width: double.infinity,
+        padding: const EdgeInsets.all(14),
+        child: Text(
+          appText(
+            context,
+            english: 'Replies are turned off for this comment.',
+            arabic: 'تم إيقاف الردود على هذا التعليق.',
           ),
-          child: Text(
-            'تم إيقاف الردود على هذا التعليق.',
-            textAlign: TextAlign.center,
-            style: Theme.of(context).textTheme.bodyMedium
-                ?.copyWith(color: colors.onSurfaceVariant),
-          ),
+          textAlign: TextAlign.center,
+          style: Theme.of(context).textTheme.bodyMedium
+              ?.copyWith(color: colors.onSurfaceVariant),
         ),
       );
     }
 
-    return SafeArea(
-      top: false,
-      child: Container(
-        padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
-        decoration: BoxDecoration(
-          color: colors.surface,
-          border: Border(
-            top: BorderSide(color: Theme.of(context).dividerColor),
-          ),
-        ),
-        child: isSignedIn
-            ? Row(
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: [
-                  Expanded(
-                    child: TextField(
-                      controller: _replyController,
-                      focusNode: _replyFocusNode,
-                      minLines: 1,
-                      maxLines: 4,
-                      maxLength: 500,
-                      textDirection: TextDirection.rtl,
-                      decoration: InputDecoration(
-                        hintText: 'اكتب رداً...',
-                        counterText: '',
-                        filled: true,
-                        fillColor: colors.surfaceContainerLow,
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(20),
-                          borderSide: BorderSide.none,
-                        ),
-                        enabledBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(20),
-                          borderSide: BorderSide.none,
-                        ),
-                        focusedBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(20),
-                          borderSide: BorderSide(
-                            color: colors.primary,
-                            width: 1.5,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  IconButton.filled(
-                    tooltip: 'إرسال',
-                    onPressed: _publishing ? null : _publishReply,
-                    icon: _publishing
-                        ? const SizedBox(
-                            width: 18,
-                            height: 18,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : const Icon(Icons.send_rounded),
-                  ),
-                ],
-              )
-            : Padding(
-                padding: const EdgeInsets.symmetric(vertical: 10),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    Icon(
-                      Icons.lock_outline_rounded,
-                      size: 18,
-                      color: colors.onSurfaceVariant,
-                    ),
-                    const SizedBox(width: 8),
-                    Flexible(
-                      child: Text(
-                        'سجّل الدخول إلى حساب AnimeWitcher لإضافة رد.',
-                        textAlign: TextAlign.center,
-                        style: Theme.of(context).textTheme.bodyMedium
-                            ?.copyWith(color: colors.onSurfaceVariant),
-                      ),
-                    ),
-                  ],
+    return buildCommentComposerFrame(
+      context,
+      child: isSignedIn
+          ? buildCommentComposerEditor(
+              field: buildAnimeWitcherComposerField(
+                context,
+                colors: colors,
+                controller: _replyController,
+                focusNode: _replyFocusNode,
+                hintText: appText(
+                  context,
+                  english: 'Write a reply…',
+                  arabic: 'اكتب رداً...',
                 ),
               ),
-      ),
+              actionSpacing: 8,
+              sendTooltip: appText(context, english: 'Send', arabic: 'إرسال'),
+              onSend: _publishReply,
+              publishing: _publishing,
+            )
+          : Padding(
+              padding: const EdgeInsets.symmetric(vertical: 10),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(
+                    Icons.lock_outline_rounded,
+                    size: 18,
+                    color: colors.onSurfaceVariant,
+                  ),
+                  const SizedBox(width: 8),
+                  Flexible(
+                    child: Text(
+                      appText(
+                        context,
+                        english: 'Sign in to AnimeWitcher to reply.',
+                        arabic:
+                            'سجّل الدخول إلى حساب AnimeWitcher لإضافة رد.',
+                      ),
+                      textAlign: TextAlign.center,
+                      style: Theme.of(context).textTheme.bodyMedium
+                          ?.copyWith(color: colors.onSurfaceVariant),
+                    ),
+                  ),
+                ],
+              ),
+            ),
     );
   }
 }
 
-String _replyErrorText(Object error) {
+String _replyErrorText(BuildContext context, Object error) {
   if (error is AnimeWitcherAccountException) {
     return switch (error.code) {
-      'not-signed-in' => 'يجب تسجيل الدخول',
-      'comment-empty' => 'اكتب ردًا.',
-      'comment-too-long' => 'الحد الأعلى للنص 500 حرف.',
-      'comment-banned' => 'تم حظرك من التعليق.',
-      'comment-account-too-new' => 'يمكنك الرد بعد 7 أيام من إنشاء حسابك.',
-      'comment-cooldown' => 'انتظر قليلًا قبل الرد مجددًا.',
-      'replies-closed' => 'تم إيقاف الردود على هذا التعليق.',
-      _ => error.message,
+      'not-signed-in' => appText(
+        context,
+        english: 'Sign in to continue.',
+        arabic: 'يجب تسجيل الدخول',
+      ),
+      'comment-empty' => appText(
+        context,
+        english: 'Write a reply.',
+        arabic: 'اكتب ردًا.',
+      ),
+      'comment-too-long' => appText(
+        context,
+        english: 'Use no more than 500 characters.',
+        arabic: 'الحد الأعلى للنص 500 حرف.',
+      ),
+      'comment-banned' => appText(
+        context,
+        english: 'You are blocked from posting comments.',
+        arabic: 'تم حظرك من التعليق.',
+      ),
+      'comment-account-too-new' => appText(
+        context,
+        english: 'You can reply 7 days after creating your account.',
+        arabic: 'يمكنك الرد بعد 7 أيام من إنشاء حسابك.',
+      ),
+      'comment-cooldown' => appText(
+        context,
+        english: 'Wait a moment before posting another reply.',
+        arabic: 'انتظر قليلًا قبل الرد مجددًا.',
+      ),
+      'replies-closed' => appText(
+        context,
+        english: 'Replies are turned off for this comment.',
+        arabic: 'تم إيقاف الردود على هذا التعليق.',
+      ),
+      _ =>
+        appUsesEnglish(context)
+            ? 'Something went wrong. Try again.'
+            : error.message,
     };
   }
-  return 'حدث خطأ. حاول مرة أخرى.';
+  return appText(
+    context,
+    english: 'Something went wrong. Try again.',
+    arabic: 'حدث خطأ. حاول مرة أخرى.',
+  );
 }
