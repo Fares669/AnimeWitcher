@@ -278,6 +278,13 @@ Rect? _clip(WidgetTester t) {
       .outerRect;
 }
 
+void _expectCenteredReturn(WidgetTester t) {
+  final clip = _clip(t)!;
+  expect((clip.center - _phone.center(Offset.zero)).distance, lessThan(.001));
+  expect(clip.width, inExclusiveRange(0, _phone.width));
+  expect(find.byKey(const ValueKey('card-flight-lift')), findsNothing);
+}
+
 Future<List<int>> _pixels(WidgetTester t, Rect slot) async {
   final boundary = t.renderObject<RenderRepaintBoundary>(find.byKey(_screen));
   final layer = boundary.debugLayer! as OffsetLayer;
@@ -366,10 +373,14 @@ void main() {
       final live = t.renderObject<RenderOpacity>(selected);
       expect(live, isNot(same(original)));
       expect(live.opacity, interrupted ? 1 : 0);
-      expect(_clip(t), interrupted ? isNull : isNotNull);
+      if (interrupted) {
+        _expectCenteredReturn(t);
+      } else {
+        expect(_clip(t), isNotNull);
+      }
       await t.pump(const Duration(milliseconds: 388));
       if (interrupted) {
-        expect(_clip(t), isNull);
+        _expectCenteredReturn(t);
       } else {
         final slot = t.getRect(selected);
         expect((_clip(t)!.center - slot.center).distance, lessThan(0.2));
@@ -415,7 +426,7 @@ void main() {
       await t.binding.handlePopRoute();
       await t.pump();
       await t.pump(const Duration(milliseconds: 36));
-      expect(_clip(t), isNull);
+      _expectCenteredReturn(t);
       expect(t.renderObject<RenderOpacity>(selected).opacity, 1);
       await t.pumpAndSettle();
     });
@@ -452,7 +463,11 @@ void main() {
         await t.binding.handlePopRoute();
         await t.pump();
         await t.pump(const Duration(milliseconds: 24));
-        expect(_clip(t), progressOnly ? isNotNull : isNull);
+        if (progressOnly) {
+          expect(_clip(t), isNotNull);
+        } else {
+          _expectCenteredReturn(t);
+        }
         expect(live.opacity, progressOnly ? 0 : 1);
         await t.pumpAndSettle();
         expect(live.opacity, 1);
@@ -488,7 +503,11 @@ void main() {
       await t.pump(const Duration(milliseconds: 16));
       final live = t.renderObject<RenderOpacity>(selected);
       expect(live.opacity, canRecover ? 0 : 1);
-      expect(_clip(t), canRecover ? isNotNull : isNull);
+      if (canRecover) {
+        expect(_clip(t), isNotNull);
+      } else {
+        _expectCenteredReturn(t);
+      }
       await t.pumpAndSettle();
       expect(live.opacity, 1);
     }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
@@ -538,7 +557,11 @@ void main() {
         await t.pump();
         await t.pump(const Duration(milliseconds: 24));
         expect(live.opacity, progressOnly ? 0 : 1);
-        expect(_clip(t), progressOnly ? isNotNull : isNull);
+        if (progressOnly) {
+          expect(_clip(t), isNotNull);
+        } else {
+          _expectCenteredReturn(t);
+        }
         await t.pumpAndSettle();
         expect(live.opacity, 1);
       },
@@ -564,11 +587,11 @@ void main() {
     await t.binding.handlePopRoute();
     await t.pump();
     await t.pump(const Duration(milliseconds: 40));
-    expect(_clip(t), isNull);
+    _expectCenteredReturn(t);
     j.scroll.jumpTo(0);
     for (var i = 0; i < 10; ++i) {
       await t.pump(const Duration(milliseconds: 16));
-      expect(_clip(t), isNull);
+      _expectCenteredReturn(t);
       expect(t.renderObject<RenderOpacity>(selected).opacity, 1);
     }
     await t.pumpAndSettle();
@@ -654,6 +677,15 @@ void main() {
       if (move == _SlotChange.offscreen ||
           move == _SlotChange.offscreenAfterHandoff) {
         expect(target.isEmpty, isTrue);
+        expect(
+          (last!.center - _phone.center(Offset.zero)).distance,
+          lessThan(1),
+          reason: 'the invisible 392ms tail should be within a logical pixel',
+        );
+        final page = t.renderObject<RenderTransform>(
+          find.byKey(const ValueKey('card-flight-page')),
+        );
+        expect((page.child! as RenderOpacity).opacity, 0);
       } else {
         expect(last!.center.dx, closeTo(target.center.dx, 3));
         expect(last.width, closeTo(target.width, 4));
@@ -880,7 +912,7 @@ void main() {
   }
 
   for (final (reason, replacement) in <(String, List<HistoryItem>)>[
-    ('removed', [_neighbor]),
+    ('finished episode removed', [_neighbor]),
     (
       'different episode URL',
       [_entry(_title, tracking: 'different|9'), _neighbor],
@@ -912,13 +944,15 @@ void main() {
       final peer = t.renderObject<RenderOpacity>(_face(_neighbor.item.title));
       await j.open(t);
       await t.pumpAndSettle();
+      final episodePage = t.element(find.byType(EpisodeWatchPage));
       j.feed.publish(replacement);
       await t.binding.handlePopRoute();
       await t.pump();
       for (var i = 0; i < 12; i++) {
         await t.pump(const Duration(milliseconds: 16));
       }
-      expect(_clip(t), isNull);
+      _expectCenteredReturn(t);
+      expect(t.element(find.byType(EpisodeWatchPage)), same(episodePage));
       expect(node.attached, isFalse);
       expect(peer.opacity, 1);
       expect(find.byKey(const ValueKey('card-flight-lift')), findsNothing);
@@ -995,7 +1029,7 @@ void main() {
       for (var i = 0; i < 12; i++) {
         await t.pump(const Duration(milliseconds: 16));
       }
-      expect(_clip(t), isNull);
+      _expectCenteredReturn(t);
       await t.pumpAndSettle();
       expect(j.scroll.offset, stride * 10);
       expect(_face(_title), findsNothing);

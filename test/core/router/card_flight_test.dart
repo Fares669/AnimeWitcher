@@ -1784,9 +1784,9 @@ void main() {
 
   // Lose the target while opaque, during the handoff and after the
   // destination is fully transparent. Neither it nor a replacement may flash.
-  for (final elapsed in [35, 80, 125, 200]) {
+  for (final elapsed in [35, 80, 125, 200, 240]) {
     testWidgets(
-      'card flight fades in place when its source disappears at ${elapsed}ms of Back',
+      'card flight redirects to centre when its source disappears at ${elapsed}ms of Back',
       (tester) async {
         final deck = _Deck();
         await deck.mount(tester);
@@ -1799,18 +1799,26 @@ void main() {
         final before = _geometry(tester)!;
         final page = _pageOpacity(tester);
         final alpha = page.opacity;
+        if (elapsed == 240) {
+          expect(alpha, 0, reason: 'exercise source loss after the handoff');
+        }
         expect(before.width, lessThan(_viewport.width));
 
+        final centre = _viewport.center(Offset.zero);
         deck.present.value = false;
         await tester.pump();
-        await tester.pump(const Duration(milliseconds: 8));
         expect(old.attached, isFalse);
-        expect(_geometry(tester), before);
-        expect(_lift, findsNothing);
+        expect(_geometry(tester), before, reason: 'no jump on detachment');
+        await tester.pump(const Duration(milliseconds: 8));
+        final redirected = _geometry(tester)!;
+        expect(redirected.width, lessThan(before.width));
         expect(
-          page.opacity,
-          alpha > 0 ? inExclusiveRange(0, alpha) : equals(0),
+          (redirected.outerRect.center - before.outerRect.center).distance,
+          lessThan(22),
+          reason: 'ease the directional change rather than jump to centre',
         );
+        expect(page.opacity, lessThanOrEqualTo(alpha));
+        expect(_lift, findsNothing);
         final fading = page.opacity;
         deck.present.value = true;
         await tester.pump(const Duration(milliseconds: 24));
@@ -1819,8 +1827,15 @@ void main() {
         );
         expect(replacement, isNot(same(old)));
         expect(replacement.opacity, 1);
-        expect(_geometry(tester), before);
-        expect(page.opacity, fading > 0 ? lessThan(fading) : equals(0));
+        expect(_geometry(tester)!.width, lessThan(redirected.width));
+        expect(page.opacity, lessThanOrEqualTo(fading));
+        expect(_lift, findsNothing);
+        await tester.pump(const Duration(milliseconds: 88));
+        final tail = _geometry(tester)!.outerRect;
+        expect(
+          (tail.center - centre).distance,
+          lessThan((before.outerRect.center - centre).distance),
+        );
         expect(_lift, findsNothing);
         await tester.pumpAndSettle();
         expect(find.byKey(_page), findsNothing);
@@ -1859,7 +1874,7 @@ void main() {
 
   for (final removed in [true, false]) {
     testWidgets(
-      'card flight skips a ${removed ? "removed" : "scrolled-away"} origin on pop',
+      'card flight shrinks toward the centre for a ${removed ? "removed" : "scrolled-away"} origin',
       (tester) async {
         final deck = _Deck();
         await deck.mount(tester);
@@ -1873,14 +1888,138 @@ void main() {
         await tester.pumpAndSettle();
         await tester.binding.handlePopRoute();
         await tester.pump();
+        final start = _geometry(tester)!.outerRect;
+        expect(start, Offset.zero & _viewport);
         await tester.pump(const Duration(milliseconds: 100));
-        expect(_geometry(tester), isNull);
+        final centre = _viewport.center(Offset.zero);
+        final middle = _geometry(tester)!.outerRect;
+        expect((middle.center - centre).distance, lessThan(.001));
+        expect(middle.width, inExclusiveRange(0, start.width));
+        expect(_lift, findsNothing);
+        final page = _pageOpacity(tester);
+        final alpha = page.opacity;
+        await tester.pump(const Duration(milliseconds: 65));
+        final tail = _geometry(tester)!.outerRect;
+        expect((tail.center - centre).distance, lessThan(.001));
+        expect(tail.width, inExclusiveRange(0, middle.width));
+        expect(page.opacity, inExclusiveRange(0, alpha));
+        expect(_lift, findsNothing);
         await tester.pumpAndSettle();
         expect(find.byKey(_page), findsNothing);
         expect(deck.scroll.offset, removed ? 120 : 920);
       },
     );
   }
+
+  testWidgets('Back rebases a source-less opening from actual full screen', (
+    tester,
+  ) async {
+    final deck = _Deck();
+    await deck.mount(tester);
+    await tester.tap(find.byKey(_source));
+    deck.present.value = false;
+    await tester.pump();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 96));
+    expect(_geometry(tester), isNull);
+    final route = ModalRoute.of(tester.element(find.byKey(_page)))!;
+    expect(route.animation!.value, inExclusiveRange(0, 1));
+    expect(_pageOpacity(tester).opacity, 1);
+
+    await tester.binding.handlePopRoute();
+    await tester.pump();
+    final screen = Offset.zero & _viewport;
+    expect(_geometry(tester)!.outerRect, screen);
+    expect(_geometry(tester)!.tlRadiusX, 0);
+    expect(_pageOpacity(tester).opacity, 1);
+    await tester.pump(const Duration(milliseconds: 96));
+    expect(_geometry(tester)!.width, lessThan(screen.width));
+    expect(_lift, findsNothing);
+    await tester.pumpAndSettle();
+    expect(find.byKey(_page), findsNothing);
+  });
+
+  testWidgets(
+    'a cancelled iOS Back with no source restores the same full page',
+    (tester) async {
+      final deck = _Deck();
+      await deck.mount(tester);
+      await deck.enter(tester);
+      await tester.pumpAndSettle();
+      final page = tester.element(find.byKey(_page));
+      deck.present.value = false;
+      await tester.pumpAndSettle();
+
+      final route = ModalRoute.of(page)!;
+      final drag = await tester.startGesture(const Offset(1, 400));
+      await drag.moveBy(
+        const Offset(44, 0),
+        timeStamp: const Duration(milliseconds: 140),
+      );
+      await tester.pump(const Duration(milliseconds: 140));
+      await drag.moveBy(
+        const Offset(42, 0),
+        timeStamp: const Duration(milliseconds: 280),
+      );
+      await tester.pump(const Duration(milliseconds: 140));
+      expect(route.popGestureInProgress, isTrue);
+      expect(route.animation!.value, inExclusiveRange(.5, 1));
+      final held = _geometry(tester)!.outerRect;
+      expect(held.width, lessThan(_viewport.width));
+      expect(held.center.dx, greaterThan(_viewport.width / 2));
+      expect(_lift, findsNothing);
+      await tester.pump(const Duration(milliseconds: 60));
+      await drag.cancel(timeStamp: const Duration(milliseconds: 340));
+      await tester.pumpAndSettle();
+
+      expect(tester.element(find.byKey(_page)), same(page));
+      expect(_pageOpacity(tester).opacity, 1);
+      expect(_geometry(tester), isNull);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.byKey(_page), findsNothing);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+  );
+
+  testWidgets(
+    'an accepted iOS swipe continues from its held pose without a source',
+    (tester) async {
+      final deck = _Deck();
+      await deck.mount(tester);
+      await deck.enter(tester);
+      await tester.pumpAndSettle();
+      final route = ModalRoute.of(tester.element(find.byKey(_page)))!;
+      deck.present.value = false;
+      await tester.pumpAndSettle();
+      final drag = await tester.startGesture(const Offset(1, 400));
+      for (var step = 1; step <= 6; step++) {
+        await drag.moveBy(
+          const Offset(44, 0),
+          timeStamp: Duration(milliseconds: step * 35),
+        );
+        await tester.pump(const Duration(milliseconds: 35));
+      }
+      expect(route.popGestureInProgress, isTrue);
+      expect(route.animation!.value, inExclusiveRange(0, .5));
+      final held = _geometry(tester)!.outerRect;
+      await drag.up(timeStamp: const Duration(milliseconds: 212));
+      await tester.pump();
+      expect(route.isCurrent, isFalse);
+      expect(_geometry(tester)!.outerRect, rectMoreOrLessEquals(held));
+      await tester.pump(const Duration(milliseconds: 16));
+      final settle = _geometry(tester)!.outerRect;
+      expect(settle.width, lessThan(held.width));
+      expect(
+        settle.center.dx,
+        inExclusiveRange(_viewport.width / 2, held.center.dx),
+      );
+      expect(_lift, findsNothing);
+      await tester.pumpAndSettle();
+      expect(find.byKey(_page), findsNothing);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+  );
 
   testWidgets(
     'card flight works with keyboard activation and async choices do not leak',

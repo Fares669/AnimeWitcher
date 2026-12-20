@@ -37,6 +37,13 @@ MultimediaItem _item(String id, {String? title, String? episode}) =>
 RRect? _clipNow(WidgetTester t) =>
     t.widget<ClipRRect>(_clip).clipper?.getClip(t.getSize(_clip));
 
+void _expectCenteredReturn(WidgetTester t) {
+  final clip = _clipNow(t)!.outerRect;
+  expect((clip.center - _screen.center(Offset.zero)).distance, lessThan(.001));
+  expect(clip.width, inExclusiveRange(0, _screen.width));
+  expect(_lift, findsNothing);
+}
+
 Future<List<int>> _pixel(WidgetTester t, Offset position) async {
   final boundary = t.renderObject<RenderRepaintBoundary>(find.byKey(_capture));
   return (await t.runAsync(() async {
@@ -473,7 +480,7 @@ void main() {
           expect(replacement.opacity, 1);
 
           await shelf.back(t);
-          expect(_clipNow(t), isNull, reason: 'a missing URL is not a work ID');
+          _expectCenteredReturn(t);
           expect(_lift, findsNothing);
           expect(replacement.opacity, 1);
           await t.pumpAndSettle();
@@ -516,7 +523,7 @@ void main() {
 
       final remount = shelf.render(t, selected.title);
       await shelf.back(t);
-      expect(_clipNow(t), isNull);
+      _expectCenteredReturn(t);
       expect(remount.opacity, 1);
       await t.pumpAndSettle();
     },
@@ -537,7 +544,7 @@ void main() {
 
       final replacement = shelf.render(t, selected.title);
       await shelf.back(t);
-      expect(_clipNow(t), isNull);
+      _expectCenteredReturn(t);
       expect(replacement.opacity, 1);
       await t.pumpAndSettle();
     },
@@ -657,7 +664,7 @@ void main() {
     await shelf.replace(t, [shelf.neighbor]);
     final other = shelf.render(t, shelf.selected.title, shelf: _otherShelf);
     await shelf.back(t);
-    expect(_clipNow(t), isNull);
+    _expectCenteredReturn(t);
     expect(_lift, findsNothing);
     expect(other.opacity, 1);
     await t.pumpAndSettle();
@@ -682,7 +689,7 @@ void main() {
     expect(shelf.source(second.title), findsNothing);
     final mountedCandidate = shelf.render(t, first.title);
     await shelf.back(t);
-    expect(_clipNow(t), isNull);
+    _expectCenteredReturn(t);
     expect(_lift, findsNothing);
     expect(mountedCandidate.opacity, 1);
     await t.pumpAndSettle();
@@ -706,7 +713,7 @@ void main() {
     await shelf.replace(t, [shelf.selected]);
     final survivor = shelf.render(t, shelf.selected.title);
     await shelf.back(t);
-    expect(_clipNow(t), isNull);
+    _expectCenteredReturn(t);
     expect(survivor.opacity, 1);
     await t.pumpAndSettle();
   });
@@ -723,7 +730,7 @@ void main() {
     await shelf.replace(t, [shelf.selected, shelf.neighbor]);
     final recreated = shelf.render(t, shelf.selected.title);
     await shelf.back(t);
-    expect(_clipNow(t), isNull);
+    _expectCenteredReturn(t);
     expect(recreated.opacity, 1);
     await t.pumpAndSettle();
     expect(recreated.opacity, 1);
@@ -758,7 +765,7 @@ void main() {
       expect(shelf.render(t, shelf.selected.title), same(source));
       expect(source.attached, isTrue);
       await shelf.back(t);
-      expect(_clipNow(t), isNull);
+      _expectCenteredReturn(t);
       expect(source.opacity, 1);
       expect(_lift, findsNothing);
       await t.pumpAndSettle();
@@ -779,10 +786,57 @@ void main() {
     await shelf.replace(t, [shelf.selected]);
     final remount = shelf.render(t, shelf.selected.title);
     await shelf.back(t);
-    expect(_clipNow(t), isNull);
+    _expectCenteredReturn(t);
     expect(remount.opacity, 1);
     await t.pumpAndSettle();
   });
+
+  testWidgets(
+    'after cancelling a centred return, the next Back can land on its card',
+    (t) async {
+      final shelf = _Shelf();
+      await shelf.mount(t);
+      await shelf.enter(t);
+      await shelf.replace(t, [shelf.neighbor]);
+
+      final route = ModalRoute.of(t.element(find.byKey(_destination)))!;
+      final gesture = await t.startGesture(const Offset(1, 410));
+      await gesture.moveBy(
+        const Offset(44, 0),
+        timeStamp: const Duration(milliseconds: 140),
+      );
+      await t.pump(const Duration(milliseconds: 140));
+      await gesture.moveBy(
+        const Offset(42, 0),
+        timeStamp: const Duration(milliseconds: 280),
+      );
+      await t.pump(const Duration(milliseconds: 140));
+      expect(route.popGestureInProgress, isTrue);
+      expect(_clipNow(t), isNotNull);
+      expect(_lift, findsNothing);
+
+      shelf.items.value = [shelf.neighbor, shelf.selected];
+      await t.pump(const Duration(milliseconds: 60));
+      final remount = shelf.render(t, shelf.selected.title);
+      expect(remount.opacity, 1, reason: 'this gesture cannot adopt it');
+      await gesture.cancel(timeStamp: const Duration(milliseconds: 340));
+      await t.pumpAndSettle();
+      expect(find.byKey(_destination), findsOneWidget);
+      expect(remount.opacity, 1);
+      expect(_clipNow(t), isNull);
+
+      final target = t.getRect(shelf.source(shelf.selected.title));
+      await shelf.back(t);
+      expect(remount.opacity, 0, reason: 'new Back remeasures the source');
+      await t.pump(const Duration(milliseconds: 240));
+      final landing = _clipNow(t)!.outerRect;
+      expect((landing.center - target.center).distance, lessThan(1));
+      await t.pumpAndSettle();
+      expect(remount.opacity, 1);
+      expect(find.byKey(_destination), findsNothing);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+  );
 
   testWidgets(
     'a cancelled Back gesture restores the remounted card for the next Back',
