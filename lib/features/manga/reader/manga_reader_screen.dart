@@ -2200,39 +2200,43 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
       foregroundColor: key.foreground,
     );
 
-    final previous = IconButton(
-      key: const ValueKey<String>('manga-reader-previous-chapter'),
+    // Side navigation stays top to bottom; only the bottom dock mirrors.
+    final (previousIcon, nextIcon) = key.vertical
+        ? (
+            Icons.keyboard_double_arrow_up_rounded,
+            Icons.keyboard_double_arrow_down_rounded,
+          )
+        : key.mode.isRtl
+        ? (Icons.skip_next_rounded, Icons.skip_previous_rounded)
+        : (Icons.skip_previous_rounded, Icons.skip_next_rounded);
+
+    IconButton chapterButton({
+      required Key buttonKey,
+      required String english,
+      required String arabic,
+      required IconData glyph,
+      required VoidCallback? onPressed,
+    }) => IconButton(
+      key: buttonKey,
       style: round,
-      tooltip: appText(
-        context,
-        english: 'Previous chapter',
-        arabic: 'الفصل السابق',
-      ),
-      onPressed: key.canPrevious ? _openPreviousChapter : null,
-      icon: Icon(
-        key.vertical
-            ? Icons.keyboard_double_arrow_up_rounded
-            : key.mode.isRtl
-            ? Icons.skip_next_rounded
-            : Icons.skip_previous_rounded,
-      ),
+      tooltip: appText(context, english: english, arabic: arabic),
+      onPressed: onPressed,
+      icon: Icon(glyph),
     );
-    final next = IconButton(
-      key: const ValueKey<String>('manga-reader-next-chapter'),
-      style: round,
-      tooltip: appText(
-        context,
-        english: 'Next chapter',
-        arabic: 'الفصل التالي',
-      ),
+
+    final previous = chapterButton(
+      buttonKey: const ValueKey<String>('manga-reader-previous-chapter'),
+      english: 'Previous chapter',
+      arabic: 'الفصل السابق',
+      glyph: previousIcon,
+      onPressed: key.canPrevious ? _openPreviousChapter : null,
+    );
+    final next = chapterButton(
+      buttonKey: const ValueKey<String>('manga-reader-next-chapter'),
+      english: 'Next chapter',
+      arabic: 'الفصل التالي',
+      glyph: nextIcon,
       onPressed: key.canNext ? _openNextChapter : null,
-      icon: Icon(
-        key.vertical
-            ? Icons.keyboard_double_arrow_down_rounded
-            : key.mode.isRtl
-            ? Icons.skip_previous_rounded
-            : Icons.skip_next_rounded,
-      ),
     );
     // One button for every reader setting, as Harbor has it: the mode,
     // direction, fit and background are in the panel it opens rather than in
