@@ -573,6 +573,19 @@ class _SettingChoice<T extends Object> {
   final IconData? icon;
 }
 
+AlertDialog _buildSettingsOptionsDialog({
+  required String title,
+  required Widget body,
+  required List<Widget>? actions,
+}) => AlertDialog(
+  surfaceTintColor: Colors.transparent,
+  scrollable: true,
+  title: Text(title),
+  insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
+  content: SizedBox(width: 420, child: body),
+  actions: actions,
+);
+
 /// Wait for storage before closing a choice. On a failed write the previous
 /// value stays selected; the attempted row can be tapped again to retry.
 void _showSettingChoice<T extends Object>(
@@ -618,43 +631,34 @@ void _showSettingChoice<T extends Object>(
 
         return PopScope<void>(
           canPop: !saving,
-          child: AlertDialog(
-            surfaceTintColor: Colors.transparent,
-            scrollable: true,
-            title: Text(title),
-            insetPadding: const EdgeInsets.symmetric(
-              horizontal: 20,
-              vertical: 16,
-            ),
-            content: SizedBox(
-              width: 420,
-              child: RadioGroup<T>(
-                groupValue: current,
-                onChanged: choose,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    for (final option in options) ...[
-                      MergeSemantics(
-                        child: ListTile(
-                          enabled: !saving,
-                          contentPadding: EdgeInsets.zero,
-                          leading: Radio<T>(value: option.id, enabled: !saving),
-                          title: Text(option.label),
-                          subtitle: option.help == null
-                              ? null
-                              : Text(option.help!),
-                          trailing: compact || option.icon == null
-                              ? null
-                              : Icon(option.icon),
-                          onTap: saving ? null : () => choose(option.id),
-                        ),
+          child: _buildSettingsOptionsDialog(
+            title: title,
+            body: RadioGroup<T>(
+              groupValue: current,
+              onChanged: choose,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  for (final option in options) ...[
+                    MergeSemantics(
+                      child: ListTile(
+                        enabled: !saving,
+                        contentPadding: EdgeInsets.zero,
+                        leading: Radio<T>(value: option.id, enabled: !saving),
+                        title: Text(option.label),
+                        subtitle: option.help == null
+                            ? null
+                            : Text(option.help!),
+                        trailing: compact || option.icon == null
+                            ? null
+                            : Icon(option.icon),
+                        onTap: saving ? null : () => choose(option.id),
                       ),
-                      if (option.id == attempt)
-                        buildSettingsSaveFeedback(ctx, failed: !saving),
-                    ],
+                    ),
+                    if (option.id == attempt)
+                      buildSettingsSaveFeedback(ctx, failed: !saving),
                   ],
-                ),
+                ],
               ),
             ),
             actions: showCancel
@@ -1297,37 +1301,28 @@ void showPlayerControlsDialog(BuildContext context, WidgetRef ref) {
 
         return PopScope<void>(
           canPop: pending.isEmpty,
-          child: AlertDialog(
-            surfaceTintColor: Colors.transparent,
-            scrollable: true,
-            title: Text(l10n.playerControls),
-            insetPadding: const EdgeInsets.symmetric(
-              horizontal: 20,
-              vertical: 16,
-            ),
-            content: SizedBox(
-              width: 420,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  for (var i = 0; i < rows.length; i++)
-                    SwitchListTile(
-                      contentPadding: EdgeInsets.zero,
-                      secondary: compact ? null : Icon(rows[i].icon),
-                      title: Text(rows[i].label),
-                      subtitle: failed.contains(i) || pending.contains(i)
-                          ? buildSettingsSaveFeedback(
-                              ctx,
-                              failed: failed.contains(i),
-                            )
-                          : null,
-                      value: values[i],
-                      onChanged: pending.contains(i)
-                          ? null
-                          : (val) => apply(i, val),
-                    ),
-                ],
-              ),
+          child: _buildSettingsOptionsDialog(
+            title: l10n.playerControls,
+            body: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                for (var i = 0; i < rows.length; i++)
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    secondary: compact ? null : Icon(rows[i].icon),
+                    title: Text(rows[i].label),
+                    subtitle: failed.contains(i) || pending.contains(i)
+                        ? buildSettingsSaveFeedback(
+                            ctx,
+                            failed: failed.contains(i),
+                          )
+                        : null,
+                    value: values[i],
+                    onChanged: pending.contains(i)
+                        ? null
+                        : (val) => apply(i, val),
+                  ),
+              ],
             ),
             actions: [
               TextButton(
