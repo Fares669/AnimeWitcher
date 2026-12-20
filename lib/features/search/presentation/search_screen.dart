@@ -1345,31 +1345,35 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     ),
   );
 
-  Widget _buildSparseSearchPage(SearchAggregateState state) => Center(
+  static Widget _buildSearchStatusWithAction({
+    required Widget message,
+    required Widget action,
+  }) => Center(
     child: SingleChildScrollView(
       primary: false,
       padding: const EdgeInsets.all(16),
       child: Column(
         mainAxisSize: MainAxisSize.min,
-        children: [
-          Text(
-            appText(
-              context,
-              english: 'No results on this page.',
-              arabic: 'لم تظهر نتائج في هذه الصفحة.',
-            ),
-            textAlign: TextAlign.center,
-            style: Theme.of(context).textTheme.bodyLarge,
-          ),
-          const SizedBox(height: 12),
-          if (state.loadMoreFailed)
-            _buildAppendRetryAction()
-          else
-            _buildNextPageAction(loading: state.isLoadingMore, primary: true),
-        ],
+        children: [message, const SizedBox(height: 12), action],
       ),
     ),
   );
+
+  Widget _buildSparseSearchPage(SearchAggregateState state) =>
+      _buildSearchStatusWithAction(
+        message: Text(
+          appText(
+            context,
+            english: 'No results on this page.',
+            arabic: 'لم تظهر نتائج في هذه الصفحة.',
+          ),
+          textAlign: TextAlign.center,
+          style: Theme.of(context).textTheme.bodyLarge,
+        ),
+        action: state.loadMoreFailed
+            ? _buildAppendRetryAction()
+            : _buildNextPageAction(loading: state.isLoadingMore, primary: true),
+      );
 
   Widget _buildSearchError(BuildContext context) => RecoverableNetworkState(
     onRetry: _retrySearch,
@@ -1810,39 +1814,30 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     );
   }
 
-  Widget _buildFilteredEmptyState(BuildContext context) => Center(
-    child: SingleChildScrollView(
-      primary: false,
-      padding: const EdgeInsets.all(16),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Semantics(
-            liveRegion: true,
-            child: Text(
-              appText(
-                context,
-                english: 'No results match the current filters',
-                arabic: 'لا توجد نتائج تطابق الفلاتر الحالية',
-              ),
-              textAlign: TextAlign.center,
-              style: Theme.of(context).textTheme.bodyLarge?.copyWith(
-                color: Theme.of(context).colorScheme.onSurfaceVariant,
-              ),
+  Widget _buildFilteredEmptyState(BuildContext context) =>
+      _buildSearchStatusWithAction(
+        message: Semantics(
+          liveRegion: true,
+          child: Text(
+            appText(
+              context,
+              english: 'No results match the current filters',
+              arabic: 'لا توجد نتائج تطابق الفلاتر الحالية',
+            ),
+            textAlign: TextAlign.center,
+            style: Theme.of(context).textTheme.bodyLarge?.copyWith(
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
             ),
           ),
-          const SizedBox(height: 12),
-          FilledButton(
-            onPressed: _clearSearchFilters,
-            child: Text(
-              appText(context, english: 'Clear filters', arabic: 'مسح الفلاتر'),
-              textAlign: TextAlign.center,
-            ),
+        ),
+        action: FilledButton(
+          onPressed: _clearSearchFilters,
+          child: Text(
+            appText(context, english: 'Clear filters', arabic: 'مسح الفلاتر'),
+            textAlign: TextAlign.center,
           ),
-        ],
-      ),
-    ),
-  );
+        ),
+      );
 
   bool _ownsHistory(List<String> snapshot) =>
       TickerMode.getValuesNotifier(context).value.enabled &&
