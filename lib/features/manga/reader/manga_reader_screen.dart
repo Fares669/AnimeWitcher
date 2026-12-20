@@ -2514,19 +2514,18 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
     final wide =
         safeWidth >= 720 ||
         (_controller.pages.isEmpty && _usesCompactRecoveryDock(media));
+    final chapterScrubberRow = Row(
+      textDirection: readerDirection,
+      children: <Widget>[
+        previous,
+        Expanded(child: pageSlider),
+        next,
+      ],
+    );
     final dock = wide
         ? Row(
             children: <Widget>[
-              Expanded(
-                child: Row(
-                  textDirection: readerDirection,
-                  children: <Widget>[
-                    previous,
-                    Expanded(child: pageSlider),
-                    next,
-                  ],
-                ),
-              ),
+              Expanded(child: chapterScrubberRow),
               divider(vertical: false),
               ...actions,
             ],
@@ -2534,14 +2533,7 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
         : Column(
             mainAxisSize: MainAxisSize.min,
             children: <Widget>[
-              Row(
-                textDirection: readerDirection,
-                children: <Widget>[
-                  previous,
-                  Expanded(child: pageSlider),
-                  next,
-                ],
-              ),
+              chapterScrubberRow,
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                 children: actions,
