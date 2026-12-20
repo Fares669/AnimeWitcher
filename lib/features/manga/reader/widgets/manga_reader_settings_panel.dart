@@ -411,6 +411,20 @@ class _MangaReaderSettingsPanelState extends State<MangaReaderSettingsPanel> {
     onChanged: (next) => onChanged(next ?? false),
   );
 
+  Align _useDefaultButton({
+    required Key key,
+    required VoidCallback? onPressed,
+    required String label,
+  }) => Align(
+    alignment: AlignmentDirectional.centerStart,
+    child: TextButton(
+      key: key,
+      style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
+      onPressed: onPressed,
+      child: Text(label),
+    ),
+  );
+
   Widget _sliderCaption(String label) {
     const style = TextStyle(fontSize: 15);
     if (label.contains(' ')) return Text(label, style: style);
@@ -599,20 +613,12 @@ class _MangaReaderSettingsPanelState extends State<MangaReaderSettingsPanel> {
                 onChanged: (speed) => setAuto(true, speed),
               ),
             if (widget.onUseDefaultAutoScroll != null)
-              Align(
-                alignment: AlignmentDirectional.centerStart,
-                child: TextButton(
-                  key: const ValueKey<String>(
-                    'manga-reader-auto-scroll-global',
-                  ),
-                  style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
-                  onPressed: widget.onUseDefaultAutoScroll,
-                  child: Text(
-                    _t(
-                      'Use default auto-scroll',
-                      'استخدام إعداد التمرير العام',
-                    ),
-                  ),
+              _useDefaultButton(
+                key: const ValueKey<String>('manga-reader-auto-scroll-global'),
+                onPressed: widget.onUseDefaultAutoScroll,
+                label: _t(
+                  'Use default auto-scroll',
+                  'استخدام إعداد التمرير العام',
                 ),
               ),
           ],
@@ -736,18 +742,12 @@ class _MangaReaderSettingsPanelState extends State<MangaReaderSettingsPanel> {
       onChanged: widget.onDoublePage,
     ),
     if (widget.onUseDefaultDoublePage != null)
-      Align(
-        alignment: AlignmentDirectional.centerStart,
-        child: TextButton(
-          key: const ValueKey<String>('manga-reader-double-page-global'),
-          style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
-          onPressed: widget.onUseDefaultDoublePage,
-          child: Text(
-            _t(
-              'Use default double-page setting',
-              'استخدام إعداد الصفحتين العام',
-            ),
-          ),
+      _useDefaultButton(
+        key: const ValueKey<String>('manga-reader-double-page-global'),
+        onPressed: widget.onUseDefaultDoublePage,
+        label: _t(
+          'Use default double-page setting',
+          'استخدام إعداد الصفحتين العام',
         ),
       ),
     _check(
