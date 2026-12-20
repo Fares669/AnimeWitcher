@@ -3,7 +3,6 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../../../core/utils/offset_pager.dart';
-import '../../../core/utils/responsive_breakpoints.dart';
 import '../../../shared/widgets/anime_catalog_shimmer.dart';
 import '../../../shared/widgets/catalog_direction.dart';
 import '../../../shared/widgets/catalog_page.dart';
@@ -159,15 +158,12 @@ class _MangaViewAllScreenState<T> extends State<MangaViewAllScreen<T>> {
 
 /// The manga tab's poster grid, the same on its page and in full.
 SliverGridDelegate mangaPosterGridDelegate(BuildContext context) {
-  final padding = MultimediaCardLayout.catalogGridHorizontalPadding(context);
-  return ResponsiveBreakpoints.animeGridDelegate(
+  return MultimediaCardLayout.portraitCatalogGridDelegate(
     context,
+    horizontalPadding: MultimediaCardLayout.catalogGridHorizontalPadding(
+      context,
+    ),
     maxCrossAxisExtent: 200,
     childAspectRatio: MultimediaCardLayout.portraitGridAspectRatio,
-    crossAxisSpacing: MultimediaCardLayout.catalogGridCrossAxisSpacing(context),
-    mainAxisSpacing: MultimediaCardLayout.catalogGridMainAxisSpacing(context),
-    handsetPortraitCrossAxisCount:
-        MultimediaCardLayout.handsetPortraitGridColumns,
-    horizontalPadding: padding,
   );
 }

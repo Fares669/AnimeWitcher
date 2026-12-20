@@ -114,23 +114,10 @@ class AnimeCatalogShimmer extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final isDesktop = context.isDesktop;
     final count = itemCount ?? initialCount(context);
     final horizontalPadding = MultimediaCardLayout.catalogGridHorizontalPadding(
       context,
     );
-    final crossAxisSpacing = MultimediaCardLayout.catalogGridCrossAxisSpacing(
-      context,
-    );
-    final mainAxisSpacing = MultimediaCardLayout.catalogGridMainAxisSpacing(
-      context,
-    );
-    final childAspectRatio = characterCaptionSpace
-        ? MultimediaCardLayout.characterGridAspectRatio
-        : MultimediaCardLayout.gridAspectRatio(
-            isPortrait: true,
-            isDesktop: isDesktop,
-          );
     return CatalogDirection(
       child: GridView.builder(
         physics: physics,
@@ -139,15 +126,12 @@ class AnimeCatalogShimmer extends StatelessWidget {
             EdgeInsets.fromLTRB(horizontalPadding, 16, horizontalPadding, 110),
         gridDelegate:
             gridDelegate ??
-            ResponsiveBreakpoints.animeGridDelegate(
+            MultimediaCardLayout.portraitCatalogGridDelegate(
               context,
-              maxCrossAxisExtent: isDesktop ? 240 : 150,
-              childAspectRatio: childAspectRatio,
-              crossAxisSpacing: crossAxisSpacing,
-              mainAxisSpacing: mainAxisSpacing,
-              handsetPortraitCrossAxisCount:
-                  MultimediaCardLayout.handsetPortraitGridColumns,
               horizontalPadding: horizontalPadding,
+              childAspectRatio: characterCaptionSpace
+                  ? MultimediaCardLayout.characterGridAspectRatio
+                  : null,
             ),
         itemCount: count,
         itemBuilder: (context, index) => AnimePosterShimmer(

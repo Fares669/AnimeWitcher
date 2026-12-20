@@ -9,7 +9,6 @@ import '../../../../core/router/app_router.dart';
 import '../../../../core/storage/library_category.dart';
 import '../../../../core/utils/layout_constants.dart';
 import '../../../../core/utils/localized_text.dart';
-import '../../../../core/utils/responsive_breakpoints.dart';
 import '../../../../shared/widgets/catalog_direction.dart';
 import '../../../../shared/widgets/anime_catalog_shimmer.dart';
 import '../../../../shared/widgets/multimedia_card.dart';
@@ -181,11 +180,8 @@ class LibraryItemsGrid extends StatelessWidget {
   }
 
   Widget _buildGrid(BuildContext context, LibrarySelectionControls? controls) {
-    final isDesktop = context.isDesktop;
     final gridHorizontalPadding =
         MultimediaCardLayout.catalogGridHorizontalPadding(context);
-    // Poster *width* budget per column, the same the other grids use.
-    final double maxCardWidth = isDesktop ? 240.0 : 150.0;
     final colors = Theme.of(context).colorScheme;
 
     final canLoadMore =
@@ -213,21 +209,8 @@ class LibraryItemsGrid extends StatelessWidget {
           gridHorizontalPadding,
           100,
         );
-        final gridDelegate = ResponsiveBreakpoints.animeGridDelegate(
+        final gridDelegate = MultimediaCardLayout.portraitCatalogGridDelegate(
           context,
-          maxCrossAxisExtent: maxCardWidth,
-          childAspectRatio: MultimediaCardLayout.gridAspectRatio(
-            isPortrait: true,
-            isDesktop: isDesktop,
-          ),
-          crossAxisSpacing: MultimediaCardLayout.catalogGridCrossAxisSpacing(
-            context,
-          ),
-          mainAxisSpacing: MultimediaCardLayout.catalogGridMainAxisSpacing(
-            context,
-          ),
-          handsetPortraitCrossAxisCount:
-              MultimediaCardLayout.handsetPortraitGridColumns,
           horizontalPadding: gridHorizontalPadding,
         );
         Map<String, int>? posterIndices;

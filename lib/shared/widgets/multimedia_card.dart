@@ -104,6 +104,27 @@ class MultimediaCardLayout {
     return fallback;
   }
 
+  /// Standard portrait catalogue tracks, with explicit poster variants.
+  static SliverGridDelegate portraitCatalogGridDelegate(
+    BuildContext context, {
+    required double horizontalPadding,
+    double? maxCrossAxisExtent,
+    double? childAspectRatio,
+  }) {
+    late final isDesktop = context.isDesktop;
+    return ResponsiveBreakpoints.animeGridDelegate(
+      context,
+      maxCrossAxisExtent: maxCrossAxisExtent ?? (isDesktop ? 240 : 150),
+      childAspectRatio:
+          childAspectRatio ??
+          gridAspectRatio(isPortrait: true, isDesktop: isDesktop),
+      crossAxisSpacing: catalogGridCrossAxisSpacing(context),
+      mainAxisSpacing: catalogGridMainAxisSpacing(context),
+      handsetPortraitCrossAxisCount: handsetPortraitGridColumns,
+      horizontalPadding: horizontalPadding,
+    );
+  }
+
   /// Grid geometry for ready character catalogs in Characters and Search.
   static SliverGridDelegate characterCatalogGridDelegate(
     BuildContext context, {
