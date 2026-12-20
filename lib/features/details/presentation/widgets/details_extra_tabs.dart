@@ -7,6 +7,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../core/account/animewitcher_character_models.dart';
 import '../../../../core/domain/entity/multimedia_item.dart';
 import '../../../../core/utils/localized_text.dart';
+import '../../../../shared/widgets/catalog_page.dart'
+    show buildCatalogRetryButton;
 import '../../../../shared/widgets/shimmer_placeholder.dart';
 import '../../../../shared/widgets/underline_segment_tabs.dart';
 import 'details_character_rails.dart';
@@ -639,19 +641,9 @@ class _ExtraTabMessage extends StatelessWidget {
                   color: Theme.of(context).colorScheme.onSurfaceVariant,
                 ),
               ),
-              if (onRetry != null) ...[
+              if (onRetry case final retry?) ...[
                 const SizedBox(height: 12),
-                FilledButton.tonalIcon(
-                  onPressed: onRetry,
-                  icon: const Icon(Icons.refresh_rounded),
-                  label: Text(
-                    appText(
-                      context,
-                      english: 'Retry',
-                      arabic: 'إعادة المحاولة',
-                    ),
-                  ),
-                ),
+                buildCatalogRetryButton(context, retry),
               ],
             ],
           ),
