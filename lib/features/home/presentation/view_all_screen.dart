@@ -618,13 +618,7 @@ class _ProviderPageLoadError extends StatelessWidget {
             ),
           )
         else
-          FilledButton.tonalIcon(
-            onPressed: onRetry,
-            icon: const Icon(Icons.refresh_rounded),
-            label: Text(
-              appText(context, english: 'Retry', arabic: 'إعادة المحاولة'),
-            ),
-          ),
+          buildCatalogRetryButton(context, onRetry),
       ],
     );
 

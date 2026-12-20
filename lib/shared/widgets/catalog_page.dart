@@ -296,15 +296,18 @@ Widget buildCatalogRetrySliver(
   BuildContext context, {
   required VoidCallback onRetry,
 }) => SliverToBoxAdapter(
-  child: Center(child: _catalogRetryButton(context, onRetry)),
+  child: Center(child: buildCatalogRetryButton(context, onRetry)),
 );
 
-Widget _catalogRetryButton(BuildContext context, VoidCallback onRetry) =>
-    FilledButton.tonalIcon(
-      onPressed: onRetry,
-      icon: const Icon(Icons.refresh_rounded),
-      label: Text(_retryLabel(context)),
-    );
+/// The standard filled tonal Retry button for catalogue errors.
+FilledButton buildCatalogRetryButton(
+  BuildContext context,
+  VoidCallback onRetry,
+) => FilledButton.tonalIcon(
+  onPressed: onRetry,
+  icon: const Icon(Icons.refresh_rounded),
+  label: Text(_retryLabel(context)),
+);
 
 /// A failed first page: cloud, message, retry — one shape everywhere.
 class _CatalogError extends StatelessWidget {
@@ -328,7 +331,7 @@ class _CatalogError extends StatelessWidget {
               Text(message, textAlign: TextAlign.center),
               if (onRetry != null) ...[
                 const SizedBox(height: 12),
-                _catalogRetryButton(context, () => onRetry!()),
+                buildCatalogRetryButton(context, () => onRetry!()),
               ],
             ],
           ),
