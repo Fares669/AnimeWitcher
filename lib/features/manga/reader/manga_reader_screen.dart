@@ -1884,41 +1884,18 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
             generation: clamped.loadGeneration,
             onVisible: () => _controller.confirmClampedResumeArtwork(clamped),
           );
-    return switch (_controller.mode) {
-      MangaReaderMode.vertical => MangaPagedReader(
-        key: key,
-        pages: _controller.pages,
-        initialPage: _controller.pageIndex,
-        rtl: false,
-        scrollDirection: Axis.vertical,
-        doublePage: doublePage,
-        settings: settings,
-        navigationController: _zoomNavigationController,
-        splitNavigator: _splitNavigator,
-        resumeArtwork: resumeArtwork,
-        trailingPage: _chapterTransitionPage(),
-        onTrailingAdvance: _controller.canNext ? _openNextChapter : null,
-        onPageChanged: (value) => _onPageChanged(value, settings),
-      ),
-      MangaReaderMode.pagedLtr => MangaPagedReader(
-        key: key,
-        pages: _controller.pages,
-        initialPage: _controller.pageIndex,
-        rtl: false,
-        doublePage: doublePage,
-        settings: settings,
-        navigationController: _zoomNavigationController,
-        splitNavigator: _splitNavigator,
-        resumeArtwork: resumeArtwork,
-        trailingPage: _chapterTransitionPage(),
-        onTrailingAdvance: _controller.canNext ? _openNextChapter : null,
-        onPageChanged: (value) => _onPageChanged(value, settings),
-      ),
+    final mode = _controller.mode;
+    return switch (mode) {
+      MangaReaderMode.vertical ||
+      MangaReaderMode.pagedLtr ||
       MangaReaderMode.pagedRtl => MangaPagedReader(
         key: key,
         pages: _controller.pages,
         initialPage: _controller.pageIndex,
-        rtl: true,
+        rtl: mode == MangaReaderMode.pagedRtl,
+        scrollDirection: mode == MangaReaderMode.vertical
+            ? Axis.vertical
+            : Axis.horizontal,
         doublePage: doublePage,
         settings: settings,
         navigationController: _zoomNavigationController,
@@ -1951,24 +1928,13 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
         !_streamReady
             ? _readerLoading()
             : _webtoonBody(key, settings, doublePage),
-      MangaReaderMode.horizontalContinuous => MangaContinuousReader(
-        key: key,
-        pages: _controller.pages,
-        initialPage: _controller.pageIndex,
-        scrollDirection: Axis.horizontal,
-        reverse: false,
-        settings: settings,
-        controller: _continuousController,
-        trailingPage: _chapterTransitionPage(),
-        onTrailingAdvance: _controller.canNext ? _openNextChapter : null,
-        onPageChanged: (value) => _onPageChanged(value, settings),
-      ),
+      MangaReaderMode.horizontalContinuous ||
       MangaReaderMode.horizontalContinuousRtl => MangaContinuousReader(
         key: key,
         pages: _controller.pages,
         initialPage: _controller.pageIndex,
         scrollDirection: Axis.horizontal,
-        reverse: true,
+        reverse: mode == MangaReaderMode.horizontalContinuousRtl,
         settings: settings,
         controller: _continuousController,
         trailingPage: _chapterTransitionPage(),

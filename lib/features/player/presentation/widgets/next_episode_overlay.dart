@@ -910,7 +910,7 @@ Widget _nextEpisodeActionContent({
   ),
 );
 
-class _PlayNowButton extends StatefulWidget {
+abstract class _NextEpisodeActionButton extends StatefulWidget {
   final VoidCallback onPressed;
   final bool isTv;
   final bool isCompact;
@@ -918,7 +918,7 @@ class _PlayNowButton extends StatefulWidget {
   final bool isCompleted;
   final FocusNode? focusNode;
 
-  const _PlayNowButton({
+  const _NextEpisodeActionButton({
     required this.onPressed,
     required this.isTv,
     required this.isCompact,
@@ -926,40 +926,68 @@ class _PlayNowButton extends StatefulWidget {
     required this.isCompleted,
     this.focusNode,
   });
-
-  @override
-  State<_PlayNowButton> createState() => _PlayNowButtonState();
 }
 
-class _PlayNowButtonState extends State<_PlayNowButton>
-    with SingleTickerProviderStateMixin {
+class _PlayNowButton extends _NextEpisodeActionButton {
+  const _PlayNowButton({
+    required super.onPressed,
+    required super.isTv,
+    required super.isCompact,
+    required super.label,
+    required super.isCompleted,
+    super.focusNode,
+  });
+
+  @override
+  State<_NextEpisodeActionButton> createState() =>
+      _ShiningNextEpisodeActionButtonState();
+}
+
+class _CancelButton extends _NextEpisodeActionButton {
+  const _CancelButton({
+    required super.onPressed,
+    required super.isTv,
+    required super.isCompact,
+    required super.label,
+    required super.isCompleted,
+    super.focusNode,
+  });
+
+  @override
+  State<_NextEpisodeActionButton> createState() =>
+      _NextEpisodeActionButtonState();
+}
+
+class _NextEpisodeActionButtonState extends State<_NextEpisodeActionButton> {
   bool _isFocused = false;
   bool _isHovered = false;
-  late AnimationController _shineController;
 
+  bool get _isPlay => false;
   bool get _isActive => _isFocused || _isHovered;
-
-  @override
-  void initState() {
-    super.initState();
-    _shineController = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 1000),
-    );
-  }
-
-  @override
-  void dispose() {
-    _shineController.dispose();
-    super.dispose();
-  }
+  AnimationController? get _shineAnimation => null;
 
   void _onHover(bool hovering) {
     if (!mounted) return;
     setState(() => _isHovered = hovering);
-    if (hovering && !MediaQuery.disableAnimationsOf(context)) {
-      _shineController.forward(from: 0);
+    final shine = _shineAnimation;
+    if (shine != null && hovering && !MediaQuery.disableAnimationsOf(context)) {
+      shine.forward(from: 0);
     }
+  }
+
+  KeyEventResult _onRemoteKey(FocusNode _, KeyEvent event) {
+    if (_isPlay) return handlePlayerActivationKey(event, widget.onPressed);
+    if (event is! KeyDownEvent) return KeyEventResult.ignored;
+    final key = event.logicalKey;
+    if (key == LogicalKeyboardKey.select ||
+        key == LogicalKeyboardKey.enter ||
+        key == LogicalKeyboardKey.space ||
+        key == LogicalKeyboardKey.escape ||
+        key == LogicalKeyboardKey.goBack) {
+      widget.onPressed();
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
   }
 
   @override
@@ -970,153 +998,16 @@ class _PlayNowButtonState extends State<_PlayNowButton>
     final motion = reduceMotion
         ? Duration.zero
         : const Duration(milliseconds: 150);
-    final button = Transform(
-      alignment: Alignment.center,
-      transform: Matrix4.skewX(_nextEpisodeActionSkew),
-      child: AnimatedScale(
-        scale: _isActive && !reduceMotion ? 1.03 : 1.0,
-        duration: motion,
-        child: AnimatedContainer(
-          duration: motion,
-          height: isCompact ? 40 : null,
-          decoration: BoxDecoration(
-            color: colors.primary,
-            boxShadow: _isActive
-                ? [
-                    BoxShadow(
-                      color: colors.primary.withValues(alpha: 0.5),
-                      blurRadius: 16,
-                      spreadRadius: 1,
-                    ),
-                  ]
-                : null,
-          ),
-          child: Stack(
-            clipBehavior: Clip.none,
-            children: [
-              // Shine overlay
-              if (!reduceMotion)
-                Positioned.fill(
-                  child: ClipRect(
-                    child: LayoutBuilder(
-                      builder: (context, constraints) {
-                        final w = constraints.maxWidth;
-                        return AnimatedBuilder(
-                          animation: _shineController,
-                          // The gradient depends on layout, not the sweep position.
-                          child: Container(
-                            width: w * 0.4,
-                            decoration: BoxDecoration(
-                              gradient: LinearGradient(
-                                colors: [
-                                  Colors.transparent,
-                                  (colors.onPrimary == Colors.white
-                                          ? Colors.black
-                                          : Colors.white)
-                                      .withValues(alpha: 0.28),
-                                  Colors.transparent,
-                                ],
-                              ),
-                            ),
-                          ),
-                          builder: (context, child) => Transform.translate(
-                            offset: Offset(
-                              (-0.6 + _shineController.value * 2.1) * w,
-                              0,
-                            ),
-                            child: child,
-                          ),
-                        );
-                      },
-                    ),
-                  ),
-                ),
-              // Content (counter-skewed)
-              Material(
-                color: Colors.transparent,
-                child: InkWell(
-                  onTap: widget.isCompleted ? null : widget.onPressed,
-                  onHover: widget.isTv ? null : _onHover,
-                  splashColor: Colors.white.withValues(alpha: 0.15),
-                  highlightColor: Colors.white.withValues(alpha: 0.05),
-                  child: _nextEpisodeActionContent(
-                    isCompact: isCompact,
-                    label: widget.label,
-                    foreground: colors.onPrimary,
-                    icon: Icon(
-                      Icons.play_arrow_rounded,
-                      color: colors.onPrimary,
-                      size: _nextEpisodeActionIconSize(isCompact),
-                    ),
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-
-    if (widget.isTv) {
-      return Focus(
-        focusNode: widget.focusNode,
-        onFocusChange: (focused) {
-          if (mounted && focused != _isFocused) {
-            setState(() => _isFocused = focused);
-          }
-        },
-        autofocus: true,
-        onKeyEvent: (_, event) =>
-            handlePlayerActivationKey(event, widget.onPressed),
-        child: button,
-      );
-    }
-    return button;
-  }
-}
-
-class _CancelButton extends StatefulWidget {
-  final VoidCallback onPressed;
-  final bool isTv;
-  final bool isCompact;
-  final String label;
-  final bool isCompleted;
-  final FocusNode? focusNode;
-
-  const _CancelButton({
-    required this.onPressed,
-    required this.isTv,
-    required this.isCompact,
-    required this.label,
-    required this.isCompleted,
-    this.focusNode,
-  });
-
-  @override
-  State<_CancelButton> createState() => _CancelButtonState();
-}
-
-class _CancelButtonState extends State<_CancelButton> {
-  bool _isFocused = false;
-  bool _isHovered = false;
-
-  bool get _isActive => _isFocused || _isHovered;
-  void _onHover(bool hovering) {
-    if (!mounted) return;
-    setState(() => _isHovered = hovering);
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final isCompact = widget.isCompact;
-    final reduceMotion = MediaQuery.disableAnimationsOf(context);
-    final motion = reduceMotion
-        ? Duration.zero
-        : const Duration(milliseconds: 150);
     final detailMotion = reduceMotion
         ? Duration.zero
         : const Duration(milliseconds: 300);
-    final primary = Theme.of(context).colorScheme.primary;
+    final foreground = _isPlay ? colors.onPrimary : Colors.white;
+    final icon = Icon(
+      _isPlay ? Icons.play_arrow_rounded : Icons.close_rounded,
+      color: foreground,
+      size: _nextEpisodeActionIconSize(isCompact),
+    );
+    final shine = _shineAnimation;
     final button = Transform(
       alignment: Alignment.center,
       transform: Matrix4.skewX(_nextEpisodeActionSkew),
@@ -1126,76 +1017,70 @@ class _CancelButtonState extends State<_CancelButton> {
         child: AnimatedContainer(
           duration: motion,
           height: isCompact ? 40 : null,
-          decoration: BoxDecoration(
-            color: _isActive
-                ? Colors.black.withValues(alpha: 0.8)
-                : Colors.black.withValues(alpha: 0.6),
-            border: Border.all(
-              color: _isActive
-                  ? primary.withValues(alpha: 0.8)
-                  : Colors.white.withValues(alpha: 0.1),
-              width: 1,
-            ),
-          ),
+          decoration: _decoration(colors.primary),
           child: Stack(
             clipBehavior: Clip.none,
             children: [
-              // Right edge vertical line
-              Positioned(
-                top: 0,
-                right: 0,
-                bottom: 0,
-                width: 1,
-                child: AnimatedContainer(
-                  duration: detailMotion,
-                  color: _isActive
-                      ? primary.withValues(alpha: 0.5)
-                      : Colors.white.withValues(alpha: 0.1),
+              if (!reduceMotion && shine != null)
+                _shine(colors.onPrimary, shine),
+              // Right edge line and gradient (shown on hover/focus).
+              if (!_isPlay)
+                Positioned(
+                  top: 0,
+                  right: 0,
+                  bottom: 0,
+                  width: 1,
+                  child: AnimatedContainer(
+                    duration: detailMotion,
+                    color: _isActive
+                        ? colors.primary.withValues(alpha: 0.5)
+                        : Colors.white.withValues(alpha: 0.1),
+                  ),
                 ),
-              ),
-              // Gradient overlay (fades in on hover)
-              Positioned.fill(
-                child: AnimatedOpacity(
-                  opacity: _isActive ? 1.0 : 0.0,
-                  duration: detailMotion,
-                  child: Container(
-                    decoration: BoxDecoration(
-                      gradient: LinearGradient(
-                        begin: Alignment.centerLeft,
-                        end: Alignment.centerRight,
-                        colors: [
-                          primary.withValues(alpha: 0.0),
-                          primary.withValues(alpha: 0.15),
-                          primary.withValues(alpha: 0.0),
-                        ],
+              if (!_isPlay)
+                Positioned.fill(
+                  child: AnimatedOpacity(
+                    opacity: _isActive ? 1.0 : 0.0,
+                    duration: detailMotion,
+                    child: Container(
+                      decoration: BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.centerLeft,
+                          end: Alignment.centerRight,
+                          colors: [
+                            colors.primary.withValues(alpha: 0.0),
+                            colors.primary.withValues(alpha: 0.15),
+                            colors.primary.withValues(alpha: 0.0),
+                          ],
+                        ),
                       ),
                     ),
                   ),
                 ),
-              ),
-              // Content (counter-skewed)
               Material(
                 color: Colors.transparent,
                 child: InkWell(
-                  // TV already owns focus on its surrounding remote control.
-                  focusNode: widget.isTv ? null : widget.focusNode,
+                  // Close keeps its explicit in-ink focus only outside TV.
+                  focusNode: _isPlay || widget.isTv ? null : widget.focusNode,
                   onTap: widget.isCompleted ? null : widget.onPressed,
                   onHover: widget.isTv ? null : _onHover,
-                  splashColor: Colors.white.withValues(alpha: 0.1),
-                  highlightColor: Colors.white.withValues(alpha: 0.03),
+                  splashColor: Colors.white.withValues(
+                    alpha: _isPlay ? 0.15 : 0.1,
+                  ),
+                  highlightColor: Colors.white.withValues(
+                    alpha: _isPlay ? 0.05 : 0.03,
+                  ),
                   child: _nextEpisodeActionContent(
                     isCompact: isCompact,
                     label: widget.label,
-                    foreground: Colors.white,
-                    icon: AnimatedRotation(
-                      turns: _isActive && !reduceMotion ? 0.25 : 0.0,
-                      duration: detailMotion,
-                      child: Icon(
-                        Icons.close_rounded,
-                        color: Colors.white,
-                        size: _nextEpisodeActionIconSize(isCompact),
-                      ),
-                    ),
+                    foreground: foreground,
+                    icon: _isPlay
+                        ? icon
+                        : AnimatedRotation(
+                            turns: _isActive && !reduceMotion ? 0.25 : 0.0,
+                            duration: detailMotion,
+                            child: icon,
+                          ),
                   ),
                 ),
               ),
@@ -1205,34 +1090,103 @@ class _CancelButtonState extends State<_CancelButton> {
       ),
     );
 
-    if (widget.isTv) {
-      return Focus(
-        focusNode: widget.focusNode,
-        onFocusChange: (focused) {
-          if (mounted && focused != _isFocused) {
-            setState(() => _isFocused = focused);
-          }
-        },
-        onKeyEvent: (node, event) {
-          if (event is! KeyDownEvent) return KeyEventResult.ignored;
-          final key = event.logicalKey;
-          if (key == LogicalKeyboardKey.select ||
-              key == LogicalKeyboardKey.enter ||
-              key == LogicalKeyboardKey.space) {
-            widget.onPressed();
-            return KeyEventResult.handled;
-          }
-          if (key == LogicalKeyboardKey.escape ||
-              key == LogicalKeyboardKey.goBack) {
-            widget.onPressed();
-            return KeyEventResult.handled;
-          }
-          return KeyEventResult.ignored;
-        },
-        child: button,
+    return widget.isTv
+        ? Focus(
+            focusNode: widget.focusNode,
+            onFocusChange: (focused) {
+              if (mounted && focused != _isFocused) {
+                setState(() => _isFocused = focused);
+              }
+            },
+            autofocus: _isPlay,
+            onKeyEvent: _onRemoteKey,
+            child: button,
+          )
+        : button;
+  }
+
+  BoxDecoration _decoration(Color primary) => _isPlay
+      ? BoxDecoration(
+          color: primary,
+          boxShadow: _isActive
+              ? [
+                  BoxShadow(
+                    color: primary.withValues(alpha: 0.5),
+                    blurRadius: 16,
+                    spreadRadius: 1,
+                  ),
+                ]
+              : null,
+        )
+      : BoxDecoration(
+          color: _isActive
+              ? Colors.black.withValues(alpha: 0.8)
+              : Colors.black.withValues(alpha: 0.6),
+          border: Border.all(
+            color: _isActive
+                ? primary.withValues(alpha: 0.8)
+                : Colors.white.withValues(alpha: 0.1),
+            width: 1,
+          ),
+        );
+
+  Widget _shine(Color foreground, AnimationController animation) =>
+      Positioned.fill(
+        child: ClipRect(
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final w = constraints.maxWidth;
+              return AnimatedBuilder(
+                animation: animation,
+                // The gradient depends on layout, not the sweep position.
+                child: Container(
+                  width: w * 0.4,
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      colors: [
+                        Colors.transparent,
+                        (foreground == Colors.white
+                                ? Colors.black
+                                : Colors.white)
+                            .withValues(alpha: 0.28),
+                        Colors.transparent,
+                      ],
+                    ),
+                  ),
+                ),
+                builder: (context, child) => Transform.translate(
+                  offset: Offset((-0.6 + animation.value * 2.1) * w, 0),
+                  child: child,
+                ),
+              );
+            },
+          ),
+        ),
       );
-    }
-    return button;
+}
+
+// Only Play Now participates in ticker mode or owns the hover sweep.
+class _ShiningNextEpisodeActionButtonState extends _NextEpisodeActionButtonState
+    with SingleTickerProviderStateMixin<_NextEpisodeActionButton> {
+  @override
+  bool get _isPlay => true;
+
+  @override
+  late final AnimationController _shineAnimation;
+
+  @override
+  void initState() {
+    super.initState();
+    _shineAnimation = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 1000),
+    );
+  }
+
+  @override
+  void dispose() {
+    _shineAnimation.dispose();
+    super.dispose();
   }
 }
 

@@ -1090,8 +1090,6 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
       episodes: episodesAsync.asData?.value,
     );
     _ensureUserRatingLoaded(item);
-    final l10n = AppLocalizations.of(context)!;
-
     if (!initialPageReady) {
       _syncPersistentGlassHeader(
         context: context,
@@ -1101,52 +1099,41 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
       return const _DetailsLoadingScaffold();
     }
 
-    // ── Desktop / TV: Immersive hero layout ──
-    if (isLarge) {
-      return _buildDesktopLayout(
-        context,
-        item,
-        detailsAsync,
-        episodesAsync,
-        isMovie,
-        l10n,
-      );
-    }
-
-    _syncPersistentGlassHeader(
-      context: context,
-      foregroundColor: Theme.of(context).colorScheme.onSurface,
-      fallbackColor: Theme.of(context).colorScheme.surfaceContainerHigh,
-    );
-
-    // ── Phone: one page, the desktop's in a phone's size ──
-    // The artwork runs to the top with the poster beside the name, then the
-    // actions, the story and the episodes on the same page, rather than a
-    // pinned bar over two tabs with the episodes behind the second.
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
+    final textColor = theme.colorScheme.onSurface;
+    _syncPersistentGlassHeader(
+      context: context,
+      foregroundColor: textColor,
+      fallbackColor: isLarge && isDark
+          ? Colors.black45
+          : theme.colorScheme.surfaceContainerHigh,
+    );
+
     return _buildSelectionScaffold(
       appBar: buildDesktopArtworkBackBar(context),
       body: DetailsDesktopHero(
-        compact: true,
-        showPoster: true,
+        compact: !isLarge,
+        showPoster:
+            !isLarge ||
+            (!kIsWeb && defaultTargetPlatform == TargetPlatform.windows),
         displayItem: item,
         baseItem: widget.item,
         details: item,
         detailsState: detailsAsync,
-        isMovie: false,
+        isMovie: isMovie,
         itemUrl: detailsControllerKey(widget.item),
         onRefresh: _refreshDetails,
         onPosterTap: () => _showPosterViewer(context, item),
         topTrailingAction: _buildTopReportAction(
           context,
           item,
-          foregroundColor: theme.colorScheme.onSurface,
+          foregroundColor: textColor,
         ),
         heroActions: _buildDesktopHeroActionRow(
           context,
           item,
-          foregroundColor: theme.colorScheme.onSurface,
+          foregroundColor: textColor,
           fallbackColor: isDark ? Colors.black45 : Colors.white54,
         ),
         story: detailsAsync.hasError
@@ -1158,59 +1145,80 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
           children: [
             if (shouldShowAdultContentWarning(item)) ...[
               const AdultContentWarningBanner(),
-              const SizedBox(height: 16),
+              isLarge ? const SizedBox(height: 20) : const SizedBox(height: 16),
             ],
+            if (isLarge)
+              ..._buildDesktopDetailsContent(
+                context,
+                item,
+                detailsAsync,
+                episodesAsync,
+              ),
           ],
         ),
-        // Built as they scroll into view: a long anime has hundreds of
-        // episodes. Below-the-fold metadata sections mount progressively once
-        // the opening flight settles, avoiding frame-0 construction spikes.
-        slivers: <Widget>[
-          ..._buildPhoneEpisodeSlivers(context, item, episodesAsync),
-          if (detailsAsync.hasError)
-            SliverToBoxAdapter(
-              child: Padding(
-                padding: const EdgeInsets.only(top: 32, bottom: 24),
-                child: _buildDetailsErrorPanel(context),
+        slivers: isLarge
+            ? null
+            : _buildPhoneDetailsSlivers(
+                context,
+                item,
+                detailsAsync,
+                episodesAsync,
               ),
-            )
-          else ...[
-            _SliverStageGate(
-              stage: _belowFoldStage,
-              minStage: 1,
-              placeholderHeight: 640,
-              builder: (_) => SliverToBoxAdapter(
-                child: Padding(
-                  padding: const EdgeInsets.only(top: 32),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      AnimeInformationSection(item: item),
-                      DetailsAnimeNews(item: item),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-            _SliverStageGate(
-              stage: _belowFoldStage,
-              minStage: 2,
-              builder: (_) => SliverToBoxAdapter(
-                child: Padding(
-                  padding: const EdgeInsets.only(top: 24, bottom: 24),
-                  child: _buildDetailsExtraTabs(item),
-                ),
-              ),
-            ),
-            _SliverStageGate(
-              stage: _belowFoldStage,
-              minStage: 3,
-              builder: (_) => DetailsCommentsPreview(item: item, sliver: true),
-            ),
-          ],
-        ],
       ),
     );
+  }
+
+  /// Keep phone sections lazy and mount them in the existing flight stages.
+  List<Widget> _buildPhoneDetailsSlivers(
+    BuildContext context,
+    MultimediaItem item,
+    AsyncValue<MultimediaItem?> detailsAsync,
+    AsyncValue<List<Episode>> episodesAsync,
+  ) {
+    return <Widget>[
+      ..._buildPhoneEpisodeSlivers(context, item, episodesAsync),
+      if (detailsAsync.hasError)
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.only(top: 32, bottom: 24),
+            child: _buildDetailsErrorPanel(context),
+          ),
+        )
+      else ...[
+        _SliverStageGate(
+          stage: _belowFoldStage,
+          minStage: 1,
+          placeholderHeight: 640,
+          builder: (_) => SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.only(top: 32),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  AnimeInformationSection(item: item),
+                  DetailsAnimeNews(item: item),
+                ],
+              ),
+            ),
+          ),
+        ),
+        _SliverStageGate(
+          stage: _belowFoldStage,
+          minStage: 2,
+          builder: (_) => SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.only(top: 24, bottom: 24),
+              child: _buildDetailsExtraTabs(item),
+            ),
+          ),
+        ),
+        _SliverStageGate(
+          stage: _belowFoldStage,
+          minStage: 3,
+          builder: (_) => DetailsCommentsPreview(item: item, sliver: true),
+        ),
+      ],
+    ];
   }
 
   void _toggleEpisodes() {
@@ -1617,99 +1625,45 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
     );
   }
 
-  Widget _buildDesktopLayout(
+  List<Widget> _buildDesktopDetailsContent(
     BuildContext context,
     MultimediaItem item,
     AsyncValue<MultimediaItem?> detailsState,
     AsyncValue<List<Episode>> episodesState,
-    bool isMovie,
-    AppLocalizations l10n,
-  ) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final textColor = Theme.of(context).colorScheme.onSurface;
-
-    _syncPersistentGlassHeader(
-      context: context,
-      foregroundColor: textColor,
-      fallbackColor: isDark
-          ? Colors.black45
-          : Theme.of(context).colorScheme.surfaceContainerHigh,
-    );
-
-    return _buildSelectionScaffold(
-      appBar: buildDesktopArtworkBackBar(context),
-      body: DetailsDesktopHero(
-        showPoster: !kIsWeb && defaultTargetPlatform == TargetPlatform.windows,
-        displayItem: item,
-        baseItem: widget.item,
-        details: item,
-        detailsState: detailsState,
-        isMovie: isMovie,
-        itemUrl: detailsControllerKey(widget.item),
-        onRefresh: _refreshDetails,
-        onPosterTap: () => _showPosterViewer(context, item),
-        topTrailingAction: _buildTopReportAction(
-          context,
-          item,
-          foregroundColor: textColor,
-        ),
-        heroActions: _buildDesktopHeroActionRow(
-          context,
-          item,
-          foregroundColor: textColor,
-          fallbackColor: isDark ? Colors.black45 : Colors.white54,
-        ),
-        story: detailsState.hasError
-            ? null
-            : _buildHeroStory(context, item, detailsState.asData?.value),
-        nextAiring: NextAiringChip.forSchedule(item.nextAiring),
-        child: Column(
+  ) => [
+    // The episodes follow the synopsis on the same page rather than
+    // behind a tab. Picking one is the reason for the page, and a
+    // viewer who has just read what the anime is about should not
+    // have to go looking for a second screen to start it.
+    _buildDesktopEpisodesContent(context, item, episodesState),
+    const SizedBox(height: 44),
+    ValueListenableBuilder<int>(
+      valueListenable: _belowFoldStage,
+      builder: (context, stage, _) {
+        if (detailsState.hasError) {
+          return _buildDetailsErrorPanel(context);
+        }
+        if (stage == 0) {
+          return const SizedBox(height: 640);
+        }
+        return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            // The rating warning sits with the episodes rather than at the
-            // top of the particulars further down: it is about what is in
-            // them, and this is where they start.
-            if (shouldShowAdultContentWarning(item)) ...[
-              const AdultContentWarningBanner(),
-              const SizedBox(height: 20),
+            AnimeInformationSection(item: item),
+            DetailsAnimeNews(item: item),
+            if (stage >= 2) ...[
+              const SizedBox(height: 24),
+              _buildDetailsExtraTabs(item),
             ],
-            // The episodes follow the synopsis on the same page rather than
-            // behind a tab. Picking one is the reason for the page, and a
-            // viewer who has just read what the anime is about should not
-            // have to go looking for a second screen to start it.
-            _buildDesktopEpisodesContent(context, item, episodesState),
-            const SizedBox(height: 44),
-            ValueListenableBuilder<int>(
-              valueListenable: _belowFoldStage,
-              builder: (context, stage, _) {
-                if (detailsState.hasError) {
-                  return _buildDetailsErrorPanel(context);
-                }
-                if (stage == 0) {
-                  return const SizedBox(height: 640);
-                }
-                return Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    AnimeInformationSection(item: item),
-                    DetailsAnimeNews(item: item),
-                    if (stage >= 2) ...[
-                      const SizedBox(height: 24),
-                      _buildDetailsExtraTabs(item),
-                    ],
-                    if (stage >= 3) ...[
-                      const SizedBox(height: 32),
-                      DetailsCommentsPreview(item: item),
-                    ],
-                  ],
-                );
-              },
-            ),
+            if (stage >= 3) ...[
+              const SizedBox(height: 32),
+              DetailsCommentsPreview(item: item),
+            ],
           ],
-        ),
-      ),
-    );
-  }
+        );
+      },
+    ),
+  ];
 
   Widget _episodeLoadStatus(
     BuildContext context,
@@ -1821,10 +1775,7 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        DetailsHeroSynopsis(
-          original: item.description,
-          resolved: resolved,
-        ),
+        DetailsHeroSynopsis(original: item.description, resolved: resolved),
         if (genres.isNotEmpty) ...[
           const SizedBox(height: 16),
           Wrap(

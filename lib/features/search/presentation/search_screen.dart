@@ -1083,6 +1083,14 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
   }) {
     final state = bodyRef.watch(searchPagedResultsProvider);
     final domain = bodyRef.watch(searchDomainProvider);
+    final all = domain == SearchDomain.all;
+    final charactersOnly = domain == SearchDomain.characters;
+    final showCharacters =
+        (all || charactersOnly) && state.characters.isNotEmpty;
+    final hasResults =
+        showCharacters ||
+        (!charactersOnly &&
+            state.results.any((entry) => entry.results.isNotEmpty));
     final chips = withFilterChips && domain.capabilities.showFilter
         ? _ActiveSearchFilterChips(
             filters: bodyRef.watch(searchProviderFiltersProvider),
@@ -1094,89 +1102,109 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     Widget belowHeader(Widget child) => _buildSearchStatusLayout(
       topInset: topInset,
       leading: [
-        if (withFilterChips) chips,
+        if (!all && withFilterChips) chips,
         _buildRecentSearches(context, bodyRef),
       ],
       status: child,
     );
 
-    if (domain == SearchDomain.characters) {
-      if (state.characters.isEmpty && state.isLoading) {
-        return belowHeader(
-          const AnimeCatalogShimmer(characterCaptionSpace: true),
-        );
-      }
-      if (state.characters.isEmpty && state.errorMessage != null) {
-        return belowHeader(_buildSearchError(context));
-      }
-      if (state.characters.isEmpty) {
-        return belowHeader(
-          state.hasMore
-              ? _buildSparseSearchPage(state)
-              : _buildEmptyState(context, bodyRef),
-        );
-      }
-
-      return _buildResultsScroll([
-        SliverToBoxAdapter(child: SizedBox(height: topInset)),
-        SliverToBoxAdapter(child: _buildRecentSearches(context, bodyRef)),
-        _characterGrid(
-          context,
-          state.characters,
-          loadingMore: state.isLoadingMore,
-          bottomPadding: state.hasMore ? 10 : 100,
-          firstCardFocusNode: _firstResultFocusNode,
-        ),
-        if (state.hasMore) ...[
-          _buildResultsContinuation(state),
-          const SliverToBoxAdapter(child: SizedBox(height: 100)),
-        ],
-      ]);
-    }
-
-    if (domain == SearchDomain.all) {
-      return _buildAllBody(context, bodyRef, state, topInset: topInset);
-    }
-
-    final hasResults = state.results.any((entry) => entry.results.isNotEmpty);
     if (!hasResults && state.isLoading) {
-      return belowHeader(_buildLoadingIndicator(context));
+      return belowHeader(
+        charactersOnly
+            ? const AnimeCatalogShimmer(characterCaptionSpace: true)
+            : _buildLoadingIndicator(context),
+      );
     }
     if (!hasResults && state.errorMessage != null) {
       return belowHeader(_buildSearchError(context));
     }
+
+    final partial = all && state.failedAllDomains.isNotEmpty
+        ? _buildPartialSearchNotice(
+            context,
+            state.failedAllDomains,
+            hasAny: hasResults,
+          )
+        : null;
+    final canContinue = !all && state.hasMore;
     if (!hasResults) {
       return belowHeader(
-        state.hasMore
+        partial != null
+            ? Center(
+                child: SingleChildScrollView(primary: false, child: partial),
+              )
+            : canContinue
             ? _buildSparseSearchPage(state)
             : _buildEmptyState(
                 context,
                 bodyRef,
-                allowClearFilters: domain.capabilities.showFilter,
+                allowClearFilters:
+                    !charactersOnly && !all && domain.capabilities.showFilter,
               ),
       );
     }
 
+    // Only All has bounded previews and headings. Keep the text direction of
+    // those headings separate from the left-to-right result grids.
+    final previewLimit = all ? _allSectionLimit(context) : null;
+    final headingDirection = all ? Directionality.of(context) : null;
+    Widget heading(SearchDomain domain) => SliverToBoxAdapter(
+      child: Directionality(
+        textDirection: headingDirection!,
+        child: _AllSearchHeading(
+          key: ValueKey<String>('search-all-heading-${domain.name}'),
+          label: searchDomainLabel(context, domain),
+          icon: searchDomainIcon(domain),
+          onSeeAll: () => _selectSearchDomain(domain, fromAllPreview: true),
+        ),
+      ),
+    );
+
     return _buildResultsScroll([
       SliverToBoxAdapter(child: SizedBox(height: topInset)),
       SliverToBoxAdapter(child: _buildRecentSearches(context, bodyRef)),
-      if (withFilterChips) SliverToBoxAdapter(child: chips),
-      if (state.visibleReloadFailed)
-        SliverToBoxAdapter(
-          child: _buildVisibleReloadNotice(context, loading: state.isLoading),
+      if (!all && !charactersOnly) ...[
+        if (withFilterChips) SliverToBoxAdapter(child: chips),
+        if (state.visibleReloadFailed)
+          SliverToBoxAdapter(
+            child: _buildVisibleReloadNotice(context, loading: state.isLoading),
+          ),
+      ],
+      if (partial != null) SliverToBoxAdapter(child: partial),
+      if (!charactersOnly)
+        for (final (index, section) in state.results.indexed) ...[
+          if (all) heading(SearchDomain.values.byName(section.providerId)),
+          SearchResultSection(
+            key: ValueKey(
+              all ? 'search-all-${section.providerId}' : section.providerId,
+            ),
+            providerName: section.providerName,
+            providerId: section.providerId,
+            results: section.results,
+            maxResults: previewLimit,
+            isLoadingMore:
+                !all &&
+                state.isLoadingMore &&
+                index == state.results.length - 1,
+            firstCardFocusNode: index == 0 ? _firstResultFocusNode : null,
+          ),
+        ],
+      if (showCharacters) ...[
+        if (all) heading(SearchDomain.characters),
+        _characterGrid(
+          context,
+          state.characters,
+          loadingMore: charactersOnly && state.isLoadingMore,
+          bottomPadding: charactersOnly && canContinue ? 10 : 100,
+          maxResults: previewLimit,
+          firstCardFocusNode: charactersOnly || state.results.isEmpty
+              ? _firstResultFocusNode
+              : null,
         ),
-      for (var index = 0; index < state.results.length; index++)
-        SearchResultSection(
-          key: ValueKey(state.results[index].providerId),
-          providerName: state.results[index].providerName,
-          providerId: state.results[index].providerId,
-          results: state.results[index].results,
-          isLoadingMore:
-              state.isLoadingMore && index == state.results.length - 1,
-          firstCardFocusNode: index == 0 ? _firstResultFocusNode : null,
-        ),
-      if (state.hasMore) _buildResultsContinuation(state),
-      const SliverToBoxAdapter(child: SizedBox(height: 100)),
+      ],
+      if (canContinue) _buildResultsContinuation(state),
+      if (!charactersOnly || canContinue)
+        const SliverToBoxAdapter(child: SizedBox(height: 100)),
     ]);
   }
 
@@ -1409,93 +1437,6 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     }
     // An upright tablet shows a sliding rail, which any count fills.
     return 12;
-  }
-
-  /// Every category at once: each one that found something under its name,
-  /// a few of its results, and a button into that category for the rest.
-  Widget _buildAllBody(
-    BuildContext context,
-    WidgetRef bodyRef,
-    SearchAggregateState state, {
-    required double topInset,
-  }) {
-    final hasAny =
-        state.characters.isNotEmpty ||
-        state.results.any((entry) => entry.results.isNotEmpty);
-    Widget clearOfHeader(Widget child) => _buildSearchStatusLayout(
-      topInset: topInset,
-      leading: [_buildRecentSearches(context, bodyRef)],
-      status: child,
-    );
-    if (!hasAny && state.isLoading) {
-      return clearOfHeader(_buildLoadingIndicator(context));
-    }
-    if (!hasAny && state.errorMessage != null) {
-      return clearOfHeader(_buildSearchError(context));
-    }
-    final partial = state.failedAllDomains.isEmpty
-        ? null
-        : _buildPartialSearchNotice(
-            context,
-            state.failedAllDomains,
-            hasAny: hasAny,
-          );
-    if (!hasAny) {
-      return clearOfHeader(
-        partial == null
-            ? _buildEmptyState(context, bodyRef)
-            : Center(
-                child: SingleChildScrollView(primary: false, child: partial),
-              ),
-      );
-    }
-
-    final limit = _allSectionLimit(context);
-    // The results are laid out left to right, the way posters read; the
-    // headings keep the language's own direction.
-    final textDirection = Directionality.of(context);
-    Widget heading(SearchDomain domain) => SliverToBoxAdapter(
-      child: Directionality(
-        textDirection: textDirection,
-        child: _AllSearchHeading(
-          key: ValueKey<String>('search-all-heading-${domain.name}'),
-          label: searchDomainLabel(context, domain),
-          icon: searchDomainIcon(domain),
-          onSeeAll: () => _selectSearchDomain(domain, fromAllPreview: true),
-        ),
-      ),
-    );
-
-    return _buildResultsScroll([
-      SliverToBoxAdapter(child: SizedBox(height: topInset)),
-      SliverToBoxAdapter(child: _buildRecentSearches(context, bodyRef)),
-      if (partial != null) SliverToBoxAdapter(child: partial),
-      for (var index = 0; index < state.results.length; index++) ...[
-        heading(SearchDomain.values.byName(state.results[index].providerId)),
-        SearchResultSection(
-          key: ValueKey('search-all-${state.results[index].providerId}'),
-          providerName: state.results[index].providerName,
-          providerId: state.results[index].providerId,
-          results: state.results[index].results,
-          maxResults: limit,
-          isLoadingMore: false,
-          firstCardFocusNode: index == 0 ? _firstResultFocusNode : null,
-        ),
-      ],
-      if (state.characters.isNotEmpty) ...[
-        heading(SearchDomain.characters),
-        _characterGrid(
-          context,
-          state.characters,
-          loadingMore: false,
-          maxResults: limit,
-          firstCardFocusNode: state.results.isEmpty
-              ? _firstResultFocusNode
-              : null,
-        ),
-      ],
-      const SliverToBoxAdapter(child: SizedBox(height: 100)),
-    ]);
   }
 
   Widget _buildPartialSearchNotice(
