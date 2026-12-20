@@ -2729,33 +2729,24 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
                 Row(
                   mainAxisAlignment: MainAxisAlignment.end,
                   children: [
-                    if (isWorking)
+                    if (isWorking || isPaused || isFailed)
                       IconButton(
-                        tooltip: l10n.pause,
-                        icon: const Icon(Icons.pause_rounded),
-                        onPressed: widget.controlInFlight || _deleteInFlight
-                            ? null
-                            : () => _controlDownload(shown, status),
-                        visualDensity: VisualDensity.standard,
-                        constraints: const BoxConstraints(
-                          minWidth: kMinInteractiveDimension,
-                          minHeight: kMinInteractiveDimension,
-                        ),
-                      ),
-                    if (isPaused || isFailed)
-                      IconButton(
-                        tooltip: isFailed
+                        tooltip: isWorking
+                            ? l10n.pause
+                            : isFailed
                             ? appText(
                                 context,
                                 english: 'Retry',
                                 arabic: 'إعادة المحاولة',
                               )
                             : l10n.resume,
-                        icon: Icon(
-                          isFailed
-                              ? Icons.refresh_rounded
-                              : Icons.play_arrow_rounded,
-                        ),
+                        icon: isWorking
+                            ? const Icon(Icons.pause_rounded)
+                            : Icon(
+                                isFailed
+                                    ? Icons.refresh_rounded
+                                    : Icons.play_arrow_rounded,
+                              ),
                         onPressed: widget.controlInFlight || _deleteInFlight
                             ? null
                             : () => _controlDownload(shown, status),
