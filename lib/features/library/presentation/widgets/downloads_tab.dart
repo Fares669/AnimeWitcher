@@ -639,40 +639,40 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
       if (_tabIndex == 0) ...[
         const SizedBox(width: 6),
         Expanded(
-          child: FilledButton.tonalIcon(
-            style: FilledButton.styleFrom(
-              padding: const EdgeInsets.symmetric(horizontal: 4),
-              minimumSize: const Size(0, 48),
-            ),
+          child: _buildSelectionTransferButton(
             onPressed: _bulkInFlight || !canPause
                 ? null
                 : () => _bulkAction(selected, 'pause', selectedOnly: true),
             icon: const Icon(Icons.pause_rounded, size: 19),
-            label: FittedBox(
-              fit: BoxFit.scaleDown,
-              child: Text(appText(context, english: 'Pause', arabic: 'إيقاف')),
-            ),
+            label: appText(context, english: 'Pause', arabic: 'إيقاف'),
           ),
         ),
         const SizedBox(width: 6),
         Expanded(
-          child: FilledButton.tonalIcon(
-            style: FilledButton.styleFrom(
-              padding: const EdgeInsets.symmetric(horizontal: 4),
-              minimumSize: const Size(0, 48),
-            ),
+          child: _buildSelectionTransferButton(
             onPressed: _bulkInFlight || !canResume
                 ? null
                 : () => _bulkAction(selected, 'resume', selectedOnly: true),
             icon: const Icon(Icons.play_arrow_rounded, size: 19),
-            label: FittedBox(
-              fit: BoxFit.scaleDown,
-              child: Text(appText(context, english: 'Resume', arabic: 'إكمال')),
-            ),
+            label: appText(context, english: 'Resume', arabic: 'إكمال'),
           ),
         ),
       ],
     ],
+  );
+
+  static FilledButton _buildSelectionTransferButton({
+    required VoidCallback? onPressed,
+    required Icon icon,
+    required String label,
+  }) => FilledButton.tonalIcon(
+    style: FilledButton.styleFrom(
+      padding: const EdgeInsets.symmetric(horizontal: 4),
+      minimumSize: const Size(0, 48),
+    ),
+    onPressed: onPressed,
+    icon: icon,
+    label: FittedBox(fit: BoxFit.scaleDown, child: Text(label)),
   );
 
   Widget _buildQueueHeader({
