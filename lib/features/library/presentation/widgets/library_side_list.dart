@@ -111,17 +111,10 @@ class LibrarySideList extends StatelessWidget {
           heading(
             libraryKindLabel(context, listKind),
             trailing: listKind == LibraryMediaKind.values.first
-                ? IconButton(
+                ? buildLibraryFilterButton(
+                    context,
                     key: const ValueKey<String>('library-side-filter'),
-                    tooltip: appText(
-                      context,
-                      english: 'Filter',
-                      arabic: 'تصفية',
-                    ),
-                    icon: Icon(
-                      Icons.tune_rounded,
-                      color: libraryForegroundAccent(colors),
-                    ),
+                    colors: colors,
                     onPressed: onFilter,
                   )
                 : null,

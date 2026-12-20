@@ -850,13 +850,10 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
             }
 
             final toolbarTheme = AppBarTheme.of(tabContext);
-            final filterButton = IconButton(
+            final filterButton = buildLibraryFilterButton(
+              context,
               key: const ValueKey<String>('library-filter'),
-              tooltip: _t(context, 'Filter', 'تصفية'),
-              icon: Icon(
-                Icons.tune_rounded,
-                color: libraryForegroundAccent(colors),
-              ),
+              colors: colors,
               onPressed: () => _openFilterSheet(tabContext),
             );
             return Scaffold(
