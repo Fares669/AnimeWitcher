@@ -5,7 +5,6 @@ import 'comment_edit_dialog.dart';
 import 'comment_pager.dart';
 import 'comment_screen_messages.dart';
 import '../../../core/utils/relative_time.dart';
-import '../../../shared/widgets/confirm_dialog.dart';
 
 import 'package:animewitcher/shared/widgets/mouse_drag_refresh_indicator.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -21,6 +20,7 @@ import '../../../core/domain/entity/multimedia_item.dart';
 import '../../../core/router/app_router.dart';
 import 'animewitcher_replies_screen.dart';
 import 'widgets/animewitcher_comment_sort_control.dart';
+import 'widgets/animewitcher_own_comment_menu.dart';
 import 'widgets/comment_list_skeleton.dart';
 import 'widgets/comment_context_tag.dart';
 import '../../../core/utils/avatar_image.dart';
@@ -182,17 +182,17 @@ class _AnimeWitcherMyCommentsScreenState
 
   Future<void> _handleAction(
     AnimeWitcherComment comment,
-    _MyCommentAction action,
+    AnimeWitcherOwnCommentMenuAction action,
   ) async {
     if (!mounted || _busyComments.contains(comment.path)) return;
     switch (action) {
-      case _MyCommentAction.edit:
+      case AnimeWitcherOwnCommentMenuAction.edit:
         await _editComment(comment);
         return;
-      case _MyCommentAction.delete:
+      case AnimeWitcherOwnCommentMenuAction.delete:
         await _deleteComment(comment);
         return;
-      case _MyCommentAction.closeReplies:
+      case AnimeWitcherOwnCommentMenuAction.closeReplies:
         await _closeReplies(comment);
         return;
     }
@@ -232,21 +232,7 @@ class _AnimeWitcherMyCommentsScreenState
 
   Future<void> _deleteComment(AnimeWitcherComment comment) async {
     final pager = _pager;
-    final confirmed = await showConfirmDialog(
-      context,
-      title: appText(
-        context,
-        english: 'Delete comment?',
-        arabic: 'حذف التعليق؟',
-      ),
-      message: appText(
-        context,
-        english: 'This cannot be undone.',
-        arabic: 'لا يمكن التراجع عن حذف التعليق.',
-      ),
-      cancelLabel: appText(context, english: 'Cancel', arabic: 'إلغاء'),
-      confirmLabel: appText(context, english: 'Delete', arabic: 'حذف'),
-    );
+    final confirmed = await confirmAnimeWitcherOwnCommentDeletion(context);
     if (!confirmed || !_beginCommentUpdate(pager, comment.path)) return;
     try {
       await ref
@@ -277,22 +263,7 @@ class _AnimeWitcherMyCommentsScreenState
   Future<void> _closeReplies(AnimeWitcherComment comment) async {
     final pager = _pager;
     if (comment.repliesClosed) return;
-    final confirmed = await showConfirmDialog(
-      context,
-      title: appText(
-        context,
-        english: 'Turn off replies?',
-        arabic: 'منع الردود؟',
-      ),
-      message: appText(
-        context,
-        english: 'This comment will no longer accept new replies.',
-        arabic: 'لن يقبل هذا التعليق ردودًا جديدة.',
-      ),
-      cancelLabel: appText(context, english: 'Cancel', arabic: 'إلغاء'),
-      confirmLabel: appText(context, english: 'Turn off', arabic: 'منع'),
-      destructive: false,
-    );
+    final confirmed = await confirmAnimeWitcherOwnCommentRepliesOff(context);
     if (!confirmed || !_beginCommentUpdate(pager, comment.path)) return;
     try {
       final updated = await ref
@@ -583,57 +554,12 @@ class _AnimeWitcherMyCommentsScreenState
                               ],
                             ),
                           ),
-                          PopupMenuButton<_MyCommentAction>(
-                            tooltip: appText(
-                              context,
-                              english: 'Manage comment',
-                              arabic: 'إدارة التعليق',
-                            ),
+                          buildAnimeWitcherOwnCommentMenu(
+                            context,
+                            repliesClosed: comment.repliesClosed,
                             onSelected: (action) {
                               _handleAction(comment, action);
                             },
-                            itemBuilder: (context) => [
-                              PopupMenuItem<_MyCommentAction>(
-                                value: _MyCommentAction.edit,
-                                child: _actionRow(
-                                  Icons.edit_rounded,
-                                  appText(
-                                    context,
-                                    english: 'Edit',
-                                    arabic: 'تعديل',
-                                  ),
-                                ),
-                              ),
-                              PopupMenuItem<_MyCommentAction>(
-                                value: _MyCommentAction.delete,
-                                child: _actionRow(
-                                  Icons.delete_outline_rounded,
-                                  appText(
-                                    context,
-                                    english: 'Delete',
-                                    arabic: 'حذف',
-                                  ),
-                                ),
-                              ),
-                              PopupMenuItem<_MyCommentAction>(
-                                value: _MyCommentAction.closeReplies,
-                                enabled: !comment.repliesClosed,
-                                child: _actionRow(
-                                  Icons.block_rounded,
-                                  comment.repliesClosed
-                                      ? appText(
-                                          context,
-                                          english: 'Replies off',
-                                          arabic: 'الردود متوقفة',
-                                        )
-                                      : appText(
-                                          context,
-                                          english: 'Turn off replies',
-                                          arabic: 'منع الردود',
-                                        ),
-                                ),
-                              ),
-                            ],
                           ),
                         ],
                       ),
@@ -750,12 +676,6 @@ class _AnimeWitcherMyCommentsScreenState
     return ExcludeFocus(excluding: busy, child: card);
   }
 
-  Widget _actionRow(IconData icon, String label) {
-    return Row(
-      children: [Icon(icon, size: 20), const SizedBox(width: 10), Text(label)],
-    );
-  }
-
   List<Widget> _commentTags(AnimeWitcherComment comment) {
     final tags = <Widget>[];
     if (comment.animeId?.isNotEmpty == true) {
@@ -870,8 +790,6 @@ class _AnimeWitcherMyCommentsScreenState
     );
   }
 }
-
-enum _MyCommentAction { edit, delete, closeReplies }
 
 class _MyCommentsError extends StatelessWidget {
   const _MyCommentsError({
