@@ -490,89 +490,81 @@ class _AnimeWitcherRepliesScreenState
     final hideBody =
         showActions && reply.spoiler && !_revealedSpoilers.contains(reply.path);
 
-    return Material(
-      color: colors.surfaceContainerLow,
-      borderRadius: BorderRadius.circular(16),
-      clipBehavior: Clip.antiAlias,
-      child: Padding(
-        padding: const EdgeInsets.all(12),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            buildAnimeWitcherCommentAuthorHeader(context, reply, theme: theme),
-            const SizedBox(height: 10),
-            if (hideBody)
-              Align(
-                alignment: AlignmentDirectional.centerStart,
-                child: TextButton.icon(
-                  onPressed: () =>
-                      setState(() => _revealedSpoilers.add(reply.path)),
-                  icon: const Icon(Icons.visibility_off_outlined),
-                  label: Text(
-                    appText(
-                      context,
-                      english: 'Reply contains spoilers. Show reply',
-                      arabic: 'رد يحتوي على حرق — إظهار',
-                    ),
+    return buildAnimeWitcherThreadCard(
+      colors: colors,
+      children: [
+        buildAnimeWitcherCommentAuthorHeader(context, reply, theme: theme),
+        const SizedBox(height: 10),
+        if (hideBody)
+          Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: TextButton.icon(
+              onPressed: () =>
+                  setState(() => _revealedSpoilers.add(reply.path)),
+              icon: const Icon(Icons.visibility_off_outlined),
+              label: Text(
+                appText(
+                  context,
+                  english: 'Reply contains spoilers. Show reply',
+                  arabic: 'رد يحتوي على حرق — إظهار',
+                ),
+              ),
+            ),
+          )
+        else
+          Text(
+            reply.text,
+            textDirection: catalogTextDirection(
+              reply.text,
+              fallback: Directionality.of(context),
+            ),
+            textAlign: TextAlign.start,
+            style: theme.textTheme.bodyMedium?.copyWith(height: 1.45),
+          ),
+        if (showActions) const SizedBox(height: 8),
+        if (showActions)
+          Directionality(
+            textDirection: appUsesEnglish(context)
+                ? TextDirection.ltr
+                : TextDirection.rtl,
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                IconButton(
+                  key: ValueKey<String>('reply-mention-${reply.path}'),
+                  tooltip: appText(context, english: 'Reply', arabic: 'رد'),
+                  onPressed: () => _mentionReply(reply),
+                  constraints: const BoxConstraints(
+                    minWidth: kMinInteractiveDimension,
+                    minHeight: kMinInteractiveDimension,
+                  ),
+                  icon: Icon(
+                    Icons.reply_rounded,
+                    size: 19,
+                    color: colors.onSurfaceVariant,
                   ),
                 ),
-              )
-            else
-              Text(
-                reply.text,
-                textDirection: catalogTextDirection(
-                  reply.text,
-                  fallback: Directionality.of(context),
+                const SizedBox(width: 8),
+                CommentReactionButton(
+                  icon: reply.likedByMe
+                      ? Icons.favorite_rounded
+                      : Icons.favorite_border_rounded,
+                  count: reply.likes,
+                  tooltip: reply.likedByMe
+                      ? appText(
+                          context,
+                          english: 'Unlike',
+                          arabic: 'إلغاء الإعجاب',
+                        )
+                      : appText(context, english: 'Like', arabic: 'إعجاب'),
+                  selected: reply.likedByMe,
+                  busy: pending,
+                  onTap: () => _toggleLike(reply),
                 ),
-                textAlign: TextAlign.start,
-                style: theme.textTheme.bodyMedium?.copyWith(height: 1.45),
-              ),
-            if (showActions) const SizedBox(height: 8),
-            if (showActions)
-              Directionality(
-                textDirection: appUsesEnglish(context)
-                    ? TextDirection.ltr
-                    : TextDirection.rtl,
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.end,
-                  children: [
-                    IconButton(
-                      key: ValueKey<String>('reply-mention-${reply.path}'),
-                      tooltip: appText(context, english: 'Reply', arabic: 'رد'),
-                      onPressed: () => _mentionReply(reply),
-                      constraints: const BoxConstraints(
-                        minWidth: kMinInteractiveDimension,
-                        minHeight: kMinInteractiveDimension,
-                      ),
-                      icon: Icon(
-                        Icons.reply_rounded,
-                        size: 19,
-                        color: colors.onSurfaceVariant,
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    CommentReactionButton(
-                      icon: reply.likedByMe
-                          ? Icons.favorite_rounded
-                          : Icons.favorite_border_rounded,
-                      count: reply.likes,
-                      tooltip: reply.likedByMe
-                          ? appText(
-                              context,
-                              english: 'Unlike',
-                              arabic: 'إلغاء الإعجاب',
-                            )
-                          : appText(context, english: 'Like', arabic: 'إعجاب'),
-                      selected: reply.likedByMe,
-                      busy: pending,
-                      onTap: () => _toggleLike(reply),
-                    ),
-                  ],
-                ),
-              ),
-          ],
-        ),
-      ),
+              ],
+            ),
+          ),
+      ],
     );
   }
 

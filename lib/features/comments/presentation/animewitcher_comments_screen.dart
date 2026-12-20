@@ -614,160 +614,146 @@ class _AnimeWitcherCommentsScreenState
         .read(animeWitcherAccountServiceProvider)
         .ownsComment(comment);
 
-    return Material(
-      color: colors.surfaceContainerLow,
-      borderRadius: BorderRadius.circular(16),
-      clipBehavior: Clip.antiAlias,
-      child: Padding(
-        padding: const EdgeInsets.all(12),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            buildAnimeWitcherCommentAuthorHeader(
-              context,
-              comment,
-              theme: theme,
-              trailing: ownsComment
-                  ? actionPending
-                        ? const Padding(
-                            padding: EdgeInsets.all(12),
-                            child: SizedBox.square(
-                              dimension: 20,
-                              child: CircularProgressIndicator(strokeWidth: 2),
+    return buildAnimeWitcherThreadCard(
+      colors: colors,
+      children: [
+        buildAnimeWitcherCommentAuthorHeader(
+          context,
+          comment,
+          theme: theme,
+          trailing: ownsComment
+              ? actionPending
+                    ? const Padding(
+                        padding: EdgeInsets.all(12),
+                        child: SizedBox.square(
+                          dimension: 20,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        ),
+                      )
+                    : PopupMenuButton<_OwnCommentAction>(
+                        tooltip: appText(
+                          context,
+                          english: 'Manage comment',
+                          arabic: 'إدارة التعليق',
+                        ),
+                        onSelected: (action) {
+                          unawaited(_handleOwnCommentAction(comment, action));
+                        },
+                        itemBuilder: (context) => [
+                          PopupMenuItem<_OwnCommentAction>(
+                            value: _OwnCommentAction.edit,
+                            child: _commentActionRow(
+                              Icons.edit_rounded,
+                              appText(
+                                context,
+                                english: 'Edit',
+                                arabic: 'تعديل',
+                              ),
                             ),
-                          )
-                        : PopupMenuButton<_OwnCommentAction>(
-                            tooltip: appText(
-                              context,
-                              english: 'Manage comment',
-                              arabic: 'إدارة التعليق',
+                          ),
+                          PopupMenuItem<_OwnCommentAction>(
+                            value: _OwnCommentAction.delete,
+                            child: _commentActionRow(
+                              Icons.delete_outline_rounded,
+                              appText(
+                                context,
+                                english: 'Delete',
+                                arabic: 'حذف',
+                              ),
                             ),
-                            onSelected: (action) {
-                              unawaited(
-                                _handleOwnCommentAction(comment, action),
-                              );
-                            },
-                            itemBuilder: (context) => [
-                              PopupMenuItem<_OwnCommentAction>(
-                                value: _OwnCommentAction.edit,
-                                child: _commentActionRow(
-                                  Icons.edit_rounded,
-                                  appText(
-                                    context,
-                                    english: 'Edit',
-                                    arabic: 'تعديل',
-                                  ),
-                                ),
-                              ),
-                              PopupMenuItem<_OwnCommentAction>(
-                                value: _OwnCommentAction.delete,
-                                child: _commentActionRow(
-                                  Icons.delete_outline_rounded,
-                                  appText(
-                                    context,
-                                    english: 'Delete',
-                                    arabic: 'حذف',
-                                  ),
-                                ),
-                              ),
-                              PopupMenuItem<_OwnCommentAction>(
-                                value: _OwnCommentAction.closeReplies,
-                                enabled: !comment.repliesClosed,
-                                child: _commentActionRow(
-                                  Icons.block_rounded,
-                                  comment.repliesClosed
-                                      ? appText(
-                                          context,
-                                          english: 'Replies off',
-                                          arabic: 'الردود متوقفة',
-                                        )
-                                      : appText(
-                                          context,
-                                          english: 'Turn off replies',
-                                          arabic: 'منع الردود',
-                                        ),
-                                ),
-                              ),
-                            ],
-                          )
-                  : null,
-            ),
-            const SizedBox(height: 10),
-            if (comment.mangaId case final id? when widget.showMangaTag) ...[
-              Align(
-                alignment: AlignmentDirectional.centerStart,
-                child: MangaCommentTag(id: id, name: comment.mangaName),
-              ),
-              const SizedBox(height: 8),
-            ],
-            if (reveal)
-              Text(
-                comment.text,
-                textDirection: catalogTextDirection(
-                  comment.text,
-                  fallback: Directionality.of(context),
-                ),
-                textAlign: TextAlign.start,
-                style: theme.textTheme.bodyMedium?.copyWith(height: 1.45),
-              )
-            else
-              Align(
-                alignment: Alignment.centerRight,
-                child: TextButton.icon(
-                  onPressed: () {
-                    setState(() => _revealedSpoilers.add(comment.path));
-                  },
-                  icon: const Icon(Icons.local_fire_department_rounded),
-                  label: Text(
-                    appText(
-                      context,
-                      english: 'Comment contains spoilers. Show comment',
-                      arabic: 'تعليق يحتوي على حرق — إظهار',
-                    ),
-                  ),
-                ),
-              ),
-            const SizedBox(height: 8),
-            Directionality(
-              textDirection: appUsesEnglish(context)
-                  ? TextDirection.ltr
-                  : TextDirection.rtl,
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.end,
-                children: [
-                  CommentReactionButton(
-                    icon: comment.likedByMe
-                        ? Icons.favorite_rounded
-                        : Icons.favorite_border_rounded,
-                    count: comment.likes,
-                    selected: comment.likedByMe,
-                    busy: likePending,
-                    tooltip: comment.likedByMe
-                        ? appText(
-                            context,
-                            english: 'Unlike',
-                            arabic: 'إلغاء الإعجاب',
-                          )
-                        : appText(context, english: 'Like', arabic: 'إعجاب'),
-                    onTap: () => _toggleLike(comment),
-                  ),
-                  const SizedBox(width: 14),
-                  CommentReactionButton(
-                    icon: Icons.chat_bubble_outline_rounded,
-                    count: comment.replies,
-                    tooltip: appText(
-                      context,
-                      english: 'Replies',
-                      arabic: 'الردود',
-                    ),
-                    onTap: () => _openReplies(comment),
-                  ),
-                ],
-              ),
-            ),
-          ],
+                          ),
+                          PopupMenuItem<_OwnCommentAction>(
+                            value: _OwnCommentAction.closeReplies,
+                            enabled: !comment.repliesClosed,
+                            child: _commentActionRow(
+                              Icons.block_rounded,
+                              comment.repliesClosed
+                                  ? appText(
+                                      context,
+                                      english: 'Replies off',
+                                      arabic: 'الردود متوقفة',
+                                    )
+                                  : appText(
+                                      context,
+                                      english: 'Turn off replies',
+                                      arabic: 'منع الردود',
+                                    ),
+                            ),
+                          ),
+                        ],
+                      )
+              : null,
         ),
-      ),
+        const SizedBox(height: 10),
+        if (comment.mangaId case final id? when widget.showMangaTag) ...[
+          Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: MangaCommentTag(id: id, name: comment.mangaName),
+          ),
+          const SizedBox(height: 8),
+        ],
+        if (reveal)
+          Text(
+            comment.text,
+            textDirection: catalogTextDirection(
+              comment.text,
+              fallback: Directionality.of(context),
+            ),
+            textAlign: TextAlign.start,
+            style: theme.textTheme.bodyMedium?.copyWith(height: 1.45),
+          )
+        else
+          Align(
+            alignment: Alignment.centerRight,
+            child: TextButton.icon(
+              onPressed: () {
+                setState(() => _revealedSpoilers.add(comment.path));
+              },
+              icon: const Icon(Icons.local_fire_department_rounded),
+              label: Text(
+                appText(
+                  context,
+                  english: 'Comment contains spoilers. Show comment',
+                  arabic: 'تعليق يحتوي على حرق — إظهار',
+                ),
+              ),
+            ),
+          ),
+        const SizedBox(height: 8),
+        Directionality(
+          textDirection: appUsesEnglish(context)
+              ? TextDirection.ltr
+              : TextDirection.rtl,
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.end,
+            children: [
+              CommentReactionButton(
+                icon: comment.likedByMe
+                    ? Icons.favorite_rounded
+                    : Icons.favorite_border_rounded,
+                count: comment.likes,
+                selected: comment.likedByMe,
+                busy: likePending,
+                tooltip: comment.likedByMe
+                    ? appText(
+                        context,
+                        english: 'Unlike',
+                        arabic: 'إلغاء الإعجاب',
+                      )
+                    : appText(context, english: 'Like', arabic: 'إعجاب'),
+                onTap: () => _toggleLike(comment),
+              ),
+              const SizedBox(width: 14),
+              CommentReactionButton(
+                icon: Icons.chat_bubble_outline_rounded,
+                count: comment.replies,
+                tooltip: appText(context, english: 'Replies', arabic: 'الردود'),
+                onTap: () => _openReplies(comment),
+              ),
+            ],
+          ),
+        ),
+      ],
     );
   }
 

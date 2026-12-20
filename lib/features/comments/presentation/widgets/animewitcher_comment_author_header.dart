@@ -5,6 +5,27 @@ import '../../../../core/utils/avatar_image.dart';
 import '../../../../core/utils/localized_text.dart';
 import '../../../../core/utils/relative_time.dart';
 
+/// Builds the surface shared by public comments, reviews, and replies.
+///
+/// Callers keep control of which content and actions appear in the card.
+Material buildAnimeWitcherThreadCard({
+  required ColorScheme colors,
+  required List<Widget> children,
+}) {
+  return Material(
+    color: colors.surfaceContainerLow,
+    borderRadius: BorderRadius.circular(16),
+    clipBehavior: Clip.antiAlias,
+    child: Padding(
+      padding: const EdgeInsets.all(12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: children,
+      ),
+    ),
+  );
+}
+
 /// Builds the shared author row for native comment and reply cards.
 ///
 /// The caller owns any trailing actions, such as a comment's manage menu.
