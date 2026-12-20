@@ -19,6 +19,7 @@ import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/core/utils/localized_text.dart';
 
 import 'settings_dialog_route.dart';
+import 'settings_widgets.dart' show buildSettingsSaveFeedback;
 import '../cache_provider.dart';
 import '../../../../core/services/download_concurrency.dart';
 import '../../../../core/services/download_parallel.dart';
@@ -572,24 +573,6 @@ class _SettingChoice<T extends Object> {
   final IconData? icon;
 }
 
-Widget _writeStatus(BuildContext context, bool failed) => Semantics(
-  liveRegion: true,
-  child: Text(
-    failed
-        ? appText(
-            context,
-            english: 'Could not save. Try again.',
-            arabic: 'تعذّر الحفظ. حاول مرة أخرى.',
-          )
-        : appText(context, english: 'Saving…', arabic: 'جارٍ الحفظ…'),
-    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-      color: failed
-          ? Theme.of(context).colorScheme.error
-          : Theme.of(context).colorScheme.onSurface,
-    ),
-  ),
-);
-
 /// Wait for storage before closing a choice. On a failed write the previous
 /// value stays selected; the attempted row can be tapped again to retry.
 void _showSettingChoice<T extends Object>(
@@ -667,7 +650,8 @@ void _showSettingChoice<T extends Object>(
                           onTap: saving ? null : () => choose(option.id),
                         ),
                       ),
-                      if (option.id == attempt) _writeStatus(ctx, !saving),
+                      if (option.id == attempt)
+                        buildSettingsSaveFeedback(ctx, failed: !saving),
                     ],
                   ],
                 ),
@@ -1332,7 +1316,10 @@ void showPlayerControlsDialog(BuildContext context, WidgetRef ref) {
                       secondary: compact ? null : Icon(rows[i].icon),
                       title: Text(rows[i].label),
                       subtitle: failed.contains(i) || pending.contains(i)
-                          ? _writeStatus(ctx, failed.contains(i))
+                          ? buildSettingsSaveFeedback(
+                              ctx,
+                              failed: failed.contains(i),
+                            )
                           : null,
                       value: values[i],
                       onChanged: pending.contains(i)
