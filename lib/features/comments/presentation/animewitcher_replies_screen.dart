@@ -17,6 +17,7 @@ import 'package:animewitcher/core/account/firestore_rest_client.dart';
 
 import 'widgets/animewitcher_comment_author_header.dart';
 import 'widgets/animewitcher_comment_sort_control.dart';
+import 'widgets/animewitcher_composer_field.dart';
 import 'widgets/comment_context_tag.dart';
 import 'widgets/comment_list_skeleton.dart';
 import 'widgets/comment_reaction_button.dart';
@@ -611,39 +612,15 @@ class _AnimeWitcherRepliesScreenState
                 crossAxisAlignment: CrossAxisAlignment.end,
                 children: [
                   Expanded(
-                    child: TextField(
+                    child: buildAnimeWitcherComposerField(
+                      context,
+                      colors: colors,
                       controller: _replyController,
                       focusNode: _replyFocusNode,
-                      minLines: 1,
-                      maxLines: 4,
-                      maxLength: 500,
-                      textDirection: appUsesEnglish(context)
-                          ? TextDirection.ltr
-                          : TextDirection.rtl,
-                      decoration: InputDecoration(
-                        hintText: appText(
-                          context,
-                          english: 'Write a reply…',
-                          arabic: 'اكتب رداً...',
-                        ),
-                        counterText: '',
-                        filled: true,
-                        fillColor: colors.surfaceContainerLow,
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(20),
-                          borderSide: BorderSide.none,
-                        ),
-                        enabledBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(20),
-                          borderSide: BorderSide.none,
-                        ),
-                        focusedBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(20),
-                          borderSide: BorderSide(
-                            color: colors.primary,
-                            width: 1.5,
-                          ),
-                        ),
+                      hintText: appText(
+                        context,
+                        english: 'Write a reply…',
+                        arabic: 'اكتب رداً...',
                       ),
                     ),
                   ),
