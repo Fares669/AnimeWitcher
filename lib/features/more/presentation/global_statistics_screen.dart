@@ -499,39 +499,12 @@ class _RankingPageState extends State<_RankingPage>
           onRetry: _initialError != null ? _loadInitial : _loadMore,
         );
       }
-      return MouseDragRefreshIndicator(
+      return buildRefreshableCatalogEmpty(
+        context,
         onRefresh: _loadInitial,
-        child: CustomScrollView(
-          physics: const AlwaysScrollableScrollPhysics(),
-          slivers: [
-            SliverFillRemaining(
-              hasScrollBody: false,
-              child: Center(
-                child: _manualContinue
-                    ? TextButton.icon(
-                        onPressed: _loadMore,
-                        icon: const Icon(Icons.expand_more_rounded),
-                        label: Text(
-                          appText(
-                            context,
-                            english: 'Load more',
-                            arabic: 'تحميل المزيد',
-                          ),
-                          textAlign: TextAlign.center,
-                        ),
-                      )
-                    : Text(
-                        appText(
-                          context,
-                          english: 'No results in this ranking right now.',
-                          arabic: 'لا توجد نتائج في هذا التصنيف حاليًا',
-                        ),
-                        textAlign: TextAlign.center,
-                      ),
-              ),
-            ),
-          ],
-        ),
+        onLoadMore: _manualContinue ? _loadMore : null,
+        englishMessage: 'No results in this ranking right now.',
+        arabicMessage: 'لا توجد نتائج في هذا التصنيف حاليًا',
       );
     }
 

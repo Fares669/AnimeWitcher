@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../../core/utils/localized_text.dart';
+import '../../../shared/widgets/mouse_drag_refresh_indicator.dart';
 
 /// Keep the recovery action inside short panes and system gesture insets.
 /// Do not scroll the entire page away when only the message needs more room.
@@ -97,6 +98,47 @@ class CatalogFirstPageError extends StatelessWidget {
           ],
         ),
       ),
+    ),
+  );
+}
+
+/// Keep a successful empty catalog refreshable, with continuation only when
+/// the caller has another page.
+Widget buildRefreshableCatalogEmpty(
+  BuildContext context, {
+  required RefreshCallback onRefresh,
+  required String englishMessage,
+  required String arabicMessage,
+  VoidCallback? onLoadMore,
+  EdgeInsets? safeAreaMinimum,
+}) {
+  final content = Center(
+    child: onLoadMore != null
+        ? TextButton.icon(
+            onPressed: onLoadMore,
+            icon: const Icon(Icons.expand_more_rounded),
+            label: Text(
+              appText(context, english: 'Load more', arabic: 'تحميل المزيد'),
+              textAlign: TextAlign.center,
+            ),
+          )
+        : Text(
+            appText(context, english: englishMessage, arabic: arabicMessage),
+            textAlign: TextAlign.center,
+          ),
+  );
+  return MouseDragRefreshIndicator(
+    onRefresh: onRefresh,
+    child: CustomScrollView(
+      physics: const AlwaysScrollableScrollPhysics(),
+      slivers: [
+        SliverFillRemaining(
+          hasScrollBody: false,
+          child: safeAreaMinimum == null
+              ? content
+              : SafeArea(top: false, minimum: safeAreaMinimum, child: content),
+        ),
+      ],
     ),
   );
 }

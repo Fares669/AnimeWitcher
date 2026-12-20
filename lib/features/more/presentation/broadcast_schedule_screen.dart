@@ -381,43 +381,13 @@ class _ScheduleDayBody extends StatelessWidget {
       );
     }
     if (state.items.isEmpty) {
-      return MouseDragRefreshIndicator(
+      return buildRefreshableCatalogEmpty(
+        context,
         onRefresh: onRefresh,
-        child: CustomScrollView(
-          physics: const AlwaysScrollableScrollPhysics(),
-          slivers: [
-            SliverFillRemaining(
-              hasScrollBody: false,
-              child: SafeArea(
-                top: false,
-                minimum: const EdgeInsets.symmetric(horizontal: 24),
-                child: Center(
-                  child: state.hasMore
-                      ? TextButton.icon(
-                          onPressed: onLoadMore,
-                          icon: const Icon(Icons.expand_more_rounded),
-                          label: Text(
-                            appText(
-                              context,
-                              english: 'Load more',
-                              arabic: 'تحميل المزيد',
-                            ),
-                            textAlign: TextAlign.center,
-                          ),
-                        )
-                      : Text(
-                          appText(
-                            context,
-                            english: 'Nothing is scheduled for this day.',
-                            arabic: 'لا يوجد بث مجدول لهذا اليوم',
-                          ),
-                          textAlign: TextAlign.center,
-                        ),
-                ),
-              ),
-            ),
-          ],
-        ),
+        onLoadMore: state.hasMore ? onLoadMore : null,
+        englishMessage: 'Nothing is scheduled for this day.',
+        arabicMessage: 'لا يوجد بث مجدول لهذا اليوم',
+        safeAreaMinimum: const EdgeInsets.symmetric(horizontal: 24),
       );
     }
     return Column(
