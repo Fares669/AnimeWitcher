@@ -338,6 +338,7 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
     required Color foregroundColor,
     Color? fallbackColor,
   }) {
+    const menu = DetailsLibraryMenuPresentation.anime;
     final readableMembership = isAnimeWitcherAccountItem(item);
     final addToList = appText(
       context,
@@ -358,7 +359,7 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
               addToList,
               for (final category in LibraryCategory.values)
                 if (category != LibraryCategory.favorite)
-                  _libraryCategoryLabel(context, category),
+                  menu.labelFor(context, category),
             ]
           : const [],
       children: [
@@ -366,12 +367,17 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
           readableLabel: readableMembership,
           label: category == null
               ? addToList
-              : '${_libraryCategoryLabel(context, category)}${pending ? appText(context, english: ' · Pending', arabic: ' · معلّق') : ''}',
+              : '${menu.labelFor(context, category)}${pending ? appText(context, english: ' · Pending', arabic: ' · معلّق') : ''}',
           icon: category == null
               ? Icons.bookmark_border_rounded
-              : _libraryCategoryIcon(category),
+              : menu.iconFor(category),
           selectedList: category?.storageKey,
-          menuItems: () => _libraryCategoryMenuItems(context, item, category),
+          menuItems: () => menu.items(
+            context,
+            LibraryCategory.assignmentValuesFor(item),
+            current: category,
+            removeValue: _removeLibraryAction,
+          ),
           onPick: loading
               ? null
               : (value) => _handleLibraryMenuSelection(
@@ -525,65 +531,6 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
     );
     if (!mounted || !appleUsesPersistentLiquidGlassHeader) return;
     setState(() {});
-  }
-
-  String _libraryCategoryLabel(BuildContext context, LibraryCategory category) {
-    final (english, arabic) = switch (category) {
-      LibraryCategory.favorite => ('Favorite', 'مفضلة'),
-      LibraryCategory.watching => ('Watching', 'أشاهده حاليًا'),
-      LibraryCategory.continueLater => ('Continue later', 'أكملها لاحقًا'),
-      LibraryCategory.planToWatch => ('Want to watch', 'أرغب بمشاهدته'),
-      LibraryCategory.completed => ('Watched', 'تمت مشاهدته'),
-      LibraryCategory.notInterested => ('Not interested', 'لا أرغب بمشاهدته'),
-    };
-    return appText(context, english: english, arabic: arabic);
-  }
-
-  IconData _libraryCategoryIcon(LibraryCategory category) {
-    return switch (category) {
-      LibraryCategory.favorite => Icons.favorite_rounded,
-      LibraryCategory.watching => Icons.play_circle_fill_rounded,
-      LibraryCategory.continueLater => Icons.pause_circle_filled_rounded,
-      LibraryCategory.planToWatch => Icons.schedule_rounded,
-      LibraryCategory.completed => Icons.check_circle_rounded,
-      LibraryCategory.notInterested => Icons.block_rounded,
-    };
-  }
-
-  String _libraryCategorySystemImage(LibraryCategory category) {
-    return switch (category) {
-      LibraryCategory.favorite => 'heart.fill',
-      LibraryCategory.watching => 'play.circle.fill',
-      LibraryCategory.continueLater => 'pause.circle.fill',
-      LibraryCategory.planToWatch => 'clock',
-      LibraryCategory.completed => 'checkmark.circle.fill',
-      LibraryCategory.notInterested => 'xmark.circle.fill',
-    };
-  }
-
-  List<AppleNativeMenuItem> _libraryCategoryMenuItems(
-    BuildContext context,
-    MultimediaItem item,
-    LibraryCategory? currentCategory,
-  ) {
-    final items = <AppleNativeMenuItem>[
-      for (final category in LibraryCategory.assignmentValuesFor(item))
-        AppleNativeMenuItem(
-          value: category.storageKey,
-          label: _libraryCategoryLabel(context, category),
-          systemImage: _libraryCategorySystemImage(category),
-          icon: _libraryCategoryIcon(category),
-        ),
-    ];
-    if (currentCategory != null) {
-      items.add(
-        buildDetailsRemoveFromListMenuItem(
-          context,
-          value: _removeLibraryAction,
-        ),
-      );
-    }
-    return items;
   }
 
   Future<void> _handleLibraryMenuSelection(

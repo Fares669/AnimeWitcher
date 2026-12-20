@@ -156,84 +156,6 @@ class _MangaDetailsScreenState extends ConsumerState<MangaDetailsScreen>
     super.dispose();
   }
 
-  String _categoryLabel(BuildContext context, LibraryCategory category) {
-    return switch (category) {
-      LibraryCategory.favorite => appText(
-        context,
-        english: 'Favorites',
-        arabic: 'المفضلة',
-      ),
-      LibraryCategory.watching => appText(
-        context,
-        english: 'Reading',
-        arabic: 'أقرأها حاليًا',
-      ),
-      LibraryCategory.continueLater => appText(
-        context,
-        english: 'Read later',
-        arabic: 'أكملها لاحقًا',
-      ),
-      LibraryCategory.planToWatch => appText(
-        context,
-        english: 'Plan to read',
-        arabic: 'أرغب بقراءتها',
-      ),
-      LibraryCategory.completed => appText(
-        context,
-        english: 'Completed',
-        arabic: 'تمت قراءتها',
-      ),
-      LibraryCategory.notInterested => appText(
-        context,
-        english: 'Not interested',
-        arabic: 'لا أرغب بقراءتها',
-      ),
-    };
-  }
-
-  IconData _categoryIcon(LibraryCategory category) => switch (category) {
-    LibraryCategory.favorite => Icons.favorite_rounded,
-    LibraryCategory.watching => Icons.menu_book_rounded,
-    LibraryCategory.continueLater => Icons.pause_circle_filled_rounded,
-    LibraryCategory.planToWatch => Icons.schedule_rounded,
-    LibraryCategory.completed => Icons.check_circle_rounded,
-    LibraryCategory.notInterested => Icons.block_rounded,
-  };
-
-  String _categorySystemImage(LibraryCategory category) => switch (category) {
-    LibraryCategory.favorite => 'heart.fill',
-    LibraryCategory.watching => 'book.fill',
-    LibraryCategory.continueLater => 'pause.circle.fill',
-    LibraryCategory.planToWatch => 'clock',
-    LibraryCategory.completed => 'checkmark.circle.fill',
-    LibraryCategory.notInterested => 'xmark.circle.fill',
-  };
-
-  List<AppleNativeMenuItem> _categoryMenuItems(
-    BuildContext context,
-    MultimediaItem item,
-    LibraryCategory? current,
-  ) {
-    final items = <AppleNativeMenuItem>[
-      for (final category in LibraryCategory.primaryValues)
-        AppleNativeMenuItem(
-          value: category.storageKey,
-          label: _categoryLabel(context, category),
-          systemImage: _categorySystemImage(category),
-          icon: _categoryIcon(category),
-        ),
-    ];
-    if (current != null) {
-      items.add(
-        buildDetailsRemoveFromListMenuItem(
-          context,
-          value: _removeLibraryAction,
-        ),
-      );
-    }
-    return items;
-  }
-
   Future<void> _setLibraryCategory(
     Library? libraryNotifier,
     MultimediaItem item,
@@ -528,6 +450,7 @@ class _MangaDetailsScreenState extends ConsumerState<MangaDetailsScreen>
     required bool isFavorite,
     required LibraryCategory? currentCategory,
   }) {
+    const menu = DetailsLibraryMenuPresentation.manga;
     final colors = Theme.of(context).colorScheme;
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final fallback = isDark ? Colors.black45 : Colors.white54;
@@ -536,12 +459,17 @@ class _MangaDetailsScreenState extends ConsumerState<MangaDetailsScreen>
         DetailsHeroLibraryMenu(
           label: currentCategory == null
               ? appText(context, english: 'Add to list', arabic: 'أضف لقائمة')
-              : _categoryLabel(context, currentCategory),
+              : menu.labelFor(context, currentCategory),
           icon: currentCategory == null
               ? Icons.bookmark_border_rounded
-              : _categoryIcon(currentCategory),
+              : menu.iconFor(currentCategory),
           selectedList: currentCategory?.storageKey,
-          menuItems: () => _categoryMenuItems(context, item, currentCategory),
+          menuItems: () => menu.items(
+            context,
+            LibraryCategory.primaryValues,
+            current: currentCategory,
+            removeValue: _removeLibraryAction,
+          ),
           onPick: libraryNotifier == null
               ? null
               : (value) => _setLibraryCategory(libraryNotifier, item, value),
