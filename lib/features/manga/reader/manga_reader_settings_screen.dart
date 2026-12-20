@@ -239,6 +239,20 @@ class MangaReaderSettingsOptions extends ConsumerWidget {
     final update = notifier.update;
     final english = appUsesEnglish(context);
 
+    SwitchListTile settingSwitch(
+      (String, String) title,
+      bool value,
+      MangaReaderSettings Function(MangaReaderSettings, bool) change, {
+      (String, String)? subtitle,
+    }) => SwitchListTile(
+      title: Text(_t(context, title.$1, title.$2)),
+      subtitle: subtitle == null
+          ? null
+          : Text(_t(context, subtitle.$1, subtitle.$2)),
+      value: value,
+      onChanged: (enabled) => update((s) => change(s, enabled)),
+    );
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
@@ -259,10 +273,10 @@ class MangaReaderSettingsOptions extends ConsumerWidget {
           label: (value) => _scaleLabel(context, value),
           onSelected: (value) => update((s) => s.copyWith(scaleType: value)),
         ),
-        SwitchListTile(
-          title: Text(_t(context, 'Crop borders', 'قص الحواف')),
-          value: settings.cropBorders,
-          onChanged: (value) => update((s) => s.copyWith(cropBorders: value)),
+        settingSwitch(
+          ('Crop borders', 'قص الحواف'),
+          settings.cropBorders,
+          (s, value) => s.copyWith(cropBorders: value),
         ),
         _sliderTile(
           _t(context, 'Preload pages', 'تحميل الصفحات مسبقًا'),
@@ -273,13 +287,10 @@ class MangaReaderSettingsOptions extends ConsumerWidget {
           onChanged: (value) =>
               update((s) => s.copyWith(pagePreloadAmount: value.toInt())),
         ),
-        SwitchListTile(
-          title: Text(
-            _t(context, 'Animate page transitions', 'تحريك انتقال الصفحات'),
-          ),
-          value: settings.animatePageTransitions,
-          onChanged: (value) =>
-              update((s) => s.copyWith(animatePageTransitions: value)),
+        settingSwitch(
+          ('Animate page transitions', 'تحريك انتقال الصفحات'),
+          settings.animatePageTransitions,
+          (s, value) => s.copyWith(animatePageTransitions: value),
         ),
         ListTile(
           title: Text(
@@ -306,51 +317,40 @@ class MangaReaderSettingsOptions extends ConsumerWidget {
         ),
 
         _section(context, _t(context, 'Double page', 'صفحتان')),
-        SwitchListTile(
-          title: Text(_t(context, 'Automatic double page', 'صفحتان تلقائيًا')),
-          subtitle: Text(
-            _t(
-              context,
-              'Show two pages in landscape.',
-              'عرض صفحتين في الوضع الأفقي',
-            ),
+        settingSwitch(
+          ('Automatic double page', 'صفحتان تلقائيًا'),
+          settings.doublePageAuto,
+          (s, value) => s.copyWith(doublePageAuto: value),
+          subtitle: (
+            'Show two pages in landscape.',
+            'عرض صفحتين في الوضع الأفقي',
           ),
-          value: settings.doublePageAuto,
-          onChanged: (value) =>
-              update((s) => s.copyWith(doublePageAuto: value)),
         ),
-        SwitchListTile(
-          title: Text(_t(context, 'Single first page', 'الصفحة الأولى منفردة')),
-          value: settings.doublePageSingleFirstPage,
-          onChanged: (value) =>
-              update((s) => s.copyWith(doublePageSingleFirstPage: value)),
+        settingSwitch(
+          ('Single first page', 'الصفحة الأولى منفردة'),
+          settings.doublePageSingleFirstPage,
+          (s, value) => s.copyWith(doublePageSingleFirstPage: value),
         ),
-        SwitchListTile(
-          title: Text(_t(context, 'Invert double pages', 'عكس الصفحتين')),
-          value: settings.dualPageInvert,
-          onChanged: (value) =>
-              update((s) => s.copyWith(dualPageInvert: value)),
+        settingSwitch(
+          ('Invert double pages', 'عكس الصفحتين'),
+          settings.dualPageInvert,
+          (s, value) => s.copyWith(dualPageInvert: value),
         ),
-        SwitchListTile(
-          title: Text(_t(context, 'Split wide pages', 'تقسيم الصفحات العريضة')),
-          value: settings.splitWidePages,
-          onChanged: (value) =>
-              update((s) => s.copyWith(splitWidePages: value)),
+        settingSwitch(
+          ('Split wide pages', 'تقسيم الصفحات العريضة'),
+          settings.splitWidePages,
+          (s, value) => s.copyWith(splitWidePages: value),
         ),
-        SwitchListTile(
-          title: Text(_t(context, 'Rotate to fit', 'التدوير للملاءمة')),
-          value: settings.dualPageRotateToFit,
-          onChanged: (value) =>
-              update((s) => s.copyWith(dualPageRotateToFit: value)),
+        settingSwitch(
+          ('Rotate to fit', 'التدوير للملاءمة'),
+          settings.dualPageRotateToFit,
+          (s, value) => s.copyWith(dualPageRotateToFit: value),
         ),
         if (settings.dualPageRotateToFit)
-          SwitchListTile(
-            title: Text(
-              _t(context, 'Invert rotated pages', 'عكس الصفحات المدورة'),
-            ),
-            value: settings.dualPageRotateToFitInvert,
-            onChanged: (value) =>
-                update((s) => s.copyWith(dualPageRotateToFitInvert: value)),
+          settingSwitch(
+            ('Invert rotated pages', 'عكس الصفحات المدورة'),
+            settings.dualPageRotateToFitInvert,
+            (s, value) => s.copyWith(dualPageRotateToFitInvert: value),
           ),
 
         _section(context, _t(context, 'Display', 'العرض')),
@@ -362,40 +362,33 @@ class MangaReaderSettingsOptions extends ConsumerWidget {
           label: (value) => _backgroundLabel(context, value),
           onSelected: (value) => update((s) => s.copyWith(background: value)),
         ),
-        SwitchListTile(
-          title: Text(_t(context, 'Full screen', 'ملء الشاشة')),
-          value: settings.fullScreen,
-          onChanged: (value) => update((s) => s.copyWith(fullScreen: value)),
+        settingSwitch(
+          ('Full screen', 'ملء الشاشة'),
+          settings.fullScreen,
+          (s, value) => s.copyWith(fullScreen: value),
         ),
-        SwitchListTile(
-          title: Text(_t(context, 'Keep screen on', 'إبقاء الشاشة مضاءة')),
-          value: settings.keepScreenOn,
-          onChanged: (value) => update((s) => s.copyWith(keepScreenOn: value)),
+        settingSwitch(
+          ('Keep screen on', 'إبقاء الشاشة مضاءة'),
+          settings.keepScreenOn,
+          (s, value) => s.copyWith(keepScreenOn: value),
         ),
-        SwitchListTile(
-          title: Text(_t(context, 'Show page number', 'إظهار رقم الصفحة')),
-          value: settings.showPageNumber,
-          onChanged: (value) =>
-              update((s) => s.copyWith(showPageNumber: value)),
+        settingSwitch(
+          ('Show page number', 'إظهار رقم الصفحة'),
+          settings.showPageNumber,
+          (s, value) => s.copyWith(showPageNumber: value),
         ),
-        SwitchListTile(
-          title: Text(
-            _t(context, 'Show page gaps', 'إظهار الفواصل بين الصفحات'),
+        settingSwitch(
+          ('Show page gaps', 'إظهار الفواصل بين الصفحات'),
+          settings.showPageGaps,
+          (s, value) => s.copyWith(showPageGaps: value),
+        ),
+        settingSwitch(
+          (
+            'Auto-read duplicate chapters',
+            'تعليم الفصول المكررة كمقروءة تلقائيًا',
           ),
-          value: settings.showPageGaps,
-          onChanged: (value) => update((s) => s.copyWith(showPageGaps: value)),
-        ),
-        SwitchListTile(
-          title: Text(
-            _t(
-              context,
-              'Auto-read duplicate chapters',
-              'تعليم الفصول المكررة كمقروءة تلقائيًا',
-            ),
-          ),
-          value: settings.autoReadDuplicateChapters,
-          onChanged: (value) =>
-              update((s) => s.copyWith(autoReadDuplicateChapters: value)),
+          settings.autoReadDuplicateChapters,
+          (s, value) => s.copyWith(autoReadDuplicateChapters: value),
         ),
         _sliderTile(
           '${_t(context, 'Webtoon side padding', 'هوامش الويب تون')}: '
@@ -408,11 +401,10 @@ class MangaReaderSettingsOptions extends ConsumerWidget {
         ),
 
         _section(context, _t(context, 'Navigation & zoom', 'التنقل والتكبير')),
-        SwitchListTile(
-          title: Text(_t(context, 'Use page tap zones', 'استخدام مناطق النقر')),
-          value: settings.usePageTapZones,
-          onChanged: (value) =>
-              update((s) => s.copyWith(usePageTapZones: value)),
+        settingSwitch(
+          ('Use page tap zones', 'استخدام مناطق النقر'),
+          settings.usePageTapZones,
+          (s, value) => s.copyWith(usePageTapZones: value),
         ),
         if (settings.usePageTapZones) ...<Widget>[
           _choiceTile<int>(
@@ -441,12 +433,10 @@ class MangaReaderSettingsOptions extends ConsumerWidget {
                   : null,
             ),
         ],
-        SwitchListTile(
-          title: Text(
-            _t(context, 'Navigate while zoomed', 'التنقل أثناء التكبير'),
-          ),
-          value: settings.navigateToPan,
-          onChanged: (value) => update((s) => s.copyWith(navigateToPan: value)),
+        settingSwitch(
+          ('Navigate while zoomed', 'التنقل أثناء التكبير'),
+          settings.navigateToPan,
+          (s, value) => s.copyWith(navigateToPan: value),
         ),
         _choiceTile<int>(
           context,
@@ -461,10 +451,10 @@ class MangaReaderSettingsOptions extends ConsumerWidget {
               ? update((s) => s.copyWith(readerHideThreshold: value))
               : null,
         ),
-        SwitchListTile(
-          title: Text(_t(context, 'Landscape zoom', 'تكبير الوضع الأفقي')),
-          value: settings.landscapeZoom,
-          onChanged: (value) => update((s) => s.copyWith(landscapeZoom: value)),
+        settingSwitch(
+          ('Landscape zoom', 'تكبير الوضع الأفقي'),
+          settings.landscapeZoom,
+          (s, value) => s.copyWith(landscapeZoom: value),
         ),
         if (settings.landscapeZoom)
           _choiceTile<int>(
@@ -479,47 +469,32 @@ class MangaReaderSettingsOptions extends ConsumerWidget {
                 ? update((s) => s.copyWith(zoomStartPosition: value))
                 : null,
           ),
-        SwitchListTile(
-          title: Text(
-            _t(
-              context,
-              'Show navigation overlay on start',
-              'إظهار شرح التنقل عند البدء',
-            ),
-          ),
-          value: settings.showNavigationOverlayOnStart,
-          onChanged: (value) =>
-              update((s) => s.copyWith(showNavigationOverlayOnStart: value)),
+        settingSwitch(
+          ('Show navigation overlay on start', 'إظهار شرح التنقل عند البدء'),
+          settings.showNavigationOverlayOnStart,
+          (s, value) => s.copyWith(showNavigationOverlayOnStart: value),
         ),
 
         _section(context, _t(context, 'Webtoon', 'ويب تون')),
-        SwitchListTile(
-          title: Text(_t(context, 'Disable zoom out', 'منع التصغير')),
-          value: settings.webtoonDisableZoomOut,
-          onChanged: (value) =>
-              update((s) => s.copyWith(webtoonDisableZoomOut: value)),
+        settingSwitch(
+          ('Disable zoom out', 'منع التصغير'),
+          settings.webtoonDisableZoomOut,
+          (s, value) => s.copyWith(webtoonDisableZoomOut: value),
         ),
-        SwitchListTile(
-          title: Text(_t(context, 'Double tap to zoom', 'نقر مزدوج للتكبير')),
-          value: settings.webtoonDoubleTapZoomEnabled,
-          onChanged: (value) =>
-              update((s) => s.copyWith(webtoonDoubleTapZoomEnabled: value)),
+        settingSwitch(
+          ('Double tap to zoom', 'نقر مزدوج للتكبير'),
+          settings.webtoonDoubleTapZoomEnabled,
+          (s, value) => s.copyWith(webtoonDoubleTapZoomEnabled: value),
         ),
         _section(context, _t(context, 'Auto-scroll', 'التمرير التلقائي')),
-        SwitchListTile(
-          title: Text(
-            _t(context, 'Auto-scroll by default', 'التمرير التلقائي افتراضيًا'),
+        settingSwitch(
+          ('Auto-scroll by default', 'التمرير التلقائي افتراضيًا'),
+          settings.autoScrollEnabled,
+          (s, value) => s.copyWith(autoScrollEnabled: value),
+          subtitle: (
+            'For series without a custom setting.',
+            'للسلاسل دون إعداد تمرير خاص.',
           ),
-          subtitle: Text(
-            _t(
-              context,
-              'For series without a custom setting.',
-              'للسلاسل دون إعداد تمرير خاص.',
-            ),
-          ),
-          value: settings.autoScrollEnabled,
-          onChanged: (value) =>
-              update((s) => s.copyWith(autoScrollEnabled: value)),
         ),
         if (settings.autoScrollEnabled)
           _sliderTile(
@@ -537,13 +512,10 @@ class MangaReaderSettingsOptions extends ConsumerWidget {
           context,
           _t(context, 'Page-change flash', 'وميض تغيير الصفحة'),
         ),
-        SwitchListTile(
-          title: Text(
-            _t(context, 'Flash on page change', 'وميض عند تغيير الصفحة'),
-          ),
-          value: settings.flashOnPageChange,
-          onChanged: (value) =>
-              update((s) => s.copyWith(flashOnPageChange: value)),
+        settingSwitch(
+          ('Flash on page change', 'وميض عند تغيير الصفحة'),
+          settings.flashOnPageChange,
+          (s, value) => s.copyWith(flashOnPageChange: value),
         ),
         if (settings.flashOnPageChange)
           _choiceTile<int>(

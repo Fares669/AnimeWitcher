@@ -336,6 +336,42 @@ class _PanelSurface extends StatelessWidget {
 
   const _PanelSurface({required this.child});
 
+  // Reuse the two immutable edge passes, in hairline-then-wash paint order.
+  static final _hairlineEdge = _rightEdge(.5, .12, const [0, .15, .85, 1]);
+  static final _softEdge = _rightEdge(1.5, .04, const [0, .20, .80, 1]);
+
+  static Widget _rightEdge(double width, double alpha, List<double> stops) {
+    final fade = LinearGradient(
+      begin: Alignment.topCenter,
+      end: Alignment.bottomCenter,
+      colors: const [
+        Colors.transparent,
+        Colors.white,
+        Colors.white,
+        Colors.transparent,
+      ],
+      stops: stops,
+    );
+    return Positioned.fill(
+      child: IgnorePointer(
+        child: ShaderMask(
+          shaderCallback: fade.createShader,
+          blendMode: BlendMode.dstIn,
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              border: Border(
+                right: BorderSide(
+                  color: Colors.white.withValues(alpha: alpha),
+                  width: width,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return DecoratedBox(
@@ -394,66 +430,8 @@ class _PanelSurface extends StatelessWidget {
               ),
             ),
           ),
-          Positioned.fill(
-            child: IgnorePointer(
-              child: ShaderMask(
-                shaderCallback: (rect) {
-                  return const LinearGradient(
-                    begin: Alignment.topCenter,
-                    end: Alignment.bottomCenter,
-                    colors: [
-                      Colors.transparent,
-                      Colors.white,
-                      Colors.white,
-                      Colors.transparent,
-                    ],
-                    stops: [0.0, 0.15, 0.85, 1.0],
-                  ).createShader(rect);
-                },
-                blendMode: BlendMode.dstIn,
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    border: Border(
-                      right: BorderSide(
-                        color: Colors.white.withValues(alpha: 0.12),
-                        width: 0.5,
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ),
-          Positioned.fill(
-            child: IgnorePointer(
-              child: ShaderMask(
-                shaderCallback: (rect) {
-                  return const LinearGradient(
-                    begin: Alignment.topCenter,
-                    end: Alignment.bottomCenter,
-                    colors: [
-                      Colors.transparent,
-                      Colors.white,
-                      Colors.white,
-                      Colors.transparent,
-                    ],
-                    stops: [0.0, 0.20, 0.80, 1.0],
-                  ).createShader(rect);
-                },
-                blendMode: BlendMode.dstIn,
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    border: Border(
-                      right: BorderSide(
-                        color: Colors.white.withValues(alpha: 0.04),
-                        width: 1.5,
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ),
+          _hairlineEdge,
+          _softEdge,
           Positioned.fill(child: child),
         ],
       ),

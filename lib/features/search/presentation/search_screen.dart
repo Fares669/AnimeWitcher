@@ -26,11 +26,11 @@ import 'search_query_keyboard.dart';
 import 'search_text_direction.dart';
 import '../../../l10n/generated/app_localizations.dart';
 import 'widgets/search_action_buttons.dart';
-import 'widgets/search_field_suffix.dart';
 import 'widgets/search_glass_surface.dart';
 import 'widgets/search_result_section.dart';
 import 'widgets/search_header_bar.dart';
 import 'widgets/search_sort_dialog.dart';
+import 'widgets/search_toolbar_field.dart';
 import '../../../shared/widgets/card_flight.dart';
 import '../../../shared/widgets/catalog_direction.dart';
 import '../../../shared/widgets/loading_indicator.dart';
@@ -606,6 +606,14 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
 
     if (isWidescreen) {
       final headerExtent = SearchHeaderBar.extentForField(fieldExtent);
+      final filters = ref.watch(searchProviderFiltersProvider);
+      // Loading the editor should not rebuild the sort menu's descriptors.
+      final actions = _buildSearchActions(
+        context,
+        sort: filters.sort,
+        filterCount: domainCapabilities.showFilter ? filters.count : 0,
+        showSort: domainCapabilities.showSort,
+      );
       return Scaffold(
         backgroundColor: theme.scaffoldBackgroundColor,
         body: Stack(
@@ -637,36 +645,9 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                         displayText: _fieldText,
                         searchFocusNode: _focusNode,
                         clearButtonFocusNode: _clearButtonFocusNode,
-                        isCompact: false,
-                        onShowFilters: _showSearchFilters,
-                        onSortSelected: _setSearchSort,
-                        sortValue: ref
-                            .watch(searchProviderFiltersProvider)
-                            .sort,
-                        sortItems: _searchSortMenuItems(context),
-                        sortIcon: _sortMenuIcon(
-                          ref.watch(searchProviderFiltersProvider).sort,
-                        ),
-                        sortSystemImage: _sortMenuSystemImage(
-                          ref.watch(searchProviderFiltersProvider).sort,
-                        ),
-                        sortTooltip:
-                            '${appText(context, english: 'Sort by', arabic: 'الترتيب حسب')}: '
-                            '${_sortLabel(context, ref.watch(searchProviderFiltersProvider).sort)}',
-                        activeFilterCount: domainCapabilities.showFilter
-                            ? ref.watch(searchProviderFiltersProvider).count
-                            : 0,
-                        filterLoading: _filterLoading,
-                        showSort: domainCapabilities.showSort,
-                        // Always there: the filter sheet is also where the category is
-                        // picked, anime or manga, so every category needs a way in.
-                        showFilter: true,
                         onSubmitted: _submitSearch,
-                        onChanged: (val) {
-                          ref
-                              .read(searchSuggestionControllerProvider.notifier)
-                              .onQueryChanged(val);
-                        },
+                        onChanged: _onSearchDraftChanged,
+                        actions: (_) => actions,
                       ),
                     ),
                   ],
@@ -701,76 +682,44 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
       ),
     );
 
-    return SearchActionButtons(
-      isolateSortInk: true,
-      showSort: capabilities.showSort,
-      // The sheet also picks the category, so it is always there.
-      showFilter: true,
-      filterCount: settings.count,
-      filterLoading: _filterLoading,
-      sortValue: settings.sort,
-      sortItems: _searchSortMenuItems(context),
-      onSortSelected: _setSearchSort,
-      sortIcon: _sortMenuIcon(settings.sort),
-      sortSystemImage: _sortMenuSystemImage(settings.sort),
-      sortTooltip:
-          '${appText(context, english: 'Sort by', arabic: 'الترتيب حسب')}: ${_sortLabel(context, settings.sort)}',
-      filterTooltip: appText(context, english: 'Filters', arabic: 'الفلاتر'),
-      // Match the library filter's theme accent.
-      tintColor: Theme.of(context).colorScheme.primary,
-      height: SearchGlassSurface.height,
-      onFilterPressed: _showSearchFilters,
-    );
-  }
-
-  Widget _buildMobileSearchField(
-    BuildContext context,
-    WidgetRef fieldRef,
-    TextDirection fieldDirection,
-    double fieldExtent,
-  ) {
-    final theme = Theme.of(context);
-    final searchPlaceholder = searchDomainHint(
+    return _buildSearchActions(
       context,
-      fieldRef.watch(searchDomainProvider),
-    );
-    // Only whether a search is running: watching the whole results state
-    // rebuilt the field with every page of results that came in.
-    final searching = fieldRef.watch(
-      searchPagedResultsProvider.select((state) => state.isLoading),
-    );
-
-    return ValueListenableBuilder<String>(
-      valueListenable: _fieldText,
-      builder: (context, text, child) {
-        final suffix = buildSearchFieldSuffix(
-          text: text,
-          searching: searching,
-          loadingColor: theme.colorScheme.primary,
-          clearButtonFocusNode: _clearButtonFocusNode,
-          ref: ref,
-          clearEditor: _controller.clear,
-          focusEditor: _requestSearchFocus,
-        );
-
-        final field = AppSearchField(
-          controller: _controller,
-          fieldExtent: fieldExtent,
-          focusNode: _focusNode,
-          hintText: searchPlaceholder,
-          textDirection: searchTextDirection(text, fallback: fieldDirection),
-          onChanged: (val) {
-            ref
-                .read(searchSuggestionControllerProvider.notifier)
-                .onQueryChanged(val);
-          },
-          onSubmitted: _submitSearch,
-          suffixIcon: suffix,
-        );
-        return field;
-      },
+      sort: settings.sort,
+      filterCount: settings.count,
+      showSort: capabilities.showSort,
+      isolateSortInk: true,
     );
   }
+
+  Widget _buildSearchActions(
+    BuildContext context, {
+    required String sort,
+    required int filterCount,
+    required bool showSort,
+    bool isolateSortInk = false,
+  }) => SearchActionButtons(
+    isolateSortInk: isolateSortInk,
+    showSort: showSort,
+    // The filter sheet also picks the category, so it is always there.
+    filterCount: filterCount,
+    filterLoading: _filterLoading,
+    sortValue: sort,
+    sortItems: _searchSortMenuItems(context),
+    onSortSelected: _setSearchSort,
+    sortIcon: _sortMenuIcon(sort),
+    sortSystemImage: _sortMenuSystemImage(sort),
+    sortTooltip:
+        '${appText(context, english: 'Sort by', arabic: 'الترتيب حسب')}: ${_sortLabel(context, sort)}',
+    filterTooltip: appText(context, english: 'Filters', arabic: 'الفلاتر'),
+    // Match the library filter's theme accent.
+    tintColor: Theme.of(context).colorScheme.primary,
+    height: SearchGlassSurface.height,
+    onFilterPressed: _showSearchFilters,
+  );
+
+  void _onSearchDraftChanged(String text) => ref
+      .read(searchSuggestionControllerProvider.notifier)
+      .onQueryChanged(text);
 
   /// A phone: neither a desktop nor a tablet-sized screen.
   bool _isPhone(BuildContext context) =>
@@ -864,11 +813,18 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                 child: Consumer(
                   // Result loading changes the field suffix, not the AppBar,
                   // filter chips or the menu controls around it.
-                  builder: (context, fieldRef, _) => _buildMobileSearchField(
+                  builder: (context, fieldRef, _) => buildSearchToolbarField(
                     context,
-                    fieldRef,
-                    fieldDirection,
-                    fieldExtent,
+                    fieldRef: fieldRef,
+                    clearRef: ref,
+                    fieldDirection: fieldDirection,
+                    fieldExtent: fieldExtent,
+                    textController: _controller,
+                    displayText: _fieldText,
+                    searchFocusNode: _focusNode,
+                    clearButtonFocusNode: _clearButtonFocusNode,
+                    onChanged: _onSearchDraftChanged,
+                    onSubmitted: _submitSearch,
                   ),
                 ),
               ),

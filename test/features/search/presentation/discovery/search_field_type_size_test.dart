@@ -1,5 +1,6 @@
 import 'package:animewitcher/core/theme/app_theme.dart';
 import 'package:animewitcher/features/search/presentation/search_provider.dart';
+import 'package:animewitcher/features/search/presentation/widgets/search_action_buttons.dart';
 import 'package:animewitcher/features/search/presentation/widgets/search_header_bar.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/shared/widgets/app_search_field.dart';
@@ -98,18 +99,22 @@ Future<_FieldFixture> _showField(
                     clearButtonFocusNode: fixture.clearFocus,
                     onSubmitted: fixture.entries.add,
                     onChanged: (_) {},
-                    onShowFilters: () {},
-                    onSortSelected: (_) {},
-                    sortValue: 'favorites',
-                    sortItems: const [
-                      AppleNativeMenuItem(value: 'favorites', label: 'الأكثر'),
-                    ],
-                    sortIcon: Icons.star_rounded,
-                    sortSystemImage: 'star.fill',
-                    sortTooltip: 'الترتيب حسب',
-                    activeFilterCount: 0,
-                    showSort: true,
-                    showFilter: true,
+                    actions: (context) => SearchActionButtons(
+                      onFilterPressed: () {},
+                      onSortSelected: (_) {},
+                      sortValue: 'favorites',
+                      sortItems: const [
+                        AppleNativeMenuItem(
+                          value: 'favorites',
+                          label: 'الأكثر',
+                        ),
+                      ],
+                      sortIcon: Icons.star_rounded,
+                      sortSystemImage: 'star.fill',
+                      sortTooltip: 'الترتيب حسب',
+                      filterTooltip: 'الفلاتر',
+                      tintColor: Theme.of(context).colorScheme.primary,
+                    ),
                   ),
                 const SizedBox(height: 8, key: _results),
               ],

@@ -1,6 +1,8 @@
 import 'package:animewitcher/features/search/presentation/search_domain.dart';
 import 'package:animewitcher/features/search/presentation/search_provider.dart';
+import 'package:animewitcher/features/search/presentation/widgets/search_action_buttons.dart';
 import 'package:animewitcher/features/search/presentation/widgets/search_header_bar.dart';
+import 'package:animewitcher/core/utils/localized_text.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/shared/widgets/apple_liquid_glass.dart';
 import 'package:flutter/material.dart';
@@ -13,6 +15,31 @@ final class _IdleSearchNotifier extends PagedSearchNotifier {
   @override
   SearchAggregateState build() => const SearchAggregateState();
 }
+
+Widget _headerActions(
+  BuildContext context, {
+  bool showSort = true,
+  int filterCount = 0,
+  String? systemImage,
+}) => SearchActionButtons(
+  sortValue: 'favorites',
+  sortItems: [
+    AppleNativeMenuItem(
+      value: 'favorites',
+      label: 'Favorites',
+      systemImage: systemImage,
+    ),
+  ],
+  onSortSelected: (_) {},
+  onFilterPressed: () {},
+  sortTooltip: 'Sort',
+  filterTooltip: appText(context, english: 'Filters', arabic: 'الفلاتر'),
+  sortIcon: Icons.star_rounded,
+  sortSystemImage: 'star.fill',
+  showSort: showSort,
+  filterCount: filterCount,
+  tintColor: Theme.of(context).colorScheme.primary,
+);
 
 void main() {
   testWidgets('iOS puts the search actions where every platform does', (
@@ -50,23 +77,8 @@ void main() {
                   clearButtonFocusNode: clearFocus,
                   onSubmitted: (_) {},
                   onChanged: (_) {},
-                  onShowFilters: () {},
-                  onSortSelected: (_) {},
-                  sortValue: 'favorites',
-                  sortItems: const <AppleNativeMenuItem>[
-                    AppleNativeMenuItem(
-                      value: 'favorites',
-                      label: 'Favorites',
-                      systemImage: 'star.fill',
-                    ),
-                  ],
-                  sortIcon: Icons.star_rounded,
-                  sortSystemImage: 'star.fill',
-                  sortTooltip: 'Sort',
-                  activeFilterCount: 0,
-                  isFilterLoading: false,
-                  showSort: true,
-                  showFilter: true,
+                  actions: (context) =>
+                      _headerActions(context, systemImage: 'star.fill'),
                 ),
               ),
             ),
@@ -124,19 +136,8 @@ void main() {
                 clearButtonFocusNode: clearFocus,
                 onSubmitted: (_) {},
                 onChanged: (_) {},
-                onShowFilters: () {},
-                onSortSelected: (_) {},
-                sortValue: 'favorites',
-                sortItems: const <AppleNativeMenuItem>[
-                  AppleNativeMenuItem(value: 'favorites', label: 'Favorites'),
-                ],
-                sortIcon: Icons.star_rounded,
-                sortSystemImage: 'star.fill',
-                sortTooltip: 'Sort',
-                activeFilterCount: 2,
-                isFilterLoading: false,
-                showSort: false,
-                showFilter: true,
+                actions: (context) =>
+                    _headerActions(context, showSort: false, filterCount: 2),
               ),
             ),
           ),
@@ -177,19 +178,7 @@ void main() {
               clearButtonFocusNode: clearFocus,
               onSubmitted: (_) {},
               onChanged: (_) {},
-              onShowFilters: () {},
-              onSortSelected: (_) {},
-              sortValue: 'favorites',
-              sortItems: const <AppleNativeMenuItem>[
-                AppleNativeMenuItem(value: 'favorites', label: 'Favorites'),
-              ],
-              sortIcon: Icons.star_rounded,
-              sortSystemImage: 'star.fill',
-              sortTooltip: 'Sort',
-              activeFilterCount: 0,
-              isFilterLoading: false,
-              showSort: false,
-              showFilter: true,
+              actions: (context) => _headerActions(context, showSort: false),
             ),
           ),
         ),
@@ -240,19 +229,7 @@ void main() {
               clearButtonFocusNode: clearFocus,
               onSubmitted: (_) {},
               onChanged: (_) {},
-              onShowFilters: () {},
-              onSortSelected: (_) {},
-              sortValue: 'favorites',
-              sortItems: const <AppleNativeMenuItem>[
-                AppleNativeMenuItem(value: 'favorites', label: 'Favorites'),
-              ],
-              sortIcon: Icons.star_rounded,
-              sortSystemImage: 'star.fill',
-              sortTooltip: 'Sort',
-              activeFilterCount: 0,
-              isFilterLoading: false,
-              showSort: true,
-              showFilter: true,
+              actions: _headerActions,
             ),
           ),
         ),
@@ -306,19 +283,8 @@ void main() {
                 clearButtonFocusNode: clearFocus,
                 onSubmitted: (_) {},
                 onChanged: (_) {},
-                onShowFilters: () {},
-                onSortSelected: (_) {},
-                sortValue: 'favorites',
-                sortItems: const <AppleNativeMenuItem>[
-                  AppleNativeMenuItem(value: 'favorites', label: 'Favorites'),
-                ],
-                sortIcon: Icons.star_rounded,
-                sortSystemImage: 'star.fill',
-                sortTooltip: 'Sort',
-                activeFilterCount: 0,
-                isFilterLoading: false,
-                showSort: showSort,
-                showFilter: true,
+                actions: (context) =>
+                    _headerActions(context, showSort: showSort),
               ),
             ),
           ),
