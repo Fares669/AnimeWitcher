@@ -47,6 +47,11 @@ void _registerClockPreferenceFeedback() {
       debugPrint('CLOCK574 save failure messages=$messageCount');
       expect(tester.takeException(), isNull);
       expect(messageCount, 1);
+      expect(find.byType(SnackBar), findsNothing);
+      expect(
+        tester.widget<M3FeedbackPill>(find.byType(M3FeedbackPill)).type,
+        ToastType.error,
+      );
       expect(find.text(elapsedTime), findsOneWidget);
       expect(find.text(remainingTime), findsNothing);
 

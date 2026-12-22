@@ -1,8 +1,10 @@
+import 'package:animewitcher/core/widgets/m3_toast_overlay.dart';
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/features/news/presentation/news_list_screen.dart';
 import 'package:animewitcher/features/news/presentation/news_utils.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 // ignore: depend_on_referenced_packages
 import 'package:url_launcher_platform_interface/url_launcher_platform_interface.dart';
@@ -14,11 +16,14 @@ const _article = NewsItem(
   newsUrl: 'https://news.example.invalid/story',
 );
 
-Widget _app(Widget child, String language) => MaterialApp(
-  locale: Locale(language),
-  supportedLocales: AppLocalizations.supportedLocales,
-  localizationsDelegates: AppLocalizations.localizationsDelegates,
-  home: child,
+Widget _app(Widget child, String language) => ProviderScope(
+  child: MaterialApp(
+    locale: Locale(language),
+    supportedLocales: AppLocalizations.supportedLocales,
+    localizationsDelegates: AppLocalizations.localizationsDelegates,
+    builder: (_, child) => M3ToastOverlay(child: child!),
+    home: child,
+  ),
 );
 
 class _NoBrowser extends UrlLauncherPlatform {

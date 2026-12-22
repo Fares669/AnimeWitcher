@@ -9,6 +9,10 @@ import '../../../core/utils/media_display_labels.dart';
 import '../../../core/utils/localized_text.dart';
 
 import 'package:flutter/material.dart';
+
+import '../../../core/services/notification_service.dart';
+import '../../../core/widgets/m3_feedback_pill.dart';
+
 import 'package:flutter/rendering.dart'
     show RenderProxyBox, RenderStack, StackParentData;
 import 'package:flutter/services.dart';
@@ -1523,30 +1527,26 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
           );
       await covers.setCover(manga.url, file.uri.toString());
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
+      ref
+          .read(notificationServiceProvider)
+          .showSuccess(
             appText(
               context,
               english: 'Cover updated',
               arabic: 'تم تحديث الغلاف',
             ),
-          ),
-        ),
-      );
+          );
     } catch (_) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
+      ref
+          .read(notificationServiceProvider)
+          .showError(
             appText(
               context,
               english: 'Could not update the cover',
               arabic: 'تعذر تحديث الغلاف',
             ),
-          ),
-        ),
-      );
+          );
     }
   }
 
@@ -1562,17 +1562,15 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
           );
     } catch (_) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
+      ref
+          .read(notificationServiceProvider)
+          .showError(
             appText(
               context,
               english: 'Could not share the image',
               arabic: 'تعذرت مشاركة الصورة',
             ),
-          ),
-        ),
-      );
+          );
     }
   }
 
@@ -1586,30 +1584,26 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
             chapterName: _controller.currentChapter.name,
           );
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
+      ref
+          .read(notificationServiceProvider)
+          .showSuccess(
             appText(
               context,
               english: 'Image saved: ${file.path}',
               arabic: 'تم حفظ الصورة: ${file.path}',
             ),
-          ),
-        ),
-      );
+          );
     } catch (_) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
+      ref
+          .read(notificationServiceProvider)
+          .showError(
             appText(
               context,
               english: 'Could not save the image',
               arabic: 'تعذر حفظ الصورة',
             ),
-          ),
-        ),
-      );
+          );
     }
   }
 
@@ -1725,7 +1719,7 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
   Widget _readerFeedback(
     BuildContext context, {
     required String title,
-    bool offsetRetry = false,
+    bool isFailure = false,
   }) {
     final colors = Theme.of(context).colorScheme;
     final retry = FilledButton.tonalIcon(
@@ -1736,12 +1730,18 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
     final heading = Semantics(
       header: true,
       liveRegion: true,
-      child: Text(
-        title,
-        textAlign: TextAlign.center,
-        style: Theme.of(context).textTheme.titleMedium
-            ?.copyWith(color: colors.onSurface),
-      ),
+      child: isFailure
+          ? M3FeedbackPill(
+              message: title,
+              type: ToastType.error,
+              blurBackdrop: false,
+            )
+          : Text(
+              title,
+              textAlign: TextAlign.center,
+              style: Theme.of(context).textTheme.titleMedium
+                  ?.copyWith(color: colors.onSurface),
+            ),
     );
     final media = MediaQuery.of(context);
     if (_controlsVisible && _usesCompactRecoveryDock(media)) {
@@ -1754,7 +1754,9 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 580),
               child: Material(
-                color: colors.surfaceContainerHigh,
+                color: isFailure
+                    ? Colors.transparent
+                    : colors.surfaceContainerHigh,
                 borderRadius: BorderRadius.circular(20),
                 child: Padding(
                   padding: const EdgeInsets.all(8),
@@ -1780,7 +1782,9 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
             constraints: const BoxConstraints(maxWidth: 360),
             child: Material(
               borderRadius: BorderRadius.circular(20),
-              color: colors.surfaceContainerHigh,
+              color: isFailure
+                  ? Colors.transparent
+                  : colors.surfaceContainerHigh,
               child: Padding(
                 padding: const EdgeInsets.symmetric(
                   horizontal: 20,
@@ -1788,17 +1792,7 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
                 ),
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
-                  children: [
-                    heading,
-                    const SizedBox(height: 8),
-                    if (offsetRetry)
-                      Transform.translate(
-                        offset: const Offset(20, 0),
-                        child: retry,
-                      )
-                    else
-                      retry,
-                  ],
+                  children: [heading, const SizedBox(height: 8), retry],
                 ),
               ),
             ),
@@ -1846,7 +1840,7 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
                 english: 'Could not load chapter pages',
                 arabic: 'تعذر تحميل صفحات الفصل',
               ),
-        offsetRetry: true,
+        isFailure: true,
       );
     }
     if (_controller.pages.isEmpty) {

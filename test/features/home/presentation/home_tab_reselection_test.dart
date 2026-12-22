@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:animewitcher/core/widgets/m3_toast_overlay.dart';
 import 'package:animewitcher/core/account/account_providers.dart';
 import 'package:animewitcher/core/account/animewitcher_account_models.dart';
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
@@ -710,7 +711,7 @@ _pumpHome(
         builder: (context, child) => MediaQuery(
           data: MediaQuery.of(context)
               .copyWith(disableAnimations: disableAnimations),
-          child: child!,
+          child: M3ToastOverlay(child: child!),
         ),
         locale: const Locale('en'),
         localizationsDelegates: AppLocalizations.localizationsDelegates,

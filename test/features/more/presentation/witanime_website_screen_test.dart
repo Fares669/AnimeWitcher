@@ -1,6 +1,8 @@
+import 'package:animewitcher/core/widgets/m3_toast_overlay.dart';
 import 'package:animewitcher/features/more/presentation/witanime_website_screen.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
@@ -9,15 +11,18 @@ void main() {
   ) async {
     final opened = <Uri>[];
     await tester.pumpWidget(
-      MaterialApp(
-        locale: const Locale('en'),
-        localizationsDelegates: AppLocalizations.localizationsDelegates,
-        supportedLocales: AppLocalizations.supportedLocales,
-        home: WitanimeWebsiteScreen(
-          openLink: (uri) async {
-            opened.add(uri);
-            return false;
-          },
+      ProviderScope(
+        child: MaterialApp(
+          builder: (_, child) => M3ToastOverlay(child: child!),
+          locale: const Locale('en'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: WitanimeWebsiteScreen(
+            openLink: (uri) async {
+              opened.add(uri);
+              return false;
+            },
+          ),
         ),
       ),
     );
@@ -35,15 +40,18 @@ void main() {
     (tester) async {
       final opened = <Uri>[];
       await tester.pumpWidget(
-        MaterialApp(
-          locale: const Locale('ar'),
-          localizationsDelegates: AppLocalizations.localizationsDelegates,
-          supportedLocales: AppLocalizations.supportedLocales,
-          home: WitanimeWebsiteScreen(
-            openLink: (uri) async {
-              opened.add(uri);
-              return uri.path != '/contact';
-            },
+        ProviderScope(
+          child: MaterialApp(
+            builder: (_, child) => M3ToastOverlay(child: child!),
+            locale: const Locale('ar'),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: WitanimeWebsiteScreen(
+              openLink: (uri) async {
+                opened.add(uri);
+                return uri.path != '/contact';
+              },
+            ),
           ),
         ),
       );

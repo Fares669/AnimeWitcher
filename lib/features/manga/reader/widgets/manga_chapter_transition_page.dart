@@ -2,6 +2,9 @@
 // See docs/third_party/MANGAYOMI_READER_NOTICE.md.
 import 'package:flutter/material.dart';
 
+import '../../../../core/services/notification_service.dart';
+import '../../../../core/widgets/m3_feedback_pill.dart';
+
 import '../../../../core/utils/media_display_labels.dart';
 import '../../../../core/utils/localized_text.dart';
 
@@ -203,6 +206,7 @@ class _ChapterHandoffCardState extends State<_ChapterHandoffCard> {
       compact: true,
       onContinue: onContinue,
       focusNode: focus,
+      isFailure: failed,
       title: failed
           ? appText(
               context,
@@ -384,6 +388,7 @@ class _ChapterCard extends StatelessWidget {
     this.title,
     this.actionLabel,
     this.focusNode,
+    this.isFailure = false,
   });
   final MangaChapter chapter;
   final bool primary;
@@ -392,61 +397,75 @@ class _ChapterCard extends StatelessWidget {
   final String? title;
   final String? actionLabel;
   final FocusNode? focusNode;
+  final bool isFailure;
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final ink = primary ? colors.onPrimaryContainer : colors.onSurface;
     final capName = compact && _capChapterDividerName(context);
-    final content = Padding(
-      padding: EdgeInsets.symmetric(
-        horizontal: 16,
-        vertical: compact ? 10 : 12,
-      ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text(
-            title ??
-                (primary
-                    ? appText(
-                        context,
-                        english: 'Next chapter',
-                        arabic: 'الفصل التالي',
-                      )
-                    : appText(
-                        context,
-                        english: 'Chapter finished',
-                        arabic: 'تم إكمال الفصل',
-                      )),
-            textAlign: TextAlign.center,
-            style:
-                (compact
-                        ? theme.textTheme.bodySmall
-                        : theme.textTheme.bodyMedium)
-                    ?.copyWith(color: ink),
-          ),
-          SizedBox(height: compact ? 4 : 6),
-          Text(
-            localizedChapterLabel(context, chapter),
-            maxLines: capName ? 2 : null,
-            overflow: capName ? TextOverflow.ellipsis : TextOverflow.clip,
-            textAlign: TextAlign.center,
-            style: theme.textTheme.titleMedium?.copyWith(
-              color: ink,
-              fontWeight: FontWeight.w600,
+    final content = isFailure
+        ? M3FeedbackPill(
+            title: title,
+            message: localizedChapterLabel(context, chapter),
+            type: ToastType.error,
+            blurBackdrop: false,
+          )
+        : Padding(
+            padding: EdgeInsets.symmetric(
+              horizontal: 16,
+              vertical: compact ? 10 : 12,
             ),
-          ),
-        ],
-      ),
-    );
-    final rounded = BorderRadius.circular(12);
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  title ??
+                      (primary
+                          ? appText(
+                              context,
+                              english: 'Next chapter',
+                              arabic: 'الفصل التالي',
+                            )
+                          : appText(
+                              context,
+                              english: 'Chapter finished',
+                              arabic: 'تم إكمال الفصل',
+                            )),
+                  textAlign: TextAlign.center,
+                  style:
+                      (compact
+                              ? theme.textTheme.bodySmall
+                              : theme.textTheme.bodyMedium)
+                          ?.copyWith(color: ink),
+                ),
+                SizedBox(height: compact ? 4 : 6),
+                Text(
+                  localizedChapterLabel(context, chapter),
+                  maxLines: capName ? 2 : null,
+                  overflow: capName ? TextOverflow.ellipsis : TextOverflow.clip,
+                  textAlign: TextAlign.center,
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    color: ink,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ],
+            ),
+          );
+    final rounded = BorderRadius.circular(isFailure ? 28 : 12);
     return Material(
-      color: primary ? colors.primaryContainer : colors.surface,
+      color: isFailure
+          ? Colors.transparent
+          : primary
+          ? colors.primaryContainer
+          : colors.surface,
       shape: RoundedRectangleBorder(
         borderRadius: rounded,
         side: BorderSide(
-          color: primary
+          color: isFailure
+              ? Colors.transparent
+              : primary
               ? colors.primary.withValues(alpha: .3)
               : colors.outline.withValues(alpha: .2),
         ),
@@ -455,6 +474,7 @@ class _ChapterCard extends StatelessWidget {
           ? content
           : Semantics(
               button: true,
+              liveRegion: isFailure,
               label:
                   actionLabel ??
                   appText(
@@ -469,7 +489,24 @@ class _ChapterCard extends StatelessWidget {
                 onTap: onContinue,
                 focusNode: focusNode,
                 borderRadius: rounded,
-                child: ExcludeSemantics(child: content),
+                child: ExcludeSemantics(
+                  child: isFailure && focusNode != null
+                      ? ListenableBuilder(
+                          listenable: focusNode!,
+                          child: content,
+                          builder: (context, child) => DecoratedBox(
+                            decoration: BoxDecoration(
+                              borderRadius: rounded,
+                              border: focusNode!.hasFocus
+                                  ? Border.all(color: colors.primary, width: 2)
+                                  : null,
+                            ),
+                            position: DecorationPosition.foreground,
+                            child: child,
+                          ),
+                        )
+                      : content,
+                ),
               ),
             ),
     );

@@ -3,6 +3,8 @@ import 'dart:collection';
 import 'dart:io';
 import 'dart:ui' as ui;
 
+import 'package:animewitcher/core/widgets/m3_feedback_pill.dart';
+import 'package:animewitcher/core/widgets/m3_toast_overlay.dart';
 import 'package:animewitcher/core/domain/entity/manga.dart';
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/extensions/base_provider.dart';
@@ -342,6 +344,7 @@ Widget _app({
       ),
     ],
     child: MaterialApp(
+      builder: (_, child) => M3ToastOverlay(child: child!),
       locale: const Locale('ar'),
       localizationsDelegates: AppLocalizations.localizationsDelegates,
       supportedLocales: AppLocalizations.supportedLocales,
@@ -598,7 +601,17 @@ void main() {
         'DISC263 failedHomeNotice=${notice.evaluate().length} retained=true',
       );
       expect(notice.hitTestable(), findsOneWidget);
-      expect(find.byType(SnackBarAction).hitTestable(), findsOneWidget);
+      final pill = find.ancestor(
+        of: notice,
+        matching: find.byType(M3FeedbackPill),
+      );
+      expect(pill.hitTestable(), findsOneWidget);
+      expect(
+        find
+            .descendant(of: pill, matching: find.text('إعادة المحاولة'))
+            .hitTestable(),
+        findsOneWidget,
+      );
     },
   );
 
@@ -612,7 +625,13 @@ void main() {
       source.nextError = StateError('fixture one bad response');
       await _pullHome(t);
       expect(find.text('محتوى محفوظ'), findsWidgets);
-      final retry = find.byType(SnackBarAction).hitTestable();
+      final pill = find.ancestor(
+        of: find.text('تعذر تحديث الصفحة. حاول مرة أخرى.'),
+        matching: find.byType(M3FeedbackPill),
+      );
+      final retry = find
+          .descendant(of: pill, matching: find.text('إعادة المحاولة'))
+          .hitTestable();
       expect(retry, findsOneWidget);
       source.rows = {
         'Trending': [_item('محتوى متجدد')],
@@ -641,7 +660,7 @@ void main() {
       await t.pump();
       expect(source.loads, 2);
       expect(find.text('محفوظ للخلفية'), findsWidgets);
-      expect(find.byType(SnackBar), findsNothing);
+      expect(find.text('تعذر تحديث الصفحة. حاول مرة أخرى.'), findsNothing);
     },
   );
 
@@ -659,7 +678,7 @@ void main() {
       await _pullHome(t);
       expect(source.loads, 2);
       expect(find.text('الجديد'), findsWidgets);
-      expect(find.byType(SnackBar), findsNothing);
+      expect(find.text('تعذر تحديث الصفحة. حاول مرة أخرى.'), findsNothing);
     },
   );
 

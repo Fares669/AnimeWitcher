@@ -3,6 +3,10 @@ import '../../more/presentation/more_sidebar_shell.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+
+import '../../../core/services/notification_service.dart';
+import '../../../core/widgets/m3_feedback_pill.dart';
+
 import 'package:animewitcher/shared/widgets/mouse_drag_refresh_indicator.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:animewitcher/core/utils/localized_text.dart';
@@ -463,6 +467,7 @@ class _CharactersScreenState extends ConsumerState<CharactersScreen>
       return _CharactersStatus(
         message: _catalogErrorMessage(_catalogError!),
         icon: Icons.cloud_off_rounded,
+        failed: true,
         onRetry: _refreshVisible,
       );
     }
@@ -545,6 +550,7 @@ class _CharactersScreenState extends ConsumerState<CharactersScreen>
           arabic: 'تعذر تحميل الشخصيات المفضلة',
         ),
         icon: Icons.cloud_off_rounded,
+        failed: true,
         onRetry: () => _loadFavorites(reset: true),
       );
     }
@@ -734,12 +740,14 @@ class _CharactersStatus extends StatelessWidget {
     required this.icon,
     this.onRetry,
     this.actionLabel,
+    this.failed = false,
   });
 
   final String message;
   final IconData icon;
   final Future<void> Function()? onRetry;
   final String? actionLabel;
+  final bool failed;
 
   @override
   Widget build(BuildContext context) {
@@ -749,9 +757,19 @@ class _CharactersStatus extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(icon, size: 42),
-            const SizedBox(height: 12),
-            Text(message, textAlign: TextAlign.center),
+            if (failed)
+              M3FeedbackPill(
+                message: message,
+                type: ToastType.error,
+                icon: icon,
+                blurBackdrop: false,
+                announce: true,
+              )
+            else ...[
+              Icon(icon, size: 42),
+              const SizedBox(height: 12),
+              Text(message, textAlign: TextAlign.center),
+            ],
             if (onRetry != null) ...[
               const SizedBox(height: 12),
               FilledButton.tonalIcon(

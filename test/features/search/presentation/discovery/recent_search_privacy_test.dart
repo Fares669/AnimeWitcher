@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:animewitcher/core/widgets/m3_toast_overlay.dart';
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/extensions/base_provider.dart';
 import 'package:animewitcher/core/extensions/extension_manager.dart';
@@ -170,7 +171,10 @@ final class _History {
           builder: (context, child) => MediaQuery(
             data: MediaQuery.of(context)
                 .copyWith(textScaler: TextScaler.linear(scale)),
-            child: RepaintBoundary(key: phoneRegion, child: child!),
+            child: RepaintBoundary(
+              key: phoneRegion,
+              child: M3ToastOverlay(child: child!),
+            ),
           ),
           home: const SearchScreen(),
         ),
@@ -382,7 +386,7 @@ void main() {
       await t.pumpAndSettle();
       expect(t.takeException(), isNull);
       expect(find.text('بديل'), findsOneWidget);
-      expect(find.byType(SnackBar), findsNothing);
+      expect(find.text(_failed), findsNothing);
     },
   );
   test('History safety: A blocked store receives only the first and newest complete snapshots in a burst', () async {

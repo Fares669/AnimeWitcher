@@ -1,6 +1,10 @@
 import 'dart:async';
 import 'dart:ui' show ImageByteFormat, PointerDeviceKind, SemanticsAction;
 
+import 'package:animewitcher/core/providers/device_info_provider.dart';
+import 'package:animewitcher/core/services/notification_service.dart';
+import 'package:animewitcher/core/widgets/m3_feedback_pill.dart';
+import 'package:animewitcher/core/widgets/m3_toast_overlay.dart';
 import 'package:animewitcher/features/player/presentation/player_controller.dart';
 import 'package:animewitcher/features/player/presentation/widgets/player_control_components.dart';
 import 'package:animewitcher/features/player/presentation/widgets/player_ltr.dart';
@@ -458,6 +462,7 @@ Future<_Fixture> _mount(
   await tester.pumpWidget(
     ProviderScope(
       overrides: [
+        deviceProfileProvider.overrideWith((_) async => const DeviceProfile()),
         playerControllerProvider.overrideWith(() => fixture.controller),
         playerSettingsProvider.overrideWith(createSettings),
       ],
@@ -465,6 +470,7 @@ Future<_Fixture> _mount(
         locale: const Locale('ar'),
         localizationsDelegates: AppLocalizations.localizationsDelegates,
         supportedLocales: AppLocalizations.supportedLocales,
+        builder: (_, child) => M3ToastOverlay(child: child!),
         theme: ThemeData(
           platform: TargetPlatform.iOS,
           brightness: Brightness.dark,

@@ -1,3 +1,5 @@
+import 'package:animewitcher/core/widgets/m3_toast_overlay.dart';
+
 import 'dart:async';
 import 'dart:ui' as ui;
 
@@ -205,7 +207,10 @@ Future<void> _mount(
         localizationsDelegates: AppLocalizations.localizationsDelegates,
         supportedLocales: AppLocalizations.supportedLocales,
         theme: ThemeData.dark(),
-        builder: (context, child) => RepaintBoundary(key: _area, child: child),
+        builder: (context, child) => RepaintBoundary(
+          key: _area,
+          child: M3ToastOverlay(child: child!),
+        ),
       ),
     ),
   );
@@ -374,7 +379,7 @@ void main() {
       await t.pumpAndSettle();
       final retry = find
           .descendant(
-            of: find.byType(SnackBar),
+            of: find.byType(M3ToastOverlay),
             matching: find.text('إعادة المحاولة'),
           )
           .hitTestable();

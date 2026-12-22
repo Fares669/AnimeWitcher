@@ -15,6 +15,7 @@ import '../playback_chrome_deadline.dart';
 import '../playback_timeline_labels.dart';
 import '../player_controller.dart';
 import '../player_gesture_handler.dart';
+import '../../../../core/services/notification_service.dart';
 import '../../../../shared/widgets/custom_widgets.dart';
 import '../../../settings/presentation/player_settings_provider.dart';
 import 'episode_chrome_motion.dart';
@@ -239,17 +240,15 @@ class _PlayerProgressBarState extends ConsumerState<PlayerProgressBar> {
           .setShowRemainingTime(showRemaining);
     } catch (_) {
       if (!mounted) return;
-      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-        SnackBar(
-          content: Text(
+      ref
+          .read(notificationServiceProvider)
+          .showError(
             appText(
               context,
               english: 'Could not save your time display. Try again.',
               arabic: 'تعذّر حفظ طريقة عرض الوقت. حاول مرة أخرى.',
             ),
-          ),
-        ),
-      );
+          );
     } finally {
       _savingClockPreference = false;
     }

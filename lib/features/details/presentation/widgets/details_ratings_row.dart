@@ -97,15 +97,11 @@ class DetailsRatingsSummary extends StatelessWidget {
       // Some devices don't have a browser that can handle the link.
     }
     if (context.mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            appText(
-              context,
-              english: 'Could not open $name',
-              arabic: 'تعذّر فتح $name',
-            ),
-          ),
+      notificationServiceOf(context).showError(
+        appText(
+          context,
+          english: 'Could not open $name',
+          arabic: 'تعذّر فتح $name',
         ),
       );
     }

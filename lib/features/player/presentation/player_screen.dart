@@ -23,6 +23,7 @@ import '../../../core/utils/window_controls_visibility.dart';
 import '../../../core/providers/device_info_provider.dart';
 import '../../../core/storage/settings_repository.dart';
 import '../../../core/services/notification_service.dart';
+import '../../../core/widgets/m3_feedback_pill.dart';
 import '../../../shared/widgets/card_flight.dart';
 import '../../details/presentation/playback_launcher.dart';
 import '../../settings/presentation/general_settings_provider.dart';
@@ -54,6 +55,7 @@ class PlayerScreen extends ConsumerStatefulWidget {
   final StreamResult? selectedSource;
   final Future<List<StreamResult>>? sourceResolution;
   final bool autoSelectEpisodeSource;
+
   /// Releases a picker-owned copy after the native player has closed it.
   final Future<void> Function()? onMediaReleased;
 
@@ -1219,29 +1221,19 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
             child: Stack(
               children: [
                 Center(
-                  child: Padding(
+                  child: SingleChildScrollView(
+                    primary: false,
                     padding: const EdgeInsets.symmetric(horizontal: 32),
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        const Icon(
-                          Icons.error_outline,
-                          color: Colors.red,
-                          size: 56,
-                        ),
-                        const SizedBox(height: 16),
-                        Text(
-                          AppLocalizations.of(context)!.playbackError,
-                          style: const TextStyle(
-                            fontSize: 20,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                        const SizedBox(height: 8),
-                        Text(
-                          errorMessage,
-                          style: Theme.of(context).textTheme.bodyLarge,
-                          textAlign: TextAlign.center,
+                        M3FeedbackPill(
+                          title: AppLocalizations.of(context)!.playbackError,
+                          message: errorMessage,
+                          type: ToastType.error,
+                          icon: Icons.error_outline,
+                          blurBackdrop: false,
+                          announce: true,
                         ),
                         const SizedBox(height: 24),
                         ElevatedButton.icon(

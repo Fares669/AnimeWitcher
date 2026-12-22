@@ -63,6 +63,8 @@ import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/core/utils/localized_text.dart';
 import 'package:animewitcher/core/services/notification_service.dart';
 
+import '../../../core/widgets/m3_feedback_pill.dart';
+
 import 'widgets/details_hero_actions.dart';
 import 'widgets/details_hero_library_actions.dart';
 import 'widgets/details_hero_synopsis.dart';
@@ -152,34 +154,19 @@ class _DetailsLoadFailureState extends State<_DetailsLoadFailure>
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
     return Semantics(
       liveRegion: true,
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(
-            Icons.wifi_off_rounded,
-            size: 68,
-            color: theme.colorScheme.error,
+          M3FeedbackPill(
+            title: widget.title,
+            message: widget.message,
+            type: ToastType.error,
+            icon: Icons.sync_problem_rounded,
+            blurBackdrop: false,
           ),
-          const SizedBox(height: 18),
-          Text(
-            widget.title,
-            textAlign: TextAlign.center,
-            style: theme.textTheme.titleLarge?.copyWith(
-              fontWeight: FontWeight.bold,
-            ),
-          ),
-          const SizedBox(height: 8),
-          Text(
-            widget.message,
-            textAlign: TextAlign.center,
-            style: theme.textTheme.bodyMedium?.copyWith(
-              color: theme.colorScheme.onSurfaceVariant,
-            ),
-          ),
-          const SizedBox(height: 22),
+          const SizedBox(height: 16),
           Wrap(
             alignment: WrapAlignment.center,
             spacing: 12,

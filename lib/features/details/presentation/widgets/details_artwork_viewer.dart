@@ -1,6 +1,9 @@
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 
+import '../../../../core/services/notification_service.dart';
+import '../../../../core/widgets/m3_feedback_pill.dart';
+
 import '../../../../core/domain/entity/multimedia_item.dart';
 import '../../../../core/utils/image_fallbacks.dart';
 import '../../../../core/utils/localized_text.dart';
@@ -68,27 +71,18 @@ class _FullscreenDetailsArtwork extends StatelessWidget {
     Widget error() => Center(
       child: Padding(
         padding: const EdgeInsets.all(16),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Icon(
-              Icons.broken_image_outlined,
-              color: Colors.white70,
-              size: 40,
+        child: Semantics(
+          liveRegion: true,
+          child: M3FeedbackPill(
+            message: appText(
+              context,
+              english: 'Image unavailable',
+              arabic: 'تعذر تحميل الصورة',
             ),
-            const SizedBox(height: 8),
-            Text(
-              appText(
-                context,
-                english: 'Image unavailable',
-                arabic: 'تعذر تحميل الصورة',
-              ),
-              style: const TextStyle(color: Colors.white),
-              textAlign: TextAlign.center,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-            ),
-          ],
+            type: ToastType.error,
+            icon: Icons.broken_image_outlined,
+            blurBackdrop: false,
+          ),
         ),
       ),
     );

@@ -1,4 +1,7 @@
 import 'package:flutter/material.dart';
+
+import 'widgets/comment_initial_load_error.dart';
+
 import 'package:animewitcher/core/utils/localized_text.dart';
 
 import 'comment_edit_dialog.dart';
@@ -421,7 +424,7 @@ class _AnimeWitcherMyCommentsScreenState
       return CommentListSkeleton(topInset: topInset, mine: true);
     }
     if (_pager.loadError != null && _pager.items.isEmpty) {
-      return _MyCommentsError(
+      return CommentInitialLoadError(
         message: _errorText(_pager.loadError!),
         retryLabel: appText(
           context,
@@ -787,41 +790,6 @@ class _AnimeWitcherMyCommentsScreenState
       context,
       english: 'Something went wrong. Try again.',
       arabic: 'حدث خطأ. حاول مرة أخرى.',
-    );
-  }
-}
-
-class _MyCommentsError extends StatelessWidget {
-  const _MyCommentsError({
-    required this.message,
-    required this.retryLabel,
-    required this.onRetry,
-  });
-
-  final String message;
-  final String retryLabel;
-  final VoidCallback onRetry;
-
-  @override
-  Widget build(BuildContext context) {
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(24),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Icon(Icons.cloud_off_rounded, size: 42),
-            const SizedBox(height: 12),
-            Text(message, textAlign: TextAlign.center),
-            const SizedBox(height: 12),
-            FilledButton.tonalIcon(
-              onPressed: onRetry,
-              icon: const Icon(Icons.refresh_rounded),
-              label: Text(retryLabel),
-            ),
-          ],
-        ),
-      ),
     );
   }
 }

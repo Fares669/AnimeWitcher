@@ -1,5 +1,9 @@
 import 'package:flutter/foundation.dart' show listEquals, setEquals;
 import 'package:flutter/material.dart';
+
+import '../../../../core/services/notification_service.dart';
+import '../../../../core/widgets/m3_feedback_pill.dart';
+
 import 'package:animewitcher/features/search/presentation/search_filter_display_label.dart';
 
 import '../../../../core/extensions/base_provider.dart';
@@ -908,12 +912,16 @@ class _ProviderSearchFilterDialogState
                             child: Column(
                               mainAxisSize: MainAxisSize.min,
                               children: [
-                                Text(
-                                  _t(
-                                    'Could not load filters',
-                                    'تعذر تحميل الفلاتر',
+                                Semantics(
+                                  liveRegion: true,
+                                  child: M3FeedbackPill(
+                                    message: _t(
+                                      'Could not load filters',
+                                      'تعذر تحميل الفلاتر',
+                                    ),
+                                    type: ToastType.error,
+                                    blurBackdrop: false,
                                   ),
-                                  textAlign: TextAlign.center,
                                 ),
                                 const SizedBox(height: 8),
                                 FilledButton.tonalIcon(

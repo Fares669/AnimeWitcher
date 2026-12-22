@@ -1,9 +1,12 @@
-import 'dart:ui';
+import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart' show TickerCanceled;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:animewitcher/core/providers/device_info_provider.dart';
 import 'package:animewitcher/core/services/notification_service.dart';
+
+import 'm3_feedback_pill.dart';
 
 /// Exact Material 3 Expressive animation curves & timings.
 class ToastCurves {
@@ -17,7 +20,7 @@ class ToastCurves {
   static const Curve emphasizedDecel = Cubic(0.05, 0.70, 0.10, 1.00);
 }
 
-/// Global floating pill toasts — same look as “watch history cleared”.
+/// Global floating pill toasts, using the same surface as Title copied.
 class M3ToastOverlay extends ConsumerStatefulWidget {
   final Widget child;
 
@@ -67,29 +70,40 @@ class _M3ToastOverlayState extends ConsumerState<M3ToastOverlay> {
                       ),
                       child: ConstrainedBox(
                         constraints: const BoxConstraints(
-                          maxWidth: 360,
+                          maxWidth: M3FeedbackPill.maxWidth,
                           minWidth: 160,
                         ),
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          crossAxisAlignment: isDesktopOrTv
-                              ? CrossAxisAlignment.end
-                              : CrossAxisAlignment.center,
-                          children: [
-                            for (int i = 0; i < toasts.length; i++) ...[
-                              if (i > 0) const SizedBox(height: 10),
-                              _M3ToastCard(
-                                key: ValueKey(toasts[i].id),
-                                item: toasts[i],
-                                onDismiss: () => notificationService
-                                    .dismissToast(toasts[i].id),
-                                onHoverStart: () => notificationService
-                                    .pauseTimer(toasts[i].id),
-                                onHoverEnd: () => notificationService
-                                    .resumeTimer(toasts[i].id),
-                              ),
-                            ],
-                          ],
+                        // Keep the most recent card within reach if large
+                        // text or a short viewport cannot fit all the cards.
+                        child: ScrollConfiguration(
+                          behavior: ScrollConfiguration.of(context)
+                              .copyWith(scrollbars: false, overscroll: false),
+                          child: SingleChildScrollView(
+                            primary: false,
+                            reverse: true,
+                            hitTestBehavior: HitTestBehavior.deferToChild,
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              crossAxisAlignment: isDesktopOrTv
+                                  ? CrossAxisAlignment.end
+                                  : CrossAxisAlignment.center,
+                              children: [
+                                for (int i = 0; i < toasts.length; i++) ...[
+                                  if (i > 0) const SizedBox(height: 10),
+                                  _M3ToastCard(
+                                    key: ValueKey(toasts[i].id),
+                                    item: toasts[i],
+                                    onDismiss: () => notificationService
+                                        .dismissToast(toasts[i].id),
+                                    onPauseTimer: () => notificationService
+                                        .pauseTimer(toasts[i].id),
+                                    onResumeTimer: () => notificationService
+                                        .resumeTimer(toasts[i].id),
+                                  ),
+                                ],
+                              ],
+                            ),
+                          ),
                         ),
                       ),
                     ),
@@ -107,15 +121,15 @@ class _M3ToastOverlayState extends ConsumerState<M3ToastOverlay> {
 class _M3ToastCard extends StatefulWidget {
   final ToastItem item;
   final VoidCallback onDismiss;
-  final VoidCallback onHoverStart;
-  final VoidCallback onHoverEnd;
+  final VoidCallback onPauseTimer;
+  final VoidCallback onResumeTimer;
 
   const _M3ToastCard({
     super.key,
     required this.item,
     required this.onDismiss,
-    required this.onHoverStart,
-    required this.onHoverEnd,
+    required this.onPauseTimer,
+    required this.onResumeTimer,
   });
 
   @override
@@ -133,7 +147,12 @@ class _M3ToastCardState extends State<_M3ToastCard>
 
   bool _isExiting = false;
 
-  static const double _pillRadius = 999;
+  bool _pointerInside = false;
+  bool _hasFocus = false;
+  bool _accessibleNavigation = false;
+  bool _timerPaused = false;
+
+  bool get _isProgress => widget.item.type == ToastType.progress;
 
   @override
   void initState() {
@@ -182,14 +201,44 @@ class _M3ToastCardState extends State<_M3ToastCard>
     _iconBounceController.forward();
   }
 
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _accessibleNavigation = MediaQuery.accessibleNavigationOf(context);
+    _applyTimerPolicy();
+  }
+
+  void _applyTimerPolicy() {
+    if (_isProgress) return;
+    final pause = _pointerInside || _hasFocus || _accessibleNavigation;
+    if (pause == _timerPaused) return;
+    _timerPaused = pause;
+    if (pause) {
+      widget.onPauseTimer();
+    } else {
+      widget.onResumeTimer();
+    }
+  }
+
   Future<void> _handleDismiss() async {
     if (_isExiting) return;
     _isExiting = true;
 
     _entranceController.duration = const Duration(milliseconds: 220);
-    await _entranceController.reverse();
-    if (mounted) {
-      widget.onDismiss();
+    try {
+      await _entranceController.reverse().orCancel;
+    } on TickerCanceled {
+      return;
+    }
+    if (mounted) widget.onDismiss();
+  }
+
+  void _runAction() {
+    if (_isExiting) return;
+    try {
+      widget.item.onAction?.call();
+    } finally {
+      unawaited(_handleDismiss());
     }
   }
 
@@ -200,221 +249,74 @@ class _M3ToastCardState extends State<_M3ToastCard>
     super.dispose();
   }
 
-  Color _badgeColor(ThemeData theme) {
-    switch (widget.item.type) {
-      case ToastType.success:
-        return const Color(0xFF81C784);
-      case ToastType.error:
-        return const Color(0xFFEF5350);
-      case ToastType.info:
-        return theme.colorScheme.primary;
-    }
-  }
-
-  IconData _badgeIcon() {
-    if (widget.item.icon != null) return widget.item.icon!;
-    switch (widget.item.type) {
-      case ToastType.success:
-        return Icons.check_rounded;
-      case ToastType.error:
-        return Icons.close_rounded;
-      case ToastType.info:
-        return Icons.info_rounded;
-    }
-  }
-
-  Widget _buildStatusBadge(ThemeData theme) {
-    if (widget.item.leading != null) return widget.item.leading!;
-
-    final badgeColor = _badgeColor(theme);
-    final onBadge = widget.item.type == ToastType.error
-        ? Colors.white
-        : const Color(0xFF1B1B1F);
-
-    return Container(
-      width: 28,
-      height: 28,
-      alignment: Alignment.center,
-      decoration: BoxDecoration(
-        color: badgeColor,
-        shape: BoxShape.circle,
-        boxShadow: [
-          BoxShadow(
-            color: badgeColor.withValues(alpha: 0.35),
-            blurRadius: 8,
-            offset: const Offset(0, 2),
-          ),
-        ],
-      ),
-      child: Icon(_badgeIcon(), size: 17, color: onBadge),
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
-
-    final surfaceColor = isDark
-        ? const Color(0xE61C1C1E)
-        : theme.colorScheme.surfaceContainerHigh.withValues(alpha: 0.92);
-
-    final borderColor = isDark
-        ? const Color(0x33FFFFFF)
-        : theme.colorScheme.outlineVariant.withValues(alpha: 0.40);
-
-    final textColor = isDark
-        ? const Color(0xFFF5F5F7)
-        : theme.colorScheme.onSurface;
-
-    final subtitleColor = isDark
-        ? const Color(0xFFCAC4D0)
-        : theme.colorScheme.onSurfaceVariant;
+    final item = widget.item;
+    final actionLabel = item.actionLabel;
+    final actionColor = item.type == ToastType.error
+        ? theme.colorScheme.error
+        : theme.colorScheme.primary;
 
     return MouseRegion(
-      onEnter: (_) => widget.onHoverStart(),
-      onExit: (_) => widget.onHoverEnd(),
-      child: SlideTransition(
-        position: _slideAnimation,
-        child: ScaleTransition(
-          scale: _scaleAnimation,
-          child: FadeTransition(
-            opacity: _opacityAnimation,
-            child: Material(
-              color: Colors.transparent,
-              child: InkWell(
-                onTap: _handleDismiss,
-                borderRadius: BorderRadius.circular(_pillRadius),
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(_pillRadius),
-                    boxShadow: [
-                      BoxShadow(
-                        color: Colors.black.withValues(
-                          alpha: isDark ? 0.40 : 0.15,
-                        ),
-                        blurRadius: 18,
-                        spreadRadius: 0,
-                        offset: const Offset(0, 8),
-                      ),
-                    ],
-                  ),
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(_pillRadius),
-                    child: BackdropFilter(
-                      filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
-                      child: Container(
-                        constraints: const BoxConstraints(
-                          minWidth: 160,
-                          maxWidth: 360,
-                        ),
-                        decoration: BoxDecoration(
-                          color: surfaceColor,
-                          borderRadius: BorderRadius.circular(_pillRadius),
-                          border: Border.all(color: borderColor, width: 1),
-                          gradient: isDark
-                              ? const LinearGradient(
-                                  begin: Alignment.topCenter,
-                                  end: Alignment.bottomCenter,
-                                  colors: [
-                                    Color(0x22FFFFFF),
-                                    Color(0x00000000),
-                                  ],
-                                  stops: [0.0, 0.35],
-                                )
-                              : null,
-                        ),
-                        padding: const EdgeInsetsDirectional.fromSTEB(
-                          10,
-                          10,
-                          16,
-                          10,
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          crossAxisAlignment: CrossAxisAlignment.center,
-                          children: [
-                            ScaleTransition(
-                              scale: _iconScaleAnimation,
-                              child: _buildStatusBadge(theme),
-                            ),
-                            const SizedBox(width: 12),
-                            Flexible(
-                              child: Column(
-                                mainAxisSize: MainAxisSize.min,
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  if (widget.item.title != null &&
-                                      widget.item.title!.isNotEmpty) ...[
-                                    Text(
-                                      widget.item.title!,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        color: textColor,
-                                        fontSize: 14,
-                                        fontWeight: FontWeight.w600,
-                                        height: 1.2,
-                                      ),
-                                    ),
-                                    const SizedBox(height: 2),
-                                    Text(
-                                      widget.item.message,
-                                      maxLines: 2,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        color: subtitleColor,
-                                        fontSize: 12,
-                                        fontWeight: FontWeight.w400,
-                                        height: 1.2,
-                                      ),
-                                    ),
-                                  ] else ...[
-                                    Text(
-                                      widget.item.message,
-                                      maxLines: 2,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        color: textColor,
-                                        fontSize: 13.5,
-                                        fontWeight: FontWeight.w600,
-                                        height: 1.25,
-                                      ),
-                                    ),
-                                  ],
-                                ],
-                              ),
-                            ),
-                            if (widget.item.actionLabel != null &&
-                                widget.item.onAction != null) ...[
-                              const SizedBox(width: 8),
-                              TextButton(
-                                onPressed: () {
-                                  widget.item.onAction!();
-                                  _handleDismiss();
-                                },
-                                style: TextButton.styleFrom(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 8,
-                                    vertical: 4,
-                                  ),
-                                  minimumSize: Size.zero,
-                                  tapTargetSize:
-                                      MaterialTapTargetSize.shrinkWrap,
-                                  foregroundColor: _badgeColor(theme),
+      onEnter: (_) {
+        _pointerInside = true;
+        _applyTimerPolicy();
+      },
+      onExit: (_) {
+        _pointerInside = false;
+        _applyTimerPolicy();
+      },
+      child: Focus(
+        canRequestFocus: false,
+        skipTraversal: true,
+        onFocusChange: (hasFocus) {
+          _hasFocus = hasFocus;
+          _applyTimerPolicy();
+        },
+        child: SlideTransition(
+          position: _slideAnimation,
+          child: ScaleTransition(
+            scale: _scaleAnimation,
+            child: FadeTransition(
+              opacity: _opacityAnimation,
+              child: Material(
+                color: Colors.transparent,
+                child: Semantics(
+                  onTapHint: _isProgress
+                      ? null
+                      : MaterialLocalizations.of(context).closeButtonLabel,
+                  child: InkWell(
+                    onTap: _isProgress ? null : _handleDismiss,
+                    borderRadius: BorderRadius.circular(M3FeedbackPill.radius),
+                    child: M3FeedbackPill(
+                      message: item.message,
+                      title: item.title,
+                      type: item.type,
+                      icon: item.icon,
+                      leading: item.leading,
+                      badgeAnimation: _iconScaleAnimation,
+                      announce: true,
+                      trailing: actionLabel != null && item.onAction != null
+                          ? TextButton(
+                              onPressed: _runAction,
+                              style: TextButton.styleFrom(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 4,
                                 ),
-                                child: Text(
-                                  widget.item.actionLabel!,
-                                  style: const TextStyle(
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w600,
-                                  ),
+                                minimumSize: const Size(44, 44),
+                                foregroundColor: actionColor,
+                              ),
+                              child: Text(
+                                actionLabel,
+                                style: const TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
                                 ),
                               ),
-                            ],
-                          ],
-                        ),
-                      ),
+                            )
+                          : null,
                     ),
                   ),
                 ),

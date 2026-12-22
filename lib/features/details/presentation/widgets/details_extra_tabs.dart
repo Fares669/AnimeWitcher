@@ -2,6 +2,10 @@ import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
+
+import '../../../../core/services/notification_service.dart';
+import '../../../../core/widgets/m3_feedback_pill.dart';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../core/account/animewitcher_character_models.dart';
@@ -483,6 +487,7 @@ Widget _similarPane({
           );
     return _ExtraTabMessage(
       message: message,
+      isFailure: true,
       onRetry: disabled ? null : onRetry,
     );
   },
@@ -520,6 +525,7 @@ Widget _relatedPane({
   index: detailsExtraRelatedTabIndex,
   skeleton: const DetailsPosterGridSkeleton(section: 'related'),
   buildError: (context) => _ExtraTabMessage(
+    isFailure: true,
     message: appText(
       context,
       english: 'Could not load related works.',
@@ -560,6 +566,7 @@ Widget _charactersPane({
   index: detailsExtraCharactersTabIndex,
   skeleton: const DetailsCharacterRailsSkeleton(),
   buildError: (context) => _ExtraTabMessage(
+    isFailure: true,
     message: appText(
       context,
       english: 'Could not load characters.',
@@ -582,10 +589,15 @@ Widget _charactersPane({
 );
 
 class _ExtraTabMessage extends StatelessWidget {
-  const _ExtraTabMessage({required this.message, this.onRetry});
+  const _ExtraTabMessage({
+    required this.message,
+    this.onRetry,
+    this.isFailure = false,
+  });
 
   final String message;
   final VoidCallback? onRetry;
+  final bool isFailure;
 
   @override
   Widget build(BuildContext context) {
@@ -599,13 +611,23 @@ class _ExtraTabMessage extends StatelessWidget {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Text(
-                message,
-                textAlign: TextAlign.center,
-                style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+              if (isFailure)
+                Semantics(
+                  liveRegion: true,
+                  child: M3FeedbackPill(
+                    message: message,
+                    type: ToastType.error,
+                    blurBackdrop: false,
+                  ),
+                )
+              else
+                Text(
+                  message,
+                  textAlign: TextAlign.center,
+                  style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  ),
                 ),
-              ),
               if (onRetry case final retry?) ...[
                 const SizedBox(height: 12),
                 buildCatalogRetryButton(context, retry),

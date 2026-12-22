@@ -625,8 +625,8 @@ class AnimeWitcherPlayerControlsState
     _startHideTimer();
     FocusManager.instance.addListener(_onFocusChange);
 
-    // Surface revert-failure messages as a SnackBar whenever the controller
-    // sets one (e.g., source switch failed â reverted to previous stream).
+    // Surface fallback messages when the controller restores the previous
+    // stream after an unsuccessful switch.
     _revertMessageSub = ref.listenManual<PlayerState>(
       playerControllerProvider,
       (before, next) {
@@ -1617,17 +1617,15 @@ class AnimeWitcherPlayerControlsState
   }
 
   void _showEnhancementSaveError() {
-    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-      SnackBar(
-        content: Text(
+    ref
+        .read(notificationServiceProvider)
+        .showError(
           appText(
             context,
             english: 'Could not save your selection.',
             arabic: 'تعذّر حفظ اختيارك.',
           ),
-        ),
-      ),
-    );
+        );
   }
 
   void _invalidateRateDialog() {

@@ -4,8 +4,32 @@ import 'dart:collection';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../../../../core/services/notification_service.dart';
 import '../../../../core/utils/localized_text.dart';
+import '../../../../core/widgets/m3_feedback_pill.dart';
 import '../../../../l10n/generated/app_localizations.dart';
+
+/// Copy a confirmed link without showing the URL or clipboard errors in a toast.
+Future<void> copyDownloadLink(BuildContext context, String url) async {
+  try {
+    await Clipboard.setData(ClipboardData(text: url));
+  } catch (_) {
+    if (!context.mounted) return;
+    notificationServiceOf(context).showError(
+      appText(
+        context,
+        english: 'Could not copy the download link',
+        arabic: 'تعذّر نسخ رابط التنزيل',
+      ),
+    );
+    return;
+  }
+  if (!context.mounted) return;
+  notificationServiceOf(context).showSuccess(
+    appText(context, english: 'Link copied', arabic: 'تم نسخ الرابط'),
+    duration: const Duration(seconds: 2),
+  );
+}
 
 /// Opens confirmation immediately and resolves only a small group of episodes
 /// at once. Returning the accepted results lets the caller start exactly the
@@ -174,26 +198,26 @@ class _BatchDownloadConfirmationState<T extends Object>
                     final result = _results[index];
                     final url = result == null ? null : widget.urlOf(result);
                     final status = _status[index];
-                    final auxiliary = switch (status) {
-                      _LinkStatus.failed => IconButton(
-                        visualDensity: VisualDensity.compact,
-                        tooltip: l10n.retry,
-                        onPressed: () => _retry(index),
-                        icon: const Icon(Icons.refresh_rounded, size: 20),
-                      ),
-                      _LinkStatus.ready => IconButton(
-                        visualDensity: VisualDensity.compact,
-                        tooltip: appText(
-                          context,
-                          english: 'Copy download link',
-                          arabic: 'نسخ رابط التنزيل',
+                    if (status == _LinkStatus.failed) {
+                      return Padding(
+                        padding: const EdgeInsets.only(bottom: 6),
+                        child: M3FeedbackPill(
+                          title: widget.episodeLabels[index],
+                          message: appText(
+                            context,
+                            english: 'Could not extract link',
+                            arabic: 'تعذّر استخراج الرابط',
+                          ),
+                          type: ToastType.error,
+                          blurBackdrop: false,
+                          trailing: IconButton(
+                            tooltip: l10n.retry,
+                            onPressed: () => _retry(index),
+                            icon: const Icon(Icons.refresh_rounded, size: 20),
+                          ),
                         ),
-                        onPressed: () =>
-                            Clipboard.setData(ClipboardData(text: url!)),
-                        icon: const Icon(Icons.copy_rounded, size: 17),
-                      ),
-                      _LinkStatus.pending => null,
-                    };
+                      );
+                    }
                     return Container(
                       margin: const EdgeInsets.only(bottom: 6),
                       padding: const EdgeInsetsDirectional.fromSTEB(
@@ -231,27 +255,29 @@ class _BatchDownloadConfirmationState<T extends Object>
                                   )
                                 else
                                   Text(
-                                    status == _LinkStatus.failed
-                                        ? appText(
-                                            context,
-                                            english: 'Could not extract link',
-                                            arabic: 'تعذّر استخراج الرابط',
-                                          )
-                                        : appText(
-                                            context,
-                                            english: 'Extracting link…',
-                                            arabic: 'جارٍ استخراج الرابط…',
-                                          ),
+                                    appText(
+                                      context,
+                                      english: 'Extracting link…',
+                                      arabic: 'جارٍ استخراج الرابط…',
+                                    ),
                                     style: theme.textTheme.bodySmall?.copyWith(
-                                      color: status == _LinkStatus.failed
-                                          ? colors.error
-                                          : colors.onSurfaceVariant,
+                                      color: colors.onSurfaceVariant,
                                     ),
                                   ),
                               ],
                             ),
                           ),
-                          ?auxiliary,
+                          if (url != null)
+                            IconButton(
+                              visualDensity: VisualDensity.compact,
+                              tooltip: appText(
+                                context,
+                                english: 'Copy download link',
+                                arabic: 'نسخ رابط التنزيل',
+                              ),
+                              onPressed: () => copyDownloadLink(context, url),
+                              icon: const Icon(Icons.copy_rounded, size: 17),
+                            ),
                         ],
                       ),
                     );

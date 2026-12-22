@@ -2,6 +2,10 @@ import 'dart:async';
 
 import 'package:flutter/services.dart';
 import 'package:flutter/material.dart';
+
+import '../../../core/services/notification_service.dart';
+import '../../../core/widgets/m3_feedback_pill.dart';
+
 import 'package:animewitcher/shared/widgets/app_side_menu.dart';
 import 'package:animewitcher/core/navigation/taskbar_destination.dart';
 import 'package:animewitcher/core/navigation/home_tab_reselection.dart';
@@ -248,24 +252,28 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
             ])
             .then<void>((_) {})
             .catchError((Object _) {
-              if (!mounted) return;
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(
-                  content: Text(
-                    appText(
+              if (!mounted ||
+                  !TickerMode.getValuesNotifier(context).value.enabled) {
+                return;
+              }
+              ref
+                  .read(notificationServiceProvider)
+                  .showToast(
+                    message: appText(
                       context,
                       english: 'Unable to refresh. Try again.',
                       arabic: 'تعذر تحديث الصفحة. حاول مرة أخرى.',
                     ),
-                  ),
-                  action: SnackBarAction(
-                    label: AppLocalizations.of(context)!.retry,
-                    onPressed: () {
-                      if (mounted) unawaited(_refresh());
+                    type: ToastType.error,
+                    duration: const Duration(seconds: 6),
+                    actionLabel: AppLocalizations.of(context)!.retry,
+                    onAction: () {
+                      if (mounted &&
+                          TickerMode.getValuesNotifier(context).value.enabled) {
+                        unawaited(_refresh());
+                      }
                     },
-                  ),
-                ),
-              );
+                  );
             })
             .whenComplete(() {
               _refreshFuture = null;
@@ -1019,11 +1027,16 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
           spacing: 8,
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
-            Text(
-              appText(
-                context,
-                english: 'Could not load this section.',
-                arabic: 'تعذّر تحميل هذا القسم.',
+            Semantics(
+              liveRegion: true,
+              child: M3FeedbackPill(
+                message: appText(
+                  context,
+                  english: 'Could not load this section.',
+                  arabic: 'تعذّر تحميل هذا القسم.',
+                ),
+                type: ToastType.error,
+                blurBackdrop: false,
               ),
             ),
             TextButton.icon(

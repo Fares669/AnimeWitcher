@@ -2,6 +2,9 @@ import 'dart:ui' show SemanticsRole;
 
 import 'package:flutter/material.dart';
 
+import '../../../../core/services/notification_service.dart';
+import '../../../../core/widgets/m3_feedback_pill.dart';
+
 import '../../../../core/utils/localized_text.dart';
 
 double mangaReaderPageLoadingExtent(Size viewport) => viewport.height * 0.8;
@@ -59,4 +62,45 @@ class MangaReaderPageLoadingPlaceholder extends StatelessWidget {
       ),
     );
   }
+}
+
+/// Keeps the same page extent and retry action in paged and continuous modes.
+class MangaReaderPageLoadFailure extends StatelessWidget {
+  const MangaReaderPageLoadFailure({super.key, required this.onRetry});
+
+  final VoidCallback onRetry;
+
+  @override
+  Widget build(BuildContext context) => SizedBox(
+    height: mangaReaderPageLoadingExtent(MediaQuery.sizeOf(context)),
+    child: Center(
+      child: SingleChildScrollView(
+        primary: false,
+        padding: const EdgeInsets.symmetric(horizontal: 12),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            M3FeedbackPill(
+              message: appText(
+                context,
+                english: 'Could not load this page.',
+                arabic: 'تعذّر تحميل هذه الصفحة.',
+              ),
+              type: ToastType.error,
+              icon: Icons.broken_image_outlined,
+              blurBackdrop: false,
+            ),
+            const SizedBox(height: 8),
+            FilledButton.tonalIcon(
+              onPressed: onRetry,
+              icon: const Icon(Icons.refresh_rounded),
+              label: Text(
+                appText(context, english: 'Retry', arabic: 'إعادة المحاولة'),
+              ),
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
 }

@@ -3,8 +3,6 @@ import 'dart:io';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/foundation.dart';
 
-import '../../../../core/utils/localized_text.dart';
-
 import 'package:flutter/material.dart';
 
 import '../../../../core/domain/entity/manga.dart';
@@ -307,25 +305,7 @@ class _MangaPageImageState extends State<MangaPageImage> {
 
   Widget _errorView(BuildContext context) {
     _scheduleLoadSettled();
-    return SizedBox(
-      height: mangaReaderPageLoadingExtent(MediaQuery.sizeOf(context)),
-      child: Center(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            const Icon(Icons.broken_image_outlined, size: 42),
-            const SizedBox(height: 10),
-            FilledButton.tonalIcon(
-              onPressed: _retry,
-              icon: const Icon(Icons.refresh_rounded),
-              label: Text(
-                appText(context, english: 'Retry', arabic: 'إعادة المحاولة'),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
+    return MangaReaderPageLoadFailure(onRetry: _retry);
   }
 
   @override
