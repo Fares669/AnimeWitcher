@@ -1049,7 +1049,8 @@ final class _Downloader implements FileDownloader {
     return await canResumeAck ?? testStorage.resumeData.containsKey(task.taskId);
   }
   @override
-  Future<bool> pause(DownloadTask task) async {
+  Future<bool> pause(Task task) async {
+    if (task is! DownloadTask) return false;
     pauseCalls++;
     if (!pauseEntered.isCompleted) pauseEntered.complete();
     if (stopBeforePauseAck) native.removeWhere((item) => item.taskId == task.taskId);
@@ -1073,7 +1074,8 @@ final class _Downloader implements FileDownloader {
     return true;
   }
   @override
-  Future<bool> resume(DownloadTask task) {
+  Future<bool> resume(Task task) {
+    if (task is! DownloadTask) return Future.value(false);
     resumeCalls++;
     resumedIds.add(task.taskId);
     return enqueue(task);

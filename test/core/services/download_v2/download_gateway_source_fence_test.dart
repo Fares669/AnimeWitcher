@@ -470,7 +470,8 @@ final class _UnpairedDownloader implements FileDownloader {
   @override
   Future<bool> taskCanResume(Task task) => delegate.taskCanResume(task);
   @override
-  Future<bool> resume(DownloadTask task) => delegate.resume(task);
+  Future<bool> resume(Task task) =>
+      task is DownloadTask ? delegate.resume(task) : Future.value(false);
   @override
   Future<bool> enqueue(Task task) => delegate.enqueue(task);
   @override

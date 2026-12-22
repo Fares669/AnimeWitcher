@@ -400,7 +400,8 @@ final class _Downloader implements FileDownloader {
   @override
   bool get isWiFi => true;
   @override
-  Future<bool> resume(DownloadTask task) async {
+  Future<bool> resume(Task task) async {
+    if (task is! DownloadTask) return false;
     resumeCalls++;
     return resumeAccepted;
   }

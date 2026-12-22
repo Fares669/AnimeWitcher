@@ -500,9 +500,11 @@ final class _Downloader implements FileDownloader {
   Future<bool> taskCanResume(Task task) async =>
       storage.resume.containsKey(task.taskId);
   @override
-  Future<bool> resume(DownloadTask task) => enqueue(task);
+  Future<bool> resume(Task task) =>
+      task is DownloadTask ? enqueue(task) : Future.value(false);
   @override
-  Future<bool> pause(DownloadTask task) async {
+  Future<bool> pause(Task task) async {
+    if (task is! DownloadTask) return false;
     native.remove(task.taskId);
     await storage.storePausedTask(task);
     await storage.storeResumeData(ResumeData(task, 'opaque-native-checkpoint'));
