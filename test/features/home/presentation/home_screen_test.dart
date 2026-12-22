@@ -3,7 +3,6 @@ import 'dart:collection';
 import 'dart:io';
 import 'dart:ui' as ui;
 
-import 'package:animewitcher/core/widgets/m3_feedback_pill.dart';
 import 'package:animewitcher/core/widgets/m3_toast_overlay.dart';
 import 'package:animewitcher/core/domain/entity/manga.dart';
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
@@ -603,7 +602,7 @@ void main() {
       expect(notice.hitTestable(), findsOneWidget);
       final pill = find.ancestor(
         of: notice,
-        matching: find.byType(M3FeedbackPill),
+        matching: find.byType(M3ToastOverlay),
       );
       expect(pill.hitTestable(), findsOneWidget);
       expect(
@@ -627,7 +626,7 @@ void main() {
       expect(find.text('محتوى محفوظ'), findsWidgets);
       final pill = find.ancestor(
         of: find.text('تعذر تحديث الصفحة. حاول مرة أخرى.'),
-        matching: find.byType(M3FeedbackPill),
+        matching: find.byType(M3ToastOverlay),
       );
       final retry = find
           .descendant(of: pill, matching: find.text('إعادة المحاولة'))

@@ -4,7 +4,6 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import '../../../core/services/notification_service.dart';
-import '../../../core/widgets/m3_feedback_pill.dart';
 
 import 'package:animewitcher/features/home/presentation/widgets/home_section_header.dart';
 import 'package:animewitcher/shared/widgets/app_side_menu.dart';
@@ -1166,29 +1165,44 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     ]);
   }
 
-  static Widget _buildInteractiveSearchNoticeFrame(Widget child) => Padding(
-    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-    child: child,
+  static Widget _buildInteractiveSearchNoticeFrame(
+    BuildContext context,
+    ThemeData theme, {
+    required EdgeInsets contentPadding,
+    required Widget child,
+  }) => Directionality(
+    textDirection: Directionality.of(context),
+    child: Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+      child: Material(
+        color: theme.colorScheme.surfaceContainerHighest,
+        borderRadius: BorderRadius.circular(14),
+        child: Padding(padding: contentPadding, child: child),
+      ),
+    ),
   );
 
   Widget _buildVisibleReloadNotice(
     BuildContext context, {
     required bool loading,
   }) {
+    final theme = Theme.of(context);
     return _buildInteractiveSearchNoticeFrame(
-      Column(
+      context,
+      theme,
+      contentPadding: const EdgeInsets.fromLTRB(12, 12, 12, 4),
+      child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Semantics(
             liveRegion: true,
-            child: M3FeedbackPill(
-              message: appText(
+            child: Text(
+              appText(
                 context,
                 english: 'Could not refresh search. Showing previous results.',
                 arabic: 'تعذّر تحديث البحث. هذه هي النتائج السابقة.',
               ),
-              type: ToastType.error,
-              blurBackdrop: false,
+              style: theme.textTheme.bodyMedium,
             ),
           ),
           TextButton(
@@ -1387,24 +1401,25 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     Set<SearchDomain> failed, {
     required bool hasAny,
   }) {
+    final theme = Theme.of(context);
     return _buildInteractiveSearchNoticeFrame(
-      Column(
+      context,
+      theme,
+      contentPadding: const EdgeInsets.all(12),
+      child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
           Semantics(
             liveRegion: true,
-            child: M3FeedbackPill(
-              message: appText(
+            child: Text(
+              appText(
                 context,
                 english: 'Some search categories could not load.',
                 arabic: 'تعذّر تحميل بعض أقسام البحث.',
               ),
-              type: ToastType.error,
-              blurBackdrop: false,
             ),
           ),
-          const SizedBox(height: 8),
           if (!hasAny)
             Text(
               appText(
@@ -1539,14 +1554,16 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
         children: [
           Semantics(
             liveRegion: true,
-            child: M3FeedbackPill(
-              message: appText(
+            child: Text(
+              appText(
                 context,
                 english: 'Could not load suggestions.',
                 arabic: 'تعذر تحميل الاقتراحات',
               ),
-              type: ToastType.error,
-              blurBackdrop: false,
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                color: Theme.of(context).colorScheme.onSurfaceVariant,
+              ),
             ),
           ),
           TextButton.icon(
@@ -1753,15 +1770,17 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
   void _toggleRecentPin(String query) {
     final save = ref.read(recentSearchesProvider.notifier).togglePin(query);
     if (save == null) {
-      ref
-          .read(notificationServiceProvider)
-          .showWarning(
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
             appText(
               context,
               english: '3 searches pinned. Unpin one first.',
               arabic: 'لديك ٣ عمليات بحث مثبّتة. ألغِ تثبيت واحدة أولًا.',
             ),
-          );
+          ),
+        ),
+      );
       return;
     }
     unawaited(_checkHistoryWrite(save));
@@ -1821,15 +1840,17 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     );
     if (confirmed != true || !mounted) return;
     if (!identical(snapshot, ref.read(recentSearchesProvider))) {
-      ref
-          .read(notificationServiceProvider)
-          .showWarning(
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
             appText(
               context,
               english: 'Search history changed. Review it before clearing.',
               arabic: 'تغيّر سجل البحث. راجعه قبل المسح.',
             ),
-          );
+          ),
+        ),
+      );
       return;
     }
     await _checkHistoryWrite(ref.read(recentSearchesProvider.notifier).clear());

@@ -1,8 +1,5 @@
 import 'package:flutter/material.dart';
 
-import '../../core/services/notification_service.dart';
-import '../../core/widgets/m3_feedback_pill.dart';
-
 import '../../core/utils/localized_text.dart';
 
 /// Recoverable full-page state for catalogue requests. A failed request alone
@@ -33,6 +30,8 @@ class _RecoverableNetworkStateState extends State<RecoverableNetworkState>
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
     final openDownloads = widget.onOpenDownloads;
     final offline = widget.isOffline;
     final title = offline
@@ -83,20 +82,43 @@ class _RecoverableNetworkStateState extends State<RecoverableNetworkState>
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        Semantics(
-                          header: true,
-                          liveRegion: true,
-                          child: M3FeedbackPill(
-                            title: title,
-                            message: message,
-                            type: ToastType.error,
-                            icon: offline
-                                ? Icons.wifi_off_rounded
-                                : Icons.sync_problem_rounded,
-                            blurBackdrop: false,
+                        DecoratedBox(
+                          decoration: BoxDecoration(
+                            color: colors.surfaceContainerHigh,
+                            shape: BoxShape.circle,
+                          ),
+                          child: Padding(
+                            padding: const EdgeInsets.all(14),
+                            child: Icon(
+                              offline
+                                  ? Icons.wifi_off_rounded
+                                  : Icons.sync_problem_rounded,
+                              size: 32,
+                              color: colors.onSurfaceVariant,
+                            ),
                           ),
                         ),
                         const SizedBox(height: 16),
+                        Semantics(
+                          header: true,
+                          liveRegion: true,
+                          child: Text(
+                            title,
+                            textAlign: TextAlign.center,
+                            style: theme.textTheme.headlineSmall?.copyWith(
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        Text(
+                          message,
+                          textAlign: TextAlign.center,
+                          style: theme.textTheme.bodyLarge?.copyWith(
+                            color: colors.onSurfaceVariant,
+                          ),
+                        ),
+                        const SizedBox(height: 24),
                         Wrap(
                           alignment: WrapAlignment.center,
                           spacing: 12,

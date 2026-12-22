@@ -1,9 +1,5 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-
-import '../../../core/services/notification_service.dart';
-import '../../../core/widgets/m3_feedback_pill.dart';
-
 import 'package:animewitcher/shared/widgets/mouse_drag_refresh_indicator.dart';
 
 import '../../../core/domain/entity/multimedia_item.dart';
@@ -597,22 +593,20 @@ class _ProviderPageLoadError extends StatelessWidget {
     final content = Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        Semantics(
-          liveRegion: true,
-          child: M3FeedbackPill(
-            message: appText(
-              context,
-              english: isEmptyCatalog
-                  ? 'Could not load results.'
-                  : 'Could not load more results.',
-              arabic: isEmptyCatalog
-                  ? 'تعذر تحميل النتائج.'
-                  : 'تعذر تحميل المزيد من النتائج.',
-            ),
-            type: ToastType.error,
-            icon: Icons.cloud_off_rounded,
-            blurBackdrop: false,
+        Icon(Icons.cloud_off_rounded, size: compact ? 24 : 40),
+        const SizedBox(height: 10),
+        Text(
+          appText(
+            context,
+            english: isEmptyCatalog
+                ? 'Could not load results.'
+                : 'Could not load more results.',
+            arabic: isEmptyCatalog
+                ? 'تعذر تحميل النتائج.'
+                : 'تعذر تحميل المزيد من النتائج.',
           ),
+          textAlign: TextAlign.center,
+          style: compact ? Theme.of(context).textTheme.bodySmall : null,
         ),
         const SizedBox(height: 10),
         if (compact)

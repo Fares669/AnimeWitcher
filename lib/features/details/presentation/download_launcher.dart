@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:collection/collection.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import 'package:animewitcher/core/utils/episode_label.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
@@ -27,7 +28,9 @@ import '../../../core/services/download_v2/download_v2_provider.dart';
 import '../../../core/services/download_v2/logical_download_store_v2.dart';
 import '../../../core/storage/settings_repository.dart';
 import '../../../core/storage/storage_service.dart';
-import '../../../core/widgets/m3_feedback_pill.dart';
+import '../../../shared/widgets/loading_dialog.dart';
+import '../../../shared/widgets/custom_widgets.dart';
+import '../../../shared/widgets/loading_indicator.dart';
 import '../../settings/presentation/general_settings_provider.dart';
 
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
@@ -190,76 +193,6 @@ final class _DownloadStage {
   }
 }
 
-/// Modal download notices keep the same explicit actions and route ownership
-/// as before. Only the message surface follows the app's toast design.
-class _DownloadNoticeDialog extends StatelessWidget {
-  const _DownloadNoticeDialog({
-    required this.message,
-    required this.type,
-    required this.actions,
-    this.title,
-  });
-
-  final String message;
-  final String? title;
-  final ToastType type;
-  final List<Widget> actions;
-
-  @override
-  Widget build(BuildContext context) {
-    final wide = MediaQuery.sizeOf(context).width >= 720;
-    return Dialog(
-      alignment: wide ? Alignment.bottomRight : Alignment.bottomCenter,
-      backgroundColor: Colors.transparent,
-      elevation: 0,
-      insetPadding: EdgeInsets.all(wide ? 24 : 16),
-      constraints: const BoxConstraints(maxWidth: M3FeedbackPill.maxWidth),
-      child: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            M3FeedbackPill(
-              message: message,
-              title: title,
-              type: type,
-              blurBackdrop: false,
-              announce: true,
-            ),
-            const SizedBox(height: 8),
-            Wrap(
-              alignment: WrapAlignment.center,
-              spacing: 8,
-              runSpacing: 4,
-              children: actions,
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-Widget _cancellableDownloadNotice(
-  BuildContext context,
-  String message,
-  VoidCallback onCancel,
-) => PopScope(
-  canPop: false,
-  child: _DownloadNoticeDialog(
-    message: message,
-    type: ToastType.progress,
-    actions: [
-      FilledButton.tonal(
-        onPressed: () {
-          onCancel();
-          Navigator.of(context).pop();
-        },
-        child: Text(AppLocalizations.of(context)!.cancel),
-      ),
-    ],
-  ),
-);
-
 class DownloadLauncher {
   final Ref _ref;
   final Set<String> _launchingItems = <String>{};
@@ -339,69 +272,37 @@ class DownloadLauncher {
   ) async {
     final l10n = AppLocalizations.of(context)!;
     final notifications = _ref.read(notificationServiceProvider);
-    final isEnglish = appUsesEnglish(context);
-    final origin = ModalRoute.of(context);
-    final originAnimation = origin?.animation;
-    final coverageAnimation = origin?.secondaryAnimation;
-    var scanningSources = false;
-    var retired = false;
-    String? sourceProgressId;
-    Timer? sourceProgressBackstop;
-    var completed = 0;
-    bool ownsOrigin() =>
-        !retired && context.mounted && (origin?.isCurrent ?? true);
-    String sourceProgressMessage() => isEnglish
-        ? 'Checking servers: $completed/${episodes.length}'
-        : 'جاري فحص السيرفرات: $completed/${episodes.length}';
-
-    void hideSourceProgress() {
-      sourceProgressBackstop?.cancel();
-      sourceProgressBackstop = null;
-      final id = sourceProgressId;
-      sourceProgressId = null;
-      if (id != null) notifications.dismissToast(id);
-    }
-
-    void stopSourceProgress() {
-      scanningSources = false;
-      hideSourceProgress();
-    }
-
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    final sourceProgress = ValueNotifier<int>(0);
     void showSourceProgress() {
-      scanningSources = true;
-      sourceProgressId = notifications.showProgress(sourceProgressMessage());
-      // The former SnackBar was bounded even if a provider stopped responding.
-      // Keep that UI backstop without changing the provider's request lifetime.
-      sourceProgressBackstop = Timer(
-        const Duration(minutes: 2),
-        hideSourceProgress,
+      messenger?.showSnackBar(
+        SnackBar(
+          duration: const Duration(minutes: 2),
+          content: ValueListenableBuilder<int>(
+            valueListenable: sourceProgress,
+            builder: (snackContext, completed, _) => Text(
+              appText(
+                snackContext,
+                english: 'Checking servers: $completed/${episodes.length}',
+                arabic: 'جاري فحص السيرفرات: $completed/${episodes.length}',
+              ),
+            ),
+          ),
+        ),
       );
     }
 
-    void onOriginTransition(AnimationStatus _) {
-      if (!scanningSources || retired || ownsOrigin()) return;
-      retired = true;
-      // Navigator can announce transitions during a frame; remove the global
-      // pill outside that update rather than notifying the overlay inline.
-      scheduleMicrotask(stopSourceProgress);
-    }
-
-    originAnimation?.addStatusListener(onOriginTransition);
-    coverageAnimation?.addStatusListener(onOriginTransition);
+    showSourceProgress();
     try {
-      if (!ownsOrigin()) return;
-      showSourceProgress();
       final allSources = List<List<StreamResult>?>.filled(
         episodes.length,
         null,
       );
 
-      // A retired origin never opens a retry or server picker on a new screen.
-      Future<List<int>?> scan(List<int> indexes) async {
+      Future<List<int>> scan(List<int> indexes) async {
         final failed = <int>[];
         // Request each group together, without opening unlimited network calls.
         for (var start = 0; start < indexes.length; start += 4) {
-          if (!ownsOrigin()) return null;
           final chunk = indexes.skip(start).take(4).toList();
           final results = await Future.wait(
             chunk.map((index) async {
@@ -413,21 +314,15 @@ class DownloadLauncher {
                   throw StateError('No servers for episode');
                 }
                 allSources[index] = sources;
-                completed++;
-                final id = sourceProgressId;
-                if (id != null && ownsOrigin()) {
-                  notifications.updateProgress(
-                    id,
-                    message: sourceProgressMessage(),
-                  );
-                }
+                sourceProgress.value = allSources
+                    .whereType<List<StreamResult>>()
+                    .length;
                 return (index: index, error: null as Object?);
               } catch (error) {
                 return (index: index, error: error as Object?);
               }
             }),
           );
-          if (!ownsOrigin()) return null;
           for (final result in results) {
             if (result.error != null) failed.add(result.index);
           }
@@ -438,30 +333,32 @@ class DownloadLauncher {
       var pending = List<int>.generate(episodes.length, (index) => index);
       while (pending.isNotEmpty) {
         final failed = await scan(pending);
-        if (failed == null) return;
         if (failed.isEmpty) break;
-        if (!ownsOrigin()) return;
-        stopSourceProgress();
+        if (!context.mounted) return;
+        messenger?.removeCurrentSnackBar();
         final retry = await showDialog<bool>(
           context: context,
-          builder: (dialogContext) => _DownloadNoticeDialog(
-            type: ToastType.error,
-            title: appText(
-              dialogContext,
-              english: 'Could not check some episodes',
-              arabic: 'تعذر فحص بعض الحلقات',
+          builder: (dialogContext) => AlertDialog(
+            title: Text(
+              appText(
+                dialogContext,
+                english: 'Could not check some episodes',
+                arabic: 'تعذر فحص بعض الحلقات',
+              ),
             ),
-            message: appText(
-              dialogContext,
-              english:
-                  'Could not load sources for ${failed.length} of ${episodes.length} episodes.',
-              arabic:
-                  'تعذر جلب مصادر ${failed.length} من ${episodes.length} حلقة.',
+            content: Text(
+              appText(
+                dialogContext,
+                english:
+                    'Could not load sources for ${failed.length} of ${episodes.length} episodes.',
+                arabic:
+                    'تعذر جلب مصادر ${failed.length} من ${episodes.length} حلقة.',
+              ),
             ),
             actions: [
-              FilledButton.tonal(
+              TextButton(
                 onPressed: () => Navigator.pop(dialogContext, false),
-                child: Text(AppLocalizations.of(dialogContext)!.cancel),
+                child: Text(l10n.cancel),
               ),
               FilledButton(
                 onPressed: () => Navigator.pop(dialogContext, true),
@@ -470,12 +367,12 @@ class DownloadLauncher {
             ],
           ),
         );
-        if (retry != true || !ownsOrigin()) return;
+        if (retry != true || !context.mounted) return;
         pending = failed;
         showSourceProgress();
       }
-      if (!ownsOrigin()) return;
-      stopSourceProgress();
+      if (!context.mounted) return;
+      messenger?.hideCurrentSnackBar();
       final serverLists = <List<StreamResult>>[
         for (final sources in allSources) sources!,
       ];
@@ -652,13 +549,10 @@ class DownloadLauncher {
         );
       }
     } catch (error) {
-      if (ownsOrigin()) {
-        notifications.showError(_friendlyErrorMessage(l10n, error));
-      }
+      notifications.showError(_friendlyErrorMessage(l10n, error));
     } finally {
-      originAnimation?.removeStatusListener(onOriginTransition);
-      coverageAnimation?.removeStatusListener(onOriginTransition);
-      stopSourceProgress();
+      messenger?.hideCurrentSnackBar();
+      sourceProgress.dispose();
     }
   }
 
@@ -759,10 +653,9 @@ class DownloadLauncher {
       if (selected.requiresResolution) {
         loadingStage = _DownloadStage.show(
           context,
-          (ctx) => _cancellableDownloadNotice(
-            ctx,
-            l10n.loading,
-            () => isCanceled = true,
+          (_) => LoadingDialog(
+            message: l10n.loading,
+            onCancel: () => isCanceled = true,
           ),
         );
         final resolved = await provider.loadDownloadStreams(selected.url);
@@ -842,14 +735,37 @@ class DownloadLauncher {
     final navContext = rootNavigatorKey.currentContext ?? context;
 
     bool isCanceled = false;
-    final verification = _DownloadStage.show(
-      navContext,
-      (ctx) => _cancellableDownloadNotice(
-        ctx,
-        l10n.verifyingSourceSize,
-        () => isCanceled = true,
-      ),
-    );
+    final verification = _DownloadStage.show(navContext, (ctx) {
+      return PopScope(
+        canPop: false,
+        child: AlertDialog(
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const AppLoadingIndicator(),
+              const SizedBox(height: 16),
+              Text(l10n.verifyingSourceSize),
+            ],
+          ),
+          actions: [
+            CustomButton(
+              isPrimary: false,
+              onPressed: () {
+                isCanceled = true;
+                Navigator.of(ctx).pop();
+              },
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 8,
+                ),
+                child: Text(l10n.cancel),
+              ),
+            ),
+          ],
+        ),
+      );
+    });
 
     var stream = streams.first;
     DownloadSourceMetadataV2? metadata;
@@ -881,7 +797,14 @@ class DownloadLauncher {
 
     if (metadata == null || metadata.size == null) {
       if (finalContext.mounted) {
-        _showUnavailableDownloadNotice(finalContext, item, resolveUrl, episode);
+        _showErrorDialog(
+          finalContext,
+          'This source doesn\'t support direct downloading or is currently unavailable. Please try another source.',
+          stream,
+          item,
+          resolveUrl,
+          episode: episode,
+        );
       }
       return;
     }
@@ -912,7 +835,22 @@ class DownloadLauncher {
                       english: 'Copy link',
                       arabic: 'نسخ الرابط',
                     ),
-                    onPressed: () => copyDownloadLink(ctx, stream.url),
+                    onPressed: () async {
+                      await Clipboard.setData(ClipboardData(text: stream.url));
+                      if (!ctx.mounted) return;
+                      ScaffoldMessenger.maybeOf(ctx)?.showSnackBar(
+                        SnackBar(
+                          content: Text(
+                            appText(
+                              ctx,
+                              english: 'Link copied',
+                              arabic: 'تم نسخ الرابط',
+                            ),
+                          ),
+                          duration: const Duration(seconds: 2),
+                        ),
+                      );
+                    },
                     icon: const Icon(Icons.copy_rounded),
                   ),
                   const SizedBox(width: 4),
@@ -1098,34 +1036,29 @@ class DownloadLauncher {
     }
   }
 
-  void _showUnavailableDownloadNotice(
+  void _showErrorDialog(
     BuildContext context,
+    String message,
+    StreamResult stream,
     MultimediaItem item,
-    String resolveUrl,
+    String resolveUrl, {
     Episode? episode,
-  ) {
+  }) {
     final l10n = AppLocalizations.of(context)!;
     showDialog<void>(
       context: context,
-      builder: (ctx) => _DownloadNoticeDialog(
-        title: l10n.downloadUnavailable,
-        message: appText(
-          ctx,
-          english: 'This source cannot be downloaded. Try another source.',
-          arabic: 'التنزيل غير ممكن من هذا المصدر. جرّب مصدرًا آخر.',
-        ),
-        type: ToastType.error,
+      builder: (ctx) => AlertDialog(
+        title: Text(l10n.downloadUnavailable),
+        content: Text(message),
         actions: [
-          FilledButton.tonal(
+          TextButton(
             onPressed: () => Navigator.pop(ctx),
             child: Text(l10n.cancel),
           ),
-          FilledButton(
+          ElevatedButton(
             onPressed: () {
               Navigator.pop(ctx);
-              unawaited(
-                launch(context, item, episodeUrl: resolveUrl, episode: episode),
-              );
+              launch(context, item, episodeUrl: resolveUrl, episode: episode);
             },
             child: Text(l10n.selectAnotherSource),
           ),

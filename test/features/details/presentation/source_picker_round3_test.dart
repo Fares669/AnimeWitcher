@@ -1,9 +1,7 @@
 import 'dart:async';
 
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
-import 'package:animewitcher/core/services/notification_service.dart';
 import 'package:animewitcher/core/theme/app_theme.dart';
-import 'package:animewitcher/core/widgets/m3_feedback_pill.dart';
 import 'package:animewitcher/features/details/presentation/source_picker.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/shared/widgets/source_picker_skeleton.dart';
@@ -98,10 +96,6 @@ void main() {
     await t.pumpAndSettle();
     expect(find.textContaining('secret-fixture-endpoint'), findsNothing);
     expect(find.text('تعذر تحميل مصادر التشغيل'), findsOneWidget);
-    expect(
-      t.widget<M3FeedbackPill>(find.byType(M3FeedbackPill)).type,
-      ToastType.error,
-    );
   });
 
   testWidgets(
@@ -134,10 +128,6 @@ void main() {
     await t.pumpAndSettle();
     expect(find.text('لم يتم العثور على مصادر تنزيل.'), findsOneWidget);
     expect(find.text('لم يتم العثور على مصادر تشغيل.'), findsNothing);
-    expect(
-      t.widget<M3FeedbackPill>(find.byType(M3FeedbackPill)).type,
-      ToastType.info,
-    );
   });
 
   testWidgets(

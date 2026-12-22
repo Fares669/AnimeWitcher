@@ -96,7 +96,7 @@ Future<void> _applyLayout(
     }
     ref
         .read(notificationServiceProvider)
-        .showWarning(
+        .showError(
           appText(
             context,
             english: 'Layout applied for this session only. Couldn’t save it.',

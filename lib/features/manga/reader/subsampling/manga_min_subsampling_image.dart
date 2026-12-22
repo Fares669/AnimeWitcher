@@ -3,6 +3,8 @@
 // decoding/tiling so continuous pages do not install a second gesture arena.
 import 'package:flutter/material.dart';
 
+import '../../../../core/utils/localized_text.dart';
+
 import '../manga_reader_settings.dart';
 import '../widgets/manga_reader_page_loading.dart';
 import 'subsampling_scale_image_view.dart';
@@ -35,7 +37,20 @@ class MangaMinSubsamplingImage extends StatelessWidget {
   final VoidCallback onRetry;
   final int retryEpoch;
 
-  Widget _failedView() => MangaReaderPageLoadFailure(onRetry: onRetry);
+  Widget _failedView(BuildContext context) {
+    return SizedBox(
+      height: mangaReaderPageLoadingExtent(MediaQuery.sizeOf(context)),
+      child: Center(
+        child: FilledButton.tonalIcon(
+          onPressed: onRetry,
+          icon: const Icon(Icons.refresh_rounded),
+          label: Text(
+            appText(context, english: 'Retry', arabic: 'إعادة المحاولة'),
+          ),
+        ),
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -61,7 +76,7 @@ class MangaMinSubsamplingImage extends StatelessWidget {
         LoadState.loading => MangaReaderPageLoadingPlaceholder(
           progress: mangaReaderChunkProgress(state.loadingProgress),
         ),
-        LoadState.failed => _failedView(),
+        LoadState.failed => _failedView(context),
         LoadState.completed => null,
       },
     );

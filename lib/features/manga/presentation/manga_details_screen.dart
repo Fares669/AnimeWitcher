@@ -12,7 +12,6 @@ import '../../../core/domain/entity/multimedia_item.dart';
 import '../../../core/router/app_router.dart';
 import '../../../core/services/download_v2/download_v2_models.dart';
 import '../../../core/services/notification_service.dart';
-import '../../../core/widgets/m3_feedback_pill.dart';
 import '../../../core/storage/library_category.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/utils/localized_text.dart';
@@ -742,14 +741,7 @@ class _MangaDetailsScreenState extends ConsumerState<MangaDetailsScreen>
                 child: _chapterReveal(
                   SizedBox(
                     height: 200,
-                    child: _RetryPanel(
-                      onRetry: controller.retry,
-                      message: appText(
-                        context,
-                        english: 'Could not load manga chapters.',
-                        arabic: 'تعذّر تحميل الفصول.',
-                      ),
-                    ),
+                    child: _RetryPanel(onRetry: controller.retry),
                   ),
                 ),
               ),
@@ -763,14 +755,7 @@ class _MangaDetailsScreenState extends ConsumerState<MangaDetailsScreen>
                 if (state.details.hasError)
                   SizedBox(
                     height: 200,
-                    child: _RetryPanel(
-                      onRetry: controller.retry,
-                      message: appText(
-                        context,
-                        english: 'Could not load manga details.',
-                        arabic: 'تعذّر تحميل بيانات المانجا.',
-                      ),
-                    ),
+                    child: _RetryPanel(onRetry: controller.retry),
                   )
                 else ...[
                   MangaInformationSection(item: item),
@@ -864,37 +849,19 @@ class _MangaDetailsScreenState extends ConsumerState<MangaDetailsScreen>
 }
 
 class _RetryPanel extends StatelessWidget {
-  const _RetryPanel({required this.onRetry, required this.message});
+  const _RetryPanel({required this.onRetry});
 
   final Future<void> Function() onRetry;
-  final String message;
 
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
 
     return Center(
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.symmetric(horizontal: 12),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Semantics(
-              liveRegion: true,
-              child: M3FeedbackPill(
-                message: message,
-                type: ToastType.error,
-                blurBackdrop: false,
-              ),
-            ),
-            const SizedBox(height: 8),
-            FilledButton.tonalIcon(
-              onPressed: onRetry,
-              icon: const Icon(Icons.refresh_rounded),
-              label: Text(l10n?.retry ?? 'إعادة المحاولة'),
-            ),
-          ],
-        ),
+      child: FilledButton.tonalIcon(
+        onPressed: onRetry,
+        icon: const Icon(Icons.refresh_rounded),
+        label: Text(l10n?.retry ?? 'إعادة المحاولة'),
       ),
     );
   }

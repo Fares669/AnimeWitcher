@@ -1,8 +1,5 @@
 import 'package:flutter/material.dart';
 
-import '../../core/services/notification_service.dart';
-import '../../core/widgets/m3_feedback_pill.dart';
-
 import '../../core/utils/localized_text.dart';
 import '../../core/utils/responsive_breakpoints.dart';
 import 'anime_catalog_shimmer.dart';
@@ -299,14 +296,7 @@ Widget buildCatalogRetrySliver(
   BuildContext context, {
   required VoidCallback onRetry,
 }) => SliverToBoxAdapter(
-  child: _CatalogError(
-    message: appText(
-      context,
-      english: 'Could not load content.',
-      arabic: 'تعذّر تحميل المحتوى.',
-    ),
-    onRetry: () async => onRetry(),
-  ),
+  child: Center(child: buildCatalogRetryButton(context, onRetry)),
 );
 
 /// The standard filled tonal Retry button for catalogue errors.
@@ -319,7 +309,7 @@ FilledButton buildCatalogRetryButton(
   label: Text(_retryLabel(context)),
 );
 
-/// A failed first page with the shared feedback pill and a persistent Retry.
+/// A failed first page: cloud, message, retry — one shape everywhere.
 class _CatalogError extends StatelessWidget {
   const _CatalogError({required this.message, required this.onRetry});
 
@@ -336,15 +326,9 @@ class _CatalogError extends StatelessWidget {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Semantics(
-                liveRegion: true,
-                child: M3FeedbackPill(
-                  message: message,
-                  type: ToastType.error,
-                  icon: Icons.cloud_off_rounded,
-                  blurBackdrop: false,
-                ),
-              ),
+              const Icon(Icons.cloud_off_rounded, size: 42),
+              const SizedBox(height: 12),
+              Text(message, textAlign: TextAlign.center),
               if (onRetry != null) ...[
                 const SizedBox(height: 12),
                 buildCatalogRetryButton(context, () => onRetry!()),

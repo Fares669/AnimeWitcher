@@ -8,7 +8,6 @@ import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 
 import '../../../../core/services/notification_service.dart';
-import '../../../../core/widgets/m3_feedback_pill.dart';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -703,7 +702,6 @@ Widget _loadState(
   required VoidCallback onRetry,
 }) => state.hasError
     ? _ListNotice(
-        isFailure: true,
         icon: Icons.error_outline_rounded,
         title: appText(
           context,
@@ -730,13 +728,11 @@ class _ListNotice extends StatelessWidget {
     required this.title,
     this.description,
     this.action,
-    this.isFailure = false,
   });
   final IconData icon;
   final String title;
   final String? description;
   final Widget? action;
-  final bool isFailure;
 
   @override
   Widget build(BuildContext context) {
@@ -745,30 +741,16 @@ class _ListNotice extends StatelessWidget {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          if (isFailure)
-            Semantics(
-              header: true,
-              liveRegion: true,
-              child: M3FeedbackPill(
-                title: description == null ? null : title,
-                message: description ?? title,
-                icon: icon,
-                type: ToastType.error,
-                blurBackdrop: false,
-              ),
-            )
-          else ...[
-            Icon(icon, size: 38),
-            const SizedBox(height: 12),
-            Text(
-              title,
-              style: Theme.of(context).textTheme.titleLarge,
-              textAlign: TextAlign.center,
-            ),
-            if (description != null) ...[
-              const SizedBox(height: 8),
-              Text(description!, textAlign: TextAlign.center),
-            ],
+          Icon(icon, size: 38),
+          const SizedBox(height: 12),
+          Text(
+            title,
+            style: Theme.of(context).textTheme.titleLarge,
+            textAlign: TextAlign.center,
+          ),
+          if (description != null) ...[
+            const SizedBox(height: 8),
+            Text(description!, textAlign: TextAlign.center),
           ],
           if (action != null) ...[const SizedBox(height: 16), action!],
         ],
@@ -1386,5 +1368,8 @@ String _listErrorText(BuildContext context, Object error) {
 }
 
 void _showListError(BuildContext context, Object error) {
-  notificationServiceOf(context).showError(_listErrorText(context, error));
+  notificationServiceOf(context).showError(
+    _listErrorText(context, error),
+    duration: const Duration(seconds: 4),
+  );
 }

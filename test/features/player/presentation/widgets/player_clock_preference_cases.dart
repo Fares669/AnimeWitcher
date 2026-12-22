@@ -48,10 +48,9 @@ void _registerClockPreferenceFeedback() {
       expect(tester.takeException(), isNull);
       expect(messageCount, 1);
       expect(find.byType(SnackBar), findsNothing);
-      expect(
-        tester.widget<M3FeedbackPill>(find.byType(M3FeedbackPill)).type,
-        ToastType.error,
-      );
+      final context = tester.element(find.byType(M3ToastOverlay));
+      final notices = notificationServiceOf(context).toasts;
+      expect(notices.single.type, ToastType.error);
       expect(find.text(elapsedTime), findsOneWidget);
       expect(find.text(remainingTime), findsNothing);
 

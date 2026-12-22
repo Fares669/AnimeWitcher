@@ -1,7 +1,5 @@
 import 'package:flutter/material.dart';
 
-import '../../../core/services/notification_service.dart';
-import '../../../core/widgets/m3_feedback_pill.dart';
 import '../../../core/utils/localized_text.dart';
 import '../../../shared/widgets/mouse_drag_refresh_indicator.dart';
 
@@ -35,12 +33,7 @@ class CatalogRecoveryNotice extends StatelessWidget {
                 child: SingleChildScrollView(
                   primary: false,
                   padding: const EdgeInsets.symmetric(vertical: 8),
-                  child: M3FeedbackPill(
-                    message: message,
-                    type: ToastType.error,
-                    icon: Icons.cloud_off_rounded,
-                    blurBackdrop: false,
-                  ),
+                  child: Text(message, textAlign: TextAlign.center),
                 ),
               ),
               const SizedBox(width: 8),
@@ -83,14 +76,11 @@ class CatalogFirstPageError extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
+            const Icon(Icons.cloud_off_rounded, size: 42),
+            const SizedBox(height: 12),
             Semantics(
               liveRegion: true,
-              child: M3FeedbackPill(
-                message: message,
-                type: ToastType.error,
-                icon: Icons.cloud_off_rounded,
-                blurBackdrop: false,
-              ),
+              child: Text(message, textAlign: TextAlign.center),
             ),
             const SizedBox(height: 12),
             FilledButton.tonalIcon(

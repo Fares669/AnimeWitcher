@@ -1,7 +1,4 @@
 import 'package:flutter/material.dart';
-
-import 'widgets/comment_initial_load_error.dart';
-
 import 'package:animewitcher/core/utils/catalog_text_direction.dart';
 import 'package:animewitcher/core/utils/localized_text.dart';
 
@@ -298,13 +295,36 @@ class _AnimeWitcherRepliesScreenState
       return CommentListSkeleton(topInset: topInset);
     }
     if (pager.loadError != null && pager.items.isEmpty) {
-      return CommentInitialLoadError(
-        message: appText(
-          context,
-          english: 'Could not load replies.',
-          arabic: 'تعذر تحميل الردود.',
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(Icons.cloud_off_rounded, size: 40),
+              const SizedBox(height: 10),
+              Text(
+                appText(
+                  context,
+                  english: 'Could not load replies.',
+                  arabic: 'تعذر تحميل الردود.',
+                ),
+              ),
+              const SizedBox(height: 10),
+              FilledButton.tonalIcon(
+                onPressed: reloadThread,
+                icon: const Icon(Icons.refresh_rounded),
+                label: Text(
+                  appText(
+                    context,
+                    english: 'Try again',
+                    arabic: 'إعادة المحاولة',
+                  ),
+                ),
+              ),
+            ],
+          ),
         ),
-        onRetry: reloadThread,
       );
     }
     if (pager.items.isEmpty) {
@@ -606,7 +626,8 @@ class _AnimeWitcherRepliesScreenState
                       appText(
                         context,
                         english: 'Sign in to AnimeWitcher to reply.',
-                        arabic: 'سجّل الدخول إلى حساب AnimeWitcher لإضافة رد.',
+                        arabic:
+                            'سجّل الدخول إلى حساب AnimeWitcher لإضافة رد.',
                       ),
                       textAlign: TextAlign.center,
                       style: Theme.of(context).textTheme.bodyMedium

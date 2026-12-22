@@ -1,4 +1,3 @@
-import 'package:animewitcher/core/widgets/m3_toast_overlay.dart';
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/extensions/providers/animewitcher_manga_mapping.dart';
 import 'package:animewitcher/core/theme/app_theme.dart';
@@ -8,7 +7,6 @@ import 'package:animewitcher/features/details/presentation/details_ratings.dart'
 import 'package:animewitcher/features/details/presentation/widgets/details_ratings_row.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 Widget _app(
   Map<String, String> data, {
@@ -26,10 +24,7 @@ Widget _app(
     contentType: MultimediaContentType.manga,
     syncData: data,
   );
-  final app = MaterialApp(
-    builder: openLink == null
-        ? null
-        : (_, child) => M3ToastOverlay(child: child!),
+  return MaterialApp(
     theme: theme,
     home: Scaffold(
       body: Directionality(
@@ -56,7 +51,6 @@ Widget _app(
       ),
     ),
   );
-  return openLink == null ? app : ProviderScope(child: app);
 }
 
 const _mal = ValueKey('manga-rating-mal');

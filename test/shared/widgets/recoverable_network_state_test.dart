@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import 'package:animewitcher/core/widgets/m3_feedback_pill.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/shared/widgets/recoverable_network_state.dart';
 import 'package:flutter/material.dart';
@@ -73,13 +72,7 @@ void main() {
 
       final context = tester.element(find.byType(RecoverableNetworkState));
       expect(Directionality.of(context), TextDirection.rtl);
-      expect(
-        find.descendant(
-          of: find.byType(M3FeedbackPill),
-          matching: find.text('تعذّر تحميل المحتوى'),
-        ),
-        findsOneWidget,
-      );
+      expect(find.text('تعذّر تحميل المحتوى'), findsOneWidget);
       expect(find.byIcon(Icons.sync_problem_rounded), findsOneWidget);
       expect(find.byIcon(Icons.wifi_off_rounded), findsNothing);
       expect(find.textContaining('اتصال'), findsNothing);

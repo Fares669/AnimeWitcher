@@ -3,7 +3,6 @@ import 'dart:ui' show ImageByteFormat, PointerDeviceKind, SemanticsAction;
 
 import 'package:animewitcher/core/providers/device_info_provider.dart';
 import 'package:animewitcher/core/services/notification_service.dart';
-import 'package:animewitcher/core/widgets/m3_feedback_pill.dart';
 import 'package:animewitcher/core/widgets/m3_toast_overlay.dart';
 import 'package:animewitcher/features/player/presentation/player_controller.dart';
 import 'package:animewitcher/features/player/presentation/widgets/player_control_components.dart';
@@ -299,22 +298,23 @@ void main() {
     await fixture.unmount();
   });
 
-  testWidgets('947 remaining-time mode keeps its sign and final digit visible', (
-    tester,
-  ) async {
-    final fixture = await _mount(
-      tester,
-      textScale: 2.6,
-      duration: const Duration(hours: 22, minutes: 24, seconds: 7),
-      position: const Duration(hours: 1, minutes: 2, seconds: 3),
-    );
-    await tester.tap(find.text('1:02:03 / 22:24:07').hitTestable());
-    await tester.pumpAndSettle();
-    final clock = _clockText(tester, '-21:22:04 / 22:24:07');
-    expect(clock.lines, hasLength(2));
-    expect(clock.fits, isTrue);
-    await fixture.unmount();
-  });
+  testWidgets(
+    '947 remaining-time mode keeps its sign and final digit visible',
+    (tester) async {
+      final fixture = await _mount(
+        tester,
+        textScale: 2.6,
+        duration: const Duration(hours: 22, minutes: 24, seconds: 7),
+        position: const Duration(hours: 1, minutes: 2, seconds: 3),
+      );
+      await tester.tap(find.text('1:02:03 / 22:24:07').hitTestable());
+      await tester.pumpAndSettle();
+      final clock = _clockText(tester, '-21:22:04 / 22:24:07');
+      expect(clock.lines, hasLength(2));
+      expect(clock.fits, isTrue);
+      await fixture.unmount();
+    },
+  );
 
   testWidgets('948 normal text remains a one-line full long-episode readout', (
     tester,
@@ -345,7 +345,8 @@ void main() {
   expect(boxes, hasLength(label.replaceAll(' ', '').length));
   return (
     lines: boxes.map((part) => part.top).toSet(),
-    fits: !object.didExceedMaxLines &&
+    fits:
+        !object.didExceedMaxLines &&
         boxes.every((part) => part.right <= object.size.width + 0.5),
   );
 }
@@ -373,10 +374,7 @@ class _Controller extends PlayerController {
 class _MediaKit extends mk.PlatformPlayer {
   _MediaKit(Duration duration, {Duration position = const Duration(seconds: 5)})
     : super(configuration: const mk.PlayerConfiguration()) {
-    state = state.copyWith(
-      duration: duration,
-      position: position,
-    );
+    state = state.copyWith(duration: duration, position: position);
   }
 
   void publishPosition(Duration position) {
@@ -417,6 +415,7 @@ class _Fixture {
     addTearDown(player.dispose);
     backend.value = player;
   }
+
   final focus = FocusNode();
   late final ValueNotifier<FocusNode?> focusOwner;
   late final ValueNotifier<bool> mode;
@@ -510,9 +509,8 @@ Future<_Fixture> _mount(
                 ),
               );
               return MediaQuery(
-                data: MediaQuery.of(context).copyWith(
-                  textScaler: TextScaler.linear(textScale),
-                ),
+                data: MediaQuery.of(context)
+                    .copyWith(textScaler: TextScaler.linear(textScale)),
                 child: PlayerLtr(
                   child: liveBackdrop == null
                       ? frame

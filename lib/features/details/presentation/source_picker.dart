@@ -2,11 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 
 import '../../../core/domain/entity/multimedia_item.dart';
-import '../../../core/services/notification_service.dart';
 import '../../../core/utils/episode_label.dart';
 import '../../../core/utils/localized_text.dart';
 import '../../../core/utils/media_display_labels.dart';
-import '../../../core/widgets/m3_feedback_pill.dart';
 import '../../../shared/widgets/source_picker_skeleton.dart';
 import '../../../shared/widgets/taskbar_visibility.dart';
 
@@ -188,7 +186,6 @@ class _SourcePickerSheetState extends State<_SourcePickerSheet> {
                                   english: 'Could not load playback sources',
                                   arabic: 'تعذر تحميل مصادر التشغيل',
                                 ),
-                          type: ToastType.error,
                         ),
                       ],
                     );
@@ -502,9 +499,8 @@ List<StreamResult> filterStreamSourcesByAudio(
 
 class _SourcePickerMessage extends StatelessWidget {
   final String message;
-  final ToastType type;
 
-  const _SourcePickerMessage(this.message, {this.type = ToastType.info});
+  const _SourcePickerMessage(this.message);
 
   @override
   Widget build(BuildContext context) {
@@ -513,11 +509,10 @@ class _SourcePickerMessage extends StatelessWidget {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          M3FeedbackPill(
-            message: message,
-            type: type,
-            icon: type == ToastType.info ? Icons.cloud_off_rounded : null,
-            blurBackdrop: false,
+          Text(
+            message,
+            textAlign: TextAlign.center,
+            style: Theme.of(context).textTheme.bodyLarge,
           ),
           const SizedBox(height: 12),
           TextButton(

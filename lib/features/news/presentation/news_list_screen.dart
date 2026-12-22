@@ -7,11 +7,9 @@ import 'package:animewitcher/shared/widgets/app_page_header.dart';
 
 import '../../../core/extensions/base_provider.dart';
 import '../../../core/domain/entity/multimedia_item.dart';
-import '../../../core/services/notification_service.dart';
 import '../../../core/utils/artwork_quality.dart';
 import '../../../core/utils/catalog_request_window.dart';
 import '../../../core/utils/localized_text.dart';
-import '../../../core/widgets/m3_feedback_pill.dart';
 import '../../../l10n/generated/app_localizations.dart';
 import '../../home/presentation/widgets/news_card.dart';
 import 'news_utils.dart';
@@ -568,37 +566,6 @@ class _NewsMessage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (failed) {
-      return Semantics(
-        liveRegion: true,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            M3FeedbackPill(
-              title: appText(
-                context,
-                english: 'Could not load the news',
-                arabic: 'تعذّر تحميل الأخبار',
-              ),
-              message: appText(
-                context,
-                english: 'Try again to see the latest news.',
-                arabic: 'أعِد المحاولة لعرض أحدث الأخبار.',
-              ),
-              type: ToastType.error,
-              icon: Icons.feed_outlined,
-              blurBackdrop: false,
-            ),
-            const SizedBox(height: 20),
-            FilledButton.icon(
-              onPressed: onRetry,
-              icon: const Icon(Icons.refresh_rounded),
-              label: Text(AppLocalizations.of(context)!.retry),
-            ),
-          ],
-        ),
-      );
-    }
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     return Semantics(
@@ -614,7 +581,7 @@ class _NewsMessage extends StatelessWidget {
             child: Padding(
               padding: const EdgeInsets.all(16),
               child: Icon(
-                Icons.newspaper_rounded,
+                failed ? Icons.feed_outlined : Icons.newspaper_rounded,
                 color: colors.onSurfaceVariant,
                 size: 32,
               ),
@@ -624,8 +591,14 @@ class _NewsMessage extends StatelessWidget {
           Text(
             appText(
               context,
-              english: hasMore ? 'No articles on this page' : 'No news yet',
-              arabic: hasMore
+              english: failed
+                  ? 'Could not load the news'
+                  : hasMore
+                  ? 'No articles on this page'
+                  : 'No news yet',
+              arabic: failed
+                  ? 'تعذّر تحميل الأخبار'
+                  : hasMore
                   ? 'لا توجد أخبار في هذه الصفحة'
                   : 'لا توجد أخبار حاليًا',
             ),
@@ -636,10 +609,14 @@ class _NewsMessage extends StatelessWidget {
           Text(
             appText(
               context,
-              english: hasMore
+              english: failed
+                  ? 'Try again to see the latest news.'
+                  : hasMore
                   ? 'You can load the next page.'
                   : 'New articles will appear here.',
-              arabic: hasMore
+              arabic: failed
+                  ? 'أعِد المحاولة لعرض أحدث الأخبار.'
+                  : hasMore
                   ? 'يمكنك الانتقال إلى الصفحة التالية.'
                   : 'ستظهر الأخبار الجديدة هنا عند توفرها.',
             ),
@@ -648,12 +625,18 @@ class _NewsMessage extends StatelessWidget {
               color: colors.onSurfaceVariant,
             ),
           ),
-          if (hasMore) ...[
+          if (failed || hasMore) ...[
             const SizedBox(height: 20),
             FilledButton.icon(
               onPressed: onRetry,
-              icon: const Icon(Icons.expand_more_rounded),
-              label: Text(_loadMoreLabel(context)),
+              icon: Icon(
+                failed ? Icons.refresh_rounded : Icons.expand_more_rounded,
+              ),
+              label: Text(
+                failed
+                    ? AppLocalizations.of(context)!.retry
+                    : _loadMoreLabel(context),
+              ),
             ),
           ],
         ],
