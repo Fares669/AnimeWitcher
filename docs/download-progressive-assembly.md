@@ -1,11 +1,12 @@
 # iOS progressive assembly experiment
 
-This is an opt-in implementation in AnimeWitcher's durable iOS multipart
-coordinator. To enable it in an iOS test build, add
-`--dart-define=ANIMEWITCHER_PROGRESSIVE_IOS_ASSEMBLY=true` to the Flutter build.
-Ordinary builds, Android, desktop, incompatible sources, and the system
-background downloader when Dart is suspended are unchanged. This does not
-write incoming URLSession bytes into one file.
+Progressive assembly is enabled by default in AnimeWitcher's durable iOS
+multipart coordinator for eligible downloads. To turn it off for a comparison
+or device-specific regression, add
+`--dart-define=ANIMEWITCHER_PROGRESSIVE_IOS_ASSEMBLY=false` to the Flutter build.
+Android, desktop, incompatible sources, and the system background downloader
+when Dart is suspended are unchanged. This does not write incoming URLSession
+bytes into one file.
 
 For a qualified episode (at least 128 MiB, at least four ranges), the
 coordinator may copy a **fully downloaded, validated, writer-settled** range
@@ -33,7 +34,7 @@ disk-space saving.
 The pre-publication work moved earlier won't necessarily save wall time.
 Linux AOT on real temporary files delivered up to 112 of 128 MiB early, but
 shorter stage drainage in quiet conditions did not consistently translate to
-a faster total under concurrent disk writes. For that reason this is off by
-default. Recheck on iOS with a signed test build before changing the default;
-simulator application launch cannot verify locked-screen continuation,
-memory pressure, or actual mobile write costs.
+a faster total under concurrent disk writes. Keep the build-time override
+available if real devices regress. A signed iOS device test should validate
+locked-screen continuation, memory pressure, and actual mobile write costs;
+simulator application launch cannot verify those conditions.
