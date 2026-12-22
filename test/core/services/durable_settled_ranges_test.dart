@@ -30,6 +30,7 @@ void main() {
     _VerifyRange? verifySource,
     _Publish? publish,
     _OwnerLookup? owners,
+    Duration recoveryDelay = const Duration(milliseconds: 10),
   }) async {
     f = await _Fixture.open(
       connections: connections,
@@ -38,6 +39,7 @@ void main() {
       verifySource: verifySource,
       publish: publish,
       owners: owners,
+      recoveryDelay: recoveryDelay,
     );
     addTearDown(f.dispose);
     expect(await f.start(), isTrue);
@@ -267,6 +269,169 @@ void main() {
     expect(await numbered.readAsBytes(), f.rangeBytes(part));
     expect(await f.target.exists(), isFalse);
   });
+
+  test('complete mixed ranges publish after transient storage probe failure without resume', () async {
+    var rejected = 0;
+    var missNext = false;
+    await create(availableStorage: (_) async {
+      if (missNext) {
+        missNext = false;
+        rejected++;
+        return null;
+      }
+      return 512 * 1024 * 1024;
+    });
+    final children = await f.runningChildren(3);
+    await f.settle(children[0]);
+    await f.waitForPacked(children[0]);
+    missNext = true;
+    final numbered = await f.settle(children[1]);
+    await f.waitFor(() => rejected == 1, 'one lost free-space reading');
+    await f.coordinator.flushPendingUpdates();
+    expect(await numbered.readAsBytes(), f.rangeBytes(children[1]));
+    expect(await f.target.exists(), isFalse);
+    await f.settle(children[2]);
+    await f.waitFor(() => f.statuses.contains(TaskStatus.paused) ||
+        f.statuses.contains(TaskStatus.complete), 'automatic finalization');
+    expect(f.statuses, isNot(contains(TaskStatus.paused)));
+    await f.expectPublished();
+    expect(f.admissions.map((task) => task.taskId), children.map((task) => task.taskId));
+  });
+
+  test('complete mixed ranges under sustained storage pressure retain sources and pause', () async {
+    var tight = false;
+    var misses = 0;
+    await create(availableStorage: (_) async {
+      if (!tight) return 512 * 1024 * 1024;
+      misses++;
+      return 0;
+    });
+    final children = await f.runningChildren(3);
+    await f.settle(children[0]);
+    final stage = await f.waitForPacked(children[0]);
+    tight = true;
+    final second = await f.settle(children[1]);
+    await f.waitFor(() => misses > 0, 'low storage');
+    final third = await f.settle(children[2]);
+    await f.waitFor(() => f.statuses.contains(TaskStatus.paused), 'persistent low storage pause');
+    await f.coordinator.flushPendingUpdates();
+    expect(misses, 2);
+    expect(f.assemblyFailures.map((failure) => failure.reason),
+        [ParallelAssemblyFailureReason.insufficientStorage]);
+    expect(await f.readStageRange(stage, children[0]), f.rangeBytes(children[0]));
+    expect(await second.readAsBytes(), f.rangeBytes(children[1]));
+    expect(await third.readAsBytes(), f.rangeBytes(children[2]));
+    expect(await f.target.exists(), isFalse);
+    expect(f.statuses, isNot(contains(TaskStatus.complete)));
+    expect(f.admissions, hasLength(3));
+  });
+
+
+  for (final command in ['pause', 'relaunch', 'missing numbered source']) {
+    test('mixed final retry respects $command', () async {
+      var missNext = false;
+      var missed = false;
+      await create(
+        recoveryDelay: const Duration(milliseconds: 350),
+        availableStorage: (_) async {
+          if (missNext) {
+            missNext = false;
+            missed = true;
+            throw TimeoutException('Injected temporary disk probe outage');
+          }
+          return 512 * 1024 * 1024;
+        },
+      );
+      final children = await f.runningChildren(3);
+      await f.settle(children.first);
+      final stage = await f.waitForPacked(children.first);
+      missNext = true;
+      final original = await f.settle(children[1]);
+      await f.waitFor(() => missed, 'one lost free-space probe');
+      await f.coordinator.flushPendingUpdates();
+      if (command == 'missing numbered source') await original.delete();
+      final last = await f.settle(children.last);
+      await f.waitFor(() => f.events.contains('assembly.finalRangeRetry'),
+          'automatic retry queued');
+      if (command == 'relaunch') {
+        await f.reopen();
+        expect(await f.start(), isTrue);
+        await f.expectPublished();
+        expect(f.admissions, isEmpty);
+        expect(f.statuses, isNot(contains(TaskStatus.paused)));
+        return;
+      }
+      if (command == 'pause') {
+        expect(await f.coordinator.pause(f.parent), isTrue);
+        await Future<void>.delayed(const Duration(milliseconds: 400));
+        expect(await original.readAsBytes(), f.rangeBytes(children[1]));
+      }
+      await f.waitFor(() => f.statuses.contains(TaskStatus.paused), 'safe pause');
+      expect(await f.target.exists(), isFalse);
+      expect(f.statuses, isNot(contains(TaskStatus.complete)));
+      expect(f.events.where((event) => event == 'assembly.finalRangeRetry'), hasLength(1));
+      expect(f.assemblyFailures, isEmpty);
+      expect(await f.readStageRange(stage, children.first), f.rangeBytes(children.first));
+      expect(await last.readAsBytes(), f.rangeBytes(children.last));
+      expect(f.admissions, hasLength(3));
+    });
+  }
+
+  for (final rejection in ['withdrawal rejected', 'ownership unknown', 'cancel rejected']) {
+    test('rejected stop during final local retry does not strand complete bytes: $rejection', () async {
+      var missNext = false;
+      var rejectOwnerOnce = false;
+      await create(
+        recoveryDelay: const Duration(milliseconds: 120),
+        owners: () async {
+          if (rejectOwnerOnce) {
+            rejectOwnerOnce = false;
+            throw TimeoutException('unavailable owner inventory');
+          }
+          return <String>{};
+        },
+        availableStorage: (_) async {
+          if (missNext) {
+            missNext = false;
+            return null;
+          }
+          return 512 * 1024 * 1024;
+        },
+      );
+      final children = await f.runningChildren(3);
+      await f.settle(children.first);
+      await f.waitForPacked(children.first);
+      missNext = true;
+      await f.settle(children[1]);
+      await f.waitFor(() => !missNext, 'failed pack probe');
+      await f.settle(children.last);
+      await f.waitFor(() => f.events.contains('assembly.finalRangeRetry'), 'pending local retry');
+      if (rejection == 'ownership unknown') {
+        rejectOwnerOnce = true;
+        expect(await f.coordinator.pause(f.parent), isFalse);
+      } else {
+        Future<void> reject() async {
+          // The old retry wakes while this user's stop is pending.
+          await Future<void>.delayed(const Duration(milliseconds: 180));
+          throw StateError('Native stop rejected');
+        }
+        var failed = false;
+        try {
+          if (rejection == 'withdrawal rejected') {
+            await f.coordinator.pause(f.parent, beforePause: reject);
+          } else {
+            await f.coordinator.cancel(f.parent, beforeCancel: reject);
+          }
+        } on StateError {
+          failed = true;
+        }
+        expect(failed, isTrue);
+      }
+      await f.expectPublished();
+      expect(f.statuses, isNot(contains(TaskStatus.paused)));
+      expect(f.admissions, hasLength(3));
+    });
+  }
 
   test('legacy v7 checkpoint can still finish using the saved range', () async {
     await create(reclaim: false);
@@ -503,6 +668,7 @@ final class _Fixture {
     this.verifySource,
     this.publish,
     this.owners,
+    this.recoveryDelay,
   ) : parent = ParallelDownloadTask(
         taskId: 'durable-range-fixture',
         url: 'https://files.example.test/fixed.mp4',
@@ -520,6 +686,7 @@ final class _Fixture {
     _VerifyRange? verifySource,
     _Publish? publish,
     _OwnerLookup? owners,
+    Duration recoveryDelay = const Duration(milliseconds: 10),
   }) async {
     final root = await Directory.systemTemp.createTemp('durable-ranges-');
     final result = _Fixture(
@@ -529,6 +696,7 @@ final class _Fixture {
       verifySource,
       publish,
       owners,
+      recoveryDelay,
     );
     result._startCoordinator(reclaim);
     return result;
@@ -541,6 +709,9 @@ final class _Fixture {
   final _VerifyRange? verifySource;
   final _Publish? publish;
   final _OwnerLookup? owners;
+  final Duration recoveryDelay;
+  final events = <String>[];
+  final assemblyFailures = <ParallelAssemblyFailure>[];
   final bytes = Uint8List.fromList(
     List.generate(96 * 1024 + 19, (i) => (i * 13 + (i >> 7)) & 255),
   );
@@ -559,7 +730,9 @@ final class _Fixture {
       manifestFileResolver: (_) async => manifest,
       maxActiveConnections: connections,
       availableStorageBytes: availableStorage ?? (_) async => 512 * 1024 * 1024,
-      recoveryDelay: const Duration(milliseconds: 10),
+      recoveryDelay: recoveryDelay,
+      diagnosticEvent: (event, _) => events.add(event),
+      onAssemblyFailure: assemblyFailures.add,
       verifyPartSource: verifySource ?? verifiedSavedTestRange,
       promoteFile: publish ?? publishCompletedTestFile,
       startPart: (task, _, _) async {

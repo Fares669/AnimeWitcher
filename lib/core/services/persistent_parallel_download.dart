@@ -3591,7 +3591,12 @@ class PersistentParallelDownload {
             if (session.active) _scheduleCoordinatorRecovery(session);
             return;
           }
-          if (session.waitingForSettledOwners && _canSettle(session)) {
+          // A rejected user stop may have fenced a pending final-copy timer
+          // (or in-flight copy). No network range remains to wake this parent.
+          final deferredFinalCopy = session.finalSettleRetry != null &&
+              session.parts.every((part) => part.complete && !part.launched);
+          if ((session.waitingForSettledOwners || deferredFinalCopy) &&
+              _canSettle(session)) {
             await _assemble(session);
             return;
           }
@@ -4157,6 +4162,9 @@ class PersistentParallelDownload {
     } catch (_) {
       session.pauseRequested = previousPauseRequested;
       _schedulePumpAll();
+      if (session.finalSettleRetry != null && _canSettle(session)) {
+        _scheduleCoordinatorRecovery(session);
+      }
       rethrow;
     }
     return session.serialize(
@@ -4499,6 +4507,9 @@ class PersistentParallelDownload {
         // row permanently fenced behind pauseRequested after withdrawal.
         session.pauseRequested = false;
         await _status(session, TaskStatus.running);
+        if (session.finalSettleRetry != null && _canSettle(session)) {
+          _scheduleCoordinatorRecovery(session);
+        }
         return false;
       }
     }
@@ -5754,6 +5765,7 @@ class PersistentParallelDownload {
         if (candidate.isEmpty) return;
         final part = candidate.first;
         session.settling = true;
+        session.settledInsufficientStorage = false;
         try {
           final source = File(await part.task.filePath());
           final available = await availableStorageBytes?.call(
@@ -5765,9 +5777,9 @@ class PersistentParallelDownload {
                       (assemblyStorageReserveBytes > 0
                           ? assemblyStorageReserveBytes
                           : 0)) {
-            throw const FileSystemException(
-              'Insufficient headroom for settled range',
-            );
+            // An unavailable reading is not proof of a full disk.
+            session.settledInsufficientStorage = available != null && available >= 0;
+            throw const FileSystemException('Settled range headroom unavailable');
           }
           final store = await _ensureSettledStore(session);
           if (!_canSettle(session) ||
@@ -5795,8 +5807,11 @@ class PersistentParallelDownload {
               epoch,
             ),
           );
-        } catch (_) {
+        } catch (error) {
           session.settling = false;
+          if (error is FileSystemException && _isInsufficientStorageError(error)) {
+            session.settledInsufficientStorage = true;
+          }
           session.settledSuppressed = generation;
           _recordDiagnostic('assembly.settledCopyDeferred', {
             'taskId': session.task.taskId,
@@ -5912,10 +5927,12 @@ class PersistentParallelDownload {
     int epoch,
   ) async {
     String? digest;
+    var storageFailure = false;
     try {
       digest = await copy;
-    } catch (_) {
+    } catch (error) {
       // The untouched numbered file is still authoritative.
+      storageFailure = error is FileSystemException && _isInsufficientStorageError(error);
     }
     final proof = digest;
     await session.serialize(() async {
@@ -5928,6 +5945,7 @@ class PersistentParallelDownload {
         return;
       }
       if (proof == null) {
+        session.settledInsufficientStorage = storageFailure;
         session.settledSuppressed = generation;
       } else if (part.complete &&
           !part.launched &&
@@ -5940,8 +5958,10 @@ class PersistentParallelDownload {
             'offset': part.from,
             'bytes': part.size,
           });
-        } catch (_) {
+        } catch (error) {
           // A failed (possibly ambiguous) rename MUST leave the original intact.
+          session.settledInsufficientStorage =
+              error is FileSystemException && _isInsufficientStorageError(error);
           part.settledDigest = null;
           session.settledSuppressed = generation;
         }
@@ -6291,6 +6311,44 @@ class PersistentParallelDownload {
     );
   }
 
+  // A failed opportunistic copy is suppressed while the network is busy.
+  // Once every range has arrived, retry the first uncommitted slot locally,
+  // once per (generation, source epoch, offset). Reuse the normal copy,
+  // checkpoint, owner and publication gates; never enqueue another transfer.
+  bool _retryFinalSettledRange(_ParallelSession session) {
+    if (session.settledSuppressed != session.generation ||
+        session.parts.any((part) => !part.complete || part.launched)) {
+      return false;
+    }
+    final missing = session.parts.firstWhere((part) => part.settledDigest == null);
+    final key = (session.generation, session.sourceReplacementEpoch, missing.from);
+    if (session.finalSettleRetry == key) {
+      return session.finalSettleTimer != null;
+    }
+    session.finalSettleTimer?.cancel();
+    session.finalSettleRetry = key;
+    _recordDiagnostic('assembly.finalRangeRetry', {
+      'taskId': session.task.taskId,
+      'offset': missing.from,
+    });
+    // Keep the timer in place until its serialized turn (duplicate native
+    // callbacks may already be queued). Pause/cancel/dispose cancel the timer.
+    late final Timer timer;
+    timer = Timer(recoveryDelay, () {
+      unawaited(session.serialize(() async {
+        if (!identical(session.finalSettleTimer, timer)) return;
+        session.finalSettleTimer = null;
+        if (!_canSettle(session) ||
+            session.generation != key.$1 ||
+            session.sourceReplacementEpoch != key.$2) return;
+        session.settledSuppressed = null;
+        _scheduleSettledRange(session);
+      }));
+    });
+    session.finalSettleTimer = timer;
+    return true;
+  }
+
   Future<void> _assemble(_ParallelSession session) async {
     if (session.readyToPublish != null) {
       await _recoverReadyPublication(session);
@@ -6320,9 +6378,20 @@ class PersistentParallelDownload {
         _scheduleSettledRange(session);
         return;
       }
-      // Never rebuild from an incomplete set of numbered files. Retain the
-      // stage and any unsettled originals; resume retries the missing slots.
+      // A mixed checkpoint cannot use the numbered-only assembly fallback.
+      // Don't turn a single earlier copy/probe error into a user pause at 100%.
       if (session.parts.any((part) => part.settledDigest != null)) {
+        if (!_canSettle(session) || _retryFinalSettledRange(session)) return;
+        _recordDiagnostic('assembly.finalRangeBlocked', {
+          'taskId': session.task.taskId,
+          'reason': session.settledInsufficientStorage ? 'insufficientStorage' : 'unverifiedRange',
+        });
+        if (session.settledInsufficientStorage) {
+          onAssemblyFailure?.call(ParallelAssemblyFailure(
+            parentTaskId: session.task.taskId,
+            reason: ParallelAssemblyFailureReason.insufficientStorage,
+          ));
+        }
         await _parkForStorageFailure(session);
         return;
       }
@@ -6584,6 +6653,9 @@ class _ParallelSession {
   bool settledPending = false;
   bool settling = false;
   int? settledSuppressed;
+  bool settledInsufficientStorage = false;
+  (int, int, int)? finalSettleRetry;
+  Timer? finalSettleTimer;
   Future<String>? settledCopy;
   int generation;
   int checkpointSequence = 0;
@@ -6666,6 +6738,8 @@ class _ParallelSession {
   void cancelCoordinatorRecovery() {
     coordinatorRecoveryTimer?.cancel();
     coordinatorRecoveryTimer = null;
+    finalSettleTimer?.cancel();
+    finalSettleTimer = null;
   }
 
   void resetRamp() {
