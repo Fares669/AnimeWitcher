@@ -71,8 +71,12 @@ void main() {
       );
       addTearDown(() => directory.delete(recursive: true));
       final previousPaths = PathProviderPlatform.instance;
-      PathProviderPlatform.instance = _PrivateSupportPaths('${directory.path}/support');
-      addTearDown(() { PathProviderPlatform.instance = previousPaths; });
+      PathProviderPlatform.instance = _PrivateSupportPaths(
+        '${directory.path}/support',
+      );
+      addTearDown(() {
+        PathProviderPlatform.instance = previousPaths;
+      });
       final downloader = _StartupDownloader();
       addTearDown(downloader.database.destroy);
       final parent = ParallelDownloadTask(
@@ -136,10 +140,11 @@ void main() {
       const channel = MethodChannel(
         'com.animewitcher.app/download_continued_processing',
       );
-      MethodCall? storageProbe;
+      final storageProbes = <MethodCall>[];
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockMethodCallHandler(channel, (call) async {
-            storageProbe = call;
+            if (call.method != 'availableDiskBytes') return null;
+            storageProbes.add(call);
             return 0;
           });
       addTearDown(() {
@@ -157,11 +162,36 @@ void main() {
         await downloader.updatesController.close();
       });
 
-      await handle.resume();
-
-      expect(storageProbe!.arguments, <String, Object>{'path': directory.path});
+      // Resume acknowledges admission before asynchronous settled-range
+      // packing checks storage. Observe the new pause, not the restored one.
       expect(handle.current.status, DownloadTransportStatus.paused);
+      final updates = StreamIterator(
+        handle.snapshots.map((update) => update.status),
+      );
+      addTearDown(updates.cancel);
+      final enqueued = updates.moveNext();
+      expect(await handle.resume(), isTrue);
+      expect(await enqueued, isTrue);
+      expect(updates.current, DownloadTransportStatus.queued);
+      expect(
+        await updates.moveNext().timeout(const Duration(seconds: 5)),
+        isTrue,
+      );
+      expect(updates.current, DownloadTransportStatus.paused);
+
+      // Both the fast pack and the legacy fallback check their real write
+      // destinations. The zero-space fallback must not mutate the payload.
+      expect(storageProbes.map((probe) => probe.arguments), [
+        <String, Object>{'path': parts.path},
+        <String, Object>{'path': directory.path},
+      ]);
+      expect(handle.current.status, DownloadTransportStatus.paused);
+      expect(handle.current.transferredBytes, 8);
       expect(await File('${directory.path}/video.mp4').exists(), isFalse);
+      expect(
+        await File('${directory.path}/video.mp4.assembling').exists(),
+        isFalse,
+      );
       for (final child in children) {
         expect(await File(await child.filePath()).readAsBytes(), <int>[
           1,
