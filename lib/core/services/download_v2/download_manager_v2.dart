@@ -77,6 +77,27 @@ Future<int?> _findCanonicalPathInBatch(List<String> paths, String expected) =>
       return null;
     });
 
+/// Resolve an ordered run of incomplete absolute sibling paths without one
+/// file worker per row. Do not use the completed-file short path: pending
+/// destinations can be missing beyond their closest existing ancestor.
+Future<int?> _findIncompleteAbsoluteResumePathInBatch(
+  List<String> paths,
+  String expected,
+) => runLocalFileIo(() {
+  for (var index = 0; index < paths.length; index++) {
+    final path = paths[index];
+    if (_canonicalPathOnDisk((
+          original: path,
+          absolute: File(path).absolute.path,
+          preferExisting: false,
+        )) ==
+        expected) {
+      return index;
+    }
+  }
+  return null;
+});
+
 String _canonicalPathOnDisk(_CanonicalPathInput input) {
   var ancestor = p.normalize(input.absolute);
   if (input.preferExisting) {
@@ -1368,7 +1389,12 @@ final class DownloadManagerV2 {
             );
       }
       final request = _requestFromRecord(record);
-      return _resumeRecordUnsafe(record, request);
+      return _resumeRecordUnsafe(
+        record,
+        request,
+        explicitResume:
+            Platform.isLinux || Platform.isMacOS || Platform.isWindows,
+      );
     }, expectedTaskId: expectedTaskId);
   }
 
@@ -1388,8 +1414,9 @@ final class DownloadManagerV2 {
 
   Future<DownloadTransportSnapshot> _resumeRecordUnsafe(
     LogicalDownloadRecordV2 record,
-    DownloadStartRequestV2 request,
-  ) async {
+    DownloadStartRequestV2 request, {
+    bool explicitResume = false,
+  }) async {
     _requireRecordSourceAccess(record);
     final logicalId = record.logicalId;
     if (record.awaitingAdmission) {
@@ -1481,6 +1508,10 @@ final class DownloadManagerV2 {
         final conflict = await _findDestinationConflict(
           destinationKey,
           logicalId,
+          batchDesktopResumeAbsolute:
+              explicitResume &&
+              record.mediaKind == DownloadMediaKind.videoEpisode &&
+              p.isAbsolute(request.destinationPath),
         );
         if (conflict != null) {
           throw StateError(
@@ -3328,11 +3359,53 @@ final class DownloadManagerV2 {
     return _readCanonicalPath(input);
   }
 
+  // Large runs of incomplete absolute video siblings do not need a path
+  // provider call or an interleaved canceled-writer check. Reject a mixed
+  // snapshot synchronously and let the existing scanner process it verbatim.
+  static const _minimumAbsoluteResumeSiblings = 8;
+
+  List<LogicalDownloadRecordV2>? _absoluteResumeSiblings(
+    List<LogicalDownloadRecordV2> records,
+    DownloadLogicalId? logicalId,
+  ) {
+    final siblings = <LogicalDownloadRecordV2>[];
+    for (final record in records) {
+      if (record.logicalId == logicalId) continue;
+      if (record.mediaKind != DownloadMediaKind.videoEpisode ||
+          record.completedAtMillis != null ||
+          (record.intent != DownloadUserIntent.active &&
+              record.intent != DownloadUserIntent.paused) ||
+          !p.isAbsolute(record.destinationPath)) {
+        return null;
+      }
+      siblings.add(record);
+    }
+    return siblings.length >= _minimumAbsoluteResumeSiblings ? siblings : null;
+  }
+
   Future<LogicalDownloadRecordV2?> _findDestinationConflict(
     String canonicalDestination,
-    DownloadLogicalId? logicalId,
-  ) async {
+    DownloadLogicalId? logicalId, {
+    bool batchDesktopResumeAbsolute = false,
+  }) async {
     final records = await _store.all();
+    if (batchDesktopResumeAbsolute &&
+        records.length > _minimumAbsoluteResumeSiblings) {
+      final siblings = _absoluteResumeSiblings(records, logicalId);
+      if (siblings != null) {
+        const batchSize = 32;
+        for (var start = 0; start < siblings.length; start += batchSize) {
+          final remaining = siblings.length - start;
+          final end = start + (remaining < batchSize ? remaining : batchSize);
+          final match = await _findIncompleteAbsoluteResumePathInBatch([
+            for (var index = start; index < end; index++)
+              siblings[index].destinationPath,
+          ], canonicalDestination);
+          if (match != null) return siblings[start + match];
+        }
+        return null;
+      }
+    }
     const batchSize = 64;
     final completed = <LogicalDownloadRecordV2>[];
 
