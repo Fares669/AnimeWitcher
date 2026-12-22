@@ -70,7 +70,7 @@ print("PASS: real queue encryption, nonce freshness, tamper rejection, concurren
 cleanup = '\nSecItemDelete([kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "' + service + '"] as CFDictionary)\n'
 with tempfile.TemporaryDirectory(prefix="ios-native-safety-") as directory:
     swift = Path(directory) / "main.swift"
-    swift.write_text("import Foundation\nimport CryptoKit\nimport Security\n" + encryption + gate + checks + cleanup)
+    swift.write_text("import Foundation\nimport CryptoKit\nimport Security\n" + "\n".join((encryption, gate, checks, cleanup)))
     executable = Path(directory) / "checks"
     subprocess.run(["swiftc", str(swift), "-o", str(executable)], check=True)
     subprocess.run([str(executable)], check=True)
