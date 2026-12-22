@@ -97,8 +97,10 @@ void main() {
     );
     expect(schedule.icon, seasons.icon);
     expect(schedule.icon, Icons.calendar_month_rounded);
+    final scheduleBuilder = schedule.builder;
+    expect(scheduleBuilder, isNotNull);
     expect(
-      schedule.builder(tester.element(find.byType(MoreSidebarShell))),
+      scheduleBuilder!(tester.element(find.byType(MoreSidebarShell))),
       isA<BroadcastScheduleScreen>(),
     );
 
