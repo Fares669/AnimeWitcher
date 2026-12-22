@@ -20,7 +20,9 @@ assert "CA92.1" in reasons["NSPrivacyAccessedAPICategoryUserDefaults"]
 assert "PrivacyInfo.xcprivacy in Resources" in (root / "ios/Runner.xcodeproj/project.pbxproj").read_text()
 queue = (root / "ios/Runner/DownloadNativeWaitingQueue.swift").read_text()
 manager = (root / "ios/Runner/DownloadContinuedProcessingManager.swift").read_text()
-encryption = queue[queue.index("private enum DownloadNativeQueueEncryption"):queue.index("/// Full waiter payloads")]
+encryption_start = queue.index("private enum DownloadNativeQueueEncryption")
+encryption_end = queue.index("\nenum DownloadNativeWaitingQueue {", encryption_start)
+encryption = queue[encryption_start:encryption_end]
 gate = manager[manager.index("private final class DownloadContinuedProcessingCompletion"):manager.index("/// Owns the **one**")]
 # An isolated service avoids touching real app secrets when run locally.
 service = "com.animewitcher.native-safety-test." + str(uuid.uuid4())
