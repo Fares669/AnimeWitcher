@@ -4,7 +4,6 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
-import 'dart:math';
 
 import 'package:background_downloader/background_downloader.dart';
 import 'package:path/path.dart' as p;
@@ -19,7 +18,6 @@ import '../utils/download_file_digest.dart';
 import '../utils/download_resume.dart';
 import '../utils/local_file_io.dart';
 import '../utils/parallel_assembly_writer.dart';
-import '../utils/parallel_single_file_writer.dart';
 
 /// Child connections can report progress independently and in bursts. The
 /// logical episode, Flutter UI and iOS continued-processing task all publish
@@ -68,20 +66,9 @@ class ParallelAssemblyFailure {
 /// task descriptor so a manifest can participate in startup inventory even if
 /// executor/JobStore projections were lost. Version 7 adds a hashed private
 /// ready-to-publish checkpoint for exclusive final-file crash recovery.
-/// Version 8 supports durable byte extents in a parent-owned staging file.
 /// Floating-point progress remains
 /// presentation/history only and is never recovery byte authority.
-const int kParallelManifestSchemaVersion = 8;
-
-final _packedRangeIdPattern = RegExp(r'^[0-9a-f]{24}$');
-
-String _newPackedRangeId() {
-  final random = Random.secure();
-  return List.generate(
-    12,
-    (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0'),
-  ).join();
-}
+const int kParallelManifestSchemaVersion = 7;
 
 // For wider manifests, encode directly into UTF-8 chunks instead of creating
 // an entire JSON String and then a second byte representation for the file.
@@ -206,17 +193,7 @@ discoverParallelManifestRecoveryEvidence(
           final ownedPartsDirectory = parentTask == null
               ? p.normalize(p.dirname(canonicalPath))
               : p.normalize('${await parentTask.filePath()}.parts');
-          final packedId = snapshot['singleFileId'];
-          if (packedId != null &&
-              (schemaVersion < 8 ||
-                  packedId is! String ||
-                  !_packedRangeIdPattern.hasMatch(packedId))) {
-            continue;
-          }
           final childTasks = <DownloadTask>[];
-          final childPaths = <String>{};
-          var packedHighWater = 0;
-          var packedBytes = 0;
           var layoutValid = true;
           var nextByte = 0;
           var calculatedBytes = 0;
@@ -247,10 +224,7 @@ discoverParallelManifestRecoveryEvidence(
               break;
             }
             final childPath = p.normalize(await restored.filePath());
-            if (!p.equals(p.dirname(childPath), ownedPartsDirectory) ||
-                !childPaths.add(childPath) ||
-                (packedId != null &&
-                    p.basename(childPath) == '.packed-$packedId.part')) {
+            if (!p.equals(p.dirname(childPath), ownedPartsDirectory)) {
               layoutValid = false;
               break;
             }
@@ -262,16 +236,9 @@ discoverParallelManifestRecoveryEvidence(
               layoutValid = false;
               break;
             }
-            if (part['packedInSingleFile'] == true) {
-              if (!complete || packedId == null) {
-                layoutValid = false;
-                break;
-              }
-              packedBytes += size;
-              packedHighWater = to + 1;
-            } else {
-              durableBytes += complete ? size : (savedDurable ?? 0);
-            }
+            durableBytes += complete
+                ? size
+                : (savedDurable == null ? 0 : savedDurable);
             childTasks.add(restored);
             calculatedBytes += size;
             nextByte = to + 1;
@@ -291,25 +258,6 @@ discoverParallelManifestRecoveryEvidence(
               ? declaredBytes
               : calculatedBytes;
 
-          if (packedBytes > 0) {
-            // Recover the logical job even if its staging file is missing, but
-            // do not advertise packed extents as present in startup inventory.
-            final staged = File(
-              p.join(ownedPartsDirectory, '.packed-$packedId.part'),
-            );
-            if (await FileSystemEntity.type(
-                      ownedPartsDirectory,
-                      followLinks: false,
-                    ) ==
-                    FileSystemEntityType.directory &&
-                await FileSystemEntity.type(staged.path, followLinks: false) ==
-                    FileSystemEntityType.file) {
-              final bytes = await staged.length();
-              if (bytes >= packedHighWater && bytes <= expectedBytes) {
-                durableBytes += packedBytes;
-              }
-            }
-          }
           final stat = await localStat(entity);
           final evidence = ParallelManifestRecoveryEvidence(
             manifestFile: File(canonicalPath),
@@ -516,8 +464,6 @@ class PersistentParallelDownload {
     this.onAssemblyFailure,
     this.manifestFileResolver,
     this.promoteFile,
-    this.incrementalSingleFile = false,
-    this.verifyPackedPartSource,
     this.assemblyStorageReserveBytes = kParallelAssemblyStorageReserveBytes,
   });
 
@@ -573,17 +519,6 @@ class PersistentParallelDownload {
   final void Function(ParallelAssemblyFailure failure)? onAssemblyFailure;
   final int assemblyStorageReserveBytes;
   final ParallelManifestFileResolver? manifestFileResolver;
-
-  /// Selects the incremental staging format for newly created jobs only.
-  final bool incrementalSingleFile;
-  final Future<({bool matches, String? validator})> Function(
-    DownloadTask task,
-    File file,
-    int bytes,
-    int resourceSize,
-    int fileOffset,
-  )?
-  verifyPackedPartSource;
   final Future<bool> Function(File source, File target, int expectedBytes)?
   promoteFile;
   final Set<String> _unresolvedCheckpointIds = <String>{};
@@ -890,65 +825,38 @@ class PersistentParallelDownload {
           if (session.sourceReplacementEpoch != replacementEpoch) return null;
           File? localFile;
           var localBytes = 0;
-          if (part.packedInSingleFile) {
-            if (!await _validPackedFile(session)) return null;
-            localFile = await _packedFile(session);
-            localBytes = part.size;
-          } else {
-            try {
-              final saved = await canonicalizePartialDownloadFile(
-                destinationPath: await part.task.filePath(),
-              );
-              if (saved != null) {
-                localFile = saved.file;
-                localBytes = saved.bytes;
-              } else {
-                final candidate = File(await part.task.filePath());
-                if (await candidate.exists()) {
-                  localFile = candidate;
-                  localBytes = await candidate.length();
-                }
+          try {
+            final saved = await canonicalizePartialDownloadFile(
+              destinationPath: await part.task.filePath(),
+            );
+            if (saved != null) {
+              localFile = saved.file;
+              localBytes = saved.bytes;
+            } else {
+              final candidate = File(await part.task.filePath());
+              if (await candidate.exists()) {
+                localFile = candidate;
+                localBytes = await candidate.length();
               }
-            } catch (_) {}
-          }
+            }
+          } catch (_) {}
 
           if (session.sourceReplacementEpoch != replacementEpoch) return null;
           if (part.complete && localBytes != part.size) return null;
           if (localFile == null || localBytes <= 0) continue;
-          final packedVerifier = verifyPackedPartSource;
-          if (part.packedInSingleFile
-              ? packedVerifier == null
-              : verifier == null) {
-            return null;
-          }
+          if (verifier == null) return null;
 
           final probeHeaders = Map<String, String>.from(headers)
             ..removeWhere(
-              (key, _) {
-                final lower = key.toLowerCase();
-                return lower == 'range' || lower == 'if-range' ||
-                    lower == 'accept-encoding';
-              },
+              (key, _) =>
+                  key.toLowerCase() == 'range' || key.toLowerCase() == 'if-range',
             );
           probeHeaders['Range'] = 'bytes=${part.from}-${part.to}';
           probeHeaders['Accept-Encoding'] = 'identity';
           final probeTask = part.task.copyWith(url: url, headers: probeHeaders);
           final ({bool matches, String? validator}) probe;
           try {
-            probe = part.packedInSingleFile
-                ? await packedVerifier!(
-                    probeTask,
-                    localFile,
-                    localBytes,
-                    session.size,
-                    part.from,
-                  )
-                : await verifier!(
-                    probeTask,
-                    localFile,
-                    localBytes,
-                    session.size,
-                  );
+            probe = await verifier(probeTask, localFile, localBytes, session.size);
           } on DownloadSourceVerificationException {
             return null;
           }
@@ -974,11 +882,8 @@ class PersistentParallelDownload {
         for (final part in session.parts) {
           final childHeaders = Map<String, String>.from(headers)
             ..removeWhere(
-              (key, _) {
-                final lower = key.toLowerCase();
-                return lower == 'range' || lower == 'if-range' ||
-                    lower == 'accept-encoding';
-              },
+              (key, _) =>
+                  key.toLowerCase() == 'range' || key.toLowerCase() == 'if-range',
             );
           childHeaders['Range'] = 'bytes=${part.from}-${part.to}';
           childHeaders['Accept-Encoding'] = 'identity';
@@ -1332,13 +1237,6 @@ class PersistentParallelDownload {
               !p.equals(await restoredParent.filePath(), await task.filePath()))
             continue;
         }
-        final rawSingleFileId = json['singleFileId'];
-        if (rawSingleFileId != null &&
-            (schemaVersion < 8 ||
-                rawSingleFileId is! String ||
-                !_packedRangeIdPattern.hasMatch(rawSingleFileId))) {
-          continue;
-        }
         final savedGeneration = (json['generation'] as num?)?.toInt() ?? 0;
         final checkpointSequence =
             (json['checkpointSequence'] as num?)?.toInt() ?? 0;
@@ -1357,13 +1255,7 @@ class PersistentParallelDownload {
             )
             .toList(growable: false);
         if (parts.length > kDownloadLegacyWorkUnitsMax ||
-            parts.any(
-              (part) =>
-                  part.from < 0 ||
-                  part.to < part.from ||
-                  (part.packedInSingleFile &&
-                      (!part.complete || rawSingleFileId == null)),
-            ) ||
+            parts.any((part) => part.from < 0 || part.to < part.from) ||
             !_validRestoredLayout(parts, declaredTotalBytes) ||
             !await _validRestoredOwnership(task, parts)) {
           continue;
@@ -1391,7 +1283,6 @@ class PersistentParallelDownload {
                 manifest,
                 parts,
                 generation: savedGeneration,
-                singleFileId: rawSingleFileId as String?,
                 resourceValidator: savedValidator.isEmpty
                     ? null
                     : savedValidator,
@@ -1411,20 +1302,6 @@ class PersistentParallelDownload {
           );
           if (session.readyToPublish == null) continue;
           session.publicationOwnershipKnown = false;
-        }
-        final stage = await _packedFile(session);
-        if (stage != null &&
-            await Future.wait(parts.map((part) => part.task.filePath())).then(
-              (paths) => paths.any((path) => p.equals(path, stage.path)),
-            )) {
-          continue;
-        }
-        if (session.readyToPublish == null &&
-            session.parts.any((part) => part.packedInSingleFile) &&
-            !await _validPackedFile(session)) {
-          // A sparse file length is not coverage; losing the file invalidates
-          // every extent. Do not silently replace the checkpoint.
-          continue;
         }
         _applyPinnedValidatorToPendingParts(session);
         _register(session);
@@ -1610,10 +1487,7 @@ class PersistentParallelDownload {
         final from = totalBytes * index ~/ count;
         final to = totalBytes * (index + 1) ~/ count - 1;
         final headers = Map<String, String>.from(task.headers)
-          ..removeWhere((key, _) {
-            final lower = key.toLowerCase();
-            return lower == 'range' || lower == 'accept-encoding';
-          });
+          ..removeWhere((key, _) => key.toLowerCase() == 'range');
         headers['Range'] = 'bytes=$from-$to';
         headers['Accept-Encoding'] = 'identity';
         parts.add(
@@ -1636,12 +1510,7 @@ class PersistentParallelDownload {
           ),
         );
       }
-      final session = _ParallelSession(
-        task,
-        await _manifest(task),
-        parts,
-        singleFileId: incrementalSingleFile ? _newPackedRangeId() : null,
-      );
+      final session = _ParallelSession(task, await _manifest(task), parts);
       await _persist(session);
       _register(session);
     }
@@ -1728,7 +1597,6 @@ class PersistentParallelDownload {
         await _restoreNativeOwnership(session);
         for (final part in session.parts) {
           part.speed = 0;
-          if (part.packedInSingleFile) continue;
 
           // iOS can leave a completed range reported as live/running if the
           // final native callback is lost. Exact on-disk bytes are stronger
@@ -2958,7 +2826,6 @@ class PersistentParallelDownload {
     part.credibleProgress = 1;
     session.setDurableBytes(part, part.size);
     await saveRecord(TaskRecord(part.task, TaskStatus.complete, 1, part.size));
-    await _tryPackSettledRange(session, part, file);
     onPartProgress(session.task.taskId, part.task.taskId, 1);
     return true;
   }
@@ -3932,7 +3799,6 @@ class PersistentParallelDownload {
             await saveRecord(
               TaskRecord(part.task, TaskStatus.complete, 1, part.size),
             );
-            await _tryPackSettledRange(session, part, file);
             onPartProgress(session.task.taskId, part.task.taskId, 1);
 
             final allComplete = session.parts.every((child) => child.complete);
@@ -4619,7 +4485,8 @@ class PersistentParallelDownload {
       await _clearOwnedPromotion(session, removeReservation: true);
       for (final part in session.parts) {
         _children.remove(part.task.taskId);
-        await _deleteSettledPackagePart(session, part);
+        final file = File(await part.task.filePath());
+        if (await file.exists()) await file.delete();
       }
       await _cleanupCheckpointDirectories(session);
       final staging = File('${await task.filePath()}.assembling');
@@ -4629,31 +4496,7 @@ class PersistentParallelDownload {
     _schedulePumpAll();
   }
 
-  Future<void> _deleteSettledPackagePart(
-    _ParallelSession session,
-    _DownloadPart part,
-  ) async {
-    final path = await part.task.filePath();
-    final directory = await _partsDirectory(session.task);
-    if (!p.equals(p.dirname(path), directory.path) ||
-        await FileSystemEntity.type(directory.path, followLinks: false) !=
-            FileSystemEntityType.directory ||
-        await FileSystemEntity.type(path, followLinks: false) !=
-            FileSystemEntityType.file) {
-      return;
-    }
-    await File(path).delete();
-  }
-
   Future<void> _cleanupCheckpointDirectories(_ParallelSession session) async {
-    final stage = await _packedFile(session);
-    if (stage != null &&
-        await FileSystemEntity.type(stage.parent.path, followLinks: false) ==
-            FileSystemEntityType.directory &&
-        await FileSystemEntity.type(stage.path, followLinks: false) ==
-            FileSystemEntityType.file) {
-      await stage.delete();
-    }
     for (final file in <File>[
       session.manifest,
       File('${session.manifest.path}.tmp'),
@@ -4749,7 +4592,6 @@ class PersistentParallelDownload {
       'checkpointSequence': session.checkpointSequence,
       'expectedBytes': session.size,
       'totalBytes': session.size,
-      if (session.singleFileId != null) 'singleFileId': session.singleFileId,
       'resourceValidator': session.resourceValidator,
       'resourceValidatorQualified': session.resourceValidatorQualified,
       'sourceRefreshPending': session.sourceRefreshPending,
@@ -4802,10 +4644,7 @@ class PersistentParallelDownload {
         return null;
       }
       final sourcePath = payload['sourcePath'] as String;
-      if (p.equals(sourcePath, '${target.path}.assembling') ||
-          p.equals(sourcePath, (await _packedFile(session))?.path ?? '')) {
-        return sourcePath;
-      }
+      if (p.equals(sourcePath, '${target.path}.assembling')) return sourcePath;
       for (final part in session.parts) {
         if (p.equals(sourcePath, await part.task.filePath())) return sourcePath;
       }
@@ -4834,8 +4673,7 @@ class PersistentParallelDownload {
     _ParallelSession session,
     File target,
   ) async {
-    if (session.singleFileId != null ||
-        session.parts.any((part) => !part.complete || part.launched)) {
+    if (session.parts.any((part) => !part.complete || part.launched)) {
       return false;
     }
     if (session.size >= _parallelAssemblyWorkerThresholdBytes) {
@@ -5014,7 +4852,6 @@ class PersistentParallelDownload {
     _releaseActiveConnection(part.task.taskId);
     part.launched = false;
     part.complete = false;
-    part.packedInSingleFile = false;
     part.progress = 0;
     part.credibleProgress = 0;
     session.setDurableBytes(part, 0);
@@ -5183,7 +5020,8 @@ class PersistentParallelDownload {
 
     for (final part in session.parts) {
       _children.remove(part.task.taskId);
-      await _deleteSettledPackagePart(session, part);
+      final file = File(await part.task.filePath());
+      if (await file.exists()) await file.delete();
     }
     await _cleanupCheckpointDirectories(session);
     _sessions.remove(session.task.taskId);
@@ -5290,10 +5128,7 @@ class PersistentParallelDownload {
     final normalized = p.normalize(path);
     if (!p.isAbsolute(path)) return false;
     final target = await session.task.filePath();
-    if (p.equals(normalized, '$target.assembling') ||
-        p.equals(normalized, (await _packedFile(session))?.path ?? '')) {
-      return true;
-    }
+    if (p.equals(normalized, '$target.assembling')) return true;
     for (final part in session.parts) {
       if (p.equals(normalized, await part.task.filePath())) return true;
     }
@@ -5508,150 +5343,6 @@ class PersistentParallelDownload {
     return true;
   }
 
-  Future<File?> _packedFile(_ParallelSession session) async {
-    final id = session.singleFileId;
-    if (id == null) return null;
-    final directory = await _partsDirectory(session.task);
-    return File(p.join(directory.path, '.packed-$id.part'));
-  }
-
-  Future<bool> _validPackedFile(_ParallelSession session) async {
-    final stage = await _packedFile(session);
-    return stage != null &&
-        await FileSystemEntity.type(stage.parent.path, followLinks: false) ==
-            FileSystemEntityType.directory &&
-        await FileSystemEntity.type(stage.path, followLinks: false) ==
-            FileSystemEntityType.file &&
-        await _coversPackedExtents(session, stage);
-  }
-
-  Future<bool> _coversPackedExtents(
-    _ParallelSession session,
-    File stage,
-  ) async {
-    final length = await stage.length();
-    return length <= session.size &&
-        session.parts.every(
-          (part) => !part.packedInSingleFile || part.to < length,
-        );
-  }
-
-  // Invoked only inside the parent session's serialized state transitions.
-  // Package workers keep their own temp files: this stage is never exposed
-  // as a DownloadTask destination.
-  Future<bool> _tryPackSettledRange(
-    _ParallelSession session,
-    _DownloadPart part,
-    File file,
-  ) async {
-    if (session.singleFileId == null || part.packedInSingleFile) return true;
-    if (!part.complete || part.launched || session.deleted || _disposed) {
-      return false;
-    }
-    final stage = (await _packedFile(session))!;
-    ParallelSingleFileWriter? writer;
-    try {
-      final directoryType = await FileSystemEntity.type(
-        stage.parent.path,
-        followLinks: false,
-      );
-      if (directoryType != FileSystemEntityType.directory) return false;
-      final stageType = await FileSystemEntity.type(
-        stage.path,
-        followLinks: false,
-      );
-      if (stageType != FileSystemEntityType.notFound &&
-          stageType != FileSystemEntityType.file)
-        return false;
-      final committed = session.parts
-          .where((child) => child.packedInSingleFile)
-          .toList();
-      if (stageType == FileSystemEntityType.file) {
-        if (!await _coversPackedExtents(session, stage)) return false;
-      } else if (committed.isNotEmpty) {
-        return false;
-      }
-      // The first allocation can be interrupted. A validated package range
-      // remains authoritative until the first manifest commit succeeds.
-      writer = await ParallelSingleFileWriter.open(
-        file: stage,
-        totalBytes: session.size,
-        resume: stageType == FileSystemEntityType.file,
-        committedRanges: committed.map(
-          (child) => (offset: child.from, length: child.size),
-        ),
-      );
-      await writer.copySettledPart(
-        part: file,
-        offset: part.from,
-        length: part.size,
-        canWrite: () => !session.deleted && !_disposed && !part.launched,
-        commit: () async {
-          part.packedInSingleFile = true;
-          try {
-            await _persist(session);
-          } catch (_) {
-            part.packedInSingleFile = false;
-            rethrow;
-          }
-        },
-      );
-      // Shared bytes and manifest are now authoritative. A failed unlink is
-      // harmless and remains eligible for normal job cleanup.
-      try {
-        if (await FileSystemEntity.type(file.path, followLinks: false) ==
-            FileSystemEntityType.file) {
-          await file.delete();
-        }
-      } on FileSystemException {
-        // Leave the original intact if it cannot be removed.
-      }
-      return true;
-    } catch (error) {
-      _recordDiagnostic('parallel.singleFileDeferred', {
-        'taskId': session.task.taskId,
-        'childTaskId': part.task.taskId,
-        'storageFull':
-            error is FileSystemException && _isInsufficientStorageError(error),
-      });
-      return false; // The original validated range is still recoverable.
-    } finally {
-      try {
-        await writer?.close();
-      } on FileSystemException {
-        // Every acknowledged extent was explicitly flushed before persistence.
-      }
-    }
-  }
-
-  Future<void> _assemblePacked(_ParallelSession session, File target) async {
-    for (final part in session.parts) {
-      if (part.packedInSingleFile) continue;
-      final saved = await canonicalizePartialDownloadFile(
-        destinationPath: await part.task.filePath(),
-      );
-      final file = saved?.file ?? File(await part.task.filePath());
-      if (!await _tryPackSettledRange(session, part, file)) {
-        await _pause(session);
-        return;
-      }
-    }
-    if (session.parts.any(
-          (part) => !part.packedInSingleFile || part.launched,
-        ) ||
-        !await _validPackedFile(session)) {
-      await _pause(session);
-      return;
-    }
-    final stage = (await _packedFile(session))!;
-    if (!await _promoteCompletedFile(session, stage, target)) return;
-    await _finishCompleteSession(session);
-    _recordDiagnostic('assembly.singleFileComplete', {
-      'taskId': session.task.taskId,
-      'totalBytes': session.size,
-    });
-  }
-
   Future<void> _assemble(_ParallelSession session) async {
     if (session.readyToPublish != null) {
       await _recoverReadyPublication(session);
@@ -5668,11 +5359,6 @@ class PersistentParallelDownload {
         FileSystemEntityType.notFound) {
       if (await _adoptCompletedTarget(session)) return;
       await _pause(session);
-      return;
-    }
-
-    if (session.singleFileId != null) {
-      await _assemblePacked(session, target);
       return;
     }
 
@@ -5862,7 +5548,6 @@ class _ParallelSession {
     this.manifest,
     this.parts, {
     this.generation = 0,
-    this.singleFileId,
     this.resourceValidator,
     this.resourceValidatorQualified = true,
   }) : partsByTaskId = <String, _DownloadPart>{
@@ -5872,7 +5557,6 @@ class _ParallelSession {
 
   ParallelDownloadTask task;
   final File manifest;
-  final String? singleFileId;
   final List<_DownloadPart> parts;
   final Map<String, _DownloadPart> partsByTaskId;
   bool active = false;
@@ -6032,7 +5716,6 @@ class _DownloadPart {
     this.to, {
     this.progress = 0,
     this.complete = false,
-    this.packedInSingleFile = false,
     this.attemptGeneration = 0,
     this.sourceValidationRequired = false,
     double? credibleProgress,
@@ -6089,7 +5772,6 @@ class _DownloadPart {
   int get durableBytes => _durableBytes;
 
   bool complete;
-  bool packedInSingleFile;
   int attemptGeneration;
   bool sourceValidationRequired;
   bool launched = false;
@@ -6137,7 +5819,6 @@ class _DownloadPart {
       json['to'] as int,
       progress: complete ? 1 : rawProgress,
       complete: complete,
-      packedInSingleFile: json['packedInSingleFile'] == true,
       attemptGeneration: (json['attemptGeneration'] as num?)?.toInt() ?? 0,
       sourceValidationRequired: json['sourceValidationRequired'] == true,
       pendingRetryMetadataGeneration: pendingGeneration as int?,
@@ -6165,7 +5846,6 @@ class _DownloadPart {
     'credibleProgress': credibleProgress,
     'durableBytes': durableBytes,
     'complete': complete,
-    if (packedInSingleFile) 'packedInSingleFile': true,
     'attemptGeneration': attemptGeneration,
     'sourceValidationRequired': sourceValidationRequired,
     'recoveryAttempts': recoveryAttempts,

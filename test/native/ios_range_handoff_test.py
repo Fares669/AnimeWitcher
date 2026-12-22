@@ -1,8 +1,8 @@
 """Execute production range queue transactions with deterministic platform fakes.
 
 This is a portable Swift behavior test, not an iOS framework/build substitute.
-Only UIKit, storage, session inventory and package dispatch are faked; the
-claim, snapshot, expiry, selection and package admission are extracted verbatim
+Only UIKit, storage, task enumeration and URLSession execution are faked; the
+claim, snapshot, expiry, selection and resume transactions are extracted verbatim
 from production so concurrency regressions exercise the actual implementation.
 """
 from pathlib import Path
@@ -41,10 +41,8 @@ TYPES = "\n".join(declaration("  struct " + name + ":") for name in (
 FUNCTIONS = "\n".join(function(name) for name in (
     "persist", "nowMillis", "nowMicros", "rangeParentId", "rangeIdentity", "isImmutableRangeWaiter",
     "parentMayRefillLocked", "requeueExpiredMultipartClaimsLocked",
-    "releaseMultipartClaim", "commitMultipartClaimBeforeEnqueue",
-    "finishMultipartPackageDispatch", "afterMultipartPackageDispatches",
-    "packageAllowsForegroundRangeClaim",
-    "claimRangeForDartAfterLegacyInventory", "claimRangeForDart", "withdrawRangeParent", "settleMultipartClaim", "recordCompletedRange",
+    "releaseMultipartClaim", "canDispatchLegacyTask", "commitMultipartClaimBeforeResume",
+    "claimRangeForDart", "withdrawRangeParent", "settleMultipartClaim", "recordCompletedRange",
     "retainingPendingRangeCompletions", "rememberDownloadSession",
     "promoteMultipartIfPossible", "promoteMultipartPlan",
     "finishMultipartPromotionPass", "scanMultipartPlan", "startMultipartChild",
@@ -53,13 +51,6 @@ FUNCTIONS = "\n".join(function(name) for name in (
     "stringFromTaskJson", "taskJSON"))
 # rangeIdentity has a waiter and URLSessionTask overload, both used by production.
 FUNCTIONS += "\n" + declaration("  fileprivate static func rangeIdentity(for task:")
-# Compile the package-present branches against a controlled package fake.
-FUNCTIONS = re.sub(
-    r"(?ms)^ *#if canImport\(background_downloader\)\n(.*?)^ *#else\n.*?^ *#endif\n",
-    r"\1", FUNCTIONS,
-)
-assert "await AnimeWitcherDownloadSessions.enqueueImmutableRange(" in FUNCTIONS
-assert "AnimeWitcherDownloadSessions.permitsForegroundRangeClaim(" in FUNCTIONS
 
 FAKES = r'''
 #if canImport(FoundationNetworking)
@@ -68,86 +59,23 @@ import FoundationNetworking
 
 final class URLSessionTask: @unchecked Sendable {
   enum State { case running, suspended, canceling, completed }
+  static let highPriority: Float = 0.75
   var taskDescription: String?
   var state = State.suspended
-  var packageTaskJSON: String?
+  var priority: Float = 0
+  var resumes = 0
+  func resume() { resumes += 1; state = .running }
 }
 typealias URLSessionDownloadTask = URLSessionTask
 final class URLSession: @unchecked Sendable {
-  private let lock = NSLock()
-  private var inventory: [URLSessionTask] = []
-  private var pendingQueries: [([URLSessionTask]) -> Void] = []
-  var tasks: [URLSessionTask] {
-    get { lock.withLock { inventory } }
-    set { lock.withLock { inventory = newValue } }
-  }
-  var queries: [([URLSessionTask]) -> Void] { lock.withLock { pendingQueries } }
-  init() { AnimeWitcherDownloadSessions.select(self) }
-  func getAllTasks(completionHandler: @escaping ([URLSessionTask]) -> Void) {
-    lock.withLock { pendingQueries.append(completionHandler) }
-  }
-  func addPackageTask(taskJSON: String, id: String) {
-    let task = URLSessionTask()
-    task.taskDescription = "bd2:1:" + id
-    task.packageTaskJSON = taskJSON
-    task.state = .running
-    lock.withLock { inventory.append(task) }
+  var tasks: [URLSessionTask] = []
+  var queries: [([URLSessionTask]) -> Void] = []
+  func getAllTasks(completionHandler: @escaping ([URLSessionTask]) -> Void) { queries.append(completionHandler) }
+  func downloadTask(with request: URLRequest) -> URLSessionDownloadTask {
+    let task = URLSessionTask(); tasks.append(task); return task
   }
   func answer(_ snapshot: [URLSessionTask]? = nil) {
-    let query = lock.withLock { pendingQueries.removeFirst() }
-    query(snapshot ?? tasks)
-  }
-}
-enum AnimeWitcherDownloadSessions {
-  private static let lock = NSLock()
-  private static var selected: URLSession?
-  private static var calls: [String] = []
-  private static var rejects = false
-  private static var legacyIds: Set<String>? = []
-  private static var entered: DispatchSemaphore?
-  private static var released: DispatchSemaphore?
-  static var callIds: [String] { lock.withLock { calls } }
-
-  static func reset() {
-    lock.withLock {
-      selected = nil; calls = []; rejects = false; entered = nil; released = nil; legacyIds = []
-    }
-  }
-  static func select(_ session: URLSession) { lock.withLock { selected = session } }
-  static func setRejects() { lock.withLock { rejects = true } }
-  static func delay(entered: DispatchSemaphore, released: DispatchSemaphore) {
-    lock.withLock { self.entered = entered; self.released = released }
-  }
-
-  static func setLegacyIds(_ ids: Set<String>?) { lock.withLock { legacyIds = ids } }
-  static func legacyRangeWriterIds() async -> Set<String>? { lock.withLock { legacyIds } }
-  static func taskJSON(for task: URLSessionTask) -> String? { task.packageTaskJSON }
-  static func permitsForegroundRangeClaim(taskId: String) -> Bool {
-    let session = lock.withLock { selected }
-    return !(session?.tasks.contains {
-      $0.state != .completed && $0.taskDescription == "bd2:1:" + taskId
-    } ?? false)
-  }
-
-  static func enqueueImmutableRange(taskJSON: String, expectedTaskId: String) async -> Bool {
-    precondition(DownloadRangeIdentity.from(taskJson: taskJSON)?.taskId == expectedTaskId,
-                 "package handoff must keep the original immutable task JSON and exact ID")
-    let (session, rejects, entered, released) = lock.withLock {
-      calls.append(expectedTaskId)
-      return (selected, self.rejects, self.entered, self.released)
-    }
-    entered?.signal()
-    if let released {
-      await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-        DispatchQueue.global().async {
-          precondition(released.wait(timeout: .now() + 10) == .success)
-          continuation.resume()
-        }
-      }
-    }
-    guard !rejects, let session else { return false }
-    session.addPackageTask(taskJSON: taskJSON, id: expectedTaskId)
-    return true
+    let query = queries.removeFirst(); query(snapshot ?? tasks)
   }
 }
 enum DownloadUrlSessionHook {
@@ -183,8 +111,7 @@ STATE = r'''
   private static var multipartPromotionParents = Set<String>()
   private static var multipartPromotionPendingParents = Set<String>()
   private static var multipartPromotionCompletions: [String: [() -> Void]] = [:]
-  private static var multipartPackageDispatches: [String: [String: String]] = [:]
-  private static var multipartPackageDrainWaiters: [String: [() -> Void]] = [:]
+  private static var nativeMultipartTasksByClaimId: [String: URLSessionTask] = [:]
   private static func isAppInForeground() -> Bool { foreground }
   private static func loadLocked() -> State { retainingPendingRangeCompletions(stored) }
   @discardableResult private static func saveLocked(_ state: State) -> Bool {
@@ -224,9 +151,7 @@ CHECKS = r'''
     foreground = false
     DownloadNativeRetryMetadata.removeParent(parent)
     pendingRangeCompletions = [:]; saveSucceeds = true
-    precondition(multipartPackageDispatches.isEmpty && multipartPackageDrainWaiters.isEmpty,
-                 "every fixture must settle its package admissions before reset")
-    AnimeWitcherDownloadSessions.reset()
+    nativeMultipartTasksByClaimId = [:]
     multipartPromotionParents = []; multipartPromotionPendingParents = []; multipartPromotionCompletions = [:]
     DownloadUrlSessionHook.observations = [:]
     stored = State(maxConcurrent: width, transferringTaskIds: [parent], pausedTaskIds: [], waiters: [],
@@ -241,46 +166,8 @@ CHECKS = r'''
     ["snapshotVersion": stored.snapshotVersion + 1, "snapshotCreatedAtMicros": nowMicros(), "maxConcurrent": 2,
       "transferringTaskIds": paused ? [] : [parent], "pausedTaskIds": paused ? [parent] : [], "multipartPlans": plans]
   }
-  static func wait(_ done: DispatchSemaphore) {
-    precondition(done.wait(timeout: .now() + 10) == .success, "native test callback timed out")
-  }
-  static func claimWithLegacyInventory(_ waiter: Waiter) -> Bool {
-    let result = DispatchSemaphore(value: 0)
-    var granted = false
-    claimRangeForDartAfterLegacyInventory(from: [
-      "taskId": waiter.taskId, "parentTaskId": parent, "attemptGeneration": waiter.generation!
-    ]) { value in granted = value; result.signal() }
-    wait(result)
-    return granted
-  }
-  static func startAndSettle(_ waiter: Waiter, on session: URLSession) {
-    AnimeWitcherDownloadSessions.select(session)
-    let done = DispatchSemaphore(value: 0)
-    startMultipartChild(waiter) { done.signal() }
-    wait(done)
-  }
-  static func promoteAndSettle(on session: URLSession) {
-    let done = DispatchSemaphore(value: 0)
-    promoteMultipartIfPossible(on: session) { done.signal() }
-    session.answer()
-    wait(done)
-  }
-  static func awaitSecondInventory(_ session: URLSession) {
-    let deadline = DispatchTime.now().uptimeNanoseconds + 5_000_000_000
-    while session.queries.isEmpty && DispatchTime.now().uptimeNanoseconds < deadline {
-      Thread.sleep(forTimeInterval: 0.001)
-    }
-    precondition(session.queries.count == 1, "overlapping completion must coalesce into one scan")
-  }
   static func runChecks() {
     let first = waiter(0), second = waiter(1), third = waiter(2)
-    reset([first])
-    AnimeWitcherDownloadSessions.setLegacyIds(nil)
-    precondition(!claimWithLegacyInventory(first), "uncertain legacy ownership must fail closed")
-    AnimeWitcherDownloadSessions.setLegacyIds([first.taskId])
-    precondition(!claimWithLegacyInventory(first), "a surviving legacy execution blocks a replacement")
-    AnimeWitcherDownloadSessions.setLegacyIds([second.taskId])
-    precondition(claimWithLegacyInventory(first), "a different old writer does not own this range")
     reset([first], claims: [claim(first)])
     let failedIdentity = rangeIdentity(for: first)!
     DownloadNativeRetryMetadata.record(identity: failedIdentity, httpStatus: 429, headers: ["Retry-After": "120"])
@@ -293,15 +180,13 @@ CHECKS = r'''
     precondition(stored.multipartPlans[0].waiters.isEmpty, "in-flight Dart snapshot cannot republish its revoked offer")
     precondition(stored.dartRangeGenerations[first.taskId] == 1)
     let revokedSession = URLSession()
-    startAndSettle(first, on: revokedSession)
+    startMultipartChild(first, on: revokedSession)
     precondition(revokedSession.tasks.isEmpty, "revoked async launch creates no task or cancellation status")
 
     reset([second], claims: [claim(first)])
     let native = URLSession()
-    startAndSettle(first, on: native)
-    precondition(native.tasks.count == 1 && native.tasks[0].state == .running)
-    precondition(AnimeWitcherDownloadSessions.callIds == [first.taskId],
-                 "the package is the sole admission authority")
+    startMultipartChild(first, on: native)
+    precondition(native.tasks.count == 1 && native.tasks[0].resumes == 1)
     precondition(stored.multipartClaims[0].launchCommitted)
     precondition(!dart(first, observed: nowMillis() + 1000), "live native execution beats even a stale absent result")
     var state = stored
@@ -330,45 +215,7 @@ CHECKS = r'''
 
     reset([], claims: [claim(first, committed: true, committedAt: 2000)])
     precondition(!dart(first, observed: 1999), "absence observed before commit is stale")
-    precondition(!dart(first, observed: 2000), "same-millisecond inventory is not newer evidence")
-    precondition(dart(first, observed: 2001), "cold-launch orphan is released by supported package absence evidence")
-
-    reset([second], claims: [claim(first)])
-    let pending = URLSession()
-    let entered = DispatchSemaphore(value: 0), released = DispatchSemaphore(value: 0)
-    let admitted = DispatchSemaphore(value: 0), drained = DispatchSemaphore(value: 0)
-    AnimeWitcherDownloadSessions.delay(entered: entered, released: released)
-    startMultipartChild(first) { admitted.signal() }
-    wait(entered)
-    precondition(!dart(first, observed: nowMillis() + 1000),
-                 "stale package absence cannot grant a second writer while enqueue awaits")
-    precondition(withdrawRangeParent(from: ["parentTaskId": parent]))
-    afterMultipartPackageDispatches(for: parent) { drained.signal() }
-    precondition(drained.wait(timeout: .now()) == .timedOut && pending.tasks.isEmpty,
-                 "pause/cancel cannot inventory package tasks before pending admission settles")
-    let legacy = URLSessionTask(); legacy.taskDescription = first.taskDescription
-    settleMultipartClaim(task: legacy, identity: rangeIdentity(for: legacy)!)
-    precondition(stored.multipartClaims.count == 1,
-                 "legacy callback cannot settle a still-pending package writer")
-    released.signal()
-    wait(admitted); wait(drained)
-    precondition(pending.tasks.count == 1 && stored.multipartPlans.isEmpty,
-                 "withdrawal drains its existing writer but never starts another one")
-    precondition(!dart(first, observed: nowMillis() + 1000),
-                 "an active package row rejects a foreground takeover even after withdrawal")
-
-    reset([], claims: [claim(first)])
-    let rejected = URLSession()
-    AnimeWitcherDownloadSessions.setRejects()
-    startAndSettle(first, on: rejected)
-    precondition(AnimeWitcherDownloadSessions.callIds == [first.taskId] && rejected.tasks.isEmpty)
-    precondition(stored.multipartClaims.isEmpty && stored.completedRangeGenerations.isEmpty,
-                 "negative package ACK does not prove a successful write")
-    _ = persist(from: snapshot(plans: plans([first])))
-    precondition(stored.multipartPlans[0].waiters.isEmpty,
-                 "a negative ACK cannot reoffer the same attempt to native")
-    precondition(dart(first, observed: nowMillis() + 1000),
-                 "Dart may retry only after fresh package reconciliation")
+    precondition(dart(first, observed: 2000), "cold-launch orphan is released by supported package absence evidence")
 
     reset([second], claims: [claim(first)])
     _ = persist(from: snapshot(plans: [], paused: true))
@@ -378,16 +225,14 @@ CHECKS = r'''
     requeueExpiredMultipartClaimsLocked(&cleared)
     precondition(cleared.multipartPlans.isEmpty, "expiration/release cannot resurrect a withdrawn parent")
     let pausedSession = URLSession()
-    startAndSettle(first, on: pausedSession)
+    startMultipartChild(first, on: pausedSession)
     precondition(pausedSession.tasks.isEmpty, "pause wins over pending async commit")
 
     reset([second], claims: [claim(first)])
     let withdrawSession = URLSession()
-    let withdrew = DispatchSemaphore(value: 0)
-    promoteMultipartIfPossible(on: withdrawSession) { withdrew.signal() }
+    promoteMultipartIfPossible(on: withdrawSession)
     precondition(withdrawRangeParent(from: ["parentTaskId": parent]))
     withdrawSession.answer()
-    wait(withdrew)
     precondition(stored.multipartPlans.isEmpty && stored.multipartClaims.isEmpty && withdrawSession.tasks.isEmpty,
                  "withdrawal before async enumeration wins prevents new pause/cancel launches")
     releaseMultipartClaim(first, requeue: true)
@@ -415,7 +260,7 @@ CHECKS = r'''
     _ = persist(from: snapshot(plans: plans([first, second])))
     precondition(stored.multipartPlans[0].waiters == [second], "stale snapshot cannot reoffer successful range")
     let afterSuccess = URLSession()
-    promoteAndSettle(on: afterSuccess)
+    promoteMultipartIfPossible(on: afterSuccess); afterSuccess.answer()
     precondition(afterSuccess.tasks.count == 1 && rangeIdentity(for: afterSuccess.tasks[0])?.taskId == second.taskId,
                  "completion frees a slot for the next range, never its completed bytes")
     stored = try! JSONDecoder().decode(State.self, from: JSONEncoder().encode(stored))
@@ -429,7 +274,7 @@ CHECKS = r'''
 
     reset([], claims: [claim(first)])
     let completedNative = URLSession()
-    startAndSettle(first, on: completedNative)
+    startMultipartChild(first, on: completedNative)
     let nativeFinished = completedNative.tasks[0]
     recordCompletedRange(identity: rangeIdentity(for: nativeFinished), succeeded: true)
     precondition(stored.multipartClaims.count == 1, "file receipt must retain committed ownership until didComplete settles")
@@ -456,14 +301,14 @@ CHECKS = r'''
                    "unknown/failed plugin receipt cannot fence a retryable range")
     }
     let failedReceipt = URLSession()
-    promoteAndSettle(on: failedReceipt)
+    promoteMultipartIfPossible(on: failedReceipt); failedReceipt.answer()
     precondition(failedReceipt.tasks.count == 1, "failed receipts remain retryable")
 
     // Even an already selected waiter must recheck a success that won the lock.
     reset([], claims: [claim(first)])
     recordCompletedRange(identity: rangeIdentity(for: finished), succeeded: true)
     let selectedBeforeCompletion = URLSession()
-    startAndSettle(first, on: selectedBeforeCompletion)
+    startMultipartChild(first, on: selectedBeforeCompletion)
     precondition(selectedBeforeCompletion.tasks.isEmpty && stored.multipartClaims.isEmpty)
 
     // Keep an unsaved success authoritative until encryption/storage recovers.
@@ -472,7 +317,7 @@ CHECKS = r'''
     recordCompletedRange(identity: rangeIdentity(for: finished), succeeded: true)
     precondition(pendingRangeCompletions[first.taskId] == 1 && stored.completedRangeGenerations.isEmpty)
     let duringWriteFailure = URLSession()
-    startAndSettle(first, on: duringWriteFailure)
+    startMultipartChild(first, on: duringWriteFailure)
     precondition(duringWriteFailure.tasks.isEmpty, "failed fence persistence must not create a duplicate")
     saveSucceeds = true
     _ = persist(from: snapshot(plans: plans([first])))
@@ -510,7 +355,7 @@ CHECKS = r'''
         if side == 0 {
           let granted = dart(first)
           resultLock.lock(); dartWon = granted; resultLock.unlock()
-        } else { startAndSettle(first, on: raced) }
+        } else { startMultipartChild(first, on: raced) }
       }
       precondition((dartWon && raced.tasks.isEmpty) || (!dartWon && raced.tasks.count == 1),
                    "atomic handshake selects exactly one execution owner")
@@ -547,31 +392,28 @@ CHECKS = r'''
     promoteMultipartIfPossible(on: overlap) { settled.signal() }
     precondition(overlap.queries.count == 1, "overlapping completion coalesces enumeration")
     overlap.answer([finishing])
-    awaitSecondInventory(overlap)
-    precondition(overlap.tasks.count == 2, "settled successful execution offers the next range through the package")
+    precondition(overlap.tasks.count == 2, "settled successful execution refills the next range even while its state still says running")
     precondition(overlap.queries.count == 1, "a completion during enumeration schedules a rescan")
     precondition(settled.wait(timeout: .now()) == .timedOut, "finish-events completion barrier stays pending through the rescan")
     overlap.answer()
-    wait(settled)
-    wait(settled)
-    precondition(overlap.queries.isEmpty && overlap.tasks.count == 2,
-                 "coalesced callers settle after package admission; rescans cannot duplicate")
+    precondition(overlap.queries.isEmpty && overlap.tasks.count == 2, "rescan respects committed slots and cannot duplicate")
+    precondition(settled.wait(timeout: .now() + 1) == .success)
+    precondition(settled.wait(timeout: .now() + 1) == .success, "all coalesced callers settle after resume commits")
 
     reset([first, second, third], width: 2)
     let cap = URLSession()
     let running = URLSessionTask(); running.taskDescription = first.taskDescription; running.state = .running
     cap.tasks = [running]
-    promoteAndSettle(on: cap)
+    promoteMultipartIfPossible(on: cap)
+    cap.answer()
     precondition(cap.tasks.count == 2, "native refill respects live child cap")
     precondition(stored.multipartPlans[0].waiters == [third])
 
     reset([first])
     let foregroundSession = URLSession()
-    let foregroundSettled = DispatchSemaphore(value: 0)
-    promoteMultipartIfPossible(on: foregroundSession) { foregroundSettled.signal() }
+    promoteMultipartIfPossible(on: foregroundSession)
     foreground = true
     foregroundSession.answer()
-    wait(foregroundSettled)
     precondition(foregroundSession.tasks.isEmpty && stored.multipartPlans[0].waiters == [first], "foreground transition leaves Dart's range intact")
 
     reset([])
@@ -623,19 +465,6 @@ CHECKS = r'''
     print("PASS: production range revocation, native ownership, generation/completion fencing, failed-write recovery, orphan recovery, pause, expiry, cap and coalescing")
   }
 '''
-
-# Production must never construct or resume its own URLSession task for a
-# V2 range. The fake above deliberately has no such transport entry points.
-package_start = function("startMultipartChild")
-assert "downloadTask(" not in package_start and ".resume(" not in package_start
-assert "downloadTask(" not in function("commitMultipartClaimBeforeEnqueue")
-app = (ROOT / "ios/Runner/AppDelegate.swift").read_text()
-withdraw_start = app.index('if call.method == "withdrawRangeParent"')
-withdraw = app[withdraw_start:app.index('if call.method == "claimRangeForDart"', withdraw_start)]
-assert withdraw.index("withdrawRangeParent(from:") < withdraw.index("afterMultipartPackageDispatches(")
-assert withdraw.index("afterMultipartPackageDispatches(") < withdraw.index("result(true)")
-claim_start = app.index('if call.method == "claimRangeForDart"')
-assert "claimRangeForDartAfterLegacyInventory(" in app[claim_start:claim_start + 550]
 
 # The UIKit-only handoff must acquire its bounded assertion before the original
 # plugin schedules UIApplication's completion, then refill after settlement.

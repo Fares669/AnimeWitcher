@@ -20,9 +20,7 @@ assert "CA92.1" in reasons["NSPrivacyAccessedAPICategoryUserDefaults"]
 assert "PrivacyInfo.xcprivacy in Resources" in (root / "ios/Runner.xcodeproj/project.pbxproj").read_text()
 queue = (root / "ios/Runner/DownloadNativeWaitingQueue.swift").read_text()
 manager = (root / "ios/Runner/DownloadContinuedProcessingManager.swift").read_text()
-encryption_start = queue.index("private enum DownloadNativeQueueEncryption")
-encryption_end = queue.index("\nenum DownloadNativeWaitingQueue {", encryption_start)
-encryption = queue[encryption_start:encryption_end]
+encryption = queue[queue.index("private enum DownloadNativeQueueEncryption"):queue.index("/// Full waiter payloads")]
 gate = manager[manager.index("private final class DownloadContinuedProcessingCompletion"):manager.index("/// Owns the **one**")]
 # An isolated service avoids touching real app secrets when run locally.
 service = "com.animewitcher.native-safety-test." + str(uuid.uuid4())
@@ -70,7 +68,7 @@ print("PASS: real queue encryption, nonce freshness, tamper rejection, concurren
 cleanup = '\nSecItemDelete([kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "' + service + '"] as CFDictionary)\n'
 with tempfile.TemporaryDirectory(prefix="ios-native-safety-") as directory:
     swift = Path(directory) / "main.swift"
-    swift.write_text("import Foundation\nimport CryptoKit\nimport Security\n" + "\n".join((encryption, gate, checks, cleanup)))
+    swift.write_text("import Foundation\nimport CryptoKit\nimport Security\n" + encryption + gate + checks + cleanup)
     executable = Path(directory) / "checks"
     subprocess.run(["swiftc", str(swift), "-o", str(executable)], check=True)
     subprocess.run([str(executable)], check=True)
