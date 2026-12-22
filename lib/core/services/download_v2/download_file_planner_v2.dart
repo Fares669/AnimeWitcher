@@ -71,10 +71,12 @@ Future<DownloadSourceMetadataV2?> probeDownloadSourceV2(
           true;
     } catch (_) {}
 
+    final rangeProbe = CancelToken();
     try {
       final response = await dio
           .get<dynamic>(
             url,
+            cancelToken: rangeProbe,
             options: Options(
               headers: {
                 ...?headers,
@@ -112,7 +114,14 @@ Future<DownloadSourceMetadataV2?> probeDownloadSourceV2(
         final subscription = body.stream.listen(null);
         await subscription.cancel();
       }
-    } catch (_) {}
+    } catch (_) {
+      // A server can ignore Range, so this is still only a metadata probe.
+    } finally {
+      // The public body stream can stop without stopping its HTTP response.
+      // Release only this probe's underlying response, including when its
+      // headers fail validation or never arrive. Never cancel the shared Dio.
+      rangeProbe.cancel();
+    }
 
     if (filename == null) {
       try {
