@@ -182,7 +182,12 @@ void main() {
 
   testWidgets('layout save warning follows the current app locale', (t) async {
     final (store, prefs) = await _open(t, english: true);
-    await t.tap(_apply.hitTestable());
+    final apply = find.descendant(
+      of: _dialog,
+      matching: find.widgetWithText(FilledButton, 'Apply'),
+    );
+    expect(apply.hitTestable(), findsOneWidget);
+    await t.tap(apply.hitTestable());
     await t.pumpAndSettle();
     store.gate.completeError(StateError('fake asynchronous layout rejection'));
     await t.pumpAndSettle();

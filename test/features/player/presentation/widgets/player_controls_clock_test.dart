@@ -6,6 +6,7 @@ import 'dart:ui' as ui;
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/providers/device_info_provider.dart';
 import 'package:animewitcher/core/services/notification_service.dart';
+import 'package:animewitcher/core/widgets/m3_toast_overlay.dart';
 import 'package:animewitcher/features/details/presentation/playback_launcher.dart';
 import 'package:animewitcher/features/player/data/anime4k.dart';
 import 'package:animewitcher/features/player/data/adaptive_line_source.dart';
@@ -520,6 +521,7 @@ Future<void> _mount(
   ValueNotifier<Color>? previewAccent,
   PlaybackLauncher Function(Ref)? routeLauncher,
   _Settings? settings,
+  bool showFeedback = false,
 }) async {
   _mockVolume(tester);
   final controls = PlayerLtr(
@@ -561,6 +563,10 @@ Future<void> _mount(
         if (tv)
           deviceProfileProvider.overrideWithValue(
             const AsyncData(DeviceProfile(isTv: true)),
+          )
+        else if (showFeedback)
+          deviceProfileProvider.overrideWithValue(
+            const AsyncData(DeviceProfile()),
           ),
       ],
       child: MaterialApp(
@@ -573,6 +579,9 @@ Future<void> _mount(
           ...AppLocalizations.localizationsDelegates,
         ],
         supportedLocales: AppLocalizations.supportedLocales,
+        builder: showFeedback
+            ? (_, child) => M3ToastOverlay(child: child!)
+            : null,
         home: Scaffold(
           body: rootFocus == null
               ? themedSurface

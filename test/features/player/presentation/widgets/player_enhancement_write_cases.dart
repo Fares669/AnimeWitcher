@@ -32,7 +32,7 @@ void _registerEnhancementWrites() {
     ('P104', 'returning to Off supersedes a slower first level'),
     ('P105', 'an intermediate slider choice does not reach storage'),
     ('P106', 'an outdated failed choice does not show a stale warning'),
-    ('P107', 'the current failed choice can be retried from its warning'),
+    ('P107', 'the current failed choice can be retried by selecting it again'),
     ('P108', 'a pending base mode never delays independent line strength'),
     ('P109', 'a mode change can finish while a line choice is pending'),
   ]) {
@@ -49,7 +49,13 @@ void _registerEnhancementWrites() {
       final player = mk.Player(platformPlayer: _FixtureMediaKit());
       final settings = _SlowEnhancements();
       try {
-        await _mount(tester, player, _Controller(), settings: settings);
+        await _mount(
+          tester,
+          player,
+          _Controller(),
+          settings: settings,
+          showFeedback: code == 'P106' || code == 'P107',
+        );
         await tester.tapAt(const Offset(160, 154));
         await tester.pumpAndSettle();
         await tester.tap(
@@ -77,6 +83,10 @@ void _registerEnhancementWrites() {
         final strong = line(AdaptiveLines.strong);
         final light = line(AdaptiveLines.light);
         final b = mode(Anime4kMode.b);
+        final feedback = find.descendant(
+          of: find.byType(M3ToastOverlay),
+          matching: find.text('تعذّر حفظ اختيارك.'),
+        );
         switch (code) {
           case 'P100':
             await tester.ensureVisible(b);
@@ -133,17 +143,30 @@ void _registerEnhancementWrites() {
             settings.firstLine.completeError(StateError('superseded'));
             await tester.pumpAndSettle();
             expect(current().adaptiveLines, AdaptiveLines.light);
-            expect(find.byType(SnackBar), findsNothing);
+            expect(feedback, findsNothing);
+            expect(prefs.read(notificationServiceProvider).toasts, isEmpty);
           case 'P107':
             await choose(strong);
             settings.firstLine.completeError(StateError('retry'));
             await tester.pumpAndSettle();
-            expect(find.byType(SnackBar), findsOneWidget);
+            expect(feedback, findsOneWidget);
+            final warning = prefs
+                .read(notificationServiceProvider)
+                .toasts
+                .single;
+            expect(warning.type, ToastType.error);
+            expect(find.byType(SnackBar), findsNothing);
             expect(current().adaptiveLines, AdaptiveLines.off);
-            await tester.pump(const Duration(seconds: 5));
+            expect(settings.levels, [AdaptiveLines.strong]);
+            await tester.pump(warning.duration);
             await tester.pumpAndSettle();
+            expect(feedback, findsNothing);
             await choose(strong);
             expect(current().adaptiveLines, AdaptiveLines.strong);
+            expect(settings.levels, [
+              AdaptiveLines.strong,
+              AdaptiveLines.strong,
+            ]);
           case 'P108':
             await choose(b);
             await choose(light);
