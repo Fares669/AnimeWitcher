@@ -147,6 +147,82 @@ void main() {
     ), isEmpty);
   });
 
+  test('wide point recovery retains later temporary evidence and skips bad neighbors', () async {
+    await coordinator.dispose();
+    final selected = await manifestFile();
+    final base = jsonDecode(await selected.readAsString()) as Map<String, dynamic>;
+    final newer = <String, dynamic>{...base, 'checkpointSequence': 17, 'generation': 5};
+    await File('${selected.path}.tmp').writeAsString(jsonEncode(newer));
+    for (var i = 0; i < 10; i++) {
+      final dir = Directory('${root.path}/unrelated-$i')..createSync();
+      File('${dir.path}/manifest.json').writeAsStringSync(
+        i.isEven ? '{incomplete' : jsonEncode({'parentTaskId': 'other'}),
+      );
+    }
+    final found = (await discoverParallelManifestRecoveryEvidence(
+      [root], exactParentTaskId: parent.taskId,
+    )).single;
+    expect(found.manifestFile.path, selected.path);
+    expect(found.generation, 5);
+    expect(found.checkpointSequence, 17);
+    expect(found.childTasks, hasLength(2));
+    if (!Platform.isWindows) {
+      final temp = File('${selected.path}.tmp');
+      await temp.delete();
+      final foreign = File('${root.path}/unrelated.json');
+      await foreign.writeAsString(jsonEncode({...newer, 'checkpointSequence': 99}));
+      await Link(temp.path).create(foreign.path);
+      for (final exact in <String?>[parent.taskId, null]) {
+        final safe = (await discoverParallelManifestRecoveryEvidence(
+          [root], exactParentTaskId: exact,
+        )).single;
+        expect(safe.checkpointSequence, base['checkpointSequence']);
+      }
+    }
+    expect(await discoverParallelManifestRecoveryEvidence(
+      [root], exactParentTaskId: 'missing',
+    ), isEmpty);
+  });
+
+  test('exact and full discovery choose the same owned private or legacy checkpoint', () async {
+    await coordinator.dispose();
+    final legacy = await manifestFile();
+    final base = jsonDecode(await legacy.readAsString()) as Map<String, dynamic>;
+    final private = File('${root.path}/private/owner/manifest.json');
+    await private.parent.create(recursive: true);
+    Future<void> put(File file, int sequence) => file.writeAsString(
+      jsonEncode({...base, 'checkpointSequence': sequence}),
+      flush: true,
+    );
+    for (var index = 0; index < 8; index++) {
+      final dir = Directory('${root.path}/other-$index')..createSync();
+      File('${dir.path}/manifest.json').writeAsStringSync('{torn');
+    }
+    await put(private, 30);
+    Future<void> check(File winner, int sequence) async {
+      for (final exact in <String?>[parent.taskId, null]) {
+        final found = (await discoverParallelManifestRecoveryEvidence(
+          [root], exactParentTaskId: exact,
+          manifestFileResolver: (_) async => private,
+        )).single;
+        expect(found.manifestFile.path, winner.path);
+        expect(found.checkpointSequence, sequence);
+        expect(found.childTasks, hasLength(2));
+      }
+    }
+    await check(private, 30);
+    await put(File('${legacy.path}.tmp'), 31);
+    await check(legacy, 31);
+    // A newer corrupt private temp is never allowed to displace the valid
+    // legacy candidate for the identical logical parent.
+    await File('${private.path}.tmp').writeAsString(jsonEncode({
+      ...base,
+      'checkpointSequence': 99,
+      'totalBytes': 1,
+    }));
+    await check(legacy, 31);
+  });
+
   test('recovery evidence exposes persisted generation provenance', () async {
     // Freeze the coordinator before editing the durable checkpoint so no
     // in-flight persist can replace this synthetic generation fixture.

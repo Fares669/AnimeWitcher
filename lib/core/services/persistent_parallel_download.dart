@@ -166,15 +166,9 @@ discoverParallelManifestRecoveryEvidence(
 
   for (final root in roots) {
     try {
-      if (await localPathType(root.path) != FileSystemEntityType.directory) continue;
-      final entries = await localDirectoryEntries(root.path, recursive: true);
-      for (final entity in entries) {
-        if (entity is! File) continue;
-        final name = p.basename(entity.path);
-        if (name != 'manifest.json' && name != 'manifest.json.tmp') {
-          continue;
-        }
-        final isTemp = name.endsWith('.tmp');
+      final files = await _manifestFilesForDiscovery(root.path, exactParentTaskId);
+      for (final entity in files) {
+        final isTemp = entity.path.endsWith('.tmp');
         final canonicalPath = p.normalize(
           isTemp
               ? entity.path.substring(0, entity.path.length - 4)
@@ -182,11 +176,10 @@ discoverParallelManifestRecoveryEvidence(
         );
 
         try {
-          final decoded = exactParentTaskId == null
-              ? jsonDecode(await localReadString(entity))
-              : await _readRequestedParallelManifest(entity, exactParentTaskId);
-          if (decoded is! Map) continue;
-          final snapshot = Map<String, dynamic>.from(decoded);
+          // The directory listing is a hint, not permission to follow a leaf
+          // replaced by a link while this isolate was processing another row.
+          final snapshot = await _readParallelManifest(entity, exactParentTaskId);
+          if (snapshot == null) continue;
           final schemaVersion =
               (snapshot['schemaVersion'] as num?)?.toInt() ?? 1;
           if (schemaVersion < 1 ||
@@ -376,17 +369,64 @@ discoverParallelManifestRecoveryEvidence(
   return result;
 }
 
+// A cold attach often has one missing package row among many episodes. Keep
+// unrelated directory entries, file I/O and JSON decoding on one short-lived
+// worker instead of starting one isolate per unrelated checkpoint. For small
+// directories there is nothing to amortize: return the candidates directly.
+// This is only a prefilter. A matching candidate is reopened, and its identity,
+// exact paths, generation and byte ownership are checked as usual.
+Future<List<File>> _manifestFilesForDiscovery(String root, String? taskId) =>
+    runLocalFileIo(() {
+      if (FileSystemEntity.typeSync(root, followLinks: false) !=
+          FileSystemEntityType.directory) return <File>[];
+      List<FileSystemEntity> entries;
+      try {
+        entries = Directory(root).listSync(recursive: true, followLinks: false);
+      } on FileSystemException catch (error) {
+        // Another episode can remove its now-empty .parts directory between
+        // directory reads. Retry a vanished child once, still without following
+        // links, rather than losing all other live checkpoints in this root.
+        final code = error.osError?.errorCode;
+        if ((code != 2 && code != 3) ||
+            FileSystemEntity.typeSync(root, followLinks: false) !=
+                FileSystemEntityType.directory) rethrow;
+        entries = Directory(root).listSync(recursive: true, followLinks: false);
+      }
+      final files = entries
+          .whereType<File>()
+          .where((entry) {
+            final name = p.basename(entry.path);
+            return name == 'manifest.json' || name == 'manifest.json.tmp';
+          })
+          .toList();
+      if (taskId == null || files.length < 8) return files;
+      return files.where((file) {
+        try {
+          return _regularParallelManifest(file, taskId) != null;
+        } catch (_) {
+          // One torn, unreadable or malformed neighbor must not hide a match.
+          return false;
+        }
+      }).toList();
+    });
+
 // A point lookup still examines the checkpoint header under every trusted
 // root; neither the path nor the parent id alone grants recovery authority.
 // Keep unrelated descriptor maps on the file worker, and run every existing
 // ownership, child extent and sequence check on the matching manifest(s).
-Future<Map?> _readRequestedParallelManifest(File file, String taskId) =>
-    runLocalFileIo(() {
-      final decoded = jsonDecode(file.readAsStringSync());
-      if (decoded is! Map) return null;
-      final parentTaskId = decoded['parentTaskId']?.toString().trim() ?? '';
-      return parentTaskId == taskId ? decoded : null;
-    });
+Future<Map<String, dynamic>?> _readParallelManifest(File file, String? taskId) =>
+    runLocalFileIo(() => _regularParallelManifest(file, taskId));
+
+Map<String, dynamic>? _regularParallelManifest(File file, String? taskId) {
+  if (FileSystemEntity.typeSync(file.path, followLinks: false) !=
+      FileSystemEntityType.file) return null;
+  final decoded = jsonDecode(file.readAsStringSync());
+  if (decoded is! Map<String, dynamic>) return null;
+  if (taskId != null && decoded['parentTaskId']?.toString().trim() != taskId) {
+    return null;
+  }
+  return decoded;
+}
 
 /// Validate response metadata from a native multipart child. A full HTTP
 /// 200 is safe only when this child already represents the entire resource;
