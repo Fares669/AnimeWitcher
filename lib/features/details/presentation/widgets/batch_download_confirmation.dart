@@ -39,6 +39,7 @@ Future<List<T?>?> showBatchDownloadConfirmation<T extends Object>(
   required List<String> episodeLabels,
   required Future<T?> Function(int index, bool Function() isOpen) resolve,
   required String Function(T value) urlOf,
+  VoidCallback? onClosed,
 }) {
   return showDialog<List<T?>>(
     context: context,
@@ -47,6 +48,7 @@ Future<List<T?>?> showBatchDownloadConfirmation<T extends Object>(
       episodeLabels: episodeLabels,
       resolve: resolve,
       urlOf: urlOf,
+      onClosed: onClosed,
     ),
   );
 }
@@ -59,12 +61,14 @@ class _BatchDownloadConfirmation<T extends Object> extends StatefulWidget {
     required this.episodeLabels,
     required this.resolve,
     required this.urlOf,
+    this.onClosed,
   });
 
   final String summary;
   final List<String> episodeLabels;
   final Future<T?> Function(int index, bool Function() isOpen) resolve;
   final String Function(T value) urlOf;
+  final VoidCallback? onClosed;
 
   @override
   State<_BatchDownloadConfirmation<T>> createState() =>
@@ -105,8 +109,12 @@ class _BatchDownloadConfirmationState<T extends Object>
 
   Future<void> _resolve(int index) async {
     T? result;
+    final route = ModalRoute.of(context);
     try {
-      result = await widget.resolve(index, () => mounted && !_closed);
+      result = await widget.resolve(
+        index,
+        () => mounted && !_closed && (route?.isActive ?? true),
+      );
     } catch (_) {
       // Do not surface exceptions: providers may include credentials or URLs.
     }
@@ -132,8 +140,10 @@ class _BatchDownloadConfirmationState<T extends Object>
   }
 
   void _stop() {
+    if (_closed) return;
     _closed = true;
     _waiting.clear();
+    widget.onClosed?.call();
   }
 
   @override

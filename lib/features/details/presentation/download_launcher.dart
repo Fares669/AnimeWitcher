@@ -456,6 +456,17 @@ class DownloadLauncher {
         );
       }
 
+      final batchProbes = <DownloadSourceProbeAttemptV2>{};
+      var confirmationClosed = false;
+      void closeBatchProbes() {
+        if (confirmationClosed) return;
+        confirmationClosed = true;
+        for (final probe in batchProbes) {
+          probe.cancel();
+        }
+        batchProbes.clear();
+      }
+
       final confirmed = await showBatchDownloadConfirmation<_PreparedBatchDownload>(
         context,
         summary: appText(
@@ -467,6 +478,7 @@ class DownloadLauncher {
         ),
         episodeLabels: episodes.map(episodeLabel).toList(growable: false),
         urlOf: (prepared) => prepared.stream.url,
+        onClosed: closeBatchProbes,
         resolve: (index, isOpen) async {
           final candidates = serverLists[index]
               .where((source) => batchStreamSourceKey(source) == wantedSource)
@@ -482,7 +494,7 @@ class DownloadLauncher {
                       )
                 : Future.value(const <StreamResult>[]),
           );
-          if (!isOpen()) return null;
+          if (confirmationClosed || !isOpen()) return null;
           final prioritized = orderStreamSourcesByPreference(
             resolved
                 .where(
@@ -497,7 +509,7 @@ class DownloadLauncher {
             serverPriority: preferences.streamServerPriority,
           );
           for (final option in prioritized) {
-            if (!isOpen()) return null;
+            if (confirmationClosed || !isOpen()) return null;
             final url = option.url.trim();
             final uri = Uri.tryParse(url);
             if (uri == null ||
@@ -505,11 +517,20 @@ class DownloadLauncher {
                 uri.host.isEmpty) {
               continue;
             }
-            final probe = await probeDownloadSourceV2(
+            final attempt = DownloadSourceProbeAttemptV2(
               dio,
               url,
               headers: option.headers,
-            ).timeout(const Duration(seconds: 15), onTimeout: () => null);
+              canContinue: () => !confirmationClosed && isOpen(),
+            );
+            batchProbes.add(attempt);
+            final DownloadSourceMetadataV2? probe;
+            try {
+              probe = await attempt.result;
+            } finally {
+              batchProbes.remove(attempt);
+            }
+            if (confirmationClosed || !isOpen()) return null;
             if (probe != null && _isDownloadable(probe, provider.packageName)) {
               return (
                 stream: option.copyWith(url: url),
@@ -520,7 +541,7 @@ class DownloadLauncher {
           }
           return null;
         },
-      );
+      ).whenComplete(closeBatchProbes);
       if (confirmed == null || !context.mounted) return;
 
       var queued = 0;
@@ -771,6 +792,14 @@ class DownloadLauncher {
     final navContext = rootNavigatorKey.currentContext ?? context;
 
     bool isCanceled = false;
+    var closingAfterVerification = false;
+    DownloadSourceProbeAttemptV2? activeProbe;
+    void retireVerification() {
+      if (isCanceled) return;
+      isCanceled = true;
+      activeProbe?.cancel();
+    }
+
     final verification = _DownloadStage.show(navContext, (ctx) {
       return PopScope(
         canPop: false,
@@ -787,7 +816,7 @@ class DownloadLauncher {
             CustomButton(
               isPrimary: false,
               onPressed: () {
-                isCanceled = true;
+                retireVerification();
                 Navigator.of(ctx).pop();
               },
               child: Padding(
@@ -803,6 +832,10 @@ class DownloadLauncher {
       );
     });
 
+    unawaited(verification.route.popped.then<void>((_) {
+      if (!closingAfterVerification) retireVerification();
+    }));
+
     var stream = streams.first;
     DownloadSourceMetadataV2? metadata;
     final candidates = providerId != animeWitcherNativeProviderId
@@ -811,12 +844,25 @@ class DownloadLauncher {
     var wasCurrent = false;
     try {
       for (final candidate in candidates) {
-        final probe = await probeDownloadSourceV2(
+        if (isCanceled || !context.mounted || !verification.route.isCurrent) {
+          return;
+        }
+        final attempt = DownloadSourceProbeAttemptV2(
           _ref.read(dioClientProvider),
           candidate.url,
           headers: candidate.headers,
-        ).timeout(const Duration(seconds: 15), onTimeout: () => null);
-        if (isCanceled || !verification.route.isCurrent) return;
+          canContinue: () => context.mounted && verification.route.isActive,
+        );
+        activeProbe = attempt;
+        final DownloadSourceMetadataV2? probe;
+        try {
+          probe = await attempt.result;
+        } finally {
+          activeProbe = null;
+        }
+        if (isCanceled || !context.mounted || !verification.route.isCurrent) {
+          return;
+        }
         if (_isDownloadable(probe, providerId)) {
           stream = candidate;
           metadata = probe;
@@ -824,6 +870,7 @@ class DownloadLauncher {
         }
       }
     } finally {
+      closingAfterVerification = true;
       wasCurrent = verification.dismiss();
     }
 

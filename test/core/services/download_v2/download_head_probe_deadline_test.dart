@@ -19,10 +19,13 @@ void _require(bool condition, String reason) {
 enum HeadShape { pending, staleRetry, success, rejected, malformed, earlyError }
 
 final class _ProbeAdapter implements HttpClientAdapter {
-  _ProbeAdapter(this.time, this.shape);
+  _ProbeAdapter(this.time, this.shape, {this.holdRange = false});
 
   final _ProbeClock time;
   final HeadShape shape;
+  final bool holdRange;
+  final rangeStarted = Completer<void>();
+  final rangeAborts = <Duration>[];
   final probeCalls = <({RequestOptions request, Duration time})>[];
   final headAborts = <Duration>[];
   final other = Completer<ResponseBody>();
@@ -45,6 +48,19 @@ final class _ProbeAdapter implements HttpClientAdapter {
     }
     probeCalls.add((request: options, time: time.elapsed));
     if (options.method == 'GET') {
+      if (holdRange && options.uri.path != '/alternate') {
+        final response = Completer<ResponseBody>();
+        rangeStarted.complete();
+        unawaited(cancelFuture?.then<void>((_) {
+          if (response.isCompleted) return;
+          rangeAborts.add(time.elapsed);
+          response.completeError(DioException.requestCancelled(
+            requestOptions: options,
+            reason: 'retired range in fixture',
+          ));
+        }));
+        return response.future;
+      }
       return ResponseBody.fromBytes(
         const [7],
         206,
@@ -55,6 +71,12 @@ final class _ProbeAdapter implements HttpClientAdapter {
           'content-disposition': ['attachment; filename=from-range.mkv'],
         },
       );
+    }
+    if (options.uri.path == '/alternate') {
+      return ResponseBody.fromBytes(const [], 200, headers: const {
+        'content-length': ['300'],
+        'accept-ranges': ['bytes'],
+      });
     }
     headStarted[headCalls++].complete();
     if (shape == HeadShape.pending || shape == HeadShape.staleRetry) {
@@ -117,8 +139,9 @@ final class _ProbeClock {
     work,
     zoneSpecification: ZoneSpecification(
       createTimer: (self, parent, zone, delay, callback) {
-        if (delay <= Duration.zero)
+        if (delay <= Duration.zero) {
           return parent.createTimer(zone, delay, callback);
+        }
         final timer = _ProbeTimer(elapsed + delay, zone, callback);
         _timers.add(timer);
         return timer;
@@ -309,7 +332,109 @@ Future<void> exerciseHead(HeadShape shape) async {
   }
 }
 
+enum AttemptEnd { cancelHead, cancelRange, outerDeadline, retiredRoute, innerFallback }
+
+Future<void> exerciseProbeAttempt(AttemptEnd end) async {
+  final clock = _ProbeClock();
+  final holdRange = end == AttemptEnd.cancelRange ||
+      end == AttemptEnd.outerDeadline;
+  final adapter = _ProbeAdapter(clock, HeadShape.pending, holdRange: holdRange);
+  final dio = createAnimeWitcherDio(httpClientAdapter: adapter);
+  try {
+    final companionToken = CancelToken();
+    var companionDone = false;
+    final companion = dio.get<String>(
+      _otherUrl,
+      cancelToken: companionToken,
+      options: Options(responseType: ResponseType.plain),
+    ).whenComplete(() => companionDone = true);
+    unawaited(companion.then<void>((_) {}, onError: (Object _) {}));
+    await adapter.otherStarted.future;
+
+    var routeIsActive = true;
+    final attempt = clock.run(() => DownloadSourceProbeAttemptV2(
+      dio,
+      _probeUrl,
+      headers: const {'Cookie': _cookie, 'Authorization': _authorization},
+      canContinue: () => routeIsActive,
+    ));
+    var returned = false;
+    final outcome = attempt.result.whenComplete(() => returned = true);
+    await adapter.headStarted.first.future;
+
+    final cancelAt = switch (end) {
+      AttemptEnd.cancelHead => const Duration(seconds: 1),
+      AttemptEnd.cancelRange => const Duration(seconds: 11),
+      AttemptEnd.outerDeadline => const Duration(seconds: 15),
+      AttemptEnd.retiredRoute || AttemptEnd.innerFallback => _deadline,
+    };
+    if (end == AttemptEnd.retiredRoute) {
+      // Simulate removeRoute before its async popped callback gets to run.
+      routeIsActive = false;
+    }
+    if (end != AttemptEnd.cancelHead) {
+      clock.advanceTo(_deadline);
+      if (holdRange) {
+        await adapter.rangeStarted.future;
+        _require(adapter.headAborts.single == _deadline, 'HEAD still open at GET');
+      }
+    }
+    if (end == AttemptEnd.outerDeadline) {
+      clock.advanceTo(const Duration(milliseconds: 14999));
+      _require(!returned && adapter.rangeAborts.isEmpty, 'Canceled too early');
+      clock.advanceTo(cancelAt);
+    } else if (end != AttemptEnd.innerFallback && end != AttemptEnd.retiredRoute) {
+      clock.advanceTo(cancelAt);
+      attempt.cancel();
+      attempt.cancel();
+    }
+
+    final meta = await outcome;
+    final methods = adapter.probeCalls.map((x) => x.request.method).join(',');
+    if (end == AttemptEnd.innerFallback) {
+      _require(meta?.size == 300 && meta?.filename == 'from-range.mkv' &&
+          meta?.mimeType == 'video/webm' && meta?.supportsRanges == true,
+          'Ordinary fallback changed metadata');
+    } else {
+      _require(meta == null, 'Abandoned attempt yielded partial HEAD metadata');
+    }
+    // Adapter cancel notifications and any incorrectly scheduled next phase
+    // can finish in the real zone before checking the exact request count.
+    await Future<void>.delayed(Duration.zero);
+    if (end == AttemptEnd.cancelHead || end == AttemptEnd.retiredRoute) {
+      _require(adapter.headAborts.single == cancelAt &&
+          adapter.probeCalls.length == 1 && methods == 'HEAD',
+          'Cancel allowed a fallback or retained HEAD');
+    } else {
+      _require(methods == 'HEAD,GET', 'Unexpected fallback units: $methods');
+      if (holdRange) {
+        _require(adapter.rangeAborts.single == cancelAt, 'Range did not close');
+      }
+    }
+    _require(
+      !companionDone && !adapter.otherAborted &&
+          !companionToken.isCancelled && !adapter.closed,
+      'Other same-client response was canceled',
+    );
+    final alternate = await DownloadSourceProbeAttemptV2(
+      dio, 'http://local-fixture.test/alternate',
+      headers: const {'Cookie': _cookie, 'Authorization': _authorization},
+    ).result;
+    _require(alternate?.size == 300 && alternate?.supportsRanges == true,
+        'Fresh independently selected candidate cannot complete');
+    adapter.other.complete(ResponseBody.fromString('unrelated response', 200));
+    _require((await companion).data == 'unrelated response',
+        'Same-client response did not retain its bytes');
+  } finally {
+    dio.close(force: true);
+  }
+}
+
 void main() {
+  for (final end in AttemptEnd.values) {
+    test('confirmation probe ${end.name} retires only its active phase',
+        () => exerciseProbeAttempt(end));
+  }
   for (final shape in HeadShape.values) {
     test(
       'HEAD ${shape.name} preserves exact fallback and active peer',

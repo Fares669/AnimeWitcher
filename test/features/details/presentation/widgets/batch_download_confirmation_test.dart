@@ -27,6 +27,7 @@ Future<void> _openDialog(
   WidgetTester tester, {
   required Future<String?> Function(int, bool Function()) resolve,
   required ValueChanged<List<String?>?> onClosed,
+  VoidCallback? onProbeClosed,
   int count = 2,
   Locale locale = const Locale('en'),
 }) async {
@@ -58,6 +59,7 @@ Future<void> _openDialog(
                         ),
                         resolve: resolve,
                         urlOf: (value) => value,
+                        onClosed: onProbeClosed,
                       ),
                     );
                   },
@@ -152,33 +154,52 @@ void main() {
     },
   );
 
-  testWidgets('cancel stops scheduling further episode links', (tester) async {
-    final pending = Completer<String>();
-    final activeChecks = <bool Function()>[];
-    var closed = false;
-    await _openDialog(
-      tester,
-      count: 10,
-      resolve: (index, isOpen) {
-        activeChecks.add(isOpen);
-        return pending.future;
-      },
-      onClosed: (result) {
-        expect(result, isNull);
-        closed = true;
+  for (final closeMethod in ['Cancel', 'barrier', 'removal']) {
+    testWidgets(
+      'batch $closeMethod retires only its pending links once',
+      (tester) async {
+        final pending = Completer<String>();
+        final activeChecks = <bool Function()>[];
+        var closed = false;
+        var probeCloses = 0;
+        await _openDialog(
+          tester,
+          count: 10,
+          resolve: (index, isOpen) {
+            activeChecks.add(isOpen);
+            return pending.future;
+          },
+          onProbeClosed: () {
+            probeCloses++;
+            expect(activeChecks.every((isOpen) => isOpen()), isFalse);
+          },
+          onClosed: (result) {
+            expect(result, isNull);
+            closed = true;
+          },
+        );
+        expect(activeChecks, hasLength(4));
+        expect(activeChecks.every((isOpen) => isOpen()), isTrue);
+        if (closeMethod == 'barrier') {
+          await tester.tapAt(const Offset(5, 5));
+        } else if (closeMethod == 'removal') {
+          final route = ModalRoute.of(tester.element(find.byType(AlertDialog)))!;
+          route.navigator!.removeRoute(route);
+        } else {
+          await tester.tap(find.text('Cancel'));
+        }
+        await tester.pumpAndSettle();
+        expect(closed, isTrue);
+        expect(probeCloses, 1);
+        expect(activeChecks.every((isOpen) => isOpen()), isFalse);
+        pending.complete(_second);
+        await tester.pumpAndSettle();
+        expect(activeChecks, hasLength(4));
+        expect(probeCloses, 1);
+        expect(tester.takeException(), isNull);
       },
     );
-    expect(activeChecks, hasLength(4));
-    expect(activeChecks.every((isOpen) => isOpen()), isTrue);
-    await tester.tap(find.text('Cancel'));
-    await tester.pumpAndSettle();
-    expect(closed, isTrue);
-    expect(activeChecks.every((isOpen) => isOpen()), isFalse);
-    pending.complete(_second);
-    await tester.pumpAndSettle();
-    expect(activeChecks, hasLength(4));
-    expect(tester.takeException(), isNull);
-  });
+  }
 
   testWidgets(
     'shows Arabic episode links at phone width and can save the view',
