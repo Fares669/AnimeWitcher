@@ -1441,6 +1441,7 @@ final class PackageBackgroundDownloaderGateway
 
     final coordinator = PersistentParallelDownload(
       progressiveSettledRangeAssembly: _isIOS(),
+      reclaimSettledRangeFiles: _isIOS(),
       startPart: _startDurablePart,
       pausePart: (task) async {
         var acknowledgement = _pendingDurablePauses[task.taskId];

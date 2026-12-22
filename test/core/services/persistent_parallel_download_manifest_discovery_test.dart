@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:animewitcher/core/services/persistent_parallel_download.dart';
 import 'package:background_downloader/background_downloader.dart';
+import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
@@ -46,14 +47,14 @@ void main() {
   Future<File> manifestFile() async =>
       File('${await parent.filePath()}.parts/manifest.json');
 
-  test('discovers a v6 manifest as recoverable logical parent evidence', () async {
+  test('discovers a v7 unpacked manifest as recoverable parent evidence', () async {
     final evidence = await discoverParallelManifestRecoveryEvidence(<Directory>[
       root,
     ]);
 
     expect(evidence, hasLength(1));
     final found = evidence.single;
-    expect(found.schemaVersion, kParallelManifestSchemaVersion);
+    expect(found.schemaVersion, 7);
     expect(found.parentTaskId, parent.taskId);
     expect(found.parentTask, isNotNull);
     expect(found.parentTask!.taskId, parent.taskId);
@@ -163,6 +164,57 @@ void main() {
 
     expect(evidence, hasLength(1));
     expect(evidence.single.generation, 7);
+  });
+
+  test('packed recovery credits only reverified completed extents', () async {
+    await coordinator.dispose();
+    final manifest = await manifestFile();
+    final snapshot =
+        jsonDecode(await manifest.readAsString()) as Map<String, dynamic>;
+    const storeId = 'cafe0000cafe0000cafe0000cafe0000';
+    snapshot['schemaVersion'] = 8;
+    snapshot['settledStoreId'] = storeId;
+    final parts = snapshot['parts'] as List<dynamic>;
+    final packed = parts.last as Map<String, dynamic>;
+    final offset = packed['from'] as int;
+    final length = (packed['to'] as int) - offset + 1;
+    final original = List<int>.generate(length, (index) => index + 10);
+    packed['complete'] = true;
+    packed['durableBytes'] = length;
+    packed['settledDigest'] = sha256.convert(original).toString();
+    // Presence of a range at its actual offset matters; holes must not count.
+    final store = File('${manifest.parent.path}/.settled-$storeId.stage');
+    final bytes = [...List<int>.filled(offset, 0), ...original];
+    await store.writeAsBytes(bytes, flush: true);
+    await manifest.writeAsString(jsonEncode(snapshot), flush: true);
+
+    Future<ParallelManifestRecoveryEvidence> discover() async =>
+        (await discoverParallelManifestRecoveryEvidence([root])).single;
+    final verified = await discover();
+    expect(verified.schemaVersion, kParallelManifestSchemaVersion);
+    expect(verified.durableBytes, length);
+
+    bytes[offset] ^= 0xff;
+    await store.writeAsBytes(bytes, flush: true);
+    final damaged = await discover();
+    expect(damaged.durableBytes, 0);
+    expect(damaged.parentTaskId, parent.taskId);
+    expect(damaged.childTasks, hasLength(2));
+
+    await store.delete();
+    expect((await discover()).durableBytes, 0);
+
+    if (!Platform.isWindows) {
+      final foreign = File('${root.path}/unowned');
+      bytes[offset] ^= 0xff;
+      await foreign.writeAsBytes(bytes, flush: true);
+      await Link(store.path).create(foreign.path);
+      expect((await discover()).durableBytes, 0);
+    }
+
+    snapshot['settledStoreId'] = '../../foreign';
+    await manifest.writeAsString(jsonEncode(snapshot), flush: true);
+    expect((await discover()).durableBytes, 0);
   });
 
   test('rejects a manifest whose child path escapes its owned parts directory', () async {

@@ -80,7 +80,7 @@ void main() {
       final manifest = await manifestFile();
       final json =
           jsonDecode(await manifest.readAsString()) as Map<String, dynamic>;
-      expect(json['schemaVersion'], kParallelManifestSchemaVersion);
+      expect(json['schemaVersion'], 7);
       expect(json['parentTaskId'], parent.taskId);
       expect(json['totalBytes'], 20);
       expect((json['generation'] as num).toInt(), greaterThanOrEqualTo(1));

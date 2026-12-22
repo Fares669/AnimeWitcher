@@ -4,6 +4,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
+import 'dart:math' show Random;
 
 import 'package:background_downloader/background_downloader.dart';
 import 'package:path/path.dart' as p;
@@ -14,6 +15,7 @@ import 'download_parallel.dart';
 import 'download_retry_policy.dart';
 import 'download_source_verification.dart';
 import 'download_telemetry.dart';
+import 'settled_range_store.dart';
 import '../utils/download_file_digest.dart';
 import '../utils/download_resume.dart';
 import '../utils/local_file_io.dart';
@@ -68,7 +70,8 @@ class ParallelAssemblyFailure {
 /// ready-to-publish checkpoint for exclusive final-file crash recovery.
 /// Floating-point progress remains
 /// presentation/history only and is never recovery byte authority.
-const int kParallelManifestSchemaVersion = 7;
+// V8 adds a random, episode-owned settled backing store and per-slot digests.
+const int kParallelManifestSchemaVersion = 8;
 
 // For wider manifests, encode directly into UTF-8 chunks instead of creating
 // an entire JSON String and then a second byte representation for the file.
@@ -105,12 +108,47 @@ class _DiscoveredParallelManifestCandidate {
     required this.evidence,
     required this.modifiedMillis,
     required this.isTemp,
+    required this.packedRanges,
+    required this.packedStore,
   });
 
   final ParallelManifestRecoveryEvidence evidence;
   final int modifiedMillis;
   final bool isTemp;
+  final List<({int offset, int length, String digest})> packedRanges;
+  final File? packedStore;
+
+  Future<ParallelManifestRecoveryEvidence> verifiedEvidence() async {
+    final store = packedStore;
+    if (store == null || packedRanges.isEmpty) return evidence;
+    var durableBytes = evidence.durableBytes;
+    try {
+      final valid = await verifySettledRanges(store: store, ranges: packedRanges);
+      for (var index = 0; index < valid.length; index++) {
+        if (valid[index]) durableBytes += packedRanges[index].length;
+      }
+    } on FileSystemException {
+      // A missing/torn range is not byte authority. Keep its parent visible
+      // so restore can reconcile it, without crediting bytes from JSON alone.
+      return evidence;
+    }
+
+    return ParallelManifestRecoveryEvidence(
+      manifestFile: evidence.manifestFile,
+      schemaVersion: evidence.schemaVersion,
+      generation: evidence.generation,
+      parentTaskId: evidence.parentTaskId,
+      parentTask: evidence.parentTask,
+      childTasks: evidence.childTasks,
+      expectedBytes: evidence.expectedBytes,
+      durableBytes: durableBytes,
+      checkpointSequence: evidence.checkpointSequence,
+    );
+  }
 }
+
+final _settledDiscoveryStoreId = RegExp(r'^[0-9a-f]{32}$');
+final _settledDiscoveryDigest = RegExp(r'^[0-9a-f]{64}$');
 
 /// Enumerates durable multipart checkpoints below explicitly trusted roots.
 ///
@@ -193,7 +231,18 @@ discoverParallelManifestRecoveryEvidence(
           final ownedPartsDirectory = parentTask == null
               ? p.normalize(p.dirname(canonicalPath))
               : p.normalize('${await parentTask.filePath()}.parts');
+          final storeId = snapshot['settledStoreId'];
+          final packedStore =
+              schemaVersion >= 8 &&
+                  storeId is String &&
+                  storeId.length == 32 &&
+                  _settledDiscoveryStoreId.hasMatch(storeId)
+              ? File(p.join(ownedPartsDirectory, '.settled-$storeId.stage'))
+              : null;
           final childTasks = <DownloadTask>[];
+          final packedRanges = <({int offset, int length, String digest})>[];
+          final childIds = <String>{};
+          final childPaths = <String>{};
           var layoutValid = true;
           var nextByte = 0;
           var calculatedBytes = 0;
@@ -224,7 +273,10 @@ discoverParallelManifestRecoveryEvidence(
               break;
             }
             final childPath = p.normalize(await restored.filePath());
-            if (!p.equals(p.dirname(childPath), ownedPartsDirectory)) {
+            if (!p.equals(p.dirname(childPath), ownedPartsDirectory) ||
+                !childIds.add(restored.taskId) ||
+                !childPaths.add(childPath) ||
+                (packedStore != null && p.equals(childPath, packedStore.path))) {
               layoutValid = false;
               break;
             }
@@ -236,9 +288,18 @@ discoverParallelManifestRecoveryEvidence(
               layoutValid = false;
               break;
             }
-            durableBytes += complete
-                ? size
-                : (savedDurable == null ? 0 : savedDurable);
+            if (schemaVersion >= 8 && part.containsKey('settledDigest')) {
+              final digest = part['settledDigest'];
+              if (packedStore != null &&
+                  complete &&
+                  digest is String &&
+                  digest.length == 64 &&
+                  _settledDiscoveryDigest.hasMatch(digest)) {
+                packedRanges.add((offset: from, length: size, digest: digest));
+              }
+            } else {
+              durableBytes += complete ? size : (savedDurable ?? 0);
+            }
             childTasks.add(restored);
             calculatedBytes += size;
             nextByte = to + 1;
@@ -280,6 +341,8 @@ discoverParallelManifestRecoveryEvidence(
                   evidence: evidence,
                   modifiedMillis: stat.modified.millisecondsSinceEpoch,
                   isTemp: isTemp,
+                  packedRanges: packedRanges,
+                  packedStore: packedStore,
                 ),
               );
         } catch (_) {
@@ -303,7 +366,7 @@ discoverParallelManifestRecoveryEvidence(
       if (a.isTemp == b.isTemp) return 0;
       return a.isTemp ? -1 : 1;
     });
-    result.add(candidates.first.evidence);
+    result.add(await candidates.first.verifiedEvidence());
   }
   result.sort((a, b) {
     final byId = a.parentTaskId.compareTo(b.parentTaskId);
@@ -463,6 +526,7 @@ class PersistentParallelDownload {
     this.availableStorageBytes,
     this.onAssemblyFailure,
     this.progressiveSettledRangeAssembly = false,
+    this.reclaimSettledRangeFiles = false,
     this.manifestFileResolver,
     this.promoteFile,
     this.assemblyStorageReserveBytes = kParallelAssemblyStorageReserveBytes,
@@ -520,6 +584,7 @@ class PersistentParallelDownload {
   final void Function(ParallelAssemblyFailure failure)? onAssemblyFailure;
   // The iOS gateway owns this choice; other package transports are untouched.
   final bool progressiveSettledRangeAssembly;
+  final bool reclaimSettledRangeFiles;
 
   final int assemblyStorageReserveBytes;
   final ParallelManifestFileResolver? manifestFileResolver;
@@ -847,8 +912,15 @@ class PersistentParallelDownload {
           } catch (_) {}
 
           if (session.sourceReplacementEpoch != replacementEpoch) return null;
+          final packed = part.settledDigest;
+          if (packed != null) {
+            // Never install a verification copy at a native task's destination.
+            // Source checks expect a zero-based file; expose only this slice
+            // in a unique scratch directory, then discard it even on rejection.
+            localBytes = part.size;
+          }
           if (part.complete && localBytes != part.size) return null;
-          if (localFile == null || localBytes <= 0) continue;
+          if ((localFile == null && packed == null) || localBytes <= 0) continue;
           if (verifier == null) return null;
 
           final probeHeaders = Map<String, String>.from(headers)
@@ -860,10 +932,23 @@ class PersistentParallelDownload {
           probeHeaders['Accept-Encoding'] = 'identity';
           final probeTask = part.task.copyWith(url: url, headers: probeHeaders);
           final ({bool matches, String? validator}) probe;
+          Directory? scratch;
           try {
-            probe = await verifier(probeTask, localFile, localBytes, session.size);
-          } on DownloadSourceVerificationException {
+            if (packed != null) {
+              final store = await _settledStore(session);
+              if (store == null) return null;
+              scratch = await Directory.systemTemp.createTemp('aw-range-check-');
+              localFile = File(p.join(scratch.path, 'body'));
+              await materializeSettledRange(store: store, destination: localFile,
+                  offset: part.from, length: part.size, digest: packed);
+            }
+            probe = await verifier(probeTask, localFile!, localBytes, session.size);
+          } on Exception {
             return null;
+          } finally {
+            if (scratch != null) {
+              try { await scratch.delete(recursive: true); } on FileSystemException { }
+            }
           }
           if (session.sourceReplacementEpoch != replacementEpoch || !probe.matches) return null;
           final observed = probe.validator;
@@ -1191,6 +1276,8 @@ class PersistentParallelDownload {
     if (pump != null) await pump;
     await Future.wait<void>(_sessions.values.map((session) => session.idle));
     await Future.wait<void>(_sessions.values.map(_discardProgressiveAssembly));
+    await Future.wait<void>(_sessions.values.map(_waitForSettledCopy));
+    await Future.wait<void>(_sessions.values.map((session) => session.idle));
   }
 
   Future<bool> restore(ParallelDownloadTask task) async {
@@ -1300,6 +1387,11 @@ class PersistentParallelDownload {
               ..sourceRefreshPending = json['sourceRefreshPending'] == true
               ..fullBodyCancellationPending =
                   json['fullBodyCancellationPending'] == true;
+        final storeId = json['settledStoreId'];
+        if (storeId != null &&
+            (schemaVersion < 8 || storeId is! String || !_validStoreId(storeId))) continue;
+        session.settledStoreId = storeId as String?;
+        if (parts.any((part) => part.settledDigest != null) && storeId == null) continue;
         final rawReady = json['readyToPublish'];
         if (rawReady != null) {
           session.readyToPublish = await _readReadyPromotion(
@@ -1308,7 +1400,14 @@ class PersistentParallelDownload {
           );
           if (session.readyToPublish == null) continue;
           session.publicationOwnershipKnown = false;
+          // Cleanup may remove a remaining backing store only after its content
+          // was proven. A missing store may already be the published target.
+          if (session.settledStoreId != null) await _reconcileSettledParts(session);
         }
+        // An exclusive publication may already have moved the store. Its ready
+        // marker + full-file digest take precedence over individual source slots.
+        if (session.readyToPublish == null &&
+            !await _reconcileSettledParts(session)) return false;
         _applyPinnedValidatorToPendingParts(session);
         _register(session);
         await _restoreNativeOwnership(session);
@@ -1470,6 +1569,7 @@ class PersistentParallelDownload {
 
   Future<bool> start(ParallelDownloadTask task, int totalBytes) async {
     if (_disposed) return false;
+    final alreadyRegistered = _sessions.containsKey(task.taskId);
     final restored = await restore(task);
     if (!restored) {
       if (_unresolvedCheckpointIds.contains(task.taskId)) return false;
@@ -1545,6 +1645,10 @@ class PersistentParallelDownload {
         return _recoverReadyPublication(session);
       }
       if (session.active && !session.pauseRequested) return true;
+      if (alreadyRegistered && !await _reconcileSettledParts(session)) {
+        await _status(session, TaskStatus.paused);
+        return false;
+      }
       if (!session.resourceValidatorQualified &&
           !await _revalidateLegacyResourceIdentity(session)) {
         await _status(session, TaskStatus.paused);
@@ -1603,6 +1707,20 @@ class PersistentParallelDownload {
         await _restoreNativeOwnership(session);
         for (final part in session.parts) {
           part.speed = 0;
+          if (part.settledDigest != null) {
+            if (part.launched) {
+              await _pause(session);
+              return false;
+            }
+            final store = await _settledStore(session);
+            if (store != null) {
+              try {
+                await _retireSettledDuplicate(session, part,
+                    File(await part.task.filePath()), store);
+              } on Exception { /* Keeping a duplicate is always safe. */ }
+            }
+            continue;
+          }
 
           // iOS can leave a completed range reported as live/running if the
           // final native callback is lost. Exact on-disk bytes are stronger
@@ -1678,6 +1796,7 @@ class PersistentParallelDownload {
         }
         _scheduleDiskProgressPoll(session);
         await _persist(session);
+        if (reclaimSettledRangeFiles) _queueProgressiveAssembly(session);
         _schedulePumpAll();
         return true;
       } catch (_) {
@@ -2833,6 +2952,7 @@ class PersistentParallelDownload {
     part.credibleProgress = 1;
     session.setDurableBytes(part, part.size);
     await saveRecord(TaskRecord(part.task, TaskStatus.complete, 1, part.size));
+    if (reclaimSettledRangeFiles) _queueProgressiveAssembly(session);
     onPartProgress(session.task.taskId, part.task.taskId, 1);
     return true;
   }
@@ -3359,6 +3479,10 @@ class PersistentParallelDownload {
           if (session.readyToPublish != null) {
             await _recoverReadyPublication(session);
             if (session.active) _scheduleCoordinatorRecovery(session);
+            return;
+          }
+          if (session.waitingForSettledOwners && _canSettle(session)) {
+            await _assemble(session);
             return;
           }
           if (session.fullBodyCancellationPending) {
@@ -4507,6 +4631,12 @@ class PersistentParallelDownload {
   }
 
   Future<void> _cleanupCheckpointDirectories(_ParallelSession session) async {
+    await _waitForSettledCopy(session);
+    final store = await _settledStore(session);
+    if (session.settledOwned && store != null &&
+        await FileSystemEntity.type(store.path, followLinks: false) == FileSystemEntityType.file) {
+      await store.delete();
+    }
     for (final file in <File>[
       session.manifest,
       File('${session.manifest.path}.tmp'),
@@ -4595,7 +4725,8 @@ class PersistentParallelDownload {
     await session.manifest.parent.create(recursive: true);
     session.checkpointSequence++;
     final checkpoint = {
-      'schemaVersion': kParallelManifestSchemaVersion,
+      'schemaVersion': session.settledStoreId != null ? kParallelManifestSchemaVersion : 7,
+      if (session.settledStoreId != null) 'settledStoreId': session.settledStoreId,
       'parentTaskId': session.task.taskId,
       'parentTask': session.task.toJson(),
       'generation': session.generation,
@@ -4654,6 +4785,8 @@ class PersistentParallelDownload {
         return null;
       }
       final sourcePath = payload['sourcePath'] as String;
+      final store = await _settledStore(session);
+      if (store != null && p.equals(sourcePath, store.path)) return sourcePath;
       if (p.equals(sourcePath, '${target.path}.assembling')) return sourcePath;
       for (final part in session.parts) {
         if (p.equals(sourcePath, await part.task.filePath())) return sourcePath;
@@ -5141,6 +5274,8 @@ class PersistentParallelDownload {
     final normalized = p.normalize(path);
     if (!p.isAbsolute(path)) return false;
     final target = await session.task.filePath();
+    final store = await _settledStore(session);
+    if (store != null && p.equals(normalized, store.path)) return true;
     if (p.equals(normalized, '$target.assembling')) return true;
     for (final part in session.parts) {
       if (p.equals(normalized, await part.task.filePath())) return true;
@@ -5188,8 +5323,9 @@ class PersistentParallelDownload {
 
   Future<bool> _prepareReadyPublication(
     _ParallelSession session,
-    File source,
-  ) async {
+    File source, {
+    ({String digest, int size, int changed, int modified})? sealedStore,
+  }) async {
     try {
       if (!await _ownedPublicationSource(session, source.path) ||
           await FileSystemEntity.type(source.path, followLinks: false) !=
@@ -5209,7 +5345,17 @@ class PersistentParallelDownload {
       } finally {
         await writer.close();
       }
-      final digest = await _fileDigest(source);
+      if (sealedStore != null) {
+        final stat = await source.stat();
+        if (stat.type != FileSystemEntityType.file ||
+            stat.size != sealedStore.size ||
+            stat.changed.microsecondsSinceEpoch != sealedStore.changed ||
+            stat.modified.microsecondsSinceEpoch != sealedStore.modified) {
+          await _parkPublication(session);
+          return false;
+        }
+      }
+      final digest = sealedStore?.digest ?? await _fileDigest(source);
       if (existing != null && existing.sha256Digest != digest) {
         await _parkPublication(session);
         return false;
@@ -5301,10 +5447,11 @@ class PersistentParallelDownload {
     File source,
     File target, {
     bool observePauseFence = false,
+    ({String digest, int size, int changed, int modified})? sealedStore,
   }) async {
     if (session.deleted || _disposed ||
         (observePauseFence && session.pauseRequested)) return false;
-    if (!await _prepareReadyPublication(session, source)) return false;
+    if (!await _prepareReadyPublication(session, source, sealedStore: sealedStore)) return false;
     if (await FileSystemEntity.type(target.path, followLinks: false) !=
         FileSystemEntityType.notFound) {
       await _parkPublication(session);
@@ -5360,6 +5507,434 @@ class PersistentParallelDownload {
     return true;
   }
 
+  // The byte store is never discovered by scanning a display directory. Its
+  // random token is bound to this exact private parent manifest and the
+  // existing validated, non-overlapping child layout.
+  static bool _validStoreId(String id) =>
+      id.length == 32 && RegExp(r'^[0-9a-f]{32}$').hasMatch(id);
+
+  Future<File?> _settledStore(_ParallelSession session) async {
+    final id = session.settledStoreId;
+    if (id == null || !_validStoreId(id)) return null;
+    final directory = await _partsDirectory(session.task);
+    final type = await FileSystemEntity.type(
+      directory.path,
+      followLinks: false,
+    );
+    // A committed exclusive rename can outlive its now-empty source directory.
+    // Permit that exact absent path for ready-marker comparison, never a link.
+    if (type != FileSystemEntityType.directory &&
+        type != FileSystemEntityType.notFound)
+      return null;
+    return File(p.join(directory.path, '.settled-$id.stage'));
+  }
+
+  Future<bool> _verifyPacked(
+    _ParallelSession session,
+    _DownloadPart part,
+  ) async {
+    final digest = part.settledDigest;
+    final store = await _settledStore(session);
+    return part.complete &&
+        digest != null &&
+        store != null &&
+        await verifySettledRange(
+          store: store,
+          offset: part.from,
+          length: part.size,
+          digest: digest,
+        );
+  }
+
+  Future<bool> _reconcileSettledParts(_ParallelSession session) async {
+    final parts = session.parts
+        .where((part) => part.settledDigest != null)
+        .toList();
+    if (parts.isEmpty) return true;
+    session.settledOwned = false;
+    final store = await _settledStore(session);
+    final verified = store == null
+        ? List<bool>.filled(parts.length, false)
+        : await verifySettledRanges(
+            store: store,
+            ranges: [
+              for (final part in parts)
+                (
+                  offset: part.from,
+                  length: part.size,
+                  digest: part.settledDigest!,
+                ),
+            ],
+          );
+    var lost = 0;
+    for (var index = 0; index < parts.length; index++) {
+      final part = parts[index];
+      if (verified[index]) {
+        session.settledOwned = true;
+        continue;
+      }
+      // Possibly killed between journal rename and source unlink. The original
+      // is an alternate only if its *bytes* match that already qualified slot.
+      final source = File(await part.task.filePath());
+      if (!await assemblyPartMatchesLength(source, part.size) ||
+          !await verifySettledRange(
+            store: source,
+            offset: 0,
+            length: part.size,
+            digest: part.settledDigest!,
+          )) {
+        lost += part.size;
+      } else {
+        part.settledDigest = null;
+      }
+    }
+    session.unverifiedSettledBytes = lost;
+    return lost == 0;
+  }
+
+  bool _canSettle(_ParallelSession session) =>
+      !_disposed &&
+      !session.deleted &&
+      session.active &&
+      !session.pauseRequested &&
+      session.readyToPublish == null &&
+      !session.sourceReplacementActive;
+
+  Future<File> _ensureSettledStore(_ParallelSession session) async {
+    final existing = await _settledStore(session);
+    if (session.settledOwned &&
+        existing != null &&
+        await FileSystemEntity.type(existing.path, followLinks: false) ==
+            FileSystemEntityType.file)
+      return existing;
+    if (session.parts.any((part) => part.settledDigest != null)) {
+      throw const FileSystemException('Journaled byte store is unavailable');
+    }
+    final directory = await _partsDirectory(session.task);
+    if (await FileSystemEntity.type(directory.path, followLinks: false) !=
+        FileSystemEntityType.directory) {
+      throw const FileSystemException('Settled range directory is unavailable');
+    }
+    final random = Random.secure();
+    final id = List.generate(
+      16,
+      (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0'),
+    ).join();
+    final store = File(p.join(directory.path, '.settled-$id.stage'));
+    // Checkpoint the owner before creating the unique file. Existing slots are
+    // still independently recoverable, even if creation fails or we're killed.
+    session.settledOwned = false;
+    session.settledAncestorsSynced = false;
+    session.settledStoreId = id;
+    await _persist(session);
+    await createOwnedRangeStore(store);
+    session.settledOwned = true;
+    return store;
+  }
+
+  void _scheduleSettledRange(_ParallelSession session) {
+    if (!_canSettle(session) ||
+        session.settling ||
+        session.settledPending ||
+        session.settledSuppressed == session.generation ||
+        !session.parts.any(
+          (p) => p.complete && !p.launched && p.settledDigest == null,
+        ))
+      return;
+    session.settledPending = true;
+    final generation = session.generation;
+    final epoch = session.sourceReplacementEpoch;
+    // Open/commit state is serialized like native callbacks. The bounded copy,
+    // hash, and fsync run outside the queue so the next connection can start.
+    unawaited(
+      session.serialize(() async {
+        session.settledPending = false;
+        if (!_canSettle(session) ||
+            session.settling ||
+            generation != session.generation ||
+            epoch != session.sourceReplacementEpoch)
+          return;
+        final candidate = session.parts.where(
+          (part) =>
+              part.complete && !part.launched && part.settledDigest == null,
+        );
+        if (candidate.isEmpty) return;
+        final part = candidate.first;
+        session.settling = true;
+        try {
+          final source = File(await part.task.filePath());
+          final available = await availableStorageBytes?.call(
+            source.parent.path,
+          );
+          if (available == null ||
+              available <
+                  part.size +
+                      (assemblyStorageReserveBytes > 0
+                          ? assemblyStorageReserveBytes
+                          : 0)) {
+            throw const FileSystemException(
+              'Insufficient headroom for settled range',
+            );
+          }
+          final store = await _ensureSettledStore(session);
+          if (!_canSettle(session) ||
+              generation != session.generation ||
+              epoch != session.sourceReplacementEpoch) {
+            session.settling = false;
+            return;
+          }
+          final copy = packSettledRange(
+            store: store,
+            source: source,
+            offset: part.from,
+            length: part.size,
+            totalBytes: session.size,
+          );
+          session.settledCopy = copy;
+          unawaited(
+            _finishSettledCopy(
+              session,
+              part,
+              store,
+              source,
+              copy,
+              generation,
+              epoch,
+            ),
+          );
+        } catch (_) {
+          session.settling = false;
+          session.settledSuppressed = generation;
+          _recordDiagnostic('assembly.settledCopyDeferred', {
+            'taskId': session.task.taskId,
+          });
+          if (_canSettle(session) &&
+              session.parts.every((part) => part.complete)) {
+            await _assemble(session);
+          }
+        }
+      }),
+    );
+  }
+
+  Future<bool> _syncSettledAncestors(
+    _ParallelSession session,
+    File store,
+  ) async {
+    if (session.settledAncestorsSynced) return true;
+    // The production private journal is in Library/Application Support/
+    // download_v2/ranges/<owner>. Its owner, ranges and media/episode
+    // directories may themselves have been created during this download.
+    final ranges = session.manifest.parent.parent;
+    final downloads = ranges.parent;
+    final support = downloads.parent;
+    final library = support.parent;
+    if (p.basename(ranges.path) == 'ranges' &&
+        p.basename(downloads.path) == 'download_v2' &&
+        p.basename(support.path) == 'Application Support' &&
+        p.basename(library.path) == 'Library') {
+      final container = await library.parent.resolveSymbolicLinks();
+      final paths = <String>{};
+      for (final leaf in [store.parent, session.manifest.parent]) {
+        var path = await leaf.resolveSymbolicLinks();
+        if (!p.isWithin(container, path)) return false;
+        while (!p.equals(path, container)) {
+          path = p.dirname(path);
+          paths.add(path);
+        }
+      }
+      for (final path in paths) {
+        if (!await syncSettledRangeDirectory(Directory(path))) return false;
+      }
+    } else {
+      final parents = {
+        store.parent.parent.path,
+        session.manifest.parent.parent.path,
+      };
+      for (final path in parents) {
+        if (!await syncSettledRangeDirectory(Directory(path))) return false;
+      }
+    }
+    session.settledAncestorsSynced = true;
+    return true;
+  }
+
+  Future<void> _retireSettledDuplicate(
+    _ParallelSession session,
+    _DownloadPart part,
+    File source,
+    File store,
+  ) async {
+    final digest = part.settledDigest;
+    if (digest == null ||
+        part.launched ||
+        _hasActiveNativeClaimOffer(part) ||
+        !_canSettle(session) ||
+        !await assemblyPartMatchesLength(source, part.size))
+      return;
+    // Preserve the original if either entry cannot be made durable, or native
+    // ownership can't be resolved. A digest record is not an unlink permit.
+    if (!await _syncSettledAncestors(session, store) ||
+        !await syncSettledRangeDirectory(store.parent) ||
+        !await syncSettledRangeDirectory(session.manifest.parent))
+      return;
+    final lookup = livePartIds;
+    if (lookup == null || (await lookup()).contains(part.task.taskId)) return;
+    if (!await verifySettledRange(
+          store: source,
+          offset: 0,
+          length: part.size,
+          digest: digest,
+        ) ||
+        !_canSettle(session) ||
+        part.launched ||
+        !await _verifyPacked(session, part) ||
+        !_canSettle(session) ||
+        part.launched)
+      return;
+    await source.delete();
+    _recordDiagnostic('assembly.rangeReclaimed', {
+      'taskId': session.task.taskId,
+      'offset': part.from,
+      'bytes': part.size,
+    });
+  }
+
+  Future<void> _finishSettledCopy(
+    _ParallelSession session,
+    _DownloadPart part,
+    File store,
+    File source,
+    Future<String> copy,
+    int generation,
+    int epoch,
+  ) async {
+    String? digest;
+    try {
+      digest = await copy;
+    } catch (_) {
+      // The untouched numbered file is still authoritative.
+    }
+    final proof = digest;
+    await session.serialize(() async {
+      session.settling = false;
+      session.settledCopy = null;
+      if (!_canSettle(session)) return;
+      if (session.generation != generation ||
+          session.sourceReplacementEpoch != epoch) {
+        _scheduleSettledRange(session);
+        return;
+      }
+      if (proof == null) {
+        session.settledSuppressed = generation;
+      } else if (part.complete &&
+          !part.launched &&
+          part.settledDigest == null) {
+        part.settledDigest = proof;
+        try {
+          await _persist(session);
+          _recordDiagnostic('assembly.rangeCommitted', {
+            'taskId': session.task.taskId,
+            'offset': part.from,
+            'bytes': part.size,
+          });
+        } catch (_) {
+          // A failed (possibly ambiguous) rename MUST leave the original intact.
+          part.settledDigest = null;
+          session.settledSuppressed = generation;
+        }
+        if (part.settledDigest != null) {
+          try {
+            await _retireSettledDuplicate(session, part, source, store);
+          } on Exception {
+            // Recoverable duplicate; final publication can clean it up.
+          }
+        }
+      }
+      if (session.parts.every((part) => part.complete)) {
+        await _assemble(session);
+      } else {
+        _scheduleSettledRange(session);
+      }
+    });
+  }
+
+  Future<void> _waitForSettledCopy(_ParallelSession session) async {
+    try {
+      await session.settledCopy;
+    } catch (_) {
+      // Any uncommitted copy always retains its numbered source.
+    }
+  }
+
+  Future<bool> _settledOwnersClear(_ParallelSession session) async {
+    final lookup = livePartIds;
+    if (lookup == null) {
+      await _parkPublication(session);
+      return false;
+    }
+    try {
+      final owners = await lookup();
+      if (!session.parts.any((p) => owners.contains(p.task.taskId) ||
+          _hasActiveNativeClaimOffer(p))) {
+        session.waitingForSettledOwners = false;
+        return true;
+      }
+    } on Exception {
+      // Unknown is never an ownership release or permission to delete.
+    }
+    session.waitingForSettledOwners = true;
+    _scheduleCoordinatorRecovery(session);
+    return false;
+  }
+
+  Future<void> _publishSettled(_ParallelSession session, File target) async {
+    final store = await _settledStore(session);
+    if (store == null ||
+        !await assemblyPartMatchesLength(store, session.size)) {
+      await _parkPublication(session);
+      return;
+    }
+    if (!_canSettle(session)) return;
+    // A native claim can outlive its final callback. Retrying ownership must
+    // not re-hash an entire episode every time the recovery timer wakes.
+    if (session.waitingForSettledOwners && !await _settledOwnersClear(session)) return;
+    final sealed = await validatedSettledFileDigest(
+      store: store,
+      ranges: [
+        for (final part in session.parts)
+          (offset: part.from, length: part.size, digest: part.settledDigest!),
+      ],
+      totalBytes: session.size,
+    );
+    if (sealed == null || session.parts.any((p) => p.launched)) {
+      // If the user removed/replaced a backing file, do not report the lost
+      // slots as recoverable. A remaining exact original may still be adopted.
+      await _reconcileSettledParts(session);
+      await _parkPublication(session);
+      return;
+    }
+    if (!_canSettle(session)) return;
+    if (!await _settledOwnersClear(session)) return;
+    if (!_canSettle(session)) return;
+    await _announceAssembly(session);
+    if (await _promoteCompletedFile(
+      session,
+      store,
+      target,
+      observePauseFence: true,
+      sealedStore: sealed,
+    )) {
+      await _finishCompleteSession(session);
+      _recordDiagnostic('assembly.complete', {
+        'taskId': session.task.taskId,
+        'totalBytes': session.size,
+        'count': session.parts.length,
+        'settledBytes': session.size,
+      });
+    }
+  }
+
   bool _progressiveAllowed(
     _ParallelSession session,
     _ProgressiveAssembly state,
@@ -5374,6 +5949,10 @@ class PersistentParallelDownload {
       !state.stopped;
 
   void _queueProgressiveAssembly(_ParallelSession session) {
+    if (reclaimSettledRangeFiles || session.settledStoreId != null) {
+      _scheduleSettledRange(session);
+      return;
+    }
     // Network ownership and queue admission never wait for this optional work.
     // Small episodes and jobs with no truly active sibling use the old path.
     if (!progressiveSettledRangeAssembly ||
@@ -5629,6 +6208,23 @@ class PersistentParallelDownload {
       return;
     }
 
+    if (reclaimSettledRangeFiles || session.settledStoreId != null) {
+      if (session.settling || session.settledPending) return;
+      if (session.parts.every((part) => part.settledDigest != null)) {
+        await _publishSettled(session, target);
+        return;
+      }
+      if (session.settledSuppressed != session.generation && _canSettle(session)) {
+        _scheduleSettledRange(session);
+        return;
+      }
+      // Never rebuild from an incomplete set of numbered files. Retain the
+      // stage and any unsettled originals; resume retries the missing slots.
+      if (session.parts.any((part) => part.settledDigest != null)) {
+        await _parkForStorageFailure(session);
+        return;
+      }
+    }
     final staging = File('${target.path}.assembling');
     final overlapBytes = await _sealProgressiveAssembly(session, staging);
     if (overlapBytes != null) {
@@ -5878,6 +6474,15 @@ class _ParallelSession {
   bool publicationOwnershipKnown = true;
   _ProgressiveAssembly? progressiveAssembly;
   int? progressiveSuppressedGeneration;
+  String? settledStoreId;
+  bool settledOwned = false;
+  bool waitingForSettledOwners = false;
+  bool settledAncestorsSynced = false;
+  int unverifiedSettledBytes = 0;
+  bool settledPending = false;
+  bool settling = false;
+  int? settledSuppressed;
+  Future<String>? settledCopy;
   int generation;
   int checkpointSequence = 0;
   String? resourceValidator;
@@ -5918,7 +6523,7 @@ class _ParallelSession {
   // replacement and child retries. Only their task handles/state can mutate.
   late final int size = parts.fold(0, (sum, part) => sum + part.size);
   int _creditedBytes;
-  int get creditedBytes => _creditedBytes;
+  int get creditedBytes => _creditedBytes - unverifiedSettledBytes;
 
   void setDurableBytes(_DownloadPart part, int bytes) {
     _creditedBytes += bytes - part._durableBytes;
@@ -5926,11 +6531,10 @@ class _ParallelSession {
   }
   double get progress => size <= 0
       ? 0
-      : parts.fold<double>(
+      : (parts.fold<double>(
               0,
               (sum, part) => sum + part.size * part.credibleProgress,
-            ) /
-            size;
+            ) - unverifiedSettledBytes) / size;
   double get durableProgress => size <= 0 ? 0 : creditedBytes / size;
   Future<void> get idle async {
     await _pending;
@@ -6026,6 +6630,7 @@ class _DownloadPart {
     this.complete = false,
     this.attemptGeneration = 0,
     this.sourceValidationRequired = false,
+    this.settledDigest,
     double? credibleProgress,
     int? durableBytes,
     this.needsCredibleProgressRepair = false,
@@ -6080,6 +6685,7 @@ class _DownloadPart {
   int get durableBytes => _durableBytes;
 
   bool complete;
+  String? settledDigest;
   int attemptGeneration;
   bool sourceValidationRequired;
   bool launched = false;
@@ -6106,6 +6712,12 @@ class _DownloadPart {
       Map<String, dynamic>.from(json['task'] as Map),
     ) as DownloadTask;
     final complete = json['complete'] as bool;
+    final digest = json['settledDigest'];
+    if (digest != null &&
+        (!complete || digest is! String || digest.length != 64 ||
+         !RegExp(r'^[a-f0-9]{64}$').hasMatch(digest))) {
+      throw const FormatException('Invalid settled range proof');
+    }
     final rawProgress = (json['progress'] as num).toDouble();
     final savedCredible = json['credibleProgress'];
     final hasSavedCredible = savedCredible is num;
@@ -6127,6 +6739,7 @@ class _DownloadPart {
       json['to'] as int,
       progress: complete ? 1 : rawProgress,
       complete: complete,
+      settledDigest: digest as String?,
       attemptGeneration: (json['attemptGeneration'] as num?)?.toInt() ?? 0,
       sourceValidationRequired: json['sourceValidationRequired'] == true,
       pendingRetryMetadataGeneration: pendingGeneration as int?,
@@ -6154,6 +6767,7 @@ class _DownloadPart {
     'credibleProgress': credibleProgress,
     'durableBytes': durableBytes,
     'complete': complete,
+    if (settledDigest != null) 'settledDigest': settledDigest,
     'attemptGeneration': attemptGeneration,
     'sourceValidationRequired': sourceValidationRequired,
     'recoveryAttempts': recoveryAttempts,

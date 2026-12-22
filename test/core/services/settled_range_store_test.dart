@@ -1,0 +1,268 @@
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:animewitcher/core/services/settled_range_store.dart';
+import 'package:crypto/crypto.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+void main() {
+  late Directory directory;
+  late File store;
+  late File first;
+  late File later;
+  late Uint8List firstBytes;
+  late Uint8List laterBytes;
+  const laterOffset = 241 * 1024 * 1024;
+  var total = 0;
+
+  setUp(() async {
+    directory = Directory.systemTemp.createTempSync('aw-settled-store-');
+    store = File('${directory.path}/assembly');
+    firstBytes = Uint8List.fromList(List.generate(270000, (i) => i % 251));
+    laterBytes = Uint8List.fromList(List.generate(290000, (i) => i % 149));
+    first = File('${directory.path}/0.part')..writeAsBytesSync(firstBytes);
+    later = File('${directory.path}/23.part')..writeAsBytesSync(laterBytes);
+    total = laterOffset + laterBytes.length;
+    await createOwnedRangeStore(store);
+  });
+
+  tearDown(() => directory.deleteSync(recursive: true));
+
+  Future<String> pack(File source, int offset, int length) => packSettledRange(
+    store: store,
+    source: source,
+    offset: offset,
+    length: length,
+    totalBytes: total,
+  );
+
+  test(
+    'out-of-order bounded writes preserve earlier high ranges on reopen',
+    () async {
+      final laterDigest = await pack(later, laterOffset, laterBytes.length);
+      final firstDigest = await pack(first, 0, firstBytes.length);
+      expect(laterDigest, sha256.convert(laterBytes).toString());
+      expect(firstDigest, sha256.convert(firstBytes).toString());
+      expect(store.lengthSync(), total);
+      expect(
+        await verifySettledRanges(
+          store: File(store.path),
+          ranges: [
+            (
+              offset: laterOffset,
+              length: laterBytes.length,
+              digest: laterDigest,
+            ),
+            (offset: 0, length: firstBytes.length, digest: firstDigest),
+            (
+              offset: firstBytes.length,
+              length: laterBytes.length,
+              digest: laterDigest,
+            ),
+            (
+              offset: 0x7fffffffffffffff,
+              length: firstBytes.length,
+              digest: firstDigest,
+            ),
+          ],
+        ),
+        [true, true, false, false],
+      );
+      expect(first.readAsBytesSync(), firstBytes);
+      expect(later.readAsBytesSync(), laterBytes);
+    },
+  );
+
+  test(
+    'seals only a full contiguous and validated ledger in one read',
+    () async {
+      final size = firstBytes.length + laterBytes.length;
+      final laterDigest = await packSettledRange(
+        store: store,
+        source: later,
+        offset: firstBytes.length,
+        length: laterBytes.length,
+        totalBytes: size,
+      );
+      final firstDigest = await packSettledRange(
+        store: store,
+        source: first,
+        offset: 0,
+        length: firstBytes.length,
+        totalBytes: size,
+      );
+      final layout = [
+        (offset: 0, length: firstBytes.length, digest: firstDigest),
+        (
+          offset: firstBytes.length,
+          length: laterBytes.length,
+          digest: laterDigest,
+        ),
+      ];
+      final result = await validatedSettledFileDigest(
+        store: store,
+        ranges: layout,
+        totalBytes: size,
+      );
+      expect(
+        result?.digest,
+        sha256.convert([...firstBytes, ...laterBytes]).toString(),
+      );
+      expect(result?.size, size);
+      expect(
+        result?.modified,
+        store.statSync().modified.microsecondsSinceEpoch,
+      );
+      expect(
+        await validatedSettledFileDigest(
+          store: store,
+          ranges: layout.reversed.toList(),
+          totalBytes: size,
+        ),
+        isNull,
+      );
+      expect(
+        await validatedSettledFileDigest(
+          store: store,
+          ranges: [layout.first],
+          totalBytes: size,
+        ),
+        isNull,
+      );
+      final fd = store.openSync(mode: FileMode.append);
+      try {
+        fd.setPositionSync(12);
+        fd.writeByteSync(255);
+        fd.flushSync();
+      } finally {
+        fd.closeSync();
+      }
+      expect(
+        await validatedSettledFileDigest(
+          store: store,
+          ranges: layout,
+          totalBytes: size,
+        ),
+        isNull,
+      );
+    },
+  );
+
+  test(
+    'rejects same-length corruption without losing independent ranges',
+    () async {
+      final firstDigest = await pack(first, 0, firstBytes.length);
+      final laterDigest = await pack(later, laterOffset, laterBytes.length);
+      final fd = store.openSync(mode: FileMode.append);
+      try {
+        fd.setPositionSync(laterOffset + 5);
+        fd.writeByteSync(255);
+        fd.flushSync();
+      } finally {
+        fd.closeSync();
+      }
+      expect(store.lengthSync(), total);
+      expect(
+        await verifySettledRanges(
+          store: store,
+          ranges: [
+            (offset: 0, length: firstBytes.length, digest: firstDigest),
+            (
+              offset: laterOffset,
+              length: laterBytes.length,
+              digest: laterDigest,
+            ),
+          ],
+        ),
+        [true, false],
+      );
+      final recovered = File('${directory.path}/recovered');
+      await expectLater(
+        materializeSettledRange(
+          store: store,
+          destination: recovered,
+          offset: laterOffset,
+          length: laterBytes.length,
+          digest: laterDigest,
+        ),
+        throwsA(isA<FileSystemException>()),
+      );
+      expect(recovered.existsSync(), isFalse);
+    },
+  );
+
+  test(
+    'materializes exactly the validated extent and never clobbers files',
+    () async {
+      final digest = await pack(later, laterOffset, laterBytes.length);
+      final recovered = File('${directory.path}/recovered');
+      Future<void> materialize() => materializeSettledRange(
+        store: store,
+        destination: recovered,
+        offset: laterOffset,
+        length: laterBytes.length,
+        digest: digest,
+      );
+      await materialize();
+      await expectLater(materialize(), throwsA(isA<FileSystemException>()));
+      await expectLater(
+        createOwnedRangeStore(store),
+        throwsA(isA<FileSystemException>()),
+      );
+      expect(recovered.readAsBytesSync(), laterBytes);
+      await expectLater(
+        pack(first, 0, firstBytes.length + 1),
+        throwsA(isA<FileSystemException>()),
+      );
+      await expectLater(
+        pack(store, 0, total),
+        throwsA(isA<FileSystemException>()),
+      );
+    },
+  );
+
+  test('rejects symbolic links to files and directories', () async {
+    final fileLink = Link('${directory.path}/file-alias')
+      ..createSync(first.path);
+    final directoryAlias = Link('${directory.path}/directory-alias')
+      ..createSync(directory.path);
+    await expectLater(
+      createOwnedRangeStore(File(fileLink.path)),
+      throwsA(isA<FileSystemException>()),
+    );
+    await expectLater(
+      pack(File(fileLink.path), 0, firstBytes.length),
+      throwsA(isA<FileSystemException>()),
+    );
+    expect(
+      await verifySettledRange(
+        store: File(fileLink.path),
+        offset: 0,
+        length: firstBytes.length,
+        digest: sha256.convert(firstBytes).toString(),
+      ),
+      isFalse,
+    );
+    await expectLater(
+      createOwnedRangeStore(File('${directoryAlias.path}/unsafe')),
+      throwsA(isA<FileSystemException>()),
+    );
+    expect(
+      await syncSettledRangeDirectory(Directory(directoryAlias.path)),
+      isFalse,
+    );
+  }, skip: Platform.isWindows);
+
+  test(
+    'directory durability fence accepts the local Linux test volume',
+    () async {
+      expect(await syncSettledRangeDirectory(directory), isTrue);
+      expect(await syncSettledRangeDirectory(Directory(first.path)), isFalse);
+      expect(
+        await syncSettledRangeDirectory(Directory('${directory.path}/missing')),
+        isFalse,
+      );
+    },
+    skip: !Platform.isLinux,
+  );
+}

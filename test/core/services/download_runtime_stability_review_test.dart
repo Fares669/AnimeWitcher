@@ -99,10 +99,10 @@ void main() {
         final source = File(
           'lib/core/services/persistent_parallel_download.dart',
         ).readAsStringSync();
-        expect(source, contains('kParallelManifestSchemaVersion = 7'));
+        expect(source, contains('kParallelManifestSchemaVersion = 8'));
         expect(
           source,
-          contains("'schemaVersion': kParallelManifestSchemaVersion"),
+          contains("'schemaVersion': session.settledStoreId != null ? kParallelManifestSchemaVersion : 7"),
         );
         expect(source, contains("'generation': session.generation"));
         expect(source, contains("'parentTask': session.task.toJson()"));
@@ -313,13 +313,13 @@ void main() {
       expect(start, greaterThanOrEqualTo(0));
       expect(end, greaterThan(start));
       final section = source.substring(start, end);
-      expect(section, contains('await _prepareReadyPublication(session, source)'));
+      expect(section, contains('await _prepareReadyPublication('));
       expect(section, contains('FileSystemEntity.type(target.path, followLinks: false)'));
       expect(section, contains('FileSystemEntityType.notFound'));
       expect(section, contains('final publisher = promoteFile;'));
       expect(section, contains('await publisher(source, target, session.size)'));
       expect(
-        section.indexOf('await _prepareReadyPublication(session, source)'),
+        section.indexOf('await _prepareReadyPublication('),
         lessThan(section.indexOf('await publisher(source, target, session.size)')),
       );
       final unsupportedStart = section.indexOf('if (publisher == null)');
