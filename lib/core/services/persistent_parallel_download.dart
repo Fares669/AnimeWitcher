@@ -462,6 +462,7 @@ class PersistentParallelDownload {
     this.onHostSample,
     this.availableStorageBytes,
     this.onAssemblyFailure,
+    this.progressiveSettledRangeAssembly = false,
     this.manifestFileResolver,
     this.promoteFile,
     this.assemblyStorageReserveBytes = kParallelAssemblyStorageReserveBytes,
@@ -517,6 +518,9 @@ class PersistentParallelDownload {
   /// could not answer, in which case allocation errors remain the safety net.
   final Future<int?> Function(String path)? availableStorageBytes;
   final void Function(ParallelAssemblyFailure failure)? onAssemblyFailure;
+  // The iOS gateway owns this choice; other package transports are untouched.
+  final bool progressiveSettledRangeAssembly;
+
   final int assemblyStorageReserveBytes;
   final ParallelManifestFileResolver? manifestFileResolver;
   final Future<bool> Function(File source, File target, int expectedBytes)?
@@ -813,6 +817,7 @@ class PersistentParallelDownload {
           session.sourceReplacementEpoch != replacementEpoch) return null;
       session.sourceReplacementActive = true;
       try {
+        await _discardProgressiveAssembly(session);
         // Before retaining any visible byte from the previous signed source,
         // prove that the refreshed URL serves the same resource. Validators are
         // checked when available; otherwise every visible part prefix is compared
@@ -1185,6 +1190,7 @@ class PersistentParallelDownload {
     final pump = _pumpFuture;
     if (pump != null) await pump;
     await Future.wait<void>(_sessions.values.map((session) => session.idle));
+    await Future.wait<void>(_sessions.values.map(_discardProgressiveAssembly));
   }
 
   Future<bool> restore(ParallelDownloadTask task) async {
@@ -2267,6 +2273,7 @@ class PersistentParallelDownload {
     if (allComplete) {
       await _assemble(session);
     } else {
+      _queueProgressiveAssembly(session);
       _scheduleAggregateProgress(session);
       // Most adoption paths release a connection (which already schedules a
       // pump), but stalled-tail recycling can clear native ownership directly.
@@ -3807,6 +3814,7 @@ class PersistentParallelDownload {
               // Fold intermediate completion into the normal checkpoint timer
               // instead of fsyncing the full manifest once per child.
               _scheduleProgressPersist(session);
+              _queueProgressiveAssembly(session);
             } else {
               try {
                 await _persist(session);
@@ -4235,6 +4243,7 @@ class PersistentParallelDownload {
     // A successful publication/terminal record is irreversible here, even if
     // deleting an obsolete child or checkpoint failed afterward.
     if (session.completed) return true;
+    unawaited(_discardProgressiveAssembly(session));
     // Exported native ranges may have started while Dart was suspended. Adopt
     // their actual ownership before selecting pause/drain candidates.
     final lookupNativeOwners = livePartIds;
@@ -4476,6 +4485,7 @@ class PersistentParallelDownload {
       }
       session.deleted = true;
       session.active = false;
+      await _discardProgressiveAssembly(session);
       _speedTelemetry.remove(task.taskId);
       session.resetRamp();
       for (final part in session.parts) {
@@ -4945,6 +4955,7 @@ class PersistentParallelDownload {
     }
     final target = File(await session.task.filePath());
     session.pauseRequested = true;
+    unawaited(_discardProgressiveAssembly(session));
     _markConnectionReady(session, sourcePart);
     _releaseConnection(sourcePart);
     if (!await _prepareReadyPublication(session, source)) return true;
@@ -4999,6 +5010,7 @@ class PersistentParallelDownload {
 
   Future<void> _finishCompleteSession(_ParallelSession session) async {
     session.active = false;
+    await _discardProgressiveAssembly(session);
     for (final part in session.parts) {
       _cancelSourceVerification(part);
     }
@@ -5107,6 +5119,7 @@ class PersistentParallelDownload {
       if (error?.osError?.errorCode != null)
         'osError': error!.osError!.errorCode,
     });
+    await _discardProgressiveAssembly(session);
     try {
       if (await staging.exists()) await staging.delete();
     } catch (_) {}
@@ -5286,15 +5299,19 @@ class PersistentParallelDownload {
   Future<bool> _promoteCompletedFile(
     _ParallelSession session,
     File source,
-    File target,
-  ) async {
-    if (session.deleted || _disposed) return false;
+    File target, {
+    bool observePauseFence = false,
+  }) async {
+    if (session.deleted || _disposed ||
+        (observePauseFence && session.pauseRequested)) return false;
     if (!await _prepareReadyPublication(session, source)) return false;
     if (await FileSystemEntity.type(target.path, followLinks: false) !=
         FileSystemEntityType.notFound) {
       await _parkPublication(session);
       return false;
     }
+    if (observePauseFence &&
+        (session.deleted || _disposed || session.pauseRequested)) return false;
     final publisher = promoteFile;
     if (publisher == null) {
       await _parkPublication(session);
@@ -5343,6 +5360,257 @@ class PersistentParallelDownload {
     return true;
   }
 
+  bool _progressiveAllowed(
+    _ParallelSession session,
+    _ProgressiveAssembly state,
+  ) =>
+      !_disposed &&
+      !session.deleted &&
+      session.active &&
+      !session.pauseRequested &&
+      session.generation == state.generation &&
+      session.sourceReplacementEpoch == state.sourceEpoch &&
+      session.readyToPublish == null &&
+      !state.stopped;
+
+  void _queueProgressiveAssembly(_ParallelSession session) {
+    // Network ownership and queue admission never wait for this optional work.
+    // Small episodes and jobs with no truly active sibling use the old path.
+    if (!progressiveSettledRangeAssembly ||
+        availableStorageBytes == null ||
+        _disposed ||
+        session.deleted ||
+        session.pauseRequested ||
+        !session.active ||
+        session.readyToPublish != null ||
+        session.size < 128 * 1024 * 1024 ||
+        session.parts.length < 4 ||
+        session.progressiveSuppressedGeneration == session.generation ||
+        !session.parts.any((part) => part.launched && !part.complete))
+      return;
+    final state = session.progressiveAssembly ??= _ProgressiveAssembly(
+      session.generation,
+      session.sourceReplacementEpoch,
+    );
+    if (!_progressiveAllowed(session, state) ||
+        state.sealing ||
+        state.inFlight != null)
+      return;
+    state.inFlight = _stageWhileDownloading(session, state).whenComplete(() {
+      state.inFlight = null;
+    });
+  }
+
+  Future<bool> _progressiveHeadroom(
+    _ParallelSession session,
+    _ProgressiveAssembly state,
+    File stage,
+  ) async {
+    // Unlike the final assembler, this runs alongside still-growing native
+    // files. Reserve their complete remaining extents conservatively instead
+    // of assuming progress callbacks describe bytes already on this volume.
+    final inFlightBytes = session.parts.fold<int>(
+      0,
+      (total, part) => total + (part.complete ? 0 : part.size),
+    );
+    final available = await availableStorageBytes!(stage.parent.path);
+    final reserve = assemblyStorageReserveBytes > 0
+        ? assemblyStorageReserveBytes
+        : 0;
+    return available != null &&
+        available >= session.size - state.copiedBytes + inFlightBytes + reserve;
+  }
+
+  Future<void> _stageWhileDownloading(
+    _ParallelSession session,
+    _ProgressiveAssembly state,
+  ) async {
+    try {
+      final stage = File('${await session.task.filePath()}.assembling');
+      while (_progressiveAllowed(session, state) &&
+          !state.sealing &&
+          session.parts.any((part) => part.launched && !part.complete)) {
+        _DownloadPart? next;
+        for (final part in session.parts) {
+          if (part.complete &&
+              !part.launched &&
+              part.size <= 64 * 1024 * 1024 &&
+              !state.sources.containsKey(part)) {
+            next = part;
+            break;
+          }
+        }
+        if (next == null) return;
+        if (!await _progressiveHeadroom(session, state, stage)) {
+          state.failed = true;
+          return;
+        }
+        if (!_progressiveAllowed(session, state) || state.sealing) return;
+        if (state.writer == null) {
+          // Existing staging (e.g. after a process restart) is NOT adopted as
+          // an early cache. Exclusive create cannot overwrite such a path.
+          state.writer = await ParallelAssemblyWriter.tryOpen(
+            stage.path,
+            session.size,
+            _parallelAssemblyReadBytes,
+            progressive: true,
+          );
+          if (state.writer == null) {
+            state.failed = true;
+            return;
+          }
+          state.stage = stage;
+        }
+        if (!_progressiveAllowed(session, state) || state.sealing) return;
+        if (!await _copyProgressivePart(session, state, next)) {
+          state.failed = true;
+          return;
+        }
+      }
+    } catch (_) {
+      state.failed = true;
+    } finally {
+      if (state.failed) {
+        session.progressiveSuppressedGeneration = state.generation;
+        await _closeProgressiveCache(state);
+      }
+    }
+  }
+
+  Future<bool> _copyProgressivePart(
+    _ParallelSession session,
+    _ProgressiveAssembly state,
+    _DownloadPart part,
+  ) async {
+    if (!_progressiveAllowed(session, state) ||
+        !part.complete ||
+        part.launched) {
+      return false;
+    }
+    final path = await part.task.filePath();
+    if (!_progressiveAllowed(session, state) ||
+        !part.complete ||
+        part.launched) {
+      return false;
+    }
+    final stamp = await state.writer!.copyAt(path, part.from, part.size);
+    if (stamp == null ||
+        !_progressiveAllowed(session, state) ||
+        !part.complete ||
+        part.launched)
+      return false;
+    state.sources[part] = (path: path, stamp: stamp);
+    state.copiedBytes += part.size;
+    return true;
+  }
+
+  Future<void> _closeProgressiveCache(_ProgressiveAssembly state) async {
+    final writer = state.writer;
+    state.writer = null;
+    try {
+      await writer?.close();
+    } catch (_) {}
+    final stage = state.stage;
+    state.stage = null;
+    if (stage == null) return;
+    try {
+      if (await FileSystemEntity.type(stage.path, followLinks: false) ==
+          FileSystemEntityType.file)
+        await stage.delete();
+    } on FileSystemException {
+      // Old assembly or cancel can retry cleanup. Never delete originals.
+    }
+  }
+
+  Future<void> _discardProgressiveAssembly(_ParallelSession session) {
+    final state = session.progressiveAssembly;
+    if (state == null) return Future<void>.value();
+    state.stopped = true;
+    return state.discarding ??= () async {
+      await state.inFlight;
+      await _closeProgressiveCache(state);
+      if (identical(session.progressiveAssembly, state)) {
+        session.progressiveAssembly = null;
+      }
+    }();
+  }
+
+  Future<int?> _sealProgressiveAssembly(
+    _ParallelSession session,
+    File staging,
+  ) async {
+    final state = session.progressiveAssembly;
+    if (state == null) return null;
+    state.sealing = true;
+    await state.inFlight;
+    var adopted = false;
+    try {
+      if (state.failed ||
+          state.stage?.path != staging.path ||
+          state.copiedBytes == 0 ||
+          !_progressiveAllowed(session, state) ||
+          state.writer == null ||
+          !await _progressiveHeadroom(session, state, staging))
+        return null;
+      final overlapBytes = state.copiedBytes;
+      var position = 0;
+      final sourceStamps = <String, AssemblySourceStamp>{};
+      for (final part in session.parts) {
+        if (!part.complete || part.launched || part.from != position)
+          return null;
+        final existing = state.sources[part];
+        if (existing == null &&
+            !await _copyProgressivePart(session, state, part)) {
+          return null;
+        }
+        final source = state.sources[part]!;
+        if (!p.equals(source.path, await part.task.filePath()) ||
+            sourceStamps.containsKey(source.path))
+          return null;
+        sourceStamps[source.path] = source.stamp;
+        position += part.size;
+      }
+      if (position != session.size ||
+          state.copiedBytes != session.size ||
+          !await state.writer!.sourcesUnchanged(sourceStamps) ||
+          !_progressiveAllowed(session, state))
+        return null;
+      final writer = state.writer!;
+      state.writer = null;
+      // The unchanged publication path reopens and flushes this live file
+      // before independently hashing it and writing the durable marker.
+      await writer.close();
+      if (!_progressiveAllowed(session, state) ||
+          !await assemblyPartMatchesLength(staging, session.size))
+        return null;
+      adopted = true;
+      return overlapBytes;
+    } catch (_) {
+      // The cache never replaces its input files; rebuild on any ambiguity.
+      return null;
+    } finally {
+      if (adopted) {
+        session.progressiveAssembly = null;
+      } else {
+        await _discardProgressiveAssembly(session);
+      }
+    }
+  }
+
+  Future<void> _announceAssembly(_ParallelSession session) async {
+    // All received bytes are durable, but publication is still active work.
+    // Clear the prior network estimate rather than freezing the UI just below
+    // 100% with a one-second ETA while the local file is assembled and hashed.
+    session.cancelAggregateProgress();
+    _speedTelemetry.resetSpeed(session.task.taskId);
+    if (!session.parentRunningReported) {
+      await _status(session, TaskStatus.running);
+    }
+    onUpdate(
+      TaskProgressUpdate(session.task, 1, session.size, 0, Duration.zero),
+    );
+  }
+
   Future<void> _assemble(_ParallelSession session) async {
     if (session.readyToPublish != null) {
       await _recoverReadyPublication(session);
@@ -5363,6 +5631,37 @@ class PersistentParallelDownload {
     }
 
     final staging = File('${target.path}.assembling');
+    final overlapBytes = await _sealProgressiveAssembly(session, staging);
+    if (overlapBytes != null) {
+      if (!_disposed && !session.deleted && !session.pauseRequested) {
+        await _announceAssembly(session);
+        if (!await _promoteCompletedFile(
+          session, staging, target, observePauseFence: true,
+        )) {
+          // A ready marker makes staging authoritative for recovery. Without
+          // one, a stopped session can release its private scratch outright.
+          if ((session.pauseRequested || session.deleted || _disposed) &&
+              session.readyToPublish == null) {
+            try {
+              if (await FileSystemEntity.type(staging.path, followLinks: false) ==
+                  FileSystemEntityType.file) await staging.delete();
+            } on FileSystemException {
+              // Restart and cancel can still clean a disposable stage.
+            }
+          }
+          return;
+        }
+        await _finishCompleteSession(session);
+        _recordDiagnostic('assembly.complete', {
+          'taskId': session.task.taskId,
+          'totalBytes': session.size,
+          'count': session.parts.length,
+          'durationMs': assemblyWatch.elapsedMilliseconds,
+          'overlapBytes': overlapBytes,
+        });
+      }
+      return;
+    }
     try {
       // Verify every durable source and settled writer before discarding stale
       // staging. Keep the ranges as the recovery authority throughout assembly.
@@ -5396,15 +5695,7 @@ class PersistentParallelDownload {
       return;
     }
 
-    // All received bytes are durable, but publication is still active work.
-    // Clear the prior network estimate rather than freezing the UI just below
-    // 100% with a one-second ETA while the local file is assembled and hashed.
-    session.cancelAggregateProgress();
-    _speedTelemetry.resetSpeed(session.task.taskId);
-    if (!session.parentRunningReported) {
-      await _status(session, TaskStatus.running);
-    }
-    onUpdate(TaskProgressUpdate(session.task, 1, session.size, 0, Duration.zero));
+    await _announceAssembly(session);
 
     RandomAccessFile? output;
     ParallelAssemblyWriter? writer;
@@ -5542,6 +5833,22 @@ class _PartSourceVerification {
   bool exhausted = false;
 }
 
+final class _ProgressiveAssembly {
+  _ProgressiveAssembly(this.generation, this.sourceEpoch);
+
+  final int generation;
+  final int sourceEpoch;
+  final sources = <_DownloadPart, ({String path, AssemblySourceStamp stamp})>{};
+  ParallelAssemblyWriter? writer;
+  File? stage;
+  Future<void>? inFlight;
+  Future<void>? discarding;
+  int copiedBytes = 0;
+  bool sealing = false;
+  bool stopped = false;
+  bool failed = false;
+}
+
 class _ParallelSession {
   _ParallelSession(
     this.task,
@@ -5570,6 +5877,8 @@ class _ParallelSession {
   bool checkpointMigrationFailed = false;
   _ReadyPromotion? readyToPublish;
   bool publicationOwnershipKnown = true;
+  _ProgressiveAssembly? progressiveAssembly;
+  int? progressiveSuppressedGeneration;
   int generation;
   int checkpointSequence = 0;
   String? resourceValidator;

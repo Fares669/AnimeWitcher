@@ -121,6 +121,21 @@ bool _assemblyRangesMatch(
   }
 }
 
+typedef AssemblySourceStamp = ({int bytes, DateTime modified, DateTime changed});
+
+/// A live, no-follow snapshot. This is only for invalidating disposable
+/// early copies, never recovery or content/range authority.
+AssemblySourceStamp? _assemblySourceStamp(String path) {
+  if (FileSystemEntity.typeSync(path, followLinks: false) !=
+      FileSystemEntityType.file) {
+    return null;
+  }
+  final stat = File(path).statSync();
+  return stat.type == FileSystemEntityType.file
+      ? (bytes: stat.size, modified: stat.modified, changed: stat.changed)
+      : null;
+}
+
 /// A staging writer used only while one serialized download owns assembly.
 /// The coordinator still grants each range separately after checking headroom.
 /// Only range paths and results, never file contents, cross to the caller.
@@ -130,46 +145,62 @@ final class ParallelAssemblyWriter {
     this._inbox,
     this._replies,
     this._commands,
+    this._progressive,
   );
 
   // A second active assembly retains its existing streaming path rather
   // than creating another worker isolate on resource-constrained devices.
   static bool _leased = false;
+  // Do not starve the established final-copy isolate for a different episode
+  // while a speculative copy session is waiting on network I/O.
+  static bool _progressiveLeased = false;
 
   final Isolate _isolate;
   final ReceivePort _inbox;
   final StreamIterator<dynamic> _replies;
   final SendPort _commands;
+  final bool _progressive;
 
   bool _stopped = false;
 
   static Future<ParallelAssemblyWriter?> tryOpen(
     String path,
     int size,
-    int bufferBytes,
-  ) async {
-    if (_leased) return null;
-    _leased = true;
+    int bufferBytes, {
+    bool progressive = false,
+  }) async {
+    if (progressive ? _progressiveLeased : _leased) return null;
+    if (progressive) {
+      _progressiveLeased = true;
+    } else {
+      _leased = true;
+    }
     final inbox = ReceivePort();
     final replies = StreamIterator<dynamic>(inbox);
     Isolate? isolate;
     try {
       isolate = await Isolate.spawn(
         _assemblyWriterMain,
-        (inbox.sendPort, path, size, bufferBytes),
+        (inbox.sendPort, path, size, bufferBytes, progressive),
         onError: inbox.sendPort,
         onExit: inbox.sendPort,
         debugName: 'parallel-assembly-writer',
       );
       final commands = await _receive(replies) as SendPort;
-      return ParallelAssemblyWriter._(isolate, inbox, replies, commands);
+      return ParallelAssemblyWriter._(
+        isolate, inbox, replies, commands, progressive,
+      );
     } catch (error) {
       try {
         isolate?.kill(priority: Isolate.immediate);
         inbox.close();
         await replies.cancel();
       } finally {
-        _leased = false;
+        if (progressive) {
+          _progressiveLeased = false;
+        } else {
+          _leased = false;
+        }
       }
       if (error is _WriterStopped) {
         throw const FileSystemException('Assembly writer failed to start');
@@ -207,6 +238,15 @@ final class ParallelAssemblyWriter {
   Future<bool> copy(String path, int bytes) async =>
       await _request((path, bytes)) as bool;
 
+  /// Copy only a completed range. The worker caps both reads and offsets;
+  /// the coordinator grants distinct extents and retains every original.
+  Future<AssemblySourceStamp?> copyAt(String path, int offset, int bytes) async =>
+      await _request((path, offset, bytes)) as AssemblySourceStamp?;
+
+  /// Check all copied original paths in one worker dispatch.
+  Future<bool> sourcesUnchanged(Map<String, AssemblySourceStamp> sources) async =>
+      await _request(sources) as bool;
+
   Future<void> flush() async {
     await _request(true);
   }
@@ -225,7 +265,11 @@ final class ParallelAssemblyWriter {
         await _replies.cancel();
       } finally {
         _isolate.kill(priority: Isolate.immediate);
-        _leased = false;
+        if (_progressive) {
+          _progressiveLeased = false;
+        } else {
+          _leased = false;
+        }
       }
     }
   }
@@ -236,25 +280,42 @@ class _WriterStopped implements Exception {
 }
 
 Future<void> _assemblyWriterMain(
-  (SendPort replies, String path, int size, int bufferBytes) startup,
+  (SendPort replies, String path, int size, int bufferBytes, bool progressive) startup,
 ) async {
-  final (replies, path, size, bufferBytes) = startup;
+  final (replies, path, size, bufferBytes, progressive) = startup;
   final commands = ReceivePort();
   RandomAccessFile? output;
+  var createdStage = false;
   try {
     try {
-      output = File(path).openSync(mode: FileMode.write);
-      output.truncateSync(size);
-      output.setPositionSync(0);
+      final stage = File(path);
+      if (progressive) {
+        stage.createSync(exclusive: true);
+        createdStage = true;
+      }
+      output = stage.openSync(mode: FileMode.write);
+      if (!progressive) {
+        output.truncateSync(size);
+        output.setPositionSync(0);
+      }
     } on FileSystemException catch (error, stack) {
       try {
         output?.closeSync();
       } finally {
         output = null;
+        if (createdStage) {
+          try {
+            if (FileSystemEntity.typeSync(path, followLinks: false) ==
+                FileSystemEntityType.file) File(path).deleteSync();
+          } on FileSystemException {
+            // Final assembly can recover a leftover disposable stage.
+          }
+        }
         replies.send((null, error, stack));
       }
       return;
     }
+    final extents = <int, int>{};
     final buffer = Uint8List(bufferBytes);
     var remainingAssemblyBytes = size;
     replies.send((commands.sendPort, null, null));
@@ -285,7 +346,57 @@ Future<void> _assemblyWriterMain(
           replies.send((null, null, null));
           continue;
         }
+        if (command is Map<String, AssemblySourceStamp>) {
+          replies.send((
+            command.entries.every((e) => _assemblySourceStamp(e.key) == e.value),
+            null, null,
+          ));
+          continue;
+        }
+        if (command case (final String source, final int offset, final int bytes)) {
+          if (!progressive || offset < 0 || bytes <= 0 || offset > size - bytes ||
+              source == path || extents.entries.any(
+                (e) => offset < e.value && e.key < offset + bytes,
+              )) {
+            replies.send((null, null, null));
+            continue;
+          }
+          final before = _assemblySourceStamp(source);
+          if (before == null || before.bytes != bytes) {
+            replies.send((null, null, null));
+            continue;
+          }
+          final input = File(source).openSync();
+          var remaining = bytes;
+          var grew = false;
+          try {
+            output!.setPositionSync(offset);
+            while (true) {
+              final copied = input.readIntoSync(
+                buffer, 0, assemblyReadLimit(buffer.length, remaining, remaining),
+              );
+              if (copied == 0) break;
+              if (copied > remaining) {
+                grew = true;
+                break;
+              }
+              output.writeFromSync(buffer, 0, copied);
+              remaining -= copied;
+            }
+          } finally {
+            input.closeSync();
+          }
+          final after = _assemblySourceStamp(source);
+          final settled = !grew && remaining == 0 && before == after;
+          if (settled) extents[offset] = offset + bytes;
+          replies.send((settled ? before : null, null, null));
+          continue;
+        }
         final (sourcePath, bytes) = command as (String, int);
+        if (progressive) {
+          replies.send((false, null, null));
+          continue;
+        }
         final input = File(sourcePath).openSync();
         var remainingPartBytes = bytes;
         var oversized = false;

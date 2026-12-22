@@ -77,6 +77,88 @@ void main() {
     await second.close();
   });
 
+  test(
+    'early staging only owns its exclusive leaf and its exact extents',
+    () async {
+      final root = await Directory.systemTemp.createTemp('assembly-early-');
+      addTearDown(() => root.delete(recursive: true));
+      final left = File('${root.path}/left')..writeAsBytesSync([1, 2, 3]);
+      final right = File('${root.path}/right')..writeAsBytesSync([4, 5, 6, 7]);
+      final existing = File('${root.path}/existing')..writeAsBytesSync([99]);
+      await expectLater(
+        ParallelAssemblyWriter.tryOpen(existing.path, 7, 2, progressive: true),
+        throwsA(isA<FileSystemException>()),
+      );
+      expect(await existing.readAsBytes(), [99]);
+
+      final output = File('${root.path}/stage');
+      final writer = (await ParallelAssemblyWriter.tryOpen(
+        output.path,
+        7,
+        2,
+        progressive: true,
+      ))!;
+      try {
+        expect(
+          await ParallelAssemblyWriter.tryOpen(
+            '${root.path}/second',
+            7,
+            2,
+            progressive: true,
+          ),
+          isNull,
+        );
+        final normal = (await ParallelAssemblyWriter.tryOpen(
+          '${root.path}/ordinary',
+          7,
+          2,
+        ))!;
+        await normal.close();
+        final rightStamp = (await writer.copyAt(right.path, 3, 4))!;
+        expect(await writer.copyAt(left.path, 2, 3), isNull, reason: 'overlap');
+        expect(
+          await writer.copyAt(left.path, 6, 3),
+          isNull,
+          reason: 'past end',
+        );
+        final leftStamp = (await writer.copyAt(left.path, 0, 3))!;
+        final stamps = {left.path: leftStamp, right.path: rightStamp};
+        expect(await writer.sourcesUnchanged(stamps), isTrue);
+        await left.writeAsBytes([9, 2, 3], flush: true);
+        left.setLastModifiedSync(DateTime(2012));
+        expect(await writer.sourcesUnchanged(stamps), isFalse);
+        expect(await output.readAsBytes(), [1, 2, 3, 4, 5, 6, 7]);
+        expect(await right.readAsBytes(), [4, 5, 6, 7]);
+      } finally {
+        await writer.close();
+      }
+    },
+  );
+
+  test('relative offsets and no-follow inputs fail closed', () async {
+    final root = await Directory.systemTemp.createTemp(
+      'assembly-early-unsafe-',
+    );
+    addTearDown(() => root.delete(recursive: true));
+    final regular = File('${root.path}/regular')..writeAsBytesSync([1, 2, 3]);
+    final writer = (await ParallelAssemblyWriter.tryOpen(
+      '${root.path}/stage',
+      3,
+      2,
+      progressive: true,
+    ))!;
+    try {
+      expect(await writer.copyAt(regular.path, -1, 3), isNull);
+      expect(await writer.copyAt(regular.path, 0, 2), isNull);
+      if (!Platform.isWindows) {
+        final link = Link('${root.path}/link')..createSync(regular.path);
+        expect(await writer.copyAt(link.path, 0, 3), isNull);
+      }
+    } finally {
+      await writer.close();
+    }
+  });
+
   test('worker comparison verifies every range byte and rejects links', () async {
     final directory = await Directory.systemTemp.createTemp('assembly-compare-');
     addTearDown(() => directory.delete(recursive: true));
