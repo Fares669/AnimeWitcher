@@ -156,13 +156,23 @@ void main() {
   }
 
 
-  test('settled parts are staged before the last range; v7 inputs stay authoritative', () async {
-    const total = 128 * 1024 * 1024;
+  for (final width in [2, 3]) {
+    test('settled parts are staged before the last range ($width); v7 inputs stay authoritative', () async {
+    const total = 512 * 1024;
+    parent = ParallelDownloadTask(
+      taskId: parent.taskId,
+      url: parent.url,
+      filename: parent.filename,
+      directory: directory.path,
+      baseDirectory: BaseDirectory.root,
+      chunks: width,
+      allowPause: true,
+    );
     await coordinator.dispose();
     int? overlapped;
     coordinator = create(
       progressiveSettledRangeAssembly: true,
-      availableStorageBytes: (_) async => total * 4,
+      availableStorageBytes: (_) async => 512 * 1024 * 1024,
       diagnosticEvent: (event, fields) {
         if (event == 'assembly.complete') {
           overlapped = fields['overlapBytes'] as int?;
@@ -170,7 +180,7 @@ void main() {
       },
     );
     expect(await coordinator.start(parent, total), isTrue);
-    await expandFreshTo(5);
+    await expandFreshTo(width);
     final target = File(await parent.filePath());
     final stage = File('${target.path}.assembling');
     final byRange = [...starts]
@@ -238,6 +248,7 @@ void main() {
     }
     expect(await stage.exists(), isFalse);
   }, timeout: const Timeout(Duration(minutes: 2)));
+  }
 
   test('fresh multipart start cannot adopt an unrelated same-size final file', () async {
     final target = File(await parent.filePath());

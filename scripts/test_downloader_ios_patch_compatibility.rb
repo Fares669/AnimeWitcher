@@ -3,6 +3,7 @@
 require 'digest'
 require 'fileutils'
 require 'tmpdir'
+require_relative '../ios/downloader_build_copy'
 require_relative '../ios/downloader_chunk_updates_patch'
 require_relative '../ios/downloader_compatibility_version'
 require_relative '../ios/downloader_continued_session_patch'
@@ -15,6 +16,34 @@ marker = 'AnimeWitcherBackgroundDownloaderChunkUpdate'
 
 def assert(condition, message)
   raise message unless condition
+end
+
+# Model Flutter's generated symlink twice. Build-time patching must neither
+# alter the checked-in vendor nor leave a path that CocoaPods cannot resolve.
+Dir.mktmpdir('animewitcher-downloader-build-copy-') do |root|
+  vendor = File.join(root, 'packages/background_downloader')
+  ios_root = File.join(root, 'ios')
+  FileUtils.mkdir_p(vendor)
+  FileUtils.cp_r(File.join(upstream, '.'), vendor)
+  original = File.join(vendor, swift_subdir, 'ParallelDownloader.swift')
+  original_sha = Digest::SHA256.file(original).hexdigest
+  2.times do
+    symlinks = File.join(ios_root, '.symlinks')
+    FileUtils.rm_rf(symlinks) # Flutter's pinned podhelper does this on each installation.
+    parent = File.join(symlinks, 'plugins')
+    FileUtils.mkdir_p(parent)
+    link = File.join(parent, 'background_downloader')
+    File.symlink(vendor, link)
+    build_copy = stage_background_downloader_ios_build_copy(ios_root)
+    assert(File.realpath(link) == build_copy && build_copy.start_with?(symlinks + '/'),
+           'CocoaPods must resolve its declared pod path to generated sources')
+    write_downloader_compatibility_version(build_copy)
+    patch_background_downloader_chunk_updates(File.join(build_copy, swift_subdir))
+    assert(Digest::SHA256.file(original).hexdigest == original_sha,
+           'pod patch mutated the pinned package checkout')
+    assert(!File.exist?(File.join(vendor, swift_subdir, 'AnimeWitcherCompatibility.swift')),
+           'generated compatibility metadata leaked into vendor')
+  end
 end
 
 Dir.mktmpdir('animewitcher-downloader-contract-') do |tmp|

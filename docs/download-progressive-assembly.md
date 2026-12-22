@@ -1,40 +1,32 @@
-# iOS progressive assembly experiment
+# Progressive assembly for multipart downloads
 
-Progressive assembly is enabled by default in AnimeWitcher's durable iOS
-multipart coordinator for eligible downloads. To turn it off for a comparison
-or device-specific regression, add
-`--dart-define=ANIMEWITCHER_PROGRESSIVE_IOS_ASSEMBLY=false` to the Flutter build.
-Android, desktop, incompatible sources, and the system background downloader
-when Dart is suspended are unchanged. This does not write incoming URLSession
-bytes into one file.
+Progressive assembly is the normal behavior for multipart downloads on this
+branch. There is no user setting or build flag to switch it off. This does
+not change the user's controls: pause, resume, and cancel remain available.
 
-For a qualified episode (at least 128 MiB, at least four ranges), the
-coordinator may copy a **fully downloaded, validated, writer-settled** range
-into its offset in disposable staging while another native range is active.
-One speculative worker is leased at a time. It neither owns package transfers
-nor holds any network admission; normal final assembly has its own budget.
-Each early range is capped at 64 MiB. We require known free space for the
-remaining staging, all unfinished range files at their full lengths, and the
-existing assembly reserve. Any loss of source, file mutation, unknown space,
-or worker failure falls back to the existing merge. Copying is not a
-background-runtime promise: if iOS suspends Dart, the speculative worker
-doesn't run.
+* iOS uses AnimeWitcher's durable coordinator for validated ranges.
+* Android keeps version 9.8.1 of the downloader's native task runner.
+* Linux, Windows, and macOS keep that package version's desktop Dart owner.
+* Single-part downloads and servers without a usable multipart path do not
+  use early assembly. No direct byte network engine was added.
 
-Original parts remain the authoritative resume evidence. Early staging is
-discardable, has no recovery schema, and is never referenced by a native
-download task. Pause and source replacement can discard it; on app-process
-loss, restart retains the existing ranges and rebuilds as before. After all
-ranges settle, the coordinator requires exact ordered extent coverage,
-rechecks source snapshots, and retains the unchanged independent live-file
-flush, whole-file SHA-256, durable ready marker, and exclusive final rename.
-Until ordinary publication, this can still require up to twice the episode's
-logical bytes (final-sized staging plus original parts); it is not a
-disk-space saving.
+A worker copies only a **fully downloaded, validated, writer-settled** range
+to its offset; ordinary networking is still owned by background_downloader.
+Original part files remain the resume evidence until publication. Scratch is
+not an authority and never substitutes for the package's pause checkpoints
+or for iOS's independent live-file hash and durable ready marker. Missing
+space evidence, occupied destinations, or a stale/changed input must not
+cause an overwrite or deletion of another file. If early staging isn't safe
+or isn't useful, the regular final assembler reads the original parts.
+Per-range allocation is bounded; the combined stage can still approach an
+extra output file in space and can contend with the active downloader.
 
-The pre-publication work moved earlier won't necessarily save wall time.
-Linux AOT on real temporary files delivered up to 112 of 128 MiB early, but
-shorter stage drainage in quiet conditions did not consistently translate to
-a faster total under concurrent disk writes. Keep the build-time override
-available if real devices regress. A signed iOS device test should validate
-locked-screen continuation, memory pressure, and actual mobile write costs;
-simulator application launch cannot verify those conditions.
+A Linux 128 MiB fixture for the iOS coordinator staged 112 MiB before the
+last range and reduced the median wait after the last part from 2.47 to
+2.16 s in quiet conditions; some concurrent I/O samples regressed. Those
+measurements do not apply to all platforms or promise better network speed.
+Device checks for iOS lock-screen suspension, macOS/Windows filesystems and
+Android WorkManager stop/restart remain distinct from Linux fixtures.
+
+The exact [vendored downloader version and source](../packages/background_downloader/UPSTREAM.md)
+are recorded with the license and iOS checksums.

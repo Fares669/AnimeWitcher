@@ -146,6 +146,7 @@ final class ParallelAssemblyWriter {
     this._replies,
     this._commands,
     this._progressive,
+    this._abort,
   );
 
   // A second active assembly retains its existing streaming path rather
@@ -160,6 +161,7 @@ final class ParallelAssemblyWriter {
   final StreamIterator<dynamic> _replies;
   final SendPort _commands;
   final bool _progressive;
+  final SendPort? _abort;
 
   bool _stopped = false;
 
@@ -186,9 +188,9 @@ final class ParallelAssemblyWriter {
         onExit: inbox.sendPort,
         debugName: 'parallel-assembly-writer',
       );
-      final commands = await _receive(replies) as SendPort;
+      final (commands, abort) = await _receive(replies) as (SendPort, SendPort?);
       return ParallelAssemblyWriter._(
-        isolate, inbox, replies, commands, progressive,
+        isolate, inbox, replies, commands, progressive, abort,
       );
     } catch (error) {
       try {
@@ -243,6 +245,9 @@ final class ParallelAssemblyWriter {
   Future<AssemblySourceStamp?> copyAt(String path, int offset, int bytes) async =>
       await _request((path, offset, bytes)) as AssemblySourceStamp?;
 
+  /// Nonblocking signal; the worker checks between bounded I/O batches.
+  void abortProgressiveCopy() => _abort?.send(null);
+
   /// Check all copied original paths in one worker dispatch.
   Future<bool> sourcesUnchanged(Map<String, AssemblySourceStamp> sources) async =>
       await _request(sources) as bool;
@@ -284,6 +289,9 @@ Future<void> _assemblyWriterMain(
 ) async {
   final (replies, path, size, bufferBytes, progressive) = startup;
   final commands = ReceivePort();
+  final abort = progressive ? ReceivePort() : null;
+  var abortRequested = false;
+  abort?.listen((_) => abortRequested = true);
   RandomAccessFile? output;
   var createdStage = false;
   try {
@@ -318,7 +326,7 @@ Future<void> _assemblyWriterMain(
     final extents = <int, int>{};
     final buffer = Uint8List(bufferBytes);
     var remainingAssemblyBytes = size;
-    replies.send((commands.sendPort, null, null));
+    replies.send(((commands.sendPort, abort?.sendPort), null, null));
     await for (final command in commands) {
       try {
         if (command == #flushAndClose) {
@@ -368,10 +376,11 @@ Future<void> _assemblyWriterMain(
           }
           final input = File(source).openSync();
           var remaining = bytes;
+          var bytesSinceYield = 0;
           var grew = false;
           try {
             output!.setPositionSync(offset);
-            while (true) {
+            while (!abortRequested) {
               final copied = input.readIntoSync(
                 buffer, 0, assemblyReadLimit(buffer.length, remaining, remaining),
               );
@@ -382,12 +391,17 @@ Future<void> _assemblyWriterMain(
               }
               output.writeFromSync(buffer, 0, copied);
               remaining -= copied;
+              bytesSinceYield += copied;
+              if (bytesSinceYield >= 4 * 1024 * 1024) {
+                bytesSinceYield = 0;
+                await Future<void>.delayed(Duration.zero);
+              }
             }
           } finally {
             input.closeSync();
           }
           final after = _assemblySourceStamp(source);
-          final settled = !grew && remaining == 0 && before == after;
+          final settled = !abortRequested && !grew && remaining == 0 && before == after;
           if (settled) extents[offset] = offset + bytes;
           replies.send((settled ? before : null, null, null));
           continue;
@@ -423,6 +437,7 @@ Future<void> _assemblyWriterMain(
     }
   } finally {
     commands.close();
+    abort?.close();
     output?.closeSync();
   }
 }

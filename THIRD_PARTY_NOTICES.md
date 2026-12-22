@@ -43,3 +43,9 @@ The on-demand comparison bundles the unmodified
 The preview verifies the full archive and extracts only
 the existing pinned shader subset in its own cache, independently of the
 shader directory chosen for video playback.
+
+## background_downloader
+
+The application includes background_downloader 9.8.1 by BBFlight LLC.
+The [upstream license and included third-party notices](packages/background_downloader/LICENSE)
+and [source provenance](packages/background_downloader/UPSTREAM.md) are preserved.

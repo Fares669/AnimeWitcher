@@ -5383,8 +5383,7 @@ class PersistentParallelDownload {
         session.pauseRequested ||
         !session.active ||
         session.readyToPublish != null ||
-        session.size < 128 * 1024 * 1024 ||
-        session.parts.length < 4 ||
+        session.parts.length < 2 ||
         session.progressiveSuppressedGeneration == session.generation ||
         !session.parts.any((part) => part.launched && !part.complete))
       return;
@@ -5434,7 +5433,6 @@ class PersistentParallelDownload {
         for (final part in session.parts) {
           if (part.complete &&
               !part.launched &&
-              part.size <= 64 * 1024 * 1024 &&
               !state.sources.containsKey(part)) {
             next = part;
             break;
@@ -5526,6 +5524,7 @@ class PersistentParallelDownload {
     final state = session.progressiveAssembly;
     if (state == null) return Future<void>.value();
     state.stopped = true;
+    state.writer?.abortProgressiveCopy();
     return state.discarding ??= () async {
       await state.inFlight;
       await _closeProgressiveCache(state);

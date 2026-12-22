@@ -1440,13 +1440,7 @@ final class PackageBackgroundDownloaderGateway
     if (existing != null) return existing;
 
     final coordinator = PersistentParallelDownload(
-      // Eager disk writes can contend with the active URLSession transfers.
-      // Keep a build-time escape hatch for device-specific storage regressions.
-      progressiveSettledRangeAssembly: _isIOS() &&
-          const bool.fromEnvironment(
-            'ANIMEWITCHER_PROGRESSIVE_IOS_ASSEMBLY',
-            defaultValue: true,
-          ),
+      progressiveSettledRangeAssembly: _isIOS(),
       startPart: _startDurablePart,
       pausePart: (task) async {
         var acknowledgement = _pendingDurablePauses[task.taskId];
