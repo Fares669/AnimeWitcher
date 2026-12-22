@@ -160,9 +160,17 @@ class _M3ToastOverlayState extends ConsumerState<M3ToastOverlay> {
 /// Keep the root toast above a visible control pinned to the bottom of a route.
 /// Measures the control's laid-out position, including keyboard/safe area.
 class M3ToastBottomClearance extends StatefulWidget {
-  const M3ToastBottomClearance({super.key, required this.child});
+  const M3ToastBottomClearance({
+    super.key,
+    required this.child,
+    this.positionChanges,
+  });
 
   final Widget child;
+
+  /// Optional signal for translated controls, whose size does not change while
+  /// they move (for example during a bottom sheet's route transition).
+  final Listenable? positionChanges;
 
   @override
   State<M3ToastBottomClearance> createState() => _M3ToastBottomClearanceState();
@@ -172,6 +180,21 @@ class _M3ToastBottomClearanceState extends State<M3ToastBottomClearance> {
   _ToastBottomScope? _scope;
   bool _isCurrent = false;
   bool _scheduled = false;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.positionChanges?.addListener(_publishAfterLayout);
+  }
+
+  @override
+  void didUpdateWidget(M3ToastBottomClearance oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (identical(oldWidget.positionChanges, widget.positionChanges)) return;
+    oldWidget.positionChanges?.removeListener(_publishAfterLayout);
+    widget.positionChanges?.addListener(_publishAfterLayout);
+    _publishAfterLayout();
+  }
 
   @override
   void didChangeDependencies() {
@@ -221,6 +244,7 @@ class _M3ToastBottomClearanceState extends State<M3ToastBottomClearance> {
 
   @override
   void dispose() {
+    widget.positionChanges?.removeListener(_publishAfterLayout);
     _forget(_scope?.space);
     super.dispose();
   }

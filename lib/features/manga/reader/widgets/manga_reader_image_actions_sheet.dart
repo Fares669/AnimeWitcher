@@ -1,3 +1,4 @@
+import 'package:animewitcher/core/widgets/m3_toast_overlay.dart';
 import 'package:flutter/material.dart';
 
 import '../../../../core/utils/localized_text.dart';
@@ -14,7 +15,12 @@ class MangaReaderImageActionsSheet extends StatelessWidget {
   final VoidCallback onSave;
 
   @override
-  Widget build(BuildContext context) => SafeArea(
+  Widget build(BuildContext context) => M3ToastBottomClearance(
+    positionChanges: ModalRoute.of(context)?.animation,
+    child: _buildContent(context),
+  );
+
+  Widget _buildContent(BuildContext context) => SafeArea(
     child: LayoutBuilder(
       builder: (context, constraints) {
         final scaledLabel = MediaQuery.textScalerOf(context).scale(14);

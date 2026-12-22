@@ -3,6 +3,7 @@ import 'package:animewitcher/core/services/notification_service.dart';
 import 'package:animewitcher/core/widgets/m3_feedback_pill.dart';
 import 'package:animewitcher/core/widgets/m3_toast_overlay.dart';
 import 'package:animewitcher/features/comments/presentation/widgets/comment_composer_layout.dart';
+import 'package:animewitcher/features/manga/reader/widgets/manga_reader_image_actions_sheet.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show debugOnProfilePaint;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -370,6 +371,134 @@ void main() {
     service.dismissToast(progress);
     await tester.pump();
   });
+
+  for (final (label, size, scale, desktop, short) in [
+    ('ordinary phone', const Size(390, 844), 1.0, false, false),
+    ('ordinary desktop', const Size(960, 720), 1.0, true, false),
+    ('short RTL', const Size(300, 330), 1.7, false, true),
+  ]) {
+    testWidgets('reader image actions keep the toast clear on $label', (
+      tester,
+    ) async {
+      tester.view.physicalSize = size;
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final notifications = NotificationService();
+      addTearDown(notifications.dispose);
+      final actions = <String>[];
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            notificationServiceProvider.overrideWithValue(notifications),
+            deviceProfileProvider.overrideWith(
+              (_) async => DeviceProfile(isDesktopOS: desktop),
+            ),
+          ],
+          child: MaterialApp(
+            builder: (context, child) => MediaQuery(
+              data: MediaQuery.of(context)
+                  .copyWith(textScaler: TextScaler.linear(scale)),
+              child: Directionality(
+                textDirection: TextDirection.rtl,
+                child: M3ToastOverlay(child: child!),
+              ),
+            ),
+            home: Scaffold(
+              body: Builder(
+                builder: (context) => TextButton(
+                  onPressed: () => showModalBottomSheet<void>(
+                    context: context,
+                    showDragHandle: true,
+                    builder: (sheetContext) => MangaReaderImageActionsSheet(
+                      onSetCover: () {
+                        actions.add('cover');
+                        Navigator.of(sheetContext).pop();
+                      },
+                      onShare: () {
+                        actions.add('share');
+                        Navigator.of(sheetContext).pop();
+                      },
+                      onSave: () {
+                        actions.add('save');
+                        Navigator.of(sheetContext).pop();
+                      },
+                    ),
+                  ),
+                  child: const Text('الخيارات'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      const duration = Duration(seconds: 4);
+      final clock = tester.binding.clock;
+      final shownAt = clock.now();
+      notifications.showSuccess('تم تحديث الغلاف', duration: duration);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 450));
+      final pill = find.byType(M3FeedbackPill);
+      final notice = find.text('تم تحديث الغلاف');
+      final sheet = find.byType(MangaReaderImageActionsSheet);
+      final atRest = tester.getRect(pill).bottom;
+
+      await tester.tap(find.text('الخيارات'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 80));
+      await tester.pump();
+      final midSlide = tester.getRect(pill).bottom;
+      await tester.pump(const Duration(milliseconds: 370));
+      await tester.pump();
+
+      void expectPillClear() {
+        final raised = tester.getRect(pill);
+        expect(raised.bottom, lessThan(tester.getRect(sheet).top));
+        expect(raised.top, greaterThanOrEqualTo(0));
+        expect(notice.hitTestable(), findsOneWidget);
+      }
+
+      expect(tester.getRect(pill).bottom, lessThan(midSlide));
+      expectPillClear();
+      for (final button in ['تعيين كغلاف', 'مشاركة']) {
+        expect(
+          find.widgetWithText(TextButton, button).hitTestable(),
+          findsOneWidget,
+        );
+      }
+      final save = find.widgetWithText(TextButton, 'حفظ');
+      // The short sheet already scrolls without a toast. Operate the real
+      // scroll view rather than requiring three controls to fit at once.
+      if (short) {
+        final scroller = find.descendant(
+          of: sheet,
+          matching: find.byType(SingleChildScrollView),
+        );
+        final beforeScroll = tester.getRect(save).top;
+        expect(scroller, findsOneWidget);
+        await tester.drag(scroller, const Offset(0, -70));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 250));
+        await tester.pump();
+        expect(tester.getRect(save).top, lessThan(beforeScroll));
+        expectPillClear();
+      }
+      expect(save.hitTestable(), findsOneWidget);
+      await tester.tap(save);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.pump();
+      expect(actions, ['save']);
+      expect(sheet, findsNothing);
+      expect(tester.getRect(pill).bottom, closeTo(atRest, 1));
+      final remaining = duration - clock.now().difference(shownAt);
+      expect(remaining, greaterThan(const Duration(milliseconds: 1)));
+      await tester.pump(remaining - const Duration(milliseconds: 1));
+      expect(notice.hitTestable(), findsOneWidget);
+      await tester.pump(const Duration(milliseconds: 1));
+      expect(pill, findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+  }
 
   testWidgets('short viewports keep the latest large-text action reachable', (
     tester,
