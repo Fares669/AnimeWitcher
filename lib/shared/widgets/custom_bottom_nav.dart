@@ -7,6 +7,7 @@ import 'package:flutter/rendering.dart'
 import 'package:flutter/services.dart';
 import 'package:animewitcher/core/navigation/taskbar_destination.dart';
 import 'package:animewitcher/core/utils/localized_text.dart';
+import 'package:animewitcher/core/widgets/m3_toast_overlay.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/shared/widgets/app_side_menu.dart';
 
@@ -139,48 +140,52 @@ class CustomBottomNavBar extends StatelessWidget {
         return Align(
           alignment: Alignment.bottomCenter,
           heightFactor: 1,
-          child: SizedBox(
-            width: fullWidth,
-            height: height,
-            child: Container(
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(height / 2),
-                // Same hairline the home search bar carries, so the two
-                // floating controls read as one family.
-                border: Border.all(
-                  color: colorScheme.onSurfaceVariant.withValues(alpha: 0.12),
-                  width: 1,
-                ),
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withValues(alpha: isDark ? 0.35 : 0.12),
-                    blurRadius: 24,
-                    offset: const Offset(0, 8),
+          child: M3ToastBottomClearance(
+            child: SizedBox(
+              width: fullWidth,
+              height: height,
+              child: Container(
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(height / 2),
+                  // Same hairline the home search bar carries, so the two
+                  // floating controls read as one family.
+                  border: Border.all(
+                    color: colorScheme.onSurfaceVariant.withValues(alpha: 0.12),
+                    width: 1,
                   ),
-                ],
-              ),
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(height / 2),
-                child: BackdropFilter(
-                  enabled: blurEnabled,
-                  filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
-                  child: _DrawerDock(
-                    slide: AppSideMenuScope.maybeOf(context)?.slide,
-                    child: ColoredBox(
-                      // Keep the original glass fill when enabled; use the
-                      // same theme color, opaque, for readable unblurred tabs.
-                      color: colorScheme.surfaceContainerHighest.withValues(
-                        alpha: blurEnabled ? 0.5 : 1,
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withValues(
+                        alpha: isDark ? 0.35 : 0.12,
                       ),
-                      child: Stack(
-                        fit: StackFit.expand,
-                        children: [
-                          highlight,
-                          // Covering or revealing a route repaints the shell.
-                          // Retain just the icons, not the live backdrop,
-                          // selection highlight or the page underneath.
-                          RepaintBoundary(child: Row(children: tabs)),
-                        ],
+                      blurRadius: 24,
+                      offset: const Offset(0, 8),
+                    ),
+                  ],
+                ),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(height / 2),
+                  child: BackdropFilter(
+                    enabled: blurEnabled,
+                    filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+                    child: _DrawerDock(
+                      slide: AppSideMenuScope.maybeOf(context)?.slide,
+                      child: ColoredBox(
+                        // Keep the original glass fill when enabled; use the
+                        // same theme color, opaque, for readable unblurred tabs.
+                        color: colorScheme.surfaceContainerHighest.withValues(
+                          alpha: blurEnabled ? 0.5 : 1,
+                        ),
+                        child: Stack(
+                          fit: StackFit.expand,
+                          children: [
+                            highlight,
+                            // Covering or revealing a route repaints the shell.
+                            // Retain just the icons, not the live backdrop,
+                            // selection highlight or the page underneath.
+                            RepaintBoundary(child: Row(children: tabs)),
+                          ],
+                        ),
                       ),
                     ),
                   ),

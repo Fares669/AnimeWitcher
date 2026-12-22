@@ -6,6 +6,7 @@ import 'package:animewitcher/core/theme/app_theme.dart';
 import 'package:animewitcher/features/manga/reader/manga_reader_settings_screen.dart';
 import 'package:animewitcher/features/more/presentation/more_screen.dart';
 import 'package:animewitcher/features/more/presentation/more_sidebar_shell.dart';
+import 'package:animewitcher/features/player/presentation/local_video_launcher.dart';
 import 'package:animewitcher/features/settings/presentation/account_screen.dart';
 import 'package:animewitcher/features/settings/presentation/app_version_provider.dart';
 import 'package:animewitcher/features/settings/presentation/cache_provider.dart';
@@ -147,6 +148,7 @@ void main() {
         'المصادر والسيرفرات',
         'التنزيلات',
         'قارئ المانجا',
+        if (supportsLocalVideoPlayback) 'تشغيل فيديو محلي',
         'المظهر واللغة',
         'الرئيسية والتنقل',
         'البوسترات والصور',
@@ -154,13 +156,26 @@ void main() {
         'بيانات التطبيق',
         'حول التطبيق والدعم',
       ]);
-      for (final tile in rows) {
+      // The local-video row can push the last category past the first frame,
+      // but every action must remain a reachable 48px touch target.
+      await captureArabicSurface(t, _frame, 'settings-index');
+      for (final tile in rows.toList()) {
         final target = find.byWidget(tile);
+        await Scrollable.ensureVisible(t.element(target), alignment: .5);
+        await t.pumpAndSettle();
         expect(target.hitTestable(), findsOneWidget, reason: tile.title);
         expect(t.getSize(target).height, greaterThanOrEqualTo(48));
       }
-      await captureArabicSurface(t, _frame, 'settings-index');
-      await t.tap(find.byKey(const ValueKey('settings-witcher-account')));
+      if (supportsLocalVideoPlayback) {
+        final localVideo = find.byKey(
+          const ValueKey('settings-play-local-video'),
+        );
+        expect(t.widget<SettingsTile>(localVideo).onTap, isNotNull);
+      }
+      final account = find.byKey(const ValueKey('settings-witcher-account'));
+      await Scrollable.ensureVisible(t.element(account), alignment: .5);
+      await t.pumpAndSettle();
+      await t.tap(account.hitTestable());
       await t.pumpAndSettle();
       expect(find.byType(AnimeWitcherAccountScreen), findsOneWidget);
       await t.tap(find.byType(AppBackButton));

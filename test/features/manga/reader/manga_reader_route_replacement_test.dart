@@ -10,6 +10,9 @@ import 'package:animewitcher/core/services/download_v2/manga_chapter_manifest_v2
 import 'package:animewitcher/core/storage/manga_reading_repository.dart';
 import 'package:animewitcher/core/storage/settings_repository.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
+import 'package:animewitcher/core/providers/device_info_provider.dart';
+import 'package:animewitcher/core/widgets/m3_feedback_pill.dart';
+import 'package:animewitcher/core/widgets/m3_toast_overlay.dart';
 import 'package:animewitcher/features/library/presentation/downloads_provider.dart';
 import 'package:animewitcher/features/manga/reader/manga_reader_image_actions.dart';
 import 'package:animewitcher/features/manga/reader/manga_reader_screen.dart';
@@ -182,12 +185,14 @@ Future<GoRouter> _pumpRoute(
         if (coverSettings != null)
           settingsRepositoryProvider.overrideWithValue(coverSettings),
         mangaReadingRepositoryProvider.overrideWithValue(repo),
+        deviceProfileProvider.overrideWith((_) async => const DeviceProfile()),
         mangaReaderSettingsProvider.overrideWith(
           () => _Settings(mode, personalModes),
         ),
       ],
       child: MaterialApp.router(
         routerConfig: router,
+        builder: (_, child) => M3ToastOverlay(child: child!),
         locale: const Locale('ar'),
         localizationsDelegates: AppLocalizations.localizationsDelegates,
         supportedLocales: AppLocalizations.supportedLocales,
@@ -598,9 +603,15 @@ void main() {
       await _openActions(t);
       await t.tap(find.text('حفظ'));
       await t.pump();
-      await t.pump(const Duration(milliseconds: 350));
+      await t.pump(const Duration(milliseconds: 450));
       expect(actions.saves.single.imageUrl, _onDisk(entry)[1].imageUrl);
-      expect(find.textContaining('تم حفظ الصورة'), findsOneWidget);
+      final saved = find.textContaining('تم حفظ الصورة');
+      expect(saved.hitTestable(), findsOneWidget);
+      expect(
+        find.ancestor(of: saved, matching: find.byType(M3FeedbackPill)),
+        findsOneWidget,
+      );
+      expect(find.byType(SnackBar), findsNothing);
       expect(actions.shares, isEmpty);
       await t.pumpWidget(const SizedBox.shrink());
     },

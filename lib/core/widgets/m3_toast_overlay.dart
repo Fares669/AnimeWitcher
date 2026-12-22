@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderBox;
 import 'package:flutter/scheduler.dart' show TickerCanceled;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:animewitcher/core/providers/device_info_provider.dart';
@@ -31,6 +33,14 @@ class M3ToastOverlay extends ConsumerStatefulWidget {
 }
 
 class _M3ToastOverlayState extends ConsumerState<M3ToastOverlay> {
+  final _bottomSpace = _ToastBottomSpace();
+
+  @override
+  void dispose() {
+    _bottomSpace.dispose();
+    super.dispose();
+  }
+
   @override
   Widget build(BuildContext context) {
     final notificationService = ref.watch(notificationServiceProvider);
@@ -40,13 +50,31 @@ class _M3ToastOverlayState extends ConsumerState<M3ToastOverlay> {
         (profile?.isTv ?? false) ||
         MediaQuery.sizeOf(context).width >= 720;
 
+    final media = MediaQuery.of(context);
+    final gap = isDesktopOrTv ? 24.0 : 16.0;
+    final safeLeft = media.padding.left + gap;
+    final safeRight = media.size.width - media.padding.right - gap;
+    final laneWidth = math.min(
+      M3FeedbackPill.maxWidth,
+      math.max(0.0, safeRight - safeLeft),
+    );
+    final laneLeft = isDesktopOrTv
+        ? safeRight - laneWidth
+        : (safeLeft + safeRight - laneWidth) / 2;
     return Stack(
       fit: StackFit.expand,
       children: [
-        widget.child,
+        _ToastBottomScope(
+          space: _bottomSpace,
+          windowHeight: media.size.height,
+          keyboardBottom: media.viewInsets.bottom,
+          laneLeft: laneLeft,
+          laneRight: laneLeft + laneWidth,
+          child: widget.child,
+        ),
         Positioned.fill(
           child: ListenableBuilder(
-            listenable: notificationService,
+            listenable: Listenable.merge([notificationService, _bottomSpace]),
             builder: (context, _) {
               final toasts = notificationService.toasts;
               if (toasts.isEmpty) {
@@ -58,6 +86,7 @@ class _M3ToastOverlayState extends ConsumerState<M3ToastOverlay> {
               // without walking the Navigator on every animation tick.
               return RepaintBoundary(
                 child: SafeArea(
+                  bottom: false,
                   child: Align(
                     alignment: isDesktopOrTv
                         ? Alignment.bottomRight
@@ -66,7 +95,17 @@ class _M3ToastOverlayState extends ConsumerState<M3ToastOverlay> {
                       padding: EdgeInsets.only(
                         left: isDesktopOrTv ? 24 : 16,
                         right: isDesktopOrTv ? 24 : 16,
-                        bottom: isDesktopOrTv ? 24 : 16,
+                        // Pinned controls and the keyboard are already
+                        // measured from the window bottom; never add them.
+                        bottom:
+                            math.max(
+                              math.max(
+                                media.padding.bottom,
+                                media.viewInsets.bottom,
+                              ),
+                              _bottomSpace.value,
+                            ) +
+                            gap,
                       ),
                       child: ConstrainedBox(
                         constraints: const BoxConstraints(
@@ -116,6 +155,137 @@ class _M3ToastOverlayState extends ConsumerState<M3ToastOverlay> {
       ],
     );
   }
+}
+
+/// Keep the root toast above a visible control pinned to the bottom of a route.
+/// Measures the control's laid-out position, including keyboard/safe area.
+class M3ToastBottomClearance extends StatefulWidget {
+  const M3ToastBottomClearance({super.key, required this.child});
+
+  final Widget child;
+
+  @override
+  State<M3ToastBottomClearance> createState() => _M3ToastBottomClearanceState();
+}
+
+class _M3ToastBottomClearanceState extends State<M3ToastBottomClearance> {
+  _ToastBottomScope? _scope;
+  bool _isCurrent = false;
+  bool _scheduled = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final next = context
+        .dependOnInheritedWidgetOfExactType<_ToastBottomScope>();
+    if (_scope?.space != next?.space) _forget(_scope?.space);
+    _scope = next;
+    _isCurrent = ModalRoute.isCurrentOf(context) ?? true;
+    _publishAfterLayout();
+  }
+
+  void _publishAfterLayout() {
+    if (_scheduled || _scope == null) return;
+    _scheduled = true;
+    // A descendant must not notify the root overlay during build or layout.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _scheduled = false;
+      final scope = _scope;
+      if (!mounted || scope == null) return;
+      final box = context.findRenderObject();
+      double bottom = 0;
+      if (_isCurrent && box is RenderBox && box.hasSize) {
+        final topLeft = box.localToGlobal(Offset.zero);
+        final bottomRight = box.localToGlobal(
+          box.size.bottomRight(Offset.zero),
+        );
+        // A wide window's centered dock need not move a right-aligned toast.
+        if (topLeft.isFinite &&
+            bottomRight.isFinite &&
+            topLeft.dx < scope.laneRight &&
+            bottomRight.dx > scope.laneLeft) {
+          bottom = (scope.windowHeight - topLeft.dy)
+              .clamp(0.0, scope.windowHeight)
+              .toDouble();
+        }
+      }
+      scope.space.put(this, bottom);
+    });
+  }
+
+  void _forget(_ToastBottomSpace? space) {
+    if (space != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => space.put(this, 0));
+    }
+  }
+
+  @override
+  void dispose() {
+    _forget(_scope?.space);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) =>
+      NotificationListener<SizeChangedLayoutNotification>(
+        onNotification: (_) {
+          _publishAfterLayout();
+          return false;
+        },
+        child: SizeChangedLayoutNotifier(child: widget.child),
+      );
+}
+
+class _ToastBottomSpace extends ValueNotifier<double> {
+  _ToastBottomSpace() : super(0);
+
+  final _owners = <Object, double>{};
+  bool _disposed = false;
+
+  void put(Object owner, double bottom) {
+    if (_disposed) return;
+    if (bottom == 0) {
+      if (_owners.remove(owner) == null) return;
+    } else {
+      if (_owners[owner] == bottom) return;
+      _owners[owner] = bottom;
+    }
+    value = _owners.values.fold(0.0, math.max);
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _owners.clear();
+    super.dispose();
+  }
+}
+
+class _ToastBottomScope extends InheritedWidget {
+  const _ToastBottomScope({
+    required this.space,
+    required this.windowHeight,
+    required this.keyboardBottom,
+    required this.laneLeft,
+    required this.laneRight,
+    required super.child,
+  });
+
+  final _ToastBottomSpace space;
+  final double windowHeight;
+  final double keyboardBottom;
+  final double laneLeft;
+  final double laneRight;
+
+  @override
+  bool updateShouldNotify(_ToastBottomScope oldWidget) =>
+      !identical(space, oldWidget.space) ||
+      windowHeight != oldWidget.windowHeight ||
+      // Scaffold removes this metric from its body; forward the root value
+      // so position-only keyboard movement still refreshes the reservation.
+      keyboardBottom != oldWidget.keyboardBottom ||
+      laneLeft != oldWidget.laneLeft ||
+      laneRight != oldWidget.laneRight;
 }
 
 class _M3ToastCard extends StatefulWidget {

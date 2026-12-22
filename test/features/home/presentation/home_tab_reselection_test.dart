@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:animewitcher/core/widgets/m3_feedback_pill.dart';
 import 'package:animewitcher/core/widgets/m3_toast_overlay.dart';
 import 'package:animewitcher/core/account/account_providers.dart';
 import 'package:animewitcher/core/account/animewitcher_account_models.dart';
@@ -312,7 +313,21 @@ void main() {
         history.pending!.complete();
         await failedPull;
         await tester.pump();
-        expect(find.text('Unable to refresh. Try again.'), findsOneWidget);
+        final failure = find.text('Unable to refresh. Try again.');
+        expect(failure, findsOneWidget);
+        // The global failure pill must never take the Home tap below it.
+        final homeTab = find.byIcon(TaskbarDestination.home.selectedIcon);
+        expect(homeTab.hitTestable(), findsOneWidget);
+        if (layout == null) {
+          final pill = find.ancestor(
+            of: failure,
+            matching: find.byType(M3FeedbackPill),
+          );
+          expect(
+            tester.getBottomLeft(pill).dy,
+            lessThan(tester.getTopLeft(homeTab).dy),
+          );
+        }
         expect(data.calls, 3);
         data.pending = Completer<void>();
         history.pending = Completer<void>();
@@ -432,6 +447,11 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
     expect(find.byType(RefreshProgressIndicator), findsNothing);
+    expect(find.text('Unable to refresh. Try again.'), findsOneWidget);
+    expect(
+      find.byIcon(TaskbarDestination.home.selectedIcon).hitTestable(),
+      findsOneWidget,
+    );
     data.pending = Completer<void>();
     history.pending = Completer<void>();
     await _tapHome(tester);

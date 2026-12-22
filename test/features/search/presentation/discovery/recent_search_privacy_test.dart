@@ -308,12 +308,16 @@ void main() {
       await h.show(t);
       h.disk.failedWrites = 1;
       await _forget(t, _old);
-      final press = t
-          .widget<SnackBarAction>(find.byType(SnackBarAction))
-          .onPressed;
+      expect(find.text(_failed), findsOneWidget);
+      final staleRetry = t
+          .widget<TextButton>(
+            find.widgetWithText(TextButton, _retry).hitTestable(),
+          )
+          .onPressed!;
       h.history.record(_fresh);
       await t.pump();
-      press();
+      // Simulate an already dispatched action from the old visible pill.
+      staleRetry();
       await t.pumpAndSettle();
       expect(h.disk.attempts, [
         <String>[],

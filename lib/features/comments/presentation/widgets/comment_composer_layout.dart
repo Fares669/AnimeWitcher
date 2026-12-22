@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../../../../core/widgets/m3_toast_overlay.dart';
+
 /// The native surface shared by open and closed discussion composers.
 Widget buildCommentComposerFrame(
   BuildContext context, {
@@ -8,16 +10,18 @@ Widget buildCommentComposerFrame(
   double? width,
 }) {
   final theme = Theme.of(context);
-  return SafeArea(
-    top: false,
-    child: Container(
-      width: width,
-      padding: padding,
-      decoration: BoxDecoration(
-        color: theme.colorScheme.surface,
-        border: Border(top: BorderSide(color: theme.dividerColor)),
+  return M3ToastBottomClearance(
+    child: SafeArea(
+      top: false,
+      child: Container(
+        width: width,
+        padding: padding,
+        decoration: BoxDecoration(
+          color: theme.colorScheme.surface,
+          border: Border(top: BorderSide(color: theme.dividerColor)),
+        ),
+        child: child,
       ),
-      child: child,
     ),
   );
 }

@@ -2,6 +2,7 @@ import 'package:animewitcher/core/providers/device_info_provider.dart';
 import 'package:animewitcher/core/services/notification_service.dart';
 import 'package:animewitcher/core/widgets/m3_feedback_pill.dart';
 import 'package:animewitcher/core/widgets/m3_toast_overlay.dart';
+import 'package:animewitcher/features/comments/presentation/widgets/comment_composer_layout.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show debugOnProfilePaint;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -58,6 +59,138 @@ void main() {
       expect(retries, 1);
       expect(find.text('Could not refresh'), findsNothing);
       expect(find.text('Episode grid'), findsOneWidget);
+    },
+  );
+
+  for (final desktopProfile in [false, true]) {
+    testWidgets(
+      'visible composer, keyboard and Retry all remain reachable (desktop profile: $desktopProfile)',
+      (tester) async {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = const Size(390, 844);
+        addTearDown(tester.view.reset);
+        final notifications = NotificationService();
+        addTearDown(notifications.dispose);
+        var sends = 0;
+        var retries = 0;
+        final navigator = GlobalKey<NavigatorState>();
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              notificationServiceProvider.overrideWithValue(notifications),
+              deviceProfileProvider.overrideWith(
+                (_) async => DeviceProfile(isDesktopOS: desktopProfile),
+              ),
+            ],
+            child: MaterialApp(
+              navigatorKey: navigator,
+              builder: (_, child) => M3ToastOverlay(child: child!),
+              home: Scaffold(
+                body: Column(
+                  children: [
+                    const Expanded(child: Center(child: Text('Replies'))),
+                    Builder(
+                      builder: (context) => buildCommentComposerFrame(
+                        context,
+                        child: buildCommentComposerEditor(
+                          field: const TextField(),
+                          sendTooltip: 'Send',
+                          onSend: () => sends++,
+                          publishing: false,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        notifications.showToast(
+          message: 'Could not post this reply right now. Try again.',
+          type: ToastType.error,
+          actionLabel: 'Retry',
+          onAction: () => retries++,
+          duration: const Duration(seconds: 8),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 450));
+        final send = find.byTooltip('Send');
+        final retry = find.widgetWithText(TextButton, 'Retry');
+        final pill = find.byType(M3FeedbackPill);
+        double pillBottom() => tester.getRect(pill).bottom;
+        expect(pillBottom(), lessThan(tester.getRect(send).top));
+        expect(send.hitTestable(), findsOneWidget);
+        expect(retry.hitTestable(), findsOneWidget);
+        await tester.tap(send);
+        expect(sends, 1);
+
+        // Scaffold consumes the child's viewInsets. The root still measures
+        // the pinned editor's new position even though its size is unchanged.
+        tester.view.viewInsets = const FakeViewPadding(bottom: 260);
+        await tester.pumpAndSettle();
+        expect(pillBottom(), lessThan(tester.getRect(send).top));
+        expect(send.hitTestable(), findsOneWidget);
+        expect(retry.hitTestable(), findsOneWidget);
+        tester.view.resetViewInsets();
+        await tester.pumpAndSettle();
+
+        final withComposer = pillBottom();
+        navigator.currentState!.push<void>(
+          MaterialPageRoute<void>(
+            builder: (_) => const Scaffold(body: Text('Details')),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(send, findsNothing);
+        expect(pillBottom(), greaterThan(withComposer));
+        expect(retry.hitTestable(), findsOneWidget);
+        await tester.tap(retry);
+        await tester.pumpAndSettle();
+        expect(retries, 1);
+        expect(pill, findsNothing);
+      },
+    );
+  }
+
+  testWidgets(
+    'a wide centered dock leaves the right-hand toast at the bottom',
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final notifications = NotificationService();
+      addTearDown(notifications.dispose);
+      const dock = ValueKey('centered-dock');
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            notificationServiceProvider.overrideWithValue(notifications),
+            deviceProfileProvider.overrideWith(
+              (_) async => const DeviceProfile(isDesktopOS: true),
+            ),
+          ],
+          child: MaterialApp(
+            builder: (_, child) => M3ToastOverlay(child: child!),
+            home: const Scaffold(
+              bottomNavigationBar: Align(
+                alignment: Alignment.bottomCenter,
+                heightFactor: 1,
+                child: M3ToastBottomClearance(
+                  child: SizedBox(key: dock, width: 420, height: 64),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      notifications.showError('Could not refresh');
+      await tester.pumpAndSettle();
+      final pill = tester.getRect(find.byType(M3FeedbackPill));
+      expect(pill.left, greaterThan(tester.getRect(find.byKey(dock)).right));
+      expect(pill.bottom, closeTo(776, 1));
     },
   );
 

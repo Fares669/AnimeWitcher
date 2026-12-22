@@ -1,11 +1,15 @@
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/extensions/providers/animewitcher_manga_mapping.dart';
 import 'package:animewitcher/core/theme/app_theme.dart';
+import 'package:animewitcher/core/providers/device_info_provider.dart';
+import 'package:animewitcher/core/widgets/m3_feedback_pill.dart';
+import 'package:animewitcher/core/widgets/m3_toast_overlay.dart';
 import 'package:animewitcher/features/manga/presentation/widgets/manga_information_section.dart';
 import 'package:animewitcher/features/manga/presentation/widgets/manga_reference_section.dart';
 import 'package:animewitcher/features/details/presentation/details_ratings.dart';
 import 'package:animewitcher/features/details/presentation/widgets/details_ratings_row.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 Widget _app(
@@ -24,8 +28,9 @@ Widget _app(
     contentType: MultimediaContentType.manga,
     syncData: data,
   );
-  return MaterialApp(
+  final app = MaterialApp(
     theme: theme,
+    builder: (_, child) => M3ToastOverlay(child: child!),
     home: Scaffold(
       body: Directionality(
         textDirection: TextDirection.rtl,
@@ -50,6 +55,12 @@ Widget _app(
         ),
       ),
     ),
+  );
+  return ProviderScope(
+    overrides: [
+      deviceProfileProvider.overrideWith((_) async => const DeviceProfile()),
+    ],
+    child: app,
   );
 }
 
@@ -249,8 +260,14 @@ void main() {
         }, openLink: (uri) async => false),
       );
       await tester.tap(find.byKey(_mal));
-      await tester.pump();
-      expect(find.text('تعذّر فتح MyAnimeList'), findsOneWidget);
+      await tester.pumpAndSettle();
+      final failure = find.text('تعذّر فتح MyAnimeList');
+      expect(failure.hitTestable(), findsOneWidget);
+      expect(
+        find.ancestor(of: failure, matching: find.byType(M3FeedbackPill)),
+        findsOneWidget,
+      );
+      expect(find.byType(SnackBar), findsNothing);
       expect(find.byKey(_aniList), findsNothing);
       await tester.pumpWidget(
         _app({'malId': '42/../anime/1', 'awMalScore': '7'}),
