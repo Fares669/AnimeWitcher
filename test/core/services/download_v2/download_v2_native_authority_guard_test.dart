@@ -82,7 +82,9 @@ void main() {
     expect(compactQueue, contains('guard nativePromotionAvailable else'));
     expect(
       compactQueue,
-      contains('observeRangeCompletion(on: session, task: task)'),
+      contains(
+        'observeRangeCompletion(on: session, task: task, identity: identity)',
+      ),
     );
     expect(compactQueue, contains('refillAfterBackgroundEvents(on: session)'));
     expect(

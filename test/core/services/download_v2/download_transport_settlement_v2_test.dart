@@ -389,7 +389,14 @@ final class _ObservedTransfer extends Transfer {
   }
 }
 
+final class _SettlementStorage implements PersistentStorage {
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 final class _Downloader implements FileDownloader {
+  @override
+  final Database database = Database(_SettlementStorage());
   @override
   late Transfers transfers;
   bool resumeAccepted = true;
