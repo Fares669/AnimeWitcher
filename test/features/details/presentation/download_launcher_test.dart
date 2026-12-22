@@ -6,12 +6,14 @@ import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/extensions/base_provider.dart';
 import 'package:animewitcher/core/extensions/extension_manager.dart';
 import 'package:animewitcher/core/network/dio_client_provider.dart';
+import 'package:animewitcher/core/providers/device_info_provider.dart';
 import 'package:animewitcher/core/services/notification_service.dart';
 import 'package:animewitcher/core/services/download_v2/download_v2_identity.dart';
 import 'package:animewitcher/core/services/download_v2/download_v2_models.dart';
 import 'package:animewitcher/core/services/download_v2/download_v2_provider.dart';
 import 'package:animewitcher/core/services/download_v2/logical_download_store_v2.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
+import 'package:animewitcher/core/widgets/m3_toast_overlay.dart';
 import 'package:animewitcher/features/details/presentation/download_launcher.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/shared/widgets/loading_dialog.dart';
@@ -680,6 +682,9 @@ void main() {
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
+          deviceProfileProvider.overrideWith(
+            (_) async => const DeviceProfile(),
+          ),
           storageServiceProvider.overrideWithValue(MemoryStorageService()),
           logicalDownloadStoreV2Provider.overrideWithValue(
             InMemoryLogicalDownloadStoreV2(),
@@ -693,6 +698,7 @@ void main() {
           locale: const Locale('ar'),
           localizationsDelegates: AppLocalizations.localizationsDelegates,
           supportedLocales: AppLocalizations.supportedLocales,
+          builder: (_, child) => M3ToastOverlay(child: child!),
           home: Scaffold(
             body: Builder(
               builder: (context) {
@@ -706,6 +712,8 @@ void main() {
     );
     final launcher = ProviderScope.containerOf(launchContext)
         .read(downloadLauncherProvider);
+    final notifications = ProviderScope.containerOf(launchContext)
+        .read(notificationServiceProvider);
     unawaited(
       launcher.launchBatch(
         launchContext,
@@ -724,17 +732,29 @@ void main() {
     await tester.pump();
 
     expect(find.text('جاري فحص السيرفرات: 0/2'), findsOneWidget);
+    expect(find.byType(SnackBar), findsNothing);
+    final progressId = notifications.toasts.single.id;
+    expect(notifications.toasts.single.type, ToastType.progress);
     first.complete(const [
       StreamResult(url: 'ep1-1080', source: 'PD', quality: '1080p'),
     ]);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 50));
     expect(find.text('جاري فحص السيرفرات: 1/2'), findsOneWidget);
+    expect(notifications.toasts.single.id, progressId);
+
+    // Hide stalled feedback without cancelling the request or changing the
+    // server sheet that opens normally once the check finishes.
+    await tester.pump(const Duration(minutes: 2));
+    expect(notifications.toasts, isEmpty);
+    expect(find.text('جاري فحص السيرفرات: 1/2'), findsNothing);
+    expect(find.text('PD'), findsNothing);
 
     second.complete(const [
       StreamResult(url: 'ep2-1080', source: 'PD', quality: '1080p'),
     ]);
     await tester.pumpAndSettle();
+    expect(notifications.toasts, isEmpty);
     Navigator.of(tester.element(find.text('PD'))).pop();
     await tester.pumpAndSettle();
   });
@@ -805,7 +825,10 @@ void main() {
     );
     await tester.pumpAndSettle();
 
+    expect(find.byType(AlertDialog), findsOneWidget);
+    expect(find.text('إلغاء'), findsOneWidget);
     expect(find.text('إعادة المحاولة'), findsOneWidget);
+    expect(notifications.toasts, isEmpty);
     expect(provider.sourceCallsByEpisode['ep1'], 1);
     expect(provider.sourceCallsByEpisode['ep2'], 1);
 
@@ -817,6 +840,78 @@ void main() {
 
     Navigator.of(tester.element(find.text('PD'))).pop();
     await tester.pumpAndSettle();
+  });
+
+  testWidgets('leaving a batch scan removes only its own progress', (
+    tester,
+  ) async {
+    final server = Completer<List<StreamResult>>();
+    final provider = _BatchDownloadSource(
+      sourceLoaders: {'ep1': () => server.future},
+    );
+    late BuildContext launchContext;
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          storageServiceProvider.overrideWithValue(MemoryStorageService()),
+          logicalDownloadStoreV2Provider.overrideWithValue(
+            InMemoryLogicalDownloadStoreV2(),
+          ),
+          extensionManagerProvider.overrideWith(
+            () => _StubExtensions(<AnimeWitcherProvider>[provider]),
+          ),
+          activeProviderProvider.overrideWithValue(provider),
+        ],
+        child: MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Scaffold(
+            body: Builder(
+              builder: (context) {
+                launchContext = context;
+                return const Text('Ready');
+              },
+            ),
+          ),
+        ),
+      ),
+    );
+    final container = ProviderScope.containerOf(launchContext);
+    final notifications = container.read(notificationServiceProvider);
+    final batch = container.read(downloadLauncherProvider).launchBatch(
+      launchContext,
+      MultimediaItem(
+        title: 'Show',
+        url: 'show',
+        posterUrl: '',
+        provider: provider.packageName,
+      ),
+      [Episode(name: '', url: 'ep1', episode: 1)],
+    );
+    await tester.pump();
+    expect(notifications.toasts.single.type, ToastType.progress);
+    notifications.showSuccess('Unrelated notice');
+    unawaited(
+      Navigator.of(launchContext).push<void>(
+        MaterialPageRoute(
+          builder: (_) => const Scaffold(body: Text('Next screen')),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(notifications.toasts.map((toast) => toast.message), [
+      'Unrelated notice',
+    ]);
+    notifications.dismissToast(notifications.toasts.single.id);
+
+    // Completing a retired check cannot open or change the next screen.
+    server.complete(const [
+      StreamResult(url: 'ep1-1080', source: 'PD', quality: '1080p'),
+    ]);
+    await tester.pumpAndSettle();
+    await batch;
+    expect(find.text('Next screen'), findsOneWidget);
+    expect(find.text('PD'), findsNothing);
   });
 
   testWidgets(

@@ -4,8 +4,31 @@ import 'dart:collection';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../../../../core/services/notification_service.dart';
 import '../../../../core/utils/localized_text.dart';
 import '../../../../l10n/generated/app_localizations.dart';
+
+/// Copy a confirmed link without showing the URL or clipboard errors in a toast.
+Future<void> copyDownloadLink(BuildContext context, String url) async {
+  try {
+    await Clipboard.setData(ClipboardData(text: url));
+  } catch (_) {
+    if (!context.mounted) return;
+    notificationServiceOf(context).showError(
+      appText(
+        context,
+        english: 'Could not copy the download link',
+        arabic: 'تعذّر نسخ رابط التنزيل',
+      ),
+    );
+    return;
+  }
+  if (!context.mounted) return;
+  notificationServiceOf(context).showSuccess(
+    appText(context, english: 'Link copied', arabic: 'تم نسخ الرابط'),
+    duration: const Duration(seconds: 2),
+  );
+}
 
 /// Opens confirmation immediately and resolves only a small group of episodes
 /// at once. Returning the accepted results lets the caller start exactly the
@@ -188,8 +211,7 @@ class _BatchDownloadConfirmationState<T extends Object>
                           english: 'Copy download link',
                           arabic: 'نسخ رابط التنزيل',
                         ),
-                        onPressed: () =>
-                            Clipboard.setData(ClipboardData(text: url!)),
+                        onPressed: () => copyDownloadLink(context, url!),
                         icon: const Icon(Icons.copy_rounded, size: 17),
                       ),
                       _LinkStatus.pending => null,

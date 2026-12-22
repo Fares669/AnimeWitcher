@@ -1524,17 +1524,16 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
           );
       await covers.setCover(manga.url, file.uri.toString());
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
+      ref
+          .read(notificationServiceProvider)
+          .showSuccess(
             appText(
               context,
               english: 'Cover updated',
               arabic: 'تم تحديث الغلاف',
             ),
-          ),
-        ),
-      );
+            duration: const Duration(seconds: 4),
+          );
     } catch (_) {
       if (!mounted) return;
       ref
@@ -1585,17 +1584,16 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
             chapterName: _controller.currentChapter.name,
           );
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
+      ref
+          .read(notificationServiceProvider)
+          .showSuccess(
             appText(
               context,
               english: 'Image saved: ${file.path}',
               arabic: 'تم حفظ الصورة: ${file.path}',
             ),
-          ),
-        ),
-      );
+            duration: const Duration(seconds: 4),
+          );
     } catch (_) {
       if (!mounted) return;
       ref

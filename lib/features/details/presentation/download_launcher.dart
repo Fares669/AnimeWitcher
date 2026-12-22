@@ -3,7 +3,6 @@ import 'dart:async';
 import 'package:collection/collection.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
 import 'package:animewitcher/core/utils/episode_label.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
@@ -272,37 +271,66 @@ class DownloadLauncher {
   ) async {
     final l10n = AppLocalizations.of(context)!;
     final notifications = _ref.read(notificationServiceProvider);
-    final messenger = ScaffoldMessenger.maybeOf(context);
-    final sourceProgress = ValueNotifier<int>(0);
+    final isEnglish = appUsesEnglish(context);
+    final origin = ModalRoute.of(context);
+    final originAnimation = origin?.animation;
+    final coverageAnimation = origin?.secondaryAnimation;
+    var scanningSources = false;
+    var retired = false;
+    String? sourceProgressId;
+    Timer? sourceProgressBackstop;
+    var completed = 0;
+    bool ownsOrigin() =>
+        !retired && context.mounted && (origin?.isCurrent ?? true);
+    String sourceProgressMessage() => isEnglish
+        ? 'Checking servers: $completed/${episodes.length}'
+        : 'جاري فحص السيرفرات: $completed/${episodes.length}';
+
+    void hideSourceProgress() {
+      sourceProgressBackstop?.cancel();
+      sourceProgressBackstop = null;
+      final id = sourceProgressId;
+      sourceProgressId = null;
+      if (id != null) notifications.dismissToast(id);
+    }
+
+    void stopSourceProgress() {
+      scanningSources = false;
+      hideSourceProgress();
+    }
+
     void showSourceProgress() {
-      messenger?.showSnackBar(
-        SnackBar(
-          duration: const Duration(minutes: 2),
-          content: ValueListenableBuilder<int>(
-            valueListenable: sourceProgress,
-            builder: (snackContext, completed, _) => Text(
-              appText(
-                snackContext,
-                english: 'Checking servers: $completed/${episodes.length}',
-                arabic: 'جاري فحص السيرفرات: $completed/${episodes.length}',
-              ),
-            ),
-          ),
-        ),
+      scanningSources = true;
+      sourceProgressId = notifications.showProgress(sourceProgressMessage());
+      // Retain the former SnackBar's display limit without timing out requests.
+      sourceProgressBackstop = Timer(
+        const Duration(minutes: 2),
+        hideSourceProgress,
       );
     }
 
-    showSourceProgress();
+    void onOriginTransition(AnimationStatus _) {
+      if (!scanningSources || retired || ownsOrigin()) return;
+      retired = true;
+      // The Navigator can announce transitions during a frame.
+      scheduleMicrotask(stopSourceProgress);
+    }
+
+    originAnimation?.addStatusListener(onOriginTransition);
+    coverageAnimation?.addStatusListener(onOriginTransition);
     try {
+      if (!ownsOrigin()) return;
+      showSourceProgress();
       final allSources = List<List<StreamResult>?>.filled(
         episodes.length,
         null,
       );
 
-      Future<List<int>> scan(List<int> indexes) async {
+      Future<List<int>?> scan(List<int> indexes) async {
         final failed = <int>[];
         // Request each group together, without opening unlimited network calls.
         for (var start = 0; start < indexes.length; start += 4) {
+          if (!ownsOrigin()) return null;
           final chunk = indexes.skip(start).take(4).toList();
           final results = await Future.wait(
             chunk.map((index) async {
@@ -314,15 +342,21 @@ class DownloadLauncher {
                   throw StateError('No servers for episode');
                 }
                 allSources[index] = sources;
-                sourceProgress.value = allSources
-                    .whereType<List<StreamResult>>()
-                    .length;
+                completed++;
+                final id = sourceProgressId;
+                if (id != null && ownsOrigin()) {
+                  notifications.updateProgress(
+                    id,
+                    message: sourceProgressMessage(),
+                  );
+                }
                 return (index: index, error: null as Object?);
               } catch (error) {
                 return (index: index, error: error as Object?);
               }
             }),
           );
+          if (!ownsOrigin()) return null;
           for (final result in results) {
             if (result.error != null) failed.add(result.index);
           }
@@ -333,9 +367,10 @@ class DownloadLauncher {
       var pending = List<int>.generate(episodes.length, (index) => index);
       while (pending.isNotEmpty) {
         final failed = await scan(pending);
+        if (failed == null) return;
         if (failed.isEmpty) break;
-        if (!context.mounted) return;
-        messenger?.removeCurrentSnackBar();
+        if (!context.mounted || !ownsOrigin()) return;
+        stopSourceProgress();
         final retry = await showDialog<bool>(
           context: context,
           builder: (dialogContext) => AlertDialog(
@@ -367,12 +402,12 @@ class DownloadLauncher {
             ],
           ),
         );
-        if (retry != true || !context.mounted) return;
+        if (retry != true || !context.mounted || !ownsOrigin()) return;
         pending = failed;
         showSourceProgress();
       }
-      if (!context.mounted) return;
-      messenger?.hideCurrentSnackBar();
+      if (!context.mounted || !ownsOrigin()) return;
+      stopSourceProgress();
       final serverLists = <List<StreamResult>>[
         for (final sources in allSources) sources!,
       ];
@@ -551,8 +586,9 @@ class DownloadLauncher {
     } catch (error) {
       notifications.showError(_friendlyErrorMessage(l10n, error));
     } finally {
-      messenger?.hideCurrentSnackBar();
-      sourceProgress.dispose();
+      originAnimation?.removeStatusListener(onOriginTransition);
+      coverageAnimation?.removeStatusListener(onOriginTransition);
+      stopSourceProgress();
     }
   }
 
@@ -835,22 +871,7 @@ class DownloadLauncher {
                       english: 'Copy link',
                       arabic: 'نسخ الرابط',
                     ),
-                    onPressed: () async {
-                      await Clipboard.setData(ClipboardData(text: stream.url));
-                      if (!ctx.mounted) return;
-                      ScaffoldMessenger.maybeOf(ctx)?.showSnackBar(
-                        SnackBar(
-                          content: Text(
-                            appText(
-                              ctx,
-                              english: 'Link copied',
-                              arabic: 'تم نسخ الرابط',
-                            ),
-                          ),
-                          duration: const Duration(seconds: 2),
-                        ),
-                      );
-                    },
+                    onPressed: () => copyDownloadLink(ctx, stream.url),
                     icon: const Icon(Icons.copy_rounded),
                   ),
                   const SizedBox(width: 4),

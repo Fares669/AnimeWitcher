@@ -1770,17 +1770,16 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
   void _toggleRecentPin(String query) {
     final save = ref.read(recentSearchesProvider.notifier).togglePin(query);
     if (save == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
+      ref
+          .read(notificationServiceProvider)
+          .showWarning(
             appText(
               context,
               english: '3 searches pinned. Unpin one first.',
               arabic: 'لديك ٣ عمليات بحث مثبّتة. ألغِ تثبيت واحدة أولًا.',
             ),
-          ),
-        ),
-      );
+            duration: const Duration(seconds: 4),
+          );
       return;
     }
     unawaited(_checkHistoryWrite(save));
@@ -1840,17 +1839,16 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     );
     if (confirmed != true || !mounted) return;
     if (!identical(snapshot, ref.read(recentSearchesProvider))) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
+      ref
+          .read(notificationServiceProvider)
+          .showWarning(
             appText(
               context,
               english: 'Search history changed. Review it before clearing.',
               arabic: 'تغيّر سجل البحث. راجعه قبل المسح.',
             ),
-          ),
-        ),
-      );
+            duration: const Duration(seconds: 4),
+          );
       return;
     }
     await _checkHistoryWrite(ref.read(recentSearchesProvider.notifier).clear());

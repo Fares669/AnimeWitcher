@@ -69,31 +69,13 @@ class WitanimeWebsiteScreen extends StatelessWidget {
         action: authAction,
       );
       if (!context.mounted || result == null) return;
-      try {
-        ProviderScope.containerOf(context, listen: false)
-            .read(notificationServiceProvider)
-            .showSuccess(
-              appText(
-                context,
-                english:
-                    'Witanime account linked: ${result.profile.displayName}',
-                arabic: 'تم ربط حساب Witanime: ${result.profile.displayName}',
-              ),
-            );
-      } catch (_) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              appText(
-                context,
-                english:
-                    'Witanime account linked: ${result.profile.displayName}',
-                arabic: 'تم ربط حساب Witanime: ${result.profile.displayName}',
-              ),
-            ),
-          ),
-        );
-      }
+      notificationServiceOf(context).showSuccess(
+        appText(
+          context,
+          english: 'Witanime account linked: ${result.profile.displayName}',
+          arabic: 'تم ربط حساب Witanime: ${result.profile.displayName}',
+        ),
+      );
       return;
     }
 

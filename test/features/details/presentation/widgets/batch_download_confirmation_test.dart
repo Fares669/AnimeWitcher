@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:ui' as ui;
 
+import 'package:animewitcher/core/services/notification_service.dart';
 import 'package:animewitcher/core/theme/app_theme.dart';
 import 'package:animewitcher/core/theme/theme_provider.dart';
 import 'package:animewitcher/features/details/presentation/widgets/batch_download_confirmation.dart';
@@ -9,6 +10,7 @@ import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../../../../support/debug_shots.dart';
@@ -29,36 +31,38 @@ Future<void> _openDialog(
   Locale locale = const Locale('en'),
 }) async {
   await tester.pumpWidget(
-    RepaintBoundary(
-      key: _surface,
-      child: MaterialApp(
-        debugShowCheckedModeBanner: false,
-        localizationsDelegates: AppLocalizations.localizationsDelegates,
-        supportedLocales: AppLocalizations.supportedLocales,
-        locale: locale,
-        theme: AppTheme.darkThemeFor(AppThemeStyle.ocean, null),
-        home: Scaffold(
-          body: Builder(
-            builder: (context) => Center(
-              child: TextButton(
-                onPressed: () async {
-                  final ar = locale.languageCode == 'ar';
-                  onClosed(
-                    await showBatchDownloadConfirmation<String>(
-                      context,
-                      summary: ar
-                          ? 'تنزيل $count حلقة بالترتيب التصاعدي\nالسيرفر: PD — الجودة: 1080'
-                          : 'Download $count episodes in order\nServer: PD · Quality: 1080p',
-                      episodeLabels: List.generate(
-                        count,
-                        (i) => ar ? 'الحلقة ${i + 1}' : 'Episode ${i + 1}',
+    ProviderScope(
+      child: RepaintBoundary(
+        key: _surface,
+        child: MaterialApp(
+          debugShowCheckedModeBanner: false,
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          locale: locale,
+          theme: AppTheme.darkThemeFor(AppThemeStyle.ocean, null),
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => Center(
+                child: TextButton(
+                  onPressed: () async {
+                    final ar = locale.languageCode == 'ar';
+                    onClosed(
+                      await showBatchDownloadConfirmation<String>(
+                        context,
+                        summary: ar
+                            ? 'تنزيل $count حلقة بالترتيب التصاعدي\nالسيرفر: PD — الجودة: 1080'
+                            : 'Download $count episodes in order\nServer: PD · Quality: 1080p',
+                        episodeLabels: List.generate(
+                          count,
+                          (i) => ar ? 'الحلقة ${i + 1}' : 'Episode ${i + 1}',
+                        ),
+                        resolve: resolve,
+                        urlOf: (value) => value,
                       ),
-                      resolve: resolve,
-                      urlOf: (value) => value,
-                    ),
-                  );
-                },
-                child: const Text(_open),
+                    );
+                  },
+                  child: const Text(_open),
+                ),
               ),
             ),
           ),
@@ -106,10 +110,14 @@ void main() {
       expect(accepted, isNull);
 
       String? copied;
+      var failClipboard = false;
       final messenger =
           TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
       messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
         if (call.method == 'Clipboard.setData') {
+          if (failClipboard) {
+            throw PlatformException(code: 'fixture-clipboard-error');
+          }
           copied = (call.arguments as Map<dynamic, dynamic>)['text'] as String?;
         }
         return null;
@@ -117,9 +125,25 @@ void main() {
       addTearDown(
         () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
       );
-      await tester.tap(find.byTooltip('Copy download link').last);
+      final copy = find.byTooltip('Copy download link').last;
+      final notifications = notificationServiceOf(tester.element(copy));
+      await tester.tap(copy);
       await tester.pumpAndSettle();
       expect(copied, _long);
+      expect(notifications.toasts.single.type, ToastType.success);
+      expect(notifications.toasts.single.message, 'Link copied');
+      expect(find.byType(SnackBar), findsNothing);
+      notifications.clearToasts();
+
+      failClipboard = true;
+      await tester.tap(copy);
+      await tester.pumpAndSettle();
+      expect(notifications.toasts.single.type, ToastType.error);
+      expect(
+        notifications.toasts.single.message,
+        'Could not copy the download link',
+      );
+      notifications.clearToasts();
 
       await tester.tap(find.text('Download now'));
       await tester.pumpAndSettle();
