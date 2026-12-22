@@ -1,5 +1,16 @@
 import Foundation
 
+/// URLSessionTask.taskIdentifier is unique only within a concrete session.
+struct AnimeWitcherSessionTaskKey: Hashable, Sendable {
+  let session: ObjectIdentifier
+  let taskIdentifier: Int
+
+  init(session: URLSession, taskIdentifier: Int) {
+    self.session = ObjectIdentifier(session)
+    self.taskIdentifier = taskIdentifier
+  }
+}
+
 /// Copied into background_downloader by the Podfile patch. The package keeps
 /// ownership of tasks, retries, files and callbacks on both sessions.
 public enum AnimeWitcherDownloadSessions {
@@ -56,6 +67,30 @@ public enum AnimeWitcherDownloadSessions {
     return session
   }
 
+  /// Resolve only a current, generation-fenced package task. Legacy task
+  /// descriptions remain the consumer's separate compatibility concern.
+  public static func taskJSON(for task: URLSessionTask) -> String? {
+    guard case let .v2(id, generation, isSentinel)? =
+      TaskDescriptionCodec.parse(task.taskDescription),
+      generation > 0, !isSentinel,
+      let exact = TaskDescriptionCodec.resolve(urlSessionTask: task),
+      !exact.isSentinel, exact.generation == generation, exact.task.taskId == id
+    else { return nil }
+    return jsonStringFor(task: exact.task)
+  }
+
+  /// Preflight for the app's own claim-gated legacy native transfer. A failed
+  /// SQLite read is not proof of absence. Caller still owns admission fencing.
+  public static func canDispatchUnownedLegacyTask(
+    description: String, expectedTaskId: String
+  ) -> Bool {
+    guard !expectedTaskId.isEmpty, !expectedTaskId.utf8.contains(0),
+      case let .legacyTask(task, _)? = TaskDescriptionCodec.parse(description),
+      task.taskId == expectedTaskId
+    else { return false }
+    return TaskStore.shared.animeWitcherHasNoTask(taskId: expectedTaskId)
+  }
+
   private static func directSession() -> URLSession? {
     state.lock.lock()
     defer { state.lock.unlock() }
@@ -63,7 +98,7 @@ public enum AnimeWitcherDownloadSessions {
   }
 
   // Retain upstream's optional inventory shape so every guarded package read
-  // can use this combined view, including pause/cancel, Wi-Fi and holding queue.
+  // can use this combined view for pause/cancel, reconciliation and admission.
   // Expiration changes NEW task selection; existing tasks stay discoverable.
   static func allTasks() async -> [URLSessionTask]? {
     let backgroundTasks = await UrlSessionDelegate.urlSession?.allTasks ?? []

@@ -12,7 +12,6 @@ require_relative '../ios/downloader_resume_patch'
 upstream = ARGV.fetch(0)
 swift_subdir = 'ios/background_downloader/Sources/background_downloader'
 marker = 'AnimeWitcherBackgroundDownloaderChunkUpdate'
-resume_marker = 'retain URLSession checkpoints on resumable errors'
 
 def assert(condition, message)
   raise message unless condition
@@ -33,21 +32,28 @@ Dir.mktmpdir('animewitcher-downloader-contract-') do |tmp|
   first = snapshot.call
   patch.call
   assert(snapshot.call == first, 'all native patches must be idempotent')
-  assert(File.read(File.join(dir, 'AnimeWitcherCompatibility.swift')).include?('"9.6.8"'),
+  assert(File.read(File.join(dir, 'AnimeWitcherCompatibility.swift')).include?('"9.8.1"'),
          'actual downloader version was not propagated to the native compatibility symbol')
-  assert(File.read(File.join(dir, 'UrlSessionDelegate.swift')).scan(resume_marker).size == 1,
-         'resume preservation patch was not installed exactly once')
   assert(File.read(File.join(dir, 'ParallelDownloader.swift')).scan(marker).size == 2,
          'both status and progress notifications must remain installed')
-  assert(File.read(File.join(dir, 'BDPlugin.swift')).include?('session(forTaskId: task.taskId)'),
+  assert(File.read(File.join(dir, 'TransferDispatcher.swift')).include?('session(forTaskId: task.taskId)'),
          'lease-bound session selection was not installed')
-  assert(File.read(File.join(dir, 'HoldingQueue.swift')).include?('AnimeWitcherDownloadSessions.allTasks()'),
-         'lease-bound tasks must remain visible to the native holding queue')
+  assert(File.read(File.join(dir, 'TransferDispatcher.swift')).include?('AnimeWitcherDownloadSessions.allTasks()'),
+         'coordinator inventory must see lease-bound tasks')
+  delegate = File.read(File.join(dir, 'UrlSessionDelegate.swift'))
+  assert(delegate.scan('AnimeWitcherDownloadSessions.allTasks()').size == 3,
+         'delegate inventory must see lease-bound tasks')
+  assert(delegate.include?('notifySessionTaskCompleted(sessionTaskKey: sessionTaskKey)'),
+         'delegate cancellation event must be session-qualified')
+  assert(File.read(File.join(dir, 'ActiveTransferRegistry.swift')).include?('[AnimeWitcherSessionTaskKey: [() -> Void]]()'),
+         'cancellation waiters must be isolated by native session')
+  assert(File.read(File.join(dir, 'TaskCoordinator+Lifecycle.swift')).include?('state: .failedResumable,'),
+         'package continues to own resumable failures')
 
   # An upstream drift must be reported before a partial patch is written.
   file = File.join(dir, 'ParallelDownloader.swift')
   pristine = File.read(File.join(upstream, swift_subdir, 'ParallelDownloader.swift'))
-  drifted = pristine.sub('if let retry = shouldRetry', 'if let retry = shouldRetryChanged')
+  drifted = pristine.sub('if let newStatusUpdate = newStatusUpdate', 'if let newStatusUpdate = newStatusChanged')
   assert(pristine != drifted, 'test did not perturb the intended anchor')
   File.write(file, drifted)
   begin
@@ -59,4 +65,4 @@ Dir.mktmpdir('animewitcher-downloader-contract-') do |tmp|
   end
 end
 
-puts 'background_downloader iOS 9.6.8 patch contract passed'
+puts 'background_downloader iOS 9.8.1 patch contract passed'

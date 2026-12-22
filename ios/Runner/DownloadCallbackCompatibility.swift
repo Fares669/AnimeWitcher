@@ -43,6 +43,20 @@ final class DownloadExecutionCallbacks {
   private var finished = false
   private var completed = false
   private var completionSettled = false
+  private var resolvedRangeIdentity: DownloadRangeIdentity?
+
+  /// The compact plugin record may be retired between the finish and complete
+  /// callbacks. Reuse an identity only on this concrete URLSessionTask.
+  func rangeIdentity(_ candidate: DownloadRangeIdentity?) -> DownloadRangeIdentity? {
+    lock.lock()
+    defer { lock.unlock() }
+    guard !retired else { return nil }
+    if let candidate {
+      if let resolvedRangeIdentity, candidate != resolvedRangeIdentity { return nil }
+      resolvedRangeIdentity = candidate
+    }
+    return resolvedRangeIdentity
+  }
 
   func retire() {
     lock.lock()
@@ -146,7 +160,7 @@ final class DownloadHookInstallation {
     // observation-vs-ownership result; never turn an installed observer into
     // transport ownership on the second call.
     if isInstalled { return transportOwnershipEnabled }
-    guard ["9.6.1", "9.6.2", "9.6.4", "9.6.5", "9.6.6", "9.6.8"].contains(version ?? ""), available.count == 3,
+    guard ["9.6.1", "9.6.2", "9.6.4", "9.6.5", "9.6.6", "9.6.8", "9.8.1"].contains(version ?? ""), available.count == 3,
           available.allSatisfy({ $0 }) else { return false }
     apply()
     isInstalled = true

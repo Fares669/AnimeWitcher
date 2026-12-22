@@ -762,9 +762,26 @@ enum DownloadNativeWaitingQueue {
     return identity
   }
 
-  private static func rangeIdentity(for task: URLSessionTask) -> DownloadRangeIdentity? {
-    guard let json = task.taskDescription?.components(separatedBy: "***<<<|>>>***").first
+  /// The 9.8.1 plugin owns compact descriptions and their native generation.
+  /// A rejected compact reference must never be treated as legacy data.
+  private static func taskJSON(for task: URLSessionTask) -> String? {
+    guard let description = task.taskDescription, !description.isEmpty else { return nil }
+    if description.hasPrefix("bd2:") {
+      #if canImport(background_downloader)
+      return AnimeWitcherDownloadSessions.taskJSON(for: task)
+      #else
+      return nil
+      #endif
+    }
+    // Existing app-created URLSession tasks can still carry legacy JSON.
+    guard let json = description.components(separatedBy: "***<<<|>>>***").first,
+          json.hasPrefix("{"), !stringFromTaskJson(json, key: "taskId").isEmpty
     else { return nil }
+    return json
+  }
+
+  fileprivate static func rangeIdentity(for task: URLSessionTask) -> DownloadRangeIdentity? {
+    guard let json = taskJSON(for: task) else { return nil }
     return DownloadRangeIdentity.from(taskJson: json)
   }
 
@@ -839,6 +856,19 @@ enum DownloadNativeWaitingQueue {
     saveLocked(state)
   }
 
+  /// Do not start a raw task when the package already owns this ID in its
+  /// native store. Its delegate would reject the legacy description.
+  private static func canDispatchLegacyTask(_ waiter: Waiter) -> Bool {
+    #if canImport(background_downloader)
+    if animeWitcherBackgroundDownloaderVersion == "9.8.1" {
+      return AnimeWitcherDownloadSessions.canDispatchUnownedLegacyTask(
+        description: waiter.taskDescription, expectedTaskId: waiter.taskId
+      )
+    }
+    #endif
+    return true
+  }
+
   private static func commitMultipartClaimBeforeResume(
     _ waiter: Waiter, on session: URLSession, request: URLRequest
   ) -> URLSessionDownloadTask? {
@@ -848,6 +878,7 @@ enum DownloadNativeWaitingQueue {
     defer { lock.unlock() }
     var state = loadLocked()
     guard !stateReadFailed, !isAppInForeground(),
+          canDispatchLegacyTask(waiter),
           parentMayRefillLocked(identity.parentTaskId, in: state),
           identity.generation > (state.dartRangeGenerations[identity.taskId] ?? 0),
           identity.generation > (state.completedRangeGenerations[identity.taskId] ?? 0),
@@ -933,8 +964,8 @@ enum DownloadNativeWaitingQueue {
 
   /// Only the plugin's synchronous successful file-receipt status proves this
   /// execution wrote its destination. A nil transport error is not that proof.
-  static func recordCompletedRange(task: URLSessionTask, succeeded: Bool?) {
-    guard succeeded == true, let identity = rangeIdentity(for: task) else { return }
+  static func recordCompletedRange(identity: DownloadRangeIdentity?, succeeded: Bool?) {
+    guard succeeded == true, let identity else { return }
     lock.lock()
     defer { lock.unlock() }
     pendingRangeCompletions[identity.taskId] = max(
@@ -962,8 +993,7 @@ enum DownloadNativeWaitingQueue {
     return state
   }
 
-  private static func settleMultipartClaim(task: URLSessionTask) {
-    guard let identity = rangeIdentity(for: task) else { return }
+  private static func settleMultipartClaim(task: URLSessionTask, identity: DownloadRangeIdentity) {
     lock.lock()
     defer { lock.unlock() }
     var state = loadLocked()
@@ -1498,6 +1528,12 @@ enum DownloadNativeWaitingQueue {
       NSLog("[DownloadNativeWaitingQueue] duplicate episode blocked %@", waiter.taskId)
       return
     }
+    guard canDispatchLegacyTask(waiter) else {
+      startingEpisodeKeys.remove(logicalKey)
+      lock.unlock()
+      requeue(waiter)
+      return
+    }
     activeEpisodeKeysByTaskId[waiter.taskId] = logicalKey
     startingEpisodeKeys.remove(logicalKey)
     seenTransferringIds.insert(waiter.taskId)
@@ -1663,9 +1699,7 @@ enum DownloadNativeWaitingQueue {
 
 
   private static func attemptGeneration(from task: URLSessionTask) -> Int? {
-    let description = task.taskDescription ?? ""
-    let json = description.components(separatedBy: "***<<<|>>>***").first ?? description
-    guard let data = json.data(using: .utf8),
+    guard let json = taskJSON(for: task), let data = json.data(using: .utf8),
           let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
           let meta = object["metaData"] as? String,
           let metaData = meta.data(using: .utf8),
@@ -1675,9 +1709,7 @@ enum DownloadNativeWaitingQueue {
   }
 
   private static func parentTaskId(from task: URLSessionTask) -> String? {
-    let description = task.taskDescription ?? ""
-    let json = description.components(separatedBy: "***<<<|>>>***").first ?? description
-    guard let data = json.data(using: .utf8),
+    guard let json = taskJSON(for: task), let data = json.data(using: .utf8),
           let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
     else {
       return nil
@@ -1823,8 +1855,7 @@ enum DownloadNativeWaitingQueue {
     else {
       return
     }
-    let taskJson = task.taskDescription?
-      .components(separatedBy: "***<<<|>>>***").first ?? ""
+    let taskJson = taskJSON(for: task) ?? ""
     postMultipartChunkSample(
       childId: childId,
       parentId: parentId,
@@ -2095,10 +2126,12 @@ enum DownloadNativeWaitingQueue {
   /// A successful URLSession completion has no second supported status in
   /// the validated versions. Refill immutable children after the delegate settles;
   /// this never classifies or assembles a logical parent as complete.
-  static func observeRangeCompletion(on session: URLSession, task: URLSessionTask) {
-    guard nativePromotionAvailable, let identity = rangeIdentity(for: task) else { return }
+  static func observeRangeCompletion(
+    on session: URLSession, task: URLSessionTask, identity: DownloadRangeIdentity?
+  ) {
+    guard nativePromotionAvailable, let identity else { return }
     rememberDownloadSession(session)
-    settleMultipartClaim(task: task)
+    settleMultipartClaim(task: task, identity: identity)
     promoteMultipartIfPossible(on: session, parentId: identity.parentTaskId)
   }
 
@@ -2728,8 +2761,7 @@ enum DownloadNativeWaitingQueue {
       return
     }
     guard let id = taskId(from: downloadTask) else { return }
-    let json = downloadTask.taskDescription?
-      .components(separatedBy: "***<<<|>>>***").first ?? ""
+    let json = taskJSON(for: downloadTask) ?? ""
     let display = stringFromTaskJson(json, key: "displayName")
     let filename = stringFromTaskJson(json, key: "filename")
     let directory = stringFromTaskJson(json, key: "directory")
@@ -3090,11 +3122,7 @@ enum DownloadNativeWaitingQueue {
   /// Logical identity read from the task that actually exists in URLSession.
   /// A plugin-created task is visible here even before it writes its first byte.
   static func episodeKey(from urlSessionTask: URLSessionTask) -> String? {
-    guard let description = urlSessionTask.taskDescription, !description.isEmpty else {
-      return nil
-    }
-    let json = description.components(separatedBy: "***<<<|>>>***").first ?? description
-    guard let data = json.data(using: .utf8),
+    guard let json = taskJSON(for: urlSessionTask), let data = json.data(using: .utf8),
           let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
     else {
       return nil
@@ -3133,7 +3161,7 @@ enum DownloadNativeWaitingQueue {
   }
 
   static func isDownloadPart(_ task: URLSessionTask) -> Bool {
-    let json = task.taskDescription?.components(separatedBy: "***<<<|>>>***").first ?? ""
+    let json = taskJSON(for: task) ?? ""
     let group = stringFromTaskJson(json, key: "group")
     return group == "chunk" || group == "animewitcher_parts"
   }
@@ -3162,11 +3190,7 @@ enum DownloadNativeWaitingQueue {
   }
 
   static func taskId(from urlSessionTask: URLSessionTask) -> String? {
-    guard let description = urlSessionTask.taskDescription, !description.isEmpty else {
-      return nil
-    }
-    let json = description.components(separatedBy: "***<<<|>>>***").first ?? description
-    guard let data = json.data(using: .utf8),
+    guard let json = taskJSON(for: urlSessionTask), let data = json.data(using: .utf8),
           let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
     else {
       return nil
@@ -3334,6 +3358,7 @@ private enum DownloadUrlSessionHook {
     let block: @convention(block) (AnyObject, URLSession, URLSessionTask, Error?) -> Void = { slf, session, task, error in
       let observation = callbacks(for: task)
       let firstCompletion = observation.beginComplete()
+      let identity = observation.rangeIdentity(DownloadNativeWaitingQueue.rangeIdentity(for: task))
       DownloadNativeDiagnosticLog.record("complete.beforePlugin", task: task, error: error)
       // Always forward every plugin callback. This seam owns neither retries
       // nor terminal status, and never suppresses HoldingQueue settlement.
@@ -3349,7 +3374,7 @@ private enum DownloadUrlSessionHook {
       observation.markCompletionSettled()
       // Success didComplete emits no fresh supported status in pinned 9.6.4.
       // It still frees a native range slot after the original returns.
-      DownloadNativeWaitingQueue.observeRangeCompletion(on: session, task: task)
+      DownloadNativeWaitingQueue.observeRangeCompletion(on: session, task: task, identity: identity)
     }
     method_setImplementation(method, imp_implementationWithBlock(block))
   }
@@ -3358,7 +3383,11 @@ private enum DownloadUrlSessionHook {
     guard let method = class_getInstanceMethod(cls, finishDownloadSelector) else { return }
     originalFinishDownload = method_getImplementation(method)
     let block: @convention(block) (AnyObject, URLSession, URLSessionDownloadTask, URL) -> Void = { slf, session, downloadTask, location in
-      let firstFinish = callbacks(for: downloadTask).beginFinish()
+      let observation = callbacks(for: downloadTask)
+      let firstFinish = observation.beginFinish()
+      // The coordinator can retire the compact task row inside the delegate.
+      // Resolve before calling it, and keep the result on this exact task only.
+      let identity = observation.rangeIdentity(DownloadNativeWaitingQueue.rangeIdentity(for: downloadTask))
       DownloadNativeDiagnosticLog.record("file.received.beforePlugin", task: downloadTask)
       // Validated versions check HTTP and move the temporary file synchronously.
       // Only plugin-supported status/progress observers publish that outcome.
@@ -3370,7 +3399,7 @@ private enum DownloadUrlSessionHook {
         fn(slf, finishDownloadSelector, session, downloadTask, location)
       }
       if firstFinish {
-        DownloadNativeWaitingQueue.recordCompletedRange(task: downloadTask, succeeded: succeeded)
+        DownloadNativeWaitingQueue.recordCompletedRange(identity: identity, succeeded: succeeded)
       }
       DownloadNativeDiagnosticLog.record("file.received.afterPlugin", task: downloadTask)
     }

@@ -30,7 +30,7 @@ enum DM26CompatibilityTests {
     precondition(!current.beginComplete(), "duplicate complete must not settle twice")
 
     // Every unavailable/partial combination must leave ALL implementations alone.
-    for version in ["9.6.1", "9.6.2", "9.6.4", "9.6.5", "9.6.6", "9.6.8"] {
+    for version in ["9.6.1", "9.6.2", "9.6.4", "9.6.5", "9.6.6", "9.6.8", "9.8.1"] {
       for mask in 0..<7 {
         let installer = DownloadHookInstallation()
         var writes = 0
@@ -46,7 +46,7 @@ enum DM26CompatibilityTests {
         precondition(writes == 1 && installer.isInstalled, "reinstall must not wrap its own IMP or claim ownership")
       }
     }
-    for version in [nil, "0.0.1", "9.6.0", "9.6.3", "9.6.7", "9.7.0", "9.7.1"] as [String?] {
+    for version in [nil, "0.0.1", "9.6.0", "9.6.3", "9.6.7", "9.7.0", "9.7.1", "9.8.0", "9.8.2"] as [String?] {
       let installer = DownloadHookInstallation()
       precondition(!installer.install(version: version, available: [true, true, true]) {
         preconditionFailure("unsupported package must not install")
@@ -58,6 +58,11 @@ enum DM26CompatibilityTests {
     let currentRange = DownloadRangeIdentity(taskId: parent + ".part.0", parentTaskId: parent, generation: 2)!
     let olderRange = DownloadRangeIdentity(taskId: parent + ".part.0", parentTaskId: parent, generation: 1)!
     precondition(currentRange.canRevoke(olderRange))
+    precondition(current.rangeIdentity(currentRange) == currentRange)
+    precondition(current.rangeIdentity(nil) == currentRange, "exact execution retains resolved metadata after native row removal")
+    precondition(current.rangeIdentity(olderRange) == nil, "one execution cannot switch generations")
+    precondition(old.rangeIdentity(currentRange) == nil, "retired execution must not revive ownership")
+    precondition(DownloadExecutionCallbacks().rangeIdentity(nil) == nil, "an unrelated execution cannot borrow identity")
     precondition(!olderRange.canRevoke(currentRange), "stale Dart attempt cannot revoke a newer native claim")
     precondition(DownloadRangeIdentity(taskId: parent + ".part.bad", parentTaskId: parent, generation: 1) == nil)
     precondition(DownloadRangeIdentity(taskId: parent + ".part.0", parentTaskId: "other", generation: 1) == nil)
