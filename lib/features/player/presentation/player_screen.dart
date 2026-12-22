@@ -54,6 +54,8 @@ class PlayerScreen extends ConsumerStatefulWidget {
   final StreamResult? selectedSource;
   final Future<List<StreamResult>>? sourceResolution;
   final bool autoSelectEpisodeSource;
+  /// Releases a picker-owned copy after the native player has closed it.
+  final Future<void> Function()? onMediaReleased;
 
   const PlayerScreen({
     super.key,
@@ -64,6 +66,7 @@ class PlayerScreen extends ConsumerStatefulWidget {
     this.selectedSource,
     this.sourceResolution,
     this.autoSelectEpisodeSource = false,
+    this.onMediaReleased,
   });
 
   @override
@@ -572,11 +575,16 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     _startupWatchdog.close();
     _playerController.disposeController(player: _player);
 
-    unawaited(
-      _exitSilence?.then((_) => disposePlayerAfterExit(_player)) ??
-          disposePlayerAfterExit(_player),
-    );
+    final disposal =
+        _exitSilence?.then((_) => disposePlayerAfterExit(_player)) ??
+        disposePlayerAfterExit(_player);
     _videoViewController.dispose();
+    final onMediaReleased = widget.onMediaReleased;
+    unawaited(
+      onMediaReleased == null
+          ? disposal
+          : disposal.whenComplete(onMediaReleased),
+    );
     _controlsVisible.removeListener(_syncWindowControls);
     windowControlsHidden.value = false;
     _controlsVisible.dispose();

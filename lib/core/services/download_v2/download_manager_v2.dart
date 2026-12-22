@@ -115,8 +115,8 @@ String _canonicalPathOnDisk(_CanonicalPathInput input) {
 
 /// Application request for one logical episode download.
 ///
-/// Transport URLs and headers are deliberately absent. Every fresh generation
-/// resolves them from [sourceDescriptor] through [DownloadSourceResolverV2].
+/// A confirmed video URL can seed this process's first transfer. Only the
+/// stable [sourceDescriptor] is persisted and used for restart or renewal.
 final class DownloadStartRequestV2 {
   const DownloadStartRequestV2({
     required this.logicalId,
@@ -130,6 +130,7 @@ final class DownloadStartRequestV2 {
     required this.retries,
     required this.parallelChunks,
     this.expectedBytes,
+    this.preparedVideoSource,
   }) : assert(mediaId != ''),
        assert(unitKey != ''),
        assert(variantKey != ''),
@@ -148,6 +149,7 @@ final class DownloadStartRequestV2 {
   final bool allowPause;
   final int retries;
   final int parallelChunks;
+  final PreparedVideoDownloadSourceV2? preparedVideoSource;
 }
 
 /// V2 application coordinator.
@@ -231,6 +233,10 @@ final class DownloadManagerV2 {
   final Map<String, Future<bool>> _unsettledResumeAcks =
       <String, Future<bool>>{};
   final _sourceResolutionStops = <DownloadLogicalId, Completer<void>>{};
+  // Cache only exact queued task generations. Never add these URLs/headers to
+  // a logical record, a refresh descriptor or a command reconstructed from one.
+  final _queuedPreparedVideos = <String, PreparedVideoDownloadSourceV2>{};
+  Timer? _queuedPreparedVideoExpiry;
   final Map<DownloadLogicalId, int> _pendingStopControls =
       <DownloadLogicalId, int>{};
   final Map<DownloadLogicalId, int> _lastPositiveSpeedAtMillis =
@@ -2026,6 +2032,10 @@ final class DownloadManagerV2 {
     _requireSourceAccess(request.sourceDescriptor);
     await _store.put(queuedRecord);
     _rememberRecord(queuedRecord);
+    final prepared = request.preparedVideoSource;
+    if (!isManga && prepared != null) {
+      _rememberQueuedPreparedVideo(taskId, prepared);
+    }
     await _publishRecords();
 
     final queued = DownloadTransportSnapshot(
@@ -2049,6 +2059,61 @@ final class DownloadManagerV2 {
     }
     _scheduleAdmissionPromotion();
     return queued;
+  }
+
+  void _rememberQueuedPreparedVideo(
+    String taskId,
+    PreparedVideoDownloadSourceV2 source,
+  ) {
+    final now = _nowMillis();
+    if (!source.isFreshAt(now)) return;
+    _queuedPreparedVideos.removeWhere((_, entry) => !entry.isFreshAt(now));
+    if (_queuedPreparedVideos.length >= 32) {
+      _queuedPreparedVideos.remove(_queuedPreparedVideos.keys.first);
+    }
+    _queuedPreparedVideos[taskId] = source;
+    _schedulePreparedVideoExpiry();
+  }
+
+  PreparedVideoDownloadSourceV2? _forgetQueuedPreparedVideo(String taskId) {
+    final prepared = _queuedPreparedVideos.remove(taskId);
+    if (_queuedPreparedVideos.isEmpty) {
+      _queuedPreparedVideoExpiry?.cancel();
+      _queuedPreparedVideoExpiry = null;
+    }
+    return prepared;
+  }
+
+  void _schedulePreparedVideoExpiry() {
+    _queuedPreparedVideoExpiry?.cancel();
+    _queuedPreparedVideoExpiry = null;
+    if (_queuedPreparedVideos.isEmpty) return;
+    final now = _nowMillis();
+    final expiration = _queuedPreparedVideos.values
+        .map(
+          (source) =>
+              source.checkedAtMillis +
+              PreparedVideoDownloadSourceV2.maxAge.inMilliseconds,
+        )
+        .reduce((a, b) => a < b ? a : b);
+    _queuedPreparedVideoExpiry = Timer(
+      Duration(milliseconds: expiration > now ? expiration - now : 0),
+      () {
+        final now = _nowMillis();
+        _queuedPreparedVideos.removeWhere((_, entry) => !entry.isFreshAt(now));
+        _schedulePreparedVideoExpiry();
+      },
+    );
+  }
+
+  Future<ResolvedDownloadSourceV2> _resolveVideoSource(
+    DownloadStartRequestV2 request,
+    PreparedVideoDownloadSourceV2? prepared,
+  ) async {
+    if (prepared != null && prepared.isFreshAt(_nowMillis())) {
+      return prepared.source;
+    }
+    return _sourceResolver.resolve(request.sourceDescriptor);
   }
 
   /// How long an enqueue-time page resolution stays reusable at promotion.
@@ -2405,6 +2470,7 @@ final class DownloadManagerV2 {
   ) async {
     _requireRecordSourceAccess(record);
     final request = _requestFromRecord(record);
+    final prepared = _forgetQueuedPreparedVideo(record.taskId);
     final existing = await _recordHandle(record);
     if (!canAccessSourceDescriptor(record.sourceDescriptor)) {
       await _pauseUnavailableProviderHandle(existing);
@@ -2518,7 +2584,7 @@ final class DownloadManagerV2 {
         ? null
         : await _resolveUntilStop<ResolvedDownloadSourceV2>(
             request.logicalId,
-            () => _sourceResolver.resolve(request.sourceDescriptor),
+            () => _resolveVideoSource(request, prepared),
           );
     if (!canAccessSourceDescriptor(record.sourceDescriptor)) return;
     final admitted = record.copyWith(
@@ -2799,7 +2865,7 @@ final class DownloadManagerV2 {
           ? null
           : await _resolveUntilStop<ResolvedDownloadSourceV2>(
               request.logicalId,
-              () => _sourceResolver.resolve(request.sourceDescriptor),
+              () => _resolveVideoSource(request, request.preparedVideoSource),
             );
     } catch (error) {
       if (_pendingStopControls.containsKey(request.logicalId)) {
@@ -2954,6 +3020,7 @@ final class DownloadManagerV2 {
         targetsCurrentTask &&
         (action == 'pause' || action == 'cancel' || action == 'delete');
     if (stops) {
+      if (currentTaskId != null) _forgetQueuedPreparedVideo(currentTaskId);
       _pendingStopControls.update(
         logicalId,
         (count) => count + 1,
@@ -3636,6 +3703,16 @@ final class DownloadManagerV2 {
   }
 
   void _rememberRecord(LogicalDownloadRecordV2 record) {
+    if (_queuedPreparedVideos.isNotEmpty) {
+      final previousTaskId = _currentTaskIds[record.logicalId];
+      if (previousTaskId != null && previousTaskId != record.taskId) {
+        _forgetQueuedPreparedVideo(previousTaskId);
+      }
+      if (!record.awaitingAdmission ||
+          record.intent != DownloadUserIntent.active) {
+        _forgetQueuedPreparedVideo(record.taskId);
+      }
+    }
     if (record.intent != DownloadUserIntent.active) {
       _mangaPagePrefetches.remove(record.logicalId);
     }
@@ -4415,6 +4492,8 @@ final class DownloadManagerV2 {
   }
 
   Future<void> dispose() async {
+    _queuedPreparedVideoExpiry?.cancel();
+    _queuedPreparedVideos.clear();
     final ready = _localReadiness;
     if (ready != null && !ready.isCompleted) {
       ready.completeError(_DownloadManagerDisposedDuringStartup());

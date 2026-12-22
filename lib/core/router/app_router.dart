@@ -235,6 +235,7 @@ sealed class _CardExtra {
         selectedSource: e.selectedSource,
         sourceResolution: e.sourceResolution,
         autoSelectEpisodeSource: e.autoSelectEpisodeSource,
+        onMediaReleased: e.onMediaReleased,
         flight: origin,
       ),
     };
@@ -329,7 +330,25 @@ class PlayerRouteExtra extends _CardExtra {
     this.selectedSource,
     this.sourceResolution,
     this.autoSelectEpisodeSource = false,
+    this.onMediaReleased,
   });
+
+  factory PlayerRouteExtra.localVideo({
+    required String title,
+    required Uri uri,
+    Future<void> Function()? onMediaReleased,
+  }) => PlayerRouteExtra(
+    item: MultimediaItem(
+      title: title,
+      url: '',
+      posterUrl: '',
+      provider: 'Local',
+      contentType: MultimediaContentType.other,
+    ),
+    videoUrl: uri.toString(),
+    onMediaReleased: onMediaReleased,
+  );
+
   final MultimediaItem item;
   final String videoUrl;
   final String? progressUrl;
@@ -337,6 +356,7 @@ class PlayerRouteExtra extends _CardExtra {
   final StreamResult? selectedSource;
   final Future<List<StreamResult>>? sourceResolution;
   final bool autoSelectEpisodeSource;
+  final Future<void> Function()? onMediaReleased;
 }
 
 class ViewAllRouteExtra {
@@ -613,6 +633,7 @@ class PlayerRoute extends _AppGoRouteData with $PlayerRoute {
       selectedSource: $extra.selectedSource,
       sourceResolution: $extra.sourceResolution,
       autoSelectEpisodeSource: $extra.autoSelectEpisodeSource,
+      onMediaReleased: $extra.onMediaReleased,
     );
   }
 }

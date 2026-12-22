@@ -100,12 +100,19 @@ class MoreDestination {
   const MoreDestination({
     required this.icon,
     required this.label,
-    required this.builder,
-  });
+    required WidgetBuilder this.builder,
+  }) : onPressed = null;
+
+  const MoreDestination.action({
+    required this.icon,
+    required this.label,
+    required VoidCallback this.onPressed,
+  }) : builder = null;
 
   final IconData icon;
   final String label;
-  final WidgetBuilder builder;
+  final WidgetBuilder? builder;
+  final VoidCallback? onPressed;
 }
 
 /// A run of destinations under one heading.
@@ -158,7 +165,8 @@ class _MoreSidebarShellState extends State<MoreSidebarShell> {
         when group >= 0 &&
             group < widget.groups.length &&
             item >= 0 &&
-            item < widget.groups[group].items.length) {
+            item < widget.groups[group].items.length &&
+            widget.groups[group].items[item].builder != null) {
       _group = group;
       _item = item;
     }
@@ -184,6 +192,10 @@ class _MoreSidebarShellState extends State<MoreSidebarShell> {
       destination: destination,
       selected: selected,
       onTap: () {
+        if (destination.onPressed case final action?) {
+          action();
+          return;
+        }
         if (_group == group && _item == item) return;
         setState(() {
           _group = group;
@@ -207,7 +219,7 @@ class _MoreSidebarShellState extends State<MoreSidebarShell> {
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    final selected = _selected;
+    final selectedBuilder = _selected?.builder;
 
     return Row(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -243,7 +255,7 @@ class _MoreSidebarShellState extends State<MoreSidebarShell> {
           ),
         ),
         Expanded(
-          child: selected == null
+          child: selectedBuilder == null
               ? const SizedBox.shrink()
               // Keyed by which destination is showing, so moving between two
               // of them builds the new one rather than handing it the last
@@ -251,7 +263,7 @@ class _MoreSidebarShellState extends State<MoreSidebarShell> {
               : KeyedSubtree(
                   key: ValueKey<String>('more-pane-${_group}-$_item'),
                   child: MorePaneScope(
-                    child: Builder(builder: selected.builder),
+                    child: Builder(builder: selectedBuilder),
                   ),
                 ),
         ),

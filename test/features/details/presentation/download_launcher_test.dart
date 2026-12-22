@@ -5,6 +5,7 @@ import 'dart:ui' as ui;
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/extensions/base_provider.dart';
 import 'package:animewitcher/core/extensions/extension_manager.dart';
+import 'package:animewitcher/core/network/dio_client_provider.dart';
 import 'package:animewitcher/core/services/notification_service.dart';
 import 'package:animewitcher/core/services/download_v2/download_v2_identity.dart';
 import 'package:animewitcher/core/services/download_v2/download_v2_models.dart';
@@ -508,6 +509,30 @@ void main() {
   testWidgets(
     'batch groups servers by quality and resolves only the chosen pair',
     (tester) async {
+      const firstLink = 'https://files.example.test/ep01.mp4?variant=1080';
+      const secondLink = 'https://files.example.test/ep02.mp4?variant=1080';
+      final store = InMemoryLogicalDownloadStoreV2();
+      final requested = <String>[];
+      final dio = Dio();
+      addTearDown(() => dio.close(force: true));
+      dio.interceptors.add(
+        InterceptorsWrapper(
+          onRequest: (options, handler) {
+            requested.add(options.uri.toString());
+            handler.resolve(
+              Response<dynamic>(
+                requestOptions: options,
+                statusCode: options.method == 'HEAD' ? 200 : 206,
+                headers: Headers.fromMap({
+                  'content-length': ['45000'],
+                  'content-range': ['bytes 0-0/45000'],
+                  'content-type': ['video/mp4'],
+                }),
+              ),
+            );
+          },
+        ),
+      );
       final provider = _BatchDownloadSource(
         sourcesByEpisode: const {
           'ep1': [
@@ -553,11 +578,11 @@ void main() {
         },
         resolvedBySource: const {
           'ep1-pd': [
-            StreamResult(url: 'ep1-1080', source: 'PD', quality: '1080p'),
+            StreamResult(url: firstLink, source: 'PD', quality: '1080p'),
             StreamResult(url: 'ep1-720', source: 'PD', quality: '720p'),
           ],
           'ep2-pd': [
-            StreamResult(url: 'ep2-1080', source: 'PD', quality: '1080p'),
+            StreamResult(url: secondLink, source: 'PD', quality: '1080p'),
           ],
         },
       );
@@ -566,9 +591,8 @@ void main() {
         ProviderScope(
           overrides: [
             storageServiceProvider.overrideWithValue(MemoryStorageService()),
-            logicalDownloadStoreV2Provider.overrideWithValue(
-              InMemoryLogicalDownloadStoreV2(),
-            ),
+            logicalDownloadStoreV2Provider.overrideWithValue(store),
+            dioClientProvider.overrideWithValue(dio),
             extensionManagerProvider.overrideWith(
               () => _StubExtensions(<AnimeWitcherProvider>[provider]),
             ),
@@ -614,14 +638,33 @@ void main() {
 
       await tester.tap(find.text('PD').first);
       await tester.pumpAndSettle();
-      expect(provider.resolutionCalls, 0);
+      expect(find.text(firstLink), findsOneWidget);
+      expect(find.text(secondLink), findsOneWidget);
       expect(find.text('ep1-pd'), findsNothing);
-      final l10n = AppLocalizations.of(launchContext)!;
-      await tester.tap(find.widgetWithText(FilledButton, l10n.downloadNow));
-      await tester.pumpAndSettle();
+      expect(find.text('ep1-720'), findsNothing);
+      expect(
+        tester.getTopLeft(find.text(firstLink)).dy,
+        lessThan(tester.getTopLeft(find.text(secondLink)).dy),
+      );
+      expect(
+        requested,
+        unorderedEquals([firstLink, firstLink, secondLink, secondLink]),
+      );
       expect(provider.resolvedUrls, ['ep1-pd', 'ep2-pd']);
       expect(provider.sourceCallOrder, ['ep1', 'ep2']);
-      await tester.pump(const Duration(seconds: 2));
+      expect(await store.all(), isEmpty);
+      final l10n = AppLocalizations.of(launchContext)!;
+      expect(
+        tester
+            .widget<FilledButton>(
+              find.widgetWithText(FilledButton, l10n.downloadNow),
+            )
+            .onPressed,
+        isNotNull,
+      );
+      await tester.tap(find.widgetWithText(TextButton, l10n.cancel));
+      await tester.pumpAndSettle();
+      expect(await store.all(), isEmpty);
     },
   );
 

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -47,6 +48,7 @@ import '../../home/presentation/home_sections_provider.dart';
 import '../../home/presentation/latest_episodes_provider.dart';
 import '../../../shared/widgets/app_layout_picker.dart';
 import '../../player/data/anime4k.dart';
+import '../../player/presentation/local_video_launcher.dart';
 import 'widgets/anime4k_dialog.dart';
 
 /// Categories shared by the Settings index and the desktop panes.
@@ -156,13 +158,20 @@ class SettingsScreen extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final canPop = Navigator.of(context).canPop();
+    void playLocalVideo() =>
+        unawaited(ref.read(localVideoLauncherProvider).open(context));
     final title =
         _section?.title(context) ?? AppLocalizations.of(context)!.settings;
     final (header, heading) = _settingsHeader(context, title, canPop);
     final topInset =
         MediaQuery.paddingOf(context).top + header.preferredSize.height;
-    Widget settingsList() =>
-        _buildSettingsList(context, ref, heading: heading, topInset: topInset);
+    Widget settingsList() => _buildSettingsList(
+      context,
+      ref,
+      heading: heading,
+      topInset: topInset,
+      playLocalVideo: playLocalVideo,
+    );
     return Scaffold(
       extendBodyBehindAppBar: true,
       appBar: header,
@@ -204,6 +213,15 @@ class SettingsScreen extends ConsumerWidget {
                                   label: section.title(context),
                                   builder: (_) =>
                                       SettingsGroupPane(section: section),
+                                ),
+                              if (supportsLocalVideoPlayback &&
+                                  group.sections.contains(
+                                    SettingsSection.reader,
+                                  ))
+                                MoreDestination.action(
+                                  icon: Icons.video_file_outlined,
+                                  label: localVideoActionTitle(context),
+                                  onPressed: playLocalVideo,
                                 ),
                             ],
                           ),
@@ -298,6 +316,7 @@ class SettingsScreen extends ConsumerWidget {
     WidgetRef ref, {
     required Widget? heading,
     required double topInset,
+    required VoidCallback playLocalVideo,
   }) {
     final section = _section;
     return Center(
@@ -327,6 +346,11 @@ class SettingsScreen extends ConsumerWidget {
                   ),
                   sections: group.sections,
                   includeAccount: group.includeAccount,
+                  onPlayLocalVideo:
+                      supportsLocalVideoPlayback &&
+                          group.sections.contains(SettingsSection.reader)
+                      ? playLocalVideo
+                      : null,
                 ),
           ],
         ),
@@ -353,15 +377,24 @@ class _SettingsLinks extends StatelessWidget {
     required this.title,
     required this.sections,
     this.includeAccount = false,
+    this.onPlayLocalVideo,
   });
 
   final String title;
   final List<SettingsSection> sections;
   final bool includeAccount;
+  final VoidCallback? onPlayLocalVideo;
 
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
+    final divider = Divider(
+      indent: 58,
+      endIndent: 18,
+      color: colors.onSurface.withValues(alpha: 0.1),
+      height: 1,
+      thickness: 0,
+    );
     return SettingsGroup(
       title: title,
       children: [
@@ -381,14 +414,7 @@ class _SettingsLinks extends StatelessWidget {
                   onTap: () => openAccountScreen(context),
                 ),
               for (final section in sections) ...[
-                if (includeAccount || section != sections.first)
-                  Divider(
-                    indent: 58,
-                    endIndent: 18,
-                    color: colors.onSurface.withValues(alpha: 0.1),
-                    height: 1,
-                    thickness: 0,
-                  ),
+                if (includeAccount || section != sections.first) divider,
                 SettingsTile(
                   key: ValueKey(section),
                   grouped: true,
@@ -401,6 +427,16 @@ class _SettingsLinks extends StatelessWidget {
                           : SettingsScreen._detail(section),
                     ),
                   ),
+                ),
+              ],
+              if (onPlayLocalVideo case final play?) ...[
+                divider,
+                SettingsTile(
+                  key: const ValueKey('settings-play-local-video'),
+                  grouped: true,
+                  icon: Icons.video_file_outlined,
+                  title: localVideoActionTitle(context),
+                  onTap: play,
                 ),
               ],
             ],

@@ -495,6 +495,13 @@ class PlayerController extends Notifier<PlayerState> {
   bool get isDisposed => _isDisposed;
   bool get hasInitializedPlayer => _isInitialized;
 
+  // The Files picker has no catalog identity. A downloaded series episode
+  // still retains its ordinary catalogue history when played offline.
+  bool get _isStandaloneLocalVideo =>
+      _item.provider == 'Local' &&
+      _item.url.isEmpty &&
+      _item.contentType == MultimediaContentType.other;
+
   /// Optional enhanced-playback implementations use these ownership boundaries.
   /// The stock player adds no asynchronous work, listeners or property reads.
   @protected
@@ -3523,10 +3530,13 @@ class PlayerController extends Notifier<PlayerState> {
     _resetMidPlaybackReconnect();
     state = state.copyWith(
       errorMessage: _playerText(
-        english: problem.message,
-        arabic:
-            'الملف قائمة تشغيل أو صفحة ويب، وليس فيديو. '
-            'للمشاهدة دون إنترنت، أعد تنزيل الحلقة من مصدر فيديو مباشر.',
+        english: _isStandaloneLocalVideo
+            ? 'Choose a video file, not a playlist or web page.'
+            : problem.message,
+        arabic: _isStandaloneLocalVideo
+            ? 'اختر ملف فيديو، وليس قائمة تشغيل أو صفحة ويب.'
+            : 'الملف قائمة تشغيل أو صفحة ويب، وليس فيديو. '
+                  'للمشاهدة دون إنترنت، أعد تنزيل الحلقة من مصدر فيديو مباشر.',
       ),
     );
     _enterAllSourcesFailedPhase();
@@ -5088,7 +5098,9 @@ class PlayerController extends Notifier<PlayerState> {
   }
 
   void saveProgress() {
-    if (_awaitingEpisodeMedia) return;
+    if (!_isInitialized || _awaitingEpisodeMedia || _isStandaloneLocalVideo) {
+      return;
+    }
     try {
       // Read position/duration from whichever engine is currently active.
       int pos;
@@ -5536,6 +5548,7 @@ class PlayerController extends Notifier<PlayerState> {
   }) async {
     _logRedactor.addSecrets([
       stream.url,
+      if (_isStandaloneLocalVideo) Uri.parse(stream.url).toFilePath(),
       stream.refreshUrl,
       stream.drmKid,
       stream.drmKey,
@@ -6167,7 +6180,7 @@ class PlayerController extends Notifier<PlayerState> {
   }
 
   Future<int> _resolveResumePosition({required bool isLive}) async {
-    if (isLive) return 0;
+    if (isLive || _isStandaloneLocalVideo) return 0;
     // Account sync already restores local history. Importing cloud progress
     // here delays playback and can overwrite progress saved after opening.
     final history = ref.read(historyRepositoryProvider);
