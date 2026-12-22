@@ -11,6 +11,7 @@ import 'package:animewitcher/core/services/download_v2/download_v2_identity.dart
 import 'package:animewitcher/core/services/download_v2/download_v2_models.dart';
 import 'package:animewitcher/core/services/download_v2/download_v2_provider.dart';
 import 'package:animewitcher/core/services/download_v2/background_downloader_gateway.dart';
+import 'package:animewitcher/core/services/download_v2/download_continued_processing_v2.dart';
 import 'package:animewitcher/core/services/download_v2/download_manager_v2.dart';
 import 'package:animewitcher/core/services/download_v2/logical_download_store_v2.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
@@ -259,13 +260,15 @@ void main() {
     );
   });
 
-  test('identical live snapshots do not republish the downloads list', () async {
+  test('speed-only live snapshots do not republish unchanged downloads rows', () async {
     final temp = await Directory.systemTemp.createTemp('aw-v2-noop-tick-');
     final store = InMemoryLogicalDownloadStoreV2();
     final storage = _DownloadMetadataStorage();
     final gateway = _ReaddGateway();
+    final observer = _RecordingDownloadProgressObserver();
     final manager = DownloadManagerV2(store: store, gateway: gateway,
-        sourceResolver: StaticSourceResolverV2(), maxConcurrentDownloads: () => 4);
+        sourceResolver: StaticSourceResolverV2(), maxConcurrentDownloads: () => 4,
+        presentationObservers: [observer]);
     final container = ProviderContainer(overrides: [
       downloadManagerV2Provider.overrideWithValue(manager),
       logicalDownloadStoreV2Provider.overrideWithValue(store),
@@ -303,23 +306,79 @@ void main() {
     await Future<void>.delayed(Duration.zero);
     final previous = container.read(downloadsProvider).requireValue;
     publications = 0;
+    observer.seen.clear();
     var transportTicks = 0;
     final observed = manager.presentationChanges.listen((_) => transportTicks++);
     addTearDown(observed.cancel);
     for (var i = 0; i < 20; i++) {
       handles.first.emitCurrent();
+      handles.first.emitTelemetry(
+        speed: (i + 1).toDouble(),
+        eta: Duration(seconds: 20 - i),
+      );
       await Future<void>.delayed(Duration.zero);
     }
-    expect(transportTicks, 20);
+    expect(transportTicks, 40);
+    expect(observer.seen, hasLength(40));
     expect(publications, 0);
     expect(identical(previous, container.read(downloadsProvider).requireValue),
         isTrue);
+    final id = DownloadLogicalId(
+      previous.firstWhere((row) => row.id == handles.first.taskId).logicalId!,
+    );
+    expect(manager.snapshotFor(id)?.networkSpeedMBps, 20);
+    expect(manager.snapshotFor(id)?.timeRemaining, const Duration(seconds: 1));
+    expect(observer.seen.last.networkSpeedMBps, 20);
+    expect(observer.seen.last.timeRemaining, const Duration(seconds: 1));
 
-    handles.first.setProgress(.3);
+    final handle = handles.first;
+    DownloadItem row() => container.read(downloadsProvider).requireValue
+        .firstWhere((item) => item.id == handle.taskId);
+    handle.setProgress(.3);
     await Future<void>.delayed(Duration.zero);
     expect(publications, 1);
-    expect(container.read(downloadsProvider).requireValue
-        .firstWhere((item) => item.id == handles.first.taskId).progress, .3);
+    expect(row().progress, .3);
+
+    handle.emitTelemetry(connections: 1);
+    await Future<void>.delayed(Duration.zero);
+    expect(publications, 2);
+    expect(row().activeConnections, 1);
+
+    handle.emitTelemetry(transferredBytes: 300);
+    await Future<void>.delayed(Duration.zero);
+    expect(publications, 3);
+    expect(row().transferredBytes, 300);
+    expect(row().progress, .3, reason: 'byte-only updates still reach the row');
+    handle.emitTelemetry(totalBytes: 1000);
+    await Future<void>.delayed(Duration.zero);
+    expect(publications, 4);
+    expect(container.read(downloadProgressProvider)[id.value]?.totalSize, 1000);
+
+    handle.emitTelemetry(completedPages: 3, totalPages: 10);
+    await Future<void>.delayed(Duration.zero);
+    expect(publications, 5);
+    expect(row().completedPages, 3);
+    expect(row().totalPages, 10);
+    expect(row().progress, .3, reason: 'page-only updates still reach the row');
+
+    handle.emitTelemetry(status: DownloadTransportStatus.held);
+    await Future<void>.delayed(Duration.zero);
+    expect(publications, 6);
+    expect(row().status, TaskStatus.waitingToRetry);
+    handle.emitTelemetry(status: DownloadTransportStatus.paused);
+    await Future<void>.delayed(Duration.zero);
+    expect(publications, 7);
+    expect(row().status, TaskStatus.paused);
+
+    handle.emitTelemetry(
+      status: DownloadTransportStatus.failed,
+      failureCategory: DownloadFailureCategory.filesystem,
+      failureMessage: 'fixture storage failure',
+    );
+    await Future<void>.delayed(Duration.zero);
+    expect(row().status, TaskStatus.failed);
+    expect(observer.seen.last.failureCategory, DownloadFailureCategory.filesystem);
+    expect(observer.seen.last.failureMessage, 'fixture storage failure');
   });
 
   test('live progress does not re-launch verified completed artwork', () async {
@@ -801,6 +860,22 @@ final class _ReaddGateway implements BackgroundDownloaderGateway {
   }
 }
 
+final class _RecordingDownloadProgressObserver
+    implements DownloadPresentationObserverV2 {
+  final List<DownloadTransportSnapshot> seen = [];
+
+  @override
+  Future<void> observe(
+    LogicalDownloadRecordV2 record,
+    DownloadTransportSnapshot snapshot,
+  ) async {
+    seen.add(snapshot);
+  }
+
+  @override
+  Future<void> dispose() async {}
+}
+
 final class _ReaddHandle implements DownloadTransportHandle {
   _ReaddHandle(this.taskId, {this.cancelGate, this.cancelAccepted = true}) : _current = DownloadTransportSnapshot(
     taskId: taskId,
@@ -824,6 +899,37 @@ final class _ReaddHandle implements DownloadTransportHandle {
   Stream<DownloadTransportSnapshot> get snapshots => _changes.stream;
 
   void emitCurrent() => _changes.add(_current);
+
+  void emitTelemetry({
+    double? speed,
+    Duration? eta,
+    DownloadTransportStatus? status,
+    int? transferredBytes,
+    int? totalBytes,
+    int? completedPages,
+    int? totalPages,
+    int? connections,
+    DownloadFailureCategory? failureCategory,
+    String? failureMessage,
+  }) {
+    final before = _current;
+    _current = DownloadTransportSnapshot(
+      taskId: taskId,
+      status: status ?? before.status,
+      progress: before.progress,
+      transferredBytes: transferredBytes ?? before.transferredBytes,
+      totalBytes: totalBytes ?? before.totalBytes,
+      completedPages: completedPages ?? before.completedPages,
+      totalPages: totalPages ?? before.totalPages,
+      configuredConnections: before.configuredConnections,
+      activeConnections: connections ?? before.activeConnections,
+      networkSpeedMBps: speed ?? before.networkSpeedMBps,
+      timeRemaining: eta ?? before.timeRemaining,
+      failureCategory: failureCategory ?? before.failureCategory,
+      failureMessage: failureMessage ?? before.failureMessage,
+    );
+    emitCurrent();
+  }
 
   void setProgress(double value) {
     _current = DownloadTransportSnapshot(

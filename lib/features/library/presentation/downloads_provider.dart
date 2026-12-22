@@ -421,6 +421,22 @@ int? _storedTimestamp(Map<String, dynamic> metadata) {
   return timestamp is int ? timestamp : null;
 }
 
+bool _sameDownloadRowSnapshot(
+  DownloadTransportSnapshot previous,
+  DownloadTransportSnapshot next,
+) =>
+    previous.taskId == next.taskId &&
+    previous.status == next.status &&
+    previous.progress == next.progress &&
+    previous.transferredBytes == next.transferredBytes &&
+    previous.totalBytes == next.totalBytes &&
+    previous.completedPages == next.completedPages &&
+    previous.totalPages == next.totalPages &&
+    previous.configuredConnections == next.configuredConnections &&
+    previous.activeConnections == next.activeConnections &&
+    previous.failureCategory == next.failureCategory &&
+    previous.failureMessage == next.failureMessage;
+
 // A presentation tick changes transport values, not the stored media JSON.
 final class _DownloadProjectionMetadata {
   // Only isolate decoding of a single cached JSON row. A failed storage read,
@@ -474,6 +490,16 @@ final class _DownloadProjectionMetadata {
     // cache, which is cleared on a durable metadata refresh.
     final previous = identical(record, _lastRecord) ? _lastRow : null;
     if (previous != null && identical(snapshot, _lastSnapshot)) {
+      return previous;
+    }
+    final before = _lastSnapshot;
+    if (previous != null &&
+        before != null &&
+        snapshot != null &&
+        _sameDownloadRowSnapshot(before, snapshot)) {
+      // Speed and ETA remain on the manager snapshot; its native/session
+      // telemetry does not depend on rebuilding this row.
+      _lastSnapshot = snapshot;
       return previous;
     }
     final trackingUrl =
