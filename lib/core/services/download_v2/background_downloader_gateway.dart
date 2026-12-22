@@ -963,27 +963,14 @@ final class PackageBackgroundDownloaderGateway
       );
     }
     roots.add(legacyRoot);
-    final evidence = await discoverParallelManifestRecoveryEvidence(
+    await restoreMissingParallelManifestTaskRecords(
       roots,
+      group: kDownloadV2DurableParallelGroup,
+      recordForId: _downloader.database.recordForId,
+      saveRecord: _downloader.database.updateRecord,
       manifestFileResolver: privateParallelManifestFileV2,
       exactParentTaskId: exactTaskId,
     );
-    for (final checkpoint in evidence) {
-      final parent = checkpoint.parentTask;
-      if (parent == null ||
-          parent.group != kDownloadV2DurableParallelGroup ||
-          (exactTaskId != null && parent.taskId != exactTaskId) ||
-          await _downloader.database.recordForId(parent.taskId) != null)
-        continue;
-      await _downloader.database.updateRecord(
-        TaskRecord(
-          parent,
-          TaskStatus.paused,
-          checkpoint.durableBytes / checkpoint.expectedBytes,
-          checkpoint.expectedBytes,
-        ),
-      );
-    }
   }
 
   Future<void> _recordStartupInventory() async {

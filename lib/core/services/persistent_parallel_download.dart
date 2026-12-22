@@ -117,6 +117,8 @@ class _DiscoveredParallelManifestCandidate {
   final bool isTemp;
   final List<({int offset, int length, String digest})> packedRanges;
   final File? packedStore;
+  bool get requiresPackedVerification =>
+      packedStore != null && packedRanges.isNotEmpty;
 
   Future<ParallelManifestRecoveryEvidence> verifiedEvidence() async {
     final store = packedStore;
@@ -158,6 +160,78 @@ final _settledDiscoveryDigest = RegExp(r'^[0-9a-f]{64}$');
 /// discarding their children without fabricating a parent.
 Future<List<ParallelManifestRecoveryEvidence>>
 discoverParallelManifestRecoveryEvidence(
+  Iterable<Directory> roots, {
+  ParallelManifestFileResolver? manifestFileResolver,
+  String? exactParentTaskId,
+}) async {
+  final candidates = await _discoverParallelManifestCandidates(
+    roots,
+    manifestFileResolver: manifestFileResolver,
+    exactParentTaskId: exactParentTaskId,
+  );
+  final result = <ParallelManifestRecoveryEvidence>[
+    for (final candidate in candidates) await candidate.verifiedEvidence(),
+  ];
+  result.sort(_compareParallelRecoveryEvidence);
+  return result;
+}
+
+int _compareParallelRecoveryEvidence(
+  ParallelManifestRecoveryEvidence a,
+  ParallelManifestRecoveryEvidence b,
+) {
+  final byId = a.parentTaskId.compareTo(b.parentTaskId);
+  if (byId != 0) return byId;
+  return a.manifestFile.path.compareTo(b.manifestFile.path);
+}
+
+/// Rebuild missing package projections after recovery metadata is validated.
+/// An existing package row needs no speculative byte verification here: the
+/// coordinator still verifies independently when restoring a writable session.
+Future<void> restoreMissingParallelManifestTaskRecords(
+  Iterable<Directory> roots, {
+  required String group,
+  required Future<TaskRecord?> Function(String) recordForId,
+  required Future<void> Function(TaskRecord) saveRecord,
+  ParallelManifestFileResolver? manifestFileResolver,
+  String? exactParentTaskId,
+}) async {
+  final candidates = await _discoverParallelManifestCandidates(
+    roots,
+    manifestFileResolver: manifestFileResolver,
+    exactParentTaskId: exactParentTaskId,
+  );
+  candidates.sort(
+    (a, b) => _compareParallelRecoveryEvidence(a.evidence, b.evidence),
+  );
+  for (final candidate in candidates) {
+    final parent = candidate.evidence.parentTask;
+    if (parent == null ||
+        parent.group != group ||
+        (exactParentTaskId != null && parent.taskId != exactParentTaskId)) {
+      continue;
+    }
+    final needsProof = candidate.requiresPackedVerification;
+    if (needsProof && await recordForId(parent.taskId) != null) continue;
+    final checkpoint = needsProof
+        ? await candidate.verifiedEvidence()
+        : candidate.evidence;
+    // A package callback can install a row while the file worker is running.
+    // The verified bytes can only back a missing projection.
+    if (await recordForId(parent.taskId) != null) continue;
+    await saveRecord(
+      TaskRecord(
+        parent,
+        TaskStatus.paused,
+        checkpoint.durableBytes / checkpoint.expectedBytes,
+        checkpoint.expectedBytes,
+      ),
+    );
+  }
+}
+
+Future<List<_DiscoveredParallelManifestCandidate>>
+_discoverParallelManifestCandidates(
   Iterable<Directory> roots, {
   ParallelManifestFileResolver? manifestFileResolver,
   String? exactParentTaskId,
@@ -347,7 +421,7 @@ discoverParallelManifestRecoveryEvidence(
     }
   }
 
-  final result = <ParallelManifestRecoveryEvidence>[];
+  final result = <_DiscoveredParallelManifestCandidate>[];
   for (final candidates in grouped.values) {
     candidates.sort((a, b) {
       final bySequence = b.evidence.checkpointSequence.compareTo(
@@ -359,13 +433,9 @@ discoverParallelManifestRecoveryEvidence(
       if (a.isTemp == b.isTemp) return 0;
       return a.isTemp ? -1 : 1;
     });
-    result.add(await candidates.first.verifiedEvidence());
+    result.add(candidates.first);
   }
-  result.sort((a, b) {
-    final byId = a.parentTaskId.compareTo(b.parentTaskId);
-    if (byId != 0) return byId;
-    return a.manifestFile.path.compareTo(b.manifestFile.path);
-  });
+  // The full inventory verifies candidates in discovery order as before.
   return result;
 }
 
