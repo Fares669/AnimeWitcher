@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -47,16 +48,26 @@ Future<DownloadSourceMetadataV2?> probeDownloadSourceV2(
     var finalUri = Uri.tryParse(url);
     var supportsRanges = false;
 
+    const headDeadline = Duration(seconds: 10);
+    final headProbe = CancelToken();
     try {
       final response = await dio
           .head<dynamic>(
             url,
+            cancelToken: headProbe,
             options: Options(
               headers: {...?headers, 'Accept-Encoding': 'identity'},
               followRedirects: true,
             ),
           )
-          .timeout(const Duration(seconds: 10));
+          .timeout(
+            headDeadline,
+            onTimeout: () {
+              // Stop only this HEAD and leave the range fallback available.
+              headProbe.cancel();
+              throw TimeoutException('Future not completed', headDeadline);
+            },
+          );
       size = int.tryParse(response.headers.value('content-length') ?? '');
       mimeType = response.headers.value('content-type');
       filename = _dispositionFilenameV2(
