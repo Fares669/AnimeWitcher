@@ -29,6 +29,13 @@ abstract interface class LogicalDownloadAdmissionReaderV2 {
   Future<List<LogicalDownloadRecordV2>> admissionRecords();
 }
 
+/// Fresh capacity projection. A durable completed row never reserves an
+/// admission slot, even if a stale transport still reports it as running.
+/// All other intents stay visible for the manager's live ownership check.
+abstract interface class LogicalDownloadCapacityReaderV2 {
+  Future<List<LogicalDownloadRecordV2>> capacityRecords();
+}
+
 typedef BatchTitleVideoReadV2 = ({
   List<LogicalDownloadRecordV2> records,
   bool titleFiltered,
@@ -108,6 +115,7 @@ final class HiveLogicalDownloadStoreV2
     implements
         LogicalDownloadStoreV2,
         LogicalDownloadAdmissionReaderV2,
+        LogicalDownloadCapacityReaderV2,
         LogicalDownloadBatchTitleReaderV2 {
   HiveLogicalDownloadStoreV2({
     this.boxName = kLogicalDownloadStoreV2Box,
@@ -139,6 +147,12 @@ final class HiveLogicalDownloadStoreV2
   @override
   Future<List<LogicalDownloadRecordV2>> admissionRecords() async {
     return await _run('hive.admissionRecords', [])
+        as List<LogicalDownloadRecordV2>;
+  }
+
+  @override
+  Future<List<LogicalDownloadRecordV2>> capacityRecords() async {
+    return await _run('hive.capacityRecords', [])
         as List<LogicalDownloadRecordV2>;
   }
 

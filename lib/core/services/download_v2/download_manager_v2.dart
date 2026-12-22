@@ -2166,7 +2166,11 @@ final class DownloadManagerV2 {
     // The durable scan can only add to this reservation snapshot. A
     // batch waiting on source resolution already fills every slot.
     if (occupied.length >= limit) return false;
-    for (final record in await _store.all()) {
+    final store = _store;
+    final candidates = store is LogicalDownloadCapacityReaderV2
+        ? await (store as LogicalDownloadCapacityReaderV2).capacityRecords()
+        : await store.all();
+    for (final record in candidates) {
       if (record.logicalId == excluding || record.completedAtMillis != null) {
         continue;
       }
