@@ -530,7 +530,7 @@ class ParallelDownloadTaskRunner(context: TaskJobContext) : TaskRunner(context) 
                             val actual = Os.lstat(out.path)
                             val original = Os.fstat(owned)
                             if (actual.st_dev == original.st_dev && actual.st_ino == original.st_ino)
-                                Os.unlink(out.path)
+                                Os.remove(out.path)
                         }
                     }
                 }

@@ -20,13 +20,24 @@ end
 
 # Model Flutter's generated symlink twice. Build-time patching must neither
 # alter the checked-in vendor nor leave a path that CocoaPods cannot resolve.
-Dir.mktmpdir('animewitcher-downloader-build-copy-') do |root|
+Dir.mktmpdir('animewitcher-downloader-build-copy-') do |tmp|
+  # macOS temp paths may use /var although realpath returns /private/var.
+  # Exercise the same lexical/canonical difference on every test runner.
+  physical_root = File.join(tmp, 'checkout')
+  FileUtils.mkdir_p(physical_root)
+  root = File.join(tmp, 'checkout-alias')
+  File.symlink(physical_root, root)
   vendor = File.join(root, 'packages/background_downloader')
   ios_root = File.join(root, 'ios')
   FileUtils.mkdir_p(vendor)
   FileUtils.cp_r(File.join(upstream, '.'), vendor)
-  original = File.join(vendor, swift_subdir, 'ParallelDownloader.swift')
-  original_sha = Digest::SHA256.file(original).hexdigest
+  vendor_snapshot = lambda do
+    Dir.glob(File.join(vendor, 'ios', '**', '*'), File::FNM_DOTMATCH)
+      .select { |path| File.file?(path) }
+      .sort
+      .map { |path| [path, Digest::SHA256.file(path).hexdigest] }
+  end
+  original_snapshot = vendor_snapshot.call
   2.times do
     symlinks = File.join(ios_root, '.symlinks')
     FileUtils.rm_rf(symlinks) # Flutter's pinned podhelper does this on each installation.
@@ -35,11 +46,12 @@ Dir.mktmpdir('animewitcher-downloader-build-copy-') do |root|
     link = File.join(parent, 'background_downloader')
     File.symlink(vendor, link)
     build_copy = stage_background_downloader_ios_build_copy(ios_root)
-    assert(File.realpath(link) == build_copy && build_copy.start_with?(symlinks + '/'),
+    expected_copy = File.join(File.realpath(symlinks), 'generated', 'background_downloader')
+    assert(build_copy == expected_copy && File.realpath(link) == expected_copy,
            'CocoaPods must resolve its declared pod path to generated sources')
     write_downloader_compatibility_version(build_copy)
     patch_background_downloader_chunk_updates(File.join(build_copy, swift_subdir))
-    assert(Digest::SHA256.file(original).hexdigest == original_sha,
+    assert(vendor_snapshot.call == original_snapshot,
            'pod patch mutated the pinned package checkout')
     assert(!File.exist?(File.join(vendor, swift_subdir, 'AnimeWitcherCompatibility.swift')),
            'generated compatibility metadata leaked into vendor')
