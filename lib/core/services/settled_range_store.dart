@@ -132,6 +132,9 @@ Future<List<bool>> verifySettledRanges({
       final file = File(path);
       final stamp = _fileStamp(file);
       final input = file.openSync();
+      // Reuse scratch within this worker, not across simultaneous readers.
+      Uint8List? scratch;
+      var position = 0;
       try {
         for (var index = 0; index < requests.length; index++) {
           final range = requests[index];
@@ -142,8 +145,16 @@ Future<List<bool>> verifySettledRanges({
               !_sha256Hex.hasMatch(range.digest)) {
             continue;
           }
-          input.setPositionSync(range.offset);
-          results[index] = _copyDigest(input, range.length) == range.digest;
+          if (position != range.offset) input.setPositionSync(range.offset);
+          final capacity = _scratchCapacity(range.length);
+          final buffer = scratch;
+          if (buffer == null || buffer.length < capacity) {
+            scratch = Uint8List(capacity);
+          }
+          results[index] =
+              _copyDigest(input, range.length, scratch: scratch) ==
+              range.digest;
+          position = range.offset + range.length;
         }
         if (_fileStamp(file) == stamp) return results;
       } finally {
@@ -254,11 +265,13 @@ String _pack(
     throw FileSystemException('Unsafe or changed settled range', sourcePath);
   }
   final input = source.openSync();
+  late final Uint8List scratch;
   late final String sourceDigest;
   try {
     if (input.lengthSync() != length) {
       throw FileSystemException('Settled range changed size', sourcePath);
     }
+    scratch = Uint8List(_scratchCapacity(length));
     // Dart's FileMode.append opens without truncation and starts positioned at
     // EOF, but supports setPosition (unlike writing with POSIX O_APPEND).
     final output = store.openSync(mode: FileMode.append);
@@ -271,7 +284,12 @@ String _pack(
         );
       }
       output.setPositionSync(offset);
-      sourceDigest = _copyDigest(input, length, output: output);
+      sourceDigest = _copyDigest(
+        input,
+        length,
+        output: output,
+        scratch: scratch,
+      );
       output.flushSync();
     } finally {
       output.closeSync();
@@ -280,7 +298,7 @@ String _pack(
     input.closeSync();
   }
   if (_fileStamp(source) != sourceStamp ||
-      _readDigest(store, offset, length) != sourceDigest ||
+      _readDigest(store, offset, length, scratch: scratch) != sourceDigest ||
       _fileStamp(source) != sourceStamp) {
     throw FileSystemException('Settled range failed verification', sourcePath);
   }
@@ -304,12 +322,14 @@ void _materialize(
   destination.createSync(exclusive: true);
   var done = false;
   try {
+    final scratch = Uint8List(_scratchCapacity(length));
     final input = store.openSync();
     try {
       input.setPositionSync(offset);
       final output = destination.openSync(mode: FileMode.writeOnlyAppend);
       try {
-        if (_copyDigest(input, length, output: output) != digest ||
+        if (_copyDigest(input, length, output: output, scratch: scratch) !=
+                digest ||
             _fileStamp(store) != original) {
           throw FileSystemException(
             'Settled range failed verification',
@@ -323,7 +343,7 @@ void _materialize(
     } finally {
       input.closeSync();
     }
-    if (_readDigest(destination, 0, length) != digest) {
+    if (_readDigest(destination, 0, length, scratch: scratch) != digest) {
       throw FileSystemException(
         'Recovered range failed verification',
         destinationPath,
@@ -344,7 +364,7 @@ void _materialize(
   }
 }
 
-String _readDigest(File file, int offset, int length) {
+String _readDigest(File file, int offset, int length, {Uint8List? scratch}) {
   final stamp = _fileStamp(file);
   if (offset > stamp.size || length > stamp.size - offset) {
     throw FileSystemException('Settled range is missing', file.path);
@@ -352,7 +372,7 @@ String _readDigest(File file, int offset, int length) {
   final input = file.openSync();
   try {
     input.setPositionSync(offset);
-    final digest = _copyDigest(input, length);
+    final digest = _copyDigest(input, length, scratch: scratch);
     if (_fileStamp(file) != stamp) {
       throw FileSystemException(
         'Settled range changed while reading',
@@ -365,6 +385,9 @@ String _readDigest(File file, int offset, int length) {
   }
 }
 
+int _scratchCapacity(int length) =>
+    length < _bufferBytes ? length : _bufferBytes;
+
 String _copyDigest(
   RandomAccessFile input,
   int length, {
@@ -372,8 +395,7 @@ String _copyDigest(
   Uint8List? scratch,
   void Function(List<int>)? onBytes,
 }) {
-  final buffer =
-      scratch ?? Uint8List(length < _bufferBytes ? length : _bufferBytes);
+  final buffer = scratch ?? Uint8List(_scratchCapacity(length));
   final sink = _DigestSink();
   final hash = sha256.startChunkedConversion(sink);
   var left = length;

@@ -149,6 +149,48 @@ void main() {
   );
 
   test(
+    'mixed sizes, skipped entries and reordered ranges preserve exact bytes',
+    () async {
+      final tiny = File('${directory.path}/1.part')
+        ..writeAsBytesSync([9, 8, 7]);
+      final tinyDigest = await pack(tiny, firstBytes.length, 3);
+      final firstDigest = await pack(first, 0, firstBytes.length);
+      final laterDigest = await pack(later, laterOffset, laterBytes.length);
+      final initial = (
+        offset: 0,
+        length: firstBytes.length,
+        digest: firstDigest,
+      );
+      final adjacent = (
+        offset: firstBytes.length,
+        length: 3,
+        digest: tinyDigest,
+      );
+      final remote = (
+        offset: laterOffset,
+        length: laterBytes.length,
+        digest: laterDigest,
+      );
+      final invalid = (offset: 2, length: 1, digest: 'bad');
+      expect(
+        await verifySettledRanges(
+          store: store,
+          ranges: [
+            adjacent,
+            invalid,
+            initial,
+            invalid,
+            adjacent,
+            remote,
+            initial,
+          ],
+        ),
+        [true, false, true, false, true, true, true],
+      );
+    },
+  );
+
+  test(
     'rejects same-length corruption without losing independent ranges',
     () async {
       final firstDigest = await pack(first, 0, firstBytes.length);
