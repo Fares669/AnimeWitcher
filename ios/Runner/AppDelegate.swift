@@ -273,12 +273,19 @@ import WebKit
       }
       if call.method == "withdrawRangeParent" {
         let arguments = call.arguments as? [String: Any] ?? [:]
-        result(DownloadNativeWaitingQueue.withdrawRangeParent(from: arguments))
+        guard let parentId = arguments["parentTaskId"] as? String,
+              DownloadNativeWaitingQueue.withdrawRangeParent(from: arguments)
+        else { result(false); return }
+        DownloadNativeWaitingQueue.afterMultipartPackageDispatches(for: parentId) {
+          DispatchQueue.main.async { result(true) }
+        }
         return
       }
       if call.method == "claimRangeForDart" {
         let arguments = call.arguments as? [String: Any] ?? [:]
-        result(DownloadNativeWaitingQueue.claimRangeForDart(from: arguments))
+        DownloadNativeWaitingQueue.claimRangeForDartAfterLegacyInventory(from: arguments) { claimed in
+          DispatchQueue.main.async { result(claimed) }
+        }
         return
       }
       if call.method == "persistNativeQueue" || call.method == "persistWaitingQueue" {

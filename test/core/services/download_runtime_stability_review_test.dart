@@ -99,7 +99,7 @@ void main() {
         final source = File(
           'lib/core/services/persistent_parallel_download.dart',
         ).readAsStringSync();
-        expect(source, contains('kParallelManifestSchemaVersion = 7'));
+        expect(source, contains('kParallelManifestSchemaVersion = 8'));
         expect(
           source,
           contains("'schemaVersion': kParallelManifestSchemaVersion"),
@@ -276,9 +276,10 @@ void main() {
         expect(swift, contains('struct MultipartPlan: Codable'));
         expect(swift, contains('promoteMultipartIfPossible('));
         expect(swift, contains('session.getAllTasks'));
-        expect(swift, contains('startMultipartChild(waiter, on: session)'));
-        expect(swift, contains('task.priority = URLSessionTask.highPriority'));
-        expect(swift, contains('background.multipart.promote'));
+        expect(swift, contains('startMultipartChild(waiter) { submissions.leave() }'));
+        final packageHandoff = swift.split('private static func startMultipartChild(').last.split('#endif').first;
+        expect(packageHandoff, contains('await AnimeWitcherDownloadSessions.enqueueImmutableRange('));
+        expect(packageHandoff, isNot(contains('session.downloadTask(')));
         expect(swift, contains('values["attemptGeneration"] = attempt'));
       },
     );

@@ -19,6 +19,7 @@ public enum AnimeWitcherDownloadSessions {
     var lease: ObjectIdentifier?
     var foreground = true
     var directSession: URLSession?
+    var emptyLegacyRangeInventory = false
   }
   private static let state = State()
 
@@ -91,6 +92,60 @@ public enum AnimeWitcherDownloadSessions {
     return TaskStore.shared.animeWitcherHasNoTask(taskId: expectedTaskId)
   }
 
+  /// Fresh immutable episode range handoff while Dart is suspended. Submit
+  /// through the package's usual dispatcher, allowing its native TaskStore,
+  /// pause/resume state, events and platform session to remain authoritative.
+  public static func enqueueImmutableRange(taskJSON: String, expectedTaskId: String) async -> Bool {
+    guard !expectedTaskId.isEmpty, !expectedTaskId.utf8.contains(0),
+          let task = taskFrom(jsonString: taskJSON), task.taskId == expectedTaskId,
+          task.taskType == "DownloadTask", task.group == "animewitcher_parts",
+          task.httpRequestMethod.caseInsensitiveCompare("GET") == .orderedSame,
+          task.post?.isEmpty ?? true,
+          task.retriesRemaining == 0 else { return false }
+    return await TaskCoordinator.shared.animeWitcherEnqueueAbsentRange(task: task, taskJSON: taskJSON)
+  }
+
+  /// A paused/failed-resumable package row has no active writer. Do not lose
+  /// its resume state: Dart still chooses package resume vs verified restart.
+  public static func permitsForegroundRangeClaim(taskId: String) -> Bool {
+    if let row = TaskStore.shared.getTask(taskId: taskId) {
+      return row.state == .paused || row.state == .failedResumable
+    }
+    return TaskStore.shared.animeWitcherHasNoTask(taskId: taskId)
+  }
+
+  /// Only upgraded installs can have raw app-created episode tasks. A normal
+  /// package inventory can omit canceling legacy executions and legacy tasks
+  /// shadowed by a migrated row. Count the physical writer independently until
+  /// the daemon confirms none survive; this binary never starts another one.
+  public static func legacyRangeWriterIds() async -> Set<String>? {
+    if hasEmptyLegacyRangeInventory() { return [] }
+    UrlSessionDelegate.createUrlSession()
+    guard let session = UrlSessionDelegate.urlSession else { return nil }
+    let tasks = await session.allTasks
+    let ids = Set(tasks.compactMap { urlTask -> String? in
+      guard urlTask.state != .completed,
+            case let .legacyTask(task, _)? = TaskDescriptionCodec.parse(urlTask.taskDescription),
+            task.group == "animewitcher_parts", task.taskId.hasPrefix("aw_v2_")
+      else { return nil }
+      return task.taskId
+    })
+    if ids.isEmpty { noteEmptyLegacyRangeInventory() }
+    return ids
+  }
+
+  private static func hasEmptyLegacyRangeInventory() -> Bool {
+    state.lock.lock()
+    defer { state.lock.unlock() }
+    return state.emptyLegacyRangeInventory
+  }
+
+  private static func noteEmptyLegacyRangeInventory() {
+    state.lock.lock()
+    defer { state.lock.unlock() }
+    state.emptyLegacyRangeInventory = true
+  }
+
   private static func directSession() -> URLSession? {
     state.lock.lock()
     defer { state.lock.unlock() }
@@ -104,5 +159,19 @@ public enum AnimeWitcherDownloadSessions {
     let backgroundTasks = await UrlSessionDelegate.urlSession?.allTasks ?? []
     let directTasks = await directSession()?.allTasks ?? []
     return backgroundTasks + directTasks
+  }
+}
+
+extension TaskCoordinator {
+  fileprivate func animeWitcherEnqueueAbsentRange(task: Task, taskJSON: String) async -> Bool {
+    // Refuse to replace any package row, including a resumable checkpoint.
+    // The runner's dispatch claim prevents a competing Dart range submission
+    // while enqueue awaits. Its per-parent governor has already reserved a
+    // slot, so a separate native HoldingQueue must not mask this admission.
+    guard taskStore.animeWitcherHasNoTask(taskId: task.taskId) else { return false }
+    return await enqueue(
+      taskJsonString: taskJSON, decodedTask: task, notificationConfigJsonString: nil,
+      bypassHoldingQueue: true
+    )
   }
 }

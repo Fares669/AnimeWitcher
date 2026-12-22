@@ -145,10 +145,9 @@ private enum DownloadNativeQueueEncryption {
   }
 }
 
-/// Full waiter payloads so Swift can start the next URLSession download when
-/// ep1 completes — without Flutter, and without reconstructing the task in Dart.
-/// Flutter method channels are a no-op while the engine is asleep, so this
-/// store holds url/headers/filename/directory/task JSON for the plugin session.
+/// Durable handoff for fresh immutable ranges while Flutter is suspended.
+/// The payload already includes the package task JSON, so the iOS callback
+/// can submit the same DownloadTask through background_downloader.
 enum DownloadNativeWaitingQueue {
   static let stateKey = "com.animewitcher.download.nativeWaitingQueue.v2"
   private static let encryptedStateKey = stateKey + ".encrypted"
@@ -447,7 +446,10 @@ enum DownloadNativeWaitingQueue {
   private static var multipartPromotionParents = Set<String>()
   private static var multipartPromotionPendingParents = Set<String>()
   private static var multipartPromotionCompletions: [String: [() -> Void]] = [:]
-  private static var nativeMultipartTasksByClaimId: [String: URLSessionTask] = [:]
+  // Package admission is asynchronous: retain the exact child reservation
+  // until its enqueue returns, independently of any newer Dart snapshot.
+  private static var multipartPackageDispatches: [String: [String: String]] = [:]
+  private static var multipartPackageDrainWaiters: [String: [() -> Void]] = [:]
   private static let chunkBridgeInterval: CFTimeInterval = 1.0
   private static let taskBridgeInterval: CFTimeInterval = 1.0
   private static let speedWindowInterval: CFTimeInterval = 4.0
@@ -739,7 +741,8 @@ enum DownloadNativeWaitingQueue {
     multipartPromotionParents.removeAll()
     multipartPromotionPendingParents.removeAll()
     multipartPromotionCompletions.removeAll()
-    nativeMultipartTasksByClaimId.removeAll()
+    multipartPackageDispatches.removeAll()
+    multipartPackageDrainWaiters.removeAll()
   }
 
   private static func nowMillis() -> Int64 {
@@ -845,9 +848,9 @@ enum DownloadNativeWaitingQueue {
           let index = state.multipartClaims.firstIndex(where: {
             $0.claimId == claimId && $0.waiter.taskId == identity.taskId
               && $0.parentTaskId == identity.parentTaskId && $0.generation == identity.generation
+              && !$0.launchCommitted
           }) else { return }
     let claim = state.multipartClaims.remove(at: index)
-    nativeMultipartTasksByClaimId[claim.claimId] = nil
     if requeue, parentMayRefillLocked(claim.parentTaskId, in: state),
        let planIndex = state.multipartPlans.firstIndex(where: { $0.parentTaskId == claim.parentTaskId }),
        !state.multipartPlans[planIndex].waiters.contains(where: { $0.taskId == waiter.taskId }) {
@@ -869,41 +872,106 @@ enum DownloadNativeWaitingQueue {
     return true
   }
 
-  private static func commitMultipartClaimBeforeResume(
-    _ waiter: Waiter, on session: URLSession, request: URLRequest
-  ) -> URLSessionDownloadTask? {
+  private static func commitMultipartClaimBeforeEnqueue(_ waiter: Waiter) -> Bool {
     guard let claimId = waiter.claimId, let identity = rangeIdentity(for: waiter),
-          isImmutableRangeWaiter(waiter) else { return nil }
+          isImmutableRangeWaiter(waiter) else { return false }
     lock.lock()
     defer { lock.unlock() }
     var state = loadLocked()
     guard !stateReadFailed, !isAppInForeground(),
-          canDispatchLegacyTask(waiter),
           parentMayRefillLocked(identity.parentTaskId, in: state),
+          multipartPackageDispatches[identity.parentTaskId]?[identity.taskId] == nil,
           identity.generation > (state.dartRangeGenerations[identity.taskId] ?? 0),
           identity.generation > (state.completedRangeGenerations[identity.taskId] ?? 0),
           let index = state.multipartClaims.firstIndex(where: {
             $0.claimId == claimId && $0.waiter.taskId == identity.taskId
               && $0.parentTaskId == identity.parentTaskId && $0.generation == identity.generation
               && !$0.launchCommitted && $0.expiresAtMillis > nowMillis()
-          }) else { return nil }
+          }) else { return false }
     state.multipartClaims[index].launchCommitted = true
     state.multipartClaims[index].launchCommittedAtMillis = nowMillis()
-    guard saveLocked(state) else { return nil }
-    // Resume is inside the same lock as Dart revocation and pause snapshots.
-    // The concrete task also fences a stale allTasks observation from Dart.
-    let task = session.downloadTask(with: request)
-    task.taskDescription = waiter.taskDescription
-    task.priority = URLSessionTask.highPriority
-    nativeMultipartTasksByClaimId[claimId] = task
-    task.resume()
-    return task
+    // This attempt cannot be reoffered natively even if enqueue returns false
+    // after a fast completion. Dart may claim it after a fresh owner check.
+    state.dartRangeGenerations[identity.taskId] = identity.generation
+    guard saveLocked(state) else { return false }
+    multipartPackageDispatches[identity.parentTaskId, default: [:]][identity.taskId] = claimId
+    return true
+  }
+
+  private static func finishMultipartPackageDispatch(_ waiter: Waiter, enqueued: Bool) {
+    guard let claimId = waiter.claimId, let identity = rangeIdentity(for: waiter) else { return }
+    lock.lock()
+    guard multipartPackageDispatches[identity.parentTaskId]?[identity.taskId] == claimId
+    else { lock.unlock(); return }
+    var state = loadLocked()
+    if !stateReadFailed, let index = state.multipartClaims.firstIndex(where: {
+      $0.claimId == claimId && $0.parentTaskId == identity.parentTaskId
+        && $0.waiter.taskId == identity.taskId && $0.generation == identity.generation
+    }) {
+      if enqueued {
+        // Compare the foreground inventory start to dispatch settlement, not
+        // the earlier reservation. A query made while enqueue awaited is stale.
+        state.multipartClaims[index].launchCommittedAtMillis = nowMillis()
+      } else {
+        // Unknown/negative admission grants no right to retry this attempt
+        // natively. Leave the consumed generation and let Dart reconcile.
+        state.multipartClaims.remove(at: index)
+      }
+      saveLocked(state)
+    }
+    multipartPackageDispatches[identity.parentTaskId]?[identity.taskId] = nil
+    let callbacks: [() -> Void]
+    if multipartPackageDispatches[identity.parentTaskId]?.isEmpty == true {
+      multipartPackageDispatches[identity.parentTaskId] = nil
+      callbacks = multipartPackageDrainWaiters.removeValue(forKey: identity.parentTaskId) ?? []
+    } else {
+      callbacks = []
+    }
+    lock.unlock()
+    callbacks.forEach { $0() }
+  }
+
+  /// A parent withdrawal stops new submissions synchronously. The caller must
+  /// await admissions that already won the claim before it inventories and
+  /// pauses/cancels package tasks. Never block Flutter's main thread here.
+  static func afterMultipartPackageDispatches(for parentId: String, completion: @escaping () -> Void) {
+    lock.lock()
+    if let pending = multipartPackageDispatches[parentId], !pending.isEmpty {
+      multipartPackageDrainWaiters[parentId, default: []].append(completion)
+      lock.unlock()
+      return
+    }
+    lock.unlock()
+    completion()
+  }
+
+  private static func packageAllowsForegroundRangeClaim(_ taskId: String) -> Bool {
+    #if canImport(background_downloader)
+    return AnimeWitcherDownloadSessions.permitsForegroundRangeClaim(taskId: taskId)
+    #else
+    return true
+    #endif
   }
 
   /// The caller has queried package allTasks before asking. Revoke the offer
-  /// and pending claim atomically, or refuse while a native execution owns it.
+  /// and pending claim atomically, or refuse while package admission/execution owns it.
   /// Dart marks launched synchronously before awaiting this handshake. A
   /// generation tombstone also fences snapshots already in flight.
+  static func claimRangeForDartAfterLegacyInventory(
+    from arguments: [String: Any], completion: @escaping (Bool) -> Void
+  ) {
+    guard let taskId = arguments["taskId"] as? String else { completion(false); return }
+    #if canImport(background_downloader)
+    _Concurrency.Task {
+      guard let legacyIds = await AnimeWitcherDownloadSessions.legacyRangeWriterIds(),
+            !legacyIds.contains(taskId) else { completion(false); return }
+      completion(claimRangeForDart(from: arguments))
+    }
+    #else
+    completion(claimRangeForDart(from: arguments))
+    #endif
+  }
+
   static func claimRangeForDart(from arguments: [String: Any]) -> Bool {
     guard let taskId = arguments["taskId"] as? String,
           let parentId = arguments["parentTaskId"] as? String,
@@ -914,12 +982,10 @@ enum DownloadNativeWaitingQueue {
     defer { lock.unlock() }
     var state = loadLocked()
     guard !stateReadFailed else { return false }
-    // Ownership survives even a plan withdrawal while its task is canceling.
-    if nativeMultipartTasksByClaimId.values.contains(where: {
-      guard let owner = rangeIdentity(for: $0) else { return false }
-      return owner.taskId == taskId && owner.parentTaskId == parentId
-        && $0.state != .completed && !DownloadUrlSessionHook.callbacks(for: $0).hasSettledCompletion
-    }) { return false }
+    // The package row owns admitted tasks, even when a plan snapshot prunes
+    // our reservation or the dispatcher has not produced URLSession bytes.
+    guard multipartPackageDispatches[parentId]?[taskId] == nil,
+          packageAllowsForegroundRangeClaim(taskId) else { return false }
     guard generation >= (state.dartRangeGenerations[taskId] ?? 0),
           generation > (state.completedRangeGenerations[taskId] ?? 0) else { return false }
     let claims = state.multipartClaims.filter { $0.waiter.taskId == taskId }
@@ -928,7 +994,7 @@ enum DownloadNativeWaitingQueue {
       if claim.launchCommitted {
         guard arguments["nativeOwnerAbsent"] as? Bool == true,
               let observed = DownloadRangeIdentity.positiveInteger(arguments["observedAtMillis"]),
-              Int64(observed) >= (claim.launchCommittedAtMillis ?? 0) else { return false }
+              Int64(observed) > (claim.launchCommittedAtMillis ?? 0) else { return false }
       }
     }
     for plan in state.multipartPlans {
@@ -997,14 +1063,17 @@ enum DownloadNativeWaitingQueue {
     lock.lock()
     defer { lock.unlock() }
     var state = loadLocked()
-    guard !stateReadFailed else { return }
+    // A legacy or delayed callback must not retire a still-active package
+    // execution of the same app generation. Completion alone is not consent
+    // to replace the package's current writer/checkpoint.
+    guard !stateReadFailed, packageAllowsForegroundRangeClaim(identity.taskId) else { return }
+    if multipartPackageDispatches[identity.parentTaskId]?[identity.taskId] != nil,
+       task.taskDescription?.hasPrefix("bd2:") != true { return }
     let ids = Set(state.multipartClaims.filter {
       $0.waiter.taskId == identity.taskId && $0.parentTaskId == identity.parentTaskId
         && $0.generation == identity.generation && $0.launchCommitted
-        && (nativeMultipartTasksByClaimId[$0.claimId] == nil || nativeMultipartTasksByClaimId[$0.claimId] === task)
     }.map(\.claimId))
     state.multipartClaims.removeAll { ids.contains($0.claimId) }
-    nativeMultipartTasksByClaimId = nativeMultipartTasksByClaimId.filter { $0.value !== task }
     if !ids.isEmpty { saveLocked(state) }
   }
 
@@ -2208,7 +2277,12 @@ enum DownloadNativeWaitingQueue {
 
   private static func scanMultipartPlan(_ parentId: String, on session: URLSession) {
     session.getAllTasks { tasks in
-      defer { finishMultipartPromotionPass(parentId, on: session) }
+      let submissions = DispatchGroup()
+      defer {
+        submissions.notify(queue: .global(qos: .utility)) {
+          finishMultipartPromotionPass(parentId, on: session)
+        }
+      }
       guard !isAppInForeground() else { return }
 
       let liveChildIds = Set(tasks.compactMap { task -> String? in
@@ -2230,13 +2304,16 @@ enum DownloadNativeWaitingQueue {
       // Count pending and committed claims as slots too. A task may have been
       // created after this getAllTasks snapshot, before Dart's concurrent call.
       let claimedIds = Set(state.multipartClaims.filter { $0.parentTaskId == parentId }.map { $0.waiter.taskId })
-      let occupiedIds = liveChildIds.union(claimedIds)
+      let submittingIds = multipartPackageDispatches[parentId].map { Set($0.keys) } ?? []
+      let occupiedIds = liveChildIds.union(claimedIds).union(submittingIds)
       plan.waiters.removeAll { occupiedIds.contains($0.taskId) }
       let available = max(min(plan.maxConcurrent, 16) - occupiedIds.count, 0)
+      var candidateIds = Set<String>()
       let claimable = plan.waiters.filter {
         isImmutableRangeWaiter($0) && ($0.generation ?? 0) > (state.dartRangeGenerations[$0.taskId] ?? 0)
           && ($0.generation ?? 0) > (state.completedRangeGenerations[$0.taskId] ?? 0)
           && !($0.claimId ?? "").isEmpty && ($0.claimLeaseMillis ?? 0) > 0
+          && candidateIds.insert($0.taskId).inserted
       }
       selected = Array(claimable.prefix(available))
       if !selected.isEmpty {
@@ -2257,25 +2334,31 @@ enum DownloadNativeWaitingQueue {
       guard saveLocked(state) else { lock.unlock(); return }
       lock.unlock()
 
-      for waiter in selected { startMultipartChild(waiter, on: session) }
+      for waiter in selected {
+        submissions.enter()
+        startMultipartChild(waiter) { submissions.leave() }
+      }
     }
   }
 
-  private static func startMultipartChild(_ waiter: Waiter, on session: URLSession) {
-    guard isImmutableRangeWaiter(waiter), !isAppInForeground(), let url = URL(string: waiter.url) else {
+  private static func startMultipartChild(_ waiter: Waiter, completion: @escaping () -> Void) {
+    guard commitMultipartClaimBeforeEnqueue(waiter) else {
       releaseMultipartClaim(waiter, requeue: true)
+      completion()
       return
     }
-    var request = URLRequest(url: url)
-    request.httpMethod = "GET"
-    for (key, value) in waiter.headers { request.setValue(value, forHTTPHeaderField: key) }
-    guard let task = commitMultipartClaimBeforeResume(waiter, on: session, request: request) else {
-      // Revoked/paused claims create no task, so they cannot emit a spurious
-      // cancellation status for a newer Dart execution with the same task ID.
-      releaseMultipartClaim(waiter, requeue: true)
-      return
+    #if canImport(background_downloader)
+    _Concurrency.Task {
+      let enqueued = await AnimeWitcherDownloadSessions.enqueueImmutableRange(
+        taskJSON: waiter.taskJson, expectedTaskId: waiter.taskId
+      )
+      finishMultipartPackageDispatch(waiter, enqueued: enqueued)
+      completion()
     }
-    DownloadNativeDiagnosticLog.record("background.multipart.promote", task: task)
+    #else
+    finishMultipartPackageDispatch(waiter, enqueued: false)
+    completion()
+    #endif
   }
 
   #if canImport(background_downloader)

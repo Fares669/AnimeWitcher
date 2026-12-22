@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -8,6 +9,13 @@ import 'package:flutter_test/flutter_test.dart';
 import '../../../support/parallel_download_fixtures.dart';
 
 typedef _Publisher = Future<bool> Function(File, File, int);
+typedef _PackedVerifier = Future<({bool matches, String? validator})> Function(
+  DownloadTask task,
+  File file,
+  int bytes,
+  int totalBytes,
+  int offset,
+);
 
 class _CheckpointHarness {
   _CheckpointHarness(this.root) {
@@ -31,6 +39,10 @@ class _CheckpointHarness {
   final starts = <DownloadTask>[];
   final live = <String>{};
   bool rejectCancel = false;
+  Completer<void>? cancelEntered;
+  Completer<void>? cancelGate;
+  bool incrementalSingleFile = false;
+  _PackedVerifier? packedVerifier;
   bool livenessUnavailable = false;
   Duration recoveryDelay = const Duration(days: 1);
   bool failCompleteRecord = false;
@@ -42,6 +54,8 @@ class _CheckpointHarness {
 
   void rebuild({bool private = true}) {
     coordinator = PersistentParallelDownload(
+      incrementalSingleFile: incrementalSingleFile,
+      verifyPackedPartSource: packedVerifier,
       manifestFileResolver: private ? (_) async => privateManifest : null,
       promoteFile: (source, target, bytes) => publisher(source, target, bytes),
       verifyPartSource: verifiedSavedTestRange,
@@ -52,6 +66,9 @@ class _CheckpointHarness {
       },
       pausePart: (task) async => live.remove(task.taskId),
       cancelParts: (ids) async {
+        final entered = cancelEntered;
+        if (entered != null && !entered.isCompleted) entered.complete();
+        await cancelGate?.future;
         if (rejectCancel) throw StateError('native cancellation rejected');
         live.removeAll(ids);
       },
@@ -101,6 +118,55 @@ class _CheckpointHarness {
     return file;
   }
 
+  Future<Map<String, Object?>> readCheckpoint() async =>
+      (jsonDecode(await privateManifest.readAsString()) as Map)
+          .cast<String, Object?>();
+
+  Future<File> packedFile() async {
+    final id = (await readCheckpoint())['singleFileId'];
+    expect(id, isA<String>());
+    expect(id, matches(RegExp(r'^[a-f0-9]{24}$')));
+    return File('${(await target).path}.parts/.packed-$id.part');
+  }
+
+  Future<void> waitForPackedRange(int index) async {
+    final stopwatch = Stopwatch()..start();
+    while (stopwatch.elapsed < const Duration(seconds: 5)) {
+      final parts = (await readCheckpoint())['parts'] as List<Object?>;
+      if ((parts[index] as Map)['packedInSingleFile'] == true) return;
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+    fail('Range $index did not commit to the single-file stage');
+  }
+
+  Future<DownloadTask> nextStart(int previousCount) async {
+    for (var i = 0; i < 200 && starts.length <= previousCount; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    expect(starts.length, greaterThan(previousCount));
+    return starts[previousCount];
+  }
+
+  void deliverPackageCompletion(DownloadTask task) {
+    coordinator.handleUpdate(
+      TaskStatusUpdate(task, TaskStatus.complete).copyWith(
+        responseStatusCode: 206,
+        responseHeaders: {
+          'Content-Range': '${task.headers['Range']!.replaceFirst('=', ' ')}/8',
+          'ETag': '"episode-v1"',
+        },
+      ),
+    );
+  }
+
+  Future<File> completePackageRange(DownloadTask task, List<int> bytes) async {
+    final file = await write(task, bytes);
+    live.remove(task.taskId);
+    deliverPackageCompletion(task);
+    await coordinator.flushPendingUpdates();
+    return file;
+  }
+
   Future<void> complete({bool fullBody = false}) async {
     await begin();
     if (fullBody) {
@@ -139,6 +205,307 @@ void main() {
   late _CheckpointHarness harness;
   setUp(() async => harness = _CheckpointHarness(await Directory.systemTemp.createTemp('private-checkpoint-')));
   tearDown(() async => harness.close());
+
+  test(
+    'packed mode never copies a complete 200 response at a nonzero offset',
+    () async {
+      harness.incrementalSingleFile = true;
+      await harness.restart();
+      await harness.begin();
+      final first = harness.starts.first;
+      final second = harness.starts[1];
+      await harness.completePackageRange(first, [0, 1, 2, 3]);
+      final staging = await harness.packedFile();
+      final body = List<int>.generate(8, (index) => index);
+      await harness.write(second, body);
+      harness.live.remove(second.taskId);
+      harness.coordinator.handleUpdate(
+        TaskStatusUpdate(
+          second, TaskStatus.complete,
+        ).copyWith(responseStatusCode: 200),
+      );
+      await harness.coordinator.flushPendingUpdates();
+      expect(await (await harness.target).readAsBytes(), body);
+      expect(await staging.exists(), isFalse);
+      expect(harness.records[harness.parent.taskId]?.status, TaskStatus.complete);
+    },
+  );
+
+  test(
+    'single-file opt-in preserves an existing segmented generation',
+    () async {
+      await harness.begin();
+      final first = harness.starts.first;
+      final retained = await harness.completePackageRange(first, [0, 1, 2, 3]);
+      expect(await harness.coordinator.pause(harness.parent), isTrue);
+      expect(await retained.readAsBytes(), [0, 1, 2, 3]);
+      final oldManifest = (await harness.readCheckpoint())
+        ..['schemaVersion'] = 7;
+      expect(oldManifest['singleFileId'], isNull);
+      await harness.privateManifest.writeAsString(
+        jsonEncode(oldManifest),
+        flush: true,
+      );
+
+      harness.incrementalSingleFile = true;
+      await harness.restart();
+      final before = harness.starts.length;
+      expect(await harness.coordinator.start(harness.parent, 8), isTrue);
+      final second = await harness.nextStart(before);
+      expect(second.taskId, harness.starts[1].taskId);
+      expect((await harness.readCheckpoint())['singleFileId'], isNull);
+      expect(await retained.readAsBytes(), [0, 1, 2, 3]);
+
+      await harness.completePackageRange(second, [4, 5, 6, 7]);
+      expect(await (await harness.target).readAsBytes(), [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+      ]);
+      expect(
+        harness.records[harness.parent.taskId]?.status,
+        TaskStatus.complete,
+      );
+      expect(harness.starts.skip(before).map((task) => task.taskId), [
+        second.taskId,
+      ]);
+    },
+  );
+
+  test('packed progress survives pause and restart without replaying a settled range', () async {
+    harness.incrementalSingleFile = true;
+    await harness.restart();
+    await harness.begin();
+    final first = harness.starts.first;
+    final source = await harness.completePackageRange(first, [0, 1, 2, 3]);
+    final staging = await harness.packedFile();
+    expect((await staging.readAsBytes()).take(4), [0, 1, 2, 3]);
+    expect(await source.exists(), isFalse);
+    // A replayed success is harmless even after the package temp is removed.
+    harness.deliverPackageCompletion(first);
+    await harness.coordinator.flushPendingUpdates();
+    expect((await staging.readAsBytes()).take(4), [0, 1, 2, 3]);
+    final firstCheckpoint =
+        (await harness.readCheckpoint())['parts'] as List<Object?>;
+    expect((firstCheckpoint.first as Map)['packedInSingleFile'], isTrue);
+    expect(await harness.coordinator.pause(harness.parent), isTrue);
+
+    // Model a crash after the pack checkpoint but before leftover source
+    // cleanup, followed by a late duplicate package completion. An unrelated
+    // same-size child at that old path must not overwrite committed bytes.
+    await harness.write(first, [99, 99, 99, 99]);
+    final before = harness.starts.length;
+    await harness.restart();
+    expect(await harness.coordinator.start(harness.parent, 8), isTrue);
+    final second = await harness.nextStart(before);
+    expect(second.taskId, harness.starts[1].taskId);
+    harness.deliverPackageCompletion(first);
+    await harness.coordinator.flushPendingUpdates();
+    expect((await staging.readAsBytes()).take(4), [0, 1, 2, 3]);
+
+    await harness.completePackageRange(second, [4, 5, 6, 7]);
+    expect(await (await harness.target).readAsBytes(), [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+    ]);
+    expect(harness.records[harness.parent.taskId]?.status, TaskStatus.complete);
+    expect(harness.starts.skip(before).map((task) => task.taskId), [
+      second.taskId,
+    ]);
+    expect(await staging.exists(), isFalse);
+    expect(await harness.privateManifest.exists(), isFalse);
+  });
+
+  test(
+    'checkpoint write failure cannot release the only settled source',
+    () async {
+      harness.incrementalSingleFile = true;
+      await harness.restart();
+      await harness.begin();
+      final first = harness.starts.first;
+      final blocker = Directory('${harness.privateManifest.path}.tmp');
+      await blocker.create();
+      final source = await harness.completePackageRange(first, [0, 1, 2, 3]);
+      expect(await source.readAsBytes(), [0, 1, 2, 3]);
+      final before = (await harness.readCheckpoint())['parts'] as List<Object?>;
+      expect((before.first as Map)['packedInSingleFile'], isNot(isTrue));
+      expect(
+        harness.records[harness.parent.taskId]?.status,
+        isNot(TaskStatus.complete),
+      );
+
+      await blocker.delete();
+      await harness.restart();
+      final previousStarts = harness.starts.length;
+      expect(await harness.coordinator.start(harness.parent, 8), isTrue);
+      final second = await harness.nextStart(previousStarts);
+      expect(second.taskId, harness.starts[1].taskId);
+      // Let recovery finish its saved-byte identity proof first. The proof
+      // deliberately waits for a duplicate terminal callback to arrive.
+      await harness.waitForPackedRange(0);
+      await harness.completePackageRange(second, [4, 5, 6, 7]);
+      final target = await harness.target;
+      expect(await target.readAsBytes(), [0, 1, 2, 3, 4, 5, 6, 7]);
+      expect(
+        harness.records[harness.parent.taskId]?.status,
+        TaskStatus.complete,
+      );
+      expect(harness.starts.skip(previousStarts).map((task) => task.taskId), [
+        second.taskId,
+      ]);
+    },
+  );
+
+  test('cancel retains packed bytes until package settlement and keeps unrelated files', () async {
+    harness.incrementalSingleFile = true;
+    await harness.restart();
+    await harness.begin();
+    await harness.completePackageRange(harness.starts.first, [0, 1, 2, 3]);
+    final staging = await harness.packedFile();
+    final sibling = File('${staging.parent.path}/unrelated.keep');
+    await sibling.writeAsString('not owned by the download', flush: true);
+    harness.rejectCancel = true;
+    final entered = harness.cancelEntered = Completer<void>();
+    final gate = harness.cancelGate = Completer<void>();
+    final rejected = expectLater(
+      harness.coordinator.cancel(harness.parent),
+      throwsA(isA<StateError>()),
+    );
+    try {
+      await entered.future.timeout(const Duration(seconds: 2));
+      expect((await staging.readAsBytes()).take(4), [0, 1, 2, 3]);
+      expect(await harness.privateManifest.exists(), isTrue);
+    } finally {
+      gate.complete();
+    }
+    await rejected;
+    expect(await staging.exists(), isTrue);
+    expect(await harness.privateManifest.exists(), isTrue);
+
+    harness.rejectCancel = false;
+    await harness.coordinator.cancel(harness.parent);
+    expect(await staging.exists(), isFalse);
+    expect(await harness.privateManifest.exists(), isFalse);
+    expect(await sibling.readAsString(), 'not owned by the download');
+    expect(await (await harness.target).exists(), isFalse);
+  });
+
+  test(
+    'signed source renewal verifies a packed range at its actual file offset',
+    () async {
+      harness.incrementalSingleFile = true;
+      var sameRepresentation = false;
+      var probes = 0;
+      harness.packedVerifier = (task, file, bytes, totalBytes, offset) async {
+        probes++;
+        expect(task.headers['Range'], 'bytes=4-7');
+        expect(task.url, 'https://example.com/refreshed');
+        expect(bytes, 4);
+        expect(totalBytes, 8);
+        expect(offset, 4);
+        final reader = await file.open();
+        try {
+          await reader.setPosition(offset);
+          expect(await reader.read(bytes), [4, 5, 6, 7]);
+        } finally {
+          await reader.close();
+        }
+        return (matches: sameRepresentation, validator: '"episode-v1"');
+      };
+      await harness.restart();
+      await harness.begin();
+      await harness.completePackageRange(harness.starts[1], [4, 5, 6, 7]);
+      final staging = await harness.packedFile();
+      expect(await harness.coordinator.pause(harness.parent), isTrue);
+      final before = await staging.readAsBytes();
+
+      Future<ParallelDownloadTask?> replace() =>
+          harness.coordinator.replaceSource(
+            harness.parent,
+            url: 'https://example.com/refreshed',
+            headers: {'Cookie': 'renewed'},
+          );
+
+      expect(await replace(), isNull);
+      expect(await staging.readAsBytes(), before);
+      sameRepresentation = true;
+      expect((await replace())?.url, 'https://example.com/refreshed');
+      expect(await staging.readAsBytes(), before);
+      expect(probes, 2);
+      expect(harness.starts, hasLength(2));
+    },
+  );
+
+  test(
+    'post-promotion crash recovers packed completion by hash without refetch',
+    () async {
+      harness.incrementalSingleFile = true;
+      var publications = 0;
+      harness.publisher = (source, target, bytes) async {
+        publications++;
+        expect(source.path, (await harness.packedFile()).path);
+        expect(await source.readAsBytes(), [0, 1, 2, 3, 4, 5, 6, 7]);
+        final ready = (await harness.readCheckpoint())['readyToPublish'] as Map;
+        expect(ready['sourcePath'], source.path);
+        expect(await publishCompletedTestFile(source, target, bytes), isTrue);
+        throw StateError('crash immediately after exclusive publication');
+      };
+      await harness.restart();
+      await harness.complete();
+      expect(await harness.privateManifest.exists(), isTrue);
+      final before = harness.starts.length;
+      await harness.restart();
+      expect(await harness.coordinator.start(harness.parent, 8), isTrue);
+      expect(
+        harness.records[harness.parent.taskId]?.status,
+        TaskStatus.complete,
+      );
+      expect(await (await harness.target).readAsBytes(), [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+      ]);
+      expect(publications, 1);
+      expect(harness.starts, hasLength(before));
+      expect(await harness.privateManifest.exists(), isFalse);
+    },
+  );
+
+  test(
+    'missing packed data preserves the checkpoint and refuses a silent restart',
+    () async {
+      harness.incrementalSingleFile = true;
+      await harness.restart();
+      await harness.begin();
+      await harness.completePackageRange(harness.starts.first, [0, 1, 2, 3]);
+      expect(await harness.coordinator.pause(harness.parent), isTrue);
+      await (await harness.packedFile()).delete();
+      final oldManifest = await harness.privateManifest.readAsBytes();
+      final starts = harness.starts.length;
+
+      await harness.restart();
+      expect(await harness.coordinator.start(harness.parent, 8), isFalse);
+      expect(harness.starts, hasLength(starts));
+      expect(await harness.privateManifest.readAsBytes(), oldManifest);
+      expect(await (await harness.target).exists(), isFalse);
+    },
+  );
 
   test('private checkpoint keeps URL and cookies out of visible files and restores identity', () async {
     await harness.begin();

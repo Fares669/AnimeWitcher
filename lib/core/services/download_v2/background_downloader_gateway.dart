@@ -18,6 +18,7 @@ import '../download_source_verification.dart';
 import '../persistent_parallel_download.dart';
 import '../../utils/local_file_io.dart';
 import '../../utils/download_resume.dart';
+import 'desktop_download_publisher.dart';
 import 'download_file_planner_v2.dart';
 import 'download_persistent_storage_v2.dart';
 import 'download_v2_diagnostics.dart';
@@ -480,6 +481,8 @@ final class PackageBackgroundDownloaderGateway
        _englishNotifications = englishNotifications ?? (() => false),
        _initializePackage = initializePackage,
        _isIOS = isIOS ?? (() => Platform.isIOS),
+       _desktopDurableRanges =
+           downloader == null && supportsExclusiveDesktopDownloadPublicationV2,
        _rangeCapabilityProbe = rangeCapabilityProbe,
        _diagnostics = diagnostics ?? const NoopDownloadDiagnosticsV2();
 
@@ -491,6 +494,9 @@ final class PackageBackgroundDownloaderGateway
   final bool Function() _englishNotifications;
   final Future<void> Function()? _initializePackage;
   final bool Function() _isIOS;
+  final bool _desktopDurableRanges;
+  final _pendingDesktopParentStarts =
+      <String, Future<DownloadTransportHandle>>{};
   final Future<DownloadRangeCapabilityV2> Function(DownloadTaskSpecV2 spec)?
   _rangeCapabilityProbe;
   final DownloadDiagnosticsV2 _diagnostics;
@@ -551,7 +557,9 @@ final class PackageBackgroundDownloaderGateway
     // Subscribe before even configure(): live URLSession callbacks need not
     // wait for start(). A listener alone cannot consume them until restoration.
     await _downloader.start(autoCleanDatabase: false);
-    if (_isIOS()) await _discoverDurableCheckpointRecordsV2();
+    if (_isIOS() || _desktopDurableRanges) {
+      await _discoverDurableCheckpointRecordsV2();
+    }
     // A native storage upgrade may also have delivered its synthetic error to
     // an already rehydrated Transfer. Discard only that transient failed
     // projection when the exact, separately archived paused record survived.
@@ -798,7 +806,28 @@ final class PackageBackgroundDownloaderGateway
   }
 
   @override
-  Future<DownloadTransportHandle> start(DownloadTaskSpecV2 spec) async {
+  Future<DownloadTransportHandle> start(DownloadTaskSpecV2 spec) {
+    if (_isIOS() || !_desktopDurableRanges) return _start(spec);
+    final pending = _pendingDesktopParentStarts[spec.taskId];
+    if (pending != null) return pending;
+    final attempt = _start(spec);
+    _pendingDesktopParentStarts[spec.taskId] = attempt;
+    void release() {
+      if (identical(_pendingDesktopParentStarts[spec.taskId], attempt)) {
+        _pendingDesktopParentStarts.remove(spec.taskId);
+      }
+    }
+
+    unawaited(
+      attempt.then<void>(
+        (_) => release(),
+        onError: (Object _, StackTrace __) => release(),
+      ),
+    );
+    return attempt;
+  }
+
+  Future<DownloadTransportHandle> _start(DownloadTaskSpecV2 spec) async {
     await initialize();
     final prefs = _notificationPreferences();
     await configurePackageNotificationsV2(
@@ -843,6 +872,37 @@ final class PackageBackgroundDownloaderGateway
       );
     }
 
+    if (!_isIOS() && _desktopDurableRanges) {
+      final existing = await _existingDesktopDurableParentV2(spec.taskId);
+      if (existing != null) return existing;
+      if (spec.parallelChunks > 1) {
+        final desktop = await _selectDesktopDurableParentV2(
+          spec,
+          userInitiated: prefs.running,
+        );
+        if (desktop != null) {
+          return _durableHandleFor(
+            desktop.task,
+            desktop.totalBytes,
+            initialStatus: DownloadTransportStatus.queued,
+            restoreOnly: false,
+          );
+        }
+        final adopted = await _existingDesktopDurableParentV2(spec.taskId);
+        if (adopted != null) return adopted;
+      }
+      if ((await _activeDurablePartTaskIds()).any(
+        (id) => id.startsWith('${spec.taskId}.part.'),
+      )) {
+        // If only a package child survives, prefer reconstructing its exact
+        // parent rather than racing a stock task against an orphaned range.
+        await _discoverDurableCheckpointRecordsV2(exactTaskId: spec.taskId);
+        final recovered = await _existingDesktopDurableParentV2(spec.taskId);
+        if (recovered != null) return recovered;
+        throw StateError('Existing durable range has no recoverable parent');
+      }
+    }
+
     final task = await packageTaskForV2(
       spec,
       userInitiated: prefs.running,
@@ -869,6 +929,88 @@ final class PackageBackgroundDownloaderGateway
     return _handleFor(transfer);
   }
 
+  Future<_DurableParallelDownloadTransportHandle?>
+  _existingDesktopDurableParentV2(String taskId) async {
+    final existing = _durableHandles[taskId];
+    if (existing != null) return existing;
+    final record = await _downloader.database.recordForId(taskId);
+    final task = record?.task;
+    if (record == null ||
+        task is! ParallelDownloadTask ||
+        task.group != kDownloadV2DurableParallelGroup) {
+      return null;
+    }
+    // Never submit an ordinary package parent for the same identity, even if
+    // this durable parent is paused or its checkpoint needs repair.
+    return _durableHandleFor(
+      task,
+      record.expectedFileSize,
+      initialStatus: _snapshotStatusFromRecord(record),
+      restoreOnly: true,
+    );
+  }
+
+  Future<({ParallelDownloadTask task, int totalBytes})?>
+  _selectDesktopDurableParentV2(
+    DownloadTaskSpecV2 spec, {
+    required bool userInitiated,
+  }) async {
+    final parentId = spec.taskId;
+    Future<bool> hasExistingOwner() async =>
+        _durableHandles.containsKey(parentId) ||
+        _downloader.transfers.forId(parentId) != null ||
+        await _downloader.database.recordForId(parentId) != null ||
+        (await _downloader
+                .allTasks(allGroups: true)
+                .timeout(_nativeControlAckTimeoutV2))
+            .any(
+              (task) =>
+                  task.taskId == parentId ||
+                  task.taskId.startsWith('$parentId.part.') ||
+                  downloadInternalParentTaskId(task) == parentId,
+            );
+
+    try {
+      // Only a new logical parent changes lanes. Never reinterpret the
+      // package's old parent/child checkpoint as an app-managed range.
+      if (await hasExistingOwner()) return null;
+      final task = await packageTaskForV2(
+        spec,
+        userInitiated: userInitiated,
+        group: kDownloadV2DurableParallelGroup,
+        isIOS: false,
+      );
+      if (task is! ParallelDownloadTask) return null;
+      final identity = parseDownloadTaskIdentityV2(task.taskId);
+      if (identity == null || identity.pageIndex != null) return null;
+      if (Platform.isLinux) {
+        await prepareLinuxPackageVideoParentDirectoryV2(
+          destinationPath: spec.destinationPath,
+          logicalId: identity.logicalId,
+          packageFilePath: () => task.filePath(),
+        );
+      }
+      final target = File(await task.filePath());
+      if (!await probeDesktopDownloadPublicationV2(target.parent)) return null;
+      final capability =
+          await (_rangeCapabilityProbe?.call(spec) ??
+              _probeRangeCapabilityV2(spec));
+      if (!capability.supportsRanges ||
+          capability.totalBytes <= 0 ||
+          (spec.expectedBytes != null &&
+              spec.expectedBytes! > 0 &&
+              spec.expectedBytes != capability.totalBytes) ||
+          await hasExistingOwner()) {
+        return null;
+      }
+      return (task: task, totalBytes: capability.totalBytes);
+    } catch (_) {
+      // Selection and its disposable filesystem probe do not start a child.
+      // Unsupported volumes/inventory failures preserve the previous route.
+      return null;
+    }
+  }
+
   @override
   Future<DownloadTransportHandle?> attach(String taskId) async {
     await initialize();
@@ -886,7 +1028,7 @@ final class PackageBackgroundDownloaderGateway
 
     var record = await _downloader.database.recordForId(taskId);
     if (record == null &&
-        _isIOS() &&
+        (_isIOS() || _desktopDurableRanges) &&
         !(parseDownloadTaskIdentityV2(taskId)?.logicalId.value
                 .startsWith('manga_') ??
             false)) {
@@ -924,7 +1066,9 @@ final class PackageBackgroundDownloaderGateway
       await handle.dispose();
     }
     _mangaHandles.clear();
-    if (_isIOS()) await _discoverDurableCheckpointRecordsV2();
+    if (_isIOS() || _desktopDurableRanges) {
+      await _discoverDurableCheckpointRecordsV2();
+    }
 
     for (final record in await _downloader.database.allRecords()) {
       if (record.task is ParallelDownloadTask &&
@@ -952,17 +1096,19 @@ final class PackageBackgroundDownloaderGateway
     String? exactTaskId,
   }) async {
     final roots = <Directory>[await _privateParallelCheckpointRootV2()];
-    final documents = await getApplicationDocumentsDirectory();
-    final legacyRoot = Directory(p.join(documents.path, 'Downloads'));
-    final legacyType = await localPathType(legacyRoot.path);
-    if (legacyType != FileSystemEntityType.notFound &&
-        legacyType != FileSystemEntityType.directory) {
-      throw FileSystemException(
-        'Legacy checkpoint inventory root is not an owned directory',
-        legacyRoot.path,
-      );
+    if (_isIOS()) {
+      final documents = await getApplicationDocumentsDirectory();
+      final legacyRoot = Directory(p.join(documents.path, 'Downloads'));
+      final legacyType = await localPathType(legacyRoot.path);
+      if (legacyType != FileSystemEntityType.notFound &&
+          legacyType != FileSystemEntityType.directory) {
+        throw FileSystemException(
+          'Legacy checkpoint inventory root is not an owned directory',
+          legacyRoot.path,
+        );
+      }
+      roots.add(legacyRoot);
     }
-    roots.add(legacyRoot);
     final evidence = await discoverParallelManifestRecoveryEvidence(
       roots,
       manifestFileResolver: privateParallelManifestFileV2,
@@ -1440,6 +1586,7 @@ final class PackageBackgroundDownloaderGateway
     if (existing != null) return existing;
 
     final coordinator = PersistentParallelDownload(
+      incrementalSingleFile: true,
       startPart: _startDurablePart,
       pausePart: (task) async {
         var acknowledgement = _pendingDurablePauses[task.taskId];
@@ -1545,26 +1692,15 @@ final class PackageBackgroundDownloaderGateway
           : null,
       livePartIds: _durablePartOwnershipIds,
       availableStorageBytes: availableDownloadStorageBytesV2,
-      verifyPartSource: (task, file, bytes, resourceSize) async {
-        final cancellation = Completer<void>();
-        _durableSourceVerifications[task.taskId] = cancellation;
-        try {
-          return await verifySavedRangeSourceV2(
+      verifyPartSource: _verifyDurablePartSource,
+      verifyPackedPartSource: (task, file, bytes, resourceSize, offset) =>
+          _verifyDurablePartSource(
             task,
             file,
             bytes,
             resourceSize,
-            cancelled: cancellation.future,
-          );
-        } finally {
-          if (identical(
-            _durableSourceVerifications[task.taskId],
-            cancellation,
-          )) {
-            _durableSourceVerifications.remove(task.taskId);
-          }
-        }
-      },
+            localFileOffset: offset,
+          ),
       cancelPartSourceVerification: (taskId) {
         final cancellation = _durableSourceVerifications.remove(taskId);
         if (cancellation != null && !cancellation.isCompleted) {
@@ -1572,7 +1708,9 @@ final class PackageBackgroundDownloaderGateway
         }
       },
       manifestFileResolver: privateParallelManifestFileV2,
-      promoteFile: promoteCompletedDownloadFileV2,
+      promoteFile: !_isIOS() && _desktopDurableRanges
+          ? promoteCompletedDesktopDownloadFileV2
+          : promoteCompletedDownloadFileV2,
       onUpdate: (update) {
         _durableHandles[update.task.taskId]?.accept(update);
         if (update is TaskStatusUpdate &&
@@ -1596,6 +1734,31 @@ final class PackageBackgroundDownloaderGateway
       _acceptDurableUpdate,
     );
     return coordinator;
+  }
+
+  Future<({bool matches, String? validator})> _verifyDurablePartSource(
+    DownloadTask task,
+    File file,
+    int bytes,
+    int resourceSize, {
+    int localFileOffset = 0,
+  }) async {
+    final cancellation = Completer<void>();
+    _durableSourceVerifications[task.taskId] = cancellation;
+    try {
+      return await verifySavedRangeSourceV2(
+        task,
+        file,
+        bytes,
+        resourceSize,
+        localFileOffset: localFileOffset,
+        cancelled: cancellation.future,
+      );
+    } finally {
+      if (identical(_durableSourceVerifications[task.taskId], cancellation)) {
+        _durableSourceVerifications.remove(task.taskId);
+      }
+    }
   }
 
   Future<bool> _startDurablePart(
@@ -2048,6 +2211,7 @@ Future<({bool matches, String? validator})> verifySavedRangeSourceV2(
   File file,
   int bytes,
   int resourceSize, {
+  int localFileOffset = 0,
   Future<void>? cancelled,
   Duration verificationTimeout = const Duration(seconds: 20),
   Duration verificationDeadline = const Duration(minutes: 10),
@@ -2061,6 +2225,7 @@ Future<({bool matches, String? validator})> verifySavedRangeSourceV2(
   );
   final range = _diagnosticRangeBoundsV2(task);
   if (range == null ||
+      localFileOffset < 0 ||
       bytes <= 0 ||
       resourceSize <= 0 ||
       range.$2 >= resourceSize ||
@@ -2123,12 +2288,13 @@ Future<({bool matches, String? validator})> verifySavedRangeSourceV2(
   try {
     if (await FileSystemEntity.type(file.path, followLinks: false) !=
             FileSystemEntityType.file ||
-        await file.length() < bytes) {
+        (await file.length()) - localFileOffset < bytes) {
       checkInterrupted();
       throw localFileFailure;
     }
     checkInterrupted();
     saved = await file.open();
+    if (localFileOffset != 0) await saved.setPosition(localFileOffset);
     checkInterrupted();
     final request = await client.getUrl(Uri.parse(task.url));
     checkInterrupted();

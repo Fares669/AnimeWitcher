@@ -1,4 +1,4 @@
-"""Run patched production session selection with fake Foundation transport boundaries.
+"""Exercise patched session selection and range admission at fake native boundaries.
 
 Requires ruby, swiftc and either flutter pub get or an extracted package at
 BACKGROUND_DOWNLOADER_PLUGIN_ROOT. This exercises the CocoaPods patch
@@ -40,6 +40,8 @@ final class URLSessionConfiguration {
   static var `default`: URLSessionConfiguration { URLSessionConfiguration() }
 }
 public class URLSessionTask {
+  enum State { case running, suspended, canceling, completed }
+  var state = State.running
   var taskDescription: String?
   let taskIdentifier = 1
   let session: URLSession?
@@ -60,13 +62,25 @@ final class URLSession {
 }
 enum UrlSessionDelegate {
   static let instance = NSObject()
+  static func createUrlSession() {}
   static var urlSession: URLSession? = {
     let config = URLSessionConfiguration()
     config.identifier = "background"
     return URLSession(configuration: config, delegate: instance, delegateQueue: nil)
   }()
 }
-struct PageTask { var taskId: String }
+struct PageTask: Codable, Equatable {
+  var taskId: String
+  var taskType = "DownloadTask"
+  var group = "animewitcher_parts"
+  var httpRequestMethod = "GET"
+  var post: String? = nil
+  var retriesRemaining = 0
+}
+typealias Task = PageTask
+func taskFrom(jsonString: String) -> Task? {
+  try? JSONDecoder().decode(Task.self, from: Data(jsonString.utf8))
+}
 struct TestResolvedTask {
   let task: PageTask
   let generation: Int64?
@@ -84,7 +98,11 @@ enum TaskDescriptionCodec {
     case "wrong-id": return .v2("wrong", 7, false)
     case "sentinel": return .v2("episode", 7, true)
     case "legacy": return .legacyTask(PageTask(taskId: "episode"), nil)
-    default: return nil
+    default:
+      if let description, let task = taskFrom(jsonString: description) {
+        return .legacyTask(task, nil)
+      }
+      return nil
     }
   }
   static func resolve(urlSessionTask task: URLSessionTask) -> TestResolvedTask? {
@@ -94,9 +112,36 @@ enum TaskDescriptionCodec {
 }
 func jsonStringFor(task: PageTask) -> String? { task.taskId }
 final class TaskStore {
+  enum State: Equatable { case running, queued, scheduled, retrying, dependent, paused, failedResumable }
+  struct Row { let state: State }
   static let shared = TaskStore()
   var availableAndNoTask = true
-  func animeWitcherHasNoTask(taskId: String) -> Bool { availableAndNoTask }
+  var rangeRow: Row?
+  func getTask(taskId: String) -> Row? { rangeRow }
+  func animeWitcherHasNoTask(taskId: String) -> Bool { availableAndNoTask && rangeRow == nil }
+}
+actor TaskCoordinator {
+  static let shared = TaskCoordinator()
+  let taskStore = TaskStore.shared
+  struct Admission {
+    let json: String
+    let task: Task
+    let notification: String?
+    let bypassHoldingQueue: Bool
+  }
+  private var admissions = [Admission]()
+  func enqueue(
+    taskJsonString: String,
+    decodedTask: Task,
+    notificationConfigJsonString: String?,
+    bypassHoldingQueue: Bool
+  ) async -> Bool {
+    admissions.append(Admission(json: taskJsonString, task: decodedTask,
+                                notification: notificationConfigJsonString,
+                                bypassHoldingQueue: bypassHoldingQueue))
+    return true
+  }
+  func observedAdmissions() -> [Admission] { admissions }
 }
 final class Uploader {
   let output: URL
@@ -161,6 +206,83 @@ CHECKS = r'''
     precondition(!AnimeWitcherDownloadSessions.canDispatchUnownedLegacyTask(
       description: "legacy", expectedTaskId: "episode"))
 
+    let range = PageTask(taskId: "aw_v2_dl_421dc0c7ff38d8deb02f962e5a88c399_g1.part.1")
+    func json(_ task: PageTask) -> String {
+      String(data: try! JSONEncoder().encode(task), encoding: .utf8)!
+    }
+    func enqueue(_ task: PageTask, expectedId: String? = nil) async -> Bool {
+      await AnimeWitcherDownloadSessions.enqueueImmutableRange(
+        taskJSON: json(task), expectedTaskId: expectedId ?? task.taskId
+      )
+    }
+    precondition(!AnimeWitcherDownloadSessions.permitsForegroundRangeClaim(taskId: range.taskId))
+    let deniedUnknown = await enqueue(range)
+    precondition(!deniedUnknown, "failed store read is not proof of no package owner")
+    TaskStore.shared.availableAndNoTask = true
+    let statuses: [TaskStore.State] = [
+      .running, .queued, .scheduled, .retrying, .dependent, .paused, .failedResumable
+    ]
+    for status in statuses {
+      TaskStore.shared.rangeRow = TaskStore.Row(state: status)
+      let canClaim = AnimeWitcherDownloadSessions.permitsForegroundRangeClaim(taskId: range.taskId)
+      precondition(canClaim == (status == .paused || status == .failedResumable),
+                   "only quiescent resumable rows allow foreground recovery")
+      let accepted = await enqueue(range)
+      precondition(!accepted, "native fresh admission must not overwrite any package row")
+    }
+    TaskStore.shared.rangeRow = nil
+    precondition(AnimeWitcherDownloadSessions.permitsForegroundRangeClaim(taskId: range.taskId))
+    let wrongID = await enqueue(range, expectedId: range.taskId + ".extra")
+    precondition(!wrongID)
+    let invalidJSON = await AnimeWitcherDownloadSessions.enqueueImmutableRange(
+      taskJSON: "{", expectedTaskId: range.taskId
+    )
+    precondition(!invalidJSON)
+    for invalid in [
+      PageTask(taskId: range.taskId, taskType: "ParallelDownloadTask"),
+      PageTask(taskId: range.taskId, group: "chunk"),
+      PageTask(taskId: range.taskId, httpRequestMethod: "POST"),
+      PageTask(taskId: range.taskId, post: "request body"),
+      PageTask(taskId: range.taskId, retriesRemaining: 2)
+    ] {
+      let accepted = await enqueue(invalid)
+      precondition(!accepted, "only exact zero-retry DownloadTask range GETs reach TaskCoordinator")
+    }
+    let beforeDispatch = await TaskCoordinator.shared.observedAdmissions()
+    precondition(beforeDispatch.isEmpty)
+    let accepted = await enqueue(range)
+    precondition(accepted)
+    let admissions = await TaskCoordinator.shared.observedAdmissions()
+    precondition(admissions.count == 1 && admissions[0].task == range &&
+                 taskFrom(jsonString: admissions[0].json) == range &&
+                 admissions[0].notification == nil && admissions[0].bypassHoldingQueue,
+                 "one package-native admission preserves the immutable task, without separate app transport")
+
+    UrlSessionDelegate.urlSession = nil
+    let impossibleInventory = await AnimeWitcherDownloadSessions.legacyRangeWriterIds()
+    precondition(impossibleInventory == nil, "missing native inventory cannot authorize a replacement")
+    UrlSessionDelegate.urlSession = background
+    let legacyRunning = URLSessionTask(), legacyCanceling = URLSessionTask(), legacyFinished = URLSessionTask()
+    let unrelated = URLSessionTask()
+    legacyRunning.taskDescription = json(range)
+    let cancelingID = range.taskId + "0"
+    legacyCanceling.taskDescription = json(PageTask(taskId: cancelingID))
+    legacyCanceling.state = .canceling
+    legacyFinished.taskDescription = json(PageTask(taskId: range.taskId + "1"))
+    legacyFinished.state = .completed
+    unrelated.taskDescription = json(PageTask(taskId: range.taskId + "2", group: "chunk"))
+    background.tasks = [backgroundTask, legacyRunning, legacyCanceling, legacyFinished, unrelated]
+    let upgraded = await AnimeWitcherDownloadSessions.legacyRangeWriterIds()
+    precondition(upgraded == Set([range.taskId, cancelingID]),
+                 "upgrade inventories legacy physical writers, including canceling tasks, independently of package state")
+    background.tasks = [backgroundTask]
+    let cleanInventory = await AnimeWitcherDownloadSessions.legacyRangeWriterIds()
+    precondition(cleanInventory?.isEmpty == true)
+    UrlSessionDelegate.urlSession = nil
+    let cleanCache = await AnimeWitcherDownloadSessions.legacyRangeWriterIds()
+    precondition(cleanCache?.isEmpty == true, "only proven-empty legacy inventory is process-cacheable")
+    UrlSessionDelegate.urlSession = background
+
     let uploadTask = URLSessionUploadTask(session: background)
     let uploadKey = AnimeWitcherSessionTaskKey(session: background, taskIdentifier: uploadTask.taskIdentifier)
     let directKey = AnimeWitcherSessionTaskKey(session: direct, taskIdentifier: directTask.taskIdentifier)
@@ -178,7 +300,7 @@ CHECKS = r'''
     let retained = await AnimeWitcherDownloadSessions.allTasks()!
     precondition(retained.count == 2 && direct.tasks.count == 1,
                  "expiry must not cancel, hide or recreate already-submitted direct transfers")
-    print("PASS: lease-bound selection, stale expiry, config, inventory, upload ID safety, expiry fallback")
+    print("PASS: package range admission, paused owner safety, lease selection and session-qualified inventory")
   }
 }
 '''
