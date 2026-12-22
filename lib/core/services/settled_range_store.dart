@@ -116,6 +116,61 @@ Future<bool> verifySettledRange({
   });
 }
 
+/// Prove that both the packed extent and the numbered source contain the
+/// journaled bytes. They are read independently, compared byte for byte, and
+/// the packed bytes are hashed once. The caller still owns durability, native
+/// ownership, generation, and deletion fences.
+Future<bool> verifySettledDuplicate({
+  required File store,
+  required File source,
+  required int offset,
+  required int length,
+  required String digest,
+}) {
+  if (offset < 0 || length <= 0 || !_sha256Hex.hasMatch(digest)) {
+    return Future<bool>.value(false);
+  }
+  final storePath = store.path;
+  final sourcePath = source.path;
+  return Isolate.run(() {
+    final packed = File(storePath);
+    final original = File(sourcePath);
+    try {
+      final packedStamp = _fileStamp(packed);
+      final originalStamp = _fileStamp(original);
+      if (originalStamp.size != length ||
+          offset > packedStamp.size ||
+          length > packedStamp.size - offset ||
+          FileSystemEntity.identicalSync(storePath, sourcePath)) {
+        return false;
+      }
+      final packedInput = packed.openSync();
+      try {
+        final originalInput = original.openSync();
+        try {
+          if (packedInput.lengthSync() != packedStamp.size ||
+              originalInput.lengthSync() != length) {
+            return false;
+          }
+          packedInput.setPositionSync(offset);
+          if (_equalExtentDigest(packedInput, originalInput, length) !=
+              digest) {
+            return false;
+          }
+          return _fileStamp(original) == originalStamp &&
+              _fileStamp(packed) == packedStamp;
+        } finally {
+          originalInput.closeSync();
+        }
+      } finally {
+        packedInput.closeSync();
+      }
+    } on FileSystemException {
+      return false;
+    }
+  });
+}
+
 /// Batch recovery validation from one file handle and worker. Results follow
 /// the input order. If the file itself changed during the scan, no result is
 /// authoritative. The caller must fence concurrent writes/ownership changes.
@@ -387,6 +442,55 @@ String _readDigest(File file, int offset, int length, {Uint8List? scratch}) {
 
 int _scratchCapacity(int length) =>
     length < _bufferBytes ? length : _bufferBytes;
+
+String? _equalExtentDigest(
+  RandomAccessFile packed,
+  RandomAccessFile original,
+  int length,
+) {
+  // Two read buffers share the same total byte budget as one ordinary hash.
+  const maxBytes = _bufferBytes ~/ 2;
+  final capacity = length < maxBytes ? length : maxBytes;
+  final packedBytes = Uint8List(capacity);
+  final originalBytes = Uint8List(capacity);
+  final packedWords = packedBytes.buffer.asUint64List(0, capacity ~/ 8);
+  final originalWords = originalBytes.buffer.asUint64List(0, capacity ~/ 8);
+  final sink = _DigestSink();
+  final hash = sha256.startChunkedConversion(sink);
+  var remaining = length;
+  while (remaining > 0) {
+    final count = remaining < capacity ? remaining : capacity;
+    if (!_fill(packed, packedBytes, count) ||
+        !_fill(original, originalBytes, count)) {
+      return null;
+    }
+    final words = count ~/ 8;
+    for (var index = 0; index < words; ++index) {
+      if (packedWords[index] != originalWords[index]) return null;
+    }
+    for (var index = words * 8; index < count; ++index) {
+      if (packedBytes[index] != originalBytes[index]) return null;
+    }
+    hash.add(
+      count == capacity
+          ? packedBytes
+          : Uint8List.sublistView(packedBytes, 0, count),
+    );
+    remaining -= count;
+  }
+  hash.close();
+  return sink.value.toString();
+}
+
+bool _fill(RandomAccessFile input, Uint8List bytes, int count) {
+  var actual = 0;
+  while (actual < count) {
+    final read = input.readIntoSync(bytes, actual, count);
+    if (read == 0) return false;
+    actual += read;
+  }
+  return true;
+}
 
 String _copyDigest(
   RandomAccessFile input,

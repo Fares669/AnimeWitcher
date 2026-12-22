@@ -5529,23 +5529,6 @@ class PersistentParallelDownload {
     return File(p.join(directory.path, '.settled-$id.stage'));
   }
 
-  Future<bool> _verifyPacked(
-    _ParallelSession session,
-    _DownloadPart part,
-  ) async {
-    final digest = part.settledDigest;
-    final store = await _settledStore(session);
-    return part.complete &&
-        digest != null &&
-        store != null &&
-        await verifySettledRange(
-          store: store,
-          offset: part.from,
-          length: part.size,
-          digest: digest,
-        );
-  }
-
   Future<bool> _reconcileSettledParts(_ParallelSession session) async {
     final parts = session.parts
         .where((part) => part.settledDigest != null)
@@ -5766,10 +5749,18 @@ class PersistentParallelDownload {
     File store,
   ) async {
     final digest = part.settledDigest;
+    final generation = session.generation;
+    final epoch = session.sourceReplacementEpoch;
+    bool canReclaim() =>
+        _canSettle(session) &&
+        generation == session.generation &&
+        epoch == session.sourceReplacementEpoch &&
+        part.settledDigest == digest &&
+        part.complete &&
+        !part.launched &&
+        !_hasActiveNativeClaimOffer(part);
     if (digest == null ||
-        part.launched ||
-        _hasActiveNativeClaimOffer(part) ||
-        !_canSettle(session) ||
+        !canReclaim() ||
         !await assemblyPartMatchesLength(source, part.size))
       return;
     // Preserve the original if either entry cannot be made durable, or native
@@ -5780,17 +5771,18 @@ class PersistentParallelDownload {
       return;
     final lookup = livePartIds;
     if (lookup == null || (await lookup()).contains(part.task.taskId)) return;
-    if (!await verifySettledRange(
-          store: source,
-          offset: 0,
+    final ownedStore = await _settledStore(session);
+    if (ownedStore == null ||
+        !p.equals(ownedStore.path, store.path) ||
+        !canReclaim() ||
+        !await verifySettledDuplicate(
+          store: ownedStore,
+          source: source,
+          offset: part.from,
           length: part.size,
           digest: digest,
         ) ||
-        !_canSettle(session) ||
-        part.launched ||
-        !await _verifyPacked(session, part) ||
-        !_canSettle(session) ||
-        part.launched)
+        !canReclaim())
       return;
     await source.delete();
     _recordDiagnostic('assembly.rangeReclaimed', {

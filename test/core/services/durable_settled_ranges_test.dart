@@ -339,6 +339,59 @@ void main() {
     expect(f.admissions, isEmpty);
   });
 
+  test(
+    'pause while native inventory is pending preserves the duplicate',
+    () async {
+      final inventoryEntered = Completer<void>();
+      final inventory = Completer<Set<String>>();
+      DownloadTask? holdFor;
+      await create(
+        owners: () {
+          final part = holdFor;
+          if (part != null &&
+              !inventoryEntered.isCompleted &&
+              f.manifest.existsSync()) {
+            final state = jsonDecode(
+              f.manifest.readAsStringSync(),
+            ) as Map<String, dynamic>;
+            if (f.savedPart(state, part)['settledDigest'] != null) {
+              inventoryEntered.complete();
+              return inventory.future;
+            }
+          }
+          return Future.value(<String>{});
+        },
+      );
+      final children = await f.runningChildren(3);
+      final settled = children.first;
+      holdFor = settled;
+      final numbered = await f.settle(settled);
+      try {
+        await inventoryEntered.future.timeout(const Duration(seconds: 5));
+        final pauseRequested = Completer<void>();
+        final paused = f.coordinator.pause(
+          f.parent,
+          beforePause: () async => pauseRequested.complete(),
+        );
+        await pauseRequested.future.timeout(const Duration(seconds: 5));
+        inventory.complete(<String>{});
+        expect(await paused, isTrue);
+      } finally {
+        if (!inventory.isCompleted) inventory.complete(<String>{});
+      }
+      expect(await numbered.readAsBytes(), f.rangeBytes(settled));
+      expect(
+        f.savedPart(await f.snapshot(), settled)['settledDigest'],
+        isNotNull,
+      );
+      expect(await f.target.exists(), isFalse);
+      await f.reopen();
+      expect(await f.start(), isTrue);
+      await f.finishAdmissions(2, excludedTaskId: settled.taskId);
+      await f.expectPublished();
+    },
+  );
+
   for (final changeIncumbent in [false, true]) {
     test(
       'relaunch after the packed publication rename (change: $changeIncumbent)',

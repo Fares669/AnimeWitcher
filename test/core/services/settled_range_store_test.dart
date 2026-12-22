@@ -191,6 +191,58 @@ void main() {
   );
 
   test(
+    'proves both independent duplicate copies including a partial final word',
+    () async {
+      final bytes = Uint8List.sublistView(laterBytes, 0, laterBytes.length - 1);
+      later.writeAsBytesSync(bytes);
+      final digest = await pack(later, laterOffset, bytes.length);
+      Future<bool> verify({String? proof, File? source, File? packed}) =>
+          verifySettledDuplicate(
+            store: packed ?? store,
+            source: source ?? later,
+            offset: laterOffset,
+            length: bytes.length,
+            digest: proof ?? digest,
+          );
+      expect(await verify(), isTrue);
+      expect(
+        await verify(proof: sha256.convert(firstBytes).toString()),
+        isFalse,
+      );
+      final changed = Uint8List.fromList(bytes)..last ^= 0x80;
+      later.writeAsBytesSync(changed);
+      expect(await verify(), isFalse);
+      later.writeAsBytesSync(bytes);
+      final stage = store.openSync(mode: FileMode.append);
+      try {
+        stage.setPositionSync(laterOffset + bytes.length - 1);
+        stage.writeByteSync(changed.last);
+        stage.flushSync();
+      } finally {
+        stage.closeSync();
+      }
+      expect(await verify(), isFalse);
+      // Matching copies with an altered last byte are not journaled bytes.
+      later.writeAsBytesSync(changed);
+      expect(await verify(), isFalse);
+      later.writeAsBytesSync(bytes);
+      await pack(later, laterOffset, bytes.length);
+      later.writeAsBytesSync(Uint8List.sublistView(bytes, 0, bytes.length - 1));
+      expect(await verify(), isFalse);
+      later.writeAsBytesSync(bytes);
+      if (!Platform.isWindows) {
+        final alias = Link('${directory.path}/numbered-link')
+          ..createSync(later.path);
+        expect(await verify(source: File(alias.path)), isFalse);
+        final stageAlias = Link('${directory.path}/stage-link')
+          ..createSync(store.path);
+        expect(await verify(packed: File(stageAlias.path)), isFalse);
+      }
+      expect(await verify(), isTrue);
+    },
+  );
+
+  test(
     'rejects same-length corruption without losing independent ranges',
     () async {
       final firstDigest = await pack(first, 0, firstBytes.length);
