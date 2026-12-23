@@ -46,11 +46,48 @@ void main() {
     );
     expect(compactCompatibility, contains('return transportOwnershipEnabled'));
 
+    // Capability preflight must not wait behind a native claim holding the
+    // ownership lock across a URLSession daemon request.
+    final ownerQueue = compactQueue.substring(
+      compactQueue.indexOf('enum DownloadNativeWaitingQueue {'),
+    );
+    expect(ownerQueue, contains('private static let lock = NSLock()'));
     expect(
-      compactQueue,
+      ownerQueue,
+      contains('private static let hookInstallationLock = NSLock()'),
+    );
+    expect(
+      ownerQueue,
       contains(
-        'static var nativePromotionAvailable: Bool { lock.lock() defer { lock.unlock() } return hookInstalled }',
+        'static var nativePromotionAvailable: Bool { '
+        'hookInstallationLock.lock() '
+        'defer { hookInstallationLock.unlock() } return hookInstalled }',
       ),
+    );
+    final installStart = ownerQueue.indexOf(
+      'static func installUrlSessionHook() {',
+    );
+    final install = ownerQueue.substring(
+      installStart,
+      ownerQueue.indexOf('static func persist(from arguments:', installStart),
+    );
+    expect(
+      install,
+      startsWith(
+        'static func installUrlSessionHook() { hookInstallationLock.lock() '
+        'defer { hookInstallationLock.unlock() } '
+        'guard !hookInstalled else { return }',
+      ),
+    );
+    expect(
+      install,
+      contains('hookInstalled = DownloadUrlSessionHook.install() }'),
+    );
+    expect(install, isNot(contains(' lock.lock()')));
+    expect(
+      RegExp(r'\bhookInstallationLock\.unlock\(\)').allMatches(install),
+      hasLength(1),
+      reason: 'Installation must retain the same lock until publication.',
     );
     expect(
       compactCompatibility,
