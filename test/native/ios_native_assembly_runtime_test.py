@@ -248,6 +248,69 @@ TEST = '''
    immediateExpiry(); precondition(app.ended == before, "stale assembly expiry ended the new owner")
    app.expiration?(); precondition(app.ended == before+1)
    DownloadNativeAssemblyCoordinator.release.signal()
+   // The real delegate callback is not main-actor-isolated. If UIKit is busy,
+   // forwarding must not wait synchronously for the optional refill lease.
+   // The lease must still precede the plugin's subsequently scheduled main
+   // completion, span both gates, and handle expiry/late receipts exactly once.
+   RunLoop.current.run(until:Date().addingTimeInterval(0.05))
+   for mode in ["native-first", "receipt-first", "expiry", "receipt-before-acquire", "denied", "expiry-during-acquire"] {
+     let starts = app.started, ends = app.ended
+     app.denyDuringBegin = mode == "denied"
+     app.expireDuringBegin = mode == "expiry-during-acquire"
+     let expectedEnds = ends + (mode == "denied" ? 0 : 1)
+     let receipt = DownloadNativeAssemblyRuntime.trackReceipt(id)
+     let forwarded = DispatchSemaphore(value:0), returned = DispatchSemaphore(value:0)
+     var pluginCompletions = 0
+     DispatchQueue.global(qos:.utility).async {
+       DownloadNativeWaitingQueue.refillAfterBackgroundEvents(on:NSObject()) {
+         forwarded.signal()
+         DispatchQueue.main.async {
+           precondition(app.started == starts+1, "refill lease not ordered before plugin main completion")
+           pluginCompletions += 1
+         }
+       }
+       returned.signal()
+     }
+     // Deliberately do not pump main until the delegate has forwarded and
+     // returned. An actual main.sync in the extracted method deadlocks here.
+     precondition(forwarded.wait(timeout:.now()+2) == .success, "finish-events forwarding blocked on UIKit main")
+     precondition(returned.wait(timeout:.now()+2) == .success, "finish-events delegate did not return")
+     precondition(app.started == starts && app.ended == ends)
+     let refill = DownloadNativeWaitingQueue.refillCompletion!
+     DownloadNativeWaitingQueue.refillCompletion = nil
+     if mode == "receipt-before-acquire" { receipt(); receipt(); refill() }
+     until { pluginCompletions == 1 }
+     let expiry = app.expiration!
+     if mode == "receipt-before-acquire" {
+       until { app.ended == expectedEnds }
+     } else if mode == "denied" || mode == "expiry-during-acquire" {
+       precondition(app.ended == expectedEnds, "invalid or expired assertion mishandled during begin")
+       receipt(); receipt(); refill()
+     } else {
+       precondition(app.ended == ends)
+       if mode == "native-first" {
+         refill()
+         RunLoop.current.run(until:Date().addingTimeInterval(0.01))
+         precondition(app.ended == ends, "native-only completion released both gates")
+         receipt(); receipt()
+       } else if mode == "receipt-first" {
+         receipt(); receipt()
+         RunLoop.current.run(until:Date().addingTimeInterval(0.01))
+         precondition(app.ended == ends, "receipt-only completion released both gates")
+         refill()
+       } else {
+         expiry(); expiry()
+         precondition(app.ended == ends+1, "refill expiry did not surrender UIKit synchronously")
+         receipt(); receipt(); refill()
+       }
+       until { app.ended == ends+1 }
+     }
+     expiry(); expiry()
+     RunLoop.current.run(until:Date().addingTimeInterval(0.01))
+     precondition(app.started == starts+1 && app.ended == expectedEnds && pluginCompletions == 1)
+     print("PASS nonblocking finish-events: " + mode)
+   }
+   app.denyDuringBegin = false; app.expireDuringBegin = false
    print("PASS lifecycle: fresh secure enrollment, unknown/owned session forwarding, immediate double expiry, final receipt barrier, cancel during claim, independent range admission, late main-queue proof delivery, explicit deadline deferral, durable seal ACK, stale commit fencing, no late re-enroll")
  }
 }
@@ -273,13 +336,12 @@ def main():
         assertion = queue[queue.index('@MainActor\nprivate final class DownloadRangeBackgroundAssertion'):queue.index('/// Keeps only the plugin',queue.index('private final class DownloadRangeBackgroundAssertion'))]
         start = queue.index('  static func refillAfterBackgroundEvents(')
         method = queue[start:queue.index('  static func promoteMultipartIfPossible(',start)].replace('on session: URLSession','on session: NSObject')
-        shim += '\ntypealias UIBackgroundTaskIdentifier = FakeToken\n'+assertion+'\nextension DownloadNativeWaitingQueue {\n'+method+"""
+        helper_start = queue.index('  private static func runOnMainActor<')
+        main_hop = queue[helper_start:queue.index('\n  }',helper_start)+len('\n  }')]
+        shim += '\ntypealias UIBackgroundTaskIdentifier = FakeToken\n'+assertion+'\nextension DownloadNativeWaitingQueue {\n'+method+"\n"+main_hop+"""
           static var refillCompletion: (() -> Void)?
           static func promoteMultipartIfPossible(on session:NSObject,completion:@escaping () -> Void) { refillCompletion = completion }
           static func isAppInForeground() -> Bool { false }
-          static func runOnMainActor<T: Sendable>(_ work: @escaping @MainActor @Sendable ()->T) -> T {
-            MainActor.assumeIsolated(work)
-          }
         }\n"""
         f.write_text(PREFIX+shim+'\nlet suite = "aw-assembly-qa-" + UUID().uuidString\n'+runtime+TEST.replace('let id =', 'defer { UserDefaults(suiteName:suite)?.removePersistentDomain(forName:suite) }; let id =', 1))
         binary = Path(tmp)/'checks'

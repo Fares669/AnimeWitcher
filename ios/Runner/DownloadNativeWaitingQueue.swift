@@ -2166,16 +2166,23 @@ enum DownloadNativeWaitingQueue {
 
   static func refillAfterBackgroundEvents(on session: URLSession, original: () -> Void) {
     guard nativePromotionAvailable, !isAppInForeground() else { original(); return }
-    // Acquire before the plugin queues UIApplication's completion on main.
-    // Preserve the bounded window until native refill AND exact receipt
-    // admission (journal/retry hint) settle. The original still fires promptly:
-    // never hold URLSession completion hostage for copying or Flutter work.
-    let assertion = runOnMainActor { DownloadRangeBackgroundAssertion() }
+    // Queue lease acquisition before the plugin can queue UIApplication's
+    // completion on main. The URLSession delegate may be on a secondary
+    // queue: never wait synchronously for UIKit before forwarding it.
+    // Enter both gates first so fast admissions or refill cannot race setup.
     let gates = DispatchGroup(); gates.enter(); gates.enter()
+    let acquire: @MainActor @Sendable () -> Void = {
+      let assertion = DownloadRangeBackgroundAssertion()
+      gates.notify(queue: .main) { MainActor.assumeIsolated { assertion.finish() } }
+    }
+    if Thread.isMainThread {
+      MainActor.assumeIsolated(acquire)
+    } else {
+      DispatchQueue.main.async { MainActor.assumeIsolated(acquire) }
+    }
     original()
     DownloadNativeAssemblyRuntime.afterAdmissions { gates.leave() }
     promoteMultipartIfPossible(on: session) { gates.leave() }
-    gates.notify(queue: .main) { MainActor.assumeIsolated { assertion.finish() } }
   }
 
   static func promoteMultipartIfPossible(
