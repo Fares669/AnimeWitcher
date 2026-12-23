@@ -33,11 +33,19 @@ final class BGTaskScheduler {
 }
 struct FakeToken: Equatable { let raw: Int; static let invalid = FakeToken(raw: -1) }
 @MainActor final class UIApplication {
-  static let shared = UIApplication(); var expiration: (() -> Void)?; var started = 0, ended = 0
-  func beginBackgroundTask(withName name: String, expirationHandler: (() -> Void)?) -> FakeToken {
-    started += 1; expiration = expirationHandler; return FakeToken(raw: started)
+  static let shared = UIApplication(); var expiration: (@MainActor @Sendable () -> Void)?
+  var started = 0, ended = 0, onEnd: (@MainActor () -> Void)?
+  var expireDuringBegin = false, denyDuringBegin = false
+  private var endedTokens = Set<Int>()
+  func beginBackgroundTask(withName name: String, expirationHandler: (@MainActor @Sendable () -> Void)?) -> FakeToken {
+    started += 1; expiration = expirationHandler
+    if expireDuringBegin { expirationHandler?() }
+    return denyDuringBegin ? .invalid : FakeToken(raw: started)
   }
-  func endBackgroundTask(_ token: FakeToken) { ended += 1 }
+  func endBackgroundTask(_ token: FakeToken) {
+    precondition(token != .invalid && endedTokens.insert(token.raw).inserted, "invalid or duplicate end")
+    ended += 1; let callback = onEnd; onEnd = nil; callback?()
+  }
 }
 struct DownloadNativeAssemblyCandidate { let id: String, source: URL }
 enum DownloadNativeWaitingQueue {
@@ -112,8 +120,9 @@ TEST = '''
    DownloadNativeAssemblyRuntime.accept(.init(id:id,source:dir.appendingPathComponent("0.part")))
    until { app.started == 1 && scheduler.submissions == 1 }
    until { DownloadNativeAssemblyCoordinator.entered.wait(timeout:.now()) == .success }
-   let immediateExpiry = app.expiration!; immediateExpiry(); immediateExpiry()
-   until { app.ended == 1 }; precondition(app.started == 1)
+   let immediateExpiry = app.expiration!; app.onEnd = immediateExpiry; immediateExpiry()
+   precondition(app.ended == 1, "assembly expiry returned without surrendering the UIKit token")
+   immediateExpiry(); precondition(app.ended == 1 && app.started == 1)
    let bg = BGProcessingTask(); scheduler.handler!(bg); let backgroundExpiry = bg.expirationHandler!
    backgroundExpiry(); backgroundExpiry(); until { bg.results == [false] }
    // The disk operation was blocked throughout expiry. Late worker completion
@@ -207,10 +216,38 @@ TEST = '''
      precondition(forwarded && app.started == started+1 && app.ended == old)
      DownloadNativeWaitingQueue.refillCompletion?(); DownloadNativeWaitingQueue.refillCompletion = nil
      RunLoop.current.run(until:Date().addingTimeInterval(0.01)); precondition(app.ended == old)
-     if expireEarly { app.expiration?(); until { app.ended == old+1 } }
+     if expireEarly {
+       let expiry = app.expiration!; expiry()
+       precondition(app.ended == old+1, "refill expiry returned without surrendering the UIKit token")
+       expiry()
+     }
      releaseAdmission(); until { app.ended == old+1 }; RunLoop.current.run(until:Date().addingTimeInterval(0.01))
      precondition(app.ended == old+1)
    }
+   // A denial or expiry while UIKit is still returning the identifier must
+   // not dispatch a drain, end .invalid, or end a granted token twice.
+   while DownloadNativeAssemblyCoordinator.entered.wait(timeout:.now()) == .success {}
+   app.expireDuringBegin = true
+   for (index, denied) in [false, true].enumerated() {
+     let before = app.ended, starts = app.started; app.denyDuringBegin = denied
+     let id = String(repeating: index == 0 ? "b" : "c", count:32)
+     DownloadNativeAssemblyRuntime.accept(.init(id:id,source:dir.appendingPathComponent("0.part")))
+     until { app.started == starts+1 }
+     precondition(app.ended == before+(denied ? 0 : 1), "missed expiry while acquiring assembly lease")
+     app.expiration?()
+     RunLoop.current.run(until: Date().addingTimeInterval(0.02))
+     precondition(DownloadNativeAssemblyCoordinator.entered.wait(timeout:.now()) == .timedOut,
+       "a stopped assembly lease dispatched work")
+     precondition(app.ended == before+(denied ? 0 : 1))
+   }
+   app.expireDuringBegin = false; app.denyDuringBegin = false
+   let before = app.ended, starts = app.started
+   DownloadNativeAssemblyRuntime.accept(.init(id:String(repeating:"e",count:32),source:dir.appendingPathComponent("0.part")))
+   until { app.started == starts+1 }
+   until { DownloadNativeAssemblyCoordinator.entered.wait(timeout:.now()) == .success }
+   immediateExpiry(); precondition(app.ended == before, "stale assembly expiry ended the new owner")
+   app.expiration?(); precondition(app.ended == before+1)
+   DownloadNativeAssemblyCoordinator.release.signal()
    print("PASS lifecycle: fresh secure enrollment, unknown/owned session forwarding, immediate double expiry, final receipt barrier, cancel during claim, independent range admission, late main-queue proof delivery, explicit deadline deferral, durable seal ACK, stale commit fencing, no late re-enroll")
  }
 }

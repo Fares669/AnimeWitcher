@@ -248,7 +248,9 @@ enum DownloadNativeAssemblyRuntime {
     let lease = Lease(); active = lease
     let finish = Finish()
     let token = UIApplication.shared.beginBackgroundTask(withName: "Settle downloaded ranges") {
-      lease.stop(); DispatchQueue.main.async { finish.once(false) }
+      // UIKit calls expiry on main; surrender the token before returning.
+      // Stop cooperatively. Never wait here for disk or receipt admission.
+      lease.stop(); finish.once(false)
     }
     guard token != .invalid else { active = nil; return }
     finish.action = { completed in
@@ -256,6 +258,9 @@ enum DownloadNativeAssemblyRuntime {
       let again = pendingKick && completed; pendingKick = false
       if again { kick() }
     }
+    // UIKit can deny or expire immediately. If it called out before returning
+    // a valid token, release that token now and don't dispatch a stopped drain.
+    guard lease.live else { finish.once(false); return }
     DispatchQueue.main.asyncAfter(deadline: .now() + 8) { lease.stop(); finish.once(false) }
     worker.async { _ = drain(withHints { $0 }, lease: lease); DispatchQueue.main.async {
       let completed = lease.live; lease.stop(); finish.once(completed)

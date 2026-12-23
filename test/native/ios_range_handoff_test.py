@@ -507,28 +507,44 @@ struct UIBackgroundTaskIdentifier: Equatable {
   static let shared = UIApplication()
   var starts = 0
   var ends = 0
-  var expiration: (() -> Void)?
-  func beginBackgroundTask(withName name: String, expirationHandler: @escaping () -> Void) -> UIBackgroundTaskIdentifier {
+  var expiration: (@MainActor @Sendable () -> Void)?
+  var expireDuringBegin = false, denyDuringBegin = false
+  var onEnd: (@MainActor () -> Void)?
+  private var endedIds = Set<Int>()
+  func beginBackgroundTask(withName name: String, expirationHandler: @escaping @MainActor @Sendable () -> Void) -> UIBackgroundTaskIdentifier {
     starts += 1
     expiration = expirationHandler
-    return UIBackgroundTaskIdentifier(value: starts)
+    if expireDuringBegin { expirationHandler() }
+    return denyDuringBegin ? .invalid : UIBackgroundTaskIdentifier(value: starts)
   }
-  func endBackgroundTask(_ id: UIBackgroundTaskIdentifier) { ends += 1 }
+  func endBackgroundTask(_ id: UIBackgroundTaskIdentifier) {
+    precondition(id != .invalid && endedIds.insert(id.value).inserted, "invalid or duplicate end")
+    ends += 1
+    let callback = onEnd; onEnd = nil; callback?()
+  }
 }
 ''' + QUEUE[assertion_start:assertion_end] + r'''
 @main enum AssertionChecks {
-  @MainActor static func main() async {
+  @MainActor static func main() {
     let first = DownloadRangeBackgroundAssertion()
-    precondition(UIApplication.shared.starts == 1)
+    let app = UIApplication.shared, firstExpiry = app.expiration!
+    precondition(app.starts == 1)
+    app.onEnd = firstExpiry
     first.finish(); first.finish()
-    precondition(UIApplication.shared.ends == 1)
+    precondition(app.ends == 1)
     let expired = DownloadRangeBackgroundAssertion()
-    UIApplication.shared.expiration?()
-    try? await Task.sleep(nanoseconds: 50_000_000)
-    precondition(UIApplication.shared.ends == 2)
-    expired.finish()
-    precondition(UIApplication.shared.ends == 2, "expiration and explicit completion release exactly once")
-    print("PASS: production main-actor refill assertion expiration and idempotent completion")
+    firstExpiry(); precondition(app.ends == 1, "stale expiry ended a different token")
+    let expiry = app.expiration!; expiry()
+    precondition(app.ends == 2, "refill expiry returned without surrendering the UIKit token")
+    expiry(); expired.finish(); precondition(app.ends == 2)
+    app.expireDuringBegin = true
+    for denied in [false, true] {
+      app.denyDuringBegin = denied
+      let before = app.ends, early = DownloadRangeBackgroundAssertion()
+      precondition(app.ends == before+(denied ? 0 : 1), "missed expiry while acquiring refill lease")
+      app.expiration?(); early.finish(); precondition(app.ends == before+(denied ? 0 : 1))
+    }
+    print("PASS: immediate, duplicate, stale and reentrant UIKit refill expiry")
   }
 }
 '''

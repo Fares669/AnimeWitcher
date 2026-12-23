@@ -3271,15 +3271,22 @@ enum DownloadNativeWaitingQueue {
 @MainActor
 private final class DownloadRangeBackgroundAssertion {
   private var identifier: UIBackgroundTaskIdentifier = .invalid
+  private var finishRequested = false
 
   init() {
-    identifier = UIApplication.shared.beginBackgroundTask(withName: "V2 range refill") { [weak self] in
-      DispatchQueue.main.async { self?.finish() }
+    let token = UIApplication.shared.beginBackgroundTask(withName: "V2 range refill") { [weak self] in
+      // UIKit invokes expiry on main. Release before returning, not on a later turn.
+      self?.finish()
     }
+    identifier = token
+    // If expiry arrived inside begin, this is the first point a token can be ended.
+    if finishRequested { finish(); return }
+    guard identifier != .invalid else { return }
     DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in self?.finish() }
   }
 
   func finish() {
+    finishRequested = true
     guard identifier != .invalid else { return }
     let previous = identifier
     identifier = .invalid
