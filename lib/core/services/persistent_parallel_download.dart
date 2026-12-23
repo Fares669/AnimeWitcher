@@ -54,6 +54,12 @@ class DownloadPublicationNotAcknowledged extends FileSystemException {
     : super('Native exclusive publication was not committed', path);
 }
 
+/// A numbered file or its byte geometry contradicts an existing, qualified
+/// native receipt. It is not a cache miss: size alone cannot restore credit.
+class NativeAssemblyRangeConflict implements Exception {
+  const NativeAssemblyRangeConflict();
+}
+
 class ParallelAssemblyFailure {
   const ParallelAssemblyFailure({
     required this.parentTaskId,
@@ -78,7 +84,24 @@ class ParallelAssemblyFailure {
 /// Floating-point progress remains
 /// presentation/history only and is never recovery byte authority.
 // V8 adds a random, episode-owned settled backing store and per-slot digests.
-const int kParallelManifestSchemaVersion = 8;
+// V9 prevents older coordinators from writing an actively native-owned store
+// or ignoring the digest of a not-yet-packed fallback extent.
+const int kParallelManifestSchemaVersion = 9;
+const int _settledManifestSchema = 8;
+
+bool _compatibleAssemblyHeader(Map<String, dynamic> snapshot, int schema) {
+  final id = snapshot['nativeAssemblyId'];
+  final cleanup = snapshot['incrementalCleanupId'];
+  bool valid(Object? token) => token is String && token.length == 32 &&
+      _settledDiscoveryStoreId.hasMatch(token);
+  if (cleanup != null && !valid(cleanup)) return false;
+  if (snapshot['nativeIncrementalAssembly'] == true) {
+    return schema == 9 && valid(id) && cleanup == null &&
+        (snapshot['settledStoreId'] == null || snapshot['settledStoreId'] == id) &&
+        snapshot['readyToPublish'] == null;
+  }
+  return schema != 9 || (valid(cleanup) && id == null);
+}
 
 // For wider manifests, encode directly into UTF-8 chunks instead of creating
 // an entire JSON String and then a second byte representation for the file.
@@ -264,7 +287,8 @@ _discoverParallelManifestCandidates(
           final schemaVersion =
               (snapshot['schemaVersion'] as num?)?.toInt() ?? 1;
           if (schemaVersion < 1 ||
-              schemaVersion > kParallelManifestSchemaVersion) {
+              schemaVersion > kParallelManifestSchemaVersion ||
+              !_compatibleAssemblyHeader(snapshot, schemaVersion)) {
             continue;
           }
           final generation = (snapshot['generation'] as num?)?.toInt() ?? 0;
@@ -644,6 +668,9 @@ class PersistentParallelDownload {
     this.onAssemblyFailure,
     this.progressiveSettledRangeAssembly = false,
     this.reclaimSettledRangeFiles = false,
+    this.beginIncrementalNativeAssembly,
+    this.commitNativeAssemblyRange,
+    this.sealIncrementalNativeAssembly,
     this.beginNativeAssembly,
     this.claimNativeAssembly,
     this.retireNativeAssembly,
@@ -705,6 +732,9 @@ class PersistentParallelDownload {
   // The iOS gateway owns this choice; other package transports are untouched.
   final bool progressiveSettledRangeAssembly;
   final bool reclaimSettledRangeFiles;
+  final Future<bool> Function(Map<String, Object> request)? beginIncrementalNativeAssembly;
+  final Future<String?> Function(Map<String, Object> request)? commitNativeAssemblyRange;
+  final Future<bool> Function(Map<String, Object> request)? sealIncrementalNativeAssembly;
   final Future<bool> Function(Map<String, Object> request)? beginNativeAssembly;
   /// iOS only. Native never mutates our journal, original ranges or final
   /// target. A claim transfers a sealed, private copy without replacing any
@@ -1009,6 +1039,7 @@ class PersistentParallelDownload {
           session.sourceReplacementEpoch != replacementEpoch) return null;
       session.sourceReplacementActive = true;
       try {
+        if (session.nativeIncremental && !await _sealIncrementalStore(session)) return null;
         await _discardProgressiveAssembly(session);
         // Before retaining any visible byte from the previous signed source,
         // prove that the refreshed URL serves the same resource. Validators are
@@ -1446,7 +1477,8 @@ class PersistentParallelDownload {
         final json = jsonDecode(raw) as Map<String, dynamic>;
         final schemaVersion = (json['schemaVersion'] as num?)?.toInt() ?? 1;
         if (schemaVersion < 1 ||
-            schemaVersion > kParallelManifestSchemaVersion) {
+            schemaVersion > kParallelManifestSchemaVersion ||
+            !_compatibleAssemblyHeader(json, schemaVersion)) {
           continue;
         }
         final parentTaskId = json['parentTaskId']?.toString().trim();
@@ -1527,8 +1559,15 @@ class PersistentParallelDownload {
         if (storeId != null &&
             (schemaVersion < 8 || storeId is! String || !_validStoreId(storeId))) continue;
         session.settledStoreId = storeId as String?;
+        final cleanupId = json['incrementalCleanupId'];
+        if (cleanupId != null && (cleanupId is! String || !_validStoreId(cleanupId))) continue;
+        session.incrementalCleanupId = cleanupId as String?;
         final nativeId = json['nativeAssemblyId'];
-        if (claimNativeAssembly != null && nativeId is String && _validStoreId(nativeId)) {
+        session.nativeIncremental = json['nativeIncrementalAssembly'] == true;
+        if (session.nativeIncremental && (cleanupId != null || nativeId is! String || !_validStoreId(nativeId) ||
+            (storeId != null && storeId != nativeId) || json['readyToPublish'] != null)) continue;
+        if ((session.nativeIncremental || claimNativeAssembly != null) &&
+            nativeId is String && _validStoreId(nativeId)) {
           session.nativeAssemblyId = nativeId;
         }
         if (parts.any((part) => part.settledDigest != null) && storeId == null) continue;
@@ -1766,15 +1805,19 @@ class PersistentParallelDownload {
         );
       }
       final session = _ParallelSession(task, await _manifest(task), parts);
-      if (count > 1 && reclaimSettledRangeFiles && beginNativeAssembly != null && claimNativeAssembly != null &&
-          retireNativeAssembly != null) {
+      final incremental = beginIncrementalNativeAssembly != null &&
+          commitNativeAssemblyRange != null && sealIncrementalNativeAssembly != null;
+      final begin = incremental ? beginIncrementalNativeAssembly : beginNativeAssembly;
+      if (count > 1 && reclaimSettledRangeFiles && begin != null &&
+          (incremental || claimNativeAssembly != null) && retireNativeAssembly != null) {
         final id = _randomStoreId();
         final dir = (await _partsDirectory(task)).path;
         try {
-          if (await beginNativeAssembly!({'id': id, 'parentTaskId': task.taskId,
+          if (await begin({'id': id, 'parentTaskId': task.taskId,
               'directory': dir, 'total': totalBytes})) {
             session.nativeAssemblyId = id;
             session.nativeStageEnrolled = true;
+            session.nativeIncremental = incremental;
           }
         } on Exception {
           // Old host, unsupported directory, or unknown storage capacity:
@@ -3118,6 +3161,9 @@ class PersistentParallelDownload {
     }
 
     if (canCommit != null && !canCommit()) return false;
+    if (session.nativeIncremental && verifiedFileState != null) {
+      part.incrementalSourceStamp = verifiedFileState;
+    }
     _markConnectionReady(session, part);
     _releaseConnection(part);
     _cancelSourceVerification(part);
@@ -4100,12 +4146,14 @@ class PersistentParallelDownload {
               await _pause(session);
               return;
             }
+            final acceptedStamp = session.nativeIncremental ? await file.stat() : null;
             if (!await _validateCompletedNativeRange(session, part, update)) {
               return;
             }
             _markConnectionReady(session, part);
             _releaseConnection(part);
             _cancelSourceVerification(part);
+            part.incrementalSourceStamp = acceptedStamp;
             part.complete = true;
             part.progress = 1;
             part.credibleProgress = 1;
@@ -4786,6 +4834,9 @@ class PersistentParallelDownload {
         await cancelParts(
           session.parts.map((part) => part.task.taskId).toList(),
         );
+        if (session.nativeIncremental && !await _sealIncrementalStore(session, stopOnly: true)) {
+          throw TimeoutException('Native range writer release is unconfirmed');
+        }
       } catch (error) {
         session.active = wasActive;
         session.pauseRequested = error is TimeoutException || wasPauseRequested;
@@ -4813,7 +4864,7 @@ class PersistentParallelDownload {
         final file = File(await part.task.filePath());
         if (await file.exists()) await file.delete();
       }
-      await _cleanupCheckpointDirectories(session);
+      await _cleanupCheckpointDirectories(session, confirmedCancel: true);
       final staging = File('${await task.filePath()}.assembling');
       if (await staging.exists()) await staging.delete();
       _sessions.remove(task.taskId);
@@ -4821,13 +4872,20 @@ class PersistentParallelDownload {
     _schedulePumpAll();
   }
 
-  Future<void> _cleanupCheckpointDirectories(_ParallelSession session) async {
+  Future<void> _cleanupCheckpointDirectories(_ParallelSession session, {bool confirmedCancel = false}) async {
     await _waitForSettledCopy(session);
     await _retireNativeStage(session);
     final store = await _settledStore(session);
-    if (session.settledOwned && store != null &&
+    final cleanupId = session.incrementalCleanupId ??
+        (confirmedCancel && session.nativeIncremental ? session.nativeAssemblyId : null);
+    // The native ledger, not the historical path, proves which inode belongs
+    // to the session. A same-named foreign replacement is never ours to unlink.
+    if (session.settledOwned && (cleanupId == null || cleanupId != session.settledStoreId) && store != null &&
         await FileSystemEntity.type(store.path, followLinks: false) == FileSystemEntityType.file) {
       await store.delete();
+    }
+    if (cleanupId != null) {
+      await _retireNativeStage(session, retiredId: cleanupId, confirmedCancel: confirmedCancel, confirmedCompletion: !confirmedCancel);
     }
     for (final file in <File>[
       session.manifest,
@@ -4917,9 +4975,14 @@ class PersistentParallelDownload {
     await session.manifest.parent.create(recursive: true);
     session.checkpointSequence++;
     final checkpoint = {
-      'schemaVersion': session.settledStoreId != null ? kParallelManifestSchemaVersion : 7,
+      'schemaVersion': session.nativeIncremental ||
+          (session.incrementalCleanupId != null &&
+           session.parts.any((p) => p.nativeFallbackDigest != null && p.settledDigest == null))
+          ? kParallelManifestSchemaVersion : session.settledStoreId != null ? _settledManifestSchema : 7,
       if (session.settledStoreId != null) 'settledStoreId': session.settledStoreId,
       if (session.nativeAssemblyId != null) 'nativeAssemblyId': session.nativeAssemblyId,
+      if (session.nativeIncremental) 'nativeIncrementalAssembly': true,
+      if (session.incrementalCleanupId != null) 'incrementalCleanupId': session.incrementalCleanupId,
       'parentTaskId': session.task.taskId,
       'parentTask': session.task.toJson(),
       'generation': session.generation,
@@ -5083,8 +5146,8 @@ class PersistentParallelDownload {
         await _pause(session);
         return false;
       }
-      if (markerType == FileSystemEntityType.notFound &&
-          !await _matchesCompletedRangeBytes(session, target)) {
+      if (!await _matchesFallbackDigests(session, target) || (markerType == FileSystemEntityType.notFound &&
+          !await _matchesCompletedRangeBytes(session, target))) {
         // Foreign same-size outputs have no ownership proof. Keep the durable
         // range files and park instead of accepting or overwriting the target.
         await _pause(session);
@@ -5092,6 +5155,10 @@ class PersistentParallelDownload {
       }
       // A valid marker with no source identifies a committed atomic rename.
       // Older marker-free files must match their completed Range files.
+      if (session.nativeIncremental && !await _sealIncrementalStore(session)) {
+        await _parkPublication(session);
+        return false;
+      }
       await _finishCompleteSession(session);
       return true;
     }
@@ -5284,6 +5351,10 @@ class PersistentParallelDownload {
     unawaited(_discardProgressiveAssembly(session));
     _markConnectionReady(session, sourcePart);
     _releaseConnection(sourcePart);
+    if (session.nativeIncremental && !await _sealIncrementalStore(session)) {
+      await _pause(session);
+      return true;
+    }
     if (!await _prepareReadyPublication(session, source)) return true;
     if (await FileSystemEntity.type(target.path, followLinks: false) !=
         FileSystemEntityType.notFound) {
@@ -5862,6 +5933,17 @@ class PersistentParallelDownload {
     return false;
   }
 
+  // Check the actual assembled extent (not just the earlier numbered input)
+  // if native handed a slot back to Dart with a constrained source digest.
+  Future<bool> _matchesFallbackDigests(_ParallelSession session, File file) async {
+    for (final part in session.parts) {
+      final expected = part.nativeFallbackDigest;
+      if (expected != null && !await verifySettledRange(
+          store: file, offset: part.from, length: part.size, digest: expected)) return false;
+    }
+    return true;
+  }
+
   Future<bool> _assemblyPreflight(_ParallelSession session) async {
     if (session.parts.length >= 8) {
       final ranges = <AssemblyRangeLength>[];
@@ -5902,8 +5984,8 @@ class PersistentParallelDownload {
     ).join();
   }
 
-  Future<void> _retireNativeStage(_ParallelSession session) async {
-    final id = session.nativeAssemblyId;
+  Future<void> _retireNativeStage(_ParallelSession session, {String? retiredId, bool confirmedCancel = false, bool confirmedCompletion = false}) async {
+    final id = retiredId ?? session.nativeAssemblyId;
     final retire = retireNativeAssembly;
     if (id == null || retire == null) return;
     try {
@@ -5912,6 +5994,8 @@ class PersistentParallelDownload {
         'parentTaskId': session.task.taskId,
         'directory': (await _partsDirectory(session.task)).path,
         'discardUnadoptedClaim': session.settledStoreId != id,
+        if (confirmedCancel) 'deleteOnConfirmedCancel': true,
+        if (confirmedCompletion) 'deleteOnConfirmedCompletion': true,
       });
     } on Exception {
       // Private cache only; never let a missing bridge prevent replacing
@@ -5919,7 +6003,162 @@ class PersistentParallelDownload {
     }
   }
 
-  /// New eligible sessions keep a single native stage across foreground and
+  // Until this positive, persisted handoff, Swift is the sole physical writer
+  // of .settled-$id.stage. A timeout is not permission to write or publish.
+  Future<bool> _sealIncrementalStore(_ParallelSession session, {
+    _DownloadPart? part, String? expected, bool stopOnly = false,
+  }) async {
+    if (!session.nativeIncremental) return true;
+    final id = session.nativeAssemblyId;
+    final seal = sealIncrementalNativeAssembly;
+    if (id == null || seal == null) return false;
+    try {
+      final dir = (await _partsDirectory(session.task)).path;
+      if (!await seal({'id': id, 'parentTaskId': session.task.taskId,
+          'directory': dir, 'total': session.size,
+          if (stopOnly) 'stopOnly': true,
+          if (!stopOnly) 'adopted': [
+            // Only a durably journaled receipt can attest a sibling. A bool
+            // seal may not discard an independently staged but unadopted slot.
+            for (final held in session.parts)
+              if (held.settledDigest != null && held.complete && !held.launched)
+                <String,Object>{'taskId': held.task.taskId, 'attemptGeneration': held.attemptGeneration,
+                  'from': held.from, 'to': held.to, 'digest': held.settledDigest!},
+          ],
+          if (part != null && expected != null) 'range': <String,Object>{
+            'taskId': part.task.taskId, 'attemptGeneration': part.attemptGeneration,
+            'from': part.from, 'to': part.to, 'sourceDigest': expected,
+          },
+      })) return false;
+      // Cancel's stop-only receipt proves quiescence, never store ownership.
+      // Keep the durable native writer fence if killed before cleanup. Only
+      // the identity-checking terminal native retire may delete its own inode.
+      if (stopOnly) return true;
+      // Remember the sealed provenance through publication/cancel so native
+      // can retire its own ledger (and only its own inode) after finalization.
+      session.incrementalCleanupId = id;
+      final previousStoreId = session.settledStoreId;
+      final previousStoreOwned = session.settledOwned;
+      if (part != null && expected != null && previousStoreId == null &&
+          await FileSystemEntity.type(p.join(dir, '.settled-$id.stage'), followLinks: false) == FileSystemEntityType.file) {
+        session.settledStoreId = id;
+        session.settledOwned = true;
+      }
+      final previousDigest = part?.nativeFallbackDigest;
+      if (part != null) part.nativeFallbackDigest = expected;
+      session.nativeIncremental = false;
+      session.nativeAssemblyId = null;
+      try {
+        await _persist(session);
+      } catch (_) {
+        // Even a lost manifest ACK can only replay the same idempotent seal.
+        session.nativeIncremental = true;
+        session.nativeAssemblyId = id;
+        session.incrementalCleanupId = null;
+        session.settledStoreId = previousStoreId;
+        session.settledOwned = previousStoreOwned;
+        if (part != null) part.nativeFallbackDigest = previousDigest;
+        rethrow;
+      }
+      return true;
+    } on Exception {
+      return false;
+    }
+  }
+
+  // While siblings are transferring, keep the full numbered sources and never
+  // stall network admission on a seal. At finalization a bounded local retry
+  // is enough to recover a missing ACK; true uncertainty must not publish.
+  Future<void> _waitForIncrementalSeal(_ParallelSession session) async {
+    if (!_canSettle(session)) return;
+    if (session.incrementalSealTimer != null) return;
+    final finalizing = session.parts.every((part) => part.complete);
+    final scope = (session.generation, finalizing);
+    if (finalizing && session.incrementalSealTried == scope) {
+      await _parkPublication(session);
+      return;
+    }
+    if (session.incrementalSealTried == scope) return;
+    session.incrementalSealTried = scope;
+    final generation = session.generation;
+    final epoch = session.sourceReplacementEpoch;
+    session.incrementalSealTimer = Timer(recoveryDelay, () {
+      session.incrementalSealTimer = null;
+      unawaited(session.serialize(() async {
+        if (!_canSettle(session) || generation != session.generation ||
+            epoch != session.sourceReplacementEpoch) return;
+        session.deferredNativeSlots.clear();
+        if (!session.settledInsufficientStorage) session.settledSuppressed = null;
+        if (session.parts.every((part) => part.complete)) {
+          await _assemble(session);
+        } else {
+          _scheduleSettledRange(session);
+        }
+      }));
+    });
+  }
+
+  Future<String> _copyIncrementalSlot(_ParallelSession session, _DownloadPart part,
+      File source, File store, String id) async {
+    final commit = commitNativeAssemblyRange;
+    if (commit == null || part.attemptGeneration <= 0 ||
+        part.sourceValidationRequired || part.sourceVerification != null) {
+      throw const FileSystemException('Native range receipt unavailable');
+    }
+    // A prior accepted response is not authority for a replaced numbered file.
+    final before = await source.stat();
+    final known = part.incrementalSourceStamp;
+    if (known != null && (before.type != FileSystemEntityType.file ||
+        before.size != known.size || before.modified != known.modified ||
+        before.changed != known.changed)) throw const NativeAssemblyRangeConflict();
+    String? sourceDigest;
+    if (known != null) {
+      sourceDigest = await _fileDigest(source);
+      final after = await source.stat();
+      if (after.type != before.type || after.size != before.size ||
+          after.modified != before.modified || after.changed != before.changed) {
+        throw const NativeAssemblyRangeConflict();
+      }
+    }
+    String? proof;
+    try {
+      proof = await commit({
+      'id': id, 'parentTaskId': session.task.taskId,
+      'directory': store.parent.path, 'total': session.size,
+      'range': <String,Object>{'taskId': part.task.taskId,
+        'attemptGeneration': part.attemptGeneration, 'from': part.from, 'to': part.to,
+        if (sourceDigest != null) 'sourceDigest': sourceDigest},
+      });
+    } on NativeAssemblyRangeConflict {
+      rethrow;
+    } on Exception {
+      // A lost ACK is recoverable if this Dart generation actually qualified
+      // the numbered file; otherwise a new source check is required.
+    }
+    if (proof == null || !_settledDiscoveryDigest.hasMatch(proof) || proof.length != 64) {
+      if (sourceDigest == null) throw const NativeAssemblyRangeConflict();
+      throw _IncrementalCacheMiss(sourceDigest);
+    }
+    if (sourceDigest != null && proof != sourceDigest) throw const NativeAssemblyRangeConflict();
+    if (!await verifySettledDuplicate(store: store, source: source,
+        offset: part.from, length: part.size, digest: proof)) {
+      // A sibling can grow the file during the comparison. Retry this precise
+      // proof against a frozen store instead of trusting or discarding bytes.
+      throw _IncrementalProofChanged(proof);
+    }
+    return proof;
+  }
+
+  void _startIncrementalSlot(_ParallelSession session, _DownloadPart part,
+      File source, File store, String id, int generation, int epoch) {
+    final copy = _copyIncrementalSlot(session, part, source, store, id);
+    session.settling = true;
+    session.settledCopy = copy;
+    unawaited(_finishSettledCopy(session, part, store, source, copy,
+        generation, epoch, nativeId: id));
+  }
+
+  /// Legacy v1 enrollment keeps a single native stage across foreground and
   /// background. Nothing in that disposable stage authorizes completion by
   /// itself. Partial-cache failure must never stall normal publication.
   Future<bool> _tryNativeStage(_ParallelSession session) async {
@@ -5957,6 +6196,12 @@ class PersistentParallelDownload {
       (part) => part.complete && !part.launched,
     );
     if (!allComplete) {
+      // Upgrading while an old whole-plan session is active must not retain
+      // numbered files until the last sibling. This v1 stage has never been
+      // adopted. The caller retires its disposable nonce and packs into a new,
+      // separate Dart store; a late v1 callback cannot write that random inode.
+      if (beginIncrementalNativeAssembly != null && commitNativeAssemblyRange != null &&
+          sealIncrementalNativeAssembly != null) return false;
       final free = await availableStorageBytes?.call(directory.path);
       // Conservative high-water bound: remaining source bytes plus remaining
       // stage bytes. Unknown capacity falls back to the old reclaiming path.
@@ -6069,19 +6314,19 @@ class PersistentParallelDownload {
     if (parts.isEmpty) return true;
     session.settledOwned = false;
     final store = await _settledStore(session);
-    final verified = store == null
+    final extents = [
+      for (final part in parts)
+        (offset: part.from, length: part.size, digest: part.settledDigest!),
+    ];
+    var verified = store == null
         ? List<bool>.filled(parts.length, false)
-        : await verifySettledRanges(
-            store: store,
-            ranges: [
-              for (final part in parts)
-                (
-                  offset: part.from,
-                  length: part.size,
-                  digest: part.settledDigest!,
-                ),
-            ],
-          );
+        : await verifySettledRanges(store: store, ranges: extents);
+    // A native sibling can legitimately grow/change the shared file during
+    // the isolated batch scan. Re-read once before calling a consumed slot
+    // missing; genuinely damaged bytes still fail closed.
+    if (store != null && session.nativeIncremental && verified.contains(false)) {
+      verified = await verifySettledRanges(store: store, ranges: extents);
+    }
     var lost = 0;
     for (var index = 0; index < parts.length; index++) {
       final part = parts[index];
@@ -6117,6 +6362,7 @@ class PersistentParallelDownload {
       !session.sourceReplacementActive;
 
   Future<File> _ensureSettledStore(_ParallelSession session) async {
+    if (session.nativeIncremental) throw StateError('Native still owns the range writer');
     final existing = await _settledStore(session);
     if (session.settledOwned &&
         existing != null &&
@@ -6144,13 +6390,17 @@ class PersistentParallelDownload {
     return store;
   }
 
+  bool _eligibleSettledSlot(_ParallelSession session, _DownloadPart part) =>
+      part.complete && !part.launched && part.settledDigest == null &&
+      (!session.nativeIncremental || !session.deferredNativeSlots.contains(part));
+
   void _scheduleSettledRange(_ParallelSession session) {
     if (!_canSettle(session) ||
         session.settling ||
         session.settledPending ||
         session.settledSuppressed == session.generation ||
         !session.parts.any(
-          (p) => p.complete && !p.launched && p.settledDigest == null,
+          (p) => _eligibleSettledSlot(session, p),
         ))
       return;
     session.settledPending = true;
@@ -6167,11 +6417,19 @@ class PersistentParallelDownload {
             epoch != session.sourceReplacementEpoch)
           return;
         final candidate = session.parts.where(
-          (part) =>
-              part.complete && !part.launched && part.settledDigest == null,
+          (part) => _eligibleSettledSlot(session, part),
         );
         if (candidate.isEmpty) return;
         final part = candidate.first;
+        if (session.nativeIncremental) {
+          final id = session.nativeAssemblyId!;
+          final source = File(await part.task.filePath());
+          final store = File(p.join((await _partsDirectory(session.task)).path, '.settled-$id.stage'));
+          if (!_canSettle(session) || generation != session.generation ||
+              epoch != session.sourceReplacementEpoch) return;
+          _startIncrementalSlot(session, part, source, store, id, generation, epoch);
+          return;
+        }
         if (session.nativeAssemblyId != null && session.settledStoreId == null) {
           try {
             if (await _tryNativeStage(session)) return;
@@ -6299,6 +6557,41 @@ class PersistentParallelDownload {
     return true;
   }
 
+  // Native inventory can still list a completed child for a short time and
+  // a committed sibling may grow the same sparse stage during verification.
+  // Debounce these duplicate checks; never ask the network or block siblings.
+  void _scheduleIncrementalReclaim(_ParallelSession session, _DownloadPart part) {
+    if (!session.nativeIncremental || !_canSettle(session) ||
+        (session.reclaimAttempts[part] ?? 0) >= 3) return;
+    session.pendingReclaims.add(part);
+    if (session.reclaimTimer != null) return;
+    final generation = session.generation;
+    final epoch = session.sourceReplacementEpoch;
+    final delay = recoveryDelay < const Duration(milliseconds: 25)
+        ? const Duration(milliseconds: 25) : recoveryDelay;
+    session.reclaimTimer = Timer(delay, () {
+      session.reclaimTimer = null;
+      unawaited(session.serialize(() async {
+        if (!_canSettle(session) || generation != session.generation ||
+            epoch != session.sourceReplacementEpoch || !session.nativeIncremental) return;
+        final store = await _settledStore(session);
+        if (store == null) return;
+        final pending = session.pendingReclaims.toList();
+        session.pendingReclaims.clear();
+        for (final held in pending) {
+          if (!_canSettle(session)) break;
+          session.reclaimAttempts[held] = (session.reclaimAttempts[held] ?? 0) + 1;
+          final source = File(await held.task.filePath());
+          try {
+            await _retireSettledDuplicate(session, held, source, store);
+            if (!await source.exists()) continue;
+          } on Exception { /* A durable duplicate may safely remain. */ }
+          _scheduleIncrementalReclaim(session, held);
+        }
+      }));
+    });
+  }
+
   Future<void> _retireSettledDuplicate(
     _ParallelSession session,
     _DownloadPart part,
@@ -6339,7 +6632,8 @@ class PersistentParallelDownload {
           length: part.size,
           digest: digest,
         ) ||
-        !canReclaim())
+        !canReclaim() ||
+        (session.nativeIncremental && ((await lookup()).contains(part.task.taskId) || !canReclaim())))
       return;
     await source.delete();
     _recordDiagnostic('assembly.rangeReclaimed', {
@@ -6356,14 +6650,17 @@ class PersistentParallelDownload {
     File source,
     Future<String> copy,
     int generation,
-    int epoch,
-  ) async {
+    int epoch, {
+    String? nativeId,
+  }) async {
+    Object? copyError;
     String? digest;
     var storageFailure = false;
     try {
       digest = await copy;
     } catch (error) {
-      // The untouched numbered file is still authoritative.
+      copyError = error;
+      // The unchanged numbered source remains available to verify.
       storageFailure = error is FileSystemException && _isInsufficientStorageError(error);
     }
     final proof = digest;
@@ -6376,12 +6673,65 @@ class PersistentParallelDownload {
         _scheduleSettledRange(session);
         return;
       }
+      if (nativeId != null && !session.nativeIncremental) return;
+      if ((nativeId != null && proof == null) || (nativeId == null && proof != null &&
+          part.nativeFallbackDigest != null && part.nativeFallbackDigest != proof)) {
+        final changed = nativeId == null ? const NativeAssemblyRangeConflict() : copyError;
+        bool current() => _canSettle(session) && session.generation == generation &&
+            session.sourceReplacementEpoch == epoch;
+        final expected = switch (changed) {
+          _IncrementalCacheMiss() => changed.digest,
+          _IncrementalProofChanged() => changed.digest,
+          _ => null,
+        };
+        if (expected != null) {
+          // A lost conflict reply is NOT a cache miss. An affirmative seal must
+          // independently bind the same attempt, source identity and digest.
+          if (!await _sealIncrementalStore(session, part: part, expected: expected)) {
+            if (current()) {
+              session.deferredNativeSlots.add(part);
+              if (session.parts.any((p) => _eligibleSettledSlot(session, p))) {
+                _scheduleSettledRange(session);
+              } else {
+                await _waitForIncrementalSeal(session);
+              }
+            }
+            return;
+          }
+          if (current()) _scheduleSettledRange(session);
+          return;
+        }
+        // No independently bound fallback evidence: revoke this attempt. A
+        // later explicit Resume must verify the source, not infer from length.
+        if (!current()) return;
+        part.complete = false;
+        part.progress = 0;
+        part.credibleProgress = 0;
+        part.incrementalSourceStamp = null;
+        part.nativeFallbackDigest = null;
+        session.setDurableBytes(part, 0);
+        _invalidatePartAttempt(session, part);
+        await saveRecord(TaskRecord(part.task, TaskStatus.paused, 0, part.size));
+        await _persist(session);
+        // Once this attempt's local credit is revoked, a later manual Resume
+        // must independently verify the numbered source. Do not retain a
+        // native ledger that will only reject the newer qualified attempt.
+        if (current() && session.nativeIncremental) {
+          await _sealIncrementalStore(session);
+        }
+        if (current()) await _pause(session);
+        return;
+      }
       if (proof == null) {
         session.settledInsufficientStorage = storageFailure;
         session.settledSuppressed = generation;
       } else if (part.complete &&
           !part.launched &&
           part.settledDigest == null) {
+        if (nativeId != null) {
+          session.settledStoreId = nativeId;
+          session.settledOwned = true;
+        }
         part.settledDigest = proof;
         try {
           await _persist(session);
@@ -6395,13 +6745,20 @@ class PersistentParallelDownload {
           session.settledInsufficientStorage =
               error is FileSystemException && _isInsufficientStorageError(error);
           part.settledDigest = null;
+          // Even when the manifest ACK fails, the known slot proof must
+          // constrain the bytes if the final fallback reads numbered sources.
+          if (nativeId != null) part.nativeFallbackDigest = proof;
           session.settledSuppressed = generation;
         }
         if (part.settledDigest != null) {
+          if (nativeId != null) session.deferredNativeSlots.clear();
           try {
             await _retireSettledDuplicate(session, part, source, store);
           } on Exception {
             // Recoverable duplicate; final publication can clean it up.
+          }
+          if (nativeId != null && await source.exists()) {
+            _scheduleIncrementalReclaim(session, part);
           }
         }
       }
@@ -6803,11 +7160,24 @@ class PersistentParallelDownload {
     if (reclaimSettledRangeFiles || session.settledStoreId != null) {
       if (session.settling || session.settledPending) return;
       if (session.parts.every((part) => part.settledDigest != null)) {
+        if (session.nativeIncremental && !await _sealIncrementalStore(session)) {
+          await _waitForIncrementalSeal(session);
+          return;
+        }
+        if (!_canSettle(session)) return;
         await _publishSettled(session, target);
         return;
       }
       if (session.settledSuppressed != session.generation && _canSettle(session)) {
-        _scheduleSettledRange(session);
+        if (session.nativeIncremental && !session.parts.any((p) => _eligibleSettledSlot(session, p))) {
+          await _waitForIncrementalSeal(session);
+        } else {
+          _scheduleSettledRange(session);
+        }
+        return;
+      }
+      if (session.nativeIncremental && !await _sealIncrementalStore(session)) {
+        await _waitForIncrementalSeal(session);
         return;
       }
       // A mixed checkpoint cannot use the numbered-only assembly fallback.
@@ -6832,6 +7202,10 @@ class PersistentParallelDownload {
     final overlapBytes = await _sealProgressiveAssembly(session, staging);
     if (overlapBytes != null) {
       if (!_disposed && !session.deleted && !session.pauseRequested) {
+        if (!await _matchesFallbackDigests(session, staging)) {
+          await _pause(session);
+          return;
+        }
         await _announceAssembly(session);
         if (!await _promoteCompletedFile(
           session, staging, target, observePauseFence: true,
@@ -7015,7 +7389,8 @@ class PersistentParallelDownload {
       } catch (_) {}
     }
     if (session.deleted) return;
-    if (!await assemblyPartMatchesLength(staging, session.size)) {
+    if (!await assemblyPartMatchesLength(staging, session.size) ||
+        !await _matchesFallbackDigests(session, staging)) {
       await _pause(session);
       return;
     }
@@ -7028,6 +7403,16 @@ class PersistentParallelDownload {
       'durationMs': assemblyWatch.elapsedMilliseconds,
     });
   }
+}
+
+class _IncrementalCacheMiss implements Exception {
+  const _IncrementalCacheMiss(this.digest);
+  final String digest;
+}
+
+class _IncrementalProofChanged implements Exception {
+  const _IncrementalProofChanged(this.digest);
+  final String digest;
 }
 
 class _PartSourceVerification {
@@ -7099,6 +7484,14 @@ class _ParallelSession {
   String? nativeAssemblyId;
   bool nativeStageRejected = false;
   bool nativeStageEnrolled = false;
+  bool nativeIncremental = false;
+  String? incrementalCleanupId;
+  (int, bool)? incrementalSealTried;
+  Timer? incrementalSealTimer;
+  Timer? reclaimTimer;
+  final deferredNativeSlots = <_DownloadPart>{};
+  final pendingReclaims = <_DownloadPart>{};
+  final reclaimAttempts = <_DownloadPart,int>{};
   bool settledOwned = false;
   bool waitingForSettledOwners = false;
   bool settledAncestorsSynced = false;
@@ -7191,6 +7584,13 @@ class _ParallelSession {
   }
 
   void cancelCoordinatorRecovery() {
+    reclaimTimer?.cancel();
+    reclaimTimer = null;
+    pendingReclaims.clear();
+    deferredNativeSlots.clear();
+    reclaimAttempts.clear();
+    incrementalSealTimer?.cancel();
+    incrementalSealTimer = null;
     coordinatorRecoveryTimer?.cancel();
     coordinatorRecoveryTimer = null;
     finalSettleTimer?.cancel();
@@ -7265,6 +7665,7 @@ class _DownloadPart {
     double? credibleProgress,
     int? durableBytes,
     this.needsCredibleProgressRepair = false,
+    this.nativeFallbackDigest,
     this.recoveryAttempts = 0,
     this.retryNotBefore,
     this.pendingRetryMetadataGeneration,
@@ -7332,6 +7733,8 @@ class _DownloadPart {
   double tailWatchProgress = -1;
   bool tailRecoveryAttempted = false;
   bool needsCredibleProgressRepair;
+  FileStat? incrementalSourceStamp;
+  String? nativeFallbackDigest;
   int lastNativeBridgeBytes = -1;
   DateTime? lastNativeBridgeAt;
   DateTime? lastProgressAdvanceAt;
@@ -7348,6 +7751,12 @@ class _DownloadPart {
         (!complete || digest is! String || digest.length != 64 ||
          !RegExp(r'^[a-f0-9]{64}$').hasMatch(digest))) {
       throw const FormatException('Invalid settled range proof');
+    }
+    final fallbackDigest = json['nativeFallbackDigest'];
+    if (fallbackDigest != null && (fallbackDigest is! String || fallbackDigest.length != 64 ||
+        !_settledDiscoveryDigest.hasMatch(fallbackDigest) ||
+        (digest != null && digest != fallbackDigest))) {
+      throw const FormatException('Invalid native fallback proof');
     }
     final rawProgress = (json['progress'] as num).toDouble();
     final savedCredible = json['credibleProgress'];
@@ -7385,6 +7794,7 @@ class _DownloadPart {
       durableBytes: complete
           ? (json['to'] as int) - (json['from'] as int) + 1
           : (hasSavedDurableBytes ? savedDurableBytes.toInt() : 0),
+      nativeFallbackDigest: fallbackDigest as String?,
       needsCredibleProgressRepair:
           legacyTailSentinel || (!complete && !hasSavedDurableBytes),
     );
@@ -7401,6 +7811,7 @@ class _DownloadPart {
     if (settledDigest != null) 'settledDigest': settledDigest,
     'attemptGeneration': attemptGeneration,
     'sourceValidationRequired': sourceValidationRequired,
+    if (nativeFallbackDigest != null) 'nativeFallbackDigest': nativeFallbackDigest,
     'recoveryAttempts': recoveryAttempts,
     if (pendingRetryMetadataGeneration != null)
       'pendingRetryMetadataGeneration': pendingRetryMetadataGeneration,

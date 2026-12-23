@@ -67,7 +67,21 @@ def main():
             str(ROOT / "ios/Runner/DownloadNativeAssemblyCoordinator.swift"),
             str(ROOT / "test/native/download_native_assembly_coordinator_test.swift"), "-o", str(coordinator),
         ], check=True, timeout=120)
-        for mode, directory in (("parallel-plans", "parallel-plans"), ("capacity", "capacity"), ("tail", "resume"), ("finish", "resume"), ("attempt", "attempt"), ("conflict", "conflict"), ("tamper", "tamper"), ("interleaved-damage", "interleaved-damage")):
+        incremental = scratch / "incremental-assembly-checks"
+        subprocess.run(["swiftc", "-parse-as-library", str(ROOT / "ios/Runner/DownloadNativeAssemblyIO.swift"),
+                        str(ROOT / "ios/Runner/DownloadNativeAssemblyCoordinator.swift"),
+                        str(ROOT / "test/native/download_incremental_native_assembly_test.swift"), "-o", str(incremental)],
+                       check=True, timeout=120)
+        for mode, directory, expected in (("before-ack", "incremental-restart", 86),
+                                          ("after-ack", "incremental-restart", 0), ("dart-before-ack", "incremental-dart-restart", 86), ("dart-after-ack", "incremental-dart-restart", 0), ("tamper", "incremental-tamper", 0),
+                                          ("conflict", "incremental-conflict", 0), ("foreign", "incremental-foreign", 0), ("private", "incremental-private", 0), ("adoption", "incremental-adoption", 0), ("pending-adoption", "incremental-pending", 0), ("empty-fallback", "incremental-empty", 0)):
+            path = scratch / directory
+            path.mkdir(exist_ok=True)
+            result = subprocess.run([str(incremental), mode, str(path)], timeout=30)
+            if result.returncode != expected:
+                raise AssertionError(f"{mode}: expected {expected}, got {result.returncode}")
+
+        for mode, directory in (("staggered-v2-before-claim", "staggered-v2-before-claim"), ("parallel-plans", "parallel-plans"), ("capacity", "capacity"), ("tail", "resume"), ("finish", "resume"), ("attempt", "attempt"), ("conflict", "conflict"), ("tamper", "tamper"), ("interleaved-damage", "interleaved-damage")):
             path = scratch / directory
             path.mkdir(exist_ok=True)
             subprocess.run([str(coordinator), mode, str(path)], check=True, timeout=30)

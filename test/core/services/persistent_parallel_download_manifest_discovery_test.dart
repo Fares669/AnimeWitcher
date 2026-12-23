@@ -267,8 +267,16 @@ void main() {
     Future<ParallelManifestRecoveryEvidence> discover() async =>
         (await discoverParallelManifestRecoveryEvidence([root])).single;
     final verified = await discover();
-    expect(verified.schemaVersion, kParallelManifestSchemaVersion);
+    expect(verified.schemaVersion, 8);
     expect(verified.durableBytes, length);
+
+    snapshot['schemaVersion'] = 9;
+    snapshot['nativeAssemblyId'] = storeId;
+    snapshot['nativeIncrementalAssembly'] = true;
+    await manifest.writeAsString(jsonEncode(snapshot), flush: true);
+    final nativeOwned = await discover();
+    expect(nativeOwned.schemaVersion, kParallelManifestSchemaVersion);
+    expect(nativeOwned.durableBytes, length);
 
     bytes[offset] ^= 0xff;
     await store.writeAsBytes(bytes, flush: true);
@@ -289,6 +297,13 @@ void main() {
     }
 
     snapshot['settledStoreId'] = '../../foreign';
+    await manifest.writeAsString(jsonEncode(snapshot), flush: true);
+    expect(await discoverParallelManifestRecoveryEvidence([root]), isEmpty);
+    // Old v8 has no native owner header: the job is discoverable, but no
+    // packed bytes can be credited from an untrusted store identifier.
+    snapshot['schemaVersion'] = 8;
+    snapshot.remove('nativeAssemblyId');
+    snapshot.remove('nativeIncrementalAssembly');
     await manifest.writeAsString(jsonEncode(snapshot), flush: true);
     expect((await discover()).durableBytes, 0);
   });

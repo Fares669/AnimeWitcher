@@ -1429,6 +1429,9 @@ final class PackageBackgroundDownloaderGateway
     final coordinator = PersistentParallelDownload(
       progressiveSettledRangeAssembly: _isIOS(),
       reclaimSettledRangeFiles: _isIOS(),
+      beginIncrementalNativeAssembly: _isIOS() ? _beginIncrementalNativeAssembly : null,
+      commitNativeAssemblyRange: _isIOS() ? _commitNativeAssemblyRange : null,
+      sealIncrementalNativeAssembly: _isIOS() ? _sealIncrementalNativeAssembly : null,
       beginNativeAssembly: _isIOS() ? _beginNativeAssembly : null,
       claimNativeAssembly: _isIOS() ? _claimNativeAssembly : null,
       retireNativeAssembly: _isIOS() ? _retireNativeAssembly : null,
@@ -1594,10 +1597,16 @@ final class PackageBackgroundDownloaderGateway
     'com.animewitcher.app/download_continued_processing',
   );
 
-  static Future<bool> _beginNativeAssembly(Map<String, Object> request) async {
+  static Future<bool> _beginIncrementalNativeAssembly(Map<String, Object> request) =>
+      _beginAssembly('beginIncrementalNativeAssembly', request);
+
+  static Future<bool> _beginNativeAssembly(Map<String, Object> request) =>
+      _beginAssembly('beginNativeAssembly', request);
+
+  static Future<bool> _beginAssembly(String method, Map<String, Object> request) async {
     try {
       return await _assemblyChannel
-              .invokeMethod<bool>('beginNativeAssembly', request)
+              .invokeMethod<bool>(method, request)
               .timeout(_nativeControlAckTimeoutV2) ==
           true;
     } on TimeoutException {
@@ -1610,6 +1619,21 @@ final class PackageBackgroundDownloaderGateway
       return false;
     }
   }
+
+  static Future<String?> _commitNativeAssemblyRange(Map<String, Object> request) async {
+    final reply = await _assemblyChannel
+        .invokeMethod<Object?>('commitNativeAssemblyRange', request)
+        .timeout(_nativeControlAckTimeoutV2);
+    if (reply is! Map || reply['id'] != request['id']) return null;
+    if (reply['conflict'] == true) throw const NativeAssemblyRangeConflict();
+    final digest = reply['digest'];
+    return digest is String && digest.length == 64 &&
+        RegExp(r'^[a-f0-9]{64}$').hasMatch(digest) ? digest : null;
+  }
+
+  static Future<bool> _sealIncrementalNativeAssembly(Map<String, Object> request) async =>
+      await _assemblyChannel.invokeMethod<bool>('sealIncrementalNativeAssembly', request)
+          .timeout(_nativeControlAckTimeoutV2) == true;
 
   static Future<List<String>?> _claimNativeAssembly(
     Map<String, Object> request,

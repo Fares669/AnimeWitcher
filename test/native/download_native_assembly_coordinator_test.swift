@@ -110,7 +110,9 @@ private enum CoordinatorChecks {
       print("PASS: low headroom rejected without allocating disk or touching numbered input")
       return
     }
-    if mode != "finish" {
+    if mode == "staggered-v2-before-claim" {
+      try require(Coordinator.beginIncremental(enrollment), "durable incremental plan enrollment")
+    } else if mode != "finish" {
       try require(Coordinator.begin(enrollment), "durable plan enrollment")
     }
     func candidate(_ i: Int, gen: Int = 1) throws -> Candidate {
@@ -128,6 +130,18 @@ private enum CoordinatorChecks {
       try require(try Data(contentsOf: inputs[0]) == prefix && Data(contentsOf: inputs[1]) == suffix, "no numbered file deleted")
     }
     switch mode {
+    case "staggered-v2-before-claim":
+      // A genuine callback for just the tail has arrived. No Dart commit/claim,
+      // no prefix callback and no final publication can have written these bytes.
+      try suffix.write(to: inputs[1]); try require(Coordinator.enqueue(try candidate(1)), "enqueue tail only")
+      try require(drain(), "background drain must not wait for missing prefix")
+      let partial = try Data(contentsOf: sealed)
+      try require(partial == Data(repeating: 0, count: 3) + suffix, "tail already at the correct offset")
+      try require(!fm.fileExists(atPath: inputs[0].path), "prefix not delivered yet")
+      try require(!fm.fileExists(atPath: native.path), "no competing v1 byte store")
+      try require(try Data(contentsOf: inputs[1]) == suffix, "Swift alone never retires the source before Dart checkpoints")
+      try require(!fm.fileExists(atPath: dir.deletingPathExtension().path), "no early final media")
+      print("PASS: v2 native callback drained an out-of-order range before any Dart call; original remains intact")
     case "tail":
       try suffix.write(to: inputs[1]); try require(Coordinator.enqueue(try candidate(1)), "enqueue out-of-order callback")
       _ = Coordinator.drain(directory: dir, id: id, continueIf: { false })

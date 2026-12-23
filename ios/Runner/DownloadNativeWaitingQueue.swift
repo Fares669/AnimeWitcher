@@ -3406,7 +3406,7 @@ private enum DownloadUrlSessionHook {
       let identity = observation.rangeIdentity(DownloadNativeWaitingQueue.rangeIdentity(for: downloadTask))
       let receipt = firstFinish ? DownloadNativeWaitingQueue.assemblyReceipt(session: session, task: downloadTask,
         location: location, identity: identity) : nil
-      let endReceipt = receipt.map { DownloadNativeAssemblyRuntime.trackReceipt($0.id) }
+      let endReceipt = receipt.map { DownloadNativeAssemblyRuntime.trackReceipt($0.id, taskId: $0.identity.taskId) }
       DownloadNativeDiagnosticLog.record("file.received.beforePlugin", task: downloadTask)
       // Validated versions check HTTP and move the temporary file synchronously.
       // Only plugin-supported status/progress observers publish that outcome.

@@ -43,6 +43,7 @@ void nativeAssemblyQueueCases() {
     debugDefaultTargetPlatformOverride = null;
     await appRoot.delete(recursive: true);
   });
+  _registerForegroundRangeCase(() => appRoot);
   for (final (claim, publication) in [
     ('complete', 'ok'),
     ('partial', 'ok'),
@@ -117,6 +118,7 @@ void nativeAssemblyQueueCases() {
       final messenger =
           TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
       final lostReply = Completer<Object?>();
+      final allowV1Claim = Completer<void>();
       var claims = 0, promotions = 0;
       bool? firstSettledAtNextAdmission;
       final enrolled = <String, String>{};
@@ -128,6 +130,7 @@ void nativeAssemblyQueueCases() {
             ? payload
             : const <Object?, Object?>{};
         switch (call.method) {
+          case 'beginIncrementalNativeAssembly':
           case 'beginNativeAssembly':
             enrolled[args['parentTaskId'] as String] = args['id'] as String;
             if (args['parentTaskId'] == nextParent) {
@@ -146,6 +149,7 @@ void nativeAssemblyQueueCases() {
               reason: 'second episode must not steal the slot during handoff',
             );
             claims++;
+            await allowV1Claim.future;
             if (claim == 'partial') return null;
             if (claim == 'timeout') return lostReply.future;
             final stage = File(
@@ -202,6 +206,7 @@ void nativeAssemblyQueueCases() {
         }
       });
       addTearDown(() async {
+        if (!allowV1Claim.isCompleted) allowV1Claim.complete();
         if (!lostReply.isCompleted) lostReply.complete(null);
         try {
           await manager.cancel(second.logicalId);
@@ -220,13 +225,31 @@ void nativeAssemblyQueueCases() {
       });
       addTearDown(watch.cancel);
       await manager.initialize();
-      await manager.start(first);
+      // A closed v1 plan can still claim its previous native stage, including
+      // after upgrading. A partly downloaded old plan is intentionally migrated.
+      if (claim != 'pause') {
+        await _seedV1RangeEnrollment(
+          first,
+          parent,
+          'http://${server.address.address}:${server.port}/episode',
+          bytes,
+        );
+      }
+      final starting = manager.start(first);
+      if (claim == 'pause') {
+        await starting;
+      } else {
+        await until(
+          () => claims > 0,
+          'complete previous-version plan reached v1 handoff',
+        );
+      }
       final queued = await manager.start(second);
       expect(queued.status, DownloadTransportStatus.queued);
       expect((await store.get(second.logicalId))?.awaitingAdmission, isTrue);
       expect(admitted(nextParent), isEmpty);
-      await until(() => admitted(parent).isNotEmpty, 'first native range');
       if (claim == 'pause') {
+        await until(() => admitted(parent).isNotEmpty, 'first native range');
         await manager.pause(first.logicalId);
         await until(
           () => admitted(nextParent).isNotEmpty,
@@ -246,37 +269,8 @@ void nativeAssemblyQueueCases() {
         expect(firstSettledAtNextAdmission, isTrue);
         return;
       }
-      // A host may initially admit only one range. Deliver each genuine package
-      // callback as it comes; do not make admission wait for test-side traffic.
-      final settledIds = <String>{};
-      for (var index = 0; index < 2; index++) {
-        await until(
-          () => admitted(parent).any((t) => !settledIds.contains(t.taskId)),
-          'next distinct range',
-        );
-        final task = admitted(
-          parent,
-        ).lastWhere((t) => !settledIds.contains(t.taskId)) as DownloadTask;
-        settledIds.add(task.taskId);
-        pkg.updatesController.add(TaskStatusUpdate(task, TaskStatus.running));
-        final bounds = RegExp(r'^bytes=(\d+)-(\d+)$')
-            .firstMatch(task.headers['Range']!)!;
-        final from = int.parse(bounds[1]!), to = int.parse(bounds[2]!);
-        final numbered = File(await task.filePath());
-        await numbered.parent.create(recursive: true);
-        await numbered.writeAsBytes(bytes.sublist(from, to + 1), flush: true);
-        pkg.native.remove(task.taskId);
-        pkg.updatesController.add(
-          TaskStatusUpdate(task, TaskStatus.complete).copyWith(
-            responseStatusCode: 206,
-            responseHeaders: {
-              'content-range': 'bytes $from-$to/${bytes.length}',
-              'etag': '"same-resource"',
-            },
-          ),
-        );
-      }
-      await until(() => claims > 0, 'first native claim');
+      allowV1Claim.complete();
+      await starting;
       // Exercise the real package-gateway deadline, not a Flutter test fake of
       // TimeoutException; later acknowledgement cannot enqueue either row twice.
       final deadline = DateTime.now().add(const Duration(seconds: 12));
@@ -302,8 +296,8 @@ void nativeAssemblyQueueCases() {
       expect(await firstTarget.readAsBytes(), bytes);
       expect(
         admitted(parent).map((t) => t.taskId),
-        hasLength(2),
-        reason: 'no network replay during local finalization',
+        isEmpty,
+        reason: 'already complete legacy ranges must not be re-downloaded',
       );
       expect(
         admitted(nextParent).map((t) => t.taskId).toSet().length,

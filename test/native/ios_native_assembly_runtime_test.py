@@ -67,7 +67,16 @@ enum DownloadNativeAssemblyCoordinator {
  static func claim(_ args: [String:Any], continueIf: () -> Bool) -> [String:Any]? {
    claimStarted.signal(); _ = claimRelease.wait(timeout: .now()+3); return continueIf() ? ["ok":true] : nil
  }
- static func retire(_ args: [String:Any]) {}
+ static var retireCalls = 0, freezeAllowed = true
+ static let commitEntered = DispatchSemaphore(value: 0), commitRelease = DispatchSemaphore(value: 0)
+ static let admitted = DispatchSemaphore(value: 0)
+ static func beginIncremental(_ args: [String:Any]) -> Bool { admitted.signal(); return true }
+ static func commitRange(_ args: [String:Any], continueIf: () -> Bool) -> [String:Any]? {
+   commitEntered.signal(); _ = commitRelease.wait(timeout: .now()+3)
+   guard continueIf(), let id = args["id"] as? String else { return nil }; return ["id":id,"digest":"proof"]
+ }
+ static func sealIncremental(_ args: [String:Any], continueIf: () -> Bool) -> Bool { freezeAllowed && continueIf() }
+ static func retire(_ args: [String:Any]) { retireCalls += 1 }
  static func begin(_ args: [String:Any]) -> Bool { true }
 }
 '''
@@ -123,6 +132,43 @@ TEST = '''
    DownloadNativeAssemblyCoordinator.claimRelease.signal(); until { claimReturned }; precondition(claimWasNil)
    var reenrolled: Bool?; DownloadNativeAssemblyRuntime.method("beginNativeAssembly",args:args) { reenrolled = $0 as? Bool }
    until { reenrolled != nil }; precondition(reenrolled == false)
+   // v2 uses its authenticated range's callback-admission barrier, never a
+   // whole-episode barrier. A slow sibling remains live throughout this call.
+   let v2 = String(repeating:"d",count:32), parent="aw_v2_fixture", child=parent+".part.0"
+   let v2args: [String:Any] = ["id":v2,"parentTaskId":parent,"directory":dir.path,"total":6,
+       "range":["taskId":child,"from":0,"to":2,"attemptGeneration":1]]
+   func call(_ method: String, _ args: [String:Any]) -> Any? {
+     var done=false, answer:Any?; DownloadNativeAssemblyRuntime.method(method, args:args) { answer=$0; done=true }; until { done }; return answer
+   }
+   precondition(call("beginIncrementalNativeAssembly",v2args) as? Bool == true)
+   precondition(DownloadNativeAssemblyCoordinator.admitted.wait(timeout:.now()) == .success)
+   let releaseSibling = DownloadNativeAssemblyRuntime.trackReceipt(v2, taskId:parent+".part.1")
+   let releaseChild = DownloadNativeAssemblyRuntime.trackReceipt(v2, taskId:child)
+   var receiptDone=false, digest:String?
+   DownloadNativeAssemblyRuntime.method("commitNativeAssemblyRange",args:v2args) { answer in
+     digest = (answer as? [String:Any])?["digest"] as? String; receiptDone=true
+   }
+   until { DownloadNativeAssemblyCoordinator.aboutToWait.wait(timeout:.now()) == .success }
+   precondition(DownloadNativeAssemblyCoordinator.commitEntered.wait(timeout:.now()) == .timedOut)
+   releaseChild(); releaseChild()
+   until { DownloadNativeAssemblyCoordinator.commitEntered.wait(timeout:.now()) == .success }
+   DownloadNativeAssemblyCoordinator.commitRelease.signal(); until { receiptDone }; precondition(digest == "proof")
+   // Failed freeze is NOT evidence to switch writers or discard the plan.
+   DownloadNativeAssemblyCoordinator.freezeAllowed=false
+   precondition(call("sealIncrementalNativeAssembly",v2args) as? Bool == false)
+   DownloadNativeAssemblyCoordinator.freezeAllowed=true
+   let beforeRetire=DownloadNativeAssemblyCoordinator.retireCalls
+   var staleReturned=false, stale:Any?
+   DownloadNativeAssemblyRuntime.method("commitNativeAssemblyRange",args:v2args) { stale=$0; staleReturned=true }
+   until { DownloadNativeAssemblyCoordinator.commitEntered.wait(timeout:.now()) == .success }
+   precondition(call("sealIncrementalNativeAssembly",v2args) as? Bool == true)
+   DownloadNativeAssemblyCoordinator.commitRelease.signal(); until { staleReturned }; precondition(stale == nil)
+   precondition(call("commitNativeAssemblyRange",v2args) == nil)
+   precondition(call("beginIncrementalNativeAssembly",v2args) as? Bool == false)
+   precondition(call("sealIncrementalNativeAssembly",v2args) as? Bool == true) // lost ACK retry
+   precondition(call("unknownAssemblyName",v2args) == nil)
+   precondition(DownloadNativeAssemblyCoordinator.retireCalls == beforeRetire) // seal is never cleanup
+   releaseSibling()
    // Actual finish-events integration forwards the original immediately, but
    // its ten-second UIKit assertion spans durable admission AND slot refill.
    for expireEarly in [false, true] {
@@ -136,7 +182,7 @@ TEST = '''
      releaseAdmission(); until { app.ended == old+1 }; RunLoop.current.run(until:Date().addingTimeInterval(0.01))
      precondition(app.ended == old+1)
    }
-   print("PASS lifecycle: fresh secure enrollment, unknown/owned session forwarding, immediate double expiry, final receipt barrier, cancel during claim, no late re-enroll")
+   print("PASS lifecycle: fresh secure enrollment, unknown/owned session forwarding, immediate double expiry, final receipt barrier, cancel during claim, independent range admission, durable seal ACK, stale commit fencing, no late re-enroll")
  }
 }
 '''
@@ -146,7 +192,7 @@ def main():
     runtime = runtime[runtime.index('enum DownloadNativeAssemblyRuntime {'):].rsplit('#endif', 1)[0]
     # Isolate test preferences from a developer's real account/test runs.
     runtime = runtime.replace('UserDefaults.standard', 'UserDefaults(suiteName: suite)!')
-    runtime = runtime.replace('guard allowed(), receiptFence(id)', 'DownloadNativeAssemblyCoordinator.aboutToWait.signal(); guard allowed(), receiptFence(id)')
+    runtime = runtime.replace('guard allowed(), receiptFence(id,', 'DownloadNativeAssemblyCoordinator.aboutToWait.signal(); guard allowed(), receiptFence(id,')
     with tempfile.TemporaryDirectory(prefix='aw-assembly-lifecycle-') as tmp:
         f = Path(tmp)/'Harness.swift'
         docs = Path(tmp).resolve()/'Documents'

@@ -71,7 +71,8 @@ enum DownloadNativeAssemblyRuntime {
   private static let commands = DispatchQueue(label: "com.animewitcher.assembly.claim", qos: .userInitiated, attributes: .concurrent)
   private static let lock = NSLock()
   private static let fenceLock = NSLock()
-  private static var fences: [String:(DispatchGroup, Int)] = [:]
+  private struct ReceiptKey: Hashable { let id: String; let task: String? }
+  private static var fences: [ReceiptKey:(DispatchGroup, Int)] = [:]
   private static let deliveries = DispatchGroup()
   static func afterAdmissions(_ done: @escaping () -> Void) {
     deliveries.notify(queue: .main, execute: done)
@@ -94,21 +95,32 @@ enum DownloadNativeAssemblyRuntime {
   }
   // Enter synchronously *before* forwarding didFinishDownloadingTo: inside
   // the original callback the plugin can already emit a terminal Dart event.
-  static func trackReceipt(_ id: String) -> () -> Void {
+  static func trackReceipt(_ id: String, taskId: String? = nil) -> () -> Void {
+    // Full claims wait for the plan; incremental commits wait for just their
+    // own package callback. An unrelated slower sibling cannot delay them.
+    let plan = ReceiptKey(id: id, task: nil)
+    let keys = taskId.map { [plan, ReceiptKey(id: id, task: $0)] } ?? [plan]
     fenceLock.lock()
-    let (group, count) = fences[id] ?? (DispatchGroup(), 0)
-    group.enter(); deliveries.enter(); fences[id] = (group, count + 1); fenceLock.unlock()
+    for key in keys {
+      let (group, count) = fences[key] ?? (DispatchGroup(), 0)
+      group.enter(); fences[key] = (group, count + 1)
+    }
+    deliveries.enter(); fenceLock.unlock()
     var ended = false
     return {
       fenceLock.lock(); defer { fenceLock.unlock() }
       guard !ended else { return }; ended = true
-      guard let (same, n) = fences[id], same === group else { return }
-      if n == 1 { fences.removeValue(forKey: id) } else { fences[id] = (group, n-1) }
-      group.leave(); deliveries.leave()
+      for key in keys {
+        guard let (group, count) = fences[key] else { continue }
+        if count == 1 { fences.removeValue(forKey: key) } else { fences[key] = (group, count - 1) }
+        group.leave()
+      }
+      deliveries.leave()
     }
   }
-  private static func receiptFence(_ id: String) -> DispatchGroup? {
-    fenceLock.lock(); defer { fenceLock.unlock() }; return fences[id]?.0
+  private static func receiptFence(_ id: String, taskId: String?) -> DispatchGroup? {
+    fenceLock.lock(); defer { fenceLock.unlock() }
+    return fences[ReceiptKey(id: id, task: taskId)]?.0
   }
   private struct Hint: Codable { var path: String; var revision: UUID; var retries: Int }
   private static var hints: [String:Hint] = {
@@ -179,6 +191,7 @@ enum DownloadNativeAssemblyRuntime {
             DownloadNativeAssemblyCoordinator.enqueue(item) else { return }
       let suffix = String(directory.path.dropFirst(docs.path.count + 1))
       let remembered = withHints { rows in
+        guard !retired(item.id) else { return false }
         if rows[item.id] == nil && rows.count >= 64,
            let exhausted = rows.first(where: { $0.value.retries >= 2 })?.key { rows.removeValue(forKey: exhausted) }
         guard rows[item.id] != nil || rows.count < 64 else { return false }
@@ -252,33 +265,68 @@ enum DownloadNativeAssemblyRuntime {
     var done = true
     for (id, hint) in snapshot {
       guard lease.live else { return false }
+      if retired(id) { continue }
       guard validID(id), let docs = documents,
             let dir = trustedDirectory(docs.appendingPathComponent(hint.path).path) else { done = false; continue }
-      guard DownloadNativeAssemblyCoordinator.drain(directory: dir, id: id, continueIf: { lease.live }) else { done = false; continue }
+      guard DownloadNativeAssemblyCoordinator.drain(directory: dir, id: id, continueIf: { lease.live && !retired(id) }) else { done = false; continue }
       withHints { rows in if rows[id]?.revision == hint.revision { rows.removeValue(forKey: id); save(rows) } }
     }
     return done
   }
+  enum Method: String {
+    case begin = "beginNativeAssembly", claim = "claimNativeAssembly", retire = "retireNativeAssembly"
+    case beginIncremental = "beginIncrementalNativeAssembly", commit = "commitNativeAssemblyRange"
+    case seal = "sealIncrementalNativeAssembly"
+  }
   static func method(_ name: String, args: [String:Any], result: @escaping (Any?) -> Void) {
+    guard let method = Method(rawValue: name) else { result(nil); return }
     guard let path = args["directory"] as? String, let dir = trustedDirectory(path),
-          let id = args["id"] as? String, validID(id) else { result(name == "beginNativeAssembly" ? false : nil); return }
+          let id = args["id"] as? String, validID(id) else {
+      result(method == .begin || method == .beginIncremental || method == .seal ? false : nil); return
+    }
     var normalized = args; normalized["directory"] = dir.path
     let arguments = normalized
-    if name == "retireNativeAssembly" { _ = retired(id, marking: true) }
+    if method == .retire { _ = retired(id, marking: true) }
     let deadline = DispatchTime.now() + .seconds(3)
     commands.async {
-      if name == "beginNativeAssembly" {
-        var enrolled = !retired(id) && DownloadNativeWaitingQueue.nativePromotionAvailable && ensurePlanDirectory(dir) && DownloadNativeAssemblyCoordinator.begin(arguments)
-        if enrolled && retired(id) { DownloadNativeAssemblyCoordinator.retire(arguments); enrolled = false }
-        let accepted = enrolled; DispatchQueue.main.async { result(accepted) }
-      } else if name == "claimNativeAssembly" {
-        let allowed = { DispatchTime.now() < deadline && !retired(id) }
-        guard allowed(), receiptFence(id)?.wait(timeout: deadline) != .timedOut, allowed() else {
+      switch method {
+      case .begin, .beginIncremental:
+        var enrolled = false
+        if !retired(id), DownloadNativeWaitingQueue.nativePromotionAvailable, ensurePlanDirectory(dir) {
+          enrolled = method == .beginIncremental
+            ? DownloadNativeAssemblyCoordinator.beginIncremental(arguments)
+            : DownloadNativeAssemblyCoordinator.begin(arguments)
+        }
+        if enrolled && retired(id) {
+          // Only the explicit v2 seal may hand its shared stage to Dart.
+          if method == .begin { DownloadNativeAssemblyCoordinator.retire(arguments) }
+          enrolled = false
+        }
+        let accepted = enrolled; DispatchQueue.main.async { result(accepted && !retired(id)) }
+      case .claim, .commit:
+        let taskId = (arguments["range"] as? [String:Any])?["taskId"] as? String
+        guard method == .claim || (taskId?.isEmpty == false && (taskId?.utf8.count ?? 0) <= 1100) else {
           DispatchQueue.main.async { result(nil) }; return
         }
-        let answer = DownloadNativeAssemblyCoordinator.claim(arguments, continueIf: allowed)
-        DispatchQueue.main.async { result(!retired(id) ? answer : nil) }
-      } else {
+        let allowed = { DispatchTime.now() < deadline && !retired(id) }
+        guard allowed(), receiptFence(id, taskId: method == .commit ? taskId : nil)?.wait(timeout: deadline) != .timedOut, allowed() else {
+          DispatchQueue.main.async { result(nil) }; return
+        }
+        let answer = method == .commit
+          ? DownloadNativeAssemblyCoordinator.commitRange(arguments, continueIf: allowed)
+          : DownloadNativeAssemblyCoordinator.claim(arguments, continueIf: allowed)
+        DispatchQueue.main.async { result(allowed() ? answer : nil) }
+      case .seal:
+        // Unlike retire, this is a durable ownership transfer, not cleanup.
+        // The coordinator serializes it with writers. A timeout, malformed
+        // plan or uncertain write must never authorize a Dart writer.
+        let sealed = DownloadNativeAssemblyCoordinator.sealIncremental(arguments, continueIf: { DispatchTime.now() < deadline })
+        if sealed {
+          _ = retired(id, marking: true)
+          withHints { rows in rows.removeValue(forKey: id); save(rows) }
+        }
+        DispatchQueue.main.async { if sealed { settleRequest() }; result(sealed) }
+      case .retire:
         DownloadNativeAssemblyCoordinator.retire(arguments)
         withHints { rows in rows.removeValue(forKey: id); save(rows) }
         DispatchQueue.main.async { settleRequest(); result(nil) }

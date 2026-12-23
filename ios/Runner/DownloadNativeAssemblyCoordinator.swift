@@ -19,7 +19,7 @@ struct DownloadNativeAssemblyCandidate {
 
 enum DownloadNativeAssemblyCoordinator {
   private typealias IO = DownloadNativeAssemblyIO
-  private enum Fault: Error { case invalid }
+  private enum Fault: Error { case invalid, conflict }
   private static let lanes = (0..<32).map { _ in NSLock() }
   private static let stopLock = NSLock()
   private static var stopping = Set<String>()
@@ -28,11 +28,13 @@ enum DownloadNativeAssemblyCoordinator {
   private struct Slot: Codable {
     var task: String, index: Int, attempt: Int, from: Int64, to: Int64
     var proof: IO.SourceProof, digest: String?
+    var expectedDigest: String? = nil  // provided only for Dart-bound fallback input
   }
   private struct Ledger: Codable {
     var version = 1, id: String, parent: String, total: Int64
     var directory: IO.StoreIdentity
     var stage: IO.StoreIdentity?, stamp: IO.SourceProof?, sealed = false, slots: [Slot] = []
+    var handedOff: Bool? = nil   // A stop-only fence never confers file ownership.
   }
   private struct Context {
     let id: String, parent: String, dir: URL, total: Int64
@@ -104,7 +106,52 @@ enum DownloadNativeAssemblyCoordinator {
     return nil
   }
   private static func regular(_ st: stat) -> Bool { (st.st_mode & S_IFMT) == S_IFREG }
-  private static func readLedger(_ c: Context, _ fd: Int32, _ dir: IO.StoreIdentity) throws
+  // v2 metadata can protect the last good copy of a range. Editing a
+  // public Files JSON must never unfreeze an already-committed extent.
+  private static func privateJournalDirectory(_ c: Context, create: Bool) throws -> Int32? {
+    #if os(iOS)
+      let root = IO.appHome.resolvingSymlinksInPath()
+      let components = ["Library", "Application Support", "AnimeWitcherNativeRangeProofsV2"]
+    #else
+      // Portable tests get a separate authority directory outside the shared .parts.
+      let root = c.dir.deletingLastPathComponent()
+      let components = [".fixture-private-native-range-proofs"]
+    #endif
+    let flags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC
+    var fd = open(root.path, flags)
+    guard fd >= 0 else { throw Fault.invalid }
+    do {
+      for component in components {
+        var next = openat(fd, component, flags)
+        if next < 0 && errno == ENOENT {
+          if !create { _ = close(fd); return nil }
+          let created = mkdirat(fd, component, mode_t(0o700))
+          guard created == 0 || errno == EEXIST else { throw Fault.invalid }
+          next = openat(fd, component, flags)
+          guard next >= 0 else { throw Fault.invalid }
+          if fsync(next) != 0 || fsync(fd) != 0 { _ = close(next); throw Fault.invalid }
+        }
+        guard next >= 0 else { throw Fault.invalid }
+        _ = close(fd); fd = next
+      }
+      return fd
+    } catch { _ = close(fd); throw error }
+  }
+  private static func withJournal<T>(_ version: Int, _ c: Context, _ bytes: Int32,
+                                     create: Bool = false, _ body: (Int32) throws -> T) throws -> T {
+    if version == 1 { return try body(bytes) }
+    guard version == 2, let metadata = try privateJournalDirectory(c, create: create) else { throw Fault.invalid }
+    defer { _ = close(metadata) }
+    return try body(metadata)
+  }
+  private static func readLedger(_ c: Context, _ fd: Int32, _ dir: IO.StoreIdentity) throws -> Ledger? {
+    if let metadata = try privateJournalDirectory(c, create: false) {
+      defer { _ = close(metadata) }
+      if let l = try readLedgerFile(c, metadata, dir, version: 2) { return l }
+    }
+    return try readLedgerFile(c, fd, dir, version: 1)
+  }
+  private static func readLedgerFile(_ c: Context, _ fd: Int32, _ dir: IO.StoreIdentity, version: Int) throws
     -> Ledger?
   {
     let f = openat(fd, c.ledger, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
@@ -132,7 +179,7 @@ enum DownloadNativeAssemblyCoordinator {
       throw Fault.invalid
     }
     let l = try JSONDecoder().decode(Ledger.self, from: data)
-    guard l.version == 1, l.id == c.id, c.parent.isEmpty || c.parent == l.parent,
+    guard l.version == version, l.id == c.id, c.parent.isEmpty || c.parent == l.parent,
       c.total == 0 || c.total == l.total, l.directory == dir, l.total > 0,
       l.slots.count <= maxSlots, !l.parent.isEmpty, l.parent.utf8.count <= 1024
     else { throw Fault.invalid }
@@ -141,13 +188,20 @@ enum DownloadNativeAssemblyCoordinator {
     for s in l.slots.sorted(by: { $0.from < $1.from }) {
       guard s.from >= 0, s.from > previous, s.to >= s.from, s.to < l.total, s.attempt > 0,
         index(s.task, parent: l.parent) == s.index, seen.insert(s.index).inserted,
-        s.proof.size == s.to - s.from + 1, s.digest.map(validDigest) ?? true
+        s.proof.size == s.to - s.from + 1, s.digest.map(validDigest) ?? true,
+        s.expectedDigest.map(validDigest) ?? true,
+        s.digest == nil || s.expectedDigest == nil || s.digest == s.expectedDigest
       else { throw Fault.invalid }
       previous = s.to
     }
     return l
   }
   private static func save(_ l: Ledger, _ c: Context, _ fd: Int32, create: Bool = false) throws {
+    try withJournal(l.version, c, fd, create: create) { metadata in
+      try saveFile(l, c, metadata, create: create)
+    }
+  }
+  private static func saveFile(_ l: Ledger, _ c: Context, _ fd: Int32, create: Bool) throws {
     let tmp = ".native-tmp-" + UUID().uuidString
     let f = openat(fd, tmp, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, mode_t(0o600))
     guard f >= 0 else { throw Fault.invalid }
@@ -196,18 +250,24 @@ enum DownloadNativeAssemblyCoordinator {
     let home = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true).resolvingSymlinksInPath()
     return dir.path.hasPrefix(home.path + "/") ? home : dir
   }
-  static func begin(_ args: [String: Any]) -> Bool {
+  static func begin(_ args: [String: Any]) -> Bool { begin(args, version: 1) }
+  static func beginIncremental(_ args: [String: Any]) -> Bool { begin(args, version: 2) }
+  private static func begin(_ args: [String: Any], version: Int) -> Bool {
     guard let c = context(args) else { return false }
     return
       (try? onLane(c.id) {
         try withDir(c) { fd, di in
           guard live(c.id) else { return false }
-          if try readLedger(c, fd, di) != nil { return true }
+          if let existing = try readLedger(c, fd, di) {
+            return existing.version == version && (version == 1 || !existing.sealed)
+          }
           let free = available(c.dir)
-          guard free >= reserve, c.total <= (free - reserve) / 2,
+          // v2 releases each trusted duplicate while the app runs. Check capacity
+          // per actual range at write time rather than requiring two whole episodes.
+          guard free >= reserve, (version == 2 || c.total <= (free - reserve) / 2),
             try leaf(fd, c.stage) == nil, try leaf(fd, c.settled) == nil
           else { return false }
-          let ledger = Ledger(id: c.id, parent: c.parent, total: c.total, directory: di)
+          let ledger = Ledger(version: version, id: c.id, parent: c.parent, total: c.total, directory: di)
           try save(ledger, c, fd, create: true)
           return true
         }
@@ -236,7 +296,9 @@ enum DownloadNativeAssemblyCoordinator {
             let old = l.slots[j]
             guard old.task == x.taskId, old.from == x.from, old.to == x.to else { return false }
             if old.attempt == x.attemptGeneration { return old.proof == x.sourceProof }
-            guard old.attempt < x.attemptGeneration else { return false }
+            // A v2 digest may already be Dart's only surviving durable copy,
+            // even if its acknowledgement was lost. Never overwrite that slot.
+            guard old.attempt < x.attemptGeneration, l.version == 1 || old.digest == nil else { return false }
             l.slots[j] = replacement
           } else {
             guard l.slots.count < maxSlots,
@@ -249,12 +311,13 @@ enum DownloadNativeAssemblyCoordinator {
         }
       }) ?? false
   }
-  private static func process(_ l: inout Ledger, _ c: Context, _ fd: Int32, _ keep: () -> Bool)
+  private static func process(_ l: inout Ledger, _ c: Context, _ fd: Int32, _ keep: () -> Bool, only indexWanted: Int? = nil)
     throws
   {
-    let stage = c.dir.appendingPathComponent(c.stage)
+    let name = l.version == 2 ? c.settled : c.stage
+    let stage = c.dir.appendingPathComponent(name)
     let root = ioRoot(c.dir)
-    for i in l.slots.indices where l.slots[i].digest == nil {
+    for i in l.slots.indices where l.slots[i].digest == nil && (indexWanted == nil || indexWanted == l.slots[i].index) {
       let s = l.slots[i]
       let n = s.to - s.from + 1
       guard !l.sealed, keep(), live(c.id), n > 0, available(c.dir) - reserve >= n,
@@ -262,7 +325,7 @@ enum DownloadNativeAssemblyCoordinator {
         index(s.task, parent: l.parent) == s.index
       else { throw Fault.invalid }
       if l.stage == nil {
-        guard try leaf(fd, c.stage) == nil else { throw Fault.invalid }
+        guard try leaf(fd, name) == nil else { throw Fault.invalid }
         l.stage = try IO.createStage(at: stage, root: root)
         try save(l, c, fd)
       }
@@ -287,6 +350,7 @@ enum DownloadNativeAssemblyCoordinator {
         source: source, store: stage, owner: owner, offset: s.from, length: n, total: l.total,
         requiredSource: s.proof, root: root, continueIf: { keep() && live(c.id) })
       guard keep(), live(c.id), digest.utf8.count == 64 else { throw Fault.invalid }
+      if let expected = s.expectedDigest, expected != digest { throw Fault.conflict }
       let stamp = try IO.sourceProof(at: stage, root: root)
       guard stamp.id == owner else { throw Fault.invalid }
       l.stamp = stamp
@@ -326,7 +390,7 @@ enum DownloadNativeAssemblyCoordinator {
       return try onLane(c.id) {
         try withDir(c) { fd, di -> [String: Any]? in
           guard continueIf(), live(c.id), var l = try readLedger(c, fd, di),
-            l.slots.count == requested.count
+            l.version == 1, l.slots.count == requested.count
           else { return nil }
           var used = Set<Int>()
           var next: Int64 = 0
@@ -406,6 +470,180 @@ enum DownloadNativeAssemblyCoordinator {
       }
     } catch { return nil }
   }
+  // Only called by Dart after accepting a closed, attempt-qualified child.
+  // Never take a path from the range payload: use the enrolled directory and
+  // canonical index leaf. A previously observed inode cannot be substituted.
+  static func commitRange(_ args: [String: Any], continueIf: () -> Bool = { true }) -> [String: Any]? {
+    guard let c = context(args), let r = args["range"] as? [String: Any],
+      let task = r["taskId"] as? String, let i = index(task, parent: c.parent),
+      let a = number(r["attemptGeneration"]), let attempt = Int(exactly: a), attempt > 0,
+      let from = number(r["from"]), let to = number(r["to"]), from <= to, to < c.total
+    else { return nil }
+    let conflict: [String: Any] = ["id": c.id, "conflict": true]
+    do {
+      return try onLane(c.id) {
+        try withDir(c) { fd, di -> [String: Any]? in
+          guard continueIf(), live(c.id), var l = try readLedger(c, fd, di), l.version == 2, !l.sealed
+          else { return nil }
+          let root = ioRoot(c.dir), url = c.dir.appendingPathComponent("\(i).part")
+          let proof = try IO.sourceProof(at: url, root: root)
+          guard proof.size == to - from + 1 else { return conflict }
+          let expected = r["sourceDigest"] as? String
+          guard r["sourceDigest"] == nil || expected.map(validDigest) == true else { return conflict }
+          let j: Int
+          let current = Slot(task: task, index: i, attempt: attempt, from: from, to: to, proof: proof, digest: nil, expectedDigest: expected)
+          if let found = l.slots.firstIndex(where: { $0.index == i }) {
+            j = found
+            let prior = l.slots[j]
+            guard prior.task == task, prior.from == from, prior.to == to else { return conflict }
+            if prior.attempt == attempt {
+              guard prior.proof == proof, expected == nil || prior.expectedDigest == nil || expected == prior.expectedDigest else { return conflict }
+            } else {
+              guard prior.attempt < attempt, prior.digest == nil, expected != nil else { return conflict }
+              l.slots[j] = current
+              try save(l, c, fd)
+            }
+          } else {
+            guard expected != nil else { return nil } // no independently captured transport receipt
+            guard l.slots.count < maxSlots, !l.slots.contains(where: { $0.from <= to && from <= $0.to })
+            else { return conflict }
+            j = l.slots.count
+            l.slots.append(current)
+            try save(l, c, fd)
+          }
+          if l.slots[j].digest == nil { try process(&l, c, fd, continueIf, only: i) }
+          let stage = c.dir.appendingPathComponent(c.settled)
+          guard continueIf(), live(c.id), let owner = l.stage, let stamp = l.stamp,
+            let digest = l.slots[j].digest, validDigest(digest) else { return nil }
+          guard try IO.sourceProof(at: url, root: root) == proof, expected == nil || expected == digest else { return conflict }
+          let now = try IO.sourceProof(at: stage, root: root)
+          guard now.id == owner else { return conflict }
+          if now != stamp {
+            guard try IO.verify(store: stage, owner: owner, offset: from, length: to - from + 1,
+                    digest: digest, root: root, continueIf: { continueIf() && live(c.id) }) else { return conflict }
+          }
+          guard continueIf(), live(c.id), fsync(fd) == 0,
+            try withJournal(l.version, c, fd, { fsync($0) == 0 }) else { return nil }
+          return ["id": c.id, "digest": digest]
+        }
+      }
+    } catch Fault.conflict { return conflict } catch { return nil }
+  }
+
+  // This switches the writer for the *entire* file. A sibling checked by
+  // Swift but not yet journalled by Dart cannot be overwritten by its later
+  // fallback. A byte/mtime check now would not protect a subsequent write.
+  private static func handoffCoverage(_ args: [String: Any], _ c: Context, _ l: Ledger) -> Bool {
+    let offered: [[String: Any]]
+    if let raw = args["adopted"] {
+      guard let rows = raw as? [[String: Any]], rows.count <= maxSlots else { return false }
+      offered = rows
+    } else { offered = [] }
+    let bound = (args["range"] as? [String: Any])?["taskId"] as? String
+    let byIndex = Dictionary(uniqueKeysWithValues: l.slots.map { ($0.index, $0) })
+    var matched = Set<Int>()
+    for r in offered {
+      guard let task = r["taskId"] as? String, let i = index(task, parent: c.parent),
+        matched.insert(i).inserted, let s = byIndex[i], s.task == task,
+        let a = number(r["attemptGeneration"]), a == Int64(s.attempt),
+        let from = number(r["from"]), from == s.from, let to = number(r["to"]), to == s.to,
+        let digest = r["digest"] as? String, validDigest(digest), s.digest == digest
+      else { return false }
+    }
+    // A pending native source also holds stronger provenance. Leave native
+    // running until it can offer a digest and Dart has durably accepted it.
+    return l.slots.allSatisfy { $0.task == bound || matched.contains($0.index) }
+  }
+
+  // After a nil/lost slot acknowledgement, only this exact, closed original
+  // may fall back to Dart. A lost *conflict* must not become authorization.
+  private static func handoffRange(_ raw: Any?, _ c: Context, _ l: Ledger, _ fd: Int32,
+                                   _ keep: () -> Bool) throws -> Bool {
+    guard let raw else { return true }
+    guard let r = raw as? [String: Any], let task = r["taskId"] as? String,
+      let i = index(task, parent: c.parent), let a = number(r["attemptGeneration"]),
+      let attempt = Int(exactly: a), attempt > 0,
+      let from = number(r["from"]), let to = number(r["to"]), from <= to, to < l.total,
+      let digest = r["sourceDigest"] as? String, validDigest(digest), keep()
+    else { return false }
+    let source = c.dir.appendingPathComponent("\(i).part"), root = ioRoot(c.dir)
+    // The fallback switches the whole writer, not only this slot. A sibling
+    // already observed by native may itself have been replaced in Files.
+    for sibling in l.slots where sibling.index != i {
+      guard keep() else { return false }
+      let name = "\(sibling.index).part"
+      if let present = try leaf(fd, name) {
+        guard regular(present), present.st_nlink == 1,
+          try IO.sourceProof(at: c.dir.appendingPathComponent(name), root: root) == sibling.proof
+        else { return false }
+      } else if sibling.digest == nil { return false }
+    }
+    let p = try IO.sourceProof(at: source, root: root)
+    guard p.size == to - from + 1 else { return false }
+    if let prior = l.slots.first(where: { $0.index == i }) {
+      guard prior.task == task, prior.attempt == attempt, prior.from == from, prior.to == to,
+        prior.proof == p, prior.expectedDigest == nil || prior.expectedDigest == digest
+      else { return false }
+      if let committed = prior.digest { return committed == digest }
+    } else if l.slots.contains(where: { $0.from <= to && from <= $0.to }) { return false }
+    return try IO.verify(store: source, owner: p.id, offset: 0, length: p.size,
+                         digest: digest, root: root, continueIf: keep)
+  }
+
+  // Freezes *all* potential native mutations under the same plan lane.
+  // Partials are valid: Dart's private per-slot manifest is the only authority
+  // for which extents it adopts. Unknown ledger/foreign inode never discarded.
+  static func sealIncremental(_ args: [String: Any], continueIf: () -> Bool = { true }) -> Bool {
+    guard let c = context(args) else { return false }
+    return (try? onLane(c.id) {
+      try withDir(c) { fd, di in
+        guard continueIf(), live(c.id) else { return false }
+        let stopOnly = (args["stopOnly"] as? Bool) == true
+        guard !stopOnly || args["range"] == nil else { return false }
+        let existing = try readLedger(c, fd, di)
+        var l = existing ?? Ledger(version: 2, id: c.id, parent: c.parent, total: c.total, directory: di)
+        guard l.version == 2 else { return false }
+        if stopOnly {
+          // Quiescence for confirmed cancellation, *not* an ownership proof.
+          // In particular a damaged/missing/foreign stage must remain cancellable.
+          l.sealed = true
+          try save(l, c, fd, create: existing == nil)
+          return true
+        }
+        guard handoffCoverage(args, c, l),
+          try handoffRange(args["range"], c, l, fd, { continueIf() && live(c.id) }) else { return false }
+        if existing == nil, try leaf(fd, c.stage) != nil { return false }
+        if l.sealed, l.handedOff == true {
+          let current = try leaf(fd, c.settled)
+          if let owner = l.stage {
+            guard let current, regular(current), current.st_nlink == 1, identity(current) == owner else { return false }
+          } else if current != nil { return false }
+          return try withJournal(l.version, c, fd) { fsync($0) == 0 }
+        }
+        let root = ioRoot(c.dir), stage = c.dir.appendingPathComponent(c.settled)
+        if let owner = l.stage {
+          let current = try IO.sourceProof(at: stage, root: root)
+          guard current.id == owner else { return false }
+          if current != l.stamp {
+            for s in l.slots {
+              guard let digest = s.digest else { continue }
+              guard try IO.verify(store: stage, owner: owner, offset: s.from, length: s.to - s.from + 1,
+                      digest: digest, root: root, continueIf: { continueIf() && live(c.id) }) else { return false }
+            }
+            guard try IO.sourceProof(at: stage, root: root) == current else { return false }
+          }
+        } else if try leaf(fd, c.settled) != nil {
+          return false
+        }
+        guard continueIf(), live(c.id) else { return false }
+        l.sealed = true
+        l.handedOff = true
+        try save(l, c, fd, create: existing == nil)
+        return true
+      }
+    }) ?? false
+  }
+
   static func requestStop(id: String) {
     guard validId(id) else { return }
     stopLock.lock()
@@ -423,18 +661,30 @@ enum DownloadNativeAssemblyCoordinator {
     try? onLane(c.id) {
       try withDir(c) { fd, di in
         guard let l = try readLedger(c, fd, di) else { return }
+        let terminal = (args["deleteOnConfirmedCancel"] as? Bool) == true ||
+          (args["deleteOnConfirmedCompletion"] as? Bool) == true
         if let owner = l.stage {
-          if let n = try leaf(fd, c.stage), regular(n), identity(n) == owner {
+          if l.version == 1, let n = try leaf(fd, c.stage), regular(n), identity(n) == owner {
             guard unlinkat(fd, c.stage, 0) == 0 else { throw Fault.invalid }
           }
           // Never unlink the handed-off store on an ambiguous Dart manifest write.
-          if (args["discardUnadoptedClaim"] as? Bool) == true, l.sealed,
+          if l.sealed, ((l.version == 1 && (args["discardUnadoptedClaim"] as? Bool) == true) ||
+                        (l.version == 2 && terminal)),
             let n = try leaf(fd, c.settled), regular(n), identity(n) == owner, n.st_nlink == 1
           {
             guard unlinkat(fd, c.settled, 0) == 0 else { throw Fault.invalid }
           }
         }
-        guard fsync(fd) == 0, unlinkat(fd, c.ledger, 0) == 0, fsync(fd) == 0 else {
+        // Never resurrect a v2 writer while the handed-off store survives.
+        if l.version == 2, !terminal, try leaf(fd, c.settled) != nil {
+          var sealed = l
+          sealed.sealed = true
+          try save(sealed, c, fd)
+          return
+        }
+        guard fsync(fd) == 0,
+          try withJournal(l.version, c, fd, { unlinkat($0, c.ledger, 0) == 0 && fsync($0) == 0 })
+        else {
           throw Fault.invalid
         }
       }

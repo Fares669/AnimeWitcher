@@ -215,7 +215,7 @@ import class background_downloader.BDPlugin
 
     channel.setMethodCallHandler { call, result in
 #if os(iOS)
-      if call.method == "beginNativeAssembly" || call.method == "claimNativeAssembly" || call.method == "retireNativeAssembly" {
+      if DownloadNativeAssemblyRuntime.Method(rawValue: call.method) != nil {
         DownloadNativeAssemblyRuntime.method(call.method, args: call.arguments as? [String:Any] ?? [:], result: result)
         return
       }

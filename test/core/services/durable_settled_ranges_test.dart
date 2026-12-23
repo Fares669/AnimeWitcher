@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:animewitcher/core/services/persistent_parallel_download.dart';
+import 'package:animewitcher/core/services/settled_range_store.dart';
 import 'package:background_downloader/background_downloader.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:crypto/crypto.dart';
@@ -32,6 +33,7 @@ void main() {
     _Publish? publish,
     _OwnerLookup? owners,
     _NativeStageFixture? native,
+    _IncrementalFixture? incremental,
     Duration recoveryDelay = const Duration(milliseconds: 10),
   }) async {
     f = await _Fixture.open(
@@ -42,12 +44,162 @@ void main() {
       publish: publish,
       owners: owners,
       native: native,
+      incremental: incremental,
       recoveryDelay: recoveryDelay,
     );
     addTearDown(f.dispose);
     expect(await f.start(), isTrue);
     return f;
   }
+
+  test('incremental native receipt reclaims an out-of-order part while two siblings run', () async {
+    final native = _IncrementalFixture();
+    await create(incremental: native);
+    final children = await f.runningChildren(3);
+    final first = children.last;
+    final original = await f.settle(first);
+    final store = await f.waitForPacked(first);
+    expect(await original.exists(), isFalse);
+    expect(await f.readStageRange(store, first), f.rangeBytes(first));
+    expect(f.coordinator.activeConnectionCountFor(f.parent.taskId), 2);
+    expect((await f.snapshot())['settledStoreId'], native.id);
+    expect(native.seals, 0);
+    expect(native.commits, 1);
+    expect(await f.target.exists(), isFalse);
+    for (final child in children.where((task) => task != first)) {
+      await f.settle(child);
+    }
+    await f.expectPublished();
+    expect(native.seals, 1);
+    expect(native.commits, 3);
+    expect(f.admissions, hasLength(3));
+    expect(await Directory('${f.target.path}.parts').exists(), isFalse);
+  });
+
+  test('incremental duplicate is retried when owner disappears without another completed sibling', () async {
+    final owners = <String>{};
+    final native = _IncrementalFixture();
+    await create(incremental: native, owners: () async => {...owners},
+        recoveryDelay: const Duration(milliseconds: 100));
+    final first = (await f.runningChildren(3)).last;
+    owners.add(first.taskId);
+    final file = await f.settle(first);
+    await f.waitFor(() => f.events.contains('assembly.rangeCommitted'), 'saved receipt');
+    expect(await file.exists(), isTrue);
+    owners.clear();
+    await f.waitForPacked(first);
+    expect(native.commits, 1);
+    expect(f.coordinator.activeConnectionCountFor(f.parent.taskId), 2);
+  });
+
+  test('stop-only cancel never checkpoints an unverified Dart writer handoff', () async {
+    final native = _IncrementalFixture();
+    await create(incremental: native);
+    final children = await f.runningChildren(3);
+    await f.settle(children.last);
+    await f.waitForPacked(children.last);
+    Map<String, dynamic>? atCancel;
+    native.onTerminalRetire = () async {
+      // Exact crash window: network cancellation and native stop have landed;
+      // cleanup of the job's manifest and native-owned stage has not.
+      atCancel = await f.snapshot();
+    };
+    await f.coordinator.cancel(f.parent);
+    expect(atCancel?['schemaVersion'], 9);
+    expect(atCancel?['nativeIncrementalAssembly'], isTrue);
+    expect(atCancel?['nativeAssemblyId'], native.id);
+    expect(atCancel?['incrementalCleanupId'], isNull);
+    expect(await f.target.exists(), isFalse);
+  });
+
+  test('ambiguous native conflict cannot become an unbound fallback after lost reply', () async {
+    final native = _IncrementalFixture()..loseAck = true..acceptBound = false;
+    await create(incremental: native);
+    final children = await f.runningChildren(3);
+    for (final child in children) {
+      await f.settle(child);
+    }
+    await f.waitFor(() => f.statuses.contains(TaskStatus.paused), 'bounded recovery');
+    expect(native.boundSeals, greaterThan(0));
+    expect(native.seals, native.boundSeals);
+    expect(await f.target.exists(), isFalse);
+    for (final child in children) {
+      expect(await File(await child.filePath()).exists(), isTrue);
+    }
+  });
+
+  for (final replaced in [false, true]) {
+    test('range handoff preserves stronger native sibling receipt (replaced: $replaced)', () async {
+      final native = _IncrementalFixture();
+      await create(incremental: native, recoveryDelay: const Duration(milliseconds: 100));
+      final children = await f.runningChildren(3);
+      final a = children.first, b = children[1];
+      native.missingTask = a.taskId;
+      native.heldTask = b.taskId;
+      native.heldDigest = sha256.convert(f.rangeBytes(b)).toString();
+      final original = File(await b.filePath());
+      await original.parent.create(recursive: true);
+      await original.writeAsBytes(f.rangeBytes(b), flush: true);
+      final nativeStage = File('${original.parent.path}/.settled-${native.id}.stage');
+      await createOwnedRangeStore(nativeStage);
+      await packSettledRange(store: nativeStage, source: original, offset: _from(b),
+          length: _length(b), totalBytes: f.bytes.length);
+      // Swift already staged B while Dart has only received the response for A.
+      await f.settle(a);
+      await f.waitFor(() => native.boundSeals > 0, 'attempted bound A fallback');
+      expect(native.siblingAttested, isFalse);
+      expect((await f.snapshot())['nativeIncrementalAssembly'], isTrue);
+      if (replaced) {
+        final wrong = await original.readAsBytes();
+        wrong[0] ^= 0x7f;
+        await original.writeAsBytes(wrong, flush: true);
+      }
+      f.deliverCompletion(b);
+      if (replaced) {
+        await f.waitFor(() => f.statuses.contains(TaskStatus.paused), 'explicit sibling conflict');
+        expect(native.siblingAttested, isFalse);
+        expect(await f.target.exists(), isFalse);
+        expect(await f.readStageRange(nativeStage, b), f.rangeBytes(b));
+        expect(await original.exists(), isTrue);
+        expect(f.statuses, isNot(contains(TaskStatus.complete)));
+      } else {
+        await f.waitForPacked(b);
+        await f.waitFor(() => native.siblingAttested, 'retry A after durable B');
+        await f.settle(children.last);
+        await f.expectPublished();
+        expect(f.admissions, hasLength(3));
+        expect(f.statuses, isNot(contains(TaskStatus.paused)));
+      }
+    });
+  }
+
+  test('fallback validates actual assembled bytes after post-preflight source replacement', () async {
+    final native = _IncrementalFixture()..loseAck = true;
+    File? swap;
+    var swapped = false;
+    await create(incremental: native, availableStorage: (path) async {
+      if (path.endsWith('.parts')) return null;
+      if (swap != null && !swapped && native.boundSeals > 0) {
+        final bytes = await swap!.readAsBytes();
+        bytes[0] ^= 0x7f;
+        await swap!.writeAsBytes(bytes, flush: true);
+        swapped = true;
+      }
+      return 512 * 1024 * 1024;
+    });
+    final children = await f.runningChildren(3);
+    swap = await f.settle(children.first);
+    await f.waitFor(() => native.boundSeals == 1, 'bound handoff');
+    for (final child in children.skip(1)) {
+      await f.settle(child);
+    }
+    await f.waitFor(() => f.statuses.contains(TaskStatus.paused), 'reject changed staging');
+    expect(swapped, isTrue);
+    expect(await swap!.exists(), isTrue);
+    expect(await f.target.exists(), isFalse);
+    expect(f.statuses, isNot(contains(TaskStatus.complete)));
+    expect(f.admissions, hasLength(3));
+  });
 
   for (final mode in ['complete', 'partial', 'same-size stale stage']) {
     test('native foreground to background handoff: $mode', () async {
@@ -1249,6 +1401,65 @@ final class _NativeStageFixture {
   }
 }
 
+final class _IncrementalFixture {
+  String? id;
+  int commits = 0, seals = 0, boundSeals = 0;
+  bool loseAck = false, acceptBound = true, siblingAttested = false;
+  String? missingTask, heldTask, heldDigest;
+  int? heldAttempt, heldFrom, heldTo;
+  Future<bool> begin(Map<String, Object> args) async {
+    id = args['id'] as String;
+    return true;
+  }
+  Future<String?> commit(Map<String, Object> args) async {
+    commits++;
+    expect(args['id'], id);
+    final r = args['range'] as Map<String, Object>;
+    final dir = args['directory'] as String;
+    final index = (r['taskId'] as String).split('.').last;
+    final source = File('$dir/$index.part');
+    final digest = sha256.convert(await source.readAsBytes()).toString();
+    expect(r['sourceDigest'], digest);
+    if (r['taskId'] == heldTask) {
+      heldAttempt = r['attemptGeneration'] as int;
+      heldFrom = r['from'] as int;
+      heldTo = r['to'] as int;
+      if (digest != heldDigest) throw const NativeAssemblyRangeConflict();
+    }
+    if (loseAck || r['taskId'] == missingTask) throw TimeoutException('lost reply');
+    final store = File('$dir/.settled-$id.stage');
+    if (!await store.exists()) await createOwnedRangeStore(store);
+    return packSettledRange(store: store, source: source, offset: r['from'] as int,
+        length: (r['to'] as int) - (r['from'] as int) + 1, totalBytes: args['total'] as int);
+  }
+  Future<bool> seal(Map<String, Object> args) async {
+    seals++;
+    final r = args['range'] as Map<String, Object>?;
+    if (r != null) {
+      boundSeals++;
+      expect(r['sourceDigest'], matches(RegExp(r'^[0-9a-f]{64}$')));
+      if (!acceptBound) return false;
+    }
+    if (heldTask != null && args['stopOnly'] != true) {
+      final adopted = (args['adopted'] as List?) ?? const [];
+      final safe = adopted.whereType<Map>().any((s) => s['taskId'] == heldTask &&
+          s['attemptGeneration'] == heldAttempt && s['from'] == heldFrom &&
+          s['to'] == heldTo && s['digest'] == heldDigest);
+      if (r != null && safe) siblingAttested = true;
+      return safe;
+    }
+    return true;
+  }
+  Future<void> Function()? onTerminalRetire;
+  Future<void> retire(Map<String, Object> args) async {
+    if (args['deleteOnConfirmedCancel'] != true) return;
+    await onTerminalRetire?.call();
+    // The test double is the sole creator in this positive cancellation case.
+    final store = File('${args['directory']}/.settled-$id.stage');
+    if (await store.exists()) await store.delete();
+  }
+}
+
 final class _Fixture {
   _Fixture(
     this.root,
@@ -1258,6 +1469,7 @@ final class _Fixture {
     this.publish,
     this.owners,
     this.native,
+    this.incremental,
     this.recoveryDelay,
   ) : parent = ParallelDownloadTask(
         taskId: 'durable-range-fixture',
@@ -1277,6 +1489,7 @@ final class _Fixture {
     _Publish? publish,
     _OwnerLookup? owners,
     _NativeStageFixture? native,
+    _IncrementalFixture? incremental,
     Duration recoveryDelay = const Duration(milliseconds: 10),
   }) async {
     final root = await Directory.systemTemp.createTemp('durable-ranges-');
@@ -1288,6 +1501,7 @@ final class _Fixture {
       publish,
       owners,
       native,
+      incremental,
       recoveryDelay,
     );
     result._startCoordinator(reclaim);
@@ -1302,6 +1516,7 @@ final class _Fixture {
   final _Publish? publish;
   final _OwnerLookup? owners;
   final _NativeStageFixture? native;
+  final _IncrementalFixture? incremental;
   final Duration recoveryDelay;
   final events = <String>[];
   final assemblyFailures = <ParallelAssemblyFailure>[];
@@ -1322,7 +1537,10 @@ final class _Fixture {
       reclaimSettledRangeFiles: reclaim,
       beginNativeAssembly: native?.begin,
       claimNativeAssembly: native?.claim,
-      retireNativeAssembly: native?.retire,
+      beginIncrementalNativeAssembly: incremental?.begin,
+      commitNativeAssemblyRange: incremental?.commit,
+      sealIncrementalNativeAssembly: incremental?.seal,
+      retireNativeAssembly: incremental?.retire ?? native?.retire,
       manifestFileResolver: (_) async => manifest,
       maxActiveConnections: connections,
       availableStorageBytes: availableStorage ?? (_) async => 512 * 1024 * 1024,

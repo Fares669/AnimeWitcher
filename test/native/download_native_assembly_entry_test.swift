@@ -12,10 +12,15 @@ private enum EntryChecks {
     while !done() { precondition(Date() < end, "native work timed out"); RunLoop.current.run(until: Date().addingTimeInterval(0.005)) }
   }
   @MainActor static func main() throws {
+    try exercise(incremental:false)
+    try exercise(incremental:true)
+  }
+  @MainActor static func exercise(incremental: Bool) throws {
     let fm = FileManager.default, docs = DownloadNativeAssemblyRuntime.documents!
     try fm.createDirectory(at: docs, withIntermediateDirectories:true)
-    let id = String(repeating:"d", count:32), parent="aw_v2_entry"
-    let rel="Downloads/anime/sample/episode.mp4.parts", dir=docs.appendingPathComponent(rel)
+    let id = String(repeating:incremental ? "e" : "d", count:32), parent="aw_v2_entry"
+    let rel = incremental ? "Downloads/anime/sample/incremental.mp4.parts" : "Downloads/anime/sample/episode.mp4.parts"
+    let dir = docs.appendingPathComponent(rel), begin = incremental ? "beginIncrementalNativeAssembly" : "beginNativeAssembly"
     func base(_ path: URL, _ total: Int64) -> [String:Any] {
       ["id":id,"parentTaskId":parent,"directory":path.path,"total":total]
     }
@@ -27,14 +32,17 @@ private enum EntryChecks {
     precondition(!fm.fileExists(atPath:dir.path)); let capacity=try fm.attributesOfFileSystem(forPath:docs.path)
     let tooLarge=(capacity[.systemFreeSize] as! NSNumber).int64Value
     // Real capacity response, not an injected false. This must not allocate a huge file.
-    let largeDir=docs.appendingPathComponent("Downloads/anime/sample/too-big.mp4.parts")
-    precondition(call("beginNativeAssembly",base(largeDir,tooLarge)) as? Bool == false)
-    precondition(!fm.fileExists(atPath:largeDir.appendingPathComponent(".native-\(id).stage").path))
-    precondition(call("beginNativeAssembly",base(dir,7)) as? Bool == true)
+    if !incremental {
+      let largeDir=docs.appendingPathComponent("Downloads/anime/sample/too-big.mp4.parts")
+      precondition(call(begin,base(largeDir,tooLarge)) as? Bool == false)
+      precondition(!fm.fileExists(atPath:largeDir.appendingPathComponent(".native-\(id).stage").path))
+    }
+    precondition(call(begin,base(dir,7)) as? Bool == true)
     precondition(fm.fileExists(atPath:dir.path))
     let u=URL(string:"https://example.test/fixture")!, chunks=[Data("abc".utf8),Data("WXYZ".utf8)]
-    let stage=dir.appendingPathComponent(".native-\(id).stage"), adopted=dir.appendingPathComponent(".settled-\(id).stage")
-    var ranges=[[String:Any]]()
+    let adopted = dir.appendingPathComponent(".settled-\(id).stage")
+    let stage = incremental ? adopted : dir.appendingPathComponent(".native-\(id).stage")
+    var ranges=[[String:Any]](), adoptions=[[String:Any]](), headDigest:String?
     for i in [1,0] {
       let from=i==0 ? 0 : 3, to=i==0 ? 2 : 6, child=parent+".part.\(i)", bounds="\(from)-\(to)"
       let reqHeaders=["Range":"bytes=\(bounds)"]
@@ -45,16 +53,49 @@ private enum EntryChecks {
       try chunks[i].write(to:tmp)
       let identity=DownloadRangeIdentity(taskId:child,parentTaskId:parent,generation:1)!
       guard let receipt=DownloadAssemblyReceipt.parse(taskJSON:try json(fields),request:req,response:resp,temporary:tmp,identity:identity) else { preconditionFailure("valid finished part rejected") }
-      try fm.moveItem(at:tmp,to:numbered); receipt.accepted()
+      let endReceipt = DownloadNativeAssemblyRuntime.trackReceipt(id, taskId:child)
+      try fm.moveItem(at:tmp,to:numbered); receipt.accepted(then:endReceipt)
       // Observe bytes in the actual native stage before any Dart claim; this
       // catches an implementation that only writes/replays during final claim.
       wait { guard let data=try? Data(contentsOf:stage),data.count>to else { return false }; return data.subdata(in:from..<(to+1))==chunks[i] }
-      ranges.insert(["taskId":child,"attemptGeneration":1,"from":from,"to":to],at:0)
+      let range: [String:Any] = ["taskId":child,"attemptGeneration":1,"from":from,"to":to]
+      ranges.insert(range, at:0)
+      if incremental {
+        var perRange = base(dir,7); perRange["range"] = range
+        let proof = call("commitNativeAssemblyRange",perRange) as? [String:Any]
+        precondition(proof?["id"] as? String == id && (proof?["digest"] as? String)?.count == 64)
+        var row = range; row["digest"] = proof?["digest"]; adoptions.append(row)
+        if i == 0 { headDigest = proof?["digest"] as? String }
+        // Tail committed before the head exists; Swift never removes originals
+        // merely because it copied one. Dart alone verifies/journals/unlinks.
+        precondition(fm.fileExists(atPath:numbered.path))
+        if i == 1 { precondition(!fm.fileExists(atPath:dir.appendingPathComponent("0.part").path)) }
+      }
     }
     var args=base(dir,7); args["ranges"]=ranges
-    let answer=call("claimNativeAssembly",args) as? [String:Any]
-    precondition((answer?["digests"] as? [String])?.count==2)
+    if incremental {
+      precondition(call("claimNativeAssembly",args) == nil)
+      // The exact method-channel arguments survive normalization. A lost
+      // commit ACK cannot be converted into a seal for different bytes.
+      var seal = base(dir,7), head = ranges[0]
+      seal["adopted"] = adoptions
+      head["sourceDigest"] = String(repeating:"0",count:64); seal["range"] = head
+      precondition(call("sealIncrementalNativeAssembly",seal) as? Bool == false)
+      var stop = base(dir,7); stop["stopOnly"] = true
+      precondition(call("sealIncrementalNativeAssembly",stop) as? Bool == true)
+      var old = base(dir,7); old["range"] = ranges[0]
+      precondition(call("commitNativeAssemblyRange",old) == nil)
+      precondition(call("beginIncrementalNativeAssembly",base(dir,7)) as? Bool == false)
+      // Stopping forbids late writers but doesn't block explicit, separately
+      // validated handoff (or its retry) on the same live epoch.
+      head["sourceDigest"] = headDigest!; seal["range"] = head
+      precondition(call("sealIncrementalNativeAssembly",seal) as? Bool == true)
+      precondition(call("sealIncrementalNativeAssembly",seal) as? Bool == true)
+    } else {
+      let answer=call("claimNativeAssembly",args) as? [String:Any]
+      precondition((answer?["digests"] as? [String])?.count==2)
+    }
     let assembled=try Data(contentsOf:adopted); precondition(assembled==chunks[0]+chunks[1]);
-    print("PASS: native runtime declines actual capacity shortfall, creates a fresh parts directory, consumes both receipts, writes both ranges with Flutter absent, and hands off exact bytes")
+    print("PASS runtime entry (incremental: \(incremental)): autonomous tail placement, exact handoff, no original deletion by Swift")
   }
 }
