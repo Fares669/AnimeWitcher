@@ -2008,10 +2008,7 @@ Future<bool> promoteCompletedDownloadFileV2(
           'expectedBytes': expectedBytes,
         });
     if (promoted != true) {
-      throw FileSystemException(
-        'Native exclusive publication was not committed',
-        target.path,
-      );
+      throw DownloadPublicationNotAcknowledged(target.path);
     }
     return true;
   } on MissingPluginException {

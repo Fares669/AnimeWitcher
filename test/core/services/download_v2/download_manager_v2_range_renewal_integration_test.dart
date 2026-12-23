@@ -12,10 +12,13 @@ import 'package:animewitcher/core/services/download_v2/download_v2_identity.dart
 import 'package:animewitcher/core/services/download_v2/download_v2_models.dart';
 import 'package:animewitcher/core/services/download_v2/logical_download_store_v2.dart';
 import 'package:background_downloader/background_downloader.dart';
+import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
+
+part 'fixtures/native_assembly_queue.dart';
 
 // Real manager, production package gateway/coordinator, on-disk checkpoints,
 // task update stream and loopback HTTP byte verification. Package/native transport

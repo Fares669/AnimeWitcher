@@ -895,6 +895,20 @@ final class DownloadManagerV2 {
                     record.logicalId,
                     exactHandle,
                   );
+                } on _DownloadControlTimeout {
+                  // The manager's clock expired, not the native operation.
+                  // Preserve active intent and its slot until the original
+                  // resume settles; a late publication can still be verified.
+                  final outstanding = _unsettledResumeAcks[exactHandle.taskId];
+                  if (outstanding != null &&
+                      canAccessSourceDescriptor(record.sourceDescriptor)) {
+                    _activateHandle(
+                      record.logicalId,
+                      exactHandle,
+                      startupResume: outstanding,
+                    );
+                    continue;
+                  }
                 } catch (_) {
                   // Preserve the exact generation if native resume throws.
                 }
@@ -3904,18 +3918,56 @@ final class DownloadManagerV2 {
 
   void _activateHandle(
     DownloadLogicalId logicalId,
-    DownloadTransportHandle handle,
-  ) {
+    DownloadTransportHandle handle, {
+    Future<bool>? startupResume,
+  }) {
     _handlesByTaskId[handle.taskId] = handle;
     _currentTaskIds[logicalId] = handle.taskId;
-    _consumeSnapshot(logicalId, handle.current);
 
+    bool ownsStartupResume() {
+      final record = _recordsByLogicalId[logicalId];
+      return !_recordChanges.isClosed &&
+          !_pendingStopControls.containsKey(logicalId) &&
+          record != null &&
+          record.taskId == handle.taskId &&
+          record.intent == DownloadUserIntent.active &&
+          !record.awaitingAdmission &&
+          record.completedAtMillis == null &&
+          canAccessSourceDescriptor(record.sourceDescriptor) &&
+          _currentTaskIds[logicalId] == handle.taskId &&
+          identical(_handlesByTaskId[handle.taskId], handle) &&
+          identical(_unsettledResumeAcks[handle.taskId], startupResume);
+    }
+
+    var acceptedAfterTimeout = false;
+    DownloadTransportSnapshot? atAcknowledgement;
+    void consume(DownloadTransportSnapshot snapshot, {bool fresh = false}) {
+      // Do not mistake the original paused result for settlement. Accept an
+      // observed writer or verified publication; other terminals must be new
+      // callbacks following the positive reply, not a replay of old state.
+      if (acceptedAfterTimeout &&
+          snapshot.taskId == handle.taskId &&
+          (snapshot.status == DownloadTransportStatus.running ||
+              snapshot.status == DownloadTransportStatus.queued ||
+              snapshot.status == DownloadTransportStatus.complete ||
+              (fresh &&
+                  !identical(snapshot, atAcknowledgement) &&
+                  (snapshot.status == DownloadTransportStatus.failed ||
+                      snapshot.status == DownloadTransportStatus.canceled))) &&
+          ownsStartupResume()) {
+        _unsettledResumeAcks.remove(handle.taskId);
+        acceptedAfterTimeout = false;
+      }
+      _consumeSnapshot(logicalId, snapshot);
+    }
+
+    consume(handle.current);
     final oldSubscription = _subscriptionsByTaskId.remove(handle.taskId);
     if (oldSubscription != null) unawaited(oldSubscription.cancel());
 
     late final StreamSubscription<DownloadTransportSnapshot> subscription;
     subscription = handle.snapshots.listen((snapshot) {
-      _consumeSnapshot(logicalId, snapshot);
+      consume(snapshot, fresh: true);
       if (snapshot.isFinal &&
           !_unsettledResumeAcks.containsKey(snapshot.taskId)) {
         final registered = _subscriptionsByTaskId[snapshot.taskId];
@@ -3926,6 +3978,51 @@ final class DownloadManagerV2 {
       }
     });
     _subscriptionsByTaskId[handle.taskId] = subscription;
+
+    if (startupResume == null) return;
+    Future<void> observeLateStartupResume() async {
+      bool accepted;
+      try {
+        accepted = await startupResume;
+      } catch (error) {
+        if (_isControlTimeout(error)) return; // still ambiguous at the source
+        accepted = false;
+      }
+      atAcknowledgement = handle.current;
+      await _commands.run(logicalId, () async {
+        if (!identical(_subscriptionsByTaskId[handle.taskId], subscription) ||
+            !ownsStartupResume()) {
+          return;
+        }
+        if (accepted) {
+          acceptedAfterTimeout = true;
+          // The keyed queue may have received a callback after the reply.
+          consume(
+            handle.current,
+            fresh: !identical(handle.current, atAcknowledgement),
+          );
+        } else if (handle.current.status != DownloadTransportStatus.missing) {
+          // A definitive refusal cannot launch a writer later. Keep the same
+          // generation paused, without replacing an actually live native
+          // snapshot: it still owns an admission until it settles.
+          final record = _recordsByLogicalId[logicalId]!;
+          final paused = record.copyWith(
+            intent: DownloadUserIntent.paused,
+            awaitingAdmission: false,
+            updatedAtMillis: _nowMillis(),
+          );
+          await _store.put(paused);
+          if (!ownsStartupResume()) return;
+          _rememberRecord(paused);
+          _unsettledResumeAcks.remove(handle.taskId);
+          consume(handle.current);
+          await _publishRecords();
+        }
+      });
+    }
+
+    // A failed persistence operation must leave ownership fenced for Retry.
+    observeLateStartupResume().ignore();
   }
 
   void _consumeSnapshot(

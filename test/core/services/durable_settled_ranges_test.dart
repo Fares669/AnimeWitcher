@@ -106,6 +106,363 @@ void main() {
     },
   );
 
+  // Final publication tests exercise both sides of the native handoff.
+  for (final mode in ['complete', 'lost reply']) {
+    for (final failure in [
+      'busy',
+      'false',
+      'lost publish ACK',
+      'second ACK lost',
+    ]) {
+      test(
+        'fully settled $mode completes without Resume after $failure',
+        () async {
+          final native = _NativeStageFixture(mode);
+          var attempts = 0;
+          await create(
+            native: native,
+            publish: (source, target, total) async {
+              if (++attempts == 1) {
+                if (failure == 'busy') {
+                  throw FileSystemException(
+                    'Interrupted exclusive publish',
+                    target.path,
+                    const OSError('EBUSY', 16),
+                  );
+                }
+                if (failure == 'false' || failure == 'second ACK lost')
+                  return false;
+                expect(
+                  await publishCompletedTestFile(source, target, total),
+                  isTrue,
+                );
+                throw TimeoutException(
+                  'Exclusive rename committed; reply lost',
+                );
+              }
+              if (failure == 'second ACK lost') {
+                expect(
+                  await publishCompletedTestFile(source, target, total),
+                  isTrue,
+                );
+                throw FileSystemException(
+                  'Ambiguous native error after rename',
+                  target.path,
+                  const OSError('EIO', 5),
+                );
+              }
+              return publishCompletedTestFile(source, target, total);
+            },
+          );
+          final children = await f.runningChildren(3);
+          native.bytes = f.bytes;
+          for (final child in children) {
+            await f.settle(child);
+          }
+          await f.waitFor(
+            () =>
+                f.statuses.contains(TaskStatus.paused) ||
+                f.statuses.contains(TaskStatus.complete),
+            'local publication outcome',
+          );
+          expect(f.statuses, isNot(contains(TaskStatus.paused)));
+          await f.expectPublished();
+          expect(attempts, failure == 'lost publish ACK' ? 1 : 2);
+          expect(f.admissions, hasLength(children.length));
+          expect(
+            f.events.contains('assembly.nativeStageAdopted'),
+            mode == 'complete',
+          );
+        },
+      );
+    }
+  }
+
+  test('native cache miss and one missing headroom reading still finish with only one range free', () async {
+    final native = _NativeStageFixture('partial');
+    var lostProbe = false;
+    await create(
+      native: native,
+      availableStorage: (_) async {
+        if (native.claims == 0) return 512 * 1024 * 1024;
+        if (!lostProbe) {
+          lostProbe = true;
+          return null;
+        }
+        // Enough for the largest individual 32 KiB range, never for a second
+        // complete 96 KiB episode. All three original ranges are already local.
+        return kParallelAssemblyStorageReserveBytes + 33 * 1024;
+      },
+    );
+    final children = await f.runningChildren(3);
+    native.bytes = f.bytes;
+    for (final child in children) {
+      await f.settle(child);
+    }
+    await f.waitFor(
+      () =>
+          f.statuses.contains(TaskStatus.paused) ||
+          f.statuses.contains(TaskStatus.complete),
+      'local fallback outcome',
+    );
+    expect(lostProbe, isTrue);
+    expect(f.statuses, isNot(contains(TaskStatus.paused)));
+    await f.expectPublished();
+    expect(f.admissions, hasLength(children.length));
+    expect(f.events, contains('assembly.finalRangeRetry'));
+  });
+
+  for (final phase in ['adopt', 'ready']) {
+    for (final afterRename in [false, true]) {
+      test(
+        'native $phase manifest ACK lost afterRename=$afterRename does not pause',
+        () async {
+          final native = _NativeStageFixture('complete');
+          final io = _RejectDigestCheckpoint(
+            phase: phase,
+            afterRename: afterRename,
+          );
+          await IOOverrides.runWithIOOverrides(() async {
+            await create(native: native);
+            io.tempPath = '${f.manifest.path}.tmp';
+            final children = await f.runningChildren(3);
+            native.bytes = f.bytes;
+            for (final child in children) {
+              await f.settle(child);
+            }
+            await f.waitFor(
+              () =>
+                  f.statuses.contains(TaskStatus.paused) ||
+                  f.statuses.contains(TaskStatus.complete),
+              'checkpoint retry outcome',
+            );
+            expect(io.rejected, 1);
+            expect(f.statuses, isNot(contains(TaskStatus.paused)));
+            await f.expectPublished();
+            expect(f.admissions, hasLength(children.length));
+          }, io);
+        },
+      );
+    }
+  }
+
+  for (final onSecond in [false, true]) {
+    test(
+      'user pause wins while settled publish ACK is pending (second=$onSecond)',
+      () async {
+        final native = _NativeStageFixture('complete');
+        final entered = Completer<void>();
+        final release = Completer<void>();
+        var attempts = 0;
+        await create(
+          native: native,
+          publish: (source, target, total) async {
+            if (++attempts == 1 && onSecond) return false;
+            expect(
+              await publishCompletedTestFile(source, target, total),
+              isTrue,
+            );
+            entered.complete();
+            await release.future;
+            return true;
+          },
+        );
+        final children = await f.runningChildren(3);
+        native.bytes = f.bytes;
+        for (final child in children) {
+          await f.settle(child);
+        }
+        await entered.future.timeout(const Duration(seconds: 5));
+        final fenced = Completer<void>();
+        final stopped = f.coordinator.pause(
+          f.parent,
+          beforePause: () async {
+            fenced.complete();
+          },
+        );
+        await fenced.future;
+        release.complete();
+        expect(await stopped, isTrue);
+        expect(f.statuses, isNot(contains(TaskStatus.complete)));
+        expect(await f.target.readAsBytes(), orderedEquals(f.bytes));
+        // A real user resume can confirm the already-committed move from disk.
+        await f.reopen();
+        expect(await f.start(), isTrue);
+        await f.expectPublished();
+        expect(f.admissions, isEmpty);
+        expect(attempts, onSecond ? 2 : 1);
+      },
+    );
+  }
+
+  for (final refusal in [
+    'ENOSPC',
+    'EEXIST',
+    'ENOTSUP',
+    'ambiguous twice',
+    'changed target',
+  ]) {
+    test('settled publication does not mask $refusal', () async {
+      final native = _NativeStageFixture('complete');
+      var attempts = 0;
+      await create(
+        native: native,
+        publish: (source, target, total) async {
+          attempts++;
+          if (refusal == 'ambiguous twice') return false;
+          if (refusal == 'changed target') {
+            expect(
+              await publishCompletedTestFile(source, target, total),
+              isTrue,
+            );
+            final foreign = Uint8List.fromList(f.bytes)..[0] ^= 0xff;
+            await target.writeAsBytes(foreign, flush: true);
+            throw TimeoutException('Published target subsequently replaced');
+          }
+          throw FileSystemException(
+            'Explicit refusal',
+            target.path,
+            OSError(
+              refusal,
+              {'ENOSPC': 28, 'EEXIST': 17, 'ENOTSUP': 45}[refusal]!,
+            ),
+          );
+        },
+      );
+      final children = await f.runningChildren(3);
+      native.bytes = f.bytes;
+      for (final child in children) {
+        await f.settle(child);
+      }
+      await f.waitFor(
+        () => f.statuses.contains(TaskStatus.paused),
+        'evidence retained',
+      );
+      expect(f.statuses, isNot(contains(TaskStatus.complete)));
+      expect(attempts, refusal == 'ambiguous twice' ? 2 : 1);
+      expect(f.admissions, hasLength(children.length));
+      for (final child in children) {
+        expect(
+          await File(await child.filePath()).readAsBytes(),
+          f.rangeBytes(child),
+        );
+      }
+      expect(await f.target.exists(), refusal == 'changed target');
+    });
+  }
+
+  for (final unknown in [false, true]) {
+    test(
+      'late native owner blocks ambiguous ready rename: lookup unknown=$unknown',
+      () async {
+        final native = _NativeStageFixture('complete');
+        final live = <String>{};
+        late DownloadTask childWithOwner;
+        var moves = 0;
+        var cold = false;
+        await create(
+          native: native,
+          owners: () async {
+            if (unknown && cold && live.isNotEmpty)
+              throw TimeoutException('inventory offline');
+            return {...live};
+          },
+          publish: (source, target, total) async {
+            expect(
+              await publishCompletedTestFile(source, target, total),
+              isTrue,
+            );
+            moves++;
+            live.add(childWithOwner.taskId);
+            throw TimeoutException('Lost native publication ACK');
+          },
+        );
+        final children = await f.runningChildren(3);
+        childWithOwner = children.first;
+        native.bytes = f.bytes;
+        for (final child in children) {
+          await f.settle(child);
+        }
+        await f.waitFor(
+          () => moves == 1,
+          'commit with concurrent reported owner',
+        );
+        await f.coordinator.flushPendingUpdates();
+        expect(f.statuses, isNot(contains(TaskStatus.complete)));
+        expect(f.statuses, isNot(contains(TaskStatus.paused)));
+        expect(await File(await childWithOwner.filePath()).exists(), isTrue);
+        cold = true;
+        await f.reopen();
+        // Cold restore still sees the ready checkpoint although the stage was
+        // renamed and _reconcileSettledParts found the intact originals.
+        expect(
+          await f.start(),
+          isTrue,
+          reason: 'owner-wait is active, not a rejected start',
+        );
+        expect(f.statuses, isNot(contains(TaskStatus.complete)));
+        expect(await File(await childWithOwner.filePath()).exists(), isTrue);
+        live.clear();
+        await f.expectPublished();
+        expect(moves, 1);
+        expect(f.admissions, isEmpty);
+      },
+    );
+  }
+
+  test('unknown ownership after second negative ACK never dispatches a third rename', () async {
+    final native = _NativeStageFixture('complete');
+    var attempts = 0;
+    var permitExplicitResume = false;
+    var ownerUnavailable = false;
+    final ownerWait = Completer<void>();
+    await create(
+      native: native,
+      owners: () async {
+        if (ownerUnavailable) {
+          if (!ownerWait.isCompleted) ownerWait.complete();
+          throw TimeoutException(
+            'inventory snapshot unavailable after second ACK',
+          );
+        }
+        return <String>{};
+      },
+      publish: (source, target, total) async {
+        attempts++;
+        if (permitExplicitResume)
+          return publishCompletedTestFile(source, target, total);
+        if (attempts == 2) ownerUnavailable = true;
+        return false;
+      },
+    );
+    final children = await f.runningChildren(3);
+    native.bytes = f.bytes;
+    for (final child in children) {
+      await f.settle(child);
+    }
+    await ownerWait.future.timeout(const Duration(seconds: 5));
+    ownerUnavailable = false;
+    await f.waitFor(
+      () => f.statuses.contains(TaskStatus.paused),
+      'exhausted local retry',
+    );
+    expect(attempts, 2);
+    expect(f.statuses, isNot(contains(TaskStatus.complete)));
+    expect(await f.target.exists(), isFalse);
+    for (final child in children) {
+      expect(
+        await File(await child.filePath()).readAsBytes(),
+        f.rangeBytes(child),
+      );
+    }
+    permitExplicitResume = true;
+    expect(await f.start(), isTrue);
+    await f.expectPublished();
+    expect(attempts, 3);
+    expect(f.admissions, hasLength(children.length));
+  });
+
+  // Ordinary pause/cancel and retry of the native handoff itself.
   test('pause during native claim never publishes; same-nonce cold resume verifies again', () async {
     final native = _NativeStageFixture('gate');
     await create(native: native);
@@ -746,6 +1103,8 @@ void main() {
             );
             renamedStage = source;
             moveCount++;
+            // Simulate process death, not a lost ACK in a still-live session.
+            unawaited(f.coordinator.dispose());
             throw FileSystemException(
               'Simulated interruption after publication rename',
               target.path,
@@ -1119,6 +1478,9 @@ final class _Fixture {
 // Only the coordinator's temporary manifest write is fault-injected. The
 // packed bytes, the original part, and all other filesystem IO remain real.
 final class _RejectDigestCheckpoint extends IOOverrides {
+  _RejectDigestCheckpoint({this.phase, this.afterRename = false});
+  final String? phase;
+  final bool afterRename;
   String? tempPath;
   int rejected = 0;
 
@@ -1126,14 +1488,25 @@ final class _RejectDigestCheckpoint extends IOOverrides {
   File createFile(String path) {
     final file = super.createFile(path);
     if (path != tempPath) return file;
-    return _ManifestTemp(file, () => rejected++);
+    return _ManifestTemp(file, (contents) {
+      if (phase != null && rejected != 0) return false;
+      if (!contents.contains('"settledDigest":')) return false;
+      if (phase != null &&
+          contents.contains('"readyToPublish":') != (phase == 'ready')) {
+        return false;
+      }
+      rejected++;
+      return true;
+    }, afterRename);
   }
 }
 
 final class _ManifestTemp implements File {
-  _ManifestTemp(this._file, this._reject);
+  _ManifestTemp(this._file, this._reject, this.afterRename);
   final File _file;
-  final void Function() _reject;
+  final bool Function(String) _reject;
+  final bool afterRename;
+  bool rejectRename = false;
 
   @override
   String get path => _file.path;
@@ -1148,11 +1521,13 @@ final class _ManifestTemp implements File {
     Encoding encoding = utf8,
     bool flush = false,
   }) async {
-    if (contents.contains('"settledDigest":')) {
-      _reject();
+    final reject = _reject(contents);
+    rejectRename = reject && afterRename;
+    if (reject && !afterRename) {
       throw FileSystemException(
         'Injected checkpoint write failure',
         _file.path,
+        const OSError('EINTR', 4),
       );
     }
     return _file.writeAsString(
@@ -1164,7 +1539,17 @@ final class _ManifestTemp implements File {
   }
 
   @override
-  Future<File> rename(String newPath) => _file.rename(newPath);
+  Future<File> rename(String newPath) async {
+    final renamed = await _file.rename(newPath);
+    if (rejectRename) {
+      throw FileSystemException(
+        'Lost checkpoint rename ACK',
+        newPath,
+        const OSError('EINTR', 4),
+      );
+    }
+    return renamed;
+  }
 
   @override
   Future<bool> exists() => _file.exists();

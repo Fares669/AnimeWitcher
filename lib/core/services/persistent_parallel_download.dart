@@ -47,6 +47,13 @@ const int _parallelAssemblyWorkerThresholdBytes = 16 * 1024 * 1024;
 
 enum ParallelAssemblyFailureReason { insufficientStorage }
 
+/// The bridge did not acknowledge the exclusive move. This is not permission
+/// to overwrite an incumbent; inspect the owned ready marker first.
+class DownloadPublicationNotAcknowledged extends FileSystemException {
+  const DownloadPublicationNotAcknowledged(String path)
+    : super('Native exclusive publication was not committed', path);
+}
+
 class ParallelAssemblyFailure {
   const ParallelAssemblyFailure({
     required this.parentTaskId,
@@ -1543,7 +1550,16 @@ class PersistentParallelDownload {
             !await _reconcileSettledParts(session)) return false;
         _applyPinnedValidatorToPendingParts(session);
         _register(session);
-        await _restoreNativeOwnership(session);
+        try {
+          await _restoreNativeOwnership(session);
+        } on Exception {
+          // A valid sealed checkpoint remains recoverable if the iOS owner
+          // inventory is momentarily unavailable. Restore the descriptor, not
+          // ownership; start() will hold this slot and retry the inventory.
+          if (session.readyToPublish == null || !session.allRangesSettled ||
+              livePartIds == null) rethrow;
+          session.publicationOwnershipKnown = false;
+        }
 
         if (!p.equals(candidate.path, manifest.path)) {
           try {
@@ -1783,14 +1799,27 @@ class PersistentParallelDownload {
       }
       if (session.readyToPublish != null) {
         session.active = true;
-        session.pauseRequested = true;
+        // An explicitly resumed sealed job has no unfinished transfer to hold.
+        // Leave its user-stop fence available during the local recovery.
+        session.pauseRequested = !session.allRangesSettled;
+        final ready = session.readyToPublish;
+        final generation = session.generation;
+        final epoch = session.sourceReplacementEpoch;
+        bool acceptedOwnerWait() =>
+            identical(session.readyToPublish, ready) &&
+            livePartIds != null &&
+            session.waitingForSettledOwners &&
+            session.coordinatorRecoveryTimer != null &&
+            _liveSettledFinalization(session, generation, epoch);
         try {
           await _restoreNativeOwnership(session);
         } catch (_) {
+          session.publicationOwnershipKnown = false;
+          session.waitingForSettledOwners = session.allRangesSettled;
           _scheduleCoordinatorRecovery(session);
-          return false;
+          return acceptedOwnerWait();
         }
-        return _recoverReadyPublication(session);
+        return await _recoverReadyPublication(session) || acceptedOwnerWait();
       }
       if (session.active && !session.pauseRequested) return true;
       if (alreadyRegistered && !await _reconcileSettledParts(session)) {
@@ -3633,7 +3662,8 @@ class PersistentParallelDownload {
           // (or in-flight copy). No network range remains to wake this parent.
           final deferredFinalCopy = session.finalSettleRetry != null &&
               session.parts.every((part) => part.complete && !part.launched);
-          if ((session.waitingForSettledOwners || deferredFinalCopy) &&
+          if ((session.waitingForSettledOwners || deferredFinalCopy ||
+                  session.allRangesSettled) &&
               _canSettle(session)) {
             await _assemble(session);
             return;
@@ -4200,7 +4230,8 @@ class PersistentParallelDownload {
     } catch (_) {
       session.pauseRequested = previousPauseRequested;
       _schedulePumpAll();
-      if (session.finalSettleRetry != null && _canSettle(session)) {
+      if ((session.finalSettleRetry != null && _canSettle(session)) ||
+          (session.allRangesSettled && session.active && !session.pauseRequested)) {
         _scheduleCoordinatorRecovery(session);
       }
       rethrow;
@@ -4545,7 +4576,8 @@ class PersistentParallelDownload {
         // row permanently fenced behind pauseRequested after withdrawal.
         session.pauseRequested = false;
         await _status(session, TaskStatus.running);
-        if (session.finalSettleRetry != null && _canSettle(session)) {
+        if ((session.finalSettleRetry != null && _canSettle(session)) ||
+          (session.allRangesSettled && session.active && !session.pauseRequested)) {
           _scheduleCoordinatorRecovery(session);
         }
         return false;
@@ -5482,6 +5514,63 @@ class PersistentParallelDownload {
     }
   }
 
+  // A full settled range ledger, not the presented 100%, is required. An
+  // unknown error is only retried for an explicitly ambiguous native reply;
+  // collisions, ENOSPC, EXDEV, unsupported volumes and corrupt input still park.
+  bool _isTransientFinalIO(Object? error) {
+    if (error == null ||
+        error is DownloadPublicationNotAcknowledged ||
+        error is TimeoutException)
+      return true;
+    if (error is! FileSystemException || _isInsufficientStorageError(error)) {
+      return false;
+    }
+    final errno = error.osError?.errorCode;
+    return errno == 4 || errno == 11 || errno == 16 || errno == 35;
+  }
+
+  bool _liveSettledFinalization(
+    _ParallelSession session,
+    int generation,
+    int epoch,
+  ) =>
+      !_disposed &&
+      !session.deleted &&
+      session.active &&
+      !session.completed &&
+      !session.pauseRequested &&
+      !session.sourceReplacementActive &&
+      session.generation == generation &&
+      session.sourceReplacementEpoch == epoch &&
+      identical(_sessions[session.task.taskId], session) &&
+      session.allRangesSettled;
+
+  // A manifest rename may have committed even if its acknowledgement failed.
+  // Never switch stores or reclaim an original. Re-checkpoint the identical
+  // evidence once, while still in the same serialized finalization operation.
+  Future<bool> _persistFinalEvidence(_ParallelSession session) async {
+    final generation = session.generation;
+    final epoch = session.sourceReplacementEpoch;
+    try {
+      await _persist(session);
+    } on FileSystemException catch (error) {
+      if (!_isTransientFinalIO(error) ||
+          !_liveSettledFinalization(session, generation, epoch)) {
+        rethrow;
+      }
+      _recordDiagnostic('assembly.finalCheckpointRetry', {
+        'taskId': session.task.taskId,
+        'phase': session.readyToPublish == null ? 'adopt' : 'ready',
+        'errno': error.osError?.errorCode,
+      });
+      // Give a queued user stop the chance to fence the retry first.
+      await Future<void>.delayed(Duration.zero);
+      if (!_liveSettledFinalization(session, generation, epoch)) return false;
+      await _persist(session);
+    }
+    return true;
+  }
+
   Future<bool> _prepareReadyPublication(
     _ParallelSession session,
     File source, {
@@ -5522,12 +5611,35 @@ class PersistentParallelDownload {
         return false;
       }
       session.readyToPublish = _ReadyPromotion(source.path, digest);
-      await _persist(session);
-      return true;
+      return await _persistFinalEvidence(session);
     } catch (error) {
       await _parkPublication(session, error);
       return false;
     }
+  }
+
+  // Confine the extra full read to failed/ambiguous publication. Refuse a
+  // link or a changed path/size/stamp across the potentially long digest.
+  Future<bool> _matchesReadyBytes(
+    File file,
+    int size,
+    _ReadyPromotion ready,
+  ) async {
+    if (await FileSystemEntity.type(file.path, followLinks: false) !=
+        FileSystemEntityType.file)
+      return false;
+    final before = await file.stat();
+    if (before.type != FileSystemEntityType.file ||
+        before.size != size ||
+        await _fileDigest(file) != ready.sha256Digest)
+      return false;
+    final after = await file.stat();
+    return after.type == FileSystemEntityType.file &&
+        after.size == size &&
+        before.changed == after.changed &&
+        before.modified == after.modified &&
+        await FileSystemEntity.type(file.path, followLinks: false) ==
+            FileSystemEntityType.file;
   }
 
   Future<bool> _recoverReadyPublication(_ParallelSession session) async {
@@ -5535,6 +5647,15 @@ class PersistentParallelDownload {
     if (ready == null) return false;
     if (!session.publicationOwnershipKnown) {
       _scheduleCoordinatorRecovery(session);
+      return false;
+    }
+    final generation = session.generation;
+    final epoch = session.sourceReplacementEpoch;
+    final settled = session.allRangesSettled;
+    bool current() =>
+        !settled || _liveSettledFinalization(session, generation, epoch);
+    if (settled &&
+        (!current() || !await _settledOwnersClear(session) || !current())) {
       return false;
     }
     final source = File(ready.sourcePath);
@@ -5550,9 +5671,10 @@ class PersistentParallelDownload {
     if (targetType != FileSystemEntityType.notFound) {
       if (sourceType == FileSystemEntityType.notFound &&
           targetType == FileSystemEntityType.file &&
-          await target.length() == session.size &&
-          await _fileDigest(target) == ready.sha256Digest &&
+          await _matchesReadyBytes(target, session.size, ready) &&
           _activeConnectionsForSession(session) == 0) {
+        if (!current() || (settled && !await _settledOwnersClear(session)) ||
+            !current()) return false;
         await _finishCompleteSession(session);
         return true;
       }
@@ -5598,7 +5720,8 @@ class PersistentParallelDownload {
       part.launched = false;
     }
     session.fullBodyCancellationPending = false;
-    if (!await _promoteCompletedFile(session, source, target)) return false;
+    if (!current() || !await _promoteCompletedFile(session, source, target,
+        observePauseFence: settled)) return false;
     await _finishCompleteSession(session);
     return true;
   }
@@ -5610,36 +5733,133 @@ class PersistentParallelDownload {
     bool observePauseFence = false,
     ({String digest, int size, int changed, int modified})? sealedStore,
   }) async {
-    if (session.deleted || _disposed ||
-        (observePauseFence && session.pauseRequested)) return false;
-    if (!await _prepareReadyPublication(session, source, sealedStore: sealedStore)) return false;
+    final generation = session.generation;
+    final epoch = session.sourceReplacementEpoch;
+    bool stopped() =>
+        session.deleted ||
+        _disposed ||
+        (observePauseFence &&
+            (session.pauseRequested ||
+                session.generation != generation ||
+                session.sourceReplacementEpoch != epoch));
+    if (stopped()) return false;
+    if (!await _prepareReadyPublication(
+      session,
+      source,
+      sealedStore: sealedStore,
+    ))
+      return false;
     if (await FileSystemEntity.type(target.path, followLinks: false) !=
         FileSystemEntityType.notFound) {
       await _parkPublication(session);
       return false;
     }
-    if (observePauseFence &&
-        (session.deleted || _disposed || session.pauseRequested)) return false;
+    if (stopped()) return false;
     final publisher = promoteFile;
     if (publisher == null) {
       await _parkPublication(session);
       return false;
     }
-    try {
-      if (!await publisher(source, target, session.size) ||
-          await FileSystemEntity.type(source.path, followLinks: false) !=
-              FileSystemEntityType.notFound ||
-          await FileSystemEntity.type(target.path, followLinks: false) !=
-              FileSystemEntityType.file ||
-          await target.length() != session.size) {
+    final ready = session.readyToPublish!;
+    bool current() =>
+        _liveSettledFinalization(session, generation, epoch) &&
+        identical(session.readyToPublish, ready) &&
+        ready.sourcePath == source.path;
+
+    final budgeted = current();
+    if (budgeted) {
+      final scope = (generation, ready.sourcePath, ready.sha256Digest);
+      if (session.finalDispatchScope != scope) {
+        session.finalDispatchScope = scope;
+        session.finalDispatchCount = 0;
+      }
+      // A late owner may have suspended an earlier lost-ACK reconciliation.
+      // Its timer can re-enter publication in the very same generation.
+      if (session.finalDispatchCount >= 2) {
         await _parkPublication(session);
         return false;
       }
-      return true;
+    }
+    Future<bool> promoted() async {
+      if (budgeted) session.finalDispatchCount++;
+      return await publisher(source, target, session.size) &&
+          await FileSystemEntity.type(source.path, followLinks: false) ==
+              FileSystemEntityType.notFound &&
+          await FileSystemEntity.type(target.path, followLinks: false) ==
+              FileSystemEntityType.file &&
+          await target.length() == session.size;
+    }
+
+    Object? failure;
+    try {
+      if (await promoted()) return !stopped();
     } catch (error) {
-      await _parkPublication(session, error);
+      failure = error;
+    }
+    if (stopped()) return false;
+    if (!current()) {
+      await _parkPublication(session, failure);
       return false;
     }
+    // A native negative/late ACK does not prove whether the exclusive rename
+    // occurred. Reconcile from its durable, generation-owned marker. Only a
+    // positively retryable failure allows another rename, at most once.
+    Future<bool> committed() async =>
+        await FileSystemEntity.type(source.path, followLinks: false) ==
+            FileSystemEntityType.notFound &&
+        await FileSystemEntity.type(target.path, followLinks: false) ==
+            FileSystemEntityType.file &&
+        await _matchesReadyBytes(target, session.size, ready) &&
+        current() &&
+        await _settledOwnersClear(session) &&
+        current();
+
+    try {
+      await Future<void>.delayed(Duration.zero);
+      if (!current() || !await _settledOwnersClear(session) || !current()) {
+        return false;
+      }
+      if (await committed()) {
+        _recordDiagnostic('assembly.finalPublicationConfirmed', {
+          'taskId': session.task.taskId,
+        });
+        return true;
+      }
+      if (!current() || session.waitingForSettledOwners) return false;
+      if (session.finalDispatchCount < 2 &&
+          _isTransientFinalIO(failure) &&
+          await FileSystemEntity.type(source.path, followLinks: false) ==
+              FileSystemEntityType.file &&
+          await FileSystemEntity.type(target.path, followLinks: false) ==
+              FileSystemEntityType.notFound &&
+          await _matchesReadyBytes(source, session.size, ready) &&
+          current()) {
+        if (!await _settledOwnersClear(session) || !current()) return false;
+        _recordDiagnostic('assembly.finalPublicationRetry', {
+          'taskId': session.task.taskId,
+          if (failure is FileSystemException)
+            'errno': failure.osError?.errorCode,
+        });
+        failure = null;
+        try {
+          if (await promoted()) return current();
+        } catch (error) {
+          failure = error;
+        }
+        // The second reply can itself be lost. Recognize an already-committed
+        // move by exact bytes only, without ever issuing a third rename.
+        if (current() &&
+            await _settledOwnersClear(session) &&
+            current() &&
+            await committed())
+          return true;
+        if (session.waitingForSettledOwners) return false;
+      }
+    } catch (error) {
+      failure = error;
+    }
+    if (current()) await _parkPublication(session, failure);
+    return false;
   }
 
   Future<bool> _assemblyPreflight(_ParallelSession session) async {
@@ -5810,12 +6030,12 @@ class PersistentParallelDownload {
       session.parts[i].settledDigest = digests[i];
     }
     try {
-      await _persist(session);
-    } on FileSystemException {
+      if (!await _persistFinalEvidence(session)) return true;
+    } on FileSystemException catch (error) {
       // An ambiguous manifest rename must never lead to a switch to another
       // stage or deletion of originals. Re-persist the identical evidence on
       // the normal ready-to-publish path; restart can recover either copy.
-      await _parkPublication(session);
+      await _parkPublication(session, error);
       return true;
     }
     _recordDiagnostic('assembly.nativeStageAdopted', {
@@ -6669,6 +6889,11 @@ class PersistentParallelDownload {
       target,
       remainingBytes: session.size,
     )) {
+      // If the very first slot's opportunistic pack missed its probe, no
+      // settled digest exists yet. The eager fallback needs an entire *extra*
+      // episode; one range can still fit and be reclaimed progressively.
+      if (reclaimSettledRangeFiles && _canSettle(session) &&
+          _retryFinalSettledRange(session)) return;
       await _handleAssemblyStorageFailure(session, staging);
       return;
     }
@@ -6846,6 +7071,19 @@ class _ParallelSession {
   final Map<String, _DownloadPart> partsByTaskId;
   bool active = false;
   bool completed = false;
+  bool get allRangesSettled {
+    final id = settledStoreId;
+    if (id == null || parts.any((part) => !part.complete || part.launched))
+      return false;
+    // A cold restore of an already committed rename may have revalidated
+    // numbered originals and cleared per-slot digests. _readReadyPromotion
+    // previously validated the absolute source against the private owner.
+    final ready = readyToPublish;
+    return (ready != null &&
+            p.basename(ready.sourcePath) == '.settled-$id.stage') ||
+        parts.every((part) => part.settledDigest != null);
+  }
+
   // Synchronous intent fence: true from the instant pause() is requested until
   // an explicit start/resume begins a new generation.
   bool pauseRequested = false;
@@ -6868,6 +7106,8 @@ class _ParallelSession {
   bool settledPending = false;
   bool settling = false;
   int? settledSuppressed;
+  (int, String, String)? finalDispatchScope;
+  int finalDispatchCount = 0;
   bool settledInsufficientStorage = false;
   (int, int, int)? finalSettleRetry;
   Timer? finalSettleTimer;
