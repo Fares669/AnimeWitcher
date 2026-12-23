@@ -60,6 +60,13 @@ class NativeAssemblyRangeConflict implements Exception {
   const NativeAssemblyRangeConflict();
 }
 
+// A missed callback/deadline is not positive evidence of conflicting bytes.
+final class _IncrementalDeadline {
+  const _IncrementalDeadline(this.digest, this.crossedBackground);
+  final String? digest;
+  final bool crossedBackground;
+}
+
 class ParallelAssemblyFailure {
   const ParallelAssemblyFailure({
     required this.parentTaskId,
@@ -668,6 +675,7 @@ class PersistentParallelDownload {
     this.onAssemblyFailure,
     this.progressiveSettledRangeAssembly = false,
     this.reclaimSettledRangeFiles = false,
+    this.nativeAssemblyBackgrounded,
     this.beginIncrementalNativeAssembly,
     this.commitNativeAssemblyRange,
     this.sealIncrementalNativeAssembly,
@@ -732,6 +740,7 @@ class PersistentParallelDownload {
   // The iOS gateway owns this choice; other package transports are untouched.
   final bool progressiveSettledRangeAssembly;
   final bool reclaimSettledRangeFiles;
+  final bool Function()? nativeAssemblyBackgrounded;
   final Future<bool> Function(Map<String, Object> request)? beginIncrementalNativeAssembly;
   final Future<String?> Function(Map<String, Object> request)? commitNativeAssemblyRange;
   final Future<bool> Function(Map<String, Object> request)? sealIncrementalNativeAssembly;
@@ -757,6 +766,7 @@ class PersistentParallelDownload {
   Completer<void> _connectionsChanged = Completer<void>();
   final Map<String, ({int generation, DateTime expiresAt, String claimId})>
   _nativeClaimOffers = {};
+  int _nativeForegroundEpoch = 0;
   bool _nativeOffersBlockedPump = false;
   final DownloadConnectionGovernor _connectionGovernor =
       DownloadConnectionGovernor();
@@ -4526,10 +4536,21 @@ class PersistentParallelDownload {
 
   /// Reconcile after returning to the app, when the OS may have completed or
   /// removed workers without delivering their final callback to Dart.
-  Future<void> reconcile(Future<Set<String>> Function() liveTaskIds) async {
+  Future<void> reconcile(
+    Future<Set<String>> Function() liveTaskIds, {
+    bool foregroundTransition = false,
+  }) async {
+    // Stamp the real resume callback synchronously: it may be behind an
+    // outstanding native ACK on the session's serialized queue.
+    if (foregroundTransition) _nativeForegroundEpoch++;
     for (final session in List<_ParallelSession>.from(_sessions.values)) {
       await session.serialize(() async {
         if (_disposed || !session.active || session.deleted) return;
+        if (session.nativeDeadlineTimer != null && nativeAssemblyBackgrounded?.call() != true &&
+            _canSettle(session)) {
+          session.clearDeferredDeadline();
+          _scheduleSettledRange(session);
+        }
         final live = await liveTaskIds();
         var recovering = false;
         for (final part in session.parts) {
@@ -6006,12 +6027,14 @@ class PersistentParallelDownload {
   // Until this positive, persisted handoff, Swift is the sole physical writer
   // of .settled-$id.stage. A timeout is not permission to write or publish.
   Future<bool> _sealIncrementalStore(_ParallelSession session, {
-    _DownloadPart? part, String? expected, bool stopOnly = false,
+    _DownloadPart? part, String? expected, bool stopOnly = false, bool deferDeadline = false,
   }) async {
     if (!session.nativeIncremental) return true;
     final id = session.nativeAssemblyId;
     final seal = sealIncrementalNativeAssembly;
     if (id == null || seal == null) return false;
+    final sentAtForegroundEpoch = _nativeForegroundEpoch;
+    final startedInBackground = nativeAssemblyBackgrounded?.call() == true;
     try {
       final dir = (await _partsDirectory(session.task)).path;
       if (!await seal({'id': id, 'parentTaskId': session.task.taskId,
@@ -6060,10 +6083,66 @@ class PersistentParallelDownload {
         if (part != null) part.nativeFallbackDigest = previousDigest;
         rethrow;
       }
+      session.clearDeferredDeadline();
       return true;
+    } on TimeoutException {
+      if (deferDeadline) {
+        _deferNativeDeadline(session, part,
+            startedInBackground || sentAtForegroundEpoch != _nativeForegroundEpoch);
+      }
+      return false;
     } on Exception {
       return false;
     }
+  }
+
+  // The native writer may still own every byte. Keep all evidence, let
+  // unrelated network slots run, and retry this same plan without a transfer.
+  // One bounded-backoff timer per job; iOS need not keep Dart awake. A real
+  // foreground reconciliation drains it immediately, without a Resume tap.
+  bool _deferNativeDeadline(
+    _ParallelSession session,
+    _DownloadPart? part,
+    bool crossedBackground,
+  ) {
+    if (!session.nativeIncremental ||
+        !_canSettle(session) ||
+        (!crossedBackground && nativeAssemblyBackgrounded?.call() != true)) {
+      return false;
+    }
+    if (part != null) {
+      session.deadlineSlots.add(part);
+      session.deferredNativeSlots.add(part);
+    }
+    if (session.nativeDeadlineTimer != null) return true;
+    final generation = session.generation, epoch = session.sourceReplacementEpoch;
+    final exponent = session.nativeDeadlineBackoff.clamp(0, 5);
+    session.nativeDeadlineBackoff = (exponent + 1).clamp(0, 5);
+    final delay = Duration(seconds: 1 << exponent);
+    _recordDiagnostic('assembly.nativeDeadlineDeferred', {
+      'taskId': session.task.taskId, 'delayMs': delay.inMilliseconds,
+      if (part != null) 'offset': part.from,
+    });
+    late final Timer timer;
+    timer = Timer(delay, () {
+      unawaited(session.serialize(() async {
+        if (!identical(session.nativeDeadlineTimer, timer)) return;
+        session.clearDeferredDeadline(resetBackoff: false);
+        if (!_canSettle(session) ||
+            generation != session.generation ||
+            epoch != session.sourceReplacementEpoch ||
+            !session.nativeIncremental) {
+          return;
+        }
+        if (session.parts.every((part) => part.complete)) {
+          await _assemble(session);
+        } else {
+          _scheduleSettledRange(session);
+        }
+      }));
+    });
+    session.nativeDeadlineTimer = timer;
+    return true;
   }
 
   // While siblings are transferring, keep the full numbered sources and never
@@ -6071,7 +6150,7 @@ class PersistentParallelDownload {
   // is enough to recover a missing ACK; true uncertainty must not publish.
   Future<void> _waitForIncrementalSeal(_ParallelSession session) async {
     if (!_canSettle(session)) return;
-    if (session.incrementalSealTimer != null) return;
+    if (session.incrementalSealTimer != null || session.nativeDeadlineTimer != null) return;
     final finalizing = session.parts.every((part) => part.complete);
     final scope = (session.generation, finalizing);
     if (finalizing && session.incrementalSealTried == scope) {
@@ -6121,6 +6200,8 @@ class PersistentParallelDownload {
       }
     }
     String? proof;
+    final sentAtForegroundEpoch = _nativeForegroundEpoch;
+    final startedInBackground = nativeAssemblyBackgrounded?.call() == true;
     try {
       proof = await commit({
       'id': id, 'parentTaskId': session.task.taskId,
@@ -6131,6 +6212,9 @@ class PersistentParallelDownload {
       });
     } on NativeAssemblyRangeConflict {
       rethrow;
+    } on TimeoutException {
+      throw _IncrementalDeadline(sourceDigest,
+          startedInBackground || sentAtForegroundEpoch != _nativeForegroundEpoch);
     } on Exception {
       // A lost ACK is recoverable if this Dart generation actually qualified
       // the numbered file; otherwise a new source check is required.
@@ -6679,7 +6763,13 @@ class PersistentParallelDownload {
         final changed = nativeId == null ? const NativeAssemblyRangeConflict() : copyError;
         bool current() => _canSettle(session) && session.generation == generation &&
             session.sourceReplacementEpoch == epoch;
+        if (changed is _IncrementalDeadline &&
+            _deferNativeDeadline(session, part, changed.crossedBackground)) {
+          _scheduleSettledRange(session); // only other eligible slots
+          return;
+        }
         final expected = switch (changed) {
+          _IncrementalDeadline() => changed.digest,
           _IncrementalCacheMiss() => changed.digest,
           _IncrementalProofChanged() => changed.digest,
           _ => null,
@@ -6687,7 +6777,7 @@ class PersistentParallelDownload {
         if (expected != null) {
           // A lost conflict reply is NOT a cache miss. An affirmative seal must
           // independently bind the same attempt, source identity and digest.
-          if (!await _sealIncrementalStore(session, part: part, expected: expected)) {
+          if (!await _sealIncrementalStore(session, part: part, expected: expected, deferDeadline: true)) {
             if (current()) {
               session.deferredNativeSlots.add(part);
               if (session.parts.any((p) => _eligibleSettledSlot(session, p))) {
@@ -6751,7 +6841,15 @@ class PersistentParallelDownload {
           session.settledSuppressed = generation;
         }
         if (part.settledDigest != null) {
-          if (nativeId != null) session.deferredNativeSlots.clear();
+          if (nativeId != null) {
+            // One healthy sibling is an opportunity to recheck ordinary
+            // handoff misses, not a reason to hammer an expired range on every
+            // completion. Its own capped timer (or foreground) wakes it.
+            session.deferredNativeSlots.retainAll(session.deadlineSlots);
+            if (session.nativeDeadlineTimer == null) {
+              session.nativeDeadlineBackoff = 0;
+            }
+          }
           try {
             await _retireSettledDuplicate(session, part, source, store);
           } on Exception {
@@ -7160,7 +7258,8 @@ class PersistentParallelDownload {
     if (reclaimSettledRangeFiles || session.settledStoreId != null) {
       if (session.settling || session.settledPending) return;
       if (session.parts.every((part) => part.settledDigest != null)) {
-        if (session.nativeIncremental && !await _sealIncrementalStore(session)) {
+        if (session.nativeDeadlineTimer != null) return;
+        if (session.nativeIncremental && !await _sealIncrementalStore(session, deferDeadline: true)) {
           await _waitForIncrementalSeal(session);
           return;
         }
@@ -7176,7 +7275,8 @@ class PersistentParallelDownload {
         }
         return;
       }
-      if (session.nativeIncremental && !await _sealIncrementalStore(session)) {
+      if (session.nativeDeadlineTimer != null) return;
+      if (session.nativeIncremental && !await _sealIncrementalStore(session, deferDeadline: true)) {
         await _waitForIncrementalSeal(session);
         return;
       }
@@ -7488,6 +7588,9 @@ class _ParallelSession {
   String? incrementalCleanupId;
   (int, bool)? incrementalSealTried;
   Timer? incrementalSealTimer;
+  Timer? nativeDeadlineTimer;
+  int nativeDeadlineBackoff = 0;
+  final deadlineSlots = <_DownloadPart>{};
   Timer? reclaimTimer;
   final deferredNativeSlots = <_DownloadPart>{};
   final pendingReclaims = <_DownloadPart>{};
@@ -7583,7 +7686,16 @@ class _ParallelSession {
     diskObservedSpeed = 0;
   }
 
+  void clearDeferredDeadline({bool resetBackoff = true}) {
+    nativeDeadlineTimer?.cancel();
+    nativeDeadlineTimer = null;
+    deferredNativeSlots.removeAll(deadlineSlots);
+    deadlineSlots.clear();
+    if (resetBackoff) nativeDeadlineBackoff = 0;
+  }
+
   void cancelCoordinatorRecovery() {
+    clearDeferredDeadline();
     reclaimTimer?.cancel();
     reclaimTimer = null;
     pendingReclaims.clear();

@@ -87,9 +87,22 @@ Future<void> _seedV1RangeEnrollment(
 // This process substitutes only the package transport and iOS channel: the
 // native test suite separately executes the real Swift writer and ledger.
 void _registerForegroundRangeCase(Directory Function() root) {
-  for (final pauseMidway in [false, true]) {
+  for (final (pauseMidway, deadlineCase) in [
+    (false, 'none'), (true, 'none'), (false, 'missing'),
+    (false, 'budget'), (false, 'reentry'), (false, 'inactive'),
+  ]) {
+    final backgroundExpiry = deadlineCase != 'none';
+    final nativeDeferral = deadlineCase == 'budget';
+    final inactiveOnly = deadlineCase == 'inactive';
+    final crossedReturn = deadlineCase == 'reentry' || inactiveOnly;
     test(
-      'foreground reclaims two 4 MiB ranges while a slower sibling is still downloading (user pause: $pauseMidway)',
+      switch (deadlineCase) {
+        'missing' => 'background channel expires twice during final assembly; foreground completes queue without Resume',
+        'budget' => 'native iOS work-budget signal defers seal without losing the queued episode',
+        'reentry' => 'two lost positive seal ACKs across foreground-background-foreground never park the queue',
+        'inactive' => 'inactive-only foreground inventory cannot extend a native timeout indefinitely',
+        _ => 'foreground reclaims two 4 MiB ranges while a slower sibling is still downloading (user pause: $pauseMidway)',
+      },
       () async {
         const count = 16 * 1024 * 1024, width = count ~/ 4;
         final media = Uint8List(count);
@@ -183,6 +196,11 @@ void _registerForegroundRangeCase(Directory Function() root) {
         final nativeReceipts = <Map<String, Object?>>[];
         List<Object?>? sealedAdopted;
         var rootSealed = false;
+        // Hold the real Dart platform ACK past its five-second deadline twice.
+        // On return only the third, independently confirmed seal may publish.
+        var blockSeal = false, missedSeals = 0;
+        final unansweredSeal = Completer<bool>();
+        final secondMiss = Completer<void>();
         bool secondEnrolledAfterComplete = false;
         messenger.setMockMethodCallHandler(channel, (call) async {
           final Object? data = call.arguments;
@@ -244,6 +262,12 @@ void _registerForegroundRangeCase(Directory Function() root) {
               return {'id': id, 'digest': digest};
             case 'sealIncrementalNativeAssembly':
               if (args['stopOnly'] == true) return !args.containsKey('adopted');
+              if (blockSeal && !crossedReturn) {
+                missedSeals++;
+                if (missedSeals == 2) secondMiss.complete();
+                if (nativeDeferral) return {'id': id, 'deferred': true};
+                return unansweredSeal.future;
+              }
               final adopted = args['adopted'];
               if (args['id'] != id ||
                   args['parentTaskId'] != firstId ||
@@ -258,6 +282,40 @@ void _registerForegroundRangeCase(Directory Function() root) {
               writer = null;
               sealedAdopted = adopted;
               rootSealed = true;
+              if (blockSeal && crossedReturn && missedSeals < 2) {
+                // Commit the physical handoff, but lose two ACKs. The next
+                // exact seal is idempotent and can still attest publication.
+                missedSeals++;
+                if (missedSeals == 2) {
+                  secondMiss.complete();
+                  if (!inactiveOnly) {
+                    // Duplicate foreground inventory during the second wait:
+                    // the earlier real background marker must be spent.
+                    unawaited(Future<void>(() => gateway.reconcileNativeBackgroundTransfersV2()));
+                  }
+                } else {
+                  // The first request started foreground and times out after
+                  // this entire away/back roundtrip, i.e. both snapshots say
+                  // resumed. Use the same entry points as the app observer.
+                  unawaited(Future<void>(() async {
+                    final binding = TestWidgetsFlutterBinding.ensureInitialized();
+                    if (inactiveOnly) {
+                      binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+                    } else {
+                      // Production can receive both: this is one departure.
+                      for (final state in [AppLifecycleState.hidden, AppLifecycleState.paused]) {
+                        binding.handleAppLifecycleStateChanged(state);
+                        gateway.noteApplicationBackgroundV2();
+                      }
+                      await manager.stageQueuedDownloadsForBackground();
+                    }
+                    await Future<void>.delayed(const Duration(milliseconds: 100));
+                    binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+                    await gateway.reconcileNativeBackgroundTransfersV2();
+                  }));
+                }
+                return unansweredSeal.future;
+              }
               return true;
             case 'promoteCompletedFile':
               final target = File(args['targetPath'] as String);
@@ -274,6 +332,11 @@ void _registerForegroundRangeCase(Directory Function() root) {
         });
         addTearDown(() async {
           if (!allowAck.isCompleted) allowAck.complete();
+          blockSeal = false;
+          if (!unansweredSeal.isCompleted) unansweredSeal.complete(false);
+          if (backgroundExpiry) {
+            TestWidgetsFlutterBinding.ensureInitialized().handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+          }
           try {
             await manager.cancel(second.logicalId);
             await manager.cancel(first.logicalId);
@@ -415,6 +478,14 @@ void _registerForegroundRangeCase(Directory Function() root) {
           expect(parked.status, DownloadTransportStatus.queued);
         }
         // Release the slow peer only AFTER all midpoint assertions have passed.
+        if (backgroundExpiry) {
+          if (!crossedReturn) {
+            TestWidgetsFlutterBinding.ensureInitialized().handleAppLifecycleStateChanged(AppLifecycleState.paused);
+            gateway.noteApplicationBackgroundV2();
+            await manager.stageQueuedDownloadsForBackground();
+          }
+          blockSeal = true;
+        }
         await finish(held);
         await until(
           () => admissions(firstId).any((t) => !finished.contains(t.taskId)),
@@ -430,6 +501,44 @@ void _registerForegroundRangeCase(Directory Function() root) {
         await storage.removePausedTask(last.taskId);
         pkg.updatesController.add(TaskStatusUpdate(last, TaskStatus.running));
         await finish(last);
+        if (backgroundExpiry) {
+          await secondMiss.future.timeout(const Duration(seconds: 18));
+          if (!nativeDeferral) {
+            await Future<void>.delayed(const Duration(milliseconds: 5250));
+          }
+          final deferredCount = diagnostics.transportEvents.where(
+            (event) => event['event'] == 'assembly.nativeDeadlineDeferred',
+          ).length;
+          if (inactiveOnly) {
+            expect(manager.snapshotFor(first.logicalId)?.status, DownloadTransportStatus.paused);
+            expect(deferredCount, 0, reason: 'no true departure, no retry extension');
+            expect(await File(first.destinationPath).exists(), isFalse);
+            expect(admissions(nextId), isEmpty);
+            expect((await checkpoint())['nativeIncrementalAssembly'], isTrue);
+            return;
+          }
+          if (crossedReturn) {
+            expect(deferredCount, 1, reason: 'two background callbacks and duplicate polls are one transition');
+          }
+          expect(manager.snapshotFor(first.logicalId)?.status, isNot(DownloadTransportStatus.paused),
+              reason: 'suspended/late ownership replies are not a user pause');
+          expect(missedSeals, lessThanOrEqualTo(3), reason: 'no polling loop');
+          if (crossedReturn) {
+            expect(rootSealed, isTrue);
+            expect(missedSeals, 2);
+            // No second foreground transition, no manual Resume or retry.
+          } else {
+            expect((await records.get(first.logicalId))?.completedAtMillis, isNull);
+            expect(await File(first.destinationPath).exists(), isFalse);
+            expect(admissions(nextId), isEmpty);
+            expect((await checkpoint())['nativeIncrementalAssembly'], isTrue);
+            blockSeal = false;
+            unansweredSeal.complete(false); // stale negative is not an ACK
+            TestWidgetsFlutterBinding.ensureInitialized().handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+            // The app observer calls this exact gateway entry point on foreground.
+            await gateway.reconcileNativeBackgroundTransfersV2();
+          }
+        }
         await until(
           () async =>
               (await records.get(first.logicalId))?.completedAtMillis != null &&

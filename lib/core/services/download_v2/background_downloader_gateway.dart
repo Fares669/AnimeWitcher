@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import 'package:background_downloader/background_downloader.dart';
 import 'package:crypto/crypto.dart';
+import 'package:flutter/scheduler.dart' show AppLifecycleState, SchedulerBinding;
 import 'package:flutter/services.dart'
     show MethodChannel, MissingPluginException, PlatformException;
 import 'package:path/path.dart' as p;
@@ -680,10 +681,21 @@ final class PackageBackgroundDownloaderGateway
     _durableParallel?.releaseNativeBackgroundOffers();
   }
 
+  bool _sawApplicationBackground = false;
+
+  /// Called only by the iOS app's hidden/paused callback. An app-switcher
+  /// peek (inactive) or a generic inventory read must not extend retry.
+  void noteApplicationBackgroundV2() => _sawApplicationBackground = true;
+
   Future<void> reconcileNativeBackgroundTransfersV2() async {
+    final returningFromBackground = _sawApplicationBackground;
+    _sawApplicationBackground = false;
     final coordinator = _durableParallel;
     if (coordinator == null) return;
-    await coordinator.reconcile(_durablePartOwnershipIds);
+    await coordinator.reconcile(
+      _durablePartOwnershipIds,
+      foregroundTransition: returningFromBackground,
+    );
     coordinator.releaseNativeBackgroundOffers();
   }
 
@@ -1427,6 +1439,12 @@ final class PackageBackgroundDownloaderGateway
     if (existing != null) return existing;
 
     final coordinator = PersistentParallelDownload(
+      // Only a real background transition may extend the ownership retry.
+      // Foreground conflicts, ordinary negative replies and ENOSPC still park.
+      nativeAssemblyBackgrounded: _isIOS() ? () => switch (SchedulerBinding.instance.lifecycleState) {
+        AppLifecycleState.hidden || AppLifecycleState.paused => true,
+        _ => false,
+      } : null,
       progressiveSettledRangeAssembly: _isIOS(),
       reclaimSettledRangeFiles: _isIOS(),
       beginIncrementalNativeAssembly: _isIOS() ? _beginIncrementalNativeAssembly : null,
@@ -1626,14 +1644,20 @@ final class PackageBackgroundDownloaderGateway
         .timeout(_nativeControlAckTimeoutV2);
     if (reply is! Map || reply['id'] != request['id']) return null;
     if (reply['conflict'] == true) throw const NativeAssemblyRangeConflict();
+    if (reply['deferred'] == true) throw TimeoutException('Native range work budget expired');
     final digest = reply['digest'];
     return digest is String && digest.length == 64 &&
         RegExp(r'^[a-f0-9]{64}$').hasMatch(digest) ? digest : null;
   }
 
-  static Future<bool> _sealIncrementalNativeAssembly(Map<String, Object> request) async =>
-      await _assemblyChannel.invokeMethod<bool>('sealIncrementalNativeAssembly', request)
-          .timeout(_nativeControlAckTimeoutV2) == true;
+  static Future<bool> _sealIncrementalNativeAssembly(Map<String, Object> request) async {
+    final reply = await _assemblyChannel.invokeMethod<Object?>('sealIncrementalNativeAssembly', request)
+        .timeout(_nativeControlAckTimeoutV2);
+    if (reply is Map && reply['id'] == request['id'] && reply['deferred'] == true) {
+      throw TimeoutException('Native writer handoff work budget expired');
+    }
+    return reply == true;
+  }
 
   static Future<List<String>?> _claimNativeAssembly(
     Map<String, Object> request,

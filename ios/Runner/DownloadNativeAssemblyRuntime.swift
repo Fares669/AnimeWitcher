@@ -309,23 +309,50 @@ enum DownloadNativeAssemblyRuntime {
           DispatchQueue.main.async { result(nil) }; return
         }
         let allowed = { DispatchTime.now() < deadline && !retired(id) }
-        guard allowed(), receiptFence(id, taskId: method == .commit ? taskId : nil)?.wait(timeout: deadline) != .timedOut, allowed() else {
-          DispatchQueue.main.async { result(nil) }; return
+        // This is a work budget, not a delivery deadline. A suspended main
+        // queue may receive a positively verified result long after disk I/O.
+        let deadlineReply: () -> [String: Any]? = {
+          method == .commit && DispatchTime.now() >= deadline && !retired(id)
+            ? ["id": id, "deferred": true] : nil
         }
-        let answer = method == .commit
-          ? DownloadNativeAssemblyCoordinator.commitRange(arguments, continueIf: allowed)
-          : DownloadNativeAssemblyCoordinator.claim(arguments, continueIf: allowed)
-        DispatchQueue.main.async { result(allowed() ? answer : nil) }
+        guard allowed(), receiptFence(id, taskId: method == .commit ? taskId : nil)?.wait(timeout: deadline) != .timedOut, allowed() else {
+          let reply = deadlineReply()
+          DispatchQueue.main.async { result(retired(id) ? nil : reply) }; return
+        }
+        if method == .commit {
+          // A slow negative disk/owner result is still negative. Defer only
+          // when the worker actually observed the budget expiring.
+          var exhausted = false
+          let answer = DownloadNativeAssemblyCoordinator.commitRange(arguments) {
+            guard DispatchTime.now() < deadline else { exhausted = true; return false }
+            return !retired(id)
+          }
+          let reply = answer ?? (exhausted ? deadlineReply() : nil)
+          // Still fence a later writer handoff or cancel at delivery; never
+          // hide a genuine conflict behind the fact that time has passed.
+          DispatchQueue.main.async { result(retired(id) ? nil : reply) }
+        } else {
+          let answer = DownloadNativeAssemblyCoordinator.claim(arguments, continueIf: allowed)
+          DispatchQueue.main.async { result(allowed() ? answer : nil) }
+        }
       case .seal:
         // Unlike retire, this is a durable ownership transfer, not cleanup.
         // The coordinator serializes it with writers. A timeout, malformed
         // plan or uncertain write must never authorize a Dart writer.
-        let sealed = DownloadNativeAssemblyCoordinator.sealIncremental(arguments, continueIf: { DispatchTime.now() < deadline })
+        var exhausted = false
+        let sealed = DownloadNativeAssemblyCoordinator.sealIncremental(arguments) {
+          guard DispatchTime.now() < deadline else { exhausted = true; return false }
+          return true
+        }
         if sealed {
           _ = retired(id, marking: true)
           withHints { rows in rows.removeValue(forKey: id); save(rows) }
         }
-        DispatchQueue.main.async { if sealed { settleRequest() }; result(sealed) }
+        if !sealed && exhausted && !retired(id) {
+          DispatchQueue.main.async { result(retired(id) ? false as Any : ["id": id, "deferred": true]) }
+        } else {
+          DispatchQueue.main.async { if sealed { settleRequest() }; result(sealed) }
+        }
       case .retire:
         DownloadNativeAssemblyCoordinator.retire(arguments)
         withHints { rows in rows.removeValue(forKey: id); save(rows) }

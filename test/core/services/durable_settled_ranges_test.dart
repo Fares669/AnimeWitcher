@@ -92,6 +92,77 @@ void main() {
     expect(f.coordinator.activeConnectionCountFor(f.parent.taskId), 2);
   });
 
+  for (final stop in [false, true]) {
+    test('background range receipt deadline keeps original and healthy sibling (manual pause: $stop)', () async {
+      final native = _IncrementalFixture()..backgrounded = true..loseAck = true;
+      final live = <String>{};
+      await create(incremental: native, owners: () async => {...live});
+      final peers = await f.runningChildren(3), first = peers.last;
+      live.addAll(peers.take(2).map((part) => part.taskId));
+      final numbered = await f.settle(first);
+      await f.waitFor(() => f.events.contains('assembly.nativeDeadlineDeferred'), 'deadline deferred');
+      final checkpoint = await f.snapshot();
+      expect(f.savedPart(checkpoint, first)['settledDigest'], isNull);
+      expect(checkpoint['nativeIncrementalAssembly'], isTrue);
+      expect(native.seals, 0, reason: 'no opportunistic takeover on a timeout');
+      expect(await numbered.readAsBytes(), orderedEquals(f.rangeBytes(first)));
+      expect(f.statuses, isNot(contains(TaskStatus.paused)));
+      expect(f.coordinator.activeConnectionCountFor(f.parent.taskId), 2);
+      if (stop) {
+        live.clear(); // the transport settles the explicit user stop
+        expect(await f.coordinator.pause(f.parent), isTrue);
+      }
+      native.loseAck = false;
+      native.backgrounded = false;
+      await f.coordinator.reconcile(() async => {...live});
+      if (stop) {
+        expect(f.statuses.last, TaskStatus.paused);
+        expect(native.commits, 1, reason: 'foreground never undoes user pause');
+        expect(await numbered.exists(), isTrue);
+        expect(await f.target.exists(), isFalse);
+        return;
+      }
+      await f.waitForPacked(first);
+      expect(native.commits, 2, reason: 'retry only this exact local range');
+      expect(f.admissions, hasLength(3));
+      live.clear();
+      for (final other in peers.take(2)) { await f.settle(other); }
+      await f.expectPublished();
+      expect(f.statuses, isNot(contains(TaskStatus.paused)));
+    });
+  }
+
+  test('next native execution window can finish in background without foreground reconciliation', () async {
+    final native = _IncrementalFixture()..backgrounded = true..loseAck = true;
+    await create(incremental: native);
+    final children = await f.runningChildren(3), slow = children.first;
+    final original = await f.settle(slow);
+    await f.waitFor(() => f.events.contains('assembly.nativeDeadlineDeferred'), 'OS budget interruption');
+    native.loseAck = false;
+    // Do not call reconcile, resume or another task callback: only the
+    // pending bounded retry is allowed to consume the new native window.
+    await f.waitForPacked(slow);
+    expect(await original.exists(), isFalse);
+    for (final t in children.skip(1)) { await f.settle(t); }
+    await f.expectPublished();
+    expect(f.statuses, isNot(contains(TaskStatus.paused)));
+    expect(f.admissions, hasLength(3));
+  });
+
+  test('authoritative native conflict still parks a backgrounded job without releasing bytes', () async {
+    final native = _IncrementalFixture()..backgrounded = true;
+    await create(incremental: native);
+    final first = (await f.runningChildren(3)).last;
+    native.heldTask = first.taskId;
+    native.heldDigest = '0' * 64;
+    final numbered = await f.settle(first);
+    await f.waitFor(() => f.statuses.contains(TaskStatus.paused), 'explicit conflict stays failed closed');
+    expect(f.events, isNot(contains('assembly.nativeDeadlineDeferred')));
+    expect(await numbered.readAsBytes(), orderedEquals(f.rangeBytes(first)));
+    expect(await f.target.exists(), isFalse);
+    expect(f.savedPart(await f.snapshot(), first)['settledDigest'], isNull);
+  });
+
   test('stop-only cancel never checkpoints an unverified Dart writer handoff', () async {
     final native = _IncrementalFixture();
     await create(incremental: native);
@@ -1405,6 +1476,7 @@ final class _IncrementalFixture {
   String? id;
   int commits = 0, seals = 0, boundSeals = 0;
   bool loseAck = false, acceptBound = true, siblingAttested = false;
+  bool backgrounded = false;
   String? missingTask, heldTask, heldDigest;
   int? heldAttempt, heldFrom, heldTo;
   Future<bool> begin(Map<String, Object> args) async {
@@ -1537,6 +1609,7 @@ final class _Fixture {
       reclaimSettledRangeFiles: reclaim,
       beginNativeAssembly: native?.begin,
       claimNativeAssembly: native?.claim,
+      nativeAssemblyBackgrounded: () => incremental?.backgrounded == true,
       beginIncrementalNativeAssembly: incremental?.begin,
       commitNativeAssemblyRange: incremental?.commit,
       sealIncrementalNativeAssembly: incremental?.seal,

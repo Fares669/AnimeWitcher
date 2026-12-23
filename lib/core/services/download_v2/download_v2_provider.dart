@@ -167,6 +167,7 @@ final downloadManagerV2Provider = Provider<DownloadManagerV2>((ref) {
           onStateChange: (state) {
             if (state == AppLifecycleState.hidden ||
                 state == AppLifecycleState.paused) {
+              packageGateway.noteApplicationBackgroundV2();
               unawaited(manager.stageQueuedDownloadsForBackground());
             }
           },

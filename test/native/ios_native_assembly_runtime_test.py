@@ -70,10 +70,14 @@ enum DownloadNativeAssemblyCoordinator {
  static var retireCalls = 0, freezeAllowed = true
  static let commitEntered = DispatchSemaphore(value: 0), commitRelease = DispatchSemaphore(value: 0)
  static let admitted = DispatchSemaphore(value: 0)
+ static let proofReady = DispatchSemaphore(value: 0)
+ static var signalProofReady = false
  static func beginIncremental(_ args: [String:Any]) -> Bool { admitted.signal(); return true }
  static func commitRange(_ args: [String:Any], continueIf: () -> Bool) -> [String:Any]? {
    commitEntered.signal(); _ = commitRelease.wait(timeout: .now()+3)
-   guard continueIf(), let id = args["id"] as? String else { return nil }; return ["id":id,"digest":"proof"]
+   guard continueIf(), let id = args["id"] as? String else { return nil }
+   if signalProofReady { proofReady.signal() }
+   return ["id":id,"digest":"proof"]
  }
  static func sealIncremental(_ args: [String:Any], continueIf: () -> Bool) -> Bool { freezeAllowed && continueIf() }
  static func retire(_ args: [String:Any]) { retireCalls += 1 }
@@ -153,6 +157,31 @@ TEST = '''
    releaseChild(); releaseChild()
    until { DownloadNativeAssemblyCoordinator.commitEntered.wait(timeout:.now()) == .success }
    DownloadNativeAssemblyCoordinator.commitRelease.signal(); until { receiptDone }; precondition(digest == "proof")
+   // A valid range receipt completed inside the real 3s I/O budget. Do not
+   // turn it into a cache miss because the main/UI thread could not deliver
+   // the reply until after suspension. No expiry extension for actual I/O.
+   var lateDelivered=false, lateDigest:String?
+   DownloadNativeAssemblyCoordinator.signalProofReady=true
+   DownloadNativeAssemblyRuntime.method("commitNativeAssemblyRange",args:v2args) { answer in
+     lateDigest = (answer as? [String:Any])?["digest"] as? String; lateDelivered=true
+   }
+   precondition(DownloadNativeAssemblyCoordinator.commitEntered.wait(timeout:.now()+2) == .success)
+   DownloadNativeAssemblyCoordinator.commitRelease.signal()
+   precondition(DownloadNativeAssemblyCoordinator.proofReady.wait(timeout:.now()+2) == .success)
+   Thread.sleep(forTimeInterval:3.2)
+   until { lateDelivered }
+   precondition(lateDigest == "proof", "main delivery delay discarded a verified range receipt")
+   DownloadNativeAssemblyCoordinator.signalProofReady=false
+   // A genuine receipt barrier timeout instead reports deferral, never proof.
+   let releaseLate = DownloadNativeAssemblyRuntime.trackReceipt(v2, taskId:child)
+   var timedOut=false, deferred:[String:Any]?
+   DownloadNativeAssemblyRuntime.method("commitNativeAssemblyRange",args:v2args) { answer in
+     deferred = answer as? [String:Any]; timedOut=true
+   }
+   Thread.sleep(forTimeInterval:3.2)
+   until { timedOut }; releaseLate()
+   precondition(deferred?["id"] as? String == v2 && deferred?["deferred"] as? Bool == true && deferred?["digest"] == nil)
+   precondition(DownloadNativeAssemblyCoordinator.commitEntered.wait(timeout:.now()) == .timedOut)
    // Failed freeze is NOT evidence to switch writers or discard the plan.
    DownloadNativeAssemblyCoordinator.freezeAllowed=false
    precondition(call("sealIncrementalNativeAssembly",v2args) as? Bool == false)
@@ -182,7 +211,7 @@ TEST = '''
      releaseAdmission(); until { app.ended == old+1 }; RunLoop.current.run(until:Date().addingTimeInterval(0.01))
      precondition(app.ended == old+1)
    }
-   print("PASS lifecycle: fresh secure enrollment, unknown/owned session forwarding, immediate double expiry, final receipt barrier, cancel during claim, independent range admission, durable seal ACK, stale commit fencing, no late re-enroll")
+   print("PASS lifecycle: fresh secure enrollment, unknown/owned session forwarding, immediate double expiry, final receipt barrier, cancel during claim, independent range admission, late main-queue proof delivery, explicit deadline deferral, durable seal ACK, stale commit fencing, no late re-enroll")
  }
 }
 '''
@@ -218,7 +247,7 @@ def main():
         f.write_text(PREFIX+shim+'\nlet suite = "aw-assembly-qa-" + UUID().uuidString\n'+runtime+TEST.replace('let id =', 'defer { UserDefaults(suiteName:suite)?.removePersistentDomain(forName:suite) }; let id =', 1))
         binary = Path(tmp)/'checks'
         subprocess.run(['swiftc','-module-cache-path',str(Path(tmp)/'modules'),'-parse-as-library',str(f),'-o',str(binary)],check=True,timeout=90)
-        subprocess.run([str(binary)],check=True,timeout=15)
+        subprocess.run([str(binary)],check=True,timeout=25)
 
 if __name__ == '__main__':
     main()
