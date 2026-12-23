@@ -6892,8 +6892,8 @@ class PersistentParallelDownload {
       // If the very first slot's opportunistic pack missed its probe, no
       // settled digest exists yet. The eager fallback needs an entire *extra*
       // episode; one range can still fit and be reclaimed progressively.
-      if (reclaimSettledRangeFiles && _canSettle(session) &&
-          _retryFinalSettledRange(session)) return;
+      if (reclaimSettledRangeFiles && !session.settledInsufficientStorage &&
+          _canSettle(session) && _retryFinalSettledRange(session)) return;
       await _handleAssemblyStorageFailure(session, staging);
       return;
     }
