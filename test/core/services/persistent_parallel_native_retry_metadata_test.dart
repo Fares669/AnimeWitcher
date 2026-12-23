@@ -445,9 +445,10 @@ void main() {
     // is exactly that minimal schema, so normal Dart CI needs no Swift runtime.
     final fixturePath = Platform.environment['AW_RETRY_HANDOFF_FIXTURE'];
     final rows = fixturePath != null
-        ? jsonDecode(await File(fixturePath).readAsString())
-              as Map<String, dynamic>
-        : <String, dynamic>{
+        ? (jsonDecode(await File(fixturePath).readAsString())
+                  as Map<String, Object?>)
+              .map((key, value) => MapEntry(key, value as Map<String, Object?>))
+        : <String, Map<String, Object?>>{
             for (final (code, generation, seconds) in [
               (429, 1, 3),
               (503, 2, 4),
@@ -466,11 +467,13 @@ void main() {
     );
     final messenger =
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-    final calls = <Map<String, dynamic>>[];
-    final availableRows = <Map>[];
+    final calls = <Map<String, Object?>>[];
+    final availableRows = <Map<String, Object?>>[];
     messenger.setMockMethodCallHandler(channel, (call) async {
       expect(call.method, 'retryMetadataForRange');
-      final args = Map<String, dynamic>.from(call.arguments as Map);
+      final args = Map<String, Object?>.from(
+        call.arguments as Map<Object?, Object?>,
+      );
       expect(args.keys.toSet(), {
         'taskId',
         'parentTaskId',
@@ -502,8 +505,11 @@ void main() {
 
     Future<int> failAndRequireDeadline(int code, int seconds) async {
       final child = starts.last;
-      final generation = jsonDecode(child.metaData)['attemptGeneration'];
-      final matching = rows['$code'] as Map;
+      final generation =
+          (jsonDecode(child.metaData)
+                  as Map<String, Object?>)['attemptGeneration']
+              as int;
+      final matching = rows['$code']!;
       expect(child.taskId, matching['taskId']);
       expect(generation, matching['attemptGeneration']);
       // Native metadata is written synchronously when the corresponding HTTP
@@ -522,9 +528,12 @@ void main() {
       // starts. Await the new attempt's durable failure transaction.
       await until(() {
         final row = part();
-        return row['retryNotBefore'] is int &&
-            row['retryNotBefore'] > before &&
-            row['attemptGeneration'] > generation;
+        final retryNotBefore = row['retryNotBefore'];
+        final attemptGeneration = row['attemptGeneration'];
+        return retryNotBefore is int &&
+            retryNotBefore > before &&
+            attemptGeneration is int &&
+            attemptGeneration > generation;
       });
       final deadline = part()['retryNotBefore'] as int;
       expect(
