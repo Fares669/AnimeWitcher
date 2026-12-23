@@ -287,26 +287,32 @@ import class background_downloader.BDPlugin
       }
       if call.method == "withdrawRangeParent" {
         let arguments = call.arguments as? [String: Any] ?? [:]
-        result(DownloadNativeWaitingQueue.withdrawRangeParent(from: arguments))
+        DownloadNativeWaitingQueue.respondToDart({
+          DownloadNativeWaitingQueue.withdrawRangeParent(from: arguments)
+        }, result: result)
         return
       }
       if call.method == "claimRangeForDart" {
         let arguments = call.arguments as? [String: Any] ?? [:]
-        result(DownloadNativeWaitingQueue.claimRangeForDart(from: arguments))
+        DownloadNativeWaitingQueue.respondToDart({
+          DownloadNativeWaitingQueue.claimRangeForDart(from: arguments)
+        }, result: result)
         return
       }
       if call.method == "persistNativeQueue" || call.method == "persistWaitingQueue" {
         let arguments = call.arguments as? [String: Any] ?? [:]
-        // Retry the complete preflight, never a partially installed seam.
-        DownloadNativeWaitingQueue.installUrlSessionHook()
-        let acceptedVersion = DownloadNativeWaitingQueue.persist(from: arguments)
-        if acceptedVersion >= 0 { DownloadNativeWaitingQueue.promoteMultipartIfPossible() }
-        // Persistence is not a native ownership claim. Acknowledge it even
-        // when native promotion is unavailable so Dart's scheduler can run.
-        result([
-          "acceptedVersion": acceptedVersion,
-          "nativePromotionAvailable": DownloadNativeWaitingQueue.nativePromotionAvailable,
-        ])
+        DownloadNativeWaitingQueue.respondToDart({
+          // Retry the complete preflight, never a partially installed seam.
+          DownloadNativeWaitingQueue.installUrlSessionHook()
+          let acceptedVersion = DownloadNativeWaitingQueue.persist(from: arguments)
+          if acceptedVersion >= 0 { DownloadNativeWaitingQueue.promoteMultipartIfPossible() }
+          // Persistence is not a native ownership claim. Acknowledge it even
+          // when native promotion is unavailable so Dart's scheduler can run.
+          return [
+            "acceptedVersion": acceptedVersion,
+            "nativePromotionAvailable": DownloadNativeWaitingQueue.nativePromotionAvailable,
+          ]
+        }, result: result)
         return
       }
 

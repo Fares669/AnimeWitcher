@@ -414,13 +414,29 @@ enum DownloadNativeWaitingQueue {
   private static let backgroundRetryMaxConsecutiveFailures = 12
   private static let backgroundRetryMaxTotalRetries = 128
   private static let lock = NSLock()
+  // Installation is independent of claims, which may hold the queue lock
+  // across a synchronous URLSession daemon request. A background wake must
+  // not put UIKit's main thread behind that lock just to check the hook.
+  private static let hookInstallationLock = NSLock()
   private static var hookInstalled = false
+  private static let dartCommandQueue = DispatchQueue(label: "com.animewitcher.download.queue-command", qos: .userInitiated)
+
+  /// Keep the native ownership transaction intact, including its lock across
+  /// transport admission. Only move the channel's wait off UIKit's main
+  /// queue. FIFO commands retain arrival order; acknowledge the real result,
+  /// never an optimistic pre-transaction claim or pause.
+  static func respondToDart(_ work: @escaping () -> Any, result: @escaping (Any?) -> Void) {
+    dartCommandQueue.async {
+      let value = work()
+      DispatchQueue.main.async { result(value) }
+    }
+  }
   // Whole-episode scheduling/retry/completion stays with background_downloader.
   private static let legacyTransportOwnershipEnabled = false
 
   static var nativePromotionAvailable: Bool {
-    lock.lock()
-    defer { lock.unlock() }
+    hookInstallationLock.lock()
+    defer { hookInstallationLock.unlock() }
     return hookInstalled
   }
   /// Task IDs that already have URLSession bytes (plugin HQ or our start).
@@ -456,8 +472,8 @@ enum DownloadNativeWaitingQueue {
   private static let speedWindowMaxPoints = 32
 
   static func installUrlSessionHook() {
-    lock.lock()
-    defer { lock.unlock() }
+    hookInstallationLock.lock()
+    defer { hookInstallationLock.unlock() }
     guard !hookInstalled else { return }
     #if canImport(background_downloader)
     BDPlugin.onNativeTaskStatusChange = { task, statusUpdate in

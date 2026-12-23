@@ -15,6 +15,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[2]
 QUEUE = (ROOT / "ios/Runner/DownloadNativeWaitingQueue.swift").read_text()
 COMPAT = (ROOT / "ios/Runner/DownloadCallbackCompatibility.swift").read_text()
+APP = (ROOT / "ios/Runner/AppDelegate.swift").read_text()
 COMPAT = COMPAT[:COMPAT.index("struct DownloadFilePromotionError")].replace("import Darwin", "")
 RETRY_METADATA = QUEUE[QUEUE.index("enum DownloadNativeRetryMetadata"):QUEUE.index("/// Keep the large queue")]
 RETRY_METADATA = RETRY_METADATA.replace("UserDefaults.standard", 'UserDefaults(suiteName: "animewitcher.range-handoff-tests")!')
@@ -39,7 +40,7 @@ def function(name):
 TYPES = "\n".join(declaration("  struct " + name + ":") for name in (
     "Waiter", "MultipartPlan", "MultipartClaim", "RunningSample", "State"))
 FUNCTIONS = "\n".join(function(name) for name in (
-    "persist", "nowMillis", "nowMicros", "rangeParentId", "rangeIdentity", "isImmutableRangeWaiter",
+    "installUrlSessionHook", "persist", "nowMillis", "nowMicros", "rangeParentId", "rangeIdentity", "isImmutableRangeWaiter",
     "parentMayRefillLocked", "requeueExpiredMultipartClaimsLocked",
     "releaseMultipartClaim", "canDispatchLegacyTask", "commitMultipartClaimBeforeResume",
     "claimRangeForDart", "withdrawRangeParent", "settleMultipartClaim", "recordCompletedRange",
@@ -70,15 +71,23 @@ typealias URLSessionDownloadTask = URLSessionTask
 final class URLSession: @unchecked Sendable {
   var tasks: [URLSessionTask] = []
   var queries: [([URLSessionTask]) -> Void] = []
+  var beforeCreate: (() -> Void)?
   func getAllTasks(completionHandler: @escaping ([URLSessionTask]) -> Void) { queries.append(completionHandler) }
   func downloadTask(with request: URLRequest) -> URLSessionDownloadTask {
+    beforeCreate?()
     let task = URLSessionTask(); tasks.append(task); return task
   }
   func answer(_ snapshot: [URLSessionTask]? = nil) {
     let query = queries.removeFirst(); query(snapshot ?? tasks)
   }
 }
+struct FakeCall {
+  let method: String
+  let arguments: Any?
+}
 enum DownloadUrlSessionHook {
+  static var installs = 0, allowInstall = true
+  static func install() -> Bool { installs += 1; return allowInstall }
   static var observations: [ObjectIdentifier: DownloadExecutionCallbacks] = [:]
   static func callbacks(for task: URLSessionTask) -> DownloadExecutionCallbacks {
     let key = ObjectIdentifier(task)
@@ -103,7 +112,7 @@ STATE = r'''
   static var saveSucceeds = true
   static var stored = State(maxConcurrent: 2, transferringTaskIds: [], pausedTaskIds: [], waiters: [])
   static var foreground = false
-  static let nativePromotionAvailable = true
+  private static var hookInstalled = false
   private static var seenTransferringIds = Set<String>()
   private static var multipartChildSamples: [String: [String: RunningSample]] = [:]
   private static var lastMultipartOverlayTimes: [String: Double] = [:]
@@ -121,6 +130,22 @@ STATE = r'''
     return true
   }
 '''
+
+# Extract the exact production AppDelegate platform-channel branches; they
+# must retain the real queue's lock, ordering and results, but never block
+# UIApplication's main expiry callback while the daemon owns the queue lock.
+# Optional new production declarations also let this regression run against
+# the unmodified synchronous pre-fix code.
+FUNCTIONS += "\n" + declaration("  static var nativePromotionAvailable: Bool")
+if "  static func respondToDart(" in QUEUE:
+    FUNCTIONS += "\n" + function("respondToDart")
+for name in ("hookInstallationLock", "dartCommandQueue"):
+    marker = f"  private static let {name} = "
+    if marker in QUEUE:
+        STATE += "\n" + next(line for line in QUEUE.splitlines() if line.startswith(marker)) + "\n"
+app_start = APP.index('      if call.method == "withdrawRangeParent"')
+app_end = APP.index("\n      guard #available(iOS 26.0, *)", app_start)
+FUNCTIONS += "\n  static func appCommand(_ call: FakeCall, result: @escaping (Any?) -> Void) {\n" + APP[app_start:app_end] + "\n  }\n"
 
 CHECKS = r'''
   static let parent = "aw_v2_test"
@@ -167,6 +192,7 @@ CHECKS = r'''
       "transferringTaskIds": paused ? [] : [parent], "pausedTaskIds": paused ? [parent] : [], "multipartPlans": plans]
   }
   static func runChecks() {
+    installUrlSessionHook()
     let first = waiter(0), second = waiter(1), third = waiter(2)
     reset([first], claims: [claim(first)])
     let failedIdentity = rangeIdentity(for: first)!
@@ -464,6 +490,138 @@ CHECKS = r'''
     precondition(!isImmutableRangeWaiter(invalid), "native never restarts partial progress from byte zero")
     print("PASS: production range revocation, native ownership, generation/completion fencing, failed-write recovery, orphan recovery, pause, expiry, cap and coalescing")
   }
+  static func checkHookRegistration() {
+    // An unsupported/partially unavailable preflight may retry, but a
+    // successful installation is never repeated by AppDelegate and Dart.
+    hookInstalled = false
+    DownloadUrlSessionHook.allowInstall = false
+    let before = DownloadUrlSessionHook.installs
+    installUrlSessionHook(); precondition(!nativePromotionAvailable)
+    installUrlSessionHook(); precondition(DownloadUrlSessionHook.installs == before+2)
+    DownloadUrlSessionHook.allowInstall = true
+    DispatchQueue.concurrentPerform(iterations: 16) { _ in installUrlSessionHook() }
+    precondition(nativePromotionAvailable && DownloadUrlSessionHook.installs == before+3)
+    print("PASS: failed installation retries; concurrent successful installation exactly once")
+  }
+  static func checkFailedAck() {
+    let first = waiter(0)
+    reset([first])
+    let stale = snapshot(plans: plans([first]))
+    saveSucceeds = false
+    var replies: [Any?] = []
+    let methods: [(String, [String: Any])] = [
+      ("claimRangeForDart", ["taskId": first.taskId, "parentTaskId": parent,
+          "attemptGeneration": first.generation!]),
+      ("withdrawRangeParent", ["parentTaskId": parent]),
+      ("persistWaitingQueue", stale),
+    ]
+    for (name, args) in methods {
+      appCommand(FakeCall(method: name, arguments: args)) { ack in
+        precondition(Thread.isMainThread)
+        replies.append(ack)
+      }
+    }
+    let deadline = Date().addingTimeInterval(4)
+    while replies.count < 3 {
+      precondition(Date() < deadline)
+      RunLoop.current.run(until: Date().addingTimeInterval(0.005))
+    }
+    precondition(replies[0] as? Bool == false && replies[1] as? Bool == false)
+    precondition((replies[2] as? [String: Any])?["acceptedVersion"] as? Int == -1)
+    precondition(stored.multipartPlans[0].waiters == [first]
+        && stored.rangeParentWithdrawnAtMicros[parent] == nil,
+                 "failed storage cannot acknowledge a claim or withdrawal")
+    print("PASS: failed native transactions return truthful FIFO acknowledgments")
+  }
+  static func checkMainResponsiveness(_ mode: String) {
+    installUrlSessionHook()
+    let first = waiter(0), second = waiter(1)
+    reset([second], claims: [claim(first)])
+    latestDownloadSession = nil
+    let session = URLSession(), entered = DispatchSemaphore(value: 0)
+    let release = DispatchSemaphore(value: 0), done = DispatchSemaphore(value: 0)
+    let stallLock = NSLock()
+    var stallFinished = false
+    // Snapshot values must be captured before the simulated daemon takes the lock.
+    let stale = snapshot(plans: plans([first, second]))
+    let claimArgs: [String: Any] = ["taskId": first.taskId, "parentTaskId": parent,
+      "attemptGeneration": first.generation!]
+    let withdrawArgs = ["parentTaskId": parent]
+    session.beforeCreate = {
+      entered.signal()
+      _ = release.wait(timeout: .now()+2)
+      // Mark before exiting downloadTask, while production still holds its
+      // claim lock. This distinguishes a truly blocked daemon from a worker
+      // that released the lock but hasn't yet signalled done.
+      stallLock.lock(); stallFinished = true; stallLock.unlock()
+    }
+    DispatchQueue.global(qos: .utility).async { startMultipartChild(first, on: session); done.signal() }
+    precondition(entered.wait(timeout: .now()+2) == .success, "native commit never reached daemon")
+
+    var replies: [(String, Any?)] = []
+    func invoke(_ method: String, _ args: [String: Any]) {
+      appCommand(FakeCall(method: method, arguments: args)) { value in
+        precondition(Thread.isMainThread, "Flutter results must return on main")
+        replies.append((method, value))
+      }
+    }
+    switch mode {
+    case "hook":
+      let count = DownloadUrlSessionHook.installs
+      installUrlSessionHook()
+      precondition(DownloadUrlSessionHook.installs == count, "already installed hooks must not register twice")
+      precondition(nativePromotionAvailable)
+    case "claimRangeForDart": invoke(mode, claimArgs)
+    case "withdrawRangeParent": invoke(mode, withdrawArgs)
+    case "persistNativeQueue", "persistWaitingQueue": invoke(mode, stale)
+    case "fifo":
+      invoke("claimRangeForDart", claimArgs)
+      invoke("withdrawRangeParent", withdrawArgs)
+      invoke("persistNativeQueue", stale)
+    default: preconditionFailure("unknown test")
+    }
+    // A real UI expiry runs on main. Here, use a main-queue event to release
+    // the blocked daemon only after proving the method handler returned.
+    // The old synchronously locking entrypoint cannot return or service
+    // this event until the daemon's two-second fallback releases its lock.
+    var serviced = false
+    DispatchQueue.main.async {
+      stallLock.lock(); let stillBlocked = !stallFinished; stallLock.unlock()
+      precondition(stillBlocked, "main failed to service expiry while native daemon held the queue lock")
+      precondition(replies.isEmpty, "queue transaction acknowledged before it could acquire ownership")
+      serviced = true
+      release.signal()
+    }
+    let count = mode == "fifo" ? 3 : mode == "hook" ? 0 : 1
+    let deadline = Date().addingTimeInterval(4)
+    while !serviced || replies.count < count {
+      precondition(Date() < deadline, "timed out waiting for real command acknowledgment")
+      RunLoop.current.run(until: Date().addingTimeInterval(0.005))
+    }
+    precondition(done.wait(timeout: .now()+2) == .success)
+    precondition(session.tasks.count == 1 && session.tasks[0].resumes == 1,
+                 "avoiding UI lock starvation must preserve the committed native writer")
+    if mode == "fifo" {
+      precondition(replies.map { $0.0 } == ["claimRangeForDart", "withdrawRangeParent", "persistNativeQueue"])
+      precondition(replies[0].1 as? Bool == false, "still-live native range cannot transfer ownership")
+      precondition(replies[1].1 as? Bool == true, "withdraw must really commit")
+      precondition((replies[2].1 as? [String: Any])?["acceptedVersion"] as? Int == stale["snapshotVersion"] as? Int)
+      precondition((replies[2].1 as? [String: Any])?["nativePromotionAvailable"] as? Bool == true)
+      precondition(stored.multipartPlans.isEmpty && !parentMayRefillLocked(parent, in: stored)
+        && stored.rangeParentWithdrawnAtMicros[parent]! >= (stale["snapshotCreatedAtMicros"] as! Int64),
+                   "stale persist following withdrawal cannot resurrect native launch permission")
+      precondition(!claimRangeForDart(from: claimArgs), "withdrawal cannot transfer a still-live native writer")
+    }
+    if mode == "claimRangeForDart" { precondition(replies[0].1 as? Bool == false) }
+    if mode == "withdrawRangeParent" { precondition(replies[0].1 as? Bool == true && stored.multipartPlans.isEmpty) }
+    if mode.hasPrefix("persist") {
+      let ack = replies[0].1 as? [String: Any]
+      precondition(ack?["acceptedVersion"] as? Int == stale["snapshotVersion"] as? Int)
+      precondition(ack?["nativePromotionAvailable"] as? Bool == true)
+    }
+    print("PASS: main expiry serviced before daemon return; transactional acknowledgement: \(mode)")
+  }
+
 '''
 
 # The UIKit-only handoff must acquire its bounded assertion before the original
@@ -482,7 +640,19 @@ assert "if firstFinish {" in receipt_hook
 swiftc = shutil.which("swiftc")
 if not swiftc:
     raise SystemExit("Swift compiler is required for the production range handoff behavior test")
-source = COMPAT + FAKES + "\nenum DownloadNativeWaitingQueue {\n" + TYPES + STATE + FUNCTIONS + CHECKS + "\n}\nDownloadNativeWaitingQueue.runChecks()\n"
+source = COMPAT + FAKES + "\nenum DownloadNativeWaitingQueue {\n" + TYPES + STATE + FUNCTIONS + CHECKS + r"""
+}
+if let mode = ProcessInfo.processInfo.environment["AW_MAIN_QUEUE_CASE"] {
+  DownloadNativeWaitingQueue.checkMainResponsiveness(mode)
+} else {
+  DownloadNativeWaitingQueue.runChecks()
+  DownloadNativeWaitingQueue.checkHookRegistration()
+  for mode in ["hook", "claimRangeForDart", "withdrawRangeParent", "persistNativeQueue", "persistWaitingQueue", "fifo"] {
+    DownloadNativeWaitingQueue.checkMainResponsiveness(mode)
+  }
+  DownloadNativeWaitingQueue.checkFailedAck()
+}
+"""
 with tempfile.TemporaryDirectory(prefix="ios-range-handoff-") as directory:
     main = Path(directory) / "main.swift"
     main.write_text(source)
