@@ -2,6 +2,7 @@
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import uuid
 
@@ -57,3 +58,7 @@ with tempfile.TemporaryDirectory(prefix="ios-retry-metadata-") as directory:
     binary = Path(directory) / "checks"
     subprocess.run(["swiftc", str(swift), "-o", str(binary)], check=True)
     subprocess.run([str(binary)], check=True)
+
+# Also exercise the actual generated native delegate/observer handoff, not
+# just direct writes to the metadata cache.
+subprocess.run([sys.executable, str(root / 'test/native/ios_http_failure_retry_forwarding_test.py')], check=True)

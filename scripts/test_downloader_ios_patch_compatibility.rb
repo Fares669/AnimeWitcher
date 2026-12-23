@@ -51,6 +51,7 @@ Dir.mktmpdir('animewitcher-downloader-build-copy-') do |tmp|
            'CocoaPods must resolve its declared pod path to generated sources')
     write_downloader_compatibility_version(build_copy)
     patch_background_downloader_chunk_updates(File.join(build_copy, swift_subdir))
+    patch_background_downloader_resumable_failures(File.join(build_copy, swift_subdir))
     assert(vendor_snapshot.call == original_snapshot,
            'pod patch mutated the pinned package checkout')
     assert(!File.exist?(File.join(vendor, swift_subdir, 'AnimeWitcherCompatibility.swift')),
@@ -86,6 +87,8 @@ Dir.mktmpdir('animewitcher-downloader-contract-') do |tmp|
          'delegate inventory must see lease-bound tasks')
   assert(delegate.include?('notifySessionTaskCompleted(sessionTaskKey: sessionTaskKey)'),
          'delegate cancellation event must be session-qualified')
+  assert(delegate.scan('responseHeaders: retryHeaders.isEmpty ? nil : retryHeaders').size == 1,
+         'failure status observer must receive bounded retry metadata exactly once')
   assert(File.read(File.join(dir, 'ActiveTransferRegistry.swift')).include?('[AnimeWitcherSessionTaskKey: [() -> Void]]()'),
          'cancellation waiters must be isolated by native session')
   assert(File.read(File.join(dir, 'TaskCoordinator+Lifecycle.swift')).include?('state: .failedResumable,'),
@@ -103,6 +106,20 @@ Dir.mktmpdir('animewitcher-downloader-contract-') do |tmp|
   rescue RuntimeError => e
     assert(e.message.include?('telemetry marker changed'), e.message)
     assert(File.read(file) == drifted, 'drifted package was partially patched')
+  end
+
+  # A changed native failure branch must never be patched approximately.
+  file = File.join(dir, 'UrlSessionDelegate.swift')
+  pristine = File.read(File.join(upstream, swift_subdir, 'UrlSessionDelegate.swift'))
+  drifted = pristine.sub('if !(200...206).contains(response.statusCode) {', 'if !(200...299).contains(response.statusCode) {')
+  assert(pristine != drifted, 'test did not perturb the HTTP failure branch')
+  File.write(file, drifted)
+  begin
+    patch_background_downloader_resumable_failures(dir)
+    raise 'drifted failure branch silently accepted'
+  rescue RuntimeError => e
+    assert(e.message.include?('HTTP failure retry forwarding changed'), e.message)
+    assert(File.read(file) == drifted, 'drifted delegate was partially patched')
   end
 end
 
