@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'package:animewitcher/core/services/persistent_parallel_download.dart';
 import 'package:background_downloader/background_downloader.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:crypto/crypto.dart';
 
 import '../../support/parallel_download_fixtures.dart';
 
@@ -30,6 +31,7 @@ void main() {
     _VerifyRange? verifySource,
     _Publish? publish,
     _OwnerLookup? owners,
+    _NativeStageFixture? native,
     Duration recoveryDelay = const Duration(milliseconds: 10),
   }) async {
     f = await _Fixture.open(
@@ -39,12 +41,179 @@ void main() {
       verifySource: verifySource,
       publish: publish,
       owners: owners,
+      native: native,
       recoveryDelay: recoveryDelay,
     );
     addTearDown(f.dispose);
     expect(await f.start(), isTrue);
     return f;
   }
+
+  for (final mode in ['complete', 'partial', 'same-size stale stage']) {
+    test('native foreground to background handoff: $mode', () async {
+      final native = _NativeStageFixture(mode);
+      await create(native: native);
+      final children = await f.runningChildren(3);
+      final metadata = jsonDecode(children.first.metaData) as Map;
+      expect(metadata['nativeAssemblyId'], native.id);
+      expect(metadata['nativeAssemblyTotal'], f.bytes.length);
+      // First completion with Flutter running. Its numbered source is retained;
+      // this must not start a competing Dart writer before the background leg.
+      final first = await f.settle(children.first);
+      await f.coordinator.flushPendingUpdates();
+      await f.coordinator.flushPendingUpdates();
+      expect(await first.exists(), isTrue);
+      expect((await f.snapshot())['settledStoreId'], isNull);
+      expect(native.claims, 0);
+      expect(native.retires, 0);
+      // Native finishes its byte work and hands off a sealed copy; the normal
+      // Flutter callback queue independently validates the original responses.
+      for (final child in children.skip(1)) {
+        final file = File(await child.filePath());
+        await file.writeAsBytes(f.rangeBytes(child), flush: true);
+      }
+      native.bytes = f.bytes;
+      expect(await f.target.exists(), isFalse);
+      for (final child in children.skip(1)) {
+        f.deliverCompletion(child);
+      }
+      await f.expectPublished();
+      expect(native.claims, 1);
+      expect(
+        f.events.contains('assembly.nativeStageAdopted'),
+        mode == 'complete',
+      );
+      expect(native.retires, greaterThanOrEqualTo(1));
+      expect(await f.target.readAsBytes(), orderedEquals(f.bytes));
+    });
+  }
+
+  test(
+    'lost native claim reply falls back without orphaning owned bytes',
+    () async {
+      final native = _NativeStageFixture('lost reply');
+      await create(native: native);
+      final children = await f.runningChildren(3);
+      native.bytes = f.bytes;
+      for (final child in children) {
+        await f.settle(child);
+      }
+      await f.expectPublished();
+      expect(native.claims, 1);
+      expect(native.discardedUnadopted, isTrue);
+      expect(await native.transferred!.exists(), isFalse);
+      expect(f.events, isNot(contains('assembly.nativeStageAdopted')));
+    },
+  );
+
+  test('pause during native claim never publishes; same-nonce cold resume verifies again', () async {
+    final native = _NativeStageFixture('gate');
+    await create(native: native);
+    final children = await f.runningChildren(3);
+    native.bytes = f.bytes;
+    for (final child in children) {
+      await f.settle(child);
+    }
+    await native.started.future.timeout(const Duration(seconds: 5));
+    final paused = f.coordinator.pause(f.parent);
+    native.release.complete();
+    expect(await paused, isTrue);
+    expect(await f.target.exists(), isFalse);
+    for (final child in children) {
+      expect(await File(await child.filePath()).exists(), isTrue);
+    }
+    final originalId = native.id;
+    await f.reopen();
+    expect(await f.start(), isTrue);
+    await f.expectPublished();
+    expect(native.id, originalId);
+    expect(native.begins, 2);
+    expect(native.claims, 2);
+    expect(f.admissions, isEmpty);
+  });
+
+  test('refreshing source drops native nonce and never reuses prior ranges from cache', () async {
+    final native = _NativeStageFixture('complete');
+    await create(native: native);
+    final children = await f.runningChildren(3);
+    await f.settle(children.first);
+    await f.coordinator.flushPendingUpdates();
+    expect(await f.coordinator.pause(f.parent), isTrue);
+    final renewed = await f.coordinator.replaceSource(
+      f.parent,
+      url: 'https://files.example.test/fixed-renewed.mp4',
+      headers: {},
+    );
+    expect(renewed, isNotNull);
+    expect(native.retires, 1);
+    expect((await f.snapshot())['nativeAssemblyId'], isNull);
+    await f.reopen();
+    expect(await f.coordinator.start(renewed!, f.bytes.length), isTrue);
+    await f.finishAdmissions(2, excludedTaskId: children.first.taskId);
+    await f.expectPublished();
+    expect(native.claims, 0);
+    for (final task in f.admissions) {
+      expect(
+        (jsonDecode(task.metaData) as Map).containsKey('nativeAssemblyId'),
+        isFalse,
+      );
+    }
+  });
+
+  test(
+    'deleting during native claim retires private stage without publication',
+    () async {
+      final native = _NativeStageFixture('gate');
+      await create(native: native);
+      final children = await f.runningChildren(3);
+      native.bytes = f.bytes;
+      for (final child in children) {
+        await f.settle(child);
+      }
+      await native.started.future.timeout(const Duration(seconds: 5));
+      final deleted = f.coordinator.cancel(f.parent);
+      // Let cancel's already-registered restore Future settle before the native
+      // claim replies. No timer duration or filesystem polling is assumed.
+      await Future<void>.delayed(Duration.zero);
+      native.release.complete();
+      await deleted;
+      expect(await f.target.exists(), isFalse);
+      expect(f.statuses, isNot(contains(TaskStatus.complete)));
+      expect(native.discardedUnadopted, isTrue);
+      expect(await native.transferred!.exists(), isFalse);
+    },
+  );
+
+  test(
+    'unsupported native enrollment leaves normal early reclamation enabled',
+    () async {
+      final native = _NativeStageFixture('unsupported');
+      await create(native: native);
+      final first = (await f.runningChildren(3)).first;
+      expect(
+        (jsonDecode(first.metaData) as Map).containsKey('nativeAssemblyId'),
+        isFalse,
+      );
+      await f.settle(first);
+      await f.waitForPacked(first);
+      expect(native.claims, 0);
+    },
+  );
+
+  test('native enrollment retires before low-space fallback', () async {
+    final native = _NativeStageFixture('partial');
+    // Enough to settle one numbered part, not enough for both remaining copies.
+    await create(
+      native: native,
+      availableStorage: (_) async =>
+          kParallelAssemblyStorageReserveBytes + 50 * 1024,
+    );
+    final first = (await f.runningChildren(3)).first;
+    await f.settle(first);
+    await f.waitForPacked(first);
+    expect(native.retires, 1);
+    expect(native.claims, 0);
+  });
 
   test(
     'out-of-order settled range is committed while siblings are live',
@@ -660,6 +829,67 @@ typedef _VerifyRange = Future<({bool matches, String? validator})> Function(
 typedef _Publish = Future<bool> Function(File source, File target, int bytes);
 typedef _OwnerLookup = Future<Set<String>> Function();
 
+// Only the Swift boundary is stubbed here; the coordinator, response validation,
+// per-range comparison, durable publication and filesystem are production paths.
+final class _NativeStageFixture {
+  _NativeStageFixture(this.mode);
+  final String mode;
+  String? id;
+  Uint8List? bytes;
+  File? transferred;
+  bool discardedUnadopted = false;
+  final started = Completer<void>();
+  final release = Completer<void>();
+  int begins = 0;
+  int claims = 0;
+  int retires = 0;
+
+  Future<bool> begin(Map<String, Object> request) async {
+    begins++;
+    id = request['id'] as String;
+    return mode != 'unsupported';
+  }
+
+  Future<List<String>?> claim(Map<String, Object> request) async {
+    claims++;
+    if (mode == 'partial') return null;
+    expect(request['id'], id);
+    final copy = Uint8List.fromList(bytes!);
+    if (mode == 'same-size stale stage') copy[0] ^= 0x7f;
+    final dir = request['directory'] as String;
+    final stage = File('$dir/.settled-$id.stage');
+    if (!await stage.exists()) await stage.writeAsBytes(copy, flush: true);
+    transferred = stage;
+    if (mode == 'lost reply') {
+      throw TimeoutException('Native handoff ACK was lost');
+    }
+    if (mode == 'gate') {
+      if (!started.isCompleted) started.complete();
+      await release.future;
+    }
+    return [
+      for (final range in request['ranges'] as List<Map<String, Object>>)
+        sha256
+            .convert(
+              copy.sublist(range['from'] as int, (range['to'] as int) + 1),
+            )
+            .toString(),
+    ];
+  }
+
+  Future<void> retire(Map<String, Object> request) async {
+    retires++;
+    // Test double only holds the exact file it created itself. Real Swift's
+    // ledger must verify inode + device before unlinking this alias.
+    if (request['discardUnadoptedClaim'] == true &&
+        transferred != null &&
+        await transferred!.exists()) {
+      await transferred!.delete();
+      discardedUnadopted = true;
+    }
+  }
+}
+
 final class _Fixture {
   _Fixture(
     this.root,
@@ -668,6 +898,7 @@ final class _Fixture {
     this.verifySource,
     this.publish,
     this.owners,
+    this.native,
     this.recoveryDelay,
   ) : parent = ParallelDownloadTask(
         taskId: 'durable-range-fixture',
@@ -686,6 +917,7 @@ final class _Fixture {
     _VerifyRange? verifySource,
     _Publish? publish,
     _OwnerLookup? owners,
+    _NativeStageFixture? native,
     Duration recoveryDelay = const Duration(milliseconds: 10),
   }) async {
     final root = await Directory.systemTemp.createTemp('durable-ranges-');
@@ -696,6 +928,7 @@ final class _Fixture {
       verifySource,
       publish,
       owners,
+      native,
       recoveryDelay,
     );
     result._startCoordinator(reclaim);
@@ -709,6 +942,7 @@ final class _Fixture {
   final _VerifyRange? verifySource;
   final _Publish? publish;
   final _OwnerLookup? owners;
+  final _NativeStageFixture? native;
   final Duration recoveryDelay;
   final events = <String>[];
   final assemblyFailures = <ParallelAssemblyFailure>[];
@@ -727,6 +961,9 @@ final class _Fixture {
     coordinator = PersistentParallelDownload(
       progressiveSettledRangeAssembly: true,
       reclaimSettledRangeFiles: reclaim,
+      beginNativeAssembly: native?.begin,
+      claimNativeAssembly: native?.claim,
+      retireNativeAssembly: native?.retire,
       manifestFileResolver: (_) async => manifest,
       maxActiveConnections: connections,
       availableStorageBytes: availableStorage ?? (_) async => 512 * 1024 * 1024,

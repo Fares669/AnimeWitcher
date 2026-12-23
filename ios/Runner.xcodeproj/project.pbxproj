@@ -20,6 +20,9 @@
 		D02600000000000000000002 /* DownloadCallbackCompatibility.swift in Sources */ = {isa = PBXBuildFile; fileRef = D02600000000000000000001 /* DownloadCallbackCompatibility.swift */; };
 		DC4DEFFC40A21AEA7939A514 /* Pods_Runner.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 3754DA4BE120D28DD1A6BC70 /* Pods_Runner.framework */; };
 		F85CA01598B79F07F93343AA /* Pods_RunnerTests.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 332A326BE9036FFCA2E88ED7 /* Pods_RunnerTests.framework */; };
+		D027A1000000000000000002 /* DownloadNativeAssemblyIO.swift in Sources */ = {isa = PBXBuildFile; fileRef = D027A1000000000000000001 /* DownloadNativeAssemblyIO.swift */; };
+		D027A1000000000000000004 /* DownloadNativeAssemblyCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = D027A1000000000000000003 /* DownloadNativeAssemblyCoordinator.swift */; };
+		D027A1000000000000000006 /* DownloadNativeAssemblyRuntime.swift in Sources */ = {isa = PBXBuildFile; fileRef = D027A1000000000000000005 /* DownloadNativeAssemblyRuntime.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -73,6 +76,9 @@
 		D02600000000000000000001 /* DownloadCallbackCompatibility.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DownloadCallbackCompatibility.swift; sourceTree = "<group>"; };
 		B1171BAFADAFDA60E1FFE42F /* Pods-Runner.debug.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-Runner.debug.xcconfig"; path = "Target Support Files/Pods-Runner/Pods-Runner.debug.xcconfig"; sourceTree = "<group>"; };
 		FD9E6070D645B7F2F5640934 /* Pods-RunnerTests.debug.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-RunnerTests.debug.xcconfig"; path = "Target Support Files/Pods-RunnerTests/Pods-RunnerTests.debug.xcconfig"; sourceTree = "<group>"; };
+		D027A1000000000000000001 /* DownloadNativeAssemblyIO.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = DownloadNativeAssemblyIO.swift; sourceTree = "<group>"; };
+		D027A1000000000000000003 /* DownloadNativeAssemblyCoordinator.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = DownloadNativeAssemblyCoordinator.swift; sourceTree = "<group>"; };
+		D027A1000000000000000005 /* DownloadNativeAssemblyRuntime.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = DownloadNativeAssemblyRuntime.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -159,6 +165,9 @@
 				238CC6732A745D36D272A0DB /* DownloadContinuedProcessingManager.swift */,
 				A7E91C10D0AD4B7EA1C0E1F1 /* DownloadNativeWaitingQueue.swift */,
 				D02600000000000000000001 /* DownloadCallbackCompatibility.swift */,
+				D027A1000000000000000005 /* DownloadNativeAssemblyRuntime.swift */,
+				D027A1000000000000000003 /* DownloadNativeAssemblyCoordinator.swift */,
+				D027A1000000000000000001 /* DownloadNativeAssemblyIO.swift */,
 			);
 			path = Runner;
 			sourceTree = "<group>";
@@ -412,6 +421,9 @@
 				0C8BFA4849FA30ED7DABADCD /* DownloadContinuedProcessingManager.swift in Sources */,
 				A7E91C10D0AD4B7EA1C0E1F2 /* DownloadNativeWaitingQueue.swift in Sources */,
 				D02600000000000000000002 /* DownloadCallbackCompatibility.swift in Sources */,
+				D027A1000000000000000006 /* DownloadNativeAssemblyRuntime.swift in Sources */,
+				D027A1000000000000000004 /* DownloadNativeAssemblyCoordinator.swift in Sources */,
+				D027A1000000000000000002 /* DownloadNativeAssemblyIO.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

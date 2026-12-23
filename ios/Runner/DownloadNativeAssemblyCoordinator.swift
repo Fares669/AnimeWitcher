@@ -1,0 +1,443 @@
+import CoreFoundation
+import Foundation
+
+#if canImport(Darwin)
+  import Darwin
+#else
+  import Glibc
+#endif
+
+// A speculative native writer: only Dart may delete source ranges, publish the
+// episode or mark the parent complete. No credentials enter this small ledger.
+struct DownloadNativeAssemblyCandidate {
+  let id: String, parentTaskId: String, taskId: String
+  let attemptGeneration: Int
+  let from: Int64, to: Int64, total: Int64
+  let source: URL
+  let sourceProof: DownloadNativeAssemblyIO.SourceProof
+}
+
+enum DownloadNativeAssemblyCoordinator {
+  private typealias IO = DownloadNativeAssemblyIO
+  private enum Fault: Error { case invalid }
+  private static let lanes = (0..<32).map { _ in NSLock() }
+  private static let stopLock = NSLock()
+  private static var stopping = Set<String>()
+  private static let reserve: Int64 = 8 * 1024 * 1024
+  private static let maxSlots = 512
+  private struct Slot: Codable {
+    var task: String, index: Int, attempt: Int, from: Int64, to: Int64
+    var proof: IO.SourceProof, digest: String?
+  }
+  private struct Ledger: Codable {
+    var version = 1, id: String, parent: String, total: Int64
+    var directory: IO.StoreIdentity
+    var stage: IO.StoreIdentity?, stamp: IO.SourceProof?, sealed = false, slots: [Slot] = []
+  }
+  private struct Context {
+    let id: String, parent: String, dir: URL, total: Int64
+    var stage: String { ".native-\(id).stage" }
+    var settled: String { ".settled-\(id).stage" }
+    var ledger: String { ".native-\(id).json" }
+  }
+  private static func number(_ value: Any?) -> Int64? {
+    guard let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(),
+      let i = Int64(n.stringValue), i >= 0
+    else { return nil }
+    return i
+  }
+  private static func validId(_ id: String) -> Bool {
+    id.utf8.count == 32 && id.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+  }
+  private static func index(_ task: String, parent: String) -> Int? {
+    let prefix = parent + ".part."
+    guard task.hasPrefix(prefix), let n = Int(task.dropFirst(prefix.count)), n >= 0, n < maxSlots,
+      task == prefix + String(n)
+    else { return nil }
+    return n
+  }
+  private static func context(_ args: [String: Any], wantsTotal: Bool = true) -> Context? {
+    guard let id = args["id"] as? String, validId(id), let parent = args["parentTaskId"] as? String,
+      !parent.isEmpty, parent.utf8.count <= 1024, let p = args["directory"] as? String,
+      p.hasPrefix("/"), !p.utf8.contains(0), p.hasSuffix(".parts")
+    else { return nil }
+    let d = URL(fileURLWithPath: p, isDirectory: true).standardizedFileURL
+    guard d.path == p, d.resolvingSymlinksInPath().path == p else { return nil }
+    let total = number(args["total"]) ?? 0
+    guard !wantsTotal || total > 0 else { return nil }
+    return Context(id: id, parent: parent, dir: d, total: total)
+  }
+  private static func identity(_ s: stat) -> IO.StoreIdentity {
+    IO.StoreIdentity(device: UInt64(truncatingIfNeeded: s.st_dev), inode: UInt64(s.st_ino))
+  }
+  private static func withDir<T>(_ c: Context, _ body: (Int32, IO.StoreIdentity) throws -> T) throws
+    -> T
+  {
+    let root = ioRoot(c.dir)
+    // An iOS app can open its own sandbox but not enumerate shared container
+    // ancestors. Anchor there and walk only descendants without following links.
+    #if os(iOS)
+      guard root.path == IO.appHome.resolvingSymlinksInPath().path else { throw Fault.invalid }
+    #endif
+    let base = root.pathComponents
+    let components = c.dir.pathComponents
+    guard components.starts(with: base) else { throw Fault.invalid }
+    let flags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC
+    var fd = open(root.path, flags)
+    guard fd >= 0 else { throw Fault.invalid }
+    defer { _ = close(fd) }
+    for component in components.dropFirst(base.count) {
+      guard !component.isEmpty, component != ".", component != ".." else { throw Fault.invalid }
+      let next = openat(fd, component, flags)
+      guard next >= 0 else { throw Fault.invalid }
+      _ = close(fd)
+      fd = next
+    }
+    var st = stat()
+    guard fstat(fd, &st) == 0 else { throw Fault.invalid }
+    return try body(fd, identity(st))
+  }
+  private static func leaf(_ fd: Int32, _ name: String) throws -> stat? {
+    var st = stat()
+    if fstatat(fd, name, &st, AT_SYMLINK_NOFOLLOW) == 0 { return st }
+    guard errno == ENOENT else { throw Fault.invalid }
+    return nil
+  }
+  private static func regular(_ st: stat) -> Bool { (st.st_mode & S_IFMT) == S_IFREG }
+  private static func readLedger(_ c: Context, _ fd: Int32, _ dir: IO.StoreIdentity) throws
+    -> Ledger?
+  {
+    let f = openat(fd, c.ledger, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
+    guard f >= 0 else {
+      if errno == ENOENT { return nil }
+      throw Fault.invalid
+    }
+    defer { _ = close(f) }
+    var st = stat()
+    guard fstat(f, &st) == 0, regular(st), st.st_nlink == 1, st.st_size > 0, st.st_size <= 1_048_576
+    else { throw Fault.invalid }
+    var data = Data(count: Int(st.st_size))
+    try data.withUnsafeMutableBytes { (b: UnsafeMutableRawBufferPointer) in
+      guard let p = b.baseAddress else { throw Fault.invalid }
+      var off = 0
+      while off < b.count {
+        let n = pread(f, p.advanced(by: off), b.count - off, off_t(off))
+        if n < 0 && errno == EINTR { continue }
+        guard n > 0 else { throw Fault.invalid }
+        off += n
+      }
+    }
+    var end = stat()
+    guard fstat(f, &end) == 0, end.st_size == st.st_size, identity(end) == identity(st) else {
+      throw Fault.invalid
+    }
+    let l = try JSONDecoder().decode(Ledger.self, from: data)
+    guard l.version == 1, l.id == c.id, c.parent.isEmpty || c.parent == l.parent,
+      c.total == 0 || c.total == l.total, l.directory == dir, l.total > 0,
+      l.slots.count <= maxSlots, !l.parent.isEmpty, l.parent.utf8.count <= 1024
+    else { throw Fault.invalid }
+    var seen = Set<Int>()
+    var previous: Int64 = -1
+    for s in l.slots.sorted(by: { $0.from < $1.from }) {
+      guard s.from >= 0, s.from > previous, s.to >= s.from, s.to < l.total, s.attempt > 0,
+        index(s.task, parent: l.parent) == s.index, seen.insert(s.index).inserted,
+        s.proof.size == s.to - s.from + 1, s.digest.map(validDigest) ?? true
+      else { throw Fault.invalid }
+      previous = s.to
+    }
+    return l
+  }
+  private static func save(_ l: Ledger, _ c: Context, _ fd: Int32, create: Bool = false) throws {
+    let tmp = ".native-tmp-" + UUID().uuidString
+    let f = openat(fd, tmp, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, mode_t(0o600))
+    guard f >= 0 else { throw Fault.invalid }
+    defer {
+      _ = close(f)
+      _ = unlinkat(fd, tmp, 0)
+    }
+    let data = try JSONEncoder().encode(l)
+    guard data.count <= 1_048_576 else { throw Fault.invalid }
+    try data.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) in
+      guard let p = bytes.baseAddress else { throw Fault.invalid }
+      var pos = 0
+      while pos < bytes.count {
+        let n = write(f, p.advanced(by: pos), bytes.count - pos)
+        if n < 0 && errno == EINTR { continue }
+        guard n > 0 else { throw Fault.invalid }
+        pos += n
+      }
+    }
+    guard fsync(f) == 0 else { throw Fault.invalid }
+    if create {
+      guard linkat(fd, tmp, fd, c.ledger, 0) == 0, unlinkat(fd, tmp, 0) == 0 else {
+        throw Fault.invalid
+      }
+    } else {
+      guard renameat(fd, tmp, fd, c.ledger) == 0 else { throw Fault.invalid }
+    }
+    guard fsync(fd) == 0 else { throw Fault.invalid }
+  }
+  private static func available(_ dir: URL) -> Int64 {
+    let attr = try? FileManager.default.attributesOfFileSystem(forPath: dir.path)
+    return (attr?[.systemFreeSize] as? NSNumber)?.int64Value ?? -1
+  }
+  private static func onLane<T>(_ id: String, _ body: () throws -> T) rethrows -> T {
+    let lane = lanes[(Int(id.prefix(2), radix: 16) ?? 0) % lanes.count]
+    lane.lock()
+    defer { lane.unlock() }
+    return try body()
+  }
+  private static func live(_ id: String) -> Bool {
+    stopLock.lock()
+    defer { stopLock.unlock() }
+    return !stopping.contains(id)
+  }
+  private static func ioRoot(_ dir: URL) -> URL {
+    let home = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true).resolvingSymlinksInPath()
+    return dir.path.hasPrefix(home.path + "/") ? home : dir
+  }
+  static func begin(_ args: [String: Any]) -> Bool {
+    guard let c = context(args) else { return false }
+    return
+      (try? onLane(c.id) {
+        try withDir(c) { fd, di in
+          guard live(c.id) else { return false }
+          if try readLedger(c, fd, di) != nil { return true }
+          let free = available(c.dir)
+          guard free >= reserve, c.total <= (free - reserve) / 2,
+            try leaf(fd, c.stage) == nil, try leaf(fd, c.settled) == nil
+          else { return false }
+          let ledger = Ledger(id: c.id, parent: c.parent, total: c.total, directory: di)
+          try save(ledger, c, fd, create: true)
+          return true
+        }
+      }) ?? false
+  }
+  static func enqueue(_ x: DownloadNativeAssemblyCandidate) -> Bool {
+    let dir = x.source.deletingLastPathComponent()
+    guard
+      let c = context([
+        "id": x.id, "parentTaskId": x.parentTaskId, "directory": dir.path, "total": x.total,
+      ]),
+      let i = index(x.taskId, parent: c.parent), x.source.lastPathComponent == "\(i).part",
+      x.attemptGeneration > 0, x.from >= 0, x.to >= x.from, x.to < c.total,
+      x.sourceProof.size == x.to - x.from + 1
+    else { return false }
+    return
+      (try? onLane(c.id) {
+        try withDir(c) { fd, di in
+          guard live(c.id), var l = try readLedger(c, fd, di), !l.sealed,
+            try IO.sourceProof(at: x.source, root: ioRoot(c.dir)) == x.sourceProof
+          else { return false }
+          let replacement = Slot(
+            task: x.taskId, index: i, attempt: x.attemptGeneration, from: x.from, to: x.to,
+            proof: x.sourceProof, digest: nil)
+          if let j = l.slots.firstIndex(where: { $0.index == i }) {
+            let old = l.slots[j]
+            guard old.task == x.taskId, old.from == x.from, old.to == x.to else { return false }
+            if old.attempt == x.attemptGeneration { return old.proof == x.sourceProof }
+            guard old.attempt < x.attemptGeneration else { return false }
+            l.slots[j] = replacement
+          } else {
+            guard l.slots.count < maxSlots,
+              !l.slots.contains(where: { $0.from <= x.to && x.from <= $0.to })
+            else { return false }
+            l.slots.append(replacement)
+          }
+          try save(l, c, fd)
+          return true
+        }
+      }) ?? false
+  }
+  private static func process(_ l: inout Ledger, _ c: Context, _ fd: Int32, _ keep: () -> Bool)
+    throws
+  {
+    let stage = c.dir.appendingPathComponent(c.stage)
+    let root = ioRoot(c.dir)
+    for i in l.slots.indices where l.slots[i].digest == nil {
+      let s = l.slots[i]
+      let n = s.to - s.from + 1
+      guard !l.sealed, keep(), live(c.id), n > 0, available(c.dir) - reserve >= n,
+        s.from >= 0, s.to >= s.from, s.to < l.total, s.proof.size == n,
+        index(s.task, parent: l.parent) == s.index
+      else { throw Fault.invalid }
+      if l.stage == nil {
+        guard try leaf(fd, c.stage) == nil else { throw Fault.invalid }
+        l.stage = try IO.createStage(at: stage, root: root)
+        try save(l, c, fd)
+      }
+      guard let owner = l.stage else { throw Fault.invalid }
+      // A killed pending write can legitimately change the stamp. Only resume
+      // if the already-committed ranges still match every durable digest.
+      let before = try IO.sourceProof(at: stage, root: root)
+      guard before.id == owner else { throw Fault.invalid }
+      if l.stamp != before {
+        for committed in l.slots where committed.digest != nil {
+          guard
+            try IO.verify(
+              store: stage, owner: owner, offset: committed.from,
+              length: committed.to - committed.from + 1, digest: committed.digest!,
+              root: root, continueIf: { keep() && live(c.id) })
+          else { throw Fault.invalid }
+        }
+        guard try IO.sourceProof(at: stage, root: root) == before else { throw Fault.invalid }
+      }
+      let source = c.dir.appendingPathComponent("\(s.index).part")
+      let digest = try IO.pack(
+        source: source, store: stage, owner: owner, offset: s.from, length: n, total: l.total,
+        requiredSource: s.proof, root: root, continueIf: { keep() && live(c.id) })
+      guard keep(), live(c.id), digest.utf8.count == 64 else { throw Fault.invalid }
+      let stamp = try IO.sourceProof(at: stage, root: root)
+      guard stamp.id == owner else { throw Fault.invalid }
+      l.stamp = stamp
+      l.slots[i].digest = digest
+      try save(l, c, fd)
+    }
+  }
+  static func drain(directory: URL, id: String, continueIf: () -> Bool = { true }) -> Bool {
+    guard validId(id), directory.path.hasSuffix(".parts"),
+      directory.standardizedFileURL.path == directory.path,
+      directory.resolvingSymlinksInPath().path == directory.path
+    else { return false }
+    let c = Context(id: id, parent: "", dir: directory, total: 0)
+    return
+      (try? onLane(id) {
+        try withDir(c) { fd, di in
+          guard var l = try readLedger(c, fd, di), live(id) else { return false }
+          if !l.sealed { try process(&l, c, fd, continueIf) }
+          return true
+        }
+      }) ?? false
+  }
+  static func record(_ x: DownloadNativeAssemblyCandidate, continueIf: () -> Bool = { true })
+    -> Bool
+  {
+    enqueue(x)
+      && drain(directory: x.source.deletingLastPathComponent(), id: x.id, continueIf: continueIf)
+  }
+  private static func validDigest(_ s: String) -> Bool {
+    s.utf8.count == 64 && s.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+  }
+  static func claim(_ args: [String: Any], continueIf: () -> Bool = { true }) -> [String: Any]? {
+    guard let c = context(args), let requested = args["ranges"] as? [[String: Any]],
+      !requested.isEmpty, requested.count <= maxSlots
+    else { return nil }
+    do {
+      return try onLane(c.id) {
+        try withDir(c) { fd, di -> [String: Any]? in
+          guard continueIf(), live(c.id), var l = try readLedger(c, fd, di),
+            l.slots.count == requested.count
+          else { return nil }
+          var used = Set<Int>()
+          var next: Int64 = 0
+          for s in l.slots.sorted(by: { $0.from < $1.from }) {
+            guard s.from == next else { return nil }
+            next = s.to + 1
+          }
+          guard next == c.total else { return nil }
+          let order = try requested.map { r -> Int in
+            guard let task = r["taskId"] as? String, let i = index(task, parent: c.parent),
+              used.insert(i).inserted, let j = l.slots.firstIndex(where: { $0.index == i }),
+              let attempt = number(r["attemptGeneration"]), let from = number(r["from"]),
+              let to = number(r["to"]),
+              l.slots[j].task == task, Int64(l.slots[j].attempt) == attempt,
+              l.slots[j].from == from, l.slots[j].to == to
+            else { throw Fault.invalid }
+            return j
+          }
+          if !l.sealed { try process(&l, c, fd, { continueIf() && live(c.id) }) }
+          guard continueIf(), live(c.id), let owner = l.stage else { return nil }
+          let digests = try order.map { j -> String in
+            let s = l.slots[j]
+            let url = c.dir.appendingPathComponent("\(s.index).part")
+            guard continueIf(), live(c.id), let digest = s.digest, validDigest(digest),
+              try IO.sourceProof(at: url, root: ioRoot(c.dir)) == s.proof
+            else { throw Fault.invalid }
+            return digest
+          }
+          let src = try leaf(fd, c.stage)
+          let dst = try leaf(fd, c.settled)
+          func ours(_ s: stat) -> Bool {
+            regular(s) && identity(s) == owner && s.st_size == c.total
+          }
+          if let src { guard ours(src) else { return nil } }
+          if let dst { guard l.sealed && ours(dst) else { return nil } }  // no unrelated replacement
+          guard src != nil || dst != nil else { return nil }
+          guard continueIf(), live(c.id) else { return nil }
+          let alreadySealed = l.sealed
+          if !alreadySealed || (src != nil && dst == nil) {
+            guard let stamp = l.stamp,
+              try IO.sourceProof(at: c.dir.appendingPathComponent(c.stage), root: ioRoot(c.dir))
+                == stamp
+            else { return nil }
+          }
+          if !l.sealed {
+            l.sealed = true
+            try save(l, c, fd)
+          }  // recover an interruption at any step below
+          if dst == nil {
+            guard linkat(fd, c.stage, fd, c.settled, 0) == 0, fsync(fd) == 0 else { return nil }
+          }
+          guard let target = try leaf(fd, c.settled), ours(target) else { return nil }
+          if let current = try leaf(fd, c.stage) {
+            guard ours(current), target.st_nlink == 2, unlinkat(fd, c.stage, 0) == 0 else {
+              return nil
+            }
+          }
+          guard fsync(fd) == 0, let sole = try leaf(fd, c.settled), ours(sole), sole.st_nlink == 1
+          else { return nil }
+          // link/unlink legitimately changes ctime. Only the exceptional repeated
+          // handoff needs to recheck the sealed bytes rather than the old stamp.
+          if alreadySealed && dst != nil {
+            let settled = c.dir.appendingPathComponent(c.settled)
+            for (j, digest) in zip(order, digests) {
+              let slot = l.slots[j]
+              guard
+                try IO.verify(
+                  store: settled, owner: owner, offset: slot.from,
+                  length: slot.to - slot.from + 1, digest: digest, root: ioRoot(c.dir),
+                  continueIf: { continueIf() && live(c.id) })
+              else { return nil }
+            }
+          }
+          guard continueIf(), live(c.id) else { return nil }
+          return ["id": c.id, "digests": digests]
+        }
+      }
+    } catch { return nil }
+  }
+  static func requestStop(id: String) {
+    guard validId(id) else { return }
+    stopLock.lock()
+    stopping.insert(id)
+    stopLock.unlock()
+  }
+  static func retire(_ args: [String: Any]) {
+    guard let c = context(args, wantsTotal: false) else { return }
+    requestStop(id: c.id)
+    defer {
+      stopLock.lock()
+      stopping.remove(c.id)
+      stopLock.unlock()
+    }
+    try? onLane(c.id) {
+      try withDir(c) { fd, di in
+        guard let l = try readLedger(c, fd, di) else { return }
+        if let owner = l.stage {
+          if let n = try leaf(fd, c.stage), regular(n), identity(n) == owner {
+            guard unlinkat(fd, c.stage, 0) == 0 else { throw Fault.invalid }
+          }
+          // Never unlink the handed-off store on an ambiguous Dart manifest write.
+          if (args["discardUnadoptedClaim"] as? Bool) == true, l.sealed,
+            let n = try leaf(fd, c.settled), regular(n), identity(n) == owner, n.st_nlink == 1
+          {
+            guard unlinkat(fd, c.settled, 0) == 0 else { throw Fault.invalid }
+          }
+        }
+        guard fsync(fd) == 0, unlinkat(fd, c.ledger, 0) == 0, fsync(fd) == 0 else {
+          throw Fault.invalid
+        }
+      }
+    }
+  }
+}

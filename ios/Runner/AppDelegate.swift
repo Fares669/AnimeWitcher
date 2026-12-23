@@ -4,6 +4,9 @@ import UIKit
 import SwiftUI
 import UserNotifications
 import WebKit
+#if canImport(background_downloader)
+import class background_downloader.BDPlugin
+#endif
 
 @main
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
@@ -21,6 +24,7 @@ import WebKit
     _ application: UIApplication,
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
   ) -> Bool {
+    DownloadNativeAssemblyRuntime.install()
     DownloadNativeWaitingQueue.installLifecycleObservers()
     DownloadNativeWaitingQueue.installUrlSessionHook()
     do {
@@ -40,13 +44,19 @@ import WebKit
 
   /// URLSession wakes the process when a range finishes. The validated delegate
   /// observer refills only persisted immutable ranges on the existing session.
-  /// Parent assembly and whole-episode scheduling remain with Dart/the plugin.
+  /// Swift may stage the completed range; Dart alone publishes the parent file.
   override func application(
     _ application: UIApplication,
     handleEventsForBackgroundURLSession identifier: String,
     completionHandler: @escaping () -> Void
   ) {
     DownloadNativeWaitingQueue.installUrlSessionHook()
+    #if canImport(background_downloader)
+    // Cold background launch may not have an implicit Flutter engine or scene.
+    // The pinned package exposes this same native handler for exactly this case.
+    // Do not also forward a handled session to the Flutter registrar.
+    if BDPlugin.handleEventsForBackgroundURLSession(identifier: identifier, completionHandler: completionHandler) { return }
+    #endif
     super.application(
       application,
       handleEventsForBackgroundURLSession: identifier,
@@ -205,6 +215,10 @@ import WebKit
 
     channel.setMethodCallHandler { call, result in
 #if os(iOS)
+      if call.method == "beginNativeAssembly" || call.method == "claimNativeAssembly" || call.method == "retireNativeAssembly" {
+        DownloadNativeAssemblyRuntime.method(call.method, args: call.arguments as? [String:Any] ?? [:], result: result)
+        return
+      }
       if call.method == "promoteCompletedFile" {
         guard let arguments = call.arguments as? [String: Any],
               let source = arguments["sourcePath"] as? String,

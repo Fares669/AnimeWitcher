@@ -1429,6 +1429,9 @@ final class PackageBackgroundDownloaderGateway
     final coordinator = PersistentParallelDownload(
       progressiveSettledRangeAssembly: _isIOS(),
       reclaimSettledRangeFiles: _isIOS(),
+      beginNativeAssembly: _isIOS() ? _beginNativeAssembly : null,
+      claimNativeAssembly: _isIOS() ? _claimNativeAssembly : null,
+      retireNativeAssembly: _isIOS() ? _retireNativeAssembly : null,
       startPart: _startDurablePart,
       pausePart: (task) async {
         var acknowledgement = _pendingDurablePauses[task.taskId];
@@ -1586,6 +1589,44 @@ final class PackageBackgroundDownloaderGateway
     );
     return coordinator;
   }
+
+  static const _assemblyChannel = MethodChannel(
+    'com.animewitcher.app/download_continued_processing',
+  );
+
+  static Future<bool> _beginNativeAssembly(Map<String, Object> request) async {
+    try {
+      return await _assemblyChannel
+              .invokeMethod<bool>('beginNativeAssembly', request)
+              .timeout(_nativeControlAckTimeoutV2) ==
+          true;
+    } on TimeoutException {
+      // The begin may have landed. No child is tagged unless we saw its ACK;
+      // retire the same unique native recipient after that queued request.
+      unawaited(
+        _retireNativeAssembly({...request, 'discardUnadoptedClaim': true})
+            .catchError((Object _) {}),
+      );
+      return false;
+    }
+  }
+
+  static Future<List<String>?> _claimNativeAssembly(
+    Map<String, Object> request,
+  ) async {
+    final result = await _assemblyChannel
+        .invokeMethod<Object?>('claimNativeAssembly', request)
+        .timeout(_nativeControlAckTimeoutV2);
+    if (result is! Map || result['id'] != request['id']) return null;
+    final digests = result['digests'];
+    if (digests is! List || digests.any((d) => d is! String)) return null;
+    return List<String>.from(digests);
+  }
+
+  static Future<void> _retireNativeAssembly(Map<String, Object> request) =>
+      _assemblyChannel
+          .invokeMethod<void>('retireNativeAssembly', request)
+          .timeout(_nativeControlAckTimeoutV2);
 
   Future<bool> _startDurablePart(
     DownloadTask task,

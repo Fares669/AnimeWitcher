@@ -1,0 +1,289 @@
+#if os(iOS)
+import Foundation
+import CoreFoundation
+import Darwin
+import BackgroundTasks
+import UIKit
+
+/// Positive evidence from exactly one observed plugin execution. Pin the
+/// temporary inode before the plugin moves it, never copy or retain its bytes
+/// here. Failed/ambiguous moves and replaced numbered paths fall back to Dart.
+struct DownloadAssemblyReceipt {
+  let id: String, identity: DownloadRangeIdentity, source: URL
+  let from: Int64, to: Int64, total: Int64
+  let pin: DownloadNativeAssemblyIO.PinnedSource
+
+  static func parse(taskJSON: String, request: URLRequest?, response: URLResponse?, temporary: URL,
+                    identity: DownloadRangeIdentity) -> Self? {
+    guard let json = try? JSONSerialization.jsonObject(with: Data(taskJSON.utf8)) as? [String: Any],
+          json["taskId"] as? String == identity.taskId,
+          json["group"] as? String == "animewitcher_parts",
+          let raw = json["metaData"] as? String,
+          let meta = try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any],
+          meta["parentTaskId"] as? String == identity.parentTaskId,
+          DownloadRangeIdentity.positiveInteger(meta["attemptGeneration"]) == identity.generation,
+          let id = meta["nativeAssemblyId"] as? String, DownloadNativeAssemblyRuntime.validID(id),
+          let totalInt = DownloadRangeIdentity.positiveInteger(meta["nativeAssemblyTotal"]),
+          let directory = json["directory"] as? String, let filename = json["filename"] as? String,
+          let base = json["baseDirectory"] as? NSNumber, CFGetTypeID(base) != CFBooleanGetTypeID(),
+          let recorded = json["headers"] as? [String: String], let request,
+          request.httpMethod == "GET", let http = response as? HTTPURLResponse, http.statusCode == 206,
+          let range = request.value(forHTTPHeaderField: "Range"), range.hasPrefix("bytes="),
+          recorded.filter({ $0.key.caseInsensitiveCompare("Range") == .orderedSame }).map(\.value) == [range],
+          (http.value(forHTTPHeaderField: "Content-Encoding") ?? "identity").lowercased() == "identity" else { return nil }
+    let total = Int64(totalInt), bounds = range.dropFirst(6).split(separator: "-", omittingEmptySubsequences: false)
+    guard bounds.count == 2, let from = Int64(bounds[0]), let to = Int64(bounds[1]),
+          from >= 0, to >= from, to < total, range == "bytes=\(from)-\(to)",
+          http.value(forHTTPHeaderField: "Content-Range")?.lowercased() == "bytes \(from)-\(to)/\(total)" else { return nil }
+    if let length = http.value(forHTTPHeaderField: "Content-Length"), Int64(length) != to - from + 1 { return nil }
+    let validators = recorded.filter { $0.key.caseInsensitiveCompare("If-Range") == .orderedSame }.map(\.value)
+    if let validator = request.value(forHTTPHeaderField: "If-Range") {
+      guard validators == [validator], !validator.hasPrefix("W/"),
+            http.value(forHTTPHeaderField: validator.hasPrefix("\"") ? "ETag" : "Last-Modified") == validator else { return nil }
+    } else if !validators.isEmpty { return nil }
+    let index = identity.taskId.dropFirst(identity.parentTaskId.count + ".part.".count)
+    guard let number = Int(index), number >= 0, String(number) == String(index), filename == "\(number).part",
+          !directory.contains("\\"), !directory.contains("\0"), !directory.split(separator: "/").contains("..") else { return nil }
+    let dir: URL
+    if base.doubleValue == 0, !directory.hasPrefix("/"), let docs = DownloadNativeAssemblyRuntime.documents {
+      dir = docs.appendingPathComponent(directory)
+    } else if base.doubleValue == 4 {
+      dir = URL(fileURLWithPath: "/" + directory.drop(while: { $0 == "/" }))
+    } else { return nil }
+    guard let safe = DownloadNativeAssemblyRuntime.trustedDirectory(dir.path),
+          let pin = try? DownloadNativeAssemblyIO.pinCallbackFile(at: temporary, expectedLength: to - from + 1) else { return nil }
+    return Self(id: id, identity: identity, source: safe.appendingPathComponent(filename), from: from, to: to, total: total, pin: pin)
+  }
+  func accepted(then completion: @escaping () -> Void = {}) {
+    guard let proof = try? DownloadNativeAssemblyIO.qualify(pin, numberedSource: source) else { completion(); return }
+    DownloadNativeAssemblyRuntime.accept(.init(id: id, parentTaskId: identity.parentTaskId, taskId: identity.taskId,
+      attemptGeneration: identity.generation, from: from, to: to, total: total, source: source, sourceProof: proof), then: completion)
+  }
+}
+
+/// The journal is authoritative. Hints contain only bounded relative directories
+/// and random epochs. Losing a hint affects scheduling only, never integrity.
+enum DownloadNativeAssemblyRuntime {
+  static let identifier = "com.animewitcher.app.range-assembly"
+  private static let key = "AnimeWitcher.RangeAssembly.Pending.v1"
+  private static let admission = DispatchQueue(label: "com.animewitcher.assembly.admit", qos: .utility, attributes: .concurrent)
+  private static let worker = DispatchQueue(label: "com.animewitcher.assembly.drain", qos: .utility)
+  private static let commands = DispatchQueue(label: "com.animewitcher.assembly.claim", qos: .userInitiated, attributes: .concurrent)
+  private static let lock = NSLock()
+  private static let fenceLock = NSLock()
+  private static var fences: [String:(DispatchGroup, Int)] = [:]
+  private static let deliveries = DispatchGroup()
+  static func afterAdmissions(_ done: @escaping () -> Void) {
+    deliveries.notify(queue: .main, execute: done)
+  }
+  // 64 KiB monotonic filter over the random plan ID. A collision simply keeps
+  // a new plan on Dart. Never re-enroll a retired epoch from a late command.
+  private static var tombstones = [UInt64](repeating: 0, count: 8192)
+  private static func retired(_ id: String, marking: Bool = false) -> Bool {
+    guard validID(id) else { return true }
+    let chars = Array(id.utf8); var found = true
+    fenceLock.lock(); defer { fenceLock.unlock() }
+    for i in [0, 8, 16, 24] {
+      var n = 0
+      for char in chars[i..<(i+5)] { n = (n << 4) | Int(char <= 57 ? char-48 : char-87) }
+      let slot = (n >> 6) & 8191, bit = UInt64(1) << (n & 63)
+      found = found && (tombstones[slot] & bit != 0)
+      if marking { tombstones[slot] |= bit }
+    }
+    return found
+  }
+  // Enter synchronously *before* forwarding didFinishDownloadingTo: inside
+  // the original callback the plugin can already emit a terminal Dart event.
+  static func trackReceipt(_ id: String) -> () -> Void {
+    fenceLock.lock()
+    let (group, count) = fences[id] ?? (DispatchGroup(), 0)
+    group.enter(); deliveries.enter(); fences[id] = (group, count + 1); fenceLock.unlock()
+    var ended = false
+    return {
+      fenceLock.lock(); defer { fenceLock.unlock() }
+      guard !ended else { return }; ended = true
+      guard let (same, n) = fences[id], same === group else { return }
+      if n == 1 { fences.removeValue(forKey: id) } else { fences[id] = (group, n-1) }
+      group.leave(); deliveries.leave()
+    }
+  }
+  private static func receiptFence(_ id: String) -> DispatchGroup? {
+    fenceLock.lock(); defer { fenceLock.unlock() }; return fences[id]?.0
+  }
+  private struct Hint: Codable { var path: String; var revision: UUID; var retries: Int }
+  private static var hints: [String:Hint] = {
+    guard let data = UserDefaults.standard.data(forKey: key), data.count <= 256 * 1024,
+          let entries = try? JSONDecoder().decode([String:Hint].self, from: data), entries.count <= 64 else { return [:] }
+    return entries
+  }()
+  @MainActor private static var registered = false
+  @MainActor private static var requested = false
+  @MainActor private static var active: Lease?
+  @MainActor private static var pendingKick = false
+  static var documents: URL? { FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first }
+  static func validID(_ value: String) -> Bool {
+    value.utf8.count == 32 && value.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+  }
+  static func trustedDirectory(_ path: String) -> URL? {
+    guard path.hasPrefix("/"), path.utf8.count <= 3000, !path.contains("\0"), !path.contains("\\"),
+          !path.split(separator: "/").contains(".."), let docs = documents else { return nil }
+    let canonical = docs.resolvingSymlinksInPath()
+    var roots = Set([docs.path, canonical.path])
+    // /var is an Apple platform alias; never resolve a caller-supplied prefix.
+    if canonical.path.hasPrefix("/private/var/") { roots.insert(String(canonical.path.dropFirst(8))) }
+    let components = (path as NSString).pathComponents
+    for root in roots {
+      let prefix = (root as NSString).pathComponents
+      guard components.starts(with: prefix) else { continue }
+      let tail = Array(components.dropFirst(prefix.count))
+      guard (3...32).contains(tail.count), tail.first == "Downloads", tail[1] == "anime",
+            let leaf = tail.last, leaf.count > 6, leaf.hasSuffix(".parts"),
+            !tail.contains(where: { $0 == "." || $0 == ".." || $0.isEmpty || $0.utf8.count > 255 }) else { continue }
+      return tail.reduce(canonical) { $0.appendingPathComponent($1) }
+    }
+    return nil
+  }
+  // The planner returns a relative path on iOS. The package normally creates
+  // the title directory on its first finished range; enrollment precedes it.
+  // Traverse from the trusted Documents descriptor. mkdirat only for missing
+  // components of that exact managed path; a file or symlink is never replaced.
+  private static func ensurePlanDirectory(_ directory: URL) -> Bool {
+    guard let docs = documents, let dir = trustedDirectory(directory.path),
+          dir.path == directory.path else { return false }
+    let root = docs.resolvingSymlinksInPath(), pieces = dir.pathComponents.dropFirst(root.pathComponents.count)
+    let flags = O_RDONLY | O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW
+    var fd = open(root.path, flags)
+    guard fd >= 0 else { return false }; defer { close(fd) }
+    for component in pieces {
+      var next = openat(fd, component, flags)
+      if next < 0 && errno == ENOENT {
+        guard mkdirat(fd, component, mode_t(0o700)) == 0 || errno == EEXIST else { return false }
+        next = openat(fd, component, flags)
+      }
+      guard next >= 0 else { return false }
+      close(fd); fd = next
+    }
+    return true
+  }
+  private static func withHints<T>(_ body: (inout [String:Hint]) -> T) -> T {
+    lock.lock(); defer { lock.unlock() }; return body(&hints)
+  }
+  private static func save(_ value: [String:Hint]) {
+    if let data = try? JSONEncoder().encode(value) { UserDefaults.standard.set(data, forKey: key) }
+  }
+  static func accept(_ item: DownloadNativeAssemblyCandidate, then completion: @escaping () -> Void = {}) {
+    admission.async {
+      defer { completion() }
+      guard !retired(item.id), let docs = documents?.resolvingSymlinksInPath().standardizedFileURL,
+            let directory = trustedDirectory(item.source.deletingLastPathComponent().path),
+            DownloadNativeAssemblyCoordinator.enqueue(item) else { return }
+      let suffix = String(directory.path.dropFirst(docs.path.count + 1))
+      let remembered = withHints { rows in
+        if rows[item.id] == nil && rows.count >= 64,
+           let exhausted = rows.first(where: { $0.value.retries >= 2 })?.key { rows.removeValue(forKey: exhausted) }
+        guard rows[item.id] != nil || rows.count < 64 else { return false }
+        rows[item.id] = Hint(path: suffix, revision: UUID(), retries: 0); save(rows); return true
+      }
+      if remembered { DispatchQueue.main.async { scheduleIfNeeded(); kick() } }
+    }
+  }
+  @MainActor static func install() {
+    guard !registered else { return }
+    registered = BGTaskScheduler.shared.register(forTaskWithIdentifier: identifier, using: .main) { task in
+      MainActor.assumeIsolated {
+        guard let task = task as? BGProcessingTask else { task.setTaskCompleted(success: false); return }
+        requested = false
+        let lease = Lease(), finish = Finish()
+        finish.action = { ok in task.expirationHandler = nil; task.setTaskCompleted(success: ok); if ok { settleRequest() } }
+        task.expirationHandler = { lease.stop(); DispatchQueue.main.async { finish.once(false) } }
+        // Pre-schedule remaining credit before heavy work; expiry never needs disk I/O.
+        let snapshot = withHints { rows in
+          let selected = rows.filter { $0.value.retries < 2 }
+          for id in selected.keys { rows[id]?.retries += 1 }
+          save(rows); return selected
+        }
+        scheduleIfNeeded()
+        worker.async { let ok = drain(snapshot, lease: lease); DispatchQueue.main.async {
+          finish.once(ok && lease.live)
+        } }
+      }
+    }
+    scheduleIfNeeded()
+  }
+  @MainActor private static func scheduleIfNeeded() {
+    guard registered, !requested, withHints({ $0.values.contains { $0.retries < 2 } }) else { return }
+    let request = BGProcessingTaskRequest(identifier: identifier)
+    request.requiresExternalPower = false; request.requiresNetworkConnectivity = false
+    do { try BGTaskScheduler.shared.submit(request); requested = true } catch { /* OS discretion; data intact */ }
+  }
+  @MainActor private static func settleRequest() {
+    if requested && !withHints({ $0.values.contains { $0.retries < 2 } }) {
+      BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: identifier); requested = false
+    }
+  }
+  private final class Lease: @unchecked Sendable {
+    private let gate = NSLock(); private var stopped = false
+    var live: Bool { gate.lock(); defer { gate.unlock() }; return !stopped }
+    func stop() { gate.lock(); stopped = true; gate.unlock() }
+  }
+  @MainActor private final class Finish {
+    var action: ((Bool) -> Void)?
+    func once(_ ok: Bool) { let fn = action; action = nil; fn?(ok) }
+  }
+  @MainActor private static func kick() {
+    if active != nil { pendingKick = true; return }
+    let lease = Lease(); active = lease
+    let finish = Finish()
+    let token = UIApplication.shared.beginBackgroundTask(withName: "Settle downloaded ranges") {
+      lease.stop(); DispatchQueue.main.async { finish.once(false) }
+    }
+    guard token != .invalid else { active = nil; return }
+    finish.action = { completed in
+      UIApplication.shared.endBackgroundTask(token); active = nil; if completed { settleRequest() }
+      let again = pendingKick && completed; pendingKick = false
+      if again { kick() }
+    }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 8) { lease.stop(); finish.once(false) }
+    worker.async { _ = drain(withHints { $0 }, lease: lease); DispatchQueue.main.async {
+      let completed = lease.live; lease.stop(); finish.once(completed)
+    } }
+  }
+  private static func drain(_ snapshot: [String:Hint], lease: Lease) -> Bool {
+    var done = true
+    for (id, hint) in snapshot {
+      guard lease.live else { return false }
+      guard validID(id), let docs = documents,
+            let dir = trustedDirectory(docs.appendingPathComponent(hint.path).path) else { done = false; continue }
+      guard DownloadNativeAssemblyCoordinator.drain(directory: dir, id: id, continueIf: { lease.live }) else { done = false; continue }
+      withHints { rows in if rows[id]?.revision == hint.revision { rows.removeValue(forKey: id); save(rows) } }
+    }
+    return done
+  }
+  static func method(_ name: String, args: [String:Any], result: @escaping (Any?) -> Void) {
+    guard let path = args["directory"] as? String, let dir = trustedDirectory(path),
+          let id = args["id"] as? String, validID(id) else { result(name == "beginNativeAssembly" ? false : nil); return }
+    var normalized = args; normalized["directory"] = dir.path
+    let arguments = normalized
+    if name == "retireNativeAssembly" { _ = retired(id, marking: true) }
+    let deadline = DispatchTime.now() + .seconds(3)
+    commands.async {
+      if name == "beginNativeAssembly" {
+        var enrolled = !retired(id) && DownloadNativeWaitingQueue.nativePromotionAvailable && ensurePlanDirectory(dir) && DownloadNativeAssemblyCoordinator.begin(arguments)
+        if enrolled && retired(id) { DownloadNativeAssemblyCoordinator.retire(arguments); enrolled = false }
+        let accepted = enrolled; DispatchQueue.main.async { result(accepted) }
+      } else if name == "claimNativeAssembly" {
+        let allowed = { DispatchTime.now() < deadline && !retired(id) }
+        guard allowed(), receiptFence(id)?.wait(timeout: deadline) != .timedOut, allowed() else {
+          DispatchQueue.main.async { result(nil) }; return
+        }
+        let answer = DownloadNativeAssemblyCoordinator.claim(arguments, continueIf: allowed)
+        DispatchQueue.main.async { result(!retired(id) ? answer : nil) }
+      } else {
+        DownloadNativeAssemblyCoordinator.retire(arguments)
+        withHints { rows in rows.removeValue(forKey: id); save(rows) }
+        DispatchQueue.main.async { settleRequest(); result(nil) }
+      }
+    }
+  }
+}
+#endif

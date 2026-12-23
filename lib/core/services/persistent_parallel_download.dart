@@ -637,6 +637,9 @@ class PersistentParallelDownload {
     this.onAssemblyFailure,
     this.progressiveSettledRangeAssembly = false,
     this.reclaimSettledRangeFiles = false,
+    this.beginNativeAssembly,
+    this.claimNativeAssembly,
+    this.retireNativeAssembly,
     this.manifestFileResolver,
     this.promoteFile,
     this.assemblyStorageReserveBytes = kParallelAssemblyStorageReserveBytes,
@@ -695,6 +698,13 @@ class PersistentParallelDownload {
   // The iOS gateway owns this choice; other package transports are untouched.
   final bool progressiveSettledRangeAssembly;
   final bool reclaimSettledRangeFiles;
+  final Future<bool> Function(Map<String, Object> request)? beginNativeAssembly;
+  /// iOS only. Native never mutates our journal, original ranges or final
+  /// target. A claim transfers a sealed, private copy without replacing any
+  /// entry. A missing/partial copy is an ordinary cache miss, not success.
+  final Future<List<String>?> Function(Map<String, Object> request)?
+      claimNativeAssembly;
+  final Future<void> Function(Map<String, Object> request)? retireNativeAssembly;
 
   final int assemblyStorageReserveBytes;
   final ParallelManifestFileResolver? manifestFileResolver;
@@ -1075,6 +1085,9 @@ class PersistentParallelDownload {
           url: url,
           headers: Map<String, String>.from(headers),
         );
+        await _retireNativeStage(session);
+        if (session.sourceReplacementEpoch != replacementEpoch) return null;
+        session.nativeAssemblyId = null;
         session.task = updated;
         session.sourceRefreshPending = false;
         session.resourceValidator = refreshedValidator;
@@ -1311,6 +1324,12 @@ class PersistentParallelDownload {
     metadata['parentTaskId'] = session.task.taskId;
     metadata['attemptGeneration'] = part.attemptGeneration;
     metadata['sourceValidationRequired'] = part.sourceValidationRequired;
+    metadata.remove('nativeAssemblyId');
+    metadata.remove('nativeAssemblyTotal');
+    if (session.nativeAssemblyId case final id?) {
+      metadata['nativeAssemblyId'] = id;
+      metadata['nativeAssemblyTotal'] = session.size;
+    }
     return jsonEncode(metadata);
   }
 
@@ -1501,6 +1520,10 @@ class PersistentParallelDownload {
         if (storeId != null &&
             (schemaVersion < 8 || storeId is! String || !_validStoreId(storeId))) continue;
         session.settledStoreId = storeId as String?;
+        final nativeId = json['nativeAssemblyId'];
+        if (claimNativeAssembly != null && nativeId is String && _validStoreId(nativeId)) {
+          session.nativeAssemblyId = nativeId;
+        }
         if (parts.any((part) => part.settledDigest != null) && storeId == null) continue;
         final rawReady = json['readyToPublish'];
         if (rawReady != null) {
@@ -1727,6 +1750,21 @@ class PersistentParallelDownload {
         );
       }
       final session = _ParallelSession(task, await _manifest(task), parts);
+      if (count > 1 && reclaimSettledRangeFiles && beginNativeAssembly != null && claimNativeAssembly != null &&
+          retireNativeAssembly != null) {
+        final id = _randomStoreId();
+        final dir = (await _partsDirectory(task)).path;
+        try {
+          if (await beginNativeAssembly!({'id': id, 'parentTaskId': task.taskId,
+              'directory': dir, 'total': totalBytes})) {
+            session.nativeAssemblyId = id;
+            session.nativeStageEnrolled = true;
+          }
+        } on Exception {
+          // Old host, unsupported directory, or unknown storage capacity:
+          // keep ordinary proactive Dart reclamation for this episode.
+        }
+      }
       await _persist(session);
       _register(session);
     }
@@ -4753,6 +4791,7 @@ class PersistentParallelDownload {
 
   Future<void> _cleanupCheckpointDirectories(_ParallelSession session) async {
     await _waitForSettledCopy(session);
+    await _retireNativeStage(session);
     final store = await _settledStore(session);
     if (session.settledOwned && store != null &&
         await FileSystemEntity.type(store.path, followLinks: false) == FileSystemEntityType.file) {
@@ -4848,6 +4887,7 @@ class PersistentParallelDownload {
     final checkpoint = {
       'schemaVersion': session.settledStoreId != null ? kParallelManifestSchemaVersion : 7,
       if (session.settledStoreId != null) 'settledStoreId': session.settledStoreId,
+      if (session.nativeAssemblyId != null) 'nativeAssemblyId': session.nativeAssemblyId,
       'parentTaskId': session.task.taskId,
       'parentTask': session.task.toJson(),
       'generation': session.generation,
@@ -5634,6 +5674,158 @@ class PersistentParallelDownload {
   static bool _validStoreId(String id) =>
       id.length == 32 && RegExp(r'^[0-9a-f]{32}$').hasMatch(id);
 
+  static String _randomStoreId() {
+    final random = Random.secure();
+    return List.generate(
+      16,
+      (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0'),
+    ).join();
+  }
+
+  Future<void> _retireNativeStage(_ParallelSession session) async {
+    final id = session.nativeAssemblyId;
+    final retire = retireNativeAssembly;
+    if (id == null || retire == null) return;
+    try {
+      await retire({
+        'id': id,
+        'parentTaskId': session.task.taskId,
+        'directory': (await _partsDirectory(session.task)).path,
+        'discardUnadoptedClaim': session.settledStoreId != id,
+      });
+    } on Exception {
+      // Private cache only; never let a missing bridge prevent replacing
+      // an expired source or cancelling a real download.
+    }
+  }
+
+  /// New eligible sessions keep a single native stage across foreground and
+  /// background. Nothing in that disposable stage authorizes completion by
+  /// itself. Partial-cache failure must never stall normal publication.
+  Future<bool> _tryNativeStage(_ParallelSession session) async {
+    final id = session.nativeAssemblyId;
+    final claim = claimNativeAssembly;
+    if (id == null ||
+        claim == null ||
+        session.settledStoreId != null ||
+        session.nativeStageRejected ||
+        session.parts.any((p) => p.settledDigest != null)) {
+      return false;
+    }
+    final generation = session.generation;
+    final epoch = session.sourceReplacementEpoch;
+    bool current() =>
+        _canSettle(session) &&
+        session.generation == generation &&
+        session.sourceReplacementEpoch == epoch &&
+        session.nativeAssemblyId == id;
+    final directory = await _partsDirectory(session.task);
+    if (!session.nativeStageEnrolled) {
+      final begin = beginNativeAssembly;
+      if (begin == null ||
+          !await begin({
+            'id': id,
+            'parentTaskId': session.task.taskId,
+            'directory': directory.path,
+            'total': session.size,
+          })) {
+        return false;
+      }
+      session.nativeStageEnrolled = true;
+    }
+    final allComplete = session.parts.every(
+      (part) => part.complete && !part.launched,
+    );
+    if (!allComplete) {
+      final free = await availableStorageBytes?.call(directory.path);
+      // Conservative high-water bound: remaining source bytes plus remaining
+      // stage bytes. Unknown capacity falls back to the old reclaiming path.
+      final remaining = session.parts
+          .where((part) => !part.complete)
+          .fold<int>(0, (sum, p) => sum + p.size);
+      return free != null && free >= 2 * remaining + assemblyStorageReserveBytes;
+    }
+    if (session.parts.any(
+      (part) =>
+          part.attemptGeneration <= 0 ||
+          part.sourceValidationRequired ||
+          part.sourceVerification != null,
+    )) {
+      return false;
+    }
+    final ranges = [
+      for (final part in session.parts)
+        <String, Object>{
+          'taskId': part.task.taskId,
+          'attemptGeneration': part.attemptGeneration,
+          'from': part.from,
+          'to': part.to,
+        },
+    ];
+    if (!current()) return true;
+    List<String>? digests;
+    try {
+      digests = await claim({
+        'id': id,
+        'parentTaskId': session.task.taskId,
+        'directory': directory.path,
+        'total': session.size,
+        'ranges': ranges,
+      });
+    } on Exception {
+      return false;
+    }
+    if (!current()) return true;
+    if (digests == null ||
+        digests.length != ranges.length ||
+        digests.any(
+          (d) => d.length != 64 || !RegExp(r'^[a-f0-9]{64}$').hasMatch(d),
+        )) {
+      return false;
+    }
+    if (await FileSystemEntity.type(directory.path, followLinks: false) !=
+        FileSystemEntityType.directory) {
+      return false;
+    }
+    final store = File(p.join(directory.path, '.settled-$id.stage'));
+    if (!await assemblyPartMatchesLength(store, session.size)) return false;
+    for (var i = 0; i < session.parts.length; i++) {
+      final part = session.parts[i];
+      if (!current()) return true;
+      if (!await verifySettledDuplicate(
+        store: store,
+        source: File(await part.task.filePath()),
+        offset: part.from,
+        length: part.size,
+        digest: digests[i],
+      )) {
+        session.nativeStageRejected = true;
+        return false;
+      }
+    }
+    if (!current()) return true;
+    session.settledStoreId = id;
+    session.settledOwned = true;
+    for (var i = 0; i < session.parts.length; i++) {
+      session.parts[i].settledDigest = digests[i];
+    }
+    try {
+      await _persist(session);
+    } on FileSystemException {
+      // An ambiguous manifest rename must never lead to a switch to another
+      // stage or deletion of originals. Re-persist the identical evidence on
+      // the normal ready-to-publish path; restart can recover either copy.
+      await _parkPublication(session);
+      return true;
+    }
+    _recordDiagnostic('assembly.nativeStageAdopted', {
+      'parentTaskId': session.task.taskId,
+      'bytes': session.size,
+    });
+    if (current()) await _assemble(session);
+    return true;
+  }
+
   Future<File?> _settledStore(_ParallelSession session) async {
     final id = session.settledStoreId;
     if (id == null || !_validStoreId(id)) return null;
@@ -5719,11 +5911,7 @@ class PersistentParallelDownload {
         FileSystemEntityType.directory) {
       throw const FileSystemException('Settled range directory is unavailable');
     }
-    final random = Random.secure();
-    final id = List.generate(
-      16,
-      (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0'),
-    ).join();
+    final id = _randomStoreId();
     final store = File(p.join(directory.path, '.settled-$id.stage'));
     // Checkpoint the owner before creating the unique file. Existing slots are
     // still independently recoverable, even if creation fails or we're killed.
@@ -5764,6 +5952,30 @@ class PersistentParallelDownload {
         );
         if (candidate.isEmpty) return;
         final part = candidate.first;
+        if (session.nativeAssemblyId != null && session.settledStoreId == null) {
+          try {
+            if (await _tryNativeStage(session)) return;
+          } on Exception catch (error) {
+            if (session.settledStoreId != null) {
+              // The native copy crossed the ownership boundary. An ambiguous
+              // journal/publication error can never turn it back into cache.
+              if (_canSettle(session)) await _parkPublication(session, error);
+              return;
+            }
+            // Unreadable private stage, missing plugin or unavailable storage.
+            // All numbered sources belong to the unchanged fallback coordinator.
+          }
+          if (!_canSettle(session) || generation != session.generation ||
+              epoch != session.sourceReplacementEpoch) {
+            return;
+          }
+          await _retireNativeStage(session);
+          session.nativeAssemblyId = null;
+        }
+        if (!_canSettle(session) || generation != session.generation ||
+            epoch != session.sourceReplacementEpoch) {
+          return;
+        }
         session.settling = true;
         session.settledInsufficientStorage = false;
         try {
@@ -6646,6 +6858,9 @@ class _ParallelSession {
   _ProgressiveAssembly? progressiveAssembly;
   int? progressiveSuppressedGeneration;
   String? settledStoreId;
+  String? nativeAssemblyId;
+  bool nativeStageRejected = false;
+  bool nativeStageEnrolled = false;
   bool settledOwned = false;
   bool waitingForSettledOwners = false;
   bool settledAncestorsSynced = false;

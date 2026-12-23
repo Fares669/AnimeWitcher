@@ -780,6 +780,19 @@ enum DownloadNativeWaitingQueue {
     return json
   }
 
+  fileprivate static func assemblyReceipt(session: URLSession, task: URLSessionDownloadTask,
+    location: URL, identity: DownloadRangeIdentity?) -> DownloadAssemblyReceipt? {
+    #if canImport(background_downloader)
+    guard let identity,
+          session.configuration.identifier == UrlSessionDelegate.sessionIdentifier,
+          let json = taskJSON(for: task) else { return nil }
+    return DownloadAssemblyReceipt.parse(taskJSON: json, request: task.currentRequest ?? task.originalRequest,
+      response: task.response, temporary: location, identity: identity)
+    #else
+    return nil
+    #endif
+  }
+
   fileprivate static func rangeIdentity(for task: URLSessionTask) -> DownloadRangeIdentity? {
     guard let json = taskJSON(for: task) else { return nil }
     return DownloadRangeIdentity.from(taskJson: json)
@@ -2138,12 +2151,15 @@ enum DownloadNativeWaitingQueue {
   static func refillAfterBackgroundEvents(on session: URLSession, original: () -> Void) {
     guard nativePromotionAvailable, !isAppInForeground() else { original(); return }
     // Acquire before the plugin queues UIApplication's completion on main.
-    // It protects only query/persist/resume work, never the network transfer.
+    // Preserve the bounded window until native refill AND exact receipt
+    // admission (journal/retry hint) settle. The original still fires promptly:
+    // never hold URLSession completion hostage for copying or Flutter work.
     let assertion = runOnMainActor { DownloadRangeBackgroundAssertion() }
+    let gates = DispatchGroup(); gates.enter(); gates.enter()
     original()
-    promoteMultipartIfPossible(on: session) {
-      DispatchQueue.main.async { assertion.finish() }
-    }
+    DownloadNativeAssemblyRuntime.afterAdmissions { gates.leave() }
+    promoteMultipartIfPossible(on: session) { gates.leave() }
+    gates.notify(queue: .main) { MainActor.assumeIsolated { assertion.finish() } }
   }
 
   static func promoteMultipartIfPossible(
@@ -3388,6 +3404,9 @@ private enum DownloadUrlSessionHook {
       // The coordinator can retire the compact task row inside the delegate.
       // Resolve before calling it, and keep the result on this exact task only.
       let identity = observation.rangeIdentity(DownloadNativeWaitingQueue.rangeIdentity(for: downloadTask))
+      let receipt = firstFinish ? DownloadNativeWaitingQueue.assemblyReceipt(session: session, task: downloadTask,
+        location: location, identity: identity) : nil
+      let endReceipt = receipt.map { DownloadNativeAssemblyRuntime.trackReceipt($0.id) }
       DownloadNativeDiagnosticLog.record("file.received.beforePlugin", task: downloadTask)
       // Validated versions check HTTP and move the temporary file synchronously.
       // Only plugin-supported status/progress observers publish that outcome.
@@ -3400,6 +3419,9 @@ private enum DownloadUrlSessionHook {
       }
       if firstFinish {
         DownloadNativeWaitingQueue.recordCompletedRange(identity: identity, succeeded: succeeded)
+        if let receipt, let endReceipt {
+          if succeeded == true { receipt.accepted(then: endReceipt) } else { endReceipt() }
+        }
       }
       DownloadNativeDiagnosticLog.record("file.received.afterPlugin", task: downloadTask)
     }

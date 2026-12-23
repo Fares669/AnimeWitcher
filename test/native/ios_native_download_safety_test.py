@@ -82,3 +82,6 @@ with tempfile.TemporaryDirectory(prefix="ios-download-promotion-") as directory:
         str(main), "-o", str(executable),
     ], check=True)
     subprocess.run([str(executable)], check=True)
+
+# Run the production range assembler with real files and an abrupt process restart.
+subprocess.run([sys.executable, str(root / "test/native/ios_native_assembly_test.py")], check=True)
