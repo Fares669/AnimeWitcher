@@ -74,6 +74,13 @@ final class _HistoricalStageChanging implements Exception {
   const _HistoricalStageChanging();
 }
 
+// No stable source hash was obtained. Unlike a historical stage retry this
+// does not even carry evidence of matching bytes; retry the strict read-only
+// proof without authorizing a writer, seal, or new transport attempt.
+final class _HistoricalSourceChanging implements Exception {
+  const _HistoricalSourceChanging();
+}
+
 class ParallelAssemblyFailure {
   const ParallelAssemblyFailure({
     required this.parentTaskId,
@@ -6324,14 +6331,17 @@ class PersistentParallelDownload {
     _DownloadPart? part,
     bool crossedBackground, {
     bool historicalStageChanging = false,
+    bool historicalSourceChanging = false,
   }) {
     if (!session.nativeIncremental || !_canSettle(session)) return false;
-    if (historicalStageChanging) {
+    if (historicalStageChanging || historicalSourceChanging) {
       if (part == null) return false;
       final attempts = session.historicalStageRetries[part] ?? 0;
       if (attempts >= 3) return false;
       session.historicalStageRetries[part] = attempts + 1;
-      _recordDiagnostic('assembly.historicalStageDeferred', {
+      _recordDiagnostic(historicalSourceChanging
+          ? 'assembly.historicalSourceDeferred'
+          : 'assembly.historicalStageDeferred', {
         'taskId': session.task.taskId, 'offset': part.from,
         'attempt': attempts + 1,
       });
@@ -6347,7 +6357,7 @@ class PersistentParallelDownload {
     final exponent = session.nativeDeadlineBackoff.clamp(0, 5);
     session.nativeDeadlineBackoff = (exponent + 1).clamp(0, 5);
     final delay = Duration(seconds: 1 << exponent);
-    if (!historicalStageChanging) {
+    if (!historicalStageChanging && !historicalSourceChanging) {
       _recordDiagnostic('assembly.nativeDeadlineDeferred', {
         'taskId': session.task.taskId, 'delayMs': delay.inMilliseconds,
         if (part != null) 'offset': part.from,
@@ -6423,7 +6433,7 @@ class PersistentParallelDownload {
         part.task.taskId == childTaskId && part.complete && !part.launched &&
         !part.sourceValidationRequired && part.sourceVerification == null;
     // A prior accepted response is not authority for a replaced numbered file.
-    final before = await source.stat();
+    var before = await source.stat();
     final known = part.incrementalSourceStamp;
     if (known != null && (before.type != FileSystemEntityType.file ||
         before.size != known.size || before.modified != known.modified)) {
@@ -6433,15 +6443,43 @@ class PersistentParallelDownload {
     // Only native's pre-existing transport-qualified, committed slot can vouch
     // for this inode, attempt, and both byte copies. A fresh Dart hash on its
     // own cannot authorize enrollment, sealing or a fallback writer.
-    final requireCommitted = known != null && before.changed != known.changed;
+    var requireCommitted = part.historicalSourceProofAttempt == attempt ||
+        (known != null && before.changed != known.changed);
+    if (requireCommitted) part.historicalSourceProofAttempt = attempt;
     String? sourceDigest;
     if (known != null) {
-      sourceDigest = await _fileDigest(source);
-      final after = await source.stat();
-      if (after.type != before.type || after.size != before.size ||
-          after.modified != before.modified || after.changed != before.changed) {
-        throw const NativeAssemblyRangeConflict();
+      for (var sample = 0; sample < 2; sample++) {
+        if (!current()) throw const NativeAssemblyRangeConflict();
+        _recordDiagnostic('assembly.nativeSourceHashBegin', {
+          'taskId': session.task.taskId, 'offset': part.from,
+          'attemptGeneration': attempt, 'sample': sample,
+          'requireCommitted': requireCommitted,
+        });
+        final digest = await _fileDigest(source);
+        final after = await source.stat();
+        if (!current() || after.type != before.type ||
+            after.size != before.size || after.modified != before.modified) {
+          throw const NativeAssemblyRangeConflict();
+        }
+        if (after.changed == before.changed) {
+          sourceDigest = digest;
+          break;
+        }
+        // The completed worker's ctime changed while Dart was hashing. Its
+        // digest is not qualified. Discard it and sample a fresh stable stamp;
+        // only an already-committed native receipt can authorize these bytes.
+        requireCommitted = true;
+        part.historicalSourceProofAttempt = attempt;
+        before = after;
+        if (sample != 0) throw const _HistoricalSourceChanging();
+        _recordDiagnostic('assembly.historicalSourceHashRetry', {
+          'taskId': session.task.taskId, 'offset': part.from,
+          'attemptGeneration': attempt,
+        });
       }
+    }
+    if (requireCommitted && sourceDigest == null) {
+      throw const NativeAssemblyRangeConflict();
     }
     Future<bool> sourceUnchanged() async {
       final after = await source.stat();
@@ -7062,6 +7100,11 @@ class PersistentParallelDownload {
         if (changed is _IncrementalDeadline &&
             _deferNativeDeadline(session, part, changed.crossedBackground)) {
           _scheduleSettledRange(session); // only other eligible slots
+          return;
+        }
+        if (changed is _HistoricalSourceChanging &&
+            _deferNativeDeadline(session, part, false, historicalSourceChanging: true)) {
+          _scheduleSettledRange(session);
           return;
         }
         if (changed is _HistoricalStageChanging &&
@@ -8162,6 +8205,9 @@ class _DownloadPart {
   bool tailRecoveryAttempted = false;
   bool needsCredibleProgressRepair;
   FileStat? incrementalSourceStamp;
+  // An observed source drift permanent-fences the current attempt to the
+  // historical read-only proof, even across nonmonotonic/coarse FileStat times.
+  int? historicalSourceProofAttempt;
   String? nativeFallbackDigest;
   int lastNativeBridgeBytes = -1;
   DateTime? lastNativeBridgeAt;

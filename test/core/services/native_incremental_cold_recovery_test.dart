@@ -70,6 +70,239 @@ void main() {
     });
   }
 
+  // Recreate the exact pre-bridge ctime-only race while the first accepted
+  // hash sample is being opened. The diagnostic is just the real pre-hash
+  // boundary: the files, SHA workers, coordinator, and checkpoint are real.
+  // Native receipt authority is independently established before this callback.
+  for (final outcome in [
+    'same bytes',
+    'source corrupt',
+    'stage corrupt',
+    'missing receipt',
+    'mtime changed',
+    'size changed',
+    'inode replaced',
+    'second sample changed',
+    'continuous drift',
+    'manual pause',
+    'manual cancel',
+  ]) {
+    test('ctime change inside accepted hash sample / $outcome', () async {
+      f.logicalSize = 1 << 30;
+      final parts = await f.startAndRun(), child = parts.first;
+      final bounds = _bounds(child);
+      expect(bounds, [0, 8388607]);
+      final source = await f.prepareCtimeDrift(
+        child,
+        outcome == 'missing receipt' ? 'missing receipt' : 'none',
+      );
+      // Don't alter the accepted FileStat until the production hash window.
+      f.afterAccepted = () async {};
+      final original = source.statSync();
+      final inodeWitness = File(
+        '${source.parent.path}/original-source.witness',
+      );
+      if (outcome == 'inode replaced') {
+        expect(
+          (await Process.run('ln', [source.path, inodeWitness.path])).exitCode,
+          0,
+        );
+        f.beforeStrictRead = (_) async {
+          if (!await FileSystemEntity.identical(
+            source.path,
+            inodeWitness.path,
+          )) {
+            throw const NativeAssemblyRangeConflict();
+          }
+        };
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      final changes = <({int sample, bool strict})>[];
+      var observed = 0;
+      f.onNativeHashBegin = (fields) {
+        if (fields['offset'] != 0) return;
+        observed++;
+        final change =
+            outcome == 'continuous drift' ||
+            (outcome == 'second sample changed'
+                ? changes.length < 2
+                : changes.isEmpty);
+        if (!change) return;
+        final before = source.statSync();
+        changes.add((
+          sample: fields['sample'] as int,
+          strict: fields['requireCommitted'] as bool,
+        ));
+        switch (outcome) {
+          case 'source corrupt':
+            final input = source.openSync(mode: FileMode.append);
+            try {
+              input.setPositionSync(0);
+              input.writeByteSync(255);
+              input.flushSync();
+            } finally {
+              input.closeSync();
+            }
+            break;
+          case 'stage corrupt':
+            final stage = f.stage.openSync(mode: FileMode.append);
+            try {
+              stage.setPositionSync(0);
+              stage.writeByteSync(255);
+              stage.flushSync();
+            } finally {
+              stage.closeSync();
+            }
+            break;
+          case 'mtime changed':
+            source.setLastModifiedSync(
+              original.modified.add(const Duration(seconds: 2)),
+            );
+            return;
+          case 'size changed':
+            final input = source.openSync(mode: FileMode.append);
+            try {
+              input.truncateSync(before.size - 1);
+            } finally {
+              input.closeSync();
+            }
+            return;
+          case 'inode replaced':
+            source.deleteSync();
+            source.writeAsBytesSync(f.bytesFor(child), flush: true);
+            break;
+        }
+        source.setLastModifiedSync(original.modified);
+        final after = source.statSync();
+        expect(after.type, before.type);
+        expect(after.size, before.size);
+        expect(after.modified, before.modified);
+        expect(
+          after.changed,
+          isNot(before.changed),
+          reason: 'real ctime-only race',
+        );
+      };
+      final manual = outcome.startsWith('manual');
+      if (manual) f.strictBarrier = Completer<void>();
+      try {
+        f.complete(child);
+        if (manual) {
+          await f.waitFor(
+            () => f.strictStarted || f.statuses.contains(TaskStatus.paused),
+            'strict proof started after source hash drift',
+          );
+          expect(f.strictStarted, isTrue);
+          final intent = Completer<void>();
+          final control = outcome == 'manual pause'
+              ? f.coordinator.pause(
+                  f.parent,
+                  beforePause: () async {
+                    intent.complete();
+                  },
+                )
+              : f.coordinator.cancel(
+                  f.parent,
+                  beforeCancel: () async {
+                    intent.complete();
+                  },
+                );
+          if (outcome == 'manual pause') {
+            await intent.future.timeout(const Duration(seconds: 3));
+          } else {
+            // cancel's beforeCancel runs on the serialized queue, after the
+            // synchronous pause intent has fenced the in-flight receipt.
+            await f.waitFor(
+              () => !f.coordinator.canStartPart(child.taskId),
+              'cancel fence',
+            );
+          }
+          f.strictBarrier!.complete();
+          await control;
+          await f.coordinator.flushPendingUpdates();
+          expect(f.target.existsSync(), isFalse);
+          expect(f.coordinator.isActive(f.parent.taskId), isFalse);
+          if (outcome == 'manual pause') {
+            expect(source.existsSync(), isTrue);
+            expect(f.slot(f.checkpoint(), child)['settledDigest'], isNull);
+          }
+          return;
+        }
+        if (outcome == 'second sample changed') {
+          await f.waitFor(
+            () =>
+                f.sourceDeferrals.isNotEmpty ||
+                f.statuses.contains(TaskStatus.paused),
+            'bounded source proof delay',
+          );
+          expect(f.sourceDeferrals, [1]);
+          expect(f.coordinator.isActive(f.parent.taskId), isTrue);
+          expect(source.existsSync(), isTrue);
+          expect(f.requests[child.taskId] ?? [], isEmpty);
+          expect(f.slot(f.checkpoint(), child)['settledDigest'], isNull);
+        }
+        await f.waitFor(
+          () => !source.existsSync() || f.statuses.contains(TaskStatus.paused),
+          'source hash proof decision',
+          limit: 1500,
+        );
+        expect(changes.first, (
+          sample: 0,
+          strict: false,
+        ), reason: 'initial stat matched validated transport FileStat');
+        final requests = f.requests[child.taskId] ?? [];
+        expect(f.boundSeals, 0, reason: 'drift cannot authorize a Dart writer');
+        final slot = f.slot(f.checkpoint(), child);
+        final good =
+            outcome == 'same bytes' || outcome == 'second sample changed';
+        if (good) {
+          expect(requests, hasLength(1));
+          expect(requests.single['sourceDigest'], f.historicalDigest);
+          expect(requests.single['requireCommittedReceipt'], true);
+          expect(requests.single['attemptGeneration'], 1);
+          expect(slot['settledDigest'], f.historicalDigest);
+          expect(
+            f.admissions.where((t) => t.taskId == child.taskId),
+            hasLength(1),
+          );
+          expect(
+            f.coordinator.activeConnectionCountFor(f.parent.taskId),
+            greaterThan(0),
+          );
+          expect(f.statuses, isNot(contains(TaskStatus.paused)));
+          expect(observed, greaterThanOrEqualTo(2));
+          expect(source.existsSync(), isFalse);
+        } else {
+          expect(source.existsSync(), isTrue);
+          expect(f.statuses.last, TaskStatus.paused);
+          expect(slot['settledDigest'], isNull);
+          if (outcome == 'mtime changed' ||
+              outcome == 'size changed' ||
+              outcome == 'continuous drift') {
+            expect(requests, isEmpty);
+            if (outcome == 'continuous drift') {
+              expect(f.sourceDeferrals, [1, 2, 3]);
+              expect(changes, hasLength(8));
+            }
+          } else {
+            expect(requests, hasLength(1));
+            expect(requests.single['requireCommittedReceipt'], true);
+            expect(
+              requests.single['sourceDigest'],
+              outcome == 'source corrupt'
+                  ? isNot(f.historicalDigest)
+                  : f.historicalDigest,
+            );
+          }
+        }
+        expect(f.target.existsSync(), isFalse);
+      } finally {
+        if (manual && !f.strictBarrier!.isCompleted)
+          f.strictBarrier!.complete();
+      }
+    });
+  }
+
   // Keep the actual 8 MiB comparison and the worker isolate. Only the native
   // URLSession bridge is modeled. Its first successful read-only receipt starts
   // a disjoint writer to the same real stage; the second proves the same slot
@@ -562,6 +795,8 @@ class _Cold {
   int get total => logicalSize ?? bytes.length;
   int boundSeals = 0, deadlines = 0, rechecks = 0;
   final deferrals = <int>[];
+  final sourceDeferrals = <int>[];
+  void Function(Map<String, Object?> fields)? onNativeHashBegin;
   bool backgrounded = false;
   bool strictStarted = false;
   String? historicalDigest;
@@ -640,6 +875,8 @@ class _Cold {
     coordinator = PersistentParallelDownload(
       nativeAssemblyBackgrounded: () => backgrounded,
       diagnosticEvent: (event, fields) {
+        if (event == 'assembly.nativeSourceHashBegin') onNativeHashBegin?.call(fields);
+        if (event == 'assembly.historicalSourceDeferred') sourceDeferrals.add(fields['attempt'] as int);
         if (event == 'assembly.historicalReceiptRecheck') rechecks++;
         if (event == 'assembly.historicalStageDeferred') deferrals.add(fields['attempt'] as int);
         if (event == 'assembly.nativeDeadlineDeferred') deadlines++;
