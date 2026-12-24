@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' show Random;
 import 'dart:typed_data';
 
 import 'package:background_downloader/background_downloader.dart';
@@ -306,6 +307,135 @@ Future<bool> claimNativeRangeForDartV2(
   }
 }
 
+/// The shared native range allocator distinguishes a definitely full queue
+/// from an already-owned child. Only the latter can be adopted as a start.
+enum NativeRangeCapacityDecision { granted, nativeOwned, capacityDeferred, unavailable }
+
+enum NativeRangeCapacityRelease { neverSubmitted, settled }
+
+/// One token per actual candidate package execution. This contains identity
+/// only on the control bridge; the tagged package task retains its original
+/// request and attempt metadata for the concrete native delegate.
+final class NativeRangeCapacityLeaseV2 {
+  NativeRangeCapacityLeaseV2(this.task, {required this.claimId}) {
+    final metadata = jsonDecode(task.metaData);
+    final (:parentId, :generation) = _nativeRangeIdentity(metadata);
+    if (metadata is! Map<String, dynamic> ||
+        task.group != kPersistentDownloadChunkGroup ||
+        parentId == null || !parentId.startsWith('aw_v2_') ||
+        generation is! int || generation <= 0 ||
+        !task.taskId.startsWith('$parentId.part.') ||
+        !RegExp(r'^[a-f0-9]{32}$').hasMatch(claimId)) {
+      throw StateError('Invalid native capacity reservation');
+    }
+    identity = Map<String,Object>.unmodifiable({
+      'taskId': task.taskId,
+      'parentTaskId': parentId,
+      'attemptGeneration': generation,
+      'claimId': claimId,
+    });
+    taggedTask = task.copyWith(metaData: jsonEncode({
+      ...metadata, 'awCapacityClaimId': claimId,
+    }));
+  }
+
+  static String newClaimId() {
+    final random = Random.secure();
+    return List.generate(16, (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0')).join();
+  }
+
+  static const _channel = MethodChannel(
+    'com.animewitcher.app/download_continued_processing',
+  );
+
+  final DownloadTask task;
+  final String claimId;
+  late final Map<String, Object> identity;
+  late final DownloadTask taggedTask;
+
+  Future<NativeRangeCapacityDecision> claim({
+    required int observedAtMillis,
+    required Set<String> liveRangeTaskIds,
+    required int parentCapacity,
+    required int globalCapacity,
+  }) async {
+    final ownerAbsent = !liveRangeTaskIds.contains(task.taskId);
+    final reply = await _channel.invokeMethod<String>(
+      'claimRangeForDartCapacity', <String,Object>{
+        ...identity,
+        'nativeOwnerAbsent': ownerAbsent,
+        'observedAtMillis': observedAtMillis,
+        'liveRangeTaskIds': liveRangeTaskIds.toList(),
+        'parentCapacity': parentCapacity,
+        'globalCapacity': globalCapacity,
+      },
+    ).timeout(_nativeControlAckTimeoutV2);
+    // An ID-only live observation permits a native exact-owner check, not
+    // a new Dart writer, even if a malformed bridge reply says otherwise.
+    if (!ownerAbsent && reply == 'granted') {
+      throw StateError('Capacity cannot be granted while a range is observed');
+    }
+    return switch (reply) {
+      'granted' => NativeRangeCapacityDecision.granted,
+      'nativeOwned' => NativeRangeCapacityDecision.nativeOwned,
+      'capacityDeferred' => NativeRangeCapacityDecision.capacityDeferred,
+      'unavailable' => NativeRangeCapacityDecision.unavailable,
+      _ => throw StateError('Native capacity reservation not acknowledged'),
+    };
+  }
+
+  Future<bool> markSubmitted() async =>
+      await _channel.invokeMethod<bool>('markDartRangeSubmitted', identity)
+          .timeout(_nativeControlAckTimeoutV2) == true;
+
+  Future<bool> release(NativeRangeCapacityRelease reason, {
+    required int observedAtMillis,
+  }) async => await _channel.invokeMethod<bool>(
+    'releaseDartRangeCapacity', <String,Object>{
+      ...identity, 'reason': reason.name, 'observedAtMillis': observedAtMillis,
+      'nativeOwnerAbsent': true,
+    },
+  ).timeout(_nativeControlAckTimeoutV2) == true;
+
+  static Future<Set<String>> reconcile({
+    required int observedAtMillis,
+    required Set<String> liveRangeTaskIds,
+    required Set<String> protectedClaimIds,
+    Set<String> settledClaimIds = const {},
+  }) async {
+    final reply = await _channel.invokeMethod<List<Object?>>(
+      'reconcileDartRangeCapacity', <String,Object>{
+        'observedAtMillis': observedAtMillis,
+        'liveRangeTaskIds': liveRangeTaskIds.toList(),
+        'protectedClaimIds': protectedClaimIds.toList(),
+        'settledClaimIds': settledClaimIds.toList(),
+      },
+    ).timeout(_nativeControlAckTimeoutV2);
+    if (reply == null || reply.any((id) => id is! String)) {
+      throw StateError('Native capacity reconciliation not acknowledged');
+    }
+    return reply.cast<String>().toSet();
+  }
+}
+
+// A package resume can return false even after dispatching and requesting
+// cancellation. A replacement needs a distinct native reservation, not a
+// second package command sharing the original concrete execution's token.
+final class _NativeCapacityResumeRejected implements Exception {
+  const _NativeCapacityResumeRejected();
+}
+
+final class _NativeRangeCapacityStart {
+  _NativeRangeCapacityStart(this.lease);
+  final NativeRangeCapacityLeaseV2 lease;
+  bool dispatching = true;
+  bool marked = false;
+  bool invoked = false;
+  bool possiblyOwned = false;
+  bool startAcknowledged = false;
+  bool terminalObserved = false;
+}
+
 Future<void> withdrawNativeRangeParentV2(
   String parentTaskId, {
   bool forceAvailableForTesting = false,
@@ -466,6 +596,7 @@ final class PackageBackgroundDownloaderGateway
     bool Function()? englishNotifications,
     Future<void> Function()? initializePackage,
     bool Function()? isIOS,
+    bool forceNativeRangeCapacityForTesting = false,
     Future<DownloadRangeCapabilityV2> Function(DownloadTaskSpecV2 spec)?
     rangeCapabilityProbe,
     DownloadDiagnosticsV2? diagnostics,
@@ -481,6 +612,7 @@ final class PackageBackgroundDownloaderGateway
        _englishNotifications = englishNotifications ?? (() => false),
        _initializePackage = initializePackage,
        _isIOS = isIOS ?? (() => Platform.isIOS),
+       _nativeRangeCapacityEnabled = Platform.isIOS || forceNativeRangeCapacityForTesting,
        _rangeCapabilityProbe = rangeCapabilityProbe,
        _diagnostics = diagnostics ?? const NoopDownloadDiagnosticsV2();
 
@@ -492,6 +624,15 @@ final class PackageBackgroundDownloaderGateway
   final bool Function() _englishNotifications;
   final Future<void> Function()? _initializePackage;
   final bool Function() _isIOS;
+  final bool _nativeRangeCapacityEnabled;
+  final _capacityStarts = <String, _NativeRangeCapacityStart>{};
+  // A rejected resume must not keep retrying the same native checkpoint
+  // while its exact admission is being reconciled. Retain its stale-token
+  // fence until the AW attempt changes or its parent settles, even after a
+  // successful replacement. This is not a durable authority.
+  final _capacityResumeRejectedAttempts =
+      <String, ({int attemptGeneration, String claimId})>{};
+  Future<void>? _capacityReconciliation;
   final Future<DownloadRangeCapabilityV2> Function(DownloadTaskSpecV2 spec)?
   _rangeCapabilityProbe;
   final DownloadDiagnosticsV2 _diagnostics;
@@ -628,6 +769,27 @@ final class PackageBackgroundDownloaderGateway
 
   void _acceptDurableUpdate(TaskUpdate update) {
     if (update.task.group != kPersistentDownloadChunkGroup) return;
+    if (_nativeRangeCapacityEnabled && update is TaskStatusUpdate &&
+        (update.status == TaskStatus.complete || update.status == TaskStatus.failed ||
+         update.status == TaskStatus.notFound || update.status == TaskStatus.canceled ||
+         update.status == TaskStatus.paused)) {
+      final start = _capacityStarts[update.task.taskId];
+      if (start != null) {
+        try {
+          final metadata = jsonDecode(update.task.metaData);
+          if (metadata is Map<String, dynamic> &&
+              metadata['awCapacityClaimId'] == start.lease.claimId &&
+              metadata['attemptGeneration'] == start.lease.identity['attemptGeneration']) {
+            start.terminalObserved = true;
+            // Native still requires its own exact concrete terminal/absence
+            // proof. Batch housekeeping instead of a daemon query per range.
+            _maybeCleanNativeCapacity();
+          }
+        } on FormatException {
+          // Missing/malformed proof cannot retire a matching token.
+        }
+      }
+    }
     if (!_bufferDurableStartupStatuses) {
       _durableParallel?.handleUpdate(update);
       return;
@@ -665,6 +827,8 @@ final class PackageBackgroundDownloaderGateway
         <String, Object>{
           'parentTaskId': plan.parentTaskId,
           'maxConcurrent': plan.maxConcurrent,
+          'parentCapacity': plan.parentCapacity,
+          'globalCapacity': plan.globalCapacity,
           'waiters': <Map<String, Object>>[
             for (final candidate in plan.candidates)
               _nativeBackgroundWaiterPayloadV2(candidate),
@@ -1123,6 +1287,9 @@ final class PackageBackgroundDownloaderGateway
     _rejectedDurablePauses.removeWhere(
       (id, _) => id.startsWith('$parentTaskId.part.'),
     );
+    _capacityResumeRejectedAttempts.removeWhere(
+      (id, _) => id.startsWith('$parentTaskId.part.'),
+    );
     if (_isIOS()) {
       try {
         await const MethodChannel(
@@ -1158,6 +1325,9 @@ final class PackageBackgroundDownloaderGateway
   }
 
   Future<void> _deleteChildTrackingRecords(List<String> childIds) async {
+    for (final id in childIds) {
+      _capacityResumeRejectedAttempts.remove(id);
+    }
     // FileDownloader exposes task record removal but not resume/paused cleanup.
     // ignore: invalid_use_of_visible_for_testing_member
     final storage = _downloader.database.storage;
@@ -1209,17 +1379,22 @@ final class PackageBackgroundDownloaderGateway
     final owners = await _activeDurablePartTaskIds();
     return owners
       ..addAll(_pendingDurableStarts.keys)
-      ..addAll(_pendingDurablePauses.keys);
+      ..addAll(_pendingDurablePauses.keys)
+      ..addAll(_capacityStarts.entries.where((entry) =>
+          _capacityCommandPending(entry.value)).map((entry) => entry.key));
   }
 
   Future<bool> _awaitDurableStart(
     DownloadTask task,
-    Future<bool> acknowledgement,
-  ) async {
+    Future<bool> acknowledgement, {
+    void Function(bool)? onAcknowledged,
+  }) async {
     _pendingDurableStarts[task.taskId] = acknowledgement;
     void release() {
       if (identical(_pendingDurableStarts[task.taskId], acknowledgement)) {
         unawaited(_pendingDurableStarts.remove(task.taskId));
+        final start = _capacityStarts[task.taskId];
+        if (start != null && start.terminalObserved) _maybeCleanNativeCapacity();
       }
     }
 
@@ -1230,7 +1405,9 @@ final class PackageBackgroundDownloaderGateway
       ),
     );
     try {
-      return await acknowledgement.timeout(_nativeControlAckTimeoutV2);
+      final accepted = await acknowledgement.timeout(_nativeControlAckTimeoutV2);
+      onAcknowledged?.call(accepted);
+      return accepted;
     } on TimeoutException {
       // Native may commit after a lost ACK. Retain the writer reservation;
       // neither retry nor delete may treat this attempt as an absent worker.
@@ -1454,6 +1631,9 @@ final class PackageBackgroundDownloaderGateway
       claimNativeAssembly: _isIOS() ? _claimNativeAssembly : null,
       retireNativeAssembly: _isIOS() ? _retireNativeAssembly : null,
       startPart: _startDurablePart,
+      acceptNativeTaskUpdate: _nativeRangeCapacityEnabled
+          ? _acceptNativeCapacityCallback
+          : null,
       pausePart: (task) async {
         var acknowledgement = _pendingDurablePauses[task.taskId];
         if (acknowledgement == null) {
@@ -1536,11 +1716,17 @@ final class PackageBackgroundDownloaderGateway
             );
           }
           if (!live.any(ids.contains)) {
+            if (_nativeRangeCapacityEnabled) {
+              // Native still proves exact settled reservations independently;
+              // don't delay a confirmed cancel or deletion on an ACK.
+              unawaited(_reconcileNativeCapacity().catchError((Object _) {}));
+            }
             if (discard != null) {
               for (final id in ids) {
                 await discard(id);
                 _pendingDurablePauseCheckpoints.remove(id);
                 _rejectedDurablePauses.remove(id);
+                _capacityResumeRejectedAttempts.remove(id);
               }
             }
             return;
@@ -1683,17 +1869,148 @@ final class PackageBackgroundDownloaderGateway
           .invokeMethod<void>('retireNativeAssembly', request)
           .timeout(_nativeControlAckTimeoutV2);
 
+  bool _capacityCommandPending(_NativeRangeCapacityStart start) =>
+      start.dispatching ||
+      _pendingDurableStarts.containsKey(start.lease.task.taskId) ||
+      _pendingDurablePauses.containsKey(start.lease.task.taskId);
+
+  void _forgetCapacityStart(_NativeRangeCapacityStart start) {
+    final id = start.lease.task.taskId;
+    if (identical(_capacityStarts[id], start)) _capacityStarts.remove(id);
+  }
+
+  void _maybeCleanNativeCapacity() {
+    if (_capacityStarts.length < 16 ||
+        !_capacityStarts.values.any((start) =>
+            start.terminalObserved && !_capacityCommandPending(start))) return;
+    unawaited(_reconcileNativeCapacity().catchError((Object _) {}));
+  }
+
+  Future<void> _reconcileNativeCapacity() {
+    if (!_nativeRangeCapacityEnabled) return Future<void>.value();
+    final pending = _capacityReconciliation;
+    if (pending != null) return pending;
+    final operation = Future<void>.sync(() async {
+      final observed = DateTime.now().millisecondsSinceEpoch;
+      final live = await _activeDurablePartTaskIds();
+      final released = await NativeRangeCapacityLeaseV2.reconcile(
+        observedAtMillis: observed,
+        liveRangeTaskIds: live,
+        protectedClaimIds: {
+          for (final start in _capacityStarts.values)
+            if (_capacityCommandPending(start)) start.lease.claimId,
+        },
+        // The lack of an in-process protected token is not itself proof.
+        // Supply exact tokens whose command and any underlying ACK ended.
+        settledClaimIds: {
+          for (final start in _capacityStarts.values)
+            if (!_capacityCommandPending(start)) start.lease.claimId,
+        },
+      );
+      for (final start in _capacityStarts.values.toList()) {
+        if (released.contains(start.lease.claimId) && !_capacityCommandPending(start)) {
+          _forgetCapacityStart(start);
+        }
+      }
+    });
+    _capacityReconciliation = operation;
+    void finished() {
+      if (identical(_capacityReconciliation, operation)) _capacityReconciliation = null;
+    }
+    unawaited(operation.then((_) => finished(),
+        onError: (Object _, StackTrace __) => finished()));
+    return operation;
+  }
+
+  Future<bool> _releaseNativeCapacity(_NativeRangeCapacityStart start) async {
+    if (!_nativeRangeCapacityEnabled || _capacityCommandPending(start)) return false;
+    try {
+      final reason = start.invoked
+          ? NativeRangeCapacityRelease.settled
+          : NativeRangeCapacityRelease.neverSubmitted;
+      final observed = DateTime.now().millisecondsSinceEpoch;
+      if (start.invoked &&
+          (await _activeDurablePartTaskIds()).contains(start.lease.task.taskId)) {
+        return false;
+      }
+      if (_capacityCommandPending(start)) return false;
+      if (!await start.lease.release(reason, observedAtMillis: observed)) return false;
+      _forgetCapacityStart(start);
+      return true;
+    } on Exception {
+      return false; // A missing ACK must retain the native reservation.
+    }
+  }
+
+  bool _acceptNativeCapacityCallback(Task task) {
+    // The package may have queued a callback before a false resume reply.
+    // Read authority at the coordinator's serialized processing boundary,
+    // including after a successful distinct-token replacement is live.
+    try {
+      final metadata = jsonDecode(task.metaData);
+      if (metadata is! Map<String, dynamic>) return true;
+      final token = metadata['awCapacityClaimId'];
+      if (token is! String) return true; // native/legacy callbacks keep existing rules
+      final generation = metadata['attemptGeneration'];
+      final rejected = _capacityResumeRejectedAttempts[task.taskId];
+      if (rejected?.attemptGeneration == generation && rejected?.claimId == token) {
+        return false;
+      }
+      final current = _capacityStarts[task.taskId];
+      if (current != null && current.invoked &&
+          current.lease.identity['attemptGeneration'] == generation &&
+          current.lease.claimId != token) {
+        return false;
+      }
+    } on FormatException {
+      // Prior AW generation and transport provenance validation remains in
+      // the coordinator; no untagged callback becomes a capacity grant.
+    }
+    return true;
+  }
+
   Future<bool> _startDurablePart(
     DownloadTask task,
     double progress,
     int size,
   ) async {
+    if (!_nativeRangeCapacityEnabled) {
+      return _startDurablePartAdmission(task, progress, size, allowResume: true);
+    }
+    final generation = _nativeRangeRetryIdentity(task)?.generation;
+    final rejected = _capacityResumeRejectedAttempts[task.taskId];
+    final allowResume = rejected == null || rejected.attemptGeneration != generation;
+    if (allowResume) _capacityResumeRejectedAttempts.remove(task.taskId);
+    try {
+      return await _startDurablePartAdmission(
+        task, progress, size, allowResume: allowResume,
+      );
+    } on _NativeCapacityResumeRejected {
+      // The first admission's finally has fenced/reconciled its exact token.
+      // A new admission either establishes absence (including native daemon
+      // and SQLite proof) and obtains a new token, or defers this AW attempt.
+      // It must never invoke another resume or reuse the rejected token.
+      return _startDurablePartAdmission(
+        task, progress, size, allowResume: false,
+      );
+    }
+  }
+
+  Future<bool> _startDurablePartAdmission(
+    DownloadTask task,
+    double progress,
+    int size, {
+    required bool allowResume,
+  }) async {
     final range = _diagnosticRangeBoundsV2(task);
-    final nativeInventoryStartedAtMillis =
-        DateTime.now().millisecondsSinceEpoch;
-    final liveTaskIds = await _activeDurablePartTaskIds();
-    if (liveTaskIds.contains(task.taskId) ||
-        _pendingDurableStarts.containsKey(task.taskId)) {
+    var observed = DateTime.now().millisecondsSinceEpoch;
+    var live = await _activeDurablePartTaskIds();
+    bool pendingCommand() => _pendingDurableStarts.containsKey(task.taskId);
+    // Legacy non-iOS adoption is unchanged. An iOS ID-only inventory can
+    // refer to a different attempt or compacted package task. The shared
+    // allocator must attest a concrete native owner before reporting success.
+    if (!_nativeRangeCapacityEnabled &&
+        (live.contains(task.taskId) || pendingCommand())) {
       _diagnostics.recordTransport('recovery.decision', <String, Object?>{
         'taskId': downloadInternalParentTaskId(task),
         'childTaskId': task.taskId,
@@ -1706,21 +2023,159 @@ final class PackageBackgroundDownloaderGateway
     }
 
     await _waitForDurablePauseCheckpoints({task.taskId});
-    if (!await claimNativeRangeForDartV2(
-      task,
-      observedAtMillis: nativeInventoryStartedAtMillis,
-    )) {
-      _diagnostics.recordTransport('recovery.decision', <String, Object?>{
-        'taskId': downloadInternalParentTaskId(task),
-        'childTaskId': task.taskId,
-        'reason': 'nativeClaimCommitted',
-        'nativeLive': true,
-        'rangeStart': range?.$1,
-        'rangeEnd': range?.$2,
-      });
-      return true;
+    if (!_nativeRangeCapacityEnabled) {
+      return _startDurablePartWithCapacity(
+        task, progress, size, null, allowResume: allowResume,
+      );
     }
 
+    if (pendingCommand()) throw const NativeRangeCapacityDeferred();
+    final coordinator = _ensureDurableParallelCoordinator();
+    if (coordinator.nativeRangeCapacityForPart(task.taskId) == null) return false;
+    // Recover a previous exact-token no-submit or reconcile a possible
+    // submission first. A lost control ACK is never a fresh admission.
+    final previous = _capacityStarts[task.taskId];
+    if (previous != null) {
+      if (_capacityCommandPending(previous)) {
+        throw const NativeRangeCapacityDeferred();
+      }
+      if (!previous.invoked || !previous.possiblyOwned) {
+        await _releaseNativeCapacity(previous);
+      } else {
+        try { await _reconcileNativeCapacity(); } on Exception {
+          throw const NativeRangeCapacityDeferred();
+        }
+      }
+      if (_capacityStarts.containsKey(task.taskId)) {
+        throw const NativeRangeCapacityDeferred();
+      }
+      observed = DateTime.now().millisecondsSinceEpoch;
+      live = await _activeDurablePartTaskIds();
+      if (pendingCommand()) throw const NativeRangeCapacityDeferred();
+    }
+
+    final start = _NativeRangeCapacityStart(NativeRangeCapacityLeaseV2(
+      task, claimId: NativeRangeCapacityLeaseV2.newClaimId(),
+    ));
+    _capacityStarts[task.taskId] = start;
+    var definitivelyDenied = false;
+    try {
+      Future<NativeRangeCapacityDecision> claim() async {
+        final policy = coordinator.nativeRangeCapacityForPart(task.taskId);
+        if (policy == null) return NativeRangeCapacityDecision.capacityDeferred;
+        return start.lease.claim(
+          observedAtMillis: observed,
+          liveRangeTaskIds: live,
+          parentCapacity: policy.parentCapacity,
+          globalCapacity: policy.globalCapacity,
+        );
+      }
+
+      var reply = await claim();
+      if (reply == NativeRangeCapacityDecision.capacityDeferred) {
+        // One fresh, fail-closed reconciliation when a real native cap is
+        // full. This is not a network retry or permission to enqueue.
+        definitivelyDenied = true;
+        if (coordinator.nativeRangeCapacityForPart(task.taskId) == null) return false;
+        try {
+          await _reconcileNativeCapacity();
+          observed = DateTime.now().millisecondsSinceEpoch;
+          live = await _activeDurablePartTaskIds();
+        } on Exception {
+          throw const NativeRangeCapacityDeferred();
+        }
+        if (pendingCommand()) throw const NativeRangeCapacityDeferred();
+        definitivelyDenied = false;
+        reply = await claim();
+      }
+      switch (reply) {
+        case NativeRangeCapacityDecision.nativeOwned:
+          definitivelyDenied = true;
+          _diagnostics.recordTransport('recovery.decision', <String, Object?>{
+            'taskId': downloadInternalParentTaskId(task),
+            'childTaskId': task.taskId,
+            'reason': 'nativeClaimCommitted',
+            'nativeLive': true,
+            'rangeStart': range?.$1,
+            'rangeEnd': range?.$2,
+          });
+          return true;
+        case NativeRangeCapacityDecision.capacityDeferred:
+          definitivelyDenied = true;
+          throw const NativeRangeCapacityDeferred();
+        case NativeRangeCapacityDecision.unavailable:
+          // An ambiguous live ID is neither an owner attestation nor a failed
+          // network attempt. Retain its writer fence and wait for settlement.
+          if (live.contains(task.taskId)) {
+            definitivelyDenied = true;
+            throw const NativeRangeCapacityDeferred();
+          }
+          // Unknown authority is not a native owner and not a grant.
+          throw StateError('Native range capacity authority unavailable');
+        case NativeRangeCapacityDecision.granted:
+          return await _startDurablePartWithCapacity(
+            task, progress, size, start, allowResume: allowResume,
+          );
+      }
+    } finally {
+      start.dispatching = false;
+      if (definitivelyDenied) {
+        _forgetCapacityStart(start); // This exact token never received a grant.
+      } else if (!start.possiblyOwned) {
+        // Includes claim/mark ACK loss and manual pause before invocation.
+        // Native's exact-token release is idempotent; a failed release retains
+        // capacity until a later positive reconciliation.
+        await _releaseNativeCapacity(start);
+      } else if (start.terminalObserved) {
+        _maybeCleanNativeCapacity();
+      }
+    }
+  }
+
+  Future<bool> _startDurablePartWithCapacity(
+    DownloadTask task, double progress, int size, _NativeRangeCapacityStart? start, {
+    required bool allowResume,
+  }) async {
+    final range = _diagnosticRangeBoundsV2(task);
+    Future<bool> submit(bool resume) async {
+      if (start == null) {
+        return _awaitDurableStart(task,
+            resume ? _downloader.resume(task) : _downloader.enqueue(task));
+      }
+      if (!_ensureDurableParallelCoordinator().canStartPart(task.taskId)) return false;
+      if (!start.marked) {
+        try {
+          if (!await start.lease.markSubmitted()) throw const NativeRangeCapacityDeferred();
+          start.marked = true;
+        } on Exception {
+          // No package command is authorized by an ambiguous mark ACK.
+          throw const NativeRangeCapacityDeferred();
+        }
+      }
+      if (!_ensureDurableParallelCoordinator().canStartPart(task.taskId)) return false;
+      // From this point even a throwing/lost package result is potentially
+      // submitted. The same token is serialized into the concrete task.
+      final tagged = start.lease.taggedTask;
+      start.invoked = true;
+      start.startAcknowledged = false;
+      try {
+        final accepted = await _awaitDurableStart(tagged,
+            resume ? _downloader.resume(tagged) : _downloader.enqueue(tagged),
+            onAcknowledged: (confirmed) => start.startAcknowledged = confirmed);
+        if (accepted) start.possiblyOwned = true;
+        return accepted;
+      } catch (error) {
+        start.possiblyOwned = true;
+        _diagnostics.recordTransport('recovery.anomaly', {
+          'taskId': downloadInternalParentTaskId(task), 'childTaskId': task.taskId,
+          'anomaly': 'nativeStartAckUnknown', 'errorType': error.runtimeType.toString(),
+        });
+        // Don't fall back from an uncertain resume into a second enqueue.
+        // Existing pending-start reconciliation adopts/recovers this exact
+        // claimed attempt only when its ownership is established.
+        return true;
+      }
+    }
     // Read package-owned pause/resume state only for diagnostics. Keep the
     // package as the sole authority that consumes resumeData, and keep the
     // original ordering and deadline for each of the two diagnostic reads.
@@ -1755,6 +2210,7 @@ final class PackageBackgroundDownloaderGateway
 
     try {
       final canResume =
+          allowResume &&
           !sourceValidationRequired &&
           (nativeCheckpointStorage == null || resumeDataPresent) &&
           await _downloader
@@ -1763,7 +2219,7 @@ final class PackageBackgroundDownloaderGateway
       if (!_ensureDurableParallelCoordinator().canStartPart(task.taskId))
         return false;
       if (canResume &&
-          await _awaitDurableStart(task, _downloader.resume(task))) {
+          await submit(true)) {
         _diagnostics.recordTransport('recovery.decision', <String, Object?>{
           'taskId': parentTaskId,
           'childTaskId': task.taskId,
@@ -1776,6 +2232,17 @@ final class PackageBackgroundDownloaderGateway
         });
         return true;
       }
+      if (canResume && start != null && start.invoked) {
+        _capacityResumeRejectedAttempts[task.taskId] = (
+          attemptGeneration: start.lease.identity['attemptGeneration'] as int,
+          claimId: start.lease.claimId,
+        );
+        throw const _NativeCapacityResumeRejected();
+      }
+    } on _NativeCapacityResumeRejected {
+      rethrow;
+    } on NativeRangeCapacityDeferred {
+      rethrow;
     } catch (error) {
       _diagnostics.recordTransport('recovery.anomaly', <String, Object?>{
         'taskId': parentTaskId,
@@ -1831,9 +2298,10 @@ final class PackageBackgroundDownloaderGateway
 
     if (!_ensureDurableParallelCoordinator().canStartPart(task.taskId))
       return false;
-    final enqueued = await _awaitDurableStart(task, _downloader.enqueue(task));
+    final enqueued = await submit(false);
     if (enqueued &&
         sourceValidationRequired &&
+        (start == null || start.startAcknowledged) &&
         !_pendingDurableStarts.containsKey(task.taskId)) {
       // A timed-out ACK retains the fence and writer reservation. Only a
       // confirmed fresh request may authorize subsequent package resumeData.

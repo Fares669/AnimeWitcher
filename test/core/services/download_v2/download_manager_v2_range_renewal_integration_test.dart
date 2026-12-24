@@ -21,6 +21,7 @@ import 'package:path_provider_platform_interface/path_provider_platform_interfac
 
 part 'fixtures/native_assembly_queue.dart';
 part 'fixtures/foreground_range_reclamation.dart';
+part 'fixtures/native_capacity_gateway.dart';
 
 // Real manager, production package gateway/coordinator, on-disk checkpoints,
 // task update stream and loopback HTTP byte verification. Package/native transport
@@ -388,8 +389,9 @@ void main() {
 Future<void> until(
   FutureOr<bool> Function() predicate, [
   String reason = 'condition',
+  Duration timeout = const Duration(seconds: 5),
 ]) async {
-  final deadline = DateTime.now().add(const Duration(seconds: 5));
+  final deadline = DateTime.now().add(timeout);
   while (!await predicate()) {
     if (DateTime.now().isAfter(deadline))
       throw TimeoutException('$reason was not reached');
@@ -490,6 +492,8 @@ final class _Downloader implements FileDownloader {
   final Map<String, Task> native;
   final List<Task> enqueued;
   final updatesController = StreamController<TaskUpdate>.broadcast();
+  Future<bool> Function(Task)? enqueueDecision;
+  Future<bool> Function(DownloadTask)? resumeDecision;
   @override
   final Database database;
   @override
@@ -499,6 +503,7 @@ final class _Downloader implements FileDownloader {
   @override
   Future<bool> enqueue(Task task) async {
     enqueued.add(task);
+    if (enqueueDecision != null && !await enqueueDecision!(task)) return false;
     native[task.taskId] = task;
     return true;
   }
@@ -507,8 +512,11 @@ final class _Downloader implements FileDownloader {
   Future<bool> taskCanResume(Task task) async =>
       storage.resume.containsKey(task.taskId);
   @override
-  Future<bool> resume(Task task) =>
-      task is DownloadTask ? enqueue(task) : Future.value(false);
+  Future<bool> resume(Task task) async {
+    if (task is! DownloadTask) return false;
+    final decision = resumeDecision;
+    return decision == null ? enqueue(task) : decision(task);
+  }
   @override
   Future<bool> pause(Task task) async {
     if (task is! DownloadTask) return false;

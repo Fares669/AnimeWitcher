@@ -232,6 +232,8 @@ enum DownloadNativeWaitingQueue {
     var parentTaskId: String
     var maxConcurrent: Int
     var waiters: [Waiter]
+    var parentCapacity: Int? = nil
+    var globalCapacity: Int? = nil
 
     static func from(arguments: [String: Any]) -> MultipartPlan? {
       guard let parentTaskId = string(arguments["parentTaskId"]),
@@ -241,7 +243,9 @@ enum DownloadNativeWaitingQueue {
       return MultipartPlan(
         parentTaskId: parentTaskId,
         maxConcurrent: cap,
-        waiters: waiters
+        waiters: waiters,
+        parentCapacity: DownloadRangeIdentity.positiveInteger(arguments["parentCapacity"]).map { min($0, 16) },
+        globalCapacity: DownloadRangeIdentity.positiveInteger(arguments["globalCapacity"]).map { min($0, 16) }
       )
     }
   }
@@ -255,6 +259,24 @@ enum DownloadNativeWaitingQueue {
     var expiresAtMillis: Int64
     var launchCommitted: Bool
     var launchCommittedAtMillis: Int64?
+    // Optional for decoding old persisted claims. Unknown pre-upgrade
+    // provisional admissions must take a fresh census before launch.
+    var admissionParentCapacity: Int? = nil
+    var admissionGlobalCapacity: Int? = nil
+  }
+
+  // One durable grant per child. Generation tombstones separately protect
+  // against late offers; they are not evidence that an execution uses a slot.
+  struct DartRangeSlot: Codable, Equatable, Sendable {
+    var taskId: String
+    var parentTaskId: String
+    var generation: Int
+    var claimId: String
+    var processId: String
+    var submitted: Bool
+    var changedAtMillis: Int64
+    var parentCapacity: Int
+    var globalCapacity: Int
   }
 
   struct RunningSample: Codable, Equatable {
@@ -287,6 +309,7 @@ enum DownloadNativeWaitingQueue {
     var multipartPlans: [MultipartPlan]
     var multipartClaims: [MultipartClaim]
     var dartRangeGenerations: [String: Int]
+    var dartRangeSlots: [String: DartRangeSlot]
     var completedRangeGenerations: [String: Int]
     var rangeParentWithdrawnAtMicros: [String: Int64]
 
@@ -313,6 +336,7 @@ enum DownloadNativeWaitingQueue {
       multipartPlans: [MultipartPlan] = [],
       multipartClaims: [MultipartClaim] = [],
       dartRangeGenerations: [String: Int] = [:],
+      dartRangeSlots: [String: DartRangeSlot] = [:],
       completedRangeGenerations: [String: Int] = [:],
       rangeParentWithdrawnAtMicros: [String: Int64] = [:]
     ) {
@@ -338,6 +362,7 @@ enum DownloadNativeWaitingQueue {
       self.multipartPlans = multipartPlans
       self.multipartClaims = multipartClaims
       self.dartRangeGenerations = dartRangeGenerations
+      self.dartRangeSlots = dartRangeSlots
       self.completedRangeGenerations = completedRangeGenerations
       self.rangeParentWithdrawnAtMicros = rangeParentWithdrawnAtMicros
     }
@@ -365,6 +390,7 @@ enum DownloadNativeWaitingQueue {
       runningSamples = try container.decodeIfPresent([String: RunningSample].self, forKey: .runningSamples) ?? [:]
       multipartPlans = try container.decodeIfPresent([MultipartPlan].self, forKey: .multipartPlans) ?? []
       multipartClaims = try container.decodeIfPresent([MultipartClaim].self, forKey: .multipartClaims) ?? []
+      dartRangeSlots = try container.decodeIfPresent([String: DartRangeSlot].self, forKey: .dartRangeSlots) ?? [:]
       dartRangeGenerations = try container.decodeIfPresent([String: Int].self, forKey: .dartRangeGenerations) ?? [:]
       completedRangeGenerations = try container.decodeIfPresent([String: Int].self, forKey: .completedRangeGenerations) ?? [:]
       rangeParentWithdrawnAtMicros = try container.decodeIfPresent([String: Int64].self, forKey: .rangeParentWithdrawnAtMicros) ?? [:]
@@ -463,6 +489,7 @@ enum DownloadNativeWaitingQueue {
   private static var multipartPromotionParents = Set<String>()
   private static var multipartPromotionPendingParents = Set<String>()
   private static var multipartPromotionCompletions: [String: [() -> Void]] = [:]
+  private static let rangeCapacityProcessId = UUID().uuidString
   private static var nativeMultipartTasksByClaimId: [String: URLSessionTask] = [:]
   private static let chunkBridgeInterval: CFTimeInterval = 1.0
   private static let taskBridgeInterval: CFTimeInterval = 1.0
@@ -558,7 +585,7 @@ enum DownloadNativeWaitingQueue {
     let plannedParents = Set(dartMultipartPlans.map(\.parentTaskId))
     current.multipartClaims.removeAll { claim in
       guard activeParents.contains(claim.parentTaskId),
-            plannedParents.contains(claim.parentTaskId) else { return true }
+            plannedParents.contains(claim.parentTaskId) else { return !claim.launchCommitted }
       // A newer offer invalidates an older pending claim, without disturbing a
       // committed execution that still owns the same on-disk range path.
       return !claim.launchCommitted && dartMultipartPlans.contains { plan in
@@ -594,6 +621,7 @@ enum DownloadNativeWaitingQueue {
     let released = Set(stringArray(arguments["queueWaitingTaskIds"]))
 
     let pausedSet = Set(dartPaused)
+    current.dartRangeSlots = current.dartRangeSlots.filter { !pausedSet.contains($0.value.parentTaskId) || $0.value.submitted }
     // Enqueue FIFO from Dart is source of truth for session / waiter order.
     let sessionIds = unique(
       dartSessionIds + current.sessionTaskIds + dartTransferring + dartWaiters.map(\.taskId)
@@ -721,6 +749,7 @@ enum DownloadNativeWaitingQueue {
         multipartPlans: dartMultipartPlans,
         multipartClaims: current.multipartClaims,
         dartRangeGenerations: dartGenerations,
+        dartRangeSlots: current.dartRangeSlots,
         completedRangeGenerations: completedRangeGenerations,
         rangeParentWithdrawnAtMicros: withdrawnParents
       )
@@ -916,6 +945,16 @@ enum DownloadNativeWaitingQueue {
               && $0.parentTaskId == identity.parentTaskId && $0.generation == identity.generation
               && !$0.launchCommitted && $0.expiresAtMillis > nowMillis()
           }) else { return nil }
+    // Selection already charged the complete daemon/DB inventory. Under a
+    // narrower policy its admission is no longer valid; do not estimate
+    // occupancy from the subset retained in this process. Requeue instead.
+    let selected = state.multipartClaims[index]
+    guard let plan = state.multipartPlans.first(where: { $0.parentTaskId == identity.parentTaskId }),
+      let admittedParent = selected.admissionParentCapacity,
+      let admittedGlobal = selected.admissionGlobalCapacity else { return nil }
+    let limits = rangeLimits(state, parent: identity.parentTaskId,
+      parentLimit: min(plan.maxConcurrent, plan.parentCapacity ?? 16), globalLimit: plan.globalCapacity ?? 16)
+    guard limits.width >= admittedParent, limits.global >= admittedGlobal else { return nil }
     state.multipartClaims[index].launchCommitted = true
     state.multipartClaims[index].launchCommittedAtMillis = nowMillis()
     guard saveLocked(state) else { return nil }
@@ -929,6 +968,308 @@ enum DownloadNativeWaitingQueue {
     return task
   }
 
+  private static func capacityIdentity(_ args: [String: Any]) -> (DownloadRangeIdentity, String)? {
+    guard let id = args["taskId"] as? String, let parent = args["parentTaskId"] as? String,
+      let generation = DownloadRangeIdentity.positiveInteger(args["attemptGeneration"]),
+      let key = DownloadRangeIdentity(taskId: id, parentTaskId: parent, generation: generation),
+      let token = args["claimId"] as? String, !token.isEmpty, token.utf8.count <= 256,
+      !token.utf8.contains(0) else { return nil }
+    return (key, token)
+  }
+
+  private static func capacityObservation(_ args: [String: Any]) -> Int64? {
+    guard let time = DownloadRangeIdentity.positiveInteger(args["observedAtMillis"]),
+      Int64(time) <= nowMillis() else { return nil }
+    return Int64(time)
+  }
+
+  private static func isCapacityId(_ id: String) -> Bool {
+    guard let parent = rangeParentId(fromChildId: id) else { return false }
+    return DownloadRangeIdentity(taskId: id, parentTaskId: parent, generation: 1) != nil
+  }
+
+  private typealias CapacityRow = (id: String, parent: String?, attempt: Int?, token: String?, generation: Int64, running: Bool)
+  fileprivate static func capacityToken(for task: URLSessionTask) -> String? { boundCapacityRow(task)?.token }
+  private static func boundCapacityRow(_ task: URLSessionTask) -> CapacityRow? {
+    #if canImport(background_downloader)
+    return AnimeWitcherDownloadSessions.capacityBinding(task)
+    #else
+    return nil
+    #endif
+  }
+
+  // Legacy and compact raw ids count for capacity even if their package row
+  // has just been retired. That observation is never an ownership grant.
+  private static func rawCapacityTaskId(_ task: URLSessionTask) -> String? {
+    #if canImport(background_downloader)
+    return AnimeWitcherDownloadSessions.capacityTaskId(task)
+    #else
+    return taskJSON(for: task).map { stringFromTaskJson($0, key: "taskId") }
+    #endif
+  }
+
+  // Include enqueued/dependent/retrying package rows which have no daemon task
+  // yet. A failed DB read cannot be interpreted as proof of spare capacity.
+  private static func packageRangeCapacityRows() -> [CapacityRow]? {
+    #if canImport(background_downloader)
+    guard animeWitcherBackgroundDownloaderVersion == "9.8.1" else { return nil }
+    return AnimeWitcherDownloadSessions.capacityRows()
+    #else
+    return nil
+    #endif
+  }
+
+  private static func rangeOccupancy(_ state: State, package: [CapacityRow], tasks: [URLSessionTask],
+    observed: [String] = [], revokeNativeIds: Set<String> = []) -> [String: Int]? {
+    var count: [String: Int] = [:], provenLive = Set<String>(), matchedSlots = Set<String>()
+    var rows: [String: CapacityRow] = [:], matchedRows = Set<String>(), seen = Set<ObjectIdentifier>()
+    let claims = state.multipartClaims.filter { !revokeNativeIds.contains($0.claimId) }
+    for claim in claims { count[claim.waiter.taskId, default: 0] += 1 }
+    for slot in state.dartRangeSlots.values { count[slot.taskId, default: 0] += 1 }
+    func matchSlot(_ row: CapacityRow) -> Bool {
+      guard let slot = state.dartRangeSlots[row.id], slot.submitted, row.parent == slot.parentTaskId,
+        row.attempt == slot.generation, row.token == slot.claimId, row.generation > 0
+        else { return false }
+      return matchedSlots.insert(slot.claimId).inserted
+    }
+    for row in package where isCapacityId(row.id) {
+      rows[row.id] = row; provenLive.insert(row.id)
+      if !matchSlot(row) { count[row.id, default: 0] += 1 }
+    }
+    for task in Array(nativeMultipartTasksByClaimId.values) + tasks
+        where seen.insert(ObjectIdentifier(task)).inserted && task.state != .completed
+          && !DownloadUrlSessionHook.callbacks(for: task).hasSettledCompletion {
+      guard let id = rawCapacityTaskId(task), !id.isEmpty else { return nil }
+      guard isCapacityId(id) else { continue }
+      provenLive.insert(id)
+      if claims.contains(where: { $0.launchCommitted && $0.waiter.taskId == id &&
+        nativeMultipartTasksByClaimId[$0.claimId] === task && rangeIdentity(for: task) == rangeIdentity(for: $0.waiter)
+      }) { continue }
+      if let original = boundCapacityRow(task), original.id == id, original.token != nil {
+        if let row = rows[id], row.running, row.parent == original.parent, row.attempt == original.attempt,
+           row.token == original.token, row.generation == original.generation, matchedRows.insert(id).inserted { continue }
+        if matchSlot(original) { continue }
+      }
+      // Another generation, wrong token, duplicate physical execution, or an
+      // unbound/legacy/cold daemon task is not the same proven owner.
+      count[id, default: 0] += 1
+    }
+    for id in Set(observed).subtracting(provenLive) where isCapacityId(id) { count[id, default: 0] += 1 }
+    return count
+  }
+
+  private static func rangeLimits(_ state: State, parent: String,
+    parentLimit: Int, globalLimit: Int) -> (width: Int, global: Int) {
+    var width = parentLimit, global = globalLimit
+    for slot in state.dartRangeSlots.values {
+      if slot.parentTaskId == parent { width = min(width, slot.parentCapacity) }
+      global = min(global, slot.globalCapacity)
+    }
+    for plan in state.multipartPlans {
+      if plan.parentTaskId == parent, let cap = plan.parentCapacity { width = min(width, cap) }
+      if let cap = plan.globalCapacity { global = min(global, cap) }
+    }
+    return (width, global)
+  }
+
+  private static func rangeRoom(_ state: State, counts: [String: Int], parent: String,
+    parentLimit: Int, globalLimit: Int) -> Int {
+    let limits = rangeLimits(state, parent: parent, parentLimit: parentLimit, globalLimit: globalLimit)
+    let children = counts.filter { rangeParentId(fromChildId: $0.key) == parent }.values.reduce(0, +)
+    return max(0, min(limits.width - children, limits.global - counts.values.reduce(0, +)))
+  }
+
+  private static func provenNativeCapacityOwner(_ key: DownloadRangeIdentity, state: State, rows: [CapacityRow]) -> Bool {
+    let candidates = state.multipartClaims.filter { $0.waiter.taskId == key.taskId }
+    guard state.dartRangeSlots[key.taskId] == nil,
+      !rows.contains(where: { $0.id == key.taskId }),
+      candidates.count == 1, let claim = candidates.first, claim.launchCommitted,
+      rangeIdentity(for: claim.waiter) == key, let task = nativeMultipartTasksByClaimId[claim.claimId],
+      rangeIdentity(for: task) == key, (task.state == .running || task.state == .suspended),
+      !DownloadUrlSessionHook.callbacks(for: task).hasSettledCompletion
+      else { return false }
+    return true
+  }
+
+  static func claimRangeForDartCapacity(from args: [String: Any]) -> String {
+    guard let (key, token) = capacityIdentity(args),
+      let width = DownloadRangeIdentity.positiveInteger(args["parentCapacity"]), width <= 16,
+      let global = DownloadRangeIdentity.positiveInteger(args["globalCapacity"]), global <= 16,
+      let observed = capacityObservation(args),
+      let absent = args["nativeOwnerAbsent"] as? Bool,
+      let live = args["liveRangeTaskIds"] as? [String], live.allSatisfy(isCapacityId),
+      absent != live.contains(key.taskId),
+      let rows = packageRangeCapacityRows() else { return "unavailable" }
+    lock.lock(); defer { lock.unlock() }
+    var state = loadLocked()
+    guard !stateReadFailed, key.generation >= (state.dartRangeGenerations[key.taskId] ?? 0),
+      key.generation > (state.completedRangeGenerations[key.taskId] ?? 0),
+      !state.completedTaskIds.contains(key.parentTaskId),
+      !state.pausedTaskIds.contains(key.parentTaskId),
+      observed > (state.rangeParentWithdrawnAtMicros[key.parentTaskId] ?? -1000) / 1000
+      else { return "unavailable" }
+    if !absent {
+      // Inventory presence alone cannot identify a particular generation or
+      // transfer. This is an observation only: not even a matching old grant
+      // may be returned or mutated here. Require the exact native claim and
+      // concrete live execution; any competing ownership stays unresolved.
+      return provenNativeCapacityOwner(key, state: state, rows: rows) ? "nativeOwned" : "capacityDeferred"
+    }
+    if let old = state.dartRangeSlots[key.taskId] {
+      // Repeating a grant before submit (e.g. a lost reply) is idempotent.
+      // A submitted token is not permission to start another transport.
+      if old.claimId == token && old.generation == key.generation && old.processId == rangeCapacityProcessId
+          && !old.submitted { return "granted" }
+      return "capacityDeferred"
+    }
+    guard !state.dartRangeSlots.values.contains(where: { $0.claimId == token }) else { return "unavailable" }
+    requeueExpiredMultipartClaimsLocked(&state)
+    let claims = state.multipartClaims.filter { $0.waiter.taskId == key.taskId }
+    for claim in claims {
+      guard let owner = rangeIdentity(for: claim.waiter), key.canRevoke(owner) else { return "unavailable" }
+      if claim.launchCommitted {
+        return provenNativeCapacityOwner(key, state: state, rows: rows) ? "nativeOwned" : "capacityDeferred"
+      }
+    }
+    for plan in state.multipartPlans {
+      for w in plan.waiters where w.taskId == key.taskId {
+        guard let offered = rangeIdentity(for: w), key.canRevoke(offered) else { return "unavailable" }
+      }
+    }
+    let revoke = Set(claims.map(\.claimId))
+    guard let counts = rangeOccupancy(state, package: rows, tasks: [], observed: live, revokeNativeIds: revoke)
+      else { return "unavailable" }
+    guard counts[key.taskId] == nil,
+      rangeRoom(state, counts: counts, parent: key.parentTaskId, parentLimit: width, globalLimit: global) > 0
+      else { return "capacityDeferred" }
+    let limits = rangeLimits(state, parent: key.parentTaskId, parentLimit: width, globalLimit: global)
+    state.multipartClaims.removeAll { revoke.contains($0.claimId) }
+    for i in state.multipartPlans.indices { state.multipartPlans[i].waiters.removeAll { $0.taskId == key.taskId } }
+    state.dartRangeGenerations[key.taskId] = key.generation
+    state.dartRangeSlots[key.taskId] = DartRangeSlot(taskId: key.taskId, parentTaskId: key.parentTaskId,
+      generation: key.generation, claimId: token, processId: rangeCapacityProcessId, submitted: false,
+      changedAtMillis: nowMillis(), parentCapacity: limits.width, globalCapacity: limits.global)
+    return saveLocked(state) ? "granted" : "unavailable"
+  }
+
+  static func markDartRangeSubmitted(from args: [String: Any]) -> Bool {
+    guard let (key, token) = capacityIdentity(args) else { return false }
+    lock.lock(); defer { lock.unlock() }
+    var state = loadLocked()
+    guard !stateReadFailed, var slot = state.dartRangeSlots[key.taskId], slot.claimId == token,
+      slot.generation == key.generation, slot.parentTaskId == key.parentTaskId,
+      slot.processId == rangeCapacityProcessId, !slot.submitted,
+      !state.pausedTaskIds.contains(key.parentTaskId), !state.completedTaskIds.contains(key.parentTaskId),
+      key.generation > (state.completedRangeGenerations[key.taskId] ?? 0)
+      else { return false }
+    let limits = rangeLimits(state, parent: key.parentTaskId,
+      parentLimit: slot.parentCapacity, globalLimit: slot.globalCapacity)
+    // The original checked census, not a partial map of local owners,
+    // authorized this grant. Any newly narrower limit requires re-admission.
+    guard limits.width >= slot.parentCapacity, limits.global >= slot.globalCapacity else { return false }
+    slot.submitted = true; slot.changedAtMillis = nowMillis()
+    state.dartRangeSlots[key.taskId] = slot
+    return saveLocked(state)
+  }
+
+  // Phase 1 snapshots exact durable owners, never just reusable task IDs.
+  // No lock is held across daemon enumeration; phase 2 rechecks all tokens
+  // and phases, so reordered completion cannot release a newly granted slot.
+  private static func capacityReleaseCandidates(_ args: [String: Any], reconcile: Bool) -> [DartRangeSlot]? {
+    guard let stamp = capacityObservation(args) else { return nil }
+    lock.lock(); defer { lock.unlock() }
+    let state = loadLocked()
+    guard !stateReadFailed else { return nil }
+    if reconcile {
+      guard let protected = args["protectedClaimIds"] as? [String],
+        let live = args["liveRangeTaskIds"] as? [String], live.allSatisfy(isCapacityId) else { return nil }
+      let keep = Set(protected), occupied = Set(live)
+      let settled = Set(args["settledClaimIds"] as? [String] ?? [])
+      return state.dartRangeSlots.values.filter {
+        $0.changedAtMillis <= stamp && !keep.contains($0.claimId) && !occupied.contains($0.taskId)
+          // A late mark after revoking an unsubmitted token fails atomically.
+          // For a possibly submitted same-process call, omission from another
+          // engine's protected list is not evidence its plugin call returned.
+          && (!$0.submitted || $0.processId != rangeCapacityProcessId || settled.contains($0.claimId))
+      }
+    }
+    guard let (key, token) = capacityIdentity(args), let reason = args["reason"] as? String,
+      ["neverSubmitted", "settled"].contains(reason), args["nativeOwnerAbsent"] as? Bool == true else { return nil }
+    // Absent/replaced token is an idempotent success. It must never remove
+    // the current owner's reservation, even when child and attempt match.
+    guard let slot = state.dartRangeSlots[key.taskId], slot.claimId == token else { return [] }
+    guard slot.generation == key.generation, slot.parentTaskId == key.parentTaskId,
+      slot.processId == rangeCapacityProcessId, slot.changedAtMillis <= stamp else { return nil }
+    return [slot]
+  }
+
+  private static func orphanNativeCapacityClaims(_ args: [String: Any]) -> [MultipartClaim]? {
+    guard let stamp = capacityObservation(args), let live = args["liveRangeTaskIds"] as? [String] else { return nil }
+    lock.lock(); defer { lock.unlock() }
+    let state = loadLocked()
+    guard !stateReadFailed else { return nil }
+    let occupied = Set(live)
+    return state.multipartClaims.filter { $0.launchCommitted && ($0.launchCommittedAtMillis ?? Int64.max) <= stamp
+      && nativeMultipartTasksByClaimId[$0.claimId] == nil && !occupied.contains($0.waiter.taskId) }
+  }
+
+  private static func finishCapacityRelease(_ slots: [DartRangeSlot], native: [MultipartClaim],
+    inactive: Set<String>) -> [String]? {
+    lock.lock(); defer { lock.unlock() }
+    var state = loadLocked()
+    guard !stateReadFailed else { return nil }
+    let matched = slots.filter { inactive.contains($0.taskId) && state.dartRangeSlots[$0.taskId] == $0 }
+    for slot in matched { state.dartRangeSlots[slot.taskId] = nil }
+    let before = state.multipartClaims.count
+    state.multipartClaims.removeAll { claim in inactive.contains(claim.waiter.taskId) &&
+      native.contains(claim) && nativeMultipartTasksByClaimId[claim.claimId] == nil }
+    guard matched.isEmpty && before == state.multipartClaims.count || saveLocked(state) else { return nil }
+    return matched.map(\.claimId)
+  }
+
+  private static func absentSettledTokens(_ args: [String: Any]) -> [String]? {
+    guard let protected = args["protectedClaimIds"] as? [String] else { return nil }
+    let settled = Set(args["settledClaimIds"] as? [String] ?? []).subtracting(protected)
+    lock.lock(); defer { lock.unlock() }
+    let state = loadLocked()
+    guard !stateReadFailed else { return nil }
+    return Array(settled.subtracting(state.dartRangeSlots.values.map(\.claimId)))
+  }
+
+  static func resolveDartRangeCapacity(from args: [String: Any], reconcile: Bool, result: @escaping (Any?) -> Void) {
+    dartCommandQueue.async {
+      let reply: ([String]?, Bool) -> Void = { released, explicitOK in
+        DispatchQueue.main.async { if reconcile { result(released) } else { result(explicitOK) } }
+      }
+      guard let slots = capacityReleaseCandidates(args, reconcile: reconcile),
+        let native = reconcile ? orphanNativeCapacityClaims(args) : [] else { reply(nil, false); return }
+      if slots.isEmpty && native.isEmpty {
+        reply(reconcile ? absentSettledTokens(args) : [], true); return
+      }
+      let ids = Set(slots.map(\.taskId) + native.map { $0.waiter.taskId })
+      let finish: (Set<String>) -> Void = { inactive in
+        let removed = finishCapacityRelease(slots, native: native, inactive: inactive)
+        if reconcile {
+          guard let removed, let absent = absentSettledTokens(args) else { reply(nil, false); return }
+          reply(Array(Set(removed + absent)), true)
+        } else { reply(removed, removed?.count == slots.count) }
+      }
+      if !reconcile && args["reason"] as? String == "neverSubmitted" { finish(ids); return }
+      #if canImport(background_downloader)
+      AnimeWitcherDownloadSessions.checkedInactiveCapacityIds(ids) { inactive in
+        dartCommandQueue.async {
+          guard let inactive else { reply(nil, false); return }
+          finish(inactive)
+        }
+      }
+      #else
+      reply(nil, false)
+      #endif
+    }
+  }
+
+  #if DEBUG
+  /// Pre-capacity compatibility regression fixture only; no channel invokes this.
   /// The caller has queried package allTasks before asking. Revoke the offer
   /// and pending claim atomically, or refuse while a native execution owns it.
   /// Dart marks launched synchronously before awaiting this handshake. A
@@ -943,6 +1284,8 @@ enum DownloadNativeWaitingQueue {
     defer { lock.unlock() }
     var state = loadLocked()
     guard !stateReadFailed else { return false }
+    // A legacy caller has no claim token; never let it bypass the shared protocol.
+    guard state.dartRangeSlots.isEmpty, !state.multipartPlans.contains(where: { $0.globalCapacity != nil }) else { return false }
     // Ownership survives even a plan withdrawal while its task is canceling.
     if nativeMultipartTasksByClaimId.values.contains(where: {
       guard let owner = rangeIdentity(for: $0) else { return false }
@@ -973,6 +1316,8 @@ enum DownloadNativeWaitingQueue {
     return saveLocked(state)
   }
 
+  #endif
+
   /// Pause/cancel withdraws future launch permission before Dart awaits child
   /// reconciliation. Existing immutable writers may drain; native never retries
   /// them or creates another range after this transaction wins the lock.
@@ -985,6 +1330,7 @@ enum DownloadNativeWaitingQueue {
     var state = loadLocked()
     guard !stateReadFailed else { return false }
     state.rangeParentWithdrawnAtMicros[parentId] = nowMicros()
+    state.dartRangeSlots = state.dartRangeSlots.filter { $0.value.parentTaskId != parentId || $0.value.submitted }
     state.multipartPlans.removeAll { $0.parentTaskId == parentId }
     state.multipartClaims.removeAll { $0.parentTaskId == parentId && !$0.launchCommitted }
     if !state.pausedTaskIds.contains(parentId) { state.pausedTaskIds.append(parentId) }
@@ -1030,11 +1376,19 @@ enum DownloadNativeWaitingQueue {
     let ids = Set(state.multipartClaims.filter {
       $0.waiter.taskId == identity.taskId && $0.parentTaskId == identity.parentTaskId
         && $0.generation == identity.generation && $0.launchCommitted
-        && (nativeMultipartTasksByClaimId[$0.claimId] == nil || nativeMultipartTasksByClaimId[$0.claimId] === task)
+        && nativeMultipartTasksByClaimId[$0.claimId] === task
     }.map(\.claimId))
     state.multipartClaims.removeAll { ids.contains($0.claimId) }
     nativeMultipartTasksByClaimId = nativeMultipartTasksByClaimId.filter { $0.value !== task }
-    if !ids.isEmpty { saveLocked(state) }
+    // A failed/canceled URLSession execution can be followed by an automatic
+    // same-attempt package retry. Only the successful receipt from this exact
+    // concrete execution may free its tagged slot via this hook.
+    let token = DownloadUrlSessionHook.callbacks(for: task).successfulCapacityToken
+    let slot = state.dartRangeSlots[identity.taskId]
+    let release = token != nil && slot?.claimId == token && slot?.submitted == true
+      && slot?.generation == identity.generation && slot?.parentTaskId == identity.parentTaskId
+    if release { state.dartRangeSlots[identity.taskId] = nil }
+    if release || !ids.isEmpty { saveLocked(state) }
   }
 
   /// URLSession transport failures that are worth retrying without waking
@@ -2250,13 +2604,7 @@ enum DownloadNativeWaitingQueue {
       defer { finishMultipartPromotionPass(parentId, on: session) }
       guard !isAppInForeground() else { return }
 
-      let liveChildIds = Set(tasks.compactMap { task -> String? in
-        guard task.state != .completed,
-              !DownloadUrlSessionHook.callbacks(for: task).hasSettledCompletion,
-              let identity = rangeIdentity(for: task), identity.parentTaskId == parentId
-        else { return nil }
-        return identity.taskId
-      })
+      guard let liveRows = packageRangeCapacityRows() else { return }
 
       let selected: [Waiter]
       lock.lock()
@@ -2268,10 +2616,12 @@ enum DownloadNativeWaitingQueue {
       var plan = state.multipartPlans[index]
       // Count pending and committed claims as slots too. A task may have been
       // created after this getAllTasks snapshot, before Dart's concurrent call.
-      let claimedIds = Set(state.multipartClaims.filter { $0.parentTaskId == parentId }.map { $0.waiter.taskId })
-      let occupiedIds = liveChildIds.union(claimedIds)
-      plan.waiters.removeAll { occupiedIds.contains($0.taskId) }
-      let available = max(min(plan.maxConcurrent, 16) - occupiedIds.count, 0)
+      guard let counts = rangeOccupancy(state, package: liveRows, tasks: tasks) else { lock.unlock(); return }
+      plan.waiters.removeAll { counts[$0.taskId] != nil }
+      let available = rangeRoom(state, counts: counts, parent: parentId,
+        parentLimit: min(plan.maxConcurrent, plan.parentCapacity ?? 16), globalLimit: plan.globalCapacity ?? 16)
+      let limits = rangeLimits(state, parent: parentId,
+        parentLimit: min(plan.maxConcurrent, plan.parentCapacity ?? 16), globalLimit: plan.globalCapacity ?? 16)
       let claimable = plan.waiters.filter {
         isImmutableRangeWaiter($0) && ($0.generation ?? 0) > (state.dartRangeGenerations[$0.taskId] ?? 0)
           && ($0.generation ?? 0) > (state.completedRangeGenerations[$0.taskId] ?? 0)
@@ -2288,7 +2638,8 @@ enum DownloadNativeWaitingQueue {
             parentTaskId: parentId, maxConcurrent: plan.maxConcurrent, waiter: waiter,
             generation: generation, claimId: claimId,
             expiresAtMillis: nowMillis() + Int64(min(max(lease, 1), 15 * 60 * 1000)),
-            launchCommitted: false, launchCommittedAtMillis: nil
+            launchCommitted: false, launchCommittedAtMillis: nil,
+            admissionParentCapacity: limits.width, admissionGlobalCapacity: limits.global
           ))
         }
       }
@@ -3434,6 +3785,7 @@ private enum DownloadUrlSessionHook {
       // The coordinator can retire the compact task row inside the delegate.
       // Resolve before calling it, and keep the result on this exact task only.
       let identity = observation.rangeIdentity(DownloadNativeWaitingQueue.rangeIdentity(for: downloadTask))
+      let capacityToken = firstFinish ? DownloadNativeWaitingQueue.capacityToken(for: downloadTask) : nil
       let receipt = firstFinish ? DownloadNativeWaitingQueue.assemblyReceipt(session: session, task: downloadTask,
         location: location, identity: identity) : nil
       let endReceipt = receipt.map { DownloadNativeAssemblyRuntime.trackReceipt($0.id, taskId: $0.identity.taskId) }
@@ -3448,6 +3800,7 @@ private enum DownloadUrlSessionHook {
         fn(slf, finishDownloadSelector, session, downloadTask, location)
       }
       if firstFinish {
+        if succeeded == true { observation.recordSuccessfulCapacityToken(capacityToken) }
         DownloadNativeWaitingQueue.recordCompletedRange(identity: identity, succeeded: succeeded)
         if let receipt, let endReceipt {
           if succeeded == true { receipt.accepted(then: endReceipt) } else { endReceipt() }

@@ -621,6 +621,12 @@ const Duration kParallelPendingStartLeaseDelay = Duration(seconds: 5);
 
 const Duration kNativeMultipartClaimOfferLease = Duration(minutes: 15);
 
+/// Native admission definitively declined this request before granting ownership
+/// or starting transport. An ambiguous/lost response must not use this signal.
+final class NativeRangeCapacityDeferred implements Exception {
+  const NativeRangeCapacityDeferred();
+}
+
 class NativeParallelBackgroundCandidate {
   const NativeParallelBackgroundCandidate({
     required this.task,
@@ -639,11 +645,15 @@ class NativeParallelBackgroundPlan {
   const NativeParallelBackgroundPlan({
     required this.parentTaskId,
     required this.maxConcurrent,
+    required this.parentCapacity,
+    required this.globalCapacity,
     required this.candidates,
   });
 
   final String parentTaskId;
   final int maxConcurrent;
+  final int parentCapacity;
+  final int globalCapacity;
   final List<NativeParallelBackgroundCandidate> candidates;
 }
 
@@ -671,6 +681,7 @@ class PersistentParallelDownload {
     required this.onPartProgress,
     this.livePartIds,
     this.shouldRecoverFailedStart,
+    this.acceptNativeTaskUpdate,
     this.failureMetadataResolver,
     this.onSourceRefreshNeeded,
     this.verifyPartSource,
@@ -719,6 +730,9 @@ class PersistentParallelDownload {
   final int maxActiveConnections;
   final Future<Set<String>> Function()? livePartIds;
   final bool Function(String childTaskId)? shouldRecoverFailedStart;
+  /// Optional native concrete execution fence. Evaluate inside the owning
+  /// session's FIFO, after any earlier control ACK changed its token.
+  final bool Function(Task task)? acceptNativeTaskUpdate;
   final Future<TaskStatusUpdate> Function(TaskStatusUpdate update)?
   failureMetadataResolver;
   final void Function(String parentTaskId)? onSourceRefreshNeeded;
@@ -782,6 +796,10 @@ class PersistentParallelDownload {
   _nativeClaimOffers = {};
   int _nativeForegroundEpoch = 0;
   bool _nativeOffersBlockedPump = false;
+  final _admissionsInFlight = <String>{};
+  int _nativeCapacityRevision = 0;
+  Timer? _nativeCapacityTimer;
+  int _nativeCapacityRetrySeconds = 1;
   final DownloadConnectionGovernor _connectionGovernor =
       DownloadConnectionGovernor();
   final DownloadTelemetryEstimator _speedTelemetry =
@@ -795,6 +813,24 @@ class PersistentParallelDownload {
     final session = _children[childTaskId];
     return !_disposed && session != null && session.active &&
         !session.pauseRequested && !session.deleted;
+  }
+
+  /// Foreground admission can grow to the adaptive ceiling; background refill
+  /// may only replace already-proven width. Neither can exceed the global cap.
+  ({int parentCapacity, int globalCapacity})? nativeRangeCapacityForPart(
+    String childTaskId,
+  ) {
+    final session = _children[childTaskId];
+    final part = session?.partsByTaskId[childTaskId];
+    if (session == null || part == null || !canStartPart(childTaskId) ||
+        !_admissionsInFlight.contains(childTaskId) ||
+        !_ownsActiveConnection(part) || part.attemptGeneration <= 0) {
+      return null;
+    }
+    return (
+      parentCapacity: session.connectionCeiling.clamp(1, _connectionBudget),
+      globalCapacity: _connectionBudget,
+    );
   }
 
   bool hasLiveConnections(String id) {
@@ -911,7 +947,11 @@ class PersistentParallelDownload {
       plans.add(
         NativeParallelBackgroundPlan(
           parentTaskId: session.task.taskId,
-          maxConcurrent: provenWidth.clamp(1, kDownloadGlobalConnectionBudget),
+          maxConcurrent: provenWidth.clamp(
+            1, session.connectionCeiling.clamp(1, _connectionBudget),
+          ),
+          parentCapacity: session.connectionCeiling.clamp(1, _connectionBudget),
+          globalCapacity: _connectionBudget,
           candidates: candidates,
         ),
       );
@@ -1225,8 +1265,46 @@ class PersistentParallelDownload {
     _schedulePumpAll();
   }
 
-  void _releaseActiveConnection(String taskId) {
-    if (_activeConnectionIds.remove(taskId)) _notifyConnectionChange();
+  void _releaseActiveConnection(String taskId, {bool signalNativeCapacity = true}) {
+    if (!_activeConnectionIds.remove(taskId)) return;
+    _notifyConnectionChange();
+    if (signalNativeCapacity) {
+      _nativeCapacityRevision++;
+      _nativeCapacityRetrySeconds = 1;
+      if (_nativeCapacityTimer != null) {
+        _nativeCapacityTimer!.cancel();
+        _nativeCapacityTimer = null;
+        _schedulePumpAll();
+      }
+    }
+  }
+
+  void _deferNativeCapacity(_ParallelSession session, int claimRevision) {
+    // A terminal callback for a different writer can precede this denial
+    // returning across the bridge. Don't miss that release or manufacture one
+    // from rolling back our own never-owned reservation.
+    session.nativeCapacityBlockedAt = claimRevision;
+    if (claimRevision != _nativeCapacityRevision) {
+      _schedulePumpAll();
+      return;
+    }
+    if (_nativeCapacityTimer != null) return;
+    // A native-only writer can settle without a Dart callback. One coalesced
+    // admission recheck for the entire coordinator, only while Dart runs.
+    // This is neither a background wake request nor a transport retry.
+    _nativeCapacityTimer = Timer(Duration(seconds: _nativeCapacityRetrySeconds), () {
+      _nativeCapacityTimer = null;
+      if (_disposed) return;
+      final wasBlockedAt = _nativeCapacityRevision++;
+      // Even an in-flight manual stop must not retain an expired hold if its
+      // withdrawal fails and the active session is subsequently restored.
+      if (!_sessions.values.any((s) => s.active && !s.pauseRequested &&
+          !s.deleted && s.nativeCapacityBlockedAt == wasBlockedAt)) {
+        return;
+      }
+      _nativeCapacityRetrySeconds = (_nativeCapacityRetrySeconds * 2).clamp(1, 30);
+      _schedulePumpAll();
+    });
   }
 
   void _notifyConnectionChange() {
@@ -1457,6 +1535,8 @@ class PersistentParallelDownload {
       return;
     }
     _disposed = true;
+    _nativeCapacityTimer?.cancel();
+    _nativeCapacityTimer = null;
     _speedTelemetry.clear();
     for (final session in _sessions.values) {
       session.cancelAggregateProgress();
@@ -2080,7 +2160,8 @@ class PersistentParallelDownload {
     var count = 0;
     for (final part in session.parts) {
       if (_ownsActiveConnection(part) &&
-          (!provenForNativeRefill || !part.startControlRecoveryPending)) {
+          (!provenForNativeRefill || (!part.startControlRecoveryPending &&
+              !_admissionsInFlight.contains(part.task.taskId)))) {
         count++;
       }
     }
@@ -2121,14 +2202,15 @@ class PersistentParallelDownload {
 
   void _rollbackPendingStartReservation(
     _ParallelSession session,
-    _DownloadPart part,
-  ) {
+    _DownloadPart part, {
+    bool signalNativeCapacity = true,
+  }) {
     _cancelPendingStartLease(part);
     part.startControlRecoveryPending = false;
     if (session.currentBatchPendingIds.remove(part.task.taskId)) {
       session.currentBatchRemaining++;
     }
-    _releaseActiveConnection(part.task.taskId);
+    _releaseActiveConnection(part.task.taskId, signalNativeCapacity: signalNativeCapacity);
     part.launched = false;
     part.speed = 0;
   }
@@ -2388,6 +2470,7 @@ class PersistentParallelDownload {
         !session.active ||
         session.pauseRequested ||
         session.retryMetadataPreflightDeferred ||
+        session.nativeCapacityBlockedAt == _nativeCapacityRevision ||
         session.deleted) {
       return true;
     }
@@ -2530,8 +2613,18 @@ class PersistentParallelDownload {
         bool started;
         final startForegroundEpoch = _nativeForegroundEpoch;
         final startedInBackground = nativeAssemblyBackgrounded?.call() == true;
+        final claimRevision = _nativeCapacityRevision;
+        _admissionsInFlight.add(part.task.taskId);
         try {
           started = await startPart(part.task, part.progress, part.size);
+        } on NativeRangeCapacityDeferred {
+          // The session FIFO still owns this exact start; it did not consume a
+          // transport attempt. Preserve generation, bytes, and retry history.
+          _rollbackPendingStartReservation(session, part, signalNativeCapacity: false);
+          if (!_disposed && session.active && !session.pauseRequested && !session.deleted) {
+            _deferNativeCapacity(session, claimRevision);
+          }
+          return true;
         } catch (error) {
           // A background control-channel timeout is not proof of failed
           // enqueue or absent native ownership. Keep the exact writer slot
@@ -2572,6 +2665,8 @@ class PersistentParallelDownload {
             if (recovering) await _status(session, TaskStatus.running);
           } catch (_) {}
           return true;
+        } finally {
+          _admissionsInFlight.remove(part.task.taskId);
         }
         if (!started) {
           // A false enqueue result has no native owner. Retry it only when the
@@ -3948,6 +4043,7 @@ class PersistentParallelDownload {
         !session.active ||
         session.pauseRequested ||
         session.retryMetadataPreflightDeferred ||
+        session.nativeCapacityBlockedAt == _nativeCapacityRevision ||
         session.deleted)
       return false;
     if (_occupiedConnectionsForSession(session) >= session.connectionCeiling) {
@@ -4120,7 +4216,9 @@ class PersistentParallelDownload {
               !identical(_sessions[session.task.taskId], session))
             return;
           final part = session.partsByTaskId[update.task.taskId];
-          if (part == null) return;
+          if (part == null || acceptNativeTaskUpdate?.call(update.task) == false) {
+            return;
+          }
           final callbackAttempt = part.attemptFromCallback(update.task.metaData);
           if (callbackAttempt != null &&
               part.attemptGeneration > 0 &&
@@ -4771,6 +4869,7 @@ class PersistentParallelDownload {
           _scheduleSettledRange(session);
         }
         final live = await liveTaskIds();
+        if (foregroundTransition) session.nativeCapacityBlockedAt = null;
         var recovering = false;
         for (final part in session.parts) {
           if (part.complete || part.recoveryTimer != null) {
@@ -7967,6 +8066,8 @@ class _ParallelSession {
   int checkpointSequence = 0;
   String? resourceValidator;
   bool resourceValidatorQualified;
+  // Transient scheduling only, never a transport owner or persisted byte claim.
+  int? nativeCapacityBlockedAt;
   int connectionCeiling = kDownloadPartsMin;
   int lastHealthyConnections = 0;
   bool slowStartComplete = false;
@@ -8067,6 +8168,7 @@ class _ParallelSession {
   }
 
   void resetRamp() {
+    nativeCapacityBlockedAt = null;
     cancelPartRetries();
     activeDiagnosticAnomalies.clear();
     lastDiagnosticAdvanceAt = DateTime.now();

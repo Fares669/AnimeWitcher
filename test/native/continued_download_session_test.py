@@ -40,6 +40,7 @@ final class URLSessionConfiguration {
   static var `default`: URLSessionConfiguration { URLSessionConfiguration() }
 }
 public class URLSessionTask {
+  enum State { case running, completed, canceling }; var state: State = .running
   var taskDescription: String?
   let taskIdentifier = 1
   let session: URLSession?
@@ -54,6 +55,7 @@ final class URLSession {
     self.configuration = configuration
     self.delegateQueue = delegateQueue ?? OperationQueue()
   }
+  func getAllTasks(completionHandler: @escaping ([URLSessionTask])->Void) { completionHandler(tasks) }
   var allTasks: [URLSessionTask] { get async { tasks } }
   func downloadTask(with request: String) -> URLSessionTask { URLSessionTask(session: self) }
   func downloadTask(withResumeData data: Data) -> URLSessionTask { URLSessionTask(session: self) }
@@ -75,6 +77,7 @@ struct TestResolvedTask {
 enum TaskDescriptionCodec {
   enum Description {
     case v2(String, Int64, Bool)
+    case legacySentinel(String)
     case legacyTask(PageTask, String?)
   }
   static func parse(_ description: String?) -> Description? {
@@ -95,6 +98,8 @@ enum TaskDescriptionCodec {
 func jsonStringFor(task: PageTask) -> String? { task.taskId }
 final class TaskStore {
   static let shared = TaskStore()
+  var rows: [String]? = []
+  func animeWitcherCapacityRows() -> [(String,Int64,String,Bool)]? { rows?.map { ($0,1,"{}",false) } }
   var availableAndNoTask = true
   func animeWitcherHasNoTask(taskId: String) -> Bool { availableAndNoTask }
 }
@@ -161,6 +166,27 @@ CHECKS = r'''
     precondition(!AnimeWitcherDownloadSessions.canDispatchUnownedLegacyTask(
       description: "legacy", expectedTaskId: "episode"))
 
+    let actual = URLSessionTask(), otherExecution = URLSessionTask()
+    let tag = #"{"parentTaskId":"aw_v2_x","attemptGeneration":2,"awCapacityClaimId":"original"}"#
+    AnimeWitcherDownloadSessions.bindCapacity(actual,id:"aw_v2_x.part.1",metadata:tag,generation:7)
+    precondition(AnimeWitcherDownloadSessions.capacityBinding(actual)?.token == "original" &&
+      AnimeWitcherDownloadSessions.capacityBinding(actual)?.generation == 7 &&
+      AnimeWitcherDownloadSessions.capacityBinding(otherExecution) == nil)
+    let candidate: Set<String> = ["episode", "Q", "absent"]
+    var proof: Set<String>?
+    backgroundTask.taskDescription = "stale"; backgroundTask.state = .canceling
+    TaskStore.shared.rows = ["Q"]
+    AnimeWitcherDownloadSessions.checkedInactiveCapacityIds(candidate) { proof = $0 }
+    precondition(proof == ["absent"], "canceling compact daemon and pending database row are not absent")
+    TaskStore.shared.rows = nil
+    AnimeWitcherDownloadSessions.checkedInactiveCapacityIds(candidate) { proof = $0 }
+    precondition(proof == nil, "failed DB read is not proof of absence")
+    TaskStore.shared.rows = []; backgroundTask.taskDescription = "unreadable"
+    AnimeWitcherDownloadSessions.checkedInactiveCapacityIds(candidate) { proof = $0 }
+    precondition(proof == nil, "unresolved live daemon task denies release")
+    backgroundTask.state = .completed
+    AnimeWitcherDownloadSessions.checkedInactiveCapacityIds(candidate) { proof = $0 }
+    precondition(proof == candidate, "no retriable DB row nor daemon execution")
     let uploadTask = URLSessionUploadTask(session: background)
     let uploadKey = AnimeWitcherSessionTaskKey(session: background, taskIdentifier: uploadTask.taskIdentifier)
     let directKey = AnimeWitcherSessionTaskKey(session: direct, taskIdentifier: directTask.taskIdentifier)
@@ -201,6 +227,51 @@ with tempfile.TemporaryDirectory(prefix='continued-download-session-') as direct
         before = {p.name: p.read_bytes() for p in (temp / relative).glob('*.swift')}
         subprocess.run(['ruby', '-e', invocation, str(temp)], check=True)
         assert before == {p.name: p.read_bytes() for p in (temp / relative).glob('*.swift')}, 'patch must be idempotent'
+    # Use a real SQLite database and the exact installed Swift DB method. A read
+    # of nil/closed/damaged storage is a failure, not an empty active inventory.
+    db_method = (temp / relative / 'TaskStore.swift').read_text()
+    db_method = db_method[db_method.index('    func animeWitcherCapacityRows('):]
+    db_method = db_method[:db_method.index('\n    }') + 6]
+    sql = temp / 'sqlmod'; sql.mkdir()
+    (sql / 'shim.h').write_text('#include <sqlite3.h>\n')
+    (sql / 'module.modulemap').write_text('module AWCapacitySQLite [system] { header "shim.h" link "sqlite3" export * }\n')
+    dbswift = temp / 'db.swift'
+    dbswift.write_text('''import Foundation
+import AWCapacitySQLite
+private let taskStoreSqliteTransient = unsafeBitCast(-1,to:sqlite3_destructor_type.self)
+enum TaskState:String { case running; case paused; case failedResumable = "failed_resumable" }
+final class NativeStore {
+  var db: OpaquePointer?
+  func withDatabase<T>(_ body:(OpaquePointer?)->T)->T { body(db) }
+}
+final class TaskStore {
+  let nativeStore = NativeStore()
+''' + db_method + '''
+}
+let store = TaskStore()
+precondition(store.animeWitcherCapacityRows() == nil)
+precondition(sqlite3_open(":memory:",&store.nativeStore.db) == SQLITE_OK)
+let db = store.nativeStore.db!
+precondition(store.animeWitcherCapacityRows() == nil)
+func exec(_ sql:String){ precondition(sqlite3_exec(db,sql,nil,nil,nil) == SQLITE_OK) }
+exec("CREATE TABLE tasks(task_id TEXT NOT NULL, task_group TEXT NOT NULL, state TEXT NOT NULL, generation INTEGER NOT NULL, task_json TEXT NOT NULL)")
+precondition(store.animeWitcherCapacityRows()?.isEmpty == true)
+for (i, state) in ["dependent","scheduled","queued","running","retrying","paused","failed_resumable","unknown"].enumerated() {
+  exec("INSERT INTO tasks VALUES('id-\\(i)','animewitcher_parts','\\(state)',9,'{}')")
+}
+exec("INSERT INTO tasks VALUES('other','other_group','running',3,'{}')")
+precondition(Set(store.animeWitcherCapacityRows()!.map { $0.0 }) == Set(["id-0","id-1","id-2","id-3","id-4","id-7"]))
+exec("DROP TABLE tasks"); precondition(store.animeWitcherCapacityRows() == nil)
+precondition(sqlite3_close(db) == SQLITE_OK)
+print("PASS: actual SQLite holding/retry/unknown rows retained; missing DB/table fails closed")
+''')
+    sqlflags = []
+    if os.environ.get('AW_SQLITE_INCLUDE'):
+        sqlflags += ['-Xcc', '-I' + os.environ['AW_SQLITE_INCLUDE']]
+    if os.environ.get('AW_SQLITE_LIB'):
+        sqlflags += ['-L', os.environ['AW_SQLITE_LIB']]
+    subprocess.run(['swiftc', '-I', str(sql), *sqlflags, str(dbswift), '-o', str(temp / 'dbcheck')],check=True)
+    subprocess.run([str(temp / 'dbcheck')],check=True)
     if patch.exists():
         # The real plugin exports a Task struct. A broad import would shadow
         # Swift's concurrency Task in the manager's actor-hop closures.

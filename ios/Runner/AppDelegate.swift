@@ -292,11 +292,25 @@ import class background_downloader.BDPlugin
         }, result: result)
         return
       }
-      if call.method == "claimRangeForDart" {
+      if call.method == "claimRangeForDartCapacity" || call.method == "markDartRangeSubmitted" {
         let arguments = call.arguments as? [String: Any] ?? [:]
+        let claim = call.method == "claimRangeForDartCapacity"
         DownloadNativeWaitingQueue.respondToDart({
-          DownloadNativeWaitingQueue.claimRangeForDart(from: arguments)
+          if claim { return DownloadNativeWaitingQueue.claimRangeForDartCapacity(from: arguments) }
+          return DownloadNativeWaitingQueue.markDartRangeSubmitted(from: arguments)
         }, result: result)
+        return
+      }
+      if call.method == "releaseDartRangeCapacity" || call.method == "reconcileDartRangeCapacity" {
+        let arguments = call.arguments as? [String: Any] ?? [:]
+        DownloadNativeWaitingQueue.resolveDartRangeCapacity(from: arguments,
+          reconcile: call.method == "reconcileDartRangeCapacity", result: result)
+        return
+      }
+      if call.method == "claimRangeForDart" {
+        // The obsolete Bool conflates a capacity refusal with ownership.
+        // Never acknowledge or admit an unreserved writer on this binary.
+        result(FlutterError(code: "range_capacity_required", message: "Use the typed range capacity bridge.", details: nil))
         return
       }
       if call.method == "persistNativeQueue" || call.method == "persistWaitingQueue" {

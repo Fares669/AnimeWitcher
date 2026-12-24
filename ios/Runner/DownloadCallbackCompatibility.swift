@@ -44,6 +44,15 @@ final class DownloadExecutionCallbacks {
   private var completed = false
   private var completionSettled = false
   private var resolvedRangeIdentity: DownloadRangeIdentity?
+  private var capacityToken: String?
+  func recordSuccessfulCapacityToken(_ token: String?) {
+    lock.lock(); defer { lock.unlock() }
+    if !retired && finished && !completed { capacityToken = token }
+  }
+  var successfulCapacityToken: String? {
+    lock.lock(); defer { lock.unlock() }
+    return !retired && completionSettled ? capacityToken : nil
+  }
 
   /// The compact plugin record may be retired between the finish and complete
   /// callbacks. Reuse an identity only on this concrete URLSessionTask.

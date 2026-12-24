@@ -804,6 +804,8 @@ final class IosDownloadContinuedProcessingObserverV2
   String _singleNativePlanSignature(Map<String, Object> plan) {
     final parentId = plan['parentTaskId']?.toString() ?? '';
     final maxConcurrent = plan['maxConcurrent']?.toString() ?? '';
+    final parentCapacity = plan['parentCapacity']?.toString() ?? '';
+    final globalCapacity = plan['globalCapacity']?.toString() ?? '';
     String? firstChild;
     List<String>? children;
     final rawWaiters = plan['waiters'];
@@ -823,7 +825,7 @@ final class IosDownloadContinuedProcessingObserverV2
     }
     children?.sort();
     final childSignature = children?.join(',') ?? firstChild ?? '';
-    return '$parentId:w$maxConcurrent:$childSignature';
+    return '$parentId:w$maxConcurrent:p$parentCapacity:g$globalCapacity:$childSignature';
   }
 
   bool _isPackageOwnedActive(_ContinuedEntryV2 entry) {

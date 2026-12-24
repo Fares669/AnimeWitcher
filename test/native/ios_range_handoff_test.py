@@ -38,11 +38,14 @@ def function(name):
 
 
 TYPES = "\n".join(declaration("  struct " + name + ":") for name in (
-    "Waiter", "MultipartPlan", "MultipartClaim", "RunningSample", "State"))
+    "Waiter", "MultipartPlan", "MultipartClaim", "DartRangeSlot", "RunningSample", "State"))
 FUNCTIONS = "\n".join(function(name) for name in (
     "installUrlSessionHook", "persist", "nowMillis", "nowMicros", "rangeParentId", "rangeIdentity", "isImmutableRangeWaiter",
     "parentMayRefillLocked", "requeueExpiredMultipartClaimsLocked",
     "releaseMultipartClaim", "canDispatchLegacyTask", "commitMultipartClaimBeforeResume",
+    "capacityIdentity", "isCapacityId", "capacityObservation", "rawCapacityTaskId",
+    "rangeOccupancy", "rangeLimits", "rangeRoom", "provenNativeCapacityOwner", "claimRangeForDartCapacity", "markDartRangeSubmitted", "capacityReleaseCandidates",
+    "finishCapacityRelease", "absentSettledTokens", "orphanNativeCapacityClaims", "resolveDartRangeCapacity",
     "claimRangeForDart", "withdrawRangeParent", "settleMultipartClaim", "recordCompletedRange",
     "retainingPendingRangeCompletions", "rememberDownloadSession",
     "promoteMultipartIfPossible", "promoteMultipartPlan",
@@ -81,6 +84,7 @@ final class URLSession: @unchecked Sendable {
     let query = queries.removeFirst(); query(snapshot ?? tasks)
   }
 }
+struct FlutterError { var code:String; var message:String; var details:Any? }
 struct FakeCall {
   let method: String
   let arguments: Any?
@@ -107,6 +111,12 @@ for method in set(re.findall(r"DownloadNativeDiagnosticLog\.(\w+)\(", FUNCTIONS)
 
 STATE = r'''
   private static let lock = NSLock()
+  private static let rangeCapacityProcessId = "this-process"
+  private typealias CapacityRow = (id:String,parent:String?,attempt:Int?,token:String?,generation:Int64,running:Bool)
+  private static var packageRows: [CapacityRow]? = []
+  private static var bindings: [ObjectIdentifier:CapacityRow] = [:]
+  private static func boundCapacityRow(_ task:URLSessionTask) -> CapacityRow? { bindings[ObjectIdentifier(task)] }
+  private static func packageRangeCapacityRows() -> [CapacityRow]? { packageRows }
   private static var stateReadFailed = false
   private static var pendingRangeCompletions: [String: Int] = [:]
   static var saveSucceeds = true
@@ -170,10 +180,10 @@ CHECKS = r'''
   }
   static func claim(_ waiter: Waiter, committed: Bool = false, committedAt: Int64? = nil, expires: Int64? = nil) -> MultipartClaim {
     MultipartClaim(parentTaskId: parent, maxConcurrent: 2, waiter: waiter, generation: waiter.generation!, claimId: waiter.claimId!,
-      expiresAtMillis: expires ?? (nowMillis() + 30000), launchCommitted: committed, launchCommittedAtMillis: committedAt)
+      expiresAtMillis: expires ?? (nowMillis() + 30000), launchCommitted: committed, launchCommittedAtMillis: committedAt, admissionParentCapacity: 2, admissionGlobalCapacity: 16)
   }
   static func reset(_ waiters: [Waiter], claims: [MultipartClaim] = [], width: Int = 2) {
-    foreground = false
+    foreground = false; packageRows = []; bindings = [:]
     DownloadNativeRetryMetadata.removeParent(parent)
     pendingRangeCompletions = [:]; saveSucceeds = true
     nativeMultipartTasksByClaimId = [:]
@@ -190,6 +200,286 @@ CHECKS = r'''
   static func snapshot(plans: [[String: Any]], paused: Bool = false) -> [String: Any] {
     ["snapshotVersion": stored.snapshotVersion + 1, "snapshotCreatedAtMicros": nowMicros(), "maxConcurrent": 2,
       "transferringTaskIds": paused ? [] : [parent], "pausedTaskIds": paused ? [parent] : [], "multipartPlans": plans]
+  }
+  static func runCapacityChecks() {
+    installUrlSessionHook()
+    let first = waiter(0), second = waiter(1), third = waiter(2)
+    let pid = parent
+    func args(_ w: Waiter, _ token: String, wcap: Int = 2, gcap: Int = 16, live: [String] = []) -> [String: Any] {
+      ["taskId": w.taskId, "parentTaskId": rangeParentId(fromChildId: w.taskId)!, "attemptGeneration": w.generation!,
+       "parentCapacity": wcap, "globalCapacity": gcap, "observedAtMillis": nowMillis(), "nativeOwnerAbsent": true,
+       "liveRangeTaskIds": live, "claimId": token]
+    }
+    func wire(_ w: Waiter, _ session: URLSession, _ token: String) {
+      let t = session.downloadTask(with: URLRequest(url: URL(string: w.url)!))
+      var obj = try! JSONSerialization.jsonObject(with: Data(w.taskJson.utf8)) as! [String: Any]
+      var meta = try! JSONSerialization.jsonObject(with: Data((obj["metaData"] as! String).utf8)) as! [String: Any]
+      meta["awCapacityClaimId"] = token
+      obj["metaData"] = String(data: try! JSONSerialization.data(withJSONObject: meta),encoding:.utf8)!
+      t.taskDescription = String(data:try! JSONSerialization.data(withJSONObject:obj), encoding:.utf8)!
+      t.resume()
+    }
+    reset([first, second, third])
+    let dartFirst = URLSession(), a = args(first, "A")
+    promoteMultipartIfPossible(on: dartFirst)
+    precondition(claimRangeForDartCapacity(from: a) == "granted" && claimRangeForDartCapacity(from: a) == "granted")
+    precondition(markDartRangeSubmitted(from: a) && !markDartRangeSubmitted(from: a))
+    dartFirst.answer([]); wire(first, dartFirst, "A")
+    precondition(dartFirst.tasks.count == 2 && stored.multipartClaims.count == 1, "Dart first + stale inventory overbooked")
+    precondition(claimRangeForDartCapacity(from: a) == "capacityDeferred")
+    let nativeTask = dartFirst.tasks[0], dartTask = dartFirst.tasks[1]
+    let identity = rangeIdentity(for: dartTask)!
+    let stale = URLSessionTask(); stale.taskDescription = dartTask.taskDescription
+    let staleObs = DownloadUrlSessionHook.callbacks(for: stale); _ = staleObs.beginFinish()
+    staleObs.recordSuccessfulCapacityToken("old"); _ = staleObs.beginComplete(); staleObs.markCompletionSettled()
+    settleMultipartClaim(task: stale, identity: identity)
+    precondition(stored.dartRangeSlots[first.taskId]?.claimId == "A", "stale same-gen concrete callback stole slot")
+    let observations = DownloadUrlSessionHook.callbacks(for: dartTask)
+    _ = observations.beginFinish(); observations.recordSuccessfulCapacityToken("A")
+    settleMultipartClaim(task: dartTask, identity: identity)
+    precondition(stored.dartRangeSlots[first.taskId] != nil, "finish alone is not settlement")
+    _ = observations.beginComplete(); observations.markCompletionSettled(); settleMultipartClaim(task: dartTask, identity: identity)
+    precondition(stored.dartRangeSlots.isEmpty && nativeTask.state == .running && stored.multipartClaims.count == 1)
+    print("PASS capacity: Dart grant first, late native enumeration: 2/2, exact terminal token only")
+
+    reset([first, second, third])
+    let nativeFirst = URLSession(), oldView = args(third, "C")
+    promoteMultipartIfPossible(on: nativeFirst); nativeFirst.answer([])
+    precondition(nativeFirst.tasks.count == 2)
+    precondition(claimRangeForDartCapacity(from: args(first, "A")) == "nativeOwned")
+    precondition(claimRangeForDartCapacity(from: oldView) == "capacityDeferred")
+    precondition(stored.dartRangeSlots.isEmpty && nativeFirst.tasks.count == 2)
+    precondition(claimRangeForDartCapacity(from: args(waiter(0, generation: 2), "new")) == "capacityDeferred",
+      "older writer is not proof that exact new generation is owned")
+    nativeFirst.tasks[0].state = .canceling
+    precondition(claimRangeForDartCapacity(from: args(first, "A")) == "capacityDeferred")
+    print("PASS capacity: native first, late Dart observation: 2/2; no false nativeOwned")
+
+    // The gateway may know an ID is present but not the exact attempt or
+    // execution owner. Presence-only calls must never transfer permission.
+    func observedOwner(_ w: Waiter, _ token: String) -> [String: Any] {
+      var query = args(w, token, live:[w.taskId])
+      query["nativeOwnerAbsent"] = false
+      return query
+    }
+    func stateBytes() -> Data {
+      let e = JSONEncoder(); e.outputFormatting = .sortedKeys
+      return try! e.encode(stored)
+    }
+    reset([first,second,third])
+    let observing = URLSession()
+    promoteMultipartIfPossible(on: observing); observing.answer([])
+    let beforeObservation = stateBytes()
+    precondition(claimRangeForDartCapacity(from:observedOwner(first,"observer")) == "nativeOwned",
+      "live ID must be adopted only with its exact generation/committed concrete owner")
+    precondition(claimRangeForDartCapacity(from:observedOwner(waiter(0,generation:2),"new-attempt")) != "nativeOwned")
+    precondition(claimRangeForDartCapacity(from:args(first,"contradiction",live:[first.taskId])) == "unavailable")
+    var missingID = observedOwner(first,"missing-id"); missingID["liveRangeTaskIds"] = [String]()
+    precondition(claimRangeForDartCapacity(from:missingID) == "unavailable")
+    precondition(stateBytes() == beforeObservation)
+    packageRows = [(first.taskId,parent,1,"other-owner",1,true)]
+    precondition(claimRangeForDartCapacity(from:observedOwner(first,"conflicting-owner")) == "capacityDeferred")
+    precondition(claimRangeForDartCapacity(from:args(first,"stale-absence")) == "capacityDeferred")
+    precondition(stateBytes() == beforeObservation)
+    packageRows = []
+    var extra = claim(first); extra.claimId = "competing-native"
+    stored.multipartClaims.append(extra)
+    let duplicateOwnerState = stateBytes()
+    precondition(claimRangeForDartCapacity(from:args(first,"two-claims")) == "capacityDeferred")
+    precondition(claimRangeForDartCapacity(from:observedOwner(first,"two-claims")) == "capacityDeferred")
+    precondition(stateBytes() == duplicateOwnerState)
+    stored.multipartClaims.removeLast()
+    observing.tasks[0].state = .canceling
+    precondition(claimRangeForDartCapacity(from:observedOwner(first,"canceling")) != "nativeOwned")
+    reset([first,second],claims:[claim(first)])
+    let beforeProvisional = stateBytes()
+    precondition(claimRangeForDartCapacity(from:observedOwner(first,"not-committed")) != "nativeOwned")
+    precondition(stateBytes() == beforeProvisional, "presence-only query must not revoke provisional native plan")
+    reset([first,second])
+    precondition(claimRangeForDartCapacity(from:args(first,"D")) == "granted")
+    let beforeDart = stateBytes()
+    precondition(claimRangeForDartCapacity(from:observedOwner(first,"D")) != "granted",
+      "presence-only query cannot repeat an old exact-token reservation")
+    precondition(claimRangeForDartCapacity(from:observedOwner(first,"D")) != "nativeOwned")
+    precondition(claimRangeForDartCapacity(from:args(first,"D",live:[first.taskId])) == "unavailable")
+    precondition(stateBytes() == beforeDart)
+    reset([first,second])
+    packageRows = [(first.taskId,parent,1,"package-only",1,true)]
+    let beforePackage = stateBytes()
+    precondition(claimRangeForDartCapacity(from:observedOwner(first,"package-only")) == "capacityDeferred")
+    precondition(stateBytes() == beforePackage, "unbound package ID is not proof of exact raw native owner")
+    print("PASS capacity: read-only exact owner observation; contradictory request rejected without mutation")
+
+    reset([first, second, third])
+    let empty: [String] = []
+    let low = args(first, "A", gcap: 1)
+    precondition(claimRangeForDartCapacity(from: low) == "granted")
+    var other = args(second,"B"); other["parentTaskId"] = "aw_v2_other"; other["taskId"] = "aw_v2_other.part.1"
+    precondition(claimRangeForDartCapacity(from: other) == "capacityDeferred")
+    let limitSession = URLSession()
+    promoteMultipartIfPossible(on: limitSession); limitSession.answer([])
+    precondition(limitSession.tasks.isEmpty)
+    _ = persist(from:snapshot(plans:plans([first,second,third])))
+    precondition(stored.dartRangeSlots.count == 1)
+    let staleCandidate = stored.dartRangeSlots[first.taskId]!
+    precondition(withdrawRangeParent(from:["parentTaskId":pid]))
+    precondition(!markDartRangeSubmitted(from:low) && stored.dartRangeSlots.isEmpty)
+    precondition(claimRangeForDartCapacity(from:low) == "unavailable")
+    reset([first, second])
+    precondition(claimRangeForDartCapacity(from:args(first, "B")) == "granted")
+    precondition(finishCapacityRelease([staleCandidate], native: [], inactive: [first.taskId])?.isEmpty == true)
+    precondition(stored.dartRangeSlots[first.taskId]?.claimId == "B")
+    precondition(markDartRangeSubmitted(from:args(first,"B")))
+    _ = withdrawRangeParent(from:["parentTaskId":pid])
+    precondition(stored.dartRangeSlots[first.taskId]?.submitted == true, "manual cancellation cannot erase possibly active writer")
+    let saved = try! JSONEncoder().encode(stored)
+    stored = try! JSONDecoder().decode(State.self, from:saved)
+    let census: [String:Any] = ["protectedClaimIds":["B"], "liveRangeTaskIds":empty, "observedAtMillis":nowMillis()]
+    precondition(capacityReleaseCandidates(census,reconcile:true)?.isEmpty == true)
+    var after = census; after["protectedClaimIds"] = empty
+    precondition(capacityReleaseCandidates(after,reconcile:true)?.isEmpty == true, "another gateway cannot release unknown in-progress mark")
+    after["settledClaimIds"] = ["B"]
+    var overlap = after
+    overlap["protectedClaimIds"] = ["B", "unbound"]; overlap["settledClaimIds"] = ["B","unbound","already-gone"]
+    precondition(capacityReleaseCandidates(overlap,reconcile:true)?.isEmpty == true)
+    precondition(absentSettledTokens(overlap) == ["already-gone"])
+    let candidates = capacityReleaseCandidates(after,reconcile:true)!
+    precondition(candidates.count == 1 && finishCapacityRelease(candidates,native: [],inactive: [])?.isEmpty == true)
+    precondition(stored.dartRangeSlots[first.taskId] != nil)
+    precondition(finishCapacityRelease(candidates,native: [],inactive:[first.taskId]) == ["B"])
+    var repeatRelease = args(first,"B"); repeatRelease["reason"] = "settled"
+    precondition(capacityReleaseCandidates(repeatRelease,reconcile:false)?.isEmpty == true)
+    print("PASS capacity: global budget/cold storage/lost ACK/pause/late callback/idempotent release")
+    reset([first,second])
+    precondition(claimRangeForDartCapacity(from:args(first,"cold-reservation")) == "granted")
+    stored.dartRangeSlots[first.taskId]!.processId = "previous-process"
+    precondition(!markDartRangeSubmitted(from:args(first,"cold-reservation")))
+    var cold = after; cold["observedAtMillis"] = nowMillis()
+    let expiredProcess = capacityReleaseCandidates(cold,reconcile:true)!
+    let oldNative = claim(second,committed:true,committedAt:nowMillis()-20)
+    stored.multipartClaims = [oldNative]
+    let oldConcrete = URLSessionTask(); oldConcrete.taskDescription = second.taskDescription
+    settleMultipartClaim(task:oldConcrete,identity:rangeIdentity(for:second)!)
+    precondition(stored.multipartClaims == [oldNative], "unknown cold callback cannot release same-generation native owner")
+    let orphans = orphanNativeCapacityClaims(cold)!
+    precondition(orphans == [oldNative])
+    precondition(finishCapacityRelease(expiredProcess,native:orphans,inactive:[first.taskId]) == ["cold-reservation"])
+    precondition(stored.multipartClaims == [oldNative], "unknown old native retained until independent DB+daemon absence")
+    precondition(finishCapacityRelease([],native:orphans,inactive:[second.taskId])?.isEmpty == true && stored.multipartClaims.isEmpty)
+    reset([])
+    precondition(claimRangeForDartCapacity(from:args(first,"race")) == "granted")
+    cold["observedAtMillis"] = nowMillis()
+    let beforeMark = capacityReleaseCandidates(cold,reconcile:true)!
+    precondition(beforeMark.count == 1 && markDartRangeSubmitted(from:args(first,"race")))
+    precondition(finishCapacityRelease(beforeMark,native:[],inactive:[first.taskId])?.isEmpty == true)
+    precondition(stored.dartRangeSlots[first.taskId]?.submitted == true, "asynchronous old census cannot undo a newer submit")
+    print("PASS capacity: cold unsubmitted fence, unknown native same-generation callback, mark versus census")
+
+    reset([])
+    precondition(claimRangeForDartCapacity(from:args(first, "A", wcap:1, live:[second.taskId])) == "capacityDeferred")
+    var bad = args(first,"A"); bad["attemptGeneration"] = true
+    precondition(claimRangeForDartCapacity(from:bad) == "unavailable")
+    bad = args(first,"A"); bad["liveRangeTaskIds"] = ["not a range"]
+    precondition(claimRangeForDartCapacity(from:bad) == "unavailable")
+    packageRows = nil
+    precondition(claimRangeForDartCapacity(from:args(first,"A")) == "unavailable" && stored.dartRangeSlots.isEmpty)
+    packageRows = [(second.taskId,nil,nil,nil,1,false)]
+    precondition(claimRangeForDartCapacity(from:args(first,"A",wcap:1)) == "capacityDeferred")
+    packageRows = []; saveSucceeds = false
+    precondition(claimRangeForDartCapacity(from:args(first,"A")) == "unavailable" && stored.dartRangeSlots.isEmpty)
+    print("PASS capacity: external inventory, invalid scope and failed durable writes")
+    reset([])
+    precondition(claimRangeForDartCapacity(from:args(first,"active")) == "granted")
+    let logical = first.taskId
+    let anonymous = URLSessionTask(); anonymous.taskDescription = first.taskDescription; anonymous.state = .canceling
+    precondition(rangeOccupancy(stored,package:[],tasks:[anonymous])?[logical] == 2, "pending != legacy concrete")
+    precondition(markDartRangeSubmitted(from:args(first,"active")))
+    var row:CapacityRow = (logical,parent,1,"active",Int64(1),true)
+    let real = URLSessionTask(); real.taskDescription = first.taskDescription; real.state = .running
+    bindings[ObjectIdentifier(real)] = row
+    precondition(rangeOccupancy(stored,package:[row],tasks:[real])?[logical] == 1, "one strict owner across three views")
+    precondition(rangeOccupancy(stored,package:[row],tasks:[real,anonymous])?[logical] == 2)
+    let duplicate = URLSessionTask(); duplicate.taskDescription = first.taskDescription
+    bindings[ObjectIdentifier(duplicate)] = row
+    precondition(rangeOccupancy(stored,package:[row],tasks:[real,duplicate])?[logical] == 2)
+    row.generation = 2
+    precondition(rangeOccupancy(stored,package:[row],tasks:[real])?[logical] == 2, "old compact execution != new package gen")
+    row.generation = 1; row.token = "older"
+    precondition(rangeOccupancy(stored,package:[row],tasks:[real])?[logical] == 2, "foreign ledger token")
+    row.token = "active"; row.attempt = 2
+    precondition(rangeOccupancy(stored,package:[row],tasks:[real])?[logical] == 2, "foreign attempt")
+    row.attempt = 1; row.running = false
+    precondition(rangeOccupancy(stored,package:[row],tasks:[real])?[logical] == 2, "queued replacement not live writer")
+    print("PASS capacity: exact reservation/DB/daemon dedup; ambiguous/duplicate/stale executions counted separately")
+
+    reset([second],claims:[claim(first)])
+    stored.multipartPlans[0].parentCapacity = 1
+    packageRows = [(second.taskId,nil,nil,nil,1,true)]
+    let staleCapacity = URLSession()
+    startMultipartChild(first,on:staleCapacity)
+    precondition(staleCapacity.tasks.isEmpty, "raw native commit must not recount partial occupancy after a narrower policy")
+    precondition(stored.multipartClaims.isEmpty && stored.multipartPlans[0].waiters.contains(first))
+    packageRows = []
+    promoteMultipartIfPossible(on:staleCapacity); staleCapacity.answer([])
+    precondition(staleCapacity.tasks.count == 1, "fresh census under narrower policy can refill")
+    reset([first,second])
+    precondition(claimRangeForDartCapacity(from:args(first,"one")) == "granted")
+    precondition(claimRangeForDartCapacity(from:args(second,"two")) == "granted")
+    stored.multipartPlans[0].parentCapacity = 1
+    precondition(!markDartRangeSubmitted(from:args(second,"two")), "a lowered cap cannot submit another unstarted range")
+    var release = args(second,"two"); release["reason"] = "neverSubmitted"
+    let lower = capacityReleaseCandidates(release,reconcile:false)!
+    precondition(finishCapacityRelease(lower,native:[],inactive:[second.taskId]) == ["two"])
+    // After the policy shrinks, the queue may also contain an unfamiliar
+    // package execution which the mark path cannot recount from local slots.
+    // Even when one provisional grant remains, demand a fresh census.
+    packageRows = [(second.taskId,nil,nil,nil,1,true)]
+    precondition(!markDartRangeSubmitted(from:args(first,"one")), "narrower limits must re-claim using complete current inventory")
+    var firstRelease = args(first,"one"); firstRelease["reason"] = "neverSubmitted"
+    precondition(finishCapacityRelease(capacityReleaseCandidates(firstRelease,reconcile:false)!,native:[],inactive:[first.taskId]) == ["one"])
+    precondition(claimRangeForDartCapacity(from:args(first,"retry",wcap:1)) == "capacityDeferred")
+    packageRows = []
+    precondition(claimRangeForDartCapacity(from:args(first,"retry",wcap:1)) == "granted")
+    precondition(markDartRangeSubmitted(from:args(first,"retry",wcap:1)))
+    reset([first,second],claims:[claim(first),claim(second)])
+    stored.multipartPlans[0].parentCapacity = 1
+    let reduced = URLSession()
+    startMultipartChild(first,on:reduced); startMultipartChild(second,on:reduced)
+    precondition(reduced.tasks.isEmpty)
+    promoteMultipartIfPossible(on:reduced); reduced.answer([])
+    precondition(reduced.tasks.count == 1)
+    reset([second],claims:[claim(first)])
+    stored.multipartClaims[0].admissionParentCapacity = nil
+    stored.multipartClaims[0].admissionGlobalCapacity = nil
+    stored = try! JSONDecoder().decode(State.self, from:JSONEncoder().encode(stored))
+    let upgraded = URLSession()
+    startMultipartChild(first,on:upgraded)
+    precondition(upgraded.tasks.isEmpty && stored.multipartClaims.isEmpty)
+    promoteMultipartIfPossible(on:upgraded); upgraded.answer([])
+    precondition(upgraded.tasks.count == 2, "legacy pending claim only launches after a fresh checked census")
+    print("PASS capacity: narrower policy before submit affects both funnels, no healthy writer canceled")
+
+    reset([first,second])
+    stored.multipartPlans[0].parentCapacity = 1
+    stored.multipartPlans[0].globalCapacity = 4
+    precondition(claimRangeForDartCapacity(from:args(first,"effective-policy")) == "granted")
+    precondition(stored.dartRangeSlots[first.taskId]?.parentCapacity == 1)
+    precondition(stored.dartRangeSlots[first.taskId]?.globalCapacity == 4)
+    precondition(markDartRangeSubmitted(from:args(first,"effective-policy")),
+      "already-lower unchanged effective policy is not a new shrink")
+    reset([second],claims:[claim(first)])
+    var otherPlan = MultipartPlan(parentTaskId:"aw_v2_other",maxConcurrent:2,waiters:[])
+    otherPlan.globalCapacity = 1
+    stored.multipartPlans.append(otherPlan)
+    packageRows = [("aw_v2_other.part.1",nil,nil,nil,1,true)]
+    let globalShrink = URLSession()
+    startMultipartChild(first,on:globalShrink)
+    precondition(globalShrink.tasks.isEmpty && stored.multipartClaims.isEmpty)
+    reset([first,second])
+    precondition(claimRangeForDartCapacity(from:args(first,"global-shrink")) == "granted")
+    stored.multipartPlans.append(otherPlan)
+    precondition(!markDartRangeSubmitted(from:args(first,"global-shrink")))
+    print("PASS capacity: effective policy at grant and later cross-parent global shrink")
   }
   static func runChecks() {
     installUrlSessionHook()
@@ -510,8 +800,8 @@ CHECKS = r'''
     saveSucceeds = false
     var replies: [Any?] = []
     let methods: [(String, [String: Any])] = [
-      ("claimRangeForDart", ["taskId": first.taskId, "parentTaskId": parent,
-          "attemptGeneration": first.generation!]),
+      ("claimRangeForDartCapacity", ["taskId": first.taskId, "parentTaskId": parent,
+          "attemptGeneration": first.generation!, "parentCapacity": 2, "globalCapacity": 16, "claimId": "delegated", "nativeOwnerAbsent": true, "observedAtMillis": nowMillis(), "liveRangeTaskIds": [String]()]),
       ("withdrawRangeParent", ["parentTaskId": parent]),
       ("persistWaitingQueue", stale),
     ]
@@ -526,7 +816,7 @@ CHECKS = r'''
       precondition(Date() < deadline)
       RunLoop.current.run(until: Date().addingTimeInterval(0.005))
     }
-    precondition(replies[0] as? Bool == false && replies[1] as? Bool == false)
+    precondition(replies[0] as? String == "unavailable" && replies[1] as? Bool == false)
     precondition((replies[2] as? [String: Any])?["acceptedVersion"] as? Int == -1)
     precondition(stored.multipartPlans[0].waiters == [first]
         && stored.rangeParentWithdrawnAtMicros[parent] == nil,
@@ -545,7 +835,7 @@ CHECKS = r'''
     // Snapshot values must be captured before the simulated daemon takes the lock.
     let stale = snapshot(plans: plans([first, second]))
     let claimArgs: [String: Any] = ["taskId": first.taskId, "parentTaskId": parent,
-      "attemptGeneration": first.generation!]
+      "attemptGeneration": first.generation!, "parentCapacity": 2, "globalCapacity": 16, "claimId": "delegated", "nativeOwnerAbsent": true, "observedAtMillis": nowMillis(), "liveRangeTaskIds": [String]()]
     let withdrawArgs = ["parentTaskId": parent]
     session.beforeCreate = {
       entered.signal()
@@ -571,11 +861,11 @@ CHECKS = r'''
       installUrlSessionHook()
       precondition(DownloadUrlSessionHook.installs == count, "already installed hooks must not register twice")
       precondition(nativePromotionAvailable)
-    case "claimRangeForDart": invoke(mode, claimArgs)
+    case "claimRangeForDartCapacity": invoke(mode, claimArgs)
     case "withdrawRangeParent": invoke(mode, withdrawArgs)
     case "persistNativeQueue", "persistWaitingQueue": invoke(mode, stale)
     case "fifo":
-      invoke("claimRangeForDart", claimArgs)
+      invoke("claimRangeForDartCapacity", claimArgs)
       invoke("withdrawRangeParent", withdrawArgs)
       invoke("persistNativeQueue", stale)
     default: preconditionFailure("unknown test")
@@ -602,8 +892,8 @@ CHECKS = r'''
     precondition(session.tasks.count == 1 && session.tasks[0].resumes == 1,
                  "avoiding UI lock starvation must preserve the committed native writer")
     if mode == "fifo" {
-      precondition(replies.map { $0.0 } == ["claimRangeForDart", "withdrawRangeParent", "persistNativeQueue"])
-      precondition(replies[0].1 as? Bool == false, "still-live native range cannot transfer ownership")
+      precondition(replies.map { $0.0 } == ["claimRangeForDartCapacity", "withdrawRangeParent", "persistNativeQueue"])
+      precondition(replies[0].1 as? String == "nativeOwned", "still-live native range cannot transfer ownership")
       precondition(replies[1].1 as? Bool == true, "withdraw must really commit")
       precondition((replies[2].1 as? [String: Any])?["acceptedVersion"] as? Int == stale["snapshotVersion"] as? Int)
       precondition((replies[2].1 as? [String: Any])?["nativePromotionAvailable"] as? Bool == true)
@@ -612,7 +902,7 @@ CHECKS = r'''
                    "stale persist following withdrawal cannot resurrect native launch permission")
       precondition(!claimRangeForDart(from: claimArgs), "withdrawal cannot transfer a still-live native writer")
     }
-    if mode == "claimRangeForDart" { precondition(replies[0].1 as? Bool == false) }
+    if mode == "claimRangeForDartCapacity" { precondition(replies[0].1 as? String == "nativeOwned") }
     if mode == "withdrawRangeParent" { precondition(replies[0].1 as? Bool == true && stored.multipartPlans.isEmpty) }
     if mode.hasPrefix("persist") {
       let ack = replies[0].1 as? [String: Any]
@@ -645,9 +935,10 @@ source = COMPAT + FAKES + "\nenum DownloadNativeWaitingQueue {\n" + TYPES + STAT
 if let mode = ProcessInfo.processInfo.environment["AW_MAIN_QUEUE_CASE"] {
   DownloadNativeWaitingQueue.checkMainResponsiveness(mode)
 } else {
+  DownloadNativeWaitingQueue.runCapacityChecks()
   DownloadNativeWaitingQueue.runChecks()
   DownloadNativeWaitingQueue.checkHookRegistration()
-  for mode in ["hook", "claimRangeForDart", "withdrawRangeParent", "persistNativeQueue", "persistWaitingQueue", "fifo"] {
+  for mode in ["hook", "claimRangeForDartCapacity", "withdrawRangeParent", "persistNativeQueue", "persistWaitingQueue", "fifo"] {
     DownloadNativeWaitingQueue.checkMainResponsiveness(mode)
   }
   DownloadNativeWaitingQueue.checkFailedAck()

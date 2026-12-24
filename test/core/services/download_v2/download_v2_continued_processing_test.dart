@@ -362,6 +362,46 @@ void main() {
     }
   });
 
+  test('hard native capacity changes republish even with the same proven width and offers', () async {
+    final persisted = <(int, int)>[];
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+          if (call.method != 'persistNativeQueue') return true;
+          final args = call.arguments as Map<Object?, Object?>;
+          final plans = args['multipartPlans'] as List<Object?>;
+          final plan = plans.single as Map<Object?, Object?>;
+          persisted.add((
+            plan['parentCapacity'] as int,
+            plan['globalCapacity'] as int,
+          ));
+          return {
+            'acceptedVersion': args['snapshotVersion'],
+            'nativePromotionAvailable': true,
+          };
+        });
+    final record = _terminalProgressRecord();
+    var parentCapacity = 2, globalCapacity = 4;
+    final observer = IosDownloadContinuedProcessingObserverV2(
+      forceAvailableForTesting: true,
+      nativeBackgroundPlans: () => [{
+        'parentTaskId': record.taskId, 'maxConcurrent': 1,
+        'parentCapacity': parentCapacity, 'globalCapacity': globalCapacity,
+        'waiters': [{'taskId': 'same', 'generation': 1}],
+      }],
+    );
+    try {
+      for (final (parent, global) in [(2,4),(2,4),(1,4),(1,2),(1,2)]) {
+        parentCapacity = parent; globalCapacity = global;
+        await observer.observe(record, DownloadTransportSnapshot(
+          taskId: record.taskId, status: DownloadTransportStatus.running, progress: .4,
+        ));
+      }
+      expect(persisted, [(2,4),(1,4),(1,2)]);
+    } finally {
+      await observer.dispose();
+    }
+  });
+
   test('withdrawal invalidates an identical cached native plan after rejected pause', () async {
     final checkpoints = <Map<Object?, Object?>>[];
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger

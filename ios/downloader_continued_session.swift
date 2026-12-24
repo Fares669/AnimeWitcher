@@ -19,6 +19,7 @@ public enum AnimeWitcherDownloadSessions {
     var lease: ObjectIdentifier?
     var foreground = true
     var directSession: URLSession?
+    var capacityBindings: [ObjectIdentifier: Binding] = [:]
   }
   private static let state = State()
 
@@ -89,6 +90,70 @@ public enum AnimeWitcherDownloadSessions {
       task.taskId == expectedTaskId
     else { return false }
     return TaskStore.shared.animeWitcherHasNoTask(taskId: expectedTaskId)
+  }
+
+  // Capacity is not ownership: retain even a stale compact ID while the
+  // concrete daemon writer is canceling. Never trust an unreadable DB as [].
+  public static func capacityTaskId(_ task: URLSessionTask) -> String? {
+    switch TaskDescriptionCodec.parse(task.taskDescription) {
+    case let .v2(id, _, _), let .legacySentinel(id): return id
+    case let .legacyTask(model, _): return model.taskId
+    case nil: return nil
+    }
+  }
+
+  public typealias CapacityRow = (id: String, parent: String?, attempt: Int?, token: String?, generation: Int64, running: Bool)
+  private final class Binding {
+    weak var task: URLSessionTask?
+    let row: CapacityRow
+    init(_ task: URLSessionTask, _ row: CapacityRow) { self.task = task; self.row = row }
+  }
+
+  private static func capacityRow(_ id: String, _ metadata: String?, _ gen: Int64, _ running: Bool) -> CapacityRow {
+    let fields = metadata?.data(using: .utf8).flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] }
+    return (id, fields?["parentTaskId"] as? String, fields?["attemptGeneration"] as? Int,
+      fields?["awCapacityClaimId"] as? String, gen, running)
+  }
+
+  // A compact row is resolved dynamically by the package; capture the exact
+  // immutable admission on this concrete execution instead. No credential,
+  // strong task reference, persistent write, or network header is added.
+  static func bindCapacity(_ task: URLSessionTask, id: String, metadata: String, generation: Int64) {
+    let row = capacityRow(id, metadata, generation, true)
+    guard let token = row.token, !token.isEmpty else { return }
+    state.lock.lock(); defer { state.lock.unlock() }
+    state.capacityBindings = state.capacityBindings.filter { $0.value.task != nil }
+    state.capacityBindings[ObjectIdentifier(task)] = Binding(task, row)
+  }
+
+  public static func capacityBinding(_ task: URLSessionTask) -> CapacityRow? {
+    state.lock.lock(); defer { state.lock.unlock() }
+    let value = state.capacityBindings[ObjectIdentifier(task)]
+    return value?.task === task ? value?.row : nil
+  }
+
+  public static func capacityRows() -> [CapacityRow]? {
+    TaskStore.shared.animeWitcherCapacityRows()?.map { id, gen, text, running in
+      let json = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any]
+      let metadata = json?["taskId"] as? String == id ? json?["metaData"] as? String : nil
+      return capacityRow(id, metadata, gen, running)
+    }
+  }
+
+  public static func checkedInactiveCapacityIds(_ candidates: Set<String>, completion: @escaping (Set<String>?) -> Void) {
+    // All V2 range tasks, including resumeData, use the daemon session. Direct
+    // session selection is restricted to manga pages. Re-read SQLite after
+    // enumeration to catch a held/scheduled/retrying task which has no wire yet.
+    guard let daemon = UrlSessionDelegate.urlSession, let before = capacityRows() else { completion(nil); return }
+    daemon.getAllTasks { tasks in
+      guard let rows = capacityRows() else { completion(nil); return }
+      var inactive = candidates.subtracting(before.map { $0.id }).subtracting(rows.map { $0.id })
+      for task in tasks where task.state != .completed {
+        guard let id = capacityTaskId(task) else { completion(nil); return }
+        inactive.remove(id)
+      }
+      completion(inactive)
+    }
   }
 
   private static func directSession() -> URLSession? {

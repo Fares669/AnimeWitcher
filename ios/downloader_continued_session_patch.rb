@@ -140,6 +140,47 @@ def patch_background_downloader_continued_session(plugin_root)
     func queryTasks(
         group: String? = nil,', 1)
 
+  # Observe original task metadata before first resume. The package keeps
+  # its compact description and remains the sole owner of the transfer.
+  replace.call('TransferDispatcher.swift',
+    '            urlSessionDownloadTask.taskDescription = taskDescription',
+    '            urlSessionDownloadTask.taskDescription = taskDescription
+            if task.group == "animewitcher_parts" {
+                AnimeWitcherDownloadSessions.bindCapacity(urlSessionDownloadTask, id: task.taskId,
+                    metadata: task.metaData, generation: generation)
+            }', 1)
+
+  # Separate anchor keeps an already patched 9.8.1 checkout upgradable
+  # without duplicating the older fail-closed legacy preflight.
+  replace.call('TaskStore.swift',
+    '    func hasTask(taskId: String) -> Bool {',
+    '    func animeWitcherCapacityRows() -> [(String, Int64, String, Bool)]? {
+        nativeStore.withDatabase { db in
+            guard let db else { return nil }
+            var stmt: OpaquePointer?
+            // Unknown/new states count; only these two documented states
+            // need a fresh explicit resume and cannot schedule themselves.
+            let sql = "SELECT task_id, generation, task_json, state FROM tasks WHERE task_group = ? AND state NOT IN (?, ?);"
+            guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return nil }
+            defer { sqlite3_finalize(stmt) }
+            for (i, value) in ["animewitcher_parts", TaskState.paused.rawValue, TaskState.failedResumable.rawValue].enumerated() {
+                guard value.withCString({ sqlite3_bind_text(stmt, Int32(i + 1), $0, -1, taskStoreSqliteTransient) }) == SQLITE_OK else { return nil }
+            }
+            var rows: [(String, Int64, String, Bool)] = []
+            var step = sqlite3_step(stmt)
+            while step == SQLITE_ROW {
+                guard let id = sqlite3_column_text(stmt, 0), let json = sqlite3_column_text(stmt, 2),
+                      let state = sqlite3_column_text(stmt, 3) else { return nil }
+                rows.append((String(cString: id), sqlite3_column_int64(stmt, 1), String(cString: json),
+                    String(cString: state) == TaskState.running.rawValue))
+                step = sqlite3_step(stmt)
+            }
+            return step == SQLITE_DONE ? rows : nil
+        }
+    }
+
+    func hasTask(taskId: String) -> Bool {', 1)
+
   helper = File.read(File.join(__dir__, 'downloader_continued_session.swift'))
   sources.each { |name, source| File.write(File.join(directory, name), source) }
   File.write(File.join(directory, 'AnimeWitcherDownloadSessions.swift'), helper)
