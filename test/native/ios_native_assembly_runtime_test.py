@@ -9,6 +9,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 PREFIX = '''import Foundation
+import CoreFoundation
 final class BGTask {
   var expirationHandler: (() -> Void)?
   var results: [Bool] = []

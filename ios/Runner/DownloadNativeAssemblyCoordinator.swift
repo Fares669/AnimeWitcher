@@ -490,10 +490,26 @@ enum DownloadNativeAssemblyCoordinator {
           guard proof.size == to - from + 1 else { return conflict }
           let expected = r["sourceDigest"] as? String
           guard r["sourceDigest"] == nil || expected.map(validDigest) == true else { return conflict }
+          // This mode may only replay a pre-existing transport receipt. A hash
+          // computed by Dart *after* noticing a ctime change is not permission
+          // to create a new slot, promote a pending one or adopt another attempt.
+          let strict = r["requireCommittedReceipt"] != nil
+          let existing = l.slots.firstIndex(where: { $0.index == i })
+          if strict {
+            guard let flag = r["requireCommittedReceipt"] as? NSNumber,
+              CFGetTypeID(flag) == CFBooleanGetTypeID(), flag.boolValue,
+              let expected, let existing else { return conflict }
+            let prior = l.slots[existing]
+            guard prior.task == task, prior.attempt == attempt, prior.from == from, prior.to == to,
+              prior.expectedDigest == nil, prior.digest == expected,
+              prior.proof.id == proof.id, prior.proof.size == proof.size,
+              prior.proof.msec == proof.msec, prior.proof.mnsec == proof.mnsec
+            else { return conflict }
+          }
           let j: Int
-          var reattest = false
+          var reattest = strict
           let current = Slot(task: task, index: i, attempt: attempt, from: from, to: to, proof: proof, digest: nil, expectedDigest: expected)
-          if let found = l.slots.firstIndex(where: { $0.index == i }) {
+          if let found = existing {
             j = found
             let prior = l.slots[j]
             guard prior.task == task, prior.from == from, prior.to == to else { return conflict }
@@ -546,8 +562,12 @@ enum DownloadNativeAssemblyCoordinator {
               catch IO.Failure.extent { return conflict }
               catch IO.Failure.digest { return conflict }
             guard continueIf(), live(c.id) else { return nil }
-            l.slots[j].proof = proof
-            try save(l, c, fd)
+            // Verification-only cannot rewrite even the private source proof.
+            // Preserve its original transport provenance for strict replay.
+            if !strict {
+              l.slots[j].proof = proof
+              try save(l, c, fd)
+            }
             // A later edit remains a conflict, even if the new private proof
             // is already durable. A lost ACK can replay this verified stamp.
             guard try IO.sourceProof(at: url, root: root) == proof,
@@ -556,8 +576,9 @@ enum DownloadNativeAssemblyCoordinator {
             guard try IO.verify(store: stage, owner: owner, offset: from, length: to - from + 1,
                     digest: digest, root: root, continueIf: { continueIf() && live(c.id) }) else { return conflict }
           }
-          guard continueIf(), live(c.id), fsync(fd) == 0,
-            try withJournal(l.version, c, fd, { fsync($0) == 0 }) else { return nil }
+          guard continueIf(), live(c.id) else { return nil }
+          if strict { return ["id": c.id, "digest": digest, "committedReceiptVerified": true] }
+          guard fsync(fd) == 0, try withJournal(l.version, c, fd, { fsync($0) == 0 }) else { return nil }
           return ["id": c.id, "digest": digest]
         }
       }

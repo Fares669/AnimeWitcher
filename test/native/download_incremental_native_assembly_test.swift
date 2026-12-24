@@ -24,11 +24,12 @@ private enum IncrementalChecks {
     let stage = dir.appendingPathComponent(".settled-\(id).stage")
     let zero = dir.appendingPathComponent("0.part"), one = dir.appendingPathComponent("1.part")
     let head = Data("abc".utf8)
-    let tail = mode == "ctime-large" ? Data(String(repeating: "WXYZ", count: 2*1024*1024).utf8) : Data("WXYZ".utf8)
+    let large = mode == "ctime-large" || mode == "strict-large"
+    let tail = large ? Data(String(repeating: "WXYZ", count: 2*1024*1024).utf8) : Data("WXYZ".utf8)
     let total = Int64(head.count + tail.count)
     let plan: [String: Any] = ["id": id, "parentTaskId": parent, "directory": dir.path, "total": total]
     let prefixSHA = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-    let tailSHA = mode == "ctime-large" ? "7a33fd17616d950f1a0b82106e494d204659754b4087792ee1f3cf4e765cda4d" : "21e32f5321cad49ab4cf78ba5ed231e0f36d0c78d34108fda1be939f33fba149"
+    let tailSHA = large ? "7a33fd17616d950f1a0b82106e494d204659754b4087792ee1f3cf4e765cda4d" : "21e32f5321cad49ab4cf78ba5ed231e0f36d0c78d34108fda1be939f33fba149"
     func offer(_ i: Int, attempt: Int = 1) throws -> DownloadNativeAssemblyCandidate {
       let url = i == 0 ? zero : one
       return .init(id:id,parentTaskId:parent,taskId:"\(parent).part.\(i)",attemptGeneration:attempt,
@@ -75,6 +76,71 @@ private enum IncrementalChecks {
                 "fixture must differ in ctime only")
     }
     switch mode {
+    case let variant where variant.hasPrefix("strict-"):
+      try check(C.beginIncremental(plan), "enroll strict verification plan")
+      try tail.write(to:one); try head.write(to:zero)
+      try check(C.enqueue(try offer(0)) && C.drain(directory:dir,id:id), "commit healthy peer")
+      if mode == "strict-dart-bound" {
+        try check(C.commitRange(req(1,tailSHA))?["digest"] as? String == tailSHA,
+                  "prior Dart-only fallback is not an independent transport receipt")
+      } else if mode != "strict-absent" {
+        try check(C.enqueue(try offer(1)), "capture native transport evidence before mutation")
+        if mode != "strict-pending" {
+          try check(C.drain(directory:dir,id:id), "commit immutable native historical extent")
+        }
+      }
+      let old = try IO.sourceProof(at:one,root:dir), times = try fileTimes(one)
+      var expected = tailSHA
+      switch mode {
+      case "strict-source-corrupt", "strict-both-corrupt":
+        usleep(20_000)
+        try Data("zzzz".utf8).write(to:one); try restoreTimes(one,times)
+        try ctimeOnly(old,try IO.sourceProof(at:one,root:dir))
+        if mode == "strict-both-corrupt" {
+          let h = try FileHandle(forWritingTo:stage)
+          try h.seek(toOffset:3); try h.write(contentsOf:Data("zzzz".utf8)); try h.close()
+        }
+        // Simulate Dart actually hashing changed bytes, not supplying the old SHA.
+        expected = "2d6ccd34ad7af363159ed4bbe18c0e43c681f606877d9ffc96b62200720d7291"
+      case "strict-substitute":
+        try fm.moveItem(at:one,to:dir.appendingPathComponent("hold-original"))
+        try tail.write(to:one); try restoreTimes(one,times)
+        try check(try IO.sourceProof(at:one,root:dir).id != old.id, "distinct identical-content inode")
+      case "strict-stage-corrupt":
+        let h = try FileHandle(forWritingTo:stage)
+        try h.seek(toOffset:3); try h.write(contentsOf:Data("q".utf8)); try h.close()
+      case "strict-mtime":
+        var shifted = times; shifted[1].tv_sec += 1
+        try restoreTimes(one,shifted)
+      case "strict-large":
+        try touchMetadata(one); try ctimeOnly(old,try IO.sourceProof(at:one,root:dir))
+      default: break // pending and absent must fail even when the file stamp matches
+      }
+      var request = req(1,mode == "strict-no-digest" ? nil : expected,
+                        attempt:mode == "strict-attempt" ? 2 : 1)
+      var row = request["range"] as! [String:Any]; row["requireCommittedReceipt"] = true
+      request["range"] = row
+      let journal = dir.deletingLastPathComponent().appendingPathComponent(".fixture-private-native-range-proofs")
+        .appendingPathComponent(".native-\(id).json")
+      let ledgerBefore = try Data(contentsOf:journal), numbered = try Data(contentsOf:one)
+      let stageBefore = try Data(contentsOf:stage)
+      var polls = 0
+      let answer = C.commitRange(request) {
+        polls += 1
+        if polls == 4 && mode == "strict-source-during-verify" { _ = chmod(one.path, mode_t(0o400)) }
+        if polls == 4 && mode == "strict-stage-during-verify" { _ = chmod(stage.path, mode_t(0o400)) }
+        return mode != "strict-cancel" || polls < 3
+      }
+      if mode == "strict-large" || mode == "strict-equal" {
+        try check(answer?["digest"] as? String == tailSHA && answer?["committedReceiptVerified"] as? Bool == true,
+                  "strict proof requires explicit receipt after reading both source and stage")
+      } else {
+        try check(answer?["digest"] == nil && answer?["committedReceiptVerified"] == nil,
+                  "strict mode cannot adopt, repair, create, or upgrade insufficient evidence")
+      }
+      try check(try Data(contentsOf:journal) == ledgerBefore, "strict verification never writes the ledger")
+      try check(try Data(contentsOf:stage) == stageBefore && Data(contentsOf:one) == numbered &&
+                Data(contentsOf:zero) == head, "never modify, remove or replace range, stage, or healthy peer")
     case "before-ack":
       try check(C.beginIncremental(plan), "enroll new v2 plan")
       try check(!C.begin(plan), "old protocol cannot enroll over v2")

@@ -64,6 +64,13 @@ private enum EntryChecks {
         var perRange = base(dir,7); perRange["range"] = range
         let proof = call("commitNativeAssemblyRange",perRange) as? [String:Any]
         precondition(proof?["id"] as? String == id && (proof?["digest"] as? String)?.count == 64)
+        var strict = range; strict["sourceDigest"] = proof?["digest"]
+        var strictArgs = base(dir,7); strictArgs["range"] = strict
+        precondition(call("verifyCommittedNativeAssemblyRange",strictArgs) == nil, "strict entry cannot degrade when marker is missing")
+        strict["requireCommittedReceipt"] = true; strictArgs["range"] = strict
+        let historical = call("verifyCommittedNativeAssemblyRange",strictArgs) as? [String:Any]
+        precondition(historical?["committedReceiptVerified"] as? Bool == true &&
+                     historical?["digest"] as? String == proof?["digest"] as? String)
         var row = range; row["digest"] = proof?["digest"]; adoptions.append(row)
         if i == 0 { headDigest = proof?["digest"] as? String }
         // Tail committed before the head exists; Swift never removes originals

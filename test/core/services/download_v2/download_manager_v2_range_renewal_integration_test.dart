@@ -424,6 +424,7 @@ final class _Paths extends PathProviderPlatform {
 }
 
 final class _Storage implements PersistentStorage {
+  Future<void> Function(TaskRecord)? afterStore;
   final records = <String, TaskRecord>{};
   final paused = <String, Task>{};
   final resume = <String, ResumeData>{};
@@ -437,6 +438,7 @@ final class _Storage implements PersistentStorage {
   @override
   Future<void> storeTaskRecord(TaskRecord value) async {
     records[value.taskId] = value;
+    await afterStore?.call(value);
   }
 
   @override

@@ -281,6 +281,7 @@ enum DownloadNativeAssemblyRuntime {
   enum Method: String {
     case begin = "beginNativeAssembly", claim = "claimNativeAssembly", retire = "retireNativeAssembly"
     case beginIncremental = "beginIncrementalNativeAssembly", commit = "commitNativeAssemblyRange"
+    case verifyCommitted = "verifyCommittedNativeAssemblyRange"
     case seal = "sealIncrementalNativeAssembly"
   }
   static func method(_ name: String, args: [String:Any], result: @escaping (Any?) -> Void) {
@@ -308,8 +309,16 @@ enum DownloadNativeAssemblyRuntime {
           enrolled = false
         }
         let accepted = enrolled; DispatchQueue.main.async { result(accepted && !retired(id)) }
-      case .claim, .commit:
-        let taskId = (arguments["range"] as? [String:Any])?["taskId"] as? String
+      case .claim, .commit, .verifyCommitted:
+        // A distinct method never permits older binaries to silently treat a
+        // verification-only request as a normal (possibly stage-creating) commit.
+        let range = arguments["range"] as? [String:Any]
+        if method == .verifyCommitted {
+          guard let flag = range?["requireCommittedReceipt"] as? NSNumber,
+            CFGetTypeID(flag) == CFBooleanGetTypeID(), flag.boolValue
+          else { DispatchQueue.main.async { result(nil) }; return }
+        }
+        let taskId = range?["taskId"] as? String
         guard method == .claim || (taskId?.isEmpty == false && (taskId?.utf8.count ?? 0) <= 1100) else {
           DispatchQueue.main.async { result(nil) }; return
         }
@@ -317,14 +326,14 @@ enum DownloadNativeAssemblyRuntime {
         // This is a work budget, not a delivery deadline. A suspended main
         // queue may receive a positively verified result long after disk I/O.
         let deadlineReply: () -> [String: Any]? = {
-          method == .commit && DispatchTime.now() >= deadline && !retired(id)
+          method != .claim && DispatchTime.now() >= deadline && !retired(id)
             ? ["id": id, "deferred": true] : nil
         }
-        guard allowed(), receiptFence(id, taskId: method == .commit ? taskId : nil)?.wait(timeout: deadline) != .timedOut, allowed() else {
+        guard allowed(), receiptFence(id, taskId: method == .claim ? nil : taskId)?.wait(timeout: deadline) != .timedOut, allowed() else {
           let reply = deadlineReply()
           DispatchQueue.main.async { result(retired(id) ? nil : reply) }; return
         }
-        if method == .commit {
+        if method != .claim {
           // A slow negative disk/owner result is still negative. Defer only
           // when the worker actually observed the budget expiring.
           var exhausted = false

@@ -89,7 +89,12 @@ def main():
                                           ("ctime-stage-oversized", "ctime-stage-oversized", 0),
                                           ("ctime-cancelled", "ctime-cancelled", 0),
                                           ("ctime-source-during-hash", "ctime-source-during-hash", 0),
-                                          ("ctime-stage-during-hash", "ctime-stage-during-hash", 0)):
+                                          ("ctime-stage-during-hash", "ctime-stage-during-hash", 0),
+                                          *((mode, mode, 0) for mode in (
+                                              "strict-large", "strict-equal", "strict-absent", "strict-pending",
+                                              "strict-dart-bound", "strict-substitute", "strict-mtime", "strict-attempt",
+                                              "strict-no-digest", "strict-cancel", "strict-source-corrupt", "strict-stage-corrupt",
+                                              "strict-both-corrupt", "strict-source-during-verify", "strict-stage-during-verify"))):
             path = scratch / directory
             path.mkdir(exist_ok=True)
             result = subprocess.run([str(incremental), mode, str(path)], timeout=30)

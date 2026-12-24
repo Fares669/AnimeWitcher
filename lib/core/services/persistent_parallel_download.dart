@@ -6400,8 +6400,14 @@ class PersistentParallelDownload {
     final before = await source.stat();
     final known = part.incrementalSourceStamp;
     if (known != null && (before.type != FileSystemEntityType.file ||
-        before.size != known.size || before.modified != known.modified ||
-        before.changed != known.changed)) throw const NativeAssemblyRangeConflict();
+        before.size != known.size || before.modified != known.modified)) {
+      throw const NativeAssemblyRangeConflict();
+    }
+    // A ctime-only change is ambiguous, not evidence that the bytes are safe.
+    // Only native's pre-existing transport-qualified, committed slot can vouch
+    // for this inode, attempt, and both byte copies. A fresh Dart hash on its
+    // own cannot authorize enrollment, sealing or a fallback writer.
+    final requireCommitted = known != null && before.changed != known.changed;
     String? sourceDigest;
     if (known != null) {
       sourceDigest = await _fileDigest(source);
@@ -6420,19 +6426,20 @@ class PersistentParallelDownload {
       'directory': store.parent.path, 'total': session.size,
       'range': <String,Object>{'taskId': part.task.taskId,
         'attemptGeneration': part.attemptGeneration, 'from': part.from, 'to': part.to,
+        if (requireCommitted) 'requireCommittedReceipt': true,
         if (sourceDigest != null) 'sourceDigest': sourceDigest},
       });
     } on NativeAssemblyRangeConflict {
       rethrow;
     } on TimeoutException {
-      throw _IncrementalDeadline(sourceDigest,
+      throw _IncrementalDeadline(requireCommitted ? null : sourceDigest,
           startedInBackground || sentAtForegroundEpoch != _nativeForegroundEpoch);
     } on Exception {
       // A lost ACK is recoverable if this Dart generation actually qualified
       // the numbered file; otherwise a new source check is required.
     }
     if (proof == null || !_settledDiscoveryDigest.hasMatch(proof) || proof.length != 64) {
-      if (sourceDigest == null) throw const NativeAssemblyRangeConflict();
+      if (requireCommitted || sourceDigest == null) throw const NativeAssemblyRangeConflict();
       throw _IncrementalCacheMiss(sourceDigest);
     }
     if (sourceDigest != null && proof != sourceDigest) throw const NativeAssemblyRangeConflict();
@@ -6440,7 +6447,16 @@ class PersistentParallelDownload {
         offset: part.from, length: part.size, digest: proof)) {
       // A sibling can grow the file during the comparison. Retry this precise
       // proof against a frozen store instead of trusting or discarding bytes.
+      if (requireCommitted) throw const NativeAssemblyRangeConflict();
       throw _IncrementalProofChanged(proof);
+    }
+    if (requireCommitted) {
+      // Don't consume a replaced source after the qualified native reply.
+      final after = await source.stat();
+      if (after.type != before.type || after.size != before.size ||
+          after.modified != before.modified || after.changed != before.changed) {
+        throw const NativeAssemblyRangeConflict();
+      }
     }
     return proof;
   }

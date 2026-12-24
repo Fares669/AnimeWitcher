@@ -27,6 +27,113 @@ void main() {
   );
   tearDown(() => f.dispose());
 
+  // The 1 GiB plan is real; only the out-of-order 8 MiB range is downloaded.
+  // The transport boundary creates its independent stage and digest *before*
+  // the validated 206 callback. Never derive historical authority on lookup.
+  for (final failure in [
+    'none', 'corrupt source', 'corrupt stage', 'missing receipt', 'timeout',
+  ]) {
+    test('strict ctime proof: real 8 MiB second range / $failure', () async {
+      f.logicalSize = 1 << 30;
+      f.backgrounded = failure != 'timeout';
+      final parts = await f.startAndRun();
+      final child = parts.singleWhere((t) => _bounds(t).first == 1 << 23);
+      expect(_bounds(child), [8388608, 16777215]);
+      final source = await f.prepareCtimeDrift(child, failure);
+      f.complete(child);
+      await f.waitFor(() => !source.existsSync() ||
+          f.statuses.contains(TaskStatus.paused), 'settled receipt or explicit conflict');
+      final slot = f.slot(f.checkpoint(), child);
+      expect(f.requests[child.taskId], hasLength(1),
+          reason: 'ctime alone needs verification against the historical receipt');
+      final request = f.requests[child.taskId]!.single;
+      expect(request['requireCommittedReceipt'], isTrue);
+      expect(request['attemptGeneration'], 1);
+      expect(request['from'], 8388608);
+      expect(request['to'], 16777215);
+      expect(request['sourceDigest'], failure == 'corrupt source'
+          ? isNot(f.historicalDigest) : f.historicalDigest);
+      expect(f.boundSeals, 0, reason: 'untrusted post-drift digest cannot authorize fallback');
+      if (failure == 'none') {
+        expect(slot['settledDigest'], f.historicalDigest);
+        expect(source.existsSync(), isFalse);
+        expect(f.statuses, isNot(contains(TaskStatus.paused)));
+        expect(f.coordinator.activeConnectionCountFor(f.parent.taskId), greaterThan(0));
+        expect(f.admissions.where((t) => t.taskId == child.taskId), hasLength(1));
+      } else {
+        expect(f.statuses.last, TaskStatus.paused);
+        expect(source.existsSync(), isTrue);
+        expect(slot['settledDigest'], isNull);
+      }
+      expect(f.target.existsSync(), isFalse);
+    });
+  }
+
+  test('strict ctime proof: publish with healthy siblings and no refetch', () async {
+    final parts = await f.startAndRun(), child = parts[1];
+    final source = await f.prepareCtimeDrift(child, 'none');
+    f.complete(child);
+    await f.waitFor(() => !source.existsSync() || f.statuses.contains(TaskStatus.paused),
+        'verified out-of-order range');
+    expect(f.slot(f.checkpoint(), child)['settledDigest'], f.historicalDigest);
+    for (final other in parts.where((p) => p != child)) { await f.deliver(other); }
+    await f.waitFor(() => f.statuses.contains(TaskStatus.complete), 'verified publication');
+    expect(f.statuses, isNot(contains(TaskStatus.paused)));
+    expect(f.admissions, hasLength(3));
+    expect(f.target.readAsBytesSync(), orderedEquals(f.bytes));
+  });
+
+  test('strict ctime proof: background timeout retains original, retries only proof', () async {
+    f.backgrounded = true;
+    final parts = await f.startAndRun(), child = parts[1];
+    final source = await f.prepareCtimeDrift(child, 'timeout');
+    f.complete(child);
+    await f.waitFor(() => f.deadlines != 0 || f.statuses.contains(TaskStatus.paused),
+        'bounded historical-only verification deferred');
+    expect(f.deadlines, greaterThan(0));
+    expect(f.statuses, isNot(contains(TaskStatus.paused)));
+    expect(f.boundSeals, 0);
+    expect(f.coordinator.activeConnectionCountFor(f.parent.taskId), 2);
+    expect(source.existsSync(), isTrue);
+    f.driftMode = 'none';
+    f.backgrounded = false;
+    final peers = parts.where((peer) => peer != child).map((peer) => peer.taskId).toSet();
+    await f.coordinator.reconcile(() async => peers);
+    await f.waitFor(() => !source.existsSync(), 'qualified unchanged source reclaimed');
+    expect(f.statuses, isNot(contains(TaskStatus.paused)));
+    expect(f.requests[child.taskId]!.length, greaterThanOrEqualTo(2));
+    expect(f.requests[child.taskId]!.every((r) =>
+        r['requireCommittedReceipt'] == true && r['sourceDigest'] == f.historicalDigest), isTrue);
+    expect(f.admissions, hasLength(3));
+    expect(f.boundSeals, 0);
+  });
+
+  test('strict ctime proof: late receipt cannot undo manual pause', () async {
+    final parts = await f.startAndRun(), child = parts[1];
+    final source = await f.prepareCtimeDrift(child, 'none');
+    final gate = f.strictBarrier = Completer<void>();
+    try {
+      f.complete(child);
+      await f.waitFor(() => f.strictStarted || f.statuses.contains(TaskStatus.paused),
+          'strict verification started');
+      expect(f.strictStarted, isTrue);
+      final intentAccepted = Completer<void>();
+      final pause = f.coordinator.pause(f.parent, beforePause: () async {
+        intentAccepted.complete();
+      });
+      await intentAccepted.future.timeout(const Duration(seconds: 5));
+      gate.complete();
+      expect(await pause, isTrue);
+      await f.coordinator.flushPendingUpdates();
+      expect(f.statuses.last, TaskStatus.paused);
+      expect(source.existsSync(), isTrue);
+      expect(f.slot(f.checkpoint(), child)['settledDigest'], isNull);
+      expect(f.target.existsSync(), isFalse);
+    } finally {
+      if (!gate.isCompleted) gate.complete();
+    }
+  });
+
   test('a restarted coordinator resumes only missing ranges after native per-slot reclamation', () async {
     final parts = await f.startAndRun();
     final last = parts.last;
@@ -311,8 +418,71 @@ class _Cold {
   Completer<void>? commitBarrier;
   late PersistentParallelDownload coordinator;
 
+  int? logicalSize;
+  int get total => logicalSize ?? bytes.length;
+  int boundSeals = 0, deadlines = 0;
+  bool backgrounded = false;
+  bool strictStarted = false;
+  String? historicalDigest;
+  String? driftTask, driftMode;
+  Completer<void>? strictBarrier;
+  Future<void> Function()? afterAccepted;
+
+  Future<File> prepareCtimeDrift(DownloadTask task, String mode) async {
+    final source = File(await task.filePath());
+    await source.parent.create(recursive: true);
+    final data = bytesFor(task), bounds = _bounds(task);
+    await source.writeAsBytes(data, flush: true);
+    // FileStat's timestamp precision is platform-specific. Start with an
+    // exactly representable mtime so corruption can restore that field.
+    await source.setLastModified(DateTime.utc(2024, 1, 1));
+    final original = await source.stat();
+    final digest = sha256.convert(await source.readAsBytes()).toString();
+    historicalDigest = digest;
+    driftTask = task.taskId;
+    driftMode = mode;
+    final output = await stage.open(mode: FileMode.write);
+    try {
+      await output.setPosition(bounds.first);
+      await output.writeFrom(data);
+      await output.flush();
+    } finally {
+      await output.close();
+    }
+    if (mode != 'missing receipt') committed[task.taskId] = digest;
+    afterAccepted = () async {
+      // saveRecord(complete) occurs after Dart captures FileStat and accepts
+      // the HTTP range, but before scheduling the production copy.
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      if (mode == 'corrupt source' || mode == 'corrupt stage') {
+        final output = await (mode == 'corrupt source' ? source : stage)
+            .open(mode: FileMode.append);
+        try {
+          await output.setPosition(mode == 'corrupt source' ? 0 : bounds.first);
+          await output.writeByte(data.first ^ 0xff);
+          await output.flush();
+        } finally {
+          await output.close();
+        }
+        if (mode == 'corrupt source') await source.setLastModified(original.modified);
+      }
+      expect((await Process.run('chmod', ['u+x', source.path])).exitCode, 0);
+      final altered = await source.stat();
+      expect(altered.type, original.type);
+      expect(altered.size, original.size);
+      expect(altered.modified, original.modified);
+      expect(altered.changed, isNot(original.changed));
+    };
+    return source;
+  }
+
   Uint8List bytesFor(DownloadTask task) {
     final bounds = _bounds(task);
+    if (logicalSize != null) {
+      final data = Uint8List(bounds.last - bounds.first + 1);
+      for (var i = 0; i < data.length; i++) { data[i] = (i * 13 + (i >> 7)) & 255; }
+      return data;
+    }
     return Uint8List.sublistView(bytes, bounds.first, bounds.last + 1);
   }
 
@@ -325,6 +495,10 @@ class _Cold {
 
   void bind({bool noV2 = false}) {
     coordinator = PersistentParallelDownload(
+      nativeAssemblyBackgrounded: () => backgrounded,
+      diagnosticEvent: (event, _) {
+        if (event == 'assembly.nativeDeadlineDeferred') deadlines++;
+      },
       progressiveSettledRangeAssembly: true,
       reclaimSettledRangeFiles: true,
       maxActiveConnections: 3,
@@ -346,7 +520,14 @@ class _Cold {
       pausePart: (_) async {},
       cancelParts: (_) async {},
       onPartProgress: (_, _, _) {},
-      saveRecord: (r) async => records[r.task.taskId] = r,
+      saveRecord: (r) async {
+        records[r.task.taskId] = r;
+        if (r.task.taskId == driftTask && r.status == TaskStatus.complete) {
+          final action = afterAccepted;
+          afterAccepted = null;
+          await action?.call();
+        }
+      },
       recordForId: (id) async => records[id],
       onUpdate: (event) {
         if (event is TaskStatusUpdate) statuses.add(event.status);
@@ -399,6 +580,22 @@ class _Cold {
               final proof = sha256.convert(data).toString();
               expect(data.length, range.$2 - range.$1 + 1);
               final known = committed[id];
+              if (id == driftTask) {
+                // The Swift boundary is simulated; source, eligible attempt,
+                // duplicate verification and durable state above it are real.
+                if (slot['requireCommittedReceipt'] != true) {
+                  throw StateError('Dart attempted an ordinary, mutating commit');
+                }
+                strictStarted = true;
+                await strictBarrier?.future;
+                if (driftMode == 'timeout') throw TimeoutException('native verification expired');
+                if (known == null) return null;
+                final staged = await sha256.bind(stage.openRead(range.$1, range.$2 + 1)).single;
+                if (known != proof || known != staged.toString()) {
+                  throw const NativeAssemblyRangeConflict();
+                }
+                return known;
+              }
               if (known != null) {
                 // A fresh Dart process can lack the old in-memory digest. The
                 // real Swift ledger verifies file identity + attempt; model the
@@ -428,6 +625,7 @@ class _Cold {
           ? null
           : (args) async {
               expect(args['id'], nativeStageId);
+              if (args['range'] != null) boundSeals++;
               isCancelOnlySeal = args['stopOnly'] == true;
               return true;
             },
@@ -444,7 +642,7 @@ class _Cold {
 
   Future<List<DownloadTask>> startAndRun({bool noV2 = false}) async {
     bind(noV2: noV2);
-    expect(await coordinator.start(parent, bytes.length), isTrue);
+    expect(await coordinator.start(parent, total), isTrue);
     for (var i = 0; i < 3; i++) {
       await waitFor(() => admissions.length > i, 'next native admission');
       coordinator.handleUpdate(
@@ -482,7 +680,7 @@ class _Cold {
               '-' +
               range.last.toString() +
               '/' +
-              bytes.length.toString(),
+              total.toString(),
           'etag': '"test-cold"',
         },
       ),

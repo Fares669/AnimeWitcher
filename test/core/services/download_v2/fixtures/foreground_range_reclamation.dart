@@ -90,13 +90,17 @@ void _registerForegroundRangeCase(Directory Function() root) {
   for (final (pauseMidway, deadlineCase) in [
     (false, 'none'), (true, 'none'), (false, 'missing'),
     (false, 'budget'), (false, 'reentry'), (false, 'inactive'),
+    if (!Platform.isWindows) ...[(false, 'historical'), (false, 'bareDigest')],
   ]) {
-    final backgroundExpiry = deadlineCase != 'none';
+    final historical = deadlineCase == 'historical' || deadlineCase == 'bareDigest';
+    final backgroundExpiry = deadlineCase != 'none' && !historical;
     final nativeDeferral = deadlineCase == 'budget';
     final inactiveOnly = deadlineCase == 'inactive';
     final crossedReturn = deadlineCase == 'reentry' || inactiveOnly;
     test(
       switch (deadlineCase) {
+        'historical' => 'gateway reattests a changed range only through the historical receipt channel',
+        'bareDigest' => 'gateway never credits a bare digest for a changed range',
         'missing' => 'background channel expires twice during final assembly; foreground completes queue without Resume',
         'budget' => 'native iOS work-budget signal defers seal without losing the queued episode',
         'reentry' => 'two lost positive seal ACKs across foreground-background-foreground never park the queue',
@@ -191,7 +195,8 @@ void _registerForegroundRangeCase(Directory Function() root) {
         final firstAck = Completer<void>(), allowAck = Completer<void>();
         RandomAccessFile? writer;
         File? stage;
-        String? id;
+        String? id, changedTask, privateDigest;
+        var historicalCalls = 0, ordinaryChangedCalls = 0, boundFallbacks = 0;
         final seen = <String>{};
         final nativeReceipts = <Map<String, Object?>>[];
         List<Object?>? sealedAdopted;
@@ -224,11 +229,24 @@ void _registerForegroundRangeCase(Directory Function() root) {
               id = args['id'] as String;
               stage = File('${args['directory']}/.settled-$id.stage');
               return true;
+            case 'verifyCommittedNativeAssemblyRange':
+              final r = args['range'] as Map<Object?, Object?>;
+              expect(r['taskId'], changedTask);
+              expect(r['sourceDigest'], privateDigest);
+              expect(r['requireCommittedReceipt'], isTrue);
+              expect(args['id'], id);
+              expect(r['attemptGeneration'], 1);
+              historicalCalls++;
+              return {
+                'id': id, 'digest': privateDigest,
+                if (deadlineCase != 'bareDigest') 'committedReceiptVerified': true,
+              };
             case 'commitNativeAssemblyRange':
               final range = args['range'] as Map<Object?, Object?>;
               final taskId = range['taskId'] as String,
                   from = range['from'] as int,
                   to = range['to'] as int;
+              if (taskId == changedTask) ordinaryChangedCalls++;
               if (args['id'] != id ||
                   seen.contains(taskId) ||
                   args['total'] != count ||
@@ -261,6 +279,7 @@ void _registerForegroundRangeCase(Directory Function() root) {
               });
               return {'id': id, 'digest': digest};
             case 'sealIncrementalNativeAssembly':
+              if (args['range'] != null) boundFallbacks++;
               if (args['stopOnly'] == true) return !args.containsKey('adopted');
               if (blockSeal && !crossedReturn) {
                 missedSeals++;
@@ -365,6 +384,31 @@ void _registerForegroundRangeCase(Directory Function() root) {
             Uint8List.sublistView(media, from, to + 1),
             flush: true,
           );
+          if (historical && changedTask == null) {
+            // The native transport double held a committed proof BEFORE any
+            // metadata edit; it cannot create proof from a later Dart digest.
+            changedTask = t.taskId;
+            privateDigest = expectedDigests[i];
+            final output = writer ??= await stage!.open(mode: FileMode.write);
+            await output.setPosition(from);
+            await output.writeFrom(media, from, to + 1);
+            await output.flush();
+            seen.add(t.taskId);
+            nativeReceipts.add({
+              'taskId': t.taskId, 'attemptGeneration': 1,
+              'from': from, 'to': to, 'digest': privateDigest,
+            });
+            storage.afterStore = (record) async {
+              if (record.taskId != changedTask || record.status != TaskStatus.complete) return;
+              storage.afterStore = null;
+              final accepted = await path.stat();
+              await Future<void>.delayed(const Duration(milliseconds: 30));
+              expect((await Process.run('chmod', ['u+x', path.path])).exitCode, 0);
+              final edited = await path.stat();
+              expect(edited.changed, isNot(accepted.changed));
+              expect(edited.modified, accepted.modified);
+            };
+          }
           pkg.native.remove(t.taskId);
           finished.add(t.taskId);
           pkg.updatesController.add(
@@ -407,7 +451,19 @@ void _registerForegroundRangeCase(Directory Function() root) {
           final fast = admissions(firstId).firstWhere(candidate);
           pkg.updatesController.add(TaskStatusUpdate(fast, TaskStatus.running));
           final source = await finish(fast);
-          if (n == 0) {
+          if (n == 0 && historical) {
+            allowAck.complete(); // ordinary siblings need no artificial ACK delay
+            if (deadlineCase == 'bareDigest') {
+              await until(() => manager.snapshotFor(first.logicalId)?.status ==
+                  DownloadTransportStatus.paused, 'unattested response rejected');
+              expect(historicalCalls, 1);
+              expect(ordinaryChangedCalls, 0);
+              expect(boundFallbacks, 0);
+              expect(source.existsSync(), isTrue);
+              expect(await File(first.destinationPath).exists(), isFalse);
+              return;
+            }
+          } else if (n == 0) {
             await firstAck.future.timeout(
               const Duration(seconds: 5),
               onTimeout: () => fail(
@@ -546,6 +602,11 @@ void _registerForegroundRangeCase(Directory Function() root) {
           'verified completion then next admission',
         );
         expect(rootSealed, isTrue);
+        if (historical) {
+          expect(historicalCalls, 1);
+          expect(ordinaryChangedCalls, 0);
+          expect(boundFallbacks, 0);
+        }
         expect(
           sealedAdopted,
           unorderedEquals(nativeReceipts),

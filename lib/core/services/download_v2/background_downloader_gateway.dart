@@ -1639,12 +1639,19 @@ final class PackageBackgroundDownloaderGateway
   }
 
   static Future<String?> _commitNativeAssemblyRange(Map<String, Object> request) async {
+    final range = request['range'];
+    final historicalOnly = range is Map && range['requireCommittedReceipt'] == true;
+    // An older native host must not interpret re-attestation as permission to
+    // create or write a new slot from source bytes observed after the change.
+    final method = historicalOnly
+        ? 'verifyCommittedNativeAssemblyRange' : 'commitNativeAssemblyRange';
     final reply = await _assemblyChannel
-        .invokeMethod<Object?>('commitNativeAssemblyRange', request)
+        .invokeMethod<Object?>(method, request)
         .timeout(_nativeControlAckTimeoutV2);
     if (reply is! Map || reply['id'] != request['id']) return null;
     if (reply['conflict'] == true) throw const NativeAssemblyRangeConflict();
     if (reply['deferred'] == true) throw TimeoutException('Native range work budget expired');
+    if (historicalOnly && reply['committedReceiptVerified'] != true) return null;
     final digest = reply['digest'];
     return digest is String && digest.length == 64 &&
         RegExp(r'^[a-f0-9]{64}$').hasMatch(digest) ? digest : null;
