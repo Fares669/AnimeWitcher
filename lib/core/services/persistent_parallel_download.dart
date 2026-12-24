@@ -1915,6 +1915,7 @@ class PersistentParallelDownload {
       session.cancelAggregateProgress();
       session.generation++;
       session.pauseRequested = false;
+      session.clearRetryMetadataPreflight();
       session.active = true;
       session.resetRamp();
       try {
@@ -2282,6 +2283,7 @@ class PersistentParallelDownload {
     if (_disposed ||
         !session.active ||
         session.pauseRequested ||
+        session.retryMetadataPreflightDeferred ||
         session.deleted) {
       return true;
     }
@@ -2368,9 +2370,16 @@ class PersistentParallelDownload {
 
         if (failureMetadataResolver != null && part.attemptGeneration > 0 &&
             part.retryNotBefore == null) {
+          // A background offer may have been minted while reading disk/DB.
+          // Leave that exact native claim alone. Otherwise fence new offers
+          // synchronously for this attempt before the read-only lookup awaits.
+          if (_hasActiveNativeClaimOffer(part)) continue;
+          part.pendingRetryMetadataGeneration ??= part.attemptGeneration;
           final request = TaskStatusUpdate(part.task, TaskStatus.failed);
-          final failure = await _resolvePartFailure(session, part, request);
-          if (failure == null) return false;
+          final failure = await _resolvePartFailure(
+            session, part, request, deferBackgroundPreflight: true,
+          );
+          if (failure == null) return session.retryMetadataPreflightDeferred;
           if (!identical(failure, request)) {
             final recovering = await _schedulePartRecovery(
               session, part, failure: failure, metadataResolved: true,
@@ -3800,6 +3809,7 @@ class PersistentParallelDownload {
     if (_disposed ||
         !session.active ||
         session.pauseRequested ||
+        session.retryMetadataPreflightDeferred ||
         session.deleted)
       return false;
     if (_occupiedConnectionsForSession(session) >= session.connectionCeiling) {
@@ -4307,10 +4317,14 @@ class PersistentParallelDownload {
   Future<TaskStatusUpdate?> _resolvePartFailure(
     _ParallelSession session,
     _DownloadPart part,
-    TaskStatusUpdate update,
-  ) async {
+    TaskStatusUpdate update, {
+    bool deferBackgroundPreflight = false,
+  }) async {
     final resolver = failureMetadataResolver;
     if (resolver == null) return update;
+    final foregroundEpoch = _nativeForegroundEpoch;
+    final startedInBackground = deferBackgroundPreflight &&
+        nativeAssemblyBackgrounded?.call() == true;
     try {
       var request = update.status == TaskStatus.failed
           ? update : update.copyWith(status: TaskStatus.failed);
@@ -4327,16 +4341,69 @@ class PersistentParallelDownload {
       }
       part.pendingRetryMetadataGeneration = null;
       return identical(resolved, request) ? update : resolved.copyWith(task: update.task);
-    } catch (_) {
+    } catch (error) {
+      part.pendingRetryMetadataGeneration ??= _taskAttemptGeneration(update.task);
+      // This is a read-only preflight before a Dart enqueue, not a new
+      // native failure. A background-delayed ACK does not authorize either
+      // an early launch of this child or pausing unrelated native siblings.
+      // Keep the exact old lookup token and hold Dart admission until the
+      // standard recovery delay or real foreground reconciliation.
+      if (deferBackgroundPreflight && error is TimeoutException &&
+          !_disposed && session.active && !session.pauseRequested &&
+          !session.deleted && !part.launched &&
+          (startedInBackground || foregroundEpoch != _nativeForegroundEpoch ||
+              nativeAssemblyBackgrounded?.call() == true)) {
+        session.retryMetadataPreflightDeferred = true;
+        part.retryCheckpointPending = true;
+        _recordDiagnostic('parallel.retryMetadataPreflightDeferred', {
+          'taskId': session.task.taskId,
+          'childTaskId': part.task.taskId,
+          'attemptGeneration': part.attemptGeneration,
+        });
+        try {
+          await _persist(session);
+        } catch (_) {
+          // A real checkpoint failure is not a delayed platform reply. Fall
+          // back to the existing fail-closed pause/ownership path, never an
+          // indefinite metadata retry when durable state cannot be saved.
+          session.clearRetryMetadataPreflight();
+          await _parkPartFailure(session, part, update, metadataResolved: false);
+          return null;
+        }
+        _scheduleRetryMetadataPreflight(session);
+        return null;
+      }
       _recordDiagnostic('parallel.retryMetadataUnavailable', {
         'taskId': session.task.taskId,
         'childTaskId': part.task.taskId,
         'attemptGeneration': part.attemptGeneration,
       });
-      part.pendingRetryMetadataGeneration ??= _taskAttemptGeneration(update.task);
       await _parkPartFailure(session, part, update, metadataResolved: false);
       return null;
     }
+  }
+
+  // One read-only lookup retry per session, using the existing recovery
+  // delay. Unlike generic owner reconciliation, it must not reclassify
+  // healthy native siblings just because the metadata channel was delayed.
+  void _scheduleRetryMetadataPreflight(_ParallelSession session) {
+    if (_disposed || !session.active || session.pauseRequested ||
+        session.deleted || session.retryMetadataPreflightTimer != null) return;
+    final generation = session.generation;
+    late final Timer timer;
+    timer = Timer(recoveryDelay, () {
+      unawaited(session.serialize(() async {
+        if (!identical(session.retryMetadataPreflightTimer, timer)) return;
+        session.retryMetadataPreflightTimer = null;
+        if (_disposed || !session.active || session.pauseRequested ||
+            session.deleted || session.generation != generation) return;
+        // The deferred token was durably saved before arming this timer.
+        // Unrelated checkpoint recovery retains its existing separate gate.
+        session.clearRetryMetadataPreflight();
+        _schedulePumpAll();
+      }));
+    });
+    session.retryMetadataPreflightTimer = timer;
   }
 
   Future<void> _parkPartFailure(
@@ -4546,6 +4613,12 @@ class PersistentParallelDownload {
     for (final session in List<_ParallelSession>.from(_sessions.values)) {
       await session.serialize(() async {
         if (_disposed || !session.active || session.deleted) return;
+        if (foregroundTransition && !session.pauseRequested &&
+            !session.parts.any((part) => part.retryCheckpointPending)) {
+          // Let a genuine resume retry promptly, but retain the bounded
+          // timer as a fallback if this inventory reconciliation throws.
+          session.retryMetadataPreflightDeferred = false;
+        }
         if (session.nativeDeadlineTimer != null && nativeAssemblyBackgrounded?.call() != true &&
             _canSettle(session)) {
           session.clearDeferredDeadline();
@@ -7574,6 +7647,15 @@ class _ParallelSession {
   bool pauseRequested = false;
   bool deleted = false;
   bool sourceRefreshPending = false;
+  // Transient Dart admission hold; the exact per-part lookup generation is
+  // persisted separately and native ownership is never revoked by this flag.
+  bool retryMetadataPreflightDeferred = false;
+  Timer? retryMetadataPreflightTimer;
+  void clearRetryMetadataPreflight() {
+    retryMetadataPreflightTimer?.cancel();
+    retryMetadataPreflightTimer = null;
+    retryMetadataPreflightDeferred = false;
+  }
   bool fullBodyCancellationPending = false;
   bool checkpointMigrationFailed = false;
   _ReadyPromotion? readyToPublish;
@@ -7705,6 +7787,7 @@ class _ParallelSession {
     incrementalSealTimer = null;
     coordinatorRecoveryTimer?.cancel();
     coordinatorRecoveryTimer = null;
+    clearRetryMetadataPreflight();
     finalSettleTimer?.cancel();
     finalSettleTimer = null;
   }
