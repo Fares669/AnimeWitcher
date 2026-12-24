@@ -101,6 +101,23 @@ def main():
             if result.returncode != expected:
                 raise AssertionError(f"{mode}: expected {expected}, got {result.returncode}")
 
+        pending = scratch / "pending-transport-checks"
+        subprocess.run(["swiftc", "-parse-as-library", str(ROOT / "ios/Runner/DownloadNativeAssemblyIO.swift"),
+                        str(ROOT / "ios/Runner/DownloadNativeAssemblyCoordinator.swift"),
+                        str(ROOT / "test/native/download_pending_transport_assembly_test.swift"), "-o", str(pending)],
+                       check=True, timeout=120)
+        for mode, folder, code in (
+                *((m, m, 0) for m in ("normal", "native-drain", "cancel-during-copy", "corrupt",
+                                        "corrupt-native-drain", "substitute", "mtime", "old-attempt",
+                                        "damaged-peer", "pre-admission-change", "over-cap", "stopped",
+                                        "change-during-copy", "drift-inside-call", "equal")),
+                ("before-death", "pending-death", 86), ("after-death", "pending-death", 0)):
+            path = scratch / ("transport-" + folder)
+            path.mkdir(exist_ok=True)
+            result = subprocess.run([str(pending), mode, str(path)], timeout=30)
+            if result.returncode != code:
+                raise AssertionError(f"pending {mode}: expected {code}, got {result.returncode}")
+
         for mode, directory in (("staggered-v2-before-claim", "staggered-v2-before-claim"), ("parallel-plans", "parallel-plans"), ("capacity", "capacity"), ("tail", "resume"), ("finish", "resume"), ("attempt", "attempt"), ("conflict", "conflict"), ("tamper", "tamper"), ("interleaved-damage", "interleaved-damage")):
             path = scratch / directory
             path.mkdir(exist_ok=True)

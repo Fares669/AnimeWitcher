@@ -25,10 +25,15 @@ enum DownloadNativeAssemblyCoordinator {
   private static var stopping = Set<String>()
   private static let reserve: Int64 = 8 * 1024 * 1024
   private static let maxSlots = 512
+  // At most one bounded 8 MiB read for a qualified v2 receipt. Admission
+  // already runs on Runtime's utility queue, never on UIKit or the delegate.
+  // Larger/expired admissions retain legacy stamp-only fail-closed behavior.
+  private static let transportDigestLimit: Int64 = 8 * 1024 * 1024
   private struct Slot: Codable {
     var task: String, index: Int, attempt: Int, from: Int64, to: Int64
     var proof: IO.SourceProof, digest: String?
     var expectedDigest: String? = nil  // provided only for Dart-bound fallback input
+    var transportDigest: String? = nil  // historical, captured before pending admission
   }
   private struct Ledger: Codable {
     var version = 1, id: String, parent: String, total: Int64
@@ -189,8 +194,10 @@ enum DownloadNativeAssemblyCoordinator {
       guard s.from >= 0, s.from > previous, s.to >= s.from, s.to < l.total, s.attempt > 0,
         index(s.task, parent: l.parent) == s.index, seen.insert(s.index).inserted,
         s.proof.size == s.to - s.from + 1, s.digest.map(validDigest) ?? true,
-        s.expectedDigest.map(validDigest) ?? true,
-        s.digest == nil || s.expectedDigest == nil || s.digest == s.expectedDigest
+        s.expectedDigest.map(validDigest) ?? true, s.transportDigest.map(validDigest) ?? true,
+        s.transportDigest == nil || (l.version == 2 && s.expectedDigest == nil),
+        s.digest == nil || s.expectedDigest == nil || s.digest == s.expectedDigest,
+        s.digest == nil || s.transportDigest == nil || s.digest == s.transportDigest
       else { throw Fault.invalid }
       previous = s.to
     }
@@ -289,27 +296,46 @@ enum DownloadNativeAssemblyCoordinator {
           guard live(c.id), var l = try readLedger(c, fd, di), !l.sealed,
             try IO.sourceProof(at: x.source, root: ioRoot(c.dir)) == x.sourceProof
           else { return false }
-          let replacement = Slot(
-            task: x.taskId, index: i, attempt: x.attemptGeneration, from: x.from, to: x.to,
-            proof: x.sourceProof, digest: nil)
-          if let j = l.slots.firstIndex(where: { $0.index == i }) {
-            let old = l.slots[j]
+          let existing = l.slots.firstIndex(where: { $0.index == i })
+          if let existing {
+            let old = l.slots[existing]
             guard old.task == x.taskId, old.from == x.from, old.to == x.to else { return false }
             if old.attempt == x.attemptGeneration { return old.proof == x.sourceProof }
-            // A v2 digest may already be Dart's only surviving durable copy,
-            // even if its acknowledgement was lost. Never overwrite that slot.
+            // A v2 digest may already be Dart's only surviving durable copy.
             guard old.attempt < x.attemptGeneration, l.version == 1 || old.digest == nil else { return false }
-            l.slots[j] = replacement
           } else {
             guard l.slots.count < maxSlots,
               !l.slots.contains(where: { $0.from <= x.to && x.from <= $0.to })
             else { return false }
+          }
+          var historicalDigest: String?
+          if l.version == 2 && x.sourceProof.size <= transportDigestLimit {
+            let deadline = DispatchTime.now() + .seconds(1)
+            historicalDigest = try? IO.receiptDigest(
+              at: x.source, requiredProof: x.sourceProof, root: ioRoot(c.dir),
+              continueIf: { live(c.id) && DispatchTime.now() < deadline })
+          }
+          // A failed/interrupted hash is not proof, nor permission to record
+          // a newly changed source. Keep the exact legacy receipt only when
+          // the original stamp still matches; nothing is reconstructed later.
+          guard live(c.id), try IO.sourceProof(at: x.source, root: ioRoot(c.dir)) == x.sourceProof
+          else { return false }
+          let replacement = Slot(
+            task: x.taskId, index: i, attempt: x.attemptGeneration, from: x.from, to: x.to,
+            proof: x.sourceProof, digest: nil, transportDigest: historicalDigest)
+          if let j = existing {
+            l.slots[j] = replacement
+          } else {
             l.slots.append(replacement)
           }
           try save(l, c, fd)
           return true
         }
       }) ?? false
+  }
+  private static func sameSourceExceptChangeTime(_ original: IO.SourceProof, _ current: IO.SourceProof) -> Bool {
+    original.id == current.id && original.size == current.size &&
+      original.msec == current.msec && original.mnsec == current.mnsec
   }
   private static func process(_ l: inout Ledger, _ c: Context, _ fd: Int32, _ keep: () -> Bool, only indexWanted: Int? = nil)
     throws
@@ -324,6 +350,21 @@ enum DownloadNativeAssemblyCoordinator {
         s.from >= 0, s.to >= s.from, s.to < l.total, s.proof.size == n,
         index(s.task, parent: l.parent) == s.index
       else { throw Fault.invalid }
+      let source = c.dir.appendingPathComponent("\(s.index).part")
+      let current = try IO.sourceProof(at: source, root: root)
+      if current != s.proof {
+        // A pending slot has no committed stage digest. Only an actual earlier
+        // transport hash can qualify metadata-only drift, before any write.
+        guard l.version == 2, let historical = s.transportDigest, s.expectedDigest == nil,
+          sameSourceExceptChangeTime(s.proof, current), keep(), live(c.id) else { throw Fault.conflict }
+        do {
+          guard try IO.verify(store: source, owner: current.id, offset: 0, length: n,
+              digest: historical, requiredProof: current, root: root,
+              continueIf: { keep() && live(c.id) }) else { throw Fault.conflict }
+        } catch IO.Failure.identity { throw Fault.conflict }
+          catch IO.Failure.extent { throw Fault.conflict }
+          catch IO.Failure.digest { throw Fault.conflict }
+      }
       if l.stage == nil {
         guard try leaf(fd, name) == nil else { throw Fault.invalid }
         l.stage = try IO.createStage(at: stage, root: root)
@@ -345,15 +386,18 @@ enum DownloadNativeAssemblyCoordinator {
         }
         guard try IO.sourceProof(at: stage, root: root) == before else { throw Fault.invalid }
       }
-      let source = c.dir.appendingPathComponent("\(s.index).part")
       let digest = try IO.pack(
         source: source, store: stage, owner: owner, offset: s.from, length: n, total: l.total,
-        requiredSource: s.proof, root: root, continueIf: { keep() && live(c.id) })
+        requiredSource: current, root: root, continueIf: { keep() && live(c.id) })
       guard keep(), live(c.id), digest.utf8.count == 64 else { throw Fault.invalid }
       if let expected = s.expectedDigest, expected != digest { throw Fault.conflict }
+      if let historical = s.transportDigest, historical != digest { throw Fault.conflict }
       let stamp = try IO.sourceProof(at: stage, root: root)
       guard stamp.id == owner else { throw Fault.invalid }
       l.stamp = stamp
+      // Record the newly verified stamp only with a durable, independently
+      // read-back extent. An interruption leaves the old pending proof intact.
+      l.slots[i].proof = current
       l.slots[i].digest = digest
       try save(l, c, fd)
     }
@@ -514,8 +558,15 @@ enum DownloadNativeAssemblyCoordinator {
             let prior = l.slots[j]
             guard prior.task == task, prior.from == from, prior.to == to else { return conflict }
             if prior.attempt == attempt {
-              guard expected == nil || prior.expectedDigest == nil || expected == prior.expectedDigest else { return conflict }
-              if prior.proof != proof {
+              guard expected == nil || prior.expectedDigest == nil || expected == prior.expectedDigest,
+                expected == nil || prior.transportDigest == nil || expected == prior.transportDigest else { return conflict }
+              if prior.digest == nil, prior.proof != proof {
+                // A newly read Dart digest cannot bless a pending slot. Only a
+                // native transport hash captured while that proof was current
+                // permits process() to re-attest and commit the exact extent.
+                guard !strict, prior.transportDigest != nil, prior.expectedDigest == nil,
+                  sameSourceExceptChangeTime(prior.proof, proof) else { return conflict }
+              } else if prior.proof != proof {
                 // A metadata-only ctime change (e.g. file attributes) is not
                 // necessarily a substituted range. Never refresh the stamp
                 // without all three agreeing: a newly accepted Dart digest,
@@ -539,11 +590,17 @@ enum DownloadNativeAssemblyCoordinator {
             l.slots.append(current)
             try save(l, c, fd)
           }
-          if l.slots[j].digest == nil { try process(&l, c, fd, continueIf, only: i) }
+          var confirmedSource = proof
+          if l.slots[j].digest == nil {
+            try process(&l, c, fd, continueIf, only: i)
+            // A metadata change between this call's stat and the worker's
+            // stat may itself have been fully re-attested by process().
+            confirmedSource = l.slots[j].proof
+          }
           let stage = c.dir.appendingPathComponent(c.settled)
           guard continueIf(), live(c.id), let owner = l.stage, let stamp = l.stamp,
             let digest = l.slots[j].digest, validDigest(digest) else { return nil }
-          guard try IO.sourceProof(at: url, root: root) == proof, expected == nil || expected == digest else { return conflict }
+          guard try IO.sourceProof(at: url, root: root) == confirmedSource, expected == nil || expected == digest else { return conflict }
           let now = try IO.sourceProof(at: stage, root: root)
           guard now.id == owner else { return conflict }
           if reattest {

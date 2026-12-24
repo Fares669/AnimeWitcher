@@ -266,6 +266,16 @@ private enum IncrementalChecks {
       let ledger = dir.deletingLastPathComponent()
         .appendingPathComponent(".fixture-private-native-range-proofs")
         .appendingPathComponent(".native-\(id).json")
+      if pending {
+        // Simulate the exact pre-transportDigest persisted schema on upgrade.
+        // Never bootstrap missing historical evidence from today's source.
+        let saved = try Data(contentsOf:ledger)
+        var object = try JSONSerialization.jsonObject(with:saved) as! [String:Any]
+        var slots = object["slots"] as! [[String:Any]]
+        for i in slots.indices { slots[i].removeValue(forKey:"transportDigest") }
+        object["slots"] = slots
+        try JSONSerialization.data(withJSONObject:object).write(to:ledger)
+      }
       let ledgerBefore = try Data(contentsOf:ledger)
       if mode == "ctime-source-corrupt" {
         usleep(20_000)

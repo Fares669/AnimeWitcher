@@ -169,6 +169,22 @@ enum DownloadNativeAssemblyIO {
     }
     return hash.finalize().map { String(format: "%02x", $0) }.joined()
   }
+  // An admission-time digest is historical evidence only when it belongs to
+  // the exact qualified source proof, before AND after reading. No bytes from
+  // a replacement path, reopened attempt or newly changed stamp can qualify.
+  static func receiptDigest(at url: URL, requiredProof: SourceProof,
+                            root: URL = appHome, continueIf: () -> Bool) throws -> String {
+    try check(continueIf)
+    guard requiredProof.size > 0 else { throw Failure.extent }
+    let src = try entry(url, root: root).file(O_RDONLY)
+    guard try stamp(src) == requiredProof, try entry(url, root: root).stamp() == requiredProof
+    else { throw Failure.identity }
+    let digest = try transfer(from: src, start: 0, length: requiredProof.size, continueIf: continueIf)
+    guard try stamp(src) == requiredProof, try entry(url, root: root).stamp() == requiredProof
+    else { throw Failure.identity }
+    try check(continueIf)
+    return digest
+  }
   static func pack(source: URL, store: URL, owner: StoreIdentity,
                    offset: Int64, length: Int64, total: Int64,
                    requiredSource: SourceProof? = nil, root: URL = appHome,
