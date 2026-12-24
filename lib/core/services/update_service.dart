@@ -98,12 +98,29 @@ class UpdateService {
     }
   }
 
+  @visibleForTesting
+  static GithubAsset? findIosAsset(List<GithubAsset> assets) {
+    final releaseAssets = assets
+        .where((a) => !a.name.toLowerCase().contains('debug'))
+        .toList();
+    return releaseAssets.firstWhereOrNull(
+          (a) =>
+              a.name.toLowerCase().contains('ios') &&
+              a.name.toLowerCase().endsWith('.ipa'),
+        ) ??
+        releaseAssets.firstWhereOrNull(
+          (a) => a.name.toLowerCase().endsWith('.ipa'),
+        );
+  }
+
   Future<GithubAsset?> findPlatformAsset(GithubRelease release) async {
     final assets = release.assets
         .where((a) => !a.name.toLowerCase().contains('debug'))
         .toList();
 
-    if (Platform.isAndroid) {
+    if (Platform.isIOS) {
+      return findIosAsset(assets);
+    } else if (Platform.isAndroid) {
       final info = await DeviceInfoPlugin().androidInfo;
       final abis = info.supportedAbis;
 

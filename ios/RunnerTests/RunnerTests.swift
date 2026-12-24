@@ -49,10 +49,10 @@ class RunnerTests: XCTestCase {
   override func setUp() {
     super.setUp()
     DownloadNativeWaitingQueue.installUrlSessionHook()
-    XCTAssertFalse(DownloadNativeWaitingQueue.nativePromotionAvailable,
-                   "observer hooks must not claim package transport ownership")
+    XCTAssertTrue(DownloadNativeWaitingQueue.nativePromotionAvailable,
+                  "validated background_downloader hooks must enable range promotion")
     DownloadNativeWaitingQueue.installUrlSessionHook()
-    XCTAssertFalse(DownloadNativeWaitingQueue.nativePromotionAvailable)
+    XCTAssertTrue(DownloadNativeWaitingQueue.nativePromotionAvailable)
   }
 
   func testDM26DelayedStatusCannotCompleteReusedTaskOrReleaseItsSlot() {
@@ -90,10 +90,14 @@ class RunnerTests: XCTestCase {
     ) {
       DownloadNativeWaitingQueue.terminalObservation.record(taskId: "ep1", succeeded: false)
     }
+    XCTAssertEqual(terminal, false)
     DownloadNativeWaitingQueue.handlePluginTaskCompleted(
       session: session, task: task, error: nil,
       terminalSuccess: terminal, requiresTerminalObservation: true
     )
+    if terminal == false {
+      DownloadNativeWaitingQueue.parkFailedTask(task: task)
+    }
     session.invalidateAndCancel()
     let state = DownloadNativeWaitingQueue.load()
     XCTAssertFalse(state.completedTaskIds.contains("ep1"))
@@ -245,6 +249,8 @@ class RunnerTests: XCTestCase {
       task: ep1,
       error: error
     )
+    XCTAssertEqual(DownloadNativeWaitingQueue.load().transferringTaskIds, ["ep1"])
+    DownloadNativeWaitingQueue.parkFailedTask(task: ep1)
 
     let state = DownloadNativeWaitingQueue.load()
     XCTAssertEqual(state.pausedTaskIds, ["ep1"])
@@ -268,6 +274,8 @@ class RunnerTests: XCTestCase {
       task: ep1,
       error: nil
     )
+    XCTAssertEqual(DownloadNativeWaitingQueue.load().waiters.map(\.taskId), ["ep2"])
+    DownloadNativeWaitingQueue.markPluginTaskCompleted(task: ep1)
 
     let state = DownloadNativeWaitingQueue.load()
     XCTAssertTrue(state.transferringTaskIds.isEmpty)
@@ -283,11 +291,7 @@ class RunnerTests: XCTestCase {
     defer { session.invalidateAndCancel() }
     let ep1 = session.downloadTask(with: URL(string: "https://127.0.0.1:1/ep1.mp4")!)
     ep1.taskDescription = "{\"taskId\":\"ep1\"}"
-    DownloadNativeWaitingQueue.handlePluginTaskCompleted(
-      session: session,
-      task: ep1,
-      error: nil
-    )
+    DownloadNativeWaitingQueue.markPluginTaskCompleted(task: ep1)
 
     DownloadNativeWaitingQueue.persist(from: [
       "maxConcurrent": 1,
@@ -381,13 +385,10 @@ class RunnerTests: XCTestCase {
     DownloadNativeWaitingQueue.resetForTests()
     DownloadNativeWaitingQueue.persist(from: ep1TransferringEp2Waiting())
     let session = URLSession(configuration: .ephemeral)
+    defer { session.invalidateAndCancel() }
     let ep1 = session.downloadTask(with: URL(string: "https://127.0.0.1:1/ep1.mp4")!)
     ep1.taskDescription = "{\"taskId\":\"ep1\"}"
-    DownloadNativeWaitingQueue.handlePluginTaskCompleted(
-      session: session,
-      task: ep1,
-      error: nil
-    )
+    DownloadNativeWaitingQueue.markPluginTaskCompleted(task: ep1)
     DownloadNativeWaitingQueue.persist(from: [
       "maxConcurrent": 1,
       "transferringTaskIds": ["ep2"],

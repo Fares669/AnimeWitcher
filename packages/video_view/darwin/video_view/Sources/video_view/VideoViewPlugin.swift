@@ -132,6 +132,7 @@ class VideoController: NSObject, FlutterStreamHandler {
 		avPlayer.removeObserver(self, forKeyPath: #keyPath(AVPlayer.currentItem.loadedTimeRanges))
 		avPlayer.removeObserver(self, forKeyPath: #keyPath(AVPlayer.currentItem.presentationSize))
 		textureRegistry.unregisterTexture(id)
+		textureRegistry.unregisterTexture(subId)
 		subtitleLayer.player = nil
 	}
 

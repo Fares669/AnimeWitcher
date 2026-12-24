@@ -71,13 +71,19 @@ jobs:
           cargo test --locked --manifest-path native/download_sha256/Cargo.toml
           cp pubspec.yaml "$RUNNER_TEMP/animewitcher-default-pubspec.yaml"
           trap 'cp "$RUNNER_TEMP/animewitcher-default-pubspec.yaml" pubspec.yaml' EXIT
-          cat >> pubspec.yaml <<'YAML'
+          python3 - <<'PY'
+          from pathlib import Path
 
-          hooks:
-            user_defines:
-              animewitcher:
-                rust_download_sha256: true
-          YAML
+          pubspec = Path('pubspec.yaml')
+          text = pubspec.read_text()
+          snippet = '    animewitcher:\n      rust_download_sha256: true\n'
+          marker = 'hooks:\n  user_defines:\n'
+          if marker in text:
+            text = text.replace(marker, marker + snippet, 1)
+          else:
+            text = text.rstrip() + '\n\n' + marker + snippet
+          pubspec.write_text(text)
+          PY
           flutter pub get --enforce-lockfile
           flutter test --no-pub test/core/utils/download_file_digest_test.dart \
             --dart-define=ANIMEWITCHER_RUST_DOWNLOAD_SHA256=true \
@@ -166,6 +172,9 @@ jobs:
           flutter pub get
           flutter gen-l10n
           dart run build_runner build
+
+      - name: Prepare media_kit iOS Headers
+        run: bash scripts/prepare_media_kit_ios_headers.sh
 
       - name: Build iOS without code signing
         shell: bash

@@ -2124,7 +2124,6 @@ private final class AppleLiquidGlassPlatformView: NSObject, FlutterPlatformView 
     let parameters = args as? [String: Any]
     let cornerRadius = (parameters?["cornerRadius"] as? NSNumber)?.doubleValue ?? 999
     let requestedStyle = parameters?["style"] as? String ?? "regular"
-    let interactive = parameters?["interactive"] as? Bool ?? false
 
     rootView = UIView(frame: frame)
     rootView.backgroundColor = .clear
@@ -2373,9 +2372,11 @@ private final class AppleSearchGlassActionsPlatformView: NSObject, FlutterPlatfo
 }
 
 private func animeWitcherTopViewController() -> UIViewController? {
-  let scene = UIApplication.shared.connectedScenes
+  let windowScenes = UIApplication.shared.connectedScenes
     .compactMap { $0 as? UIWindowScene }
-    .first { $0.activationState == .foregroundActive }
+  let scene = windowScenes.first { $0.activationState == .foregroundActive }
+    ?? windowScenes.first { $0.activationState == .foregroundInactive }
+    ?? windowScenes.first
   let root = scene?.windows.first(where: { $0.isKeyWindow })?.rootViewController
     ?? scene?.windows.first?.rootViewController
 
@@ -2777,8 +2778,8 @@ private struct AppleSearchFilterOverlay: View {
           .padding(16)
         }
         .frame(
-          width: min(geometry.size.width - 32, 560),
-          height: min(geometry.size.height * 0.82, 720)
+          width: max(0, min(geometry.size.width - 32, 560)),
+          height: max(0, min(geometry.size.height * 0.82, 720))
         )
         .background(
           Color.black.opacity(0.34),
@@ -2791,6 +2792,10 @@ private struct AppleSearchFilterOverlay: View {
     .tint(tintColor)
     .environment(\.layoutDirection, .rightToLeft)
   }
+}
+
+private final class WeakViewControllerBox {
+  weak var controller: UIViewController?
 }
 
 @available(iOS 26.0, *)
@@ -2809,20 +2814,26 @@ private func presentAppleSearchSort(
   let tintColor = Color(
     uiColor: animeWitcherUIColor(arguments["tintColor"], fallback: .systemBlue)
   )
-  var hostingController: UIHostingController<AppleSearchSortOverlay>?
+  let box = WeakViewControllerBox()
+  var didReply = false
+  let finish: (Any?) -> Void = { payload in
+    guard !didReply else { return }
+    didReply = true
+    if let controller = box.controller {
+      controller.dismiss(animated: true) { result(payload) }
+    } else {
+      result(payload)
+    }
+  }
   let overlay = AppleSearchSortOverlay(
     items: items,
     initialValue: initialValue,
     tintColor: tintColor,
-    onCancel: {
-      hostingController?.dismiss(animated: true) { result(nil) }
-    },
-    onApply: { value in
-      hostingController?.dismiss(animated: true) { result(value) }
-    }
+    onCancel: { finish(nil) },
+    onApply: { value in finish(value) }
   )
   let host = UIHostingController(rootView: overlay)
-  hostingController = host
+  box.controller = host
   host.view.backgroundColor = .clear
   host.modalPresentationStyle = .overFullScreen
   host.modalTransitionStyle = .crossDissolve
@@ -2841,20 +2852,26 @@ private func presentAppleSearchFilters(
   let tintColor = Color(
     uiColor: animeWitcherUIColor(arguments["tintColor"], fallback: .systemBlue)
   )
-  var hostingController: UIHostingController<AppleSearchFilterOverlay>?
+  let box = WeakViewControllerBox()
+  var didReply = false
+  let finish: (Any?) -> Void = { payload in
+    guard !didReply else { return }
+    didReply = true
+    if let controller = box.controller {
+      controller.dismiss(animated: true) { result(payload) }
+    } else {
+      result(payload)
+    }
+  }
   let overlay = AppleSearchFilterOverlay(
     options: options,
     initialValue: initialValue,
     tintColor: tintColor,
-    onCancel: {
-      hostingController?.dismiss(animated: true) { result(nil) }
-    },
-    onApply: { value in
-      hostingController?.dismiss(animated: true) { result(value) }
-    }
+    onCancel: { finish(nil) },
+    onApply: { value in finish(value) }
   )
   let host = UIHostingController(rootView: overlay)
-  hostingController = host
+  box.controller = host
   host.view.backgroundColor = .clear
   host.modalPresentationStyle = .overFullScreen
   host.modalTransitionStyle = .crossDissolve
@@ -3051,7 +3068,7 @@ private final class Anime3rbNativeWebViewBridge: NSObject {
       if let sessionRef, self.activeSession === sessionRef {
         self.activeSession = nil
       }
-      if let outcome, let solvedWebView, let origin = Self.originString(for: url) {
+      if outcome != nil, let solvedWebView, let origin = Self.originString(for: url) {
         self.parkWebView(solvedWebView, origin: origin)
       }
       result(outcome)
@@ -3372,7 +3389,10 @@ private final class Anime3rbNativeChallengeSession: NSObject,
 
     // Keep WKWebView completely untouched: no customUserAgent override,
     // no WKScriptMessageHandler, no WKUserScript.
-    let wv = WKWebView(frame: UIScreen.main.bounds, configuration: config)
+    let initialBounds = animeWitcherTopViewController()?.view.window?.windowScene?.screen.bounds
+      ?? animeWitcherTopViewController()?.view.bounds
+      ?? CGRect(x: 0, y: 0, width: 390, height: 844)
+    let wv = WKWebView(frame: initialBounds, configuration: config)
     wv.navigationDelegate = self
     wv.uiDelegate = self
     wv.allowsBackForwardNavigationGestures = false

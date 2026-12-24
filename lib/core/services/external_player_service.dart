@@ -270,11 +270,29 @@ class ExternalPlayerService {
 
   // -- iOS: Custom URL scheme --
 
+  @visibleForTesting
+  static String resolveIosLocalFilePath(String videoUrl) {
+    if (!videoUrl.startsWith('file:')) return videoUrl;
+    final raw = videoUrl.replaceFirst(RegExp(r'^file://'), '');
+    final parsed = Uri.tryParse(videoUrl);
+    if (parsed != null && parsed.scheme == 'file') {
+      try {
+        final decoded = parsed.toFilePath();
+        if (File(decoded).existsSync()) return decoded;
+        if (raw != decoded && File(raw).existsSync()) return raw;
+        return decoded;
+      } catch (_) {
+        return raw;
+      }
+    }
+    return raw;
+  }
+
   Future<bool> _launchIOS(String videoUrl, ExternalPlayer player) async {
     if (AppUtils.isLocalFile(videoUrl)) {
       // Local files on iOS cannot be easily shared via URL schemes
       // due to sandbox restrictions. Use Open-In which is the standard mechanism.
-      final path = videoUrl.replaceFirst('file://', '');
+      final path = resolveIosLocalFilePath(videoUrl);
       final result = await OpenFile.open(path);
       return result.type == ResultType.done;
     }

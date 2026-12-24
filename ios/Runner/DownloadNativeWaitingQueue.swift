@@ -2832,7 +2832,7 @@ enum DownloadNativeWaitingQueue {
       // whenever the system overlay did not already know the real parent size.
       // Let the manager use its existing full size when available; otherwise
       // keep progress unchanged until package parent progress arrives.
-      runOnMainActor {
+      runOnMainActor { [aggregateWritten, aggregateSpeed] in
         if #available(iOS 26.0, *) {
           _ = DownloadContinuedProcessingManager.shared.updateFromNativeIfCurrent(
             taskId: parentId,
@@ -2893,7 +2893,7 @@ enum DownloadNativeWaitingQueue {
         }
 
         if !isAppInForeground() {
-          runOnMainActor {
+          runOnMainActor { [staleAggregateWritten, staleAggregateSpeed] in
             if #available(iOS 26.0, *) {
               _ = DownloadContinuedProcessingManager.shared.updateFromNativeIfCurrent(
                 taskId: parentId,
@@ -3029,7 +3029,7 @@ enum DownloadNativeWaitingQueue {
           )
         }
         lock.unlock()
-        runOnMainActor {
+        runOnMainActor { [nativeSpeed] in
           if #available(iOS 26.0, *) {
             _ = DownloadContinuedProcessingManager.shared.updateFromNativeIfCurrent(
               taskId: id,

@@ -83,4 +83,37 @@ void main() {
     );
     await expectLater(scoped.bytes(), throwsA(same(firstError)));
   });
+
+  test('allows symlinked ancestor root while refusing symlinked cache files', () async {
+    final physical = await Directory.systemTemp.createTemp('aw_scoped_phys_');
+    addTearDown(() => physical.delete(recursive: true));
+    final aliasParent = await Directory.systemTemp.createTemp('aw_scoped_alias_');
+    addTearDown(() => aliasParent.delete(recursive: true));
+    final aliasLink = Link('${aliasParent.path}/var-alias')
+      ..createSync(physical.path);
+    final managedDir = Directory('${aliasLink.path}/cache')..createSync();
+    final validFile = File('${managedDir.path}/poster.png')
+      ..writeAsBytesSync([1, 2, 3, 4]);
+
+    final okScoped = ScopedCacheFiles(
+      trackedFiles: [validFile],
+      trackedDirectories: [managedDir],
+      ownedDirectories: const [],
+    );
+    expect(await okScoped.bytes(), 4);
+
+    final outside = File('${physical.path}/secret.txt')
+      ..writeAsStringSync('outside');
+    final escapedLink = Link('${managedDir.path}/escape.png')
+      ..createSync(outside.path);
+    final badScoped = ScopedCacheFiles(
+      trackedFiles: [File(escapedLink.path)],
+      trackedDirectories: [managedDir],
+      ownedDirectories: const [],
+    );
+    await expectLater(
+      badScoped.bytes(),
+      throwsA(isA<FileSystemException>()),
+    );
+  });
 }

@@ -132,3 +132,8 @@ flutter:
           weight: 600
         - asset: assets/fonts/readex_pro/ReadexPro-Bold.ttf
           weight: 700
+
+hooks:
+  user_defines:
+    cnativeapi:
+      skip_platforms: [android, ios]
