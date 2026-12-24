@@ -603,7 +603,7 @@ final class IosDownloadContinuedProcessingObserverV2
         ),
       );
 
-      await _checkpointNativeQueue(
+      final checkpoint = _checkpointNativeQueue(
         activeEntries: presentableActive,
         current: current,
         batchTotal: batchTotal,
@@ -615,21 +615,45 @@ final class IosDownloadContinuedProcessingObserverV2
       if (!_sessionActive) {
         // URLSession remains independent after lease expiration. New continued
         // processing requests require foreground user intent; retry on resume.
-        if (_deferSystemRequestUntilForeground) return;
-        _sessionActive = await _service.start(
-          taskId: currentSnapshot.taskId,
-          displayName: _displayName(currentRecord),
-          progress: currentSnapshot.progress,
-          completedPages: currentRecord.mediaKind == DownloadMediaKind.mangaChapter ? currentSnapshot.completedPages ?? 0 : null,
-          totalPages: currentRecord.mediaKind == DownloadMediaKind.mangaChapter ? currentSnapshot.totalPages ?? -1 : null,
-          totalBytes: totalBytes,
-          transferredBytes: transferredBytes,
-          completedCount: completedCount,
-          batchTotal: batchTotal,
-          speedBytesPerSecond: totalSpeedBytesPerSecond,
-          currentIndex: currentIndex,
-        );
+        final lifecycle = WidgetsBinding.instance.lifecycleState;
+        if (_deferSystemRequestUntilForeground ||
+            (lifecycle != AppLifecycleState.resumed &&
+                lifecycle != AppLifecycleState.inactive)) {
+          await checkpoint;
+          return;
+        }
+        // Presentation does not own native transfer admission. A queued
+        // snapshot ACK may take seconds (including an idempotent retry), so
+        // do not spend the user's foreground submission window awaiting it.
+        // Both operations still settle before the next observer transaction;
+        // native snapshot ordering, offer fences, and terminal cleanup stay
+        // on this same serialized lane.
+        await Future.wait<void>([
+          checkpoint,
+          () async {
+            _sessionActive = await _service.start(
+              taskId: currentSnapshot.taskId,
+              displayName: _displayName(currentRecord),
+              progress: currentSnapshot.progress,
+              completedPages:
+                  currentRecord.mediaKind == DownloadMediaKind.mangaChapter
+                  ? currentSnapshot.completedPages ?? 0
+                  : null,
+              totalPages:
+                  currentRecord.mediaKind == DownloadMediaKind.mangaChapter
+                  ? currentSnapshot.totalPages ?? -1
+                  : null,
+              totalBytes: totalBytes,
+              transferredBytes: transferredBytes,
+              completedCount: completedCount,
+              batchTotal: batchTotal,
+              speedBytesPerSecond: totalSpeedBytesPerSecond,
+              currentIndex: currentIndex,
+            );
+          }(),
+        ]);
       } else {
+        await checkpoint;
         await _service.update(
           immediate: true,
           taskId: currentSnapshot.taskId,

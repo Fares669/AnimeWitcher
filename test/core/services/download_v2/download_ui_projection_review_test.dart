@@ -23,6 +23,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:background_downloader/background_downloader.dart'
     show TaskStatus, DownloadTask;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter/widgets.dart' show AppLifecycleState;
 import 'package:flutter/services.dart';
 
 void main() {
@@ -60,6 +61,9 @@ void main() {
 
   TestWidgetsFlutterBinding.ensureInitialized();
   test('tracking cleanup failure stays visible and retry deletes without restarting iOS', () async {
+    TestWidgetsFlutterBinding.instance.handleAppLifecycleStateChanged(
+      AppLifecycleState.resumed,
+    );
     const channel = MethodChannel(
       'com.animewitcher.app/download_continued_processing',
     );

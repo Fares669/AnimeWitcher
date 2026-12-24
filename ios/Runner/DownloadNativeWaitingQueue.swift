@@ -3421,7 +3421,8 @@ enum DownloadNativeWaitingQueue {
           speedBytesPerSecond: snapshot.sessionSpeedBytesPerSecond,
           currentIndex: snapshot.sessionCurrentIndex,
           completedPages: snapshot.sessionCompletedPages,
-          totalPages: snapshot.sessionTotalPages
+          totalPages: snapshot.sessionTotalPages,
+          allowNewRequest: false
         )
       }
     }

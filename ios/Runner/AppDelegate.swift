@@ -390,7 +390,8 @@ import class background_downloader.BDPlugin
               speedBytesPerSecond: speedBytesPerSecond,
               currentIndex: currentIndex,
               completedPages: (arguments["completedPages"] as? NSNumber)?.intValue,
-              totalPages: (arguments["totalPages"] as? NSNumber)?.intValue
+              totalPages: (arguments["totalPages"] as? NSNumber)?.intValue,
+              allowNewRequest: DownloadContinuedProcessingManager.hasForegroundSceneForNewRequest()
             )
             if let identifier {
               result(identifier)
