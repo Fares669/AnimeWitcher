@@ -850,7 +850,11 @@ class PersistentParallelDownload {
       if (!session.active || session.pauseRequested || session.deleted) {
         continue;
       }
-      final provenWidth = _activeConnectionsForSession(session);
+      // An ambiguous start-control ACK still reserves capacity locally. It
+      // is not a proven running worker and cannot authorize wider OS refill.
+      final provenWidth = _activeConnectionsForSession(
+        session, provenForNativeRefill: true,
+      );
       if (provenWidth <= 0) continue;
       final candidates = <NativeParallelBackgroundCandidate>[];
       for (final part in session.parts) {
@@ -1413,6 +1417,7 @@ class PersistentParallelDownload {
       part.pendingRetryMetadataGeneration ??= part.attemptGeneration;
     }
     _cancelSourceVerification(part);
+    part.startControlRecoveryPending = false;
     part.lastProgressAdvanceAt = null;
     part.attemptGeneration = part.attemptGeneration <= 0
         ? 1
@@ -1715,7 +1720,8 @@ class PersistentParallelDownload {
     final live = await lookup();
     session.publicationOwnershipKnown = true;
     for (final part in session.parts) {
-      part.launched = !part.complete && live.contains(part.task.taskId);
+      part.launched = !part.complete &&
+          (live.contains(part.task.taskId) || part.startControlRecoveryPending);
       if (part.launched) {
         _activeConnectionIds.add(part.task.taskId);
       } else {
@@ -2050,13 +2056,19 @@ class PersistentParallelDownload {
       !part.complete &&
       _activeConnectionIds.contains(part.task.taskId);
 
-  int _activeConnectionsForSession(_ParallelSession session) {
+  int _activeConnectionsForSession(
+    _ParallelSession session, {
+    bool provenForNativeRefill = false,
+  }) {
     // A verification reservation can exist while no native writer exists.
     // The global writer set is still the authoritative membership test.
     if (_activeConnectionIds.isEmpty) return 0;
     var count = 0;
     for (final part in session.parts) {
-      if (_ownsActiveConnection(part)) count++;
+      if (_ownsActiveConnection(part) &&
+          (!provenForNativeRefill || !part.startControlRecoveryPending)) {
+        count++;
+      }
     }
     return count;
   }
@@ -2098,6 +2110,7 @@ class PersistentParallelDownload {
     _DownloadPart part,
   ) {
     _cancelPendingStartLease(part);
+    part.startControlRecoveryPending = false;
     if (session.currentBatchPendingIds.remove(part.task.taskId)) {
       session.currentBatchRemaining++;
     }
@@ -2263,6 +2276,80 @@ class PersistentParallelDownload {
             return;
           }
 
+          TaskStatusUpdate? resolvedStartFailure;
+          if (part.startControlRecoveryPending) {
+            final pendingAttempt = part.pendingRetryMetadataGeneration ?? attemptGeneration;
+            resolvedStartFailure = await _resolvePartFailure(
+              session, part, TaskStatusUpdate(part.task, TaskStatus.failed),
+              deferBackgroundStartRecovery: true,
+            );
+            if (resolvedStartFailure == null) {
+              // Only the deferred path still holds this pending reservation.
+              if (part.startControlRecoveryPending) {
+                _armPendingStartLease(session, part);
+              }
+              return;
+            }
+            // Until the exact absence check is repeated, keep the historical
+            // retry token (including on user pause, inventory failure or an
+            // already-committed native worker). A read is not a launch permit.
+            part.pendingRetryMetadataGeneration = pendingAttempt;
+            if (_disposed || !session.active ||
+                session.deleted || session.generation != parentGeneration ||
+                part.complete || part.attemptGeneration != attemptGeneration) {
+              return;
+            }
+            try {
+              live = await lookup();
+            } catch (_) {
+              _armPendingStartLease(session, part);
+              return;
+            }
+            if (live.contains(part.task.taskId)) {
+              _markConnectionReady(session, part);
+              _armTailStallWatch(session, part);
+              await _persist(session);
+              return;
+            }
+            // A completed numbered source may have arrived while the metadata
+            // ACK was outstanding. Adopt it through the existing proof path.
+            final latestBytes = await _durablePartBytes(part);
+            if (latestBytes == part.size && part.size > 0 &&
+                await _adoptOrVerifyExactSizePart(
+                  session, part, settleNativeOwner: false,
+                )) {
+              await _afterAdoptedPart(session);
+              return;
+            }
+            try {
+              live = await lookup();
+            } catch (_) {
+              _armPendingStartLease(session, part);
+              return;
+            }
+            if (live.contains(part.task.taskId)) {
+              _markConnectionReady(session, part);
+              _armTailStallWatch(session, part);
+              await _persist(session);
+              return;
+            }
+            if (_disposed || !session.active ||
+                session.deleted || session.generation != parentGeneration ||
+                part.complete || part.attemptGeneration != attemptGeneration) {
+              return;
+            }
+            // An already-exported native offer can still commit between
+            // inventories; keep its exact epoch until that offer is resolved.
+            if (_hasActiveNativeClaimOffer(part)) {
+              _armPendingStartLease(session, part);
+              return;
+            }
+            // The existing metadataResolved recovery path also persists a
+            // server deadline if a user Pause arrived during the lookup.
+            // It cannot launch a worker while that explicit intent is set.
+            part.pendingRetryMetadataGeneration = null;
+          }
+
           _recordDiagnostic('parallel.pendingStartLeaseExpired', {
             'taskId': session.task.taskId,
             'childTaskId': part.task.taskId,
@@ -2270,7 +2357,10 @@ class PersistentParallelDownload {
             'durableBytes': durableBytes,
           });
           _rollbackPendingStartReservation(session, part);
-          final recovering = await _schedulePartRecovery(session, part);
+          final recovering = await _schedulePartRecovery(
+            session, part, failure: resolvedStartFailure,
+            metadataResolved: resolvedStartFailure != null,
+          );
           await _persist(session);
           if (recovering && session.active) await _status(session, TaskStatus.running);
           _schedulePumpAll();
@@ -2292,6 +2382,9 @@ class PersistentParallelDownload {
 
     for (final part in session.parts) {
       _armPartRecoveryDeadline(session, part);
+      if (part.startControlRecoveryPending && part.pendingStartLeaseTimer == null) {
+        _armPendingStartLease(session, part);
+      }
     }
 
     while (!_disposed &&
@@ -2421,9 +2514,38 @@ class PersistentParallelDownload {
             _rollbackPendingStartReservation(session, part);
 
         bool started;
+        final startForegroundEpoch = _nativeForegroundEpoch;
+        final startedInBackground = nativeAssemblyBackgrounded?.call() == true;
         try {
           started = await startPart(part.task, part.progress, part.size);
-        } catch (_) {
+        } catch (error) {
+          // A background control-channel timeout is not proof of failed
+          // enqueue or absent native ownership. Keep the exact writer slot
+          // until inventory and the previous attempt's retry metadata agree.
+          if (error is TimeoutException && failureMetadataResolver != null &&
+              livePartIds != null && !_disposed && session.active &&
+              !session.pauseRequested && !session.deleted &&
+              (startedInBackground || startForegroundEpoch != _nativeForegroundEpoch ||
+                  nativeAssemblyBackgrounded?.call() == true)) {
+            part.startControlRecoveryPending = true;
+            part.pendingRetryMetadataGeneration ??= part.attemptGeneration;
+            part.retryCheckpointPending = true;
+            _recordDiagnostic('parallel.startControlRecoveryDeferred', {
+              'taskId': session.task.taskId,
+              'childTaskId': part.task.taskId,
+              'attemptGeneration': part.attemptGeneration,
+            });
+            try {
+              await _persist(session);
+            } catch (_) {
+              await _parkPartFailure(session, part,
+                  TaskStatusUpdate(part.task, TaskStatus.failed),
+                  metadataResolved: false);
+              return true;
+            }
+            _armPendingStartLease(session, part);
+            return true;
+          }
           // The task was never handed to native IO. This is a local enqueue
           // failure, not evidence that the origin cannot sustain the current
           // connection level. Restoring/capping slow-start here can pin the
@@ -2480,6 +2602,7 @@ class PersistentParallelDownload {
   }
 
   void _markConnectionReady(_ParallelSession session, _DownloadPart part) {
+    part.startControlRecoveryPending = false;
     _cancelPendingStartLease(part);
     if (!session.currentBatchPendingIds.remove(part.task.taskId)) return;
     if (session.currentBatchRemaining == 0 &&
@@ -2503,6 +2626,7 @@ class PersistentParallelDownload {
   }
 
   void _releaseConnection(_DownloadPart part) {
+    part.startControlRecoveryPending = false;
     part.lastProgressAdvanceAt = null;
     part.recoveryTimer?.cancel();
     part.recoveryTimer = null;
@@ -4319,11 +4443,13 @@ class PersistentParallelDownload {
     _DownloadPart part,
     TaskStatusUpdate update, {
     bool deferBackgroundPreflight = false,
+    bool deferBackgroundStartRecovery = false,
   }) async {
     final resolver = failureMetadataResolver;
     if (resolver == null) return update;
     final foregroundEpoch = _nativeForegroundEpoch;
-    final startedInBackground = deferBackgroundPreflight &&
+    final startedInBackground =
+        (deferBackgroundPreflight || deferBackgroundStartRecovery) &&
         nativeAssemblyBackgrounded?.call() == true;
     try {
       var request = update.status == TaskStatus.failed
@@ -4348,14 +4474,20 @@ class PersistentParallelDownload {
       // an early launch of this child or pausing unrelated native siblings.
       // Keep the exact old lookup token and hold Dart admission until the
       // standard recovery delay or real foreground reconciliation.
-      if (deferBackgroundPreflight && error is TimeoutException &&
+      final deferPreflight = deferBackgroundPreflight && !part.launched;
+      final deferStartRecovery = deferBackgroundStartRecovery &&
+          part.startControlRecoveryPending && part.launched &&
+          session.currentBatchPendingIds.contains(part.task.taskId);
+      if ((deferPreflight || deferStartRecovery) && error is TimeoutException &&
           !_disposed && session.active && !session.pauseRequested &&
-          !session.deleted && !part.launched &&
+          !session.deleted &&
           (startedInBackground || foregroundEpoch != _nativeForegroundEpoch ||
               nativeAssemblyBackgrounded?.call() == true)) {
-        session.retryMetadataPreflightDeferred = true;
+        if (deferPreflight) session.retryMetadataPreflightDeferred = true;
         part.retryCheckpointPending = true;
-        _recordDiagnostic('parallel.retryMetadataPreflightDeferred', {
+        _recordDiagnostic(deferStartRecovery
+            ? 'parallel.retryMetadataStartRecoveryDeferred'
+            : 'parallel.retryMetadataPreflightDeferred', {
           'taskId': session.task.taskId,
           'childTaskId': part.task.taskId,
           'attemptGeneration': part.attemptGeneration,
@@ -4370,7 +4502,7 @@ class PersistentParallelDownload {
           await _parkPartFailure(session, part, update, metadataResolved: false);
           return null;
         }
-        _scheduleRetryMetadataPreflight(session);
+        if (deferPreflight) _scheduleRetryMetadataPreflight(session);
         return null;
       }
       _recordDiagnostic('parallel.retryMetadataUnavailable', {
@@ -4659,6 +4791,13 @@ class PersistentParallelDownload {
           // An unlaunched range with no native/file evidence is ordinary queued
           // work. It must not be classified as a lost native worker or retried.
           if (!wasLaunched) continue;
+
+          if (part.startControlRecoveryPending) {
+            // Retain the exact ambiguous start epoch and let its bounded lease
+            // reconcile both inventory and retry metadata before any launch.
+            _armPendingStartLease(session, part);
+            continue;
+          }
 
           if (session.currentBatchPendingIds.contains(part.task.taskId)) {
             _rollbackPendingStartReservation(session, part);
@@ -7812,6 +7951,7 @@ class _ParallelSession {
       part.recoveryTimer = null;
       part.pendingStartLeaseTimer?.cancel();
       part.pendingStartLeaseTimer = null;
+      part.startControlRecoveryPending = false;
       part.tailStallTimer?.cancel();
       part.tailStallTimer = null;
     }
@@ -7924,6 +8064,7 @@ class _DownloadPart {
   Timer? recoveryTimer;
   _PartSourceVerification? sourceVerification;
   Timer? pendingStartLeaseTimer;
+  bool startControlRecoveryPending = false;
   Timer? tailStallTimer;
   double tailWatchProgress = -1;
   bool tailRecoveryAttempted = false;

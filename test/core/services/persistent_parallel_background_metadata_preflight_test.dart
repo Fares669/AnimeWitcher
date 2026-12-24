@@ -24,7 +24,12 @@ void main() {
   late List<TaskStatusUpdate> parentPauses;
   late Map<String, TaskRecord> records;
   late List<Map<String, Object?>> requests;
-  late Completer<Object?> blockedReply;
+  late Completer<Object?> blockedReply, blockedStartReply;
+  late PersistentParallelDownload Function(Duration) createCoordinator;
+  var timeoutNextStart = false;
+  var failInventory = false;
+  int? resolvedStatus;
+  String? startControlChild;
   var backgrounded = false, block = false, returnRetryAfter = false;
   var failNextManifest = false;
   String? uncertainChild;
@@ -38,7 +43,9 @@ void main() {
     final watch = Stopwatch()..start();
     while (!predicate()) {
       if (watch.elapsed > timeout) {
-        fail('Timed out waiting for exact fixture state');
+        fail(
+          'Timed out waiting for exact fixture state: events=$events, startControlChild=$startControlChild, uncertainChild=$uncertainChild',
+        );
       }
       await Future<void>.delayed(wait);
     }
@@ -82,7 +89,15 @@ void main() {
     uncertainChild = null;
     firstUncertainRequest = null;
     blockedReply = Completer<Object?>();
+    blockedStartReply = Completer<Object?>();
+    timeoutNextStart = false;
+    failInventory = false;
+    resolvedStatus = null;
+    startControlChild = null;
     messenger.setMockMethodCallHandler(channel, (method) async {
+      if (method.method == 'claimRangeForDart') {
+        return blockedStartReply.future;
+      }
       expect(method.method, 'retryMetadataForRange');
       final rawArgs = method.arguments as Object?;
       if (rawArgs is! Map<Object?, Object?>) {
@@ -90,25 +105,27 @@ void main() {
       }
       final args = Map<String, Object?>.from(rawArgs);
       requests.add(args);
-      if (block) {
+      if (block &&
+          (startControlChild == null || args['taskId'] == startControlChild)) {
         firstUncertainRequest ??= args;
         uncertainChild ??= args['taskId'] as String;
         if (args['taskId'] == uncertainChild) return blockedReply.future;
       }
-      if (returnRetryAfter && args['taskId'] == uncertainChild) {
+      if ((returnRetryAfter || resolvedStatus != null) &&
+          args['taskId'] == uncertainChild) {
         expect(
           args['attemptGeneration'],
           firstUncertainRequest!['attemptGeneration'],
         );
         return <String, Object?>{
           ...args,
-          'httpStatus': 429,
-          'retryAfter': '120',
+          'httpStatus': resolvedStatus ?? 429,
+          if (returnRetryAfter) 'retryAfter': '120',
         };
       }
       return null;
     });
-    coordinator = PersistentParallelDownload(
+    createCoordinator = (leaseDelay) => PersistentParallelDownload(
       nativeAssemblyBackgrounded: () => backgrounded,
       manifestFileResolver: (_) async {
         if (failNextManifest) {
@@ -125,6 +142,18 @@ void main() {
           resolveNativeRangeFailureV2(update, forceAvailableForTesting: true),
       diagnosticEvent: (e, _) => events.add(e),
       startPart: (task, _, _) async {
+        if (timeoutNextStart) {
+          timeoutNextStart = false;
+          startControlChild = task.taskId;
+          block = true;
+          // Exercise the same actual native claim/control ACK timeout as the
+          // production adapter before it can call the transport enqueue.
+          return claimNativeRangeForDartV2(
+            task,
+            observedAtMillis: DateTime.now().millisecondsSinceEpoch,
+            forceAvailableForTesting: true,
+          );
+        }
         starts.add(task);
         native.add(task.taskId);
         return true;
@@ -134,7 +163,12 @@ void main() {
         native.remove(task.taskId);
       },
       cancelParts: (ids) async => native.removeAll(ids),
-      livePartIds: () async => native.toSet(),
+      livePartIds: () async {
+        if (failInventory) {
+          throw TimeoutException('Native inventory unavailable');
+        }
+        return native.toSet();
+      },
       saveRecord: (record) async {
         records[record.task.taskId] = record;
       },
@@ -145,12 +179,14 @@ void main() {
         }
       },
       onPartProgress: (_, _, _) {},
-      pendingStartLeaseDelay: const Duration(seconds: 30),
+      pendingStartLeaseDelay: leaseDelay,
       diskProgressPollInterval: const Duration(seconds: 30),
     );
+    coordinator = createCoordinator(const Duration(seconds: 30));
   });
   tearDown(() async {
     if (!blockedReply.isCompleted) blockedReply.complete(null);
+    if (!blockedStartReply.isCompleted) blockedStartReply.complete(false);
     await coordinator.dispose();
     messenger.setMockMethodCallHandler(channel, null);
     await dir.delete(recursive: true);
@@ -182,10 +218,297 @@ void main() {
     await until(
       () =>
           parentPauses.isNotEmpty ||
-          manifestPart(uncertainChild!)['pendingRetryMetadataGeneration'] !=
-              null,
+          (background &&
+              manifestPart(uncertainChild!)['pendingRetryMetadataGeneration'] !=
+                  null),
     );
   }
+
+  Future<void> beginStartControl({
+    bool background = true,
+    int connections = 2,
+    int bytes = 1024 * 1024,
+  }) async {
+    await coordinator.dispose();
+    coordinator = createCoordinator(const Duration(milliseconds: 200));
+    parent = ParallelDownloadTask(
+      taskId: parent.taskId,
+      url: parent.url,
+      filename: parent.filename,
+      directory: parent.directory,
+      baseDirectory: parent.baseDirectory,
+      chunks: connections,
+      allowPause: true,
+    );
+    expect(await coordinator.start(parent, bytes), isTrue);
+    expect(starts, hasLength(1));
+    timeoutNextStart = true;
+    backgrounded = background;
+    coordinator.handleUpdate(
+      TaskStatusUpdate(starts.first, TaskStatus.running),
+    );
+    await until(() => startControlChild != null);
+    await until(() => uncertainChild == startControlChild);
+  }
+
+  Future<void> startControlAndStall({
+    bool background = true,
+    int connections = 2,
+    int bytes = 1024 * 1024,
+  }) async {
+    await beginStartControl(
+      background: background,
+      connections: connections,
+      bytes: bytes,
+    );
+    await until(
+      () =>
+          events.contains('parallel.retryMetadataStartRecoveryDeferred') ||
+          events.contains('parallel.retryMetadataUnavailable'),
+    );
+    await until(
+      () =>
+          parentPauses.isNotEmpty ||
+          (background &&
+              manifestPart(
+                    startControlChild!,
+                  )['pendingRetryMetadataGeneration'] !=
+                  null),
+    );
+  }
+
+  test('ambiguous start reservation cannot inflate exported proven native refill width', () async {
+    await startControlAndStall(connections: 4, bytes: 4 * 1024 * 1024);
+    expect(parentPauses, isEmpty);
+    final child = startControlChild!;
+    expect(native, isNot(contains(child)));
+    final plan = coordinator.nativeBackgroundPlans().single;
+    expect(plan.candidates, isNotEmpty);
+    expect(plan.candidates.map((p) => p.task.taskId), isNot(contains(child)));
+    expect(
+      plan.maxConcurrent,
+      lessThanOrEqualTo(native.length),
+      reason:
+          'An unresolved control ACK is a reserved slot, not a proven worker',
+    );
+  });
+
+  test('background start and recovery metadata ACK time out without pausing a healthy sibling', () async {
+    await startControlAndStall();
+    expect(
+      parentPauses,
+      isEmpty,
+      reason: 'A read-only recovery timeout paused the parent',
+    );
+    expect(pauses, isEmpty);
+    expect(coordinator.isActive(parent.taskId), isTrue);
+    expect(native, contains(starts.first.taskId));
+    final child = startControlChild!;
+    final generation = firstUncertainRequest!['attemptGeneration'] as int;
+    expect(manifestPart(child)['pendingRetryMetadataGeneration'], generation);
+    expect(manifestPart(child)['attemptGeneration'], generation);
+    expect(starts.map((task) => task.taskId), isNot(contains(child)));
+    expect(
+      coordinator
+          .nativeBackgroundPlans()
+          .expand((p) => p.candidates)
+          .map((p) => p.task.taskId),
+      isNot(contains(child)),
+    );
+    block = false;
+    returnRetryAfter = true;
+    backgrounded = false;
+    final earliest = DateTime.now()
+        .add(const Duration(seconds: 119))
+        .millisecondsSinceEpoch;
+    await coordinator.reconcile(
+      () async => native.toSet(),
+      foregroundTransition: true,
+    );
+    await until(() => manifestPart(child)['retryNotBefore'] != null);
+    expect(manifestPart(child)['retryNotBefore'], greaterThan(earliest));
+    expect(manifestPart(child)['attemptGeneration'], generation + 1);
+    expect(starts.map((task) => task.taskId), isNot(contains(child)));
+    expect(parentPauses, isEmpty);
+    expect(pauses, isEmpty);
+  });
+
+  test('late native owner of timed-out start keeps exact original attempt', () async {
+    await startControlAndStall();
+    expect(parentPauses, isEmpty);
+    final child = startControlChild!;
+    final generation = firstUncertainRequest!['attemptGeneration'] as int;
+    // The native queue committed independently while the control ACK was lost.
+    native.add(child);
+    block = false;
+    backgrounded = false;
+    await coordinator.reconcile(
+      () async => native.toSet(),
+      foregroundTransition: true,
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 500));
+    expect(manifestPart(child)['attemptGeneration'], generation);
+    expect(manifestPart(child)['retryNotBefore'], isNull);
+    expect(native, containsAll([starts.first.taskId, child]));
+    expect(starts.map((task) => task.taskId), isNot(contains(child)));
+    expect(pauses, isEmpty);
+    expect(parentPauses, isEmpty);
+  });
+
+  test(
+    'native owner appearing during recovery metadata read is not superseded',
+    () async {
+      await beginStartControl();
+      final child = startControlChild!;
+      final generation = firstUncertainRequest!['attemptGeneration'] as int;
+      native.add(child);
+      block = false;
+      blockedReply.complete(null);
+      await coordinator.flushPendingUpdates();
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+      expect(manifestPart(child)['attemptGeneration'], generation);
+      expect(manifestPart(child)['retryNotBefore'], isNull);
+      expect(starts.map((task) => task.taskId), isNot(contains(child)));
+      expect(native, contains(child));
+      expect(pauses, isEmpty);
+    },
+  );
+
+  test(
+    'unknown inventory after metadata read retains exact start ownership fence',
+    () async {
+      await beginStartControl();
+      final child = startControlChild!;
+      final generation = firstUncertainRequest!['attemptGeneration'] as int;
+      failInventory = true;
+      block = false;
+      blockedReply.complete(null);
+      await coordinator.flushPendingUpdates();
+      await Future<void>.delayed(const Duration(milliseconds: 600));
+      expect(manifestPart(child)['attemptGeneration'], generation);
+      expect(manifestPart(child)['pendingRetryMetadataGeneration'], generation);
+      expect(starts.map((task) => task.taskId), isNot(contains(child)));
+      expect(pauses, isEmpty);
+      failInventory = false;
+      backgrounded = false;
+      await coordinator.reconcile(
+        () async => native.toSet(),
+        foregroundTransition: true,
+      );
+      await until(() => starts.any((task) => task.taskId == child));
+      final metadata = jsonDecode(
+        starts.where((t) => t.taskId == child).single.metaData,
+      ) as Map<String, Object?>;
+      expect(metadata['attemptGeneration'], generation + 1);
+    },
+  );
+
+  test('confirmed absent start retries with a fresh attempt only after metadata returns', () async {
+    await startControlAndStall();
+    expect(parentPauses, isEmpty);
+    final child = startControlChild!;
+    final generation = firstUncertainRequest!['attemptGeneration'] as int;
+    block = false;
+    backgrounded = false;
+    await coordinator.reconcile(
+      () async => native.toSet(),
+      foregroundTransition: true,
+    );
+    await until(() => starts.any((task) => task.taskId == child));
+    final restarted = starts.where((task) => task.taskId == child).single;
+    final metadata = jsonDecode(restarted.metaData) as Map<String, Object?>;
+    expect(metadata['attemptGeneration'], generation + 1);
+    expect(pauses, isEmpty);
+  });
+
+  test('actual terminal metadata after start timeout still parks', () async {
+    await beginStartControl();
+    final child = startControlChild!;
+    block = false;
+    resolvedStatus = 401;
+    blockedReply.complete(<String, Object?>{
+      ...firstUncertainRequest!,
+      'httpStatus': 401,
+    });
+    await until(() => parentPauses.isNotEmpty);
+    expect(coordinator.isActive(parent.taskId), isFalse);
+    expect(pauses, contains(starts.first.taskId));
+    expect(starts.map((task) => task.taskId), isNot(contains(child)));
+  });
+
+  test('manual pause during successful metadata lookup preserves observed Retry-After', () async {
+    await beginStartControl();
+    final child = startControlChild!;
+    final intent = Completer<void>();
+    final pause = coordinator.pause(
+      parent,
+      beforePause: () async {
+        intent.complete();
+      },
+    );
+    await intent.future;
+    final earliest = DateTime.now()
+        .add(const Duration(seconds: 119))
+        .millisecondsSinceEpoch;
+    block = false;
+    returnRetryAfter = true;
+    blockedReply.complete(<String, Object?>{
+      ...firstUncertainRequest!,
+      'httpStatus': 429,
+      'retryAfter': '120',
+    });
+    expect(await pause, isTrue);
+    expect(manifestPart(child)['retryNotBefore'], greaterThan(earliest));
+    expect(coordinator.isActive(parent.taskId), isFalse);
+    expect(starts.map((task) => task.taskId), isNot(contains(child)));
+  });
+
+  test(
+    'checkpoint failure during timed-out start recovery still parks',
+    () async {
+      await beginStartControl();
+      failNextManifest = true;
+      await until(() => parentPauses.isNotEmpty);
+      expect(coordinator.isActive(parent.taskId), isFalse);
+      expect(pauses, contains(starts.first.taskId));
+      expect(
+        starts.map((task) => task.taskId),
+        isNot(contains(startControlChild)),
+      );
+    },
+  );
+
+  test('manual pause stops a deferred start recovery and retains the old lookup token', () async {
+    await startControlAndStall();
+    expect(parentPauses, isEmpty);
+    expect(await coordinator.pause(parent), isTrue);
+    final count = requests.length;
+    final child = startControlChild!;
+    expect(pauses, contains(starts.first.taskId));
+    expect(coordinator.isActive(parent.taskId), isFalse);
+    await Future<void>.delayed(const Duration(milliseconds: 600));
+    expect(requests, hasLength(count));
+    expect(starts.map((task) => task.taskId), isNot(contains(child)));
+    expect(
+      manifestPart(child)['pendingRetryMetadataGeneration'],
+      firstUncertainRequest!['attemptGeneration'],
+    );
+    expect(coordinator.nativeBackgroundPlans(), isEmpty);
+  });
+
+  test(
+    'foreground start and recovery metadata timeout remains fail-closed',
+    () async {
+      await startControlAndStall(background: false);
+      expect(parentPauses, isNotEmpty);
+      expect(pauses, contains(starts.first.taskId));
+      expect(coordinator.isActive(parent.taskId), isFalse);
+      expect(
+        starts.map((task) => task.taskId),
+        isNot(contains(startControlChild)),
+      );
+    },
+  );
 
   test('background metadata ACK must not pause healthy sibling or start unresolved range', () async {
     await startAndStall();
