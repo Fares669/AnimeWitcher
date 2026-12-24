@@ -74,7 +74,22 @@ def main():
                        check=True, timeout=120)
         for mode, directory, expected in (("before-ack", "incremental-restart", 86),
                                           ("after-ack", "incremental-restart", 0), ("dart-before-ack", "incremental-dart-restart", 86), ("dart-after-ack", "incremental-dart-restart", 0), ("tamper", "incremental-tamper", 0),
-                                          ("conflict", "incremental-conflict", 0), ("foreign", "incremental-foreign", 0), ("private", "incremental-private", 0), ("adoption", "incremental-adoption", 0), ("pending-adoption", "incremental-pending", 0), ("empty-fallback", "incremental-empty", 0)):
+                                          ("conflict", "incremental-conflict", 0), ("foreign", "incremental-foreign", 0), ("private", "incremental-private", 0), ("adoption", "incremental-adoption", 0), ("pending-adoption", "incremental-pending", 0), ("empty-fallback", "incremental-empty", 0),
+                                          ("ctime-committed", "ctime-committed", 0),
+                                          ("ctime-large", "ctime-large", 0),
+                                          ("ctime-before-restart", "ctime-restart", 86),
+                                          ("ctime-after-restart", "ctime-restart", 0),
+                                          ("ctime-pending", "ctime-pending", 0),
+                                          ("ctime-source-corrupt", "ctime-source-corrupt", 0),
+                                          ("ctime-inode-changed", "ctime-inode-changed", 0),
+                                          ("ctime-mtime-changed", "ctime-mtime-changed", 0),
+                                          ("ctime-stage-corrupt", "ctime-stage-corrupt", 0),
+                                          ("ctime-stage-owner", "ctime-stage-owner", 0),
+                                          ("ctime-stage-extent", "ctime-stage-extent", 0),
+                                          ("ctime-stage-oversized", "ctime-stage-oversized", 0),
+                                          ("ctime-cancelled", "ctime-cancelled", 0),
+                                          ("ctime-source-during-hash", "ctime-source-during-hash", 0),
+                                          ("ctime-stage-during-hash", "ctime-stage-during-hash", 0)):
             path = scratch / directory
             path.mkdir(exist_ok=True)
             result = subprocess.run([str(incremental), mode, str(path)], timeout=30)

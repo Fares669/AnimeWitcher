@@ -491,13 +491,25 @@ enum DownloadNativeAssemblyCoordinator {
           let expected = r["sourceDigest"] as? String
           guard r["sourceDigest"] == nil || expected.map(validDigest) == true else { return conflict }
           let j: Int
+          var reattest = false
           let current = Slot(task: task, index: i, attempt: attempt, from: from, to: to, proof: proof, digest: nil, expectedDigest: expected)
           if let found = l.slots.firstIndex(where: { $0.index == i }) {
             j = found
             let prior = l.slots[j]
             guard prior.task == task, prior.from == from, prior.to == to else { return conflict }
             if prior.attempt == attempt {
-              guard prior.proof == proof, expected == nil || prior.expectedDigest == nil || expected == prior.expectedDigest else { return conflict }
+              guard expected == nil || prior.expectedDigest == nil || expected == prior.expectedDigest else { return conflict }
+              if prior.proof != proof {
+                // A metadata-only ctime change (e.g. file attributes) is not
+                // necessarily a substituted range. Never refresh the stamp
+                // without all three agreeing: a newly accepted Dart digest,
+                // the immutable private committed digest, and both disk copies.
+                // A pending slot has no historical committed content proof.
+                guard prior.proof.id == proof.id, prior.proof.size == proof.size,
+                  prior.proof.msec == proof.msec, prior.proof.mnsec == proof.mnsec,
+                  let expected, prior.digest == expected else { return conflict }
+                reattest = true
+              }
             } else {
               guard prior.attempt < attempt, prior.digest == nil, expected != nil else { return conflict }
               l.slots[j] = current
@@ -518,7 +530,29 @@ enum DownloadNativeAssemblyCoordinator {
           guard try IO.sourceProof(at: url, root: root) == proof, expected == nil || expected == digest else { return conflict }
           let now = try IO.sourceProof(at: stage, root: root)
           guard now.id == owner else { return conflict }
-          if now != stamp {
+          if reattest {
+            // Read both exact immutable extents, even when the stage stamp
+            // otherwise matches. Verify the captured proofs on open and after
+            // hashing. Do not rewrite the stage or refresh its plan-wide stamp.
+            guard now.size <= l.total else { return conflict }
+            do {
+              guard try IO.verify(store: url, owner: proof.id, offset: 0, length: proof.size,
+                      digest: digest, requiredProof: proof, root: root, continueIf: { continueIf() && live(c.id) }),
+                try IO.verify(store: stage, owner: owner, offset: from, length: to - from + 1,
+                      digest: digest, requiredProof: now, root: root, continueIf: { continueIf() && live(c.id) }),
+                try IO.sourceProof(at: url, root: root) == proof,
+                try IO.sourceProof(at: stage, root: root) == now else { return conflict }
+            } catch IO.Failure.identity { return conflict }
+              catch IO.Failure.extent { return conflict }
+              catch IO.Failure.digest { return conflict }
+            guard continueIf(), live(c.id) else { return nil }
+            l.slots[j].proof = proof
+            try save(l, c, fd)
+            // A later edit remains a conflict, even if the new private proof
+            // is already durable. A lost ACK can replay this verified stamp.
+            guard try IO.sourceProof(at: url, root: root) == proof,
+                  try IO.sourceProof(at: stage, root: root) == now else { return conflict }
+          } else if now != stamp {
             guard try IO.verify(store: stage, owner: owner, offset: from, length: to - from + 1,
                     digest: digest, root: root, continueIf: { continueIf() && live(c.id) }) else { return conflict }
           }

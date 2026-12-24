@@ -21,21 +21,23 @@ private enum IncrementalChecks {
       .resolvingSymlinksInPath().appendingPathComponent("e.mp4.parts", isDirectory: true)
     try fm.createDirectory(at: dir, withIntermediateDirectories: true)
     let id = String(repeating: "e", count: 32), parent = "download-episode-1"
-    let plan: [String: Any] = ["id": id, "parentTaskId": parent, "directory": dir.path, "total": 7]
     let stage = dir.appendingPathComponent(".settled-\(id).stage")
     let zero = dir.appendingPathComponent("0.part"), one = dir.appendingPathComponent("1.part")
-    let head = Data("abc".utf8), tail = Data("WXYZ".utf8)
+    let head = Data("abc".utf8)
+    let tail = mode == "ctime-large" ? Data(String(repeating: "WXYZ", count: 2*1024*1024).utf8) : Data("WXYZ".utf8)
+    let total = Int64(head.count + tail.count)
+    let plan: [String: Any] = ["id": id, "parentTaskId": parent, "directory": dir.path, "total": total]
     let prefixSHA = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-    let tailSHA = "21e32f5321cad49ab4cf78ba5ed231e0f36d0c78d34108fda1be939f33fba149"
+    let tailSHA = mode == "ctime-large" ? "7a33fd17616d950f1a0b82106e494d204659754b4087792ee1f3cf4e765cda4d" : "21e32f5321cad49ab4cf78ba5ed231e0f36d0c78d34108fda1be939f33fba149"
     func offer(_ i: Int, attempt: Int = 1) throws -> DownloadNativeAssemblyCandidate {
       let url = i == 0 ? zero : one
       return .init(id:id,parentTaskId:parent,taskId:"\(parent).part.\(i)",attemptGeneration:attempt,
-                   from:i == 0 ? 0 : 3,to:i == 0 ? 2 : 6,total:7,source:url,
+                   from:i == 0 ? 0 : 3,to:i == 0 ? 2 : total-1,total:total,source:url,
                    sourceProof:try IO.sourceProof(at:url,root:dir))
     }
     func req(_ i: Int, _ digest: String? = nil, attempt: Int = 1) -> [String:Any] {
       var r: [String:Any] = ["taskId":"\(parent).part.\(i)","attemptGeneration":attempt,
-                              "from":i == 0 ? 0 : 3,"to":i == 0 ? 2 : 6]
+                              "from":i == 0 ? 0 : 3,"to":i == 0 ? 2 : total-1]
       if let digest { r["sourceDigest"] = digest }
       var a = plan; a["range"] = r; return a
     }
@@ -44,6 +46,33 @@ private enum IncrementalChecks {
     }
     func covered(_ rows: [[String:Any]]) -> [String:Any] {
       var a = plan; a["adopted"] = rows; return a
+    }
+    // Real metadata-only ctime mutation, not a forged ledger or synthetic stamp.
+    func touchMetadata(_ url: URL) throws {
+      // A full nanosecond timestamp is recorded on APFS and Linux. Sleep briefly
+      // to avoid accidentally exercising the equal-stamp fast path.
+      usleep(20_000)
+      try check(chmod(url.path, mode_t(0o400)) == 0, "metadata-only chmod")
+    }
+    func fileTimes(_ url: URL) throws -> [timespec] {
+      var attributes = stat()
+      try check(lstat(url.path, &attributes) == 0, "capture real file times")
+      #if canImport(Darwin)
+      return [attributes.st_atimespec, attributes.st_mtimespec]
+      #else
+      return [attributes.st_atim, attributes.st_mtim]
+      #endif
+    }
+    func restoreTimes(_ url: URL, _ times: [timespec]) throws {
+      try check(times.withUnsafeBufferPointer {
+        utimensat(AT_FDCWD, url.path, $0.baseAddress, 0)
+      } == 0, "restore original mtime")
+    }
+    func ctimeOnly(_ old: IO.SourceProof, _ now: IO.SourceProof) throws {
+      try check(old.id == now.id && old.size == now.size &&
+                old.msec == now.msec && old.mnsec == now.mnsec &&
+                (old.csec != now.csec || old.cnsec != now.cnsec),
+                "fixture must differ in ctime only")
     }
     switch mode {
     case "before-ack":
@@ -145,6 +174,121 @@ private enum IncrementalChecks {
       try check(C.commitRange(req(0,String(repeating:"0",count:64)))?["conflict"] as? Bool == true, "numbered bytes disagree with authorized live digest")
       try check(C.commitRange(req(0,prefixSHA))?["conflict"] as? Bool == true, "same-attempt disputed receipt not overwritten by later restat")
       try check(try Data(contentsOf:zero) == head, "Dart still owns original")
+    case "ctime-after-restart":
+      try check(C.beginIncremental(plan), "reattach verified metadata proof after process death")
+      try check(C.commitRange(req(1))?["digest"] as? String == tailSHA, "durable metadata proof replays without fresh digest")
+      try check(C.commitRange(req(0))?["digest"] as? String == prefixSHA, "sibling receipt survives reattestation")
+      try check(try Data(contentsOf:stage) == head+tail && Data(contentsOf:one) == tail, "both original and fully packed stage retained")
+      try check(C.sealIncremental(covered([receipt(0,prefixSHA),receipt(1,tailSHA)])), "verified reattested slot can proceed to ordinary freeze")
+    case "ctime-committed", "ctime-large", "ctime-before-restart", "ctime-pending", "ctime-source-corrupt",
+         "ctime-inode-changed", "ctime-mtime-changed", "ctime-stage-corrupt",
+         "ctime-stage-owner", "ctime-stage-extent", "ctime-stage-oversized", "ctime-cancelled",
+         "ctime-source-during-hash", "ctime-stage-during-hash":
+      try check(C.beginIncremental(plan), "enroll exact v2 plan")
+      try tail.write(to:one); try head.write(to:zero)
+      try check(C.enqueue(try offer(1)), "observe a native 206 receipt")
+      let old = try IO.sourceProof(at:one,root:dir)
+      let pending = mode == "ctime-pending"
+      if !pending {
+        try check(C.drain(directory:dir,id:id), "commit prior out-of-order range")
+        // A second range advances the stage stamp; no sibling may be repacked.
+        try check(C.commitRange(req(0,prefixSHA))?["digest"] as? String == prefixSHA,
+                  "commit unchanged sibling")
+      }
+      let times = try fileTimes(one)
+      let stageBefore = pending ? nil : try IO.sourceProof(at:stage,root:dir)
+      let ledger = dir.deletingLastPathComponent()
+        .appendingPathComponent(".fixture-private-native-range-proofs")
+        .appendingPathComponent(".native-\(id).json")
+      let ledgerBefore = try Data(contentsOf:ledger)
+      if mode == "ctime-source-corrupt" {
+        usleep(20_000)
+        try Data("zzzz".utf8).write(to:one)
+        try restoreTimes(one,times)
+      } else if mode == "ctime-inode-changed" {
+        try fm.moveItem(at:one,to:dir.appendingPathComponent("old.part"))
+        try tail.write(to:one)
+        try restoreTimes(one,times)
+      } else if mode == "ctime-mtime-changed" {
+        var changed = times; changed[1].tv_sec += 1
+        try restoreTimes(one,changed)
+      } else {
+        try touchMetadata(one)
+      }
+      let refreshed = try IO.sourceProof(at:one,root:dir)
+      if mode == "ctime-inode-changed" {
+        try check(old.id != refreshed.id && old.size == refreshed.size &&
+                  old.msec == refreshed.msec && old.mnsec == refreshed.mnsec,
+                  "same bytes but genuinely substituted inode")
+      } else if mode == "ctime-mtime-changed" {
+        try check(old.id == refreshed.id && old.msec != refreshed.msec,
+                  "genuine mtime change")
+      } else {
+        try ctimeOnly(old,refreshed)
+      }
+      if mode == "ctime-stage-corrupt" {
+        let handle = try FileHandle(forWritingTo:stage)
+        try handle.seek(toOffset:3); try handle.write(contentsOf:Data("q".utf8)); try handle.close()
+      } else if mode == "ctime-stage-owner" {
+        try fm.moveItem(at:stage,to:dir.appendingPathComponent("old.stage"))
+        try (head+tail).write(to:stage)
+      } else if mode == "ctime-stage-extent" || mode == "ctime-stage-oversized" {
+        let handle = try FileHandle(forWritingTo:stage)
+        try handle.truncate(atOffset:mode == "ctime-stage-extent" ? 6 : 8); try handle.close()
+      }
+      let numberedBytes = try Data(contentsOf:one)
+      let stageBytes = pending ? nil : try Data(contentsOf:stage)
+      // An omitted/wrong independent digest never attests metadata changes,
+      // even if the native private ledger has a committed digest.
+      try check(C.commitRange(req(1))?["conflict"] as? Bool == true,
+                "missing live digest keeps the original conflict")
+      try check(C.commitRange(req(1,prefixSHA))?["conflict"] as? Bool == true,
+                "wrong digest keeps the original conflict")
+      if !pending {
+        try check(C.commitRange(req(1,tailSHA,attempt:2))?["conflict"] as? Bool == true,
+                  "new attempt cannot replace committed receipt")
+      }
+      if pending {
+        // Do not send a newer attempt into a pending slot: this is the existing
+        // authorized new-attempt path, unrelated to ctime reconciliation.
+        try check(C.commitRange(req(1,tailSHA))?["conflict"] as? Bool == true,
+                  "uncommitted old slot has no historical content digest")
+      } else if mode == "ctime-committed" || mode == "ctime-large" || mode == "ctime-before-restart" {
+        try check(C.commitRange(req(1,tailSHA))?["digest"] as? String == tailSHA,
+                  "ctime-only change must reattest exact source plus committed stage")
+        try check(try IO.sourceProof(at:stage,root:dir) == stageBefore,
+                  "reattestation must not write or replace the stage")
+        try check(C.commitRange(req(1))?["digest"] as? String == tailSHA,
+                  "durable updated source proof replays without a new digest")
+        try check(C.beginIncremental(plan) &&
+                  C.commitRange(req(1,tailSHA))?["digest"] as? String == tailSHA,
+                  "idempotent reattach/replay")
+        if mode == "ctime-before-restart" { _exit(86) }
+        try check(C.sealIncremental(covered([receipt(0,prefixSHA),receipt(1,tailSHA)])),
+                  "verified reattested slot can proceed to the ordinary freeze")
+      } else {
+        var polls = 0
+        let answer = C.commitRange(req(1,tailSHA)) {
+          polls += 1
+          if polls == 3 {
+            if mode == "ctime-source-during-hash" { _ = chmod(one.path, mode_t(0o600)) }
+            if mode == "ctime-stage-during-hash" { _ = chmod(stage.path, mode_t(0o400)) }
+          }
+          return mode != "ctime-cancelled" || polls < 3
+        }
+        try check(answer?["digest"] == nil, "changed/cancelled extent is never acknowledged")
+        if !mode.hasSuffix("during-hash") && mode != "ctime-cancelled" {
+          try check(answer?["conflict"] as? Bool == true, "real mismatch is explicitly conflicting")
+        }
+        if mode == "ctime-cancelled" || mode.hasSuffix("during-hash") {
+          try check(polls >= 3, "exercise interruption inside attempted reattestation")
+        }
+      }
+      try check(try Data(contentsOf:one) == numberedBytes, "numbered input never deleted or written")
+      if let stageBytes { try check(try Data(contentsOf:stage) == stageBytes, "stage bytes untouched") }
+      if mode != "ctime-committed" && mode != "ctime-large" {
+        try check(try Data(contentsOf:ledger) == ledgerBefore, "failed reconciliation never mutates authority")
+      }
     case "private":
       try check(C.beginIncremental(plan), "enroll with private v2 authority")
       try tail.write(to:one)

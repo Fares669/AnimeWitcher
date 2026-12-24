@@ -193,12 +193,14 @@ enum DownloadNativeAssemblyIO {
     return proof
   }
   static func verify(store: URL, owner: StoreIdentity, offset: Int64, length: Int64, digest: String,
+                     requiredProof: SourceProof? = nil,
                      root: URL = appHome, continueIf: () -> Bool = { true }) throws -> Bool {
     guard digest.utf8.count == 64, digest.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else { throw Failure.digest }
     try check(continueIf)
     let dst = try entry(store, root: root).file(O_RDONLY)
     let before = try stamp(dst)
-    guard before.id == owner else { throw Failure.identity }; try bounds(offset, length, before.size)
+    guard before.id == owner, requiredProof == nil || before == requiredProof else { throw Failure.identity }
+    try bounds(offset, length, before.size)
     let actual = try transfer(from: dst, start: offset, length: length, continueIf: continueIf)
     guard try stamp(dst) == before, try entry(store, root: root).stamp() == before else { throw Failure.identity }
     try check(continueIf)
