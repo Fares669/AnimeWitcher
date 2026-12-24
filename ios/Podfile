@@ -49,6 +49,10 @@ target 'Runner' do
   patch_background_downloader_continued_session(File.expand_path(
     '.symlinks/plugins/background_downloader', __dir__
   ))
+  require_relative 'downloader_range_resume_patch'
+  patch_background_downloader_range_resume(File.expand_path(
+    '.symlinks/plugins/background_downloader', __dir__
+  ))
   target 'RunnerTests' do
     inherit! :search_paths
   end

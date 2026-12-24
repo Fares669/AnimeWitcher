@@ -150,6 +150,11 @@ private enum DownloadNativeQueueEncryption {
 /// Flutter method channels are a no-op while the engine is asleep, so this
 /// store holds url/headers/filename/directory/task JSON for the plugin session.
 enum DownloadNativeWaitingQueue {
+  // Shared explicit native/Dart range-capacity protocol. Keep the legacy
+  // missing-capacity fallback at 16 so an old persisted plan cannot grant a
+  // wider admission simply because the app upgraded.
+  private static let maximumRangeCapacity = 32
+  private static let legacyRangeCapacity = 16
   static let stateKey = "com.animewitcher.download.nativeWaitingQueue.v2"
   private static let encryptedStateKey = stateKey + ".encrypted"
   // A locked/corrupt store must never be overwritten by an empty native load.
@@ -238,14 +243,18 @@ enum DownloadNativeWaitingQueue {
     static func from(arguments: [String: Any]) -> MultipartPlan? {
       guard let parentTaskId = string(arguments["parentTaskId"]),
             !parentTaskId.isEmpty else { return nil }
-      let cap = min(max(intValue(arguments["maxConcurrent"]) ?? 1, 1), 16)
+      let parentCapacity = DownloadRangeIdentity.positiveInteger(arguments["parentCapacity"])
+      let globalCapacity = DownloadRangeIdentity.positiveInteger(arguments["globalCapacity"])
+      let policyLimit = parentCapacity != nil && globalCapacity != nil
+        ? DownloadNativeWaitingQueue.maximumRangeCapacity : DownloadNativeWaitingQueue.legacyRangeCapacity
+      let cap = min(max(intValue(arguments["maxConcurrent"]) ?? 1, 1), policyLimit)
       let waiters = dictionaryArray(arguments["waiters"]).compactMap(Waiter.from(arguments:))
       return MultipartPlan(
         parentTaskId: parentTaskId,
         maxConcurrent: cap,
         waiters: waiters,
-        parentCapacity: DownloadRangeIdentity.positiveInteger(arguments["parentCapacity"]).map { min($0, 16) },
-        globalCapacity: DownloadRangeIdentity.positiveInteger(arguments["globalCapacity"]).map { min($0, 16) }
+        parentCapacity: parentCapacity.map { min($0, policyLimit) },
+        globalCapacity: globalCapacity.map { min($0, policyLimit) }
       )
     }
   }
@@ -953,7 +962,7 @@ enum DownloadNativeWaitingQueue {
       let admittedParent = selected.admissionParentCapacity,
       let admittedGlobal = selected.admissionGlobalCapacity else { return nil }
     let limits = rangeLimits(state, parent: identity.parentTaskId,
-      parentLimit: min(plan.maxConcurrent, plan.parentCapacity ?? 16), globalLimit: plan.globalCapacity ?? 16)
+      parentLimit: min(plan.maxConcurrent, plan.parentCapacity ?? legacyRangeCapacity), globalLimit: plan.globalCapacity ?? legacyRangeCapacity)
     guard limits.width >= admittedParent, limits.global >= admittedGlobal else { return nil }
     state.multipartClaims[index].launchCommitted = true
     state.multipartClaims[index].launchCommittedAtMillis = nowMillis()
@@ -1093,8 +1102,8 @@ enum DownloadNativeWaitingQueue {
 
   static func claimRangeForDartCapacity(from args: [String: Any]) -> String {
     guard let (key, token) = capacityIdentity(args),
-      let width = DownloadRangeIdentity.positiveInteger(args["parentCapacity"]), width <= 16,
-      let global = DownloadRangeIdentity.positiveInteger(args["globalCapacity"]), global <= 16,
+      let width = DownloadRangeIdentity.positiveInteger(args["parentCapacity"]), width <= maximumRangeCapacity,
+      let global = DownloadRangeIdentity.positiveInteger(args["globalCapacity"]), global <= maximumRangeCapacity,
       let observed = capacityObservation(args),
       let absent = args["nativeOwnerAbsent"] as? Bool,
       let live = args["liveRangeTaskIds"] as? [String], live.allSatisfy(isCapacityId),
@@ -2619,9 +2628,9 @@ enum DownloadNativeWaitingQueue {
       guard let counts = rangeOccupancy(state, package: liveRows, tasks: tasks) else { lock.unlock(); return }
       plan.waiters.removeAll { counts[$0.taskId] != nil }
       let available = rangeRoom(state, counts: counts, parent: parentId,
-        parentLimit: min(plan.maxConcurrent, plan.parentCapacity ?? 16), globalLimit: plan.globalCapacity ?? 16)
+        parentLimit: min(plan.maxConcurrent, plan.parentCapacity ?? legacyRangeCapacity), globalLimit: plan.globalCapacity ?? legacyRangeCapacity)
       let limits = rangeLimits(state, parent: parentId,
-        parentLimit: min(plan.maxConcurrent, plan.parentCapacity ?? 16), globalLimit: plan.globalCapacity ?? 16)
+        parentLimit: min(plan.maxConcurrent, plan.parentCapacity ?? legacyRangeCapacity), globalLimit: plan.globalCapacity ?? legacyRangeCapacity)
       let claimable = plan.waiters.filter {
         isImmutableRangeWaiter($0) && ($0.generation ?? 0) > (state.dartRangeGenerations[$0.taskId] ?? 0)
           && ($0.generation ?? 0) > (state.completedRangeGenerations[$0.taskId] ?? 0)

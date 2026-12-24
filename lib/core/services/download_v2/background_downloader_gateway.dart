@@ -6,6 +6,7 @@ import 'dart:typed_data';
 
 import 'package:background_downloader/background_downloader.dart';
 import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart' show mapEquals;
 import 'package:flutter/scheduler.dart' show AppLifecycleState, SchedulerBinding;
 import 'package:flutter/services.dart'
     show MethodChannel, MissingPluginException, PlatformException;
@@ -590,6 +591,8 @@ final class PackageBackgroundDownloaderGateway
     implements BackgroundDownloaderGateway, MangaChapterGatewayV2 {
   PackageBackgroundDownloaderGateway({
     FileDownloader? downloader,
+    Future<NativeRangeCheckpointResumeResult> Function(DownloadTask, DownloadTask, String)?
+        resumeNativeRangeCheckpoint,
     Future<void> Function(String taskId)? retireDurableResumeCheckpoint,
     Future<void> Function(String taskId)? discardDurableResumeCheckpoint,
     DownloadNotificationPrefs Function()? notificationPreferences,
@@ -601,6 +604,7 @@ final class PackageBackgroundDownloaderGateway
     rangeCapabilityProbe,
     DownloadDiagnosticsV2? diagnostics,
   }) : _downloader = downloader ?? configuredFileDownloaderV2(),
+       _resumeNativeRangeCheckpoint = resumeNativeRangeCheckpoint,
        _retireDurableResumeCheckpoint =
            retireDurableResumeCheckpoint ??
            (downloader == null ? retireConfiguredResumeCheckpointV2 : null),
@@ -617,6 +621,8 @@ final class PackageBackgroundDownloaderGateway
        _diagnostics = diagnostics ?? const NoopDownloadDiagnosticsV2();
 
   final FileDownloader _downloader;
+  final Future<NativeRangeCheckpointResumeResult> Function(DownloadTask, DownloadTask, String)?
+      _resumeNativeRangeCheckpoint;
   final Future<void> Function(String taskId)? _retireDurableResumeCheckpoint;
   final Future<void> Function(String taskId)? _discardDurableResumeCheckpoint;
   final _deletingDurableParents = <String>{};
@@ -984,9 +990,10 @@ final class PackageBackgroundDownloaderGateway
     );
 
     if (_isIOS()) {
+      String? freshValidator;
       final capability =
           await (_rangeCapabilityProbe?.call(spec) ??
-              _probeRangeCapabilityV2(spec));
+              _probeRangeCapabilityV2(spec, onValidator: (v) => freshValidator = v));
       if (capability.supportsRanges && capability.totalBytes > 0) {
         final parent = await packageTaskForV2(
           spec,
@@ -998,6 +1005,7 @@ final class PackageBackgroundDownloaderGateway
           final handle = await _durableHandleFor(
             parent,
             capability.totalBytes,
+            freshValidator: freshValidator,
             initialStatus: DownloadTransportStatus.queued,
             restoreOnly: false,
           );
@@ -1503,6 +1511,7 @@ final class PackageBackgroundDownloaderGateway
               ? await storage.matchesNativePauseCheckpoint(
                   entry.key,
                   task.metaData,
+                  expectedTask: task,
                 )
               : await _matchesNativePauseCheckpoint(
                   storage,
@@ -1527,6 +1536,43 @@ final class PackageBackgroundDownloaderGateway
       }
       await Future<void>.delayed(const Duration(milliseconds: 50));
     }
+  }
+
+  /// Package pause is ID-based, but the paused row identifies the concrete
+  /// request sent to the daemon, not an untagged task from the manifest.
+  Future<DownloadTask> _concreteDurablePauseTask(DownloadTask expected) async {
+    if (!_nativeRangeCapacityEnabled) return expected;
+    final known = _capacityStarts[expected.taskId];
+    if (known != null && known.invoked) {
+      if (DownloadPersistentStorageV2.pauseRequestDigest(known.lease.task) ==
+          DownloadPersistentStorageV2.pauseRequestDigest(expected)) {
+        return known.lease.taggedTask;
+      }
+      throw StateError('Native pause does not identify the current writer');
+    }
+    // After relaunch the in-memory claim is gone. Require exactly one
+    // package request with the same request, destination, and generation.
+    final owners = (await _downloader.allTasks(allGroups: true)
+        .timeout(_nativeControlAckTimeoutV2))
+        .where((t) => t.taskId == expected.taskId).toList(growable: false);
+    if (owners.length != 1 || owners.single is! DownloadTask) {
+      throw StateError('Native pause owner is ambiguous');
+    }
+    final owner = owners.single as DownloadTask;
+    final identity = DownloadPersistentStorageV2.pauseRequestDigest(expected);
+    if (DownloadPersistentStorageV2.pauseRequestDigest(owner) == identity) return owner;
+    final ownerMeta = jsonDecode(owner.metaData);
+    final expectedMeta = jsonDecode(expected.metaData);
+    if (ownerMeta is! Map<String, dynamic> || expectedMeta is! Map<String, dynamic>) {
+      throw StateError('Invalid native range pause metadata');
+    }
+    final tag = ownerMeta.remove('awCapacityClaimId');
+    if ((tag != null && (tag is! String || !RegExp(r'^[a-f0-9]{32}$').hasMatch(tag))) ||
+        !mapEquals(ownerMeta, expectedMeta) ||
+        DownloadPersistentStorageV2.pauseRequestDigest(owner.copyWith(metaData: expected.metaData)) != identity) {
+      throw StateError('Native pause request does not match the persisted range');
+    }
+    return owner;
   }
 
   Future<bool> _matchesNativePauseCheckpoint(
@@ -1616,6 +1662,9 @@ final class PackageBackgroundDownloaderGateway
     if (existing != null) return existing;
 
     final coordinator = PersistentParallelDownload(
+      freshRangeLayout: _isIOS()
+          ? DownloadFreshRangeLayout.connectionWidthWithinIOSProof
+          : DownloadFreshRangeLayout.connectionWidth,
       // Only a real background transition may extend the ownership retry.
       // Foreground conflicts, ordinary negative replies and ENOSPC still park.
       nativeAssemblyBackgrounded: _isIOS() ? () => switch (SchedulerBinding.instance.lifecycleState) {
@@ -1625,6 +1674,7 @@ final class PackageBackgroundDownloaderGateway
       progressiveSettledRangeAssembly: _isIOS(),
       reclaimSettledRangeFiles: _isIOS(),
       beginIncrementalNativeAssembly: _isIOS() ? _beginIncrementalNativeAssembly : null,
+      beginLargeRangeSnapshotAssembly: _isIOS() ? _beginLargeRangeSnapshotAssembly : null,
       commitNativeAssemblyRange: _isIOS() ? _commitNativeAssemblyRange : null,
       sealIncrementalNativeAssembly: _isIOS() ? _sealIncrementalNativeAssembly : null,
       beginNativeAssembly: _isIOS() ? _beginNativeAssembly : null,
@@ -1642,7 +1692,8 @@ final class PackageBackgroundDownloaderGateway
             return;
           }
           _rejectedDurablePauses.remove(task.taskId);
-          final pause = _downloader.pause(task);
+          final concrete = await _concreteDurablePauseTask(task);
+          final pause = _downloader.pause(concrete);
           acknowledgement = pause;
           _pendingDurablePauses[task.taskId] = pause;
           // Keep the original ACK live after timeout: it can still stop its
@@ -1653,7 +1704,10 @@ final class PackageBackgroundDownloaderGateway
                 if (!identical(_pendingDurablePauses[task.taskId], pause))
                   return;
                 if (accepted) {
-                  _pendingDurablePauseCheckpoints[task.taskId] = task;
+                  _pendingDurablePauseCheckpoints[task.taskId] = concrete;
+                  _durableParallel?.rememberNativePauseRequest(
+                    task, DownloadPersistentStorageV2.pauseRequestDigest(concrete),
+                  );
                 } else {
                   _rejectedDurablePauses[task.taskId] = task;
                 }
@@ -1800,6 +1854,28 @@ final class PackageBackgroundDownloaderGateway
   static const _assemblyChannel = MethodChannel(
     'com.animewitcher.app/download_continued_processing',
   );
+
+  static Future<bool> _beginLargeRangeSnapshotAssembly(Map<String, Object> request) async {
+    try {
+      final reply = await _assemblyChannel.invokeMethod<Object?>(
+        'beginLargeRangeSnapshotAssemblyV1', request,
+      ).timeout(_nativeControlAckTimeoutV2);
+      if (reply == null || reply == false) return false;
+      if (reply is Map && reply['id'] == request['id'] &&
+          reply['largeRangeSnapshotsVersion'] is int &&
+          reply['largeRangeSnapshotsVersion'] == 1 && reply['ready'] == true) {
+        return true;
+      }
+    } on MissingPluginException {
+      return false;
+    } on Exception {
+      // Ambiguous enrollment, including ACK loss. Never tag a child for this
+      // ID; retire this exact potential enrollment after its queued request.
+    }
+    unawaited(_retireNativeAssembly({...request, 'discardUnadoptedClaim': true})
+        .catchError((Object _) {}));
+    return false;
+  }
 
   static Future<bool> _beginIncrementalNativeAssembly(Map<String, Object> request) =>
       _beginAssembly('beginIncrementalNativeAssembly', request);
@@ -2137,6 +2213,7 @@ final class PackageBackgroundDownloaderGateway
     required bool allowResume,
   }) async {
     final range = _diagnosticRangeBoundsV2(task);
+    ({DownloadTask previous, String opaqueDigest})? guarded;
     Future<bool> submit(bool resume) async {
       if (start == null) {
         return _awaitDurableStart(task,
@@ -2159,11 +2236,33 @@ final class PackageBackgroundDownloaderGateway
       start.invoked = true;
       start.startAcknowledged = false;
       try {
+        final proof = guarded;
+        Future<bool> guardedDispatch() async {
+          final fallback = _resumeNativeRangeCheckpoint;
+          final result = fallback == null
+              ? await _downloader.resumeWithNativeRangeCheckpoint(tagged, proof!.previous,
+                  checkpointDigest: proof.opaqueDigest)
+              : await fallback(tagged, proof!.previous, proof.opaqueDigest);
+          switch (result) {
+            case NativeRangeCheckpointResumeResult.started:
+              return true;
+            case NativeRangeCheckpointResumeResult.checkpointChanged:
+            case NativeRangeCheckpointResumeResult.dispatchRejected:
+              // Native's CAS attests NO new writer was dispatched. Never
+              // convert this into a by-ID resume or fresh zero-offset enqueue.
+              throw const NativeRangeCapacityDeferred();
+            case NativeRangeCheckpointResumeResult.unavailable:
+              throw StateError('Native checkpoint dispatch ownership unknown');
+          }
+        }
         final accepted = await _awaitDurableStart(tagged,
-            resume ? _downloader.resume(tagged) : _downloader.enqueue(tagged),
+            resume && proof != null ? guardedDispatch()
+                : resume ? _downloader.resume(tagged) : _downloader.enqueue(tagged),
             onAcknowledged: (confirmed) => start.startAcknowledged = confirmed);
         if (accepted) start.possiblyOwned = true;
         return accepted;
+      } on NativeRangeCapacityDeferred {
+        rethrow;
       } catch (error) {
         start.possiblyOwned = true;
         _diagnostics.recordTransport('recovery.anomaly', {
@@ -2185,10 +2284,16 @@ final class PackageBackgroundDownloaderGateway
         storage is DownloadPersistentStorageV2 && storage.usesNativeCheckpoints
         ? storage
         : null;
+    final predecessor = _ensureDurableParallelCoordinator().nativePausePredecessorFor(task);
+    if (predecessor != null && nativeCheckpointStorage != null && start != null) {
+      guarded = await nativeCheckpointStorage.matchedPausedRangeCheckpoint(task, predecessor)
+          .timeout(_nativeControlAckTimeoutV2);
+    }
     final resumeDataPresent = nativeCheckpointStorage != null
-        ? await nativeCheckpointStorage
-              .matchesNativeResumeCheckpoint(task)
-              .timeout(_nativeControlAckTimeoutV2)
+        ? predecessor != null && start != null ? guarded != null
+            : await nativeCheckpointStorage.matchesNativeResumeCheckpoint(task,
+                pausedPredecessorDigest: predecessor?.digest, pausedOriginAttempt: predecessor?.origin)
+                .timeout(_nativeControlAckTimeoutV2)
         : storage is DownloadPersistentStorageV2
         ? await storage
               .hasResumeData(task.taskId)
@@ -2213,9 +2318,9 @@ final class PackageBackgroundDownloaderGateway
           allowResume &&
           !sourceValidationRequired &&
           (nativeCheckpointStorage == null || resumeDataPresent) &&
-          await _downloader
+          (guarded != null || await _downloader
               .taskCanResume(task)
-              .timeout(_nativeControlAckTimeoutV2);
+              .timeout(_nativeControlAckTimeoutV2));
       if (!_ensureDurableParallelCoordinator().canStartPart(task.taskId))
         return false;
       if (canResume &&
@@ -2389,16 +2494,32 @@ final class PackageBackgroundDownloaderGateway
     int totalBytes, {
     required DownloadTransportStatus initialStatus,
     required bool restoreOnly,
+    String? freshValidator,
   }) async {
     final existing = _durableHandles[parent.taskId];
     if (existing != null) return existing;
 
     final coordinator = _ensureDurableParallelCoordinator();
     final restored = await coordinator.restore(parent);
+    int? restoredSample;
+    if (restored && restoreOnly && initialStatus == DownloadTransportStatus.paused) {
+      // ignore: invalid_use_of_visible_for_testing_member
+      final storage = _downloader.database.storage;
+      if (storage is DownloadPersistentStorageV2 && storage.usesNativeCheckpoints) {
+        try {
+          restoredSample = await coordinator.restoredTransferSample(
+            parent.taskId, storage.retainedPausedRangeIds,
+          ).timeout(_nativeControlAckTimeoutV2);
+        } on Exception {
+          // Native inventory is unavailable; present only proven file bytes.
+        }
+      }
+    }
     final handle = _DurableParallelDownloadTransportHandle(
       parent: parent,
       totalBytes: totalBytes,
       coordinator: coordinator,
+      restoredSample: restoredSample,
       afterPause: () => _afterDurablePause(parent.taskId),
       cancelParent: () async {
         _deletingDurableParents.add(parent.taskId);
@@ -2424,7 +2545,7 @@ final class PackageBackgroundDownloaderGateway
     _durableHandles[parent.taskId] = handle;
 
     if (!restoreOnly) {
-      final started = await coordinator.start(parent, totalBytes);
+      final started = await coordinator.start(parent, totalBytes, freshValidator: freshValidator);
       if (!started) {
         handle.fail('Unable to start durable parallel transfer');
       }
@@ -3100,7 +3221,7 @@ List<String>? _parallelChildTaskIds(
 typedef DownloadRangeCapabilityV2 = ({int totalBytes, bool supportsRanges});
 
 Future<DownloadRangeCapabilityV2> _probeRangeCapabilityV2(
-  DownloadTaskSpecV2 spec,
+  DownloadTaskSpecV2 spec, {required void Function(String) onValidator}
 ) async {
   final client = HttpClient()..autoUncompress = false;
   try {
@@ -3115,6 +3236,15 @@ Future<DownloadRangeCapabilityV2> _probeRangeCapabilityV2(
     final response = await request.close().timeout(const Duration(seconds: 10));
     final contentRange = response.headers.value(HttpHeaders.contentRangeHeader);
     final total = parseRangeProbeTotalBytesV2(contentRange);
+    // Capture identity from this same exact 0-0 response before any child
+    // launches. Adding If-Range only after the first sibling finishes changes
+    // the remaining live requests' identities across pause/cold restore.
+    if (response.statusCode == HttpStatus.partialContent && total != null &&
+        (response.contentLength == 1 || response.contentLength == -1) &&
+        (response.headers.value(HttpHeaders.contentEncodingHeader) ?? 'identity').toLowerCase() == 'identity') {
+      final validator = _rangeResponseValidator(response.headers);
+      if (validator != null) onValidator(validator);
+    }
     final subscription = response.listen((_) {});
     await subscription.cancel();
     return (
@@ -3235,6 +3365,7 @@ final class _DurableParallelDownloadTransportHandle
     required this.parent,
     required this.totalBytes,
     required this.coordinator,
+    required int? restoredSample,
     required this.afterPause,
     required this.beforeResume,
     required this.cancelParent,
@@ -3243,8 +3374,9 @@ final class _DurableParallelDownloadTransportHandle
          taskId: parent.taskId,
          initialStatus: initialStatus,
          totalBytes: totalBytes,
-         restoredProgress: coordinator.durableProgressFor(parent.taskId),
-         durableBytes: coordinator.durableBytesFor(parent.taskId),
+         restoredProgress: restoredSample != null && totalBytes > 0
+             ? restoredSample / totalBytes : coordinator.durableProgressFor(parent.taskId),
+         durableBytes: restoredSample ?? coordinator.durableBytesFor(parent.taskId),
          configuredConnections: parent.chunks,
          activeConnections:
              coordinator.activeConnectionCountFor(parent.taskId) ?? 0,

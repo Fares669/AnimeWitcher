@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:animewitcher/core/services/download_parallel.dart';
 import 'package:animewitcher/core/services/persistent_parallel_download.dart';
 import 'package:background_downloader/background_downloader.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -11,9 +12,14 @@ import '../../support/parallel_download_fixtures.dart';
 typedef _Caps = ({int parentCapacity, int globalCapacity});
 
 class _Fixture {
-  _Fixture(this.directory, {this.global = 2});
+  _Fixture(
+    this.directory, {
+    this.global = 2,
+    this.layout = DownloadFreshRangeLayout.checkpointed,
+  });
   final Directory directory;
   final int global;
+  final DownloadFreshRangeLayout layout;
   final records = <String, TaskRecord>{};
   final claims = <DownloadTask>[];
   final live = <String>{};
@@ -25,6 +31,7 @@ class _Fixture {
 
   late final PersistentParallelDownload manager = PersistentParallelDownload(
     maxActiveConnections: global,
+    freshRangeLayout: layout,
     startPart: (task, _, _) async {
       claims.add(task);
       caps.add(manager.nativeRangeCapacityForPart(task.taskId)!);
@@ -118,6 +125,116 @@ void main() {
     await f.manager.dispose();
     if (dir.existsSync()) await dir.delete(recursive: true);
   });
+
+  test('new settings never repartition a cold legacy checkpoint', () async {
+    const total = 4 * 1024 * 1024;
+    f.admit = (_) async => true;
+    final parent = f.parent('legacy', 4);
+    expect(await f.manager.start(parent, total), isTrue);
+    final before = (await f.manifest(parent))['parts'] as List;
+    expect(before, hasLength(8)); // former checkpointed geometry
+    final settled = f.claims.first;
+    await f.complete(settled, total);
+    final durable = File(await settled.filePath());
+    final saved = await durable.readAsBytes();
+    expect(await f.manager.pause(parent), isTrue);
+    await f.manager.dispose();
+    f = _Fixture(
+      dir,
+      global: 32,
+      layout: DownloadFreshRangeLayout.connectionWidthWithinIOSProof,
+    );
+    f.admit = (_) async => true;
+    final nowWide = f.parent('legacy', 32);
+    expect(await f.manager.restore(nowWide), isTrue);
+    expect(await f.manager.start(nowWide, total), isTrue);
+    final after = (await f.manifest(nowWide))['parts'] as List;
+    List<Object?> geometry(List parts) => [
+      for (final raw in parts)
+        [
+          raw['from'],
+          raw['to'],
+          raw['task']['taskId'],
+          raw['task']['filename'],
+        ],
+    ];
+    expect(geometry(after), geometry(before));
+    expect(after.first['complete'], isTrue);
+    expect(await durable.readAsBytes(), saved);
+    expect(f.claims.where((c) => c.taskId == settled.taskId), isEmpty);
+  });
+
+  test(
+    'fresh width32 layout independent of host and shared admission cap',
+    () async {
+      await f.manager.dispose();
+      f = _Fixture(
+        dir,
+        global: 3,
+        layout: DownloadFreshRangeLayout.connectionWidthWithinIOSProof,
+      );
+      f.admit = (_) async => true;
+      f.manager.seedHostCeilings({'https://fixture.invalid': 2});
+      final a = f.parent('wide-a', 32), b = f.parent('wide-b', 32);
+      expect(await f.manager.start(a, 320), isTrue);
+      expect(await f.manager.start(b, 320), isTrue);
+      expect((await f.manifest(a))['parts'], hasLength(32));
+      expect((await f.manifest(b))['parts'], hasLength(32));
+      for (final task in f.claims.toList()) {
+        f.manager.handleUpdate(TaskStatusUpdate(task, TaskStatus.running));
+      }
+      await _until(() => f.manager.activeConnectionCount == 3);
+      expect(f.caps.toSet(), {(parentCapacity: 2, globalCapacity: 3)});
+      expect(f.live, hasLength(3));
+      expect(
+        f.live.where((id) => id.startsWith('wide-a.part.')).length,
+        lessThanOrEqualTo(2),
+      );
+      expect(
+        f.live.where((id) => id.startsWith('wide-b.part.')).length,
+        lessThanOrEqualTo(2),
+      );
+    },
+  );
+
+  test(
+    'actual new width32 ramps to all 32 without exceeding native global budget',
+    () async {
+      await f.manager.dispose();
+      f = _Fixture(
+        dir,
+        global: 32,
+        layout: DownloadFreshRangeLayout.connectionWidthWithinIOSProof,
+      );
+      f.admit = (_) async => true;
+      final a = f.parent('full-width', 32), b = f.parent('blocked', 1);
+      expect(await f.manager.start(a, 320), isTrue);
+      final acknowledged = <String>{};
+      while (f.live.length < 32) {
+        final before = f.live.length;
+        for (final task in f.claims.toList()) {
+          if (acknowledged.add(task.taskId)) {
+            f.manager.handleUpdate(TaskStatusUpdate(task, TaskStatus.running));
+          }
+        }
+        await _until(() => f.live.length > before);
+      }
+      expect(f.caps.toSet(), {(parentCapacity: 32, globalCapacity: 32)});
+      expect(f.manager.activeConnectionCount, 32);
+      expect(await f.manager.start(b, 320), isTrue);
+      expect(
+        f.claims.where((c) => c.taskId.startsWith('blocked.part.')),
+        isEmpty,
+      );
+      final first = f.claims.firstWhere(
+        (c) => c.taskId.startsWith('full-width.part.'),
+      );
+      await f.complete(first, 320);
+      await _until(() => f.live.contains('blocked.part.0'));
+      expect(f.manager.activeConnectionCount, 32);
+      expect(f.live, hasLength(32));
+    },
+  );
 
   test('native sibling wins while Dart claim is in flight; release restarts same range once', () async {
     final parent = f.parent('same', 4);

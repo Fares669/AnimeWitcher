@@ -1,9 +1,12 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:background_downloader/background_downloader.dart';
+import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart' show kIsWeb, mapEquals;
 
 import '../../storage/download_persistence_worker.dart';
+import '../download_parallel.dart' show kPersistentDownloadChunkGroup, NativePausedRangeSourceV2;
 
 FileDownloader? _configuredFileDownloader;
 final _configuredPersistentStorage = DownloadPersistentStorageV2(
@@ -237,12 +240,99 @@ final class DownloadPersistentStorageV2 implements PersistentStorage {
   /// A native checkpoint is not transferable to a changed request or file.
   /// Queued native tasks can have an intentionally empty resume marker; it
   /// settles Pause, but does not prove a byte-resume for explicit Resume.
-  Future<bool> matchesNativeResumeCheckpoint(Task expected) async {
+  Future<bool> matchesNativeResumeCheckpoint(
+    Task expected, {
+    String? pausedPredecessorDigest,
+    int? pausedOriginAttempt,
+  }) async {
     if (!usesNativeCheckpoints) return false;
     final resume = await retrieveResumeData(expected.taskId);
-    return resume != null &&
-        resume.data.isNotEmpty &&
-        _sameResumeRequest(resume.task, expected);
+    if (resume == null || resume.data.isEmpty) return false;
+    if (pausedPredecessorDigest == null) return _sameResumeRequest(resume.task, expected);
+    return await _matchedPausedRangeCheckpoint(expected, pausedPredecessorDigest,
+        pausedOriginAttempt, resume) != null;
+  }
+
+  /// Carries the exact old concrete request + a fingerprint of the opaque native
+  /// blob to the package's atomic compare-and-submit. Never persist or log either.
+  Future<({DownloadTask previous, String opaqueDigest})?> matchedPausedRangeCheckpoint(
+      DownloadTask expected, NativePausedRangeSourceV2 predecessor) async {
+    if (!usesNativeCheckpoints) return null;
+    final resume = await retrieveResumeData(expected.taskId);
+    if (resume == null || resume.data.isEmpty) return null;
+    return _matchedPausedRangeCheckpoint(expected, predecessor.digest, predecessor.origin, resume);
+  }
+
+  Future<({DownloadTask previous, String opaqueDigest})?> _matchedPausedRangeCheckpoint(
+      Task expected, String fingerprint, int? origin, ResumeData resume) async {
+    final old = resume.task;
+    if (old is! DownloadTask || !_sameRequestPayload(old, expected) ||
+        !_sameRangePauseLineage(old, expected, origin) ||
+        pauseRequestDigest(old) != fingerprint) return null;
+    final paused = await retrievePausedTask(expected.taskId);
+    if (paused == null || !_sameResumeRequest(old, paused)) return null;
+    return (previous: old, opaqueDigest: sha256.convert(utf8.encode(resume.data)).toString());
+  }
+
+  /// Cold presentation only. Read the paused inventory once for the parent,
+  /// then validate the native opaque marker of its own incomplete children.
+  /// Do not use this non-atomic snapshot to authorize an actual resume.
+  Future<Set<String>> retainedPausedRangeIds(Map<DownloadTask, NativePausedRangeSourceV2> candidates) async {
+    if (!usesNativeCheckpoints || candidates.isEmpty) return {};
+    final wanted = {for (final task in candidates.keys) task.taskId};
+    final paused = <String, Task>{};
+    final ambiguous = <String>{};
+    for (final row in await retrieveAllPausedTasks()) {
+      if (!wanted.contains(row.taskId)) continue;
+      if (paused.containsKey(row.taskId)) ambiguous.add(row.taskId);
+      paused[row.taskId] = row;
+    }
+    final accepted = <String>{};
+    for (final entry in candidates.entries) {
+      final task = entry.key;
+      final row = paused[task.taskId];
+      if (row == null || ambiguous.contains(task.taskId) ||
+          !_sameRequestPayload(row, task) || !_sameRangePauseLineage(row, task, entry.value.origin) ||
+          pauseRequestDigest(row) != entry.value.digest) continue;
+      final resume = await retrieveResumeData(task.taskId);
+      if (resume != null && resume.data.isNotEmpty && _sameResumeRequest(resume.task, row)) {
+        accepted.add(task.taskId);
+      }
+    }
+    return accepted;
+  }
+
+  // Never transfer a digest across an arbitrary user task, parent, source
+  // renewal, or an intervening generation. Old complete/failed callbacks keep
+  // all of their normal fences. Only a paused old child may supply bytes here.
+  static bool _sameRangePauseLineage(Task previous, Task next, int? savedOrigin) {
+    if (previous.taskType != 'DownloadTask' ||
+        previous.group != kPersistentDownloadChunkGroup)
+      return false;
+    try {
+      final old = jsonDecode(previous.metaData);
+      final current = jsonDecode(next.metaData);
+      if (old is! Map<String, dynamic> || current is! Map<String, dynamic>)
+        return false;
+      final parent = current['parentTaskId'];
+      final from = old.remove('attemptGeneration');
+      final to = current.remove('attemptGeneration');
+      final tag = old.remove('awCapacityClaimId');
+      return from is int &&
+          from > 0 &&
+          to is int &&
+          to > from &&
+          (savedOrigin == null ? to == from + 1 : from == savedOrigin) &&
+          parent is String &&
+          parent.startsWith('aw_v2_') &&
+          next.taskId.startsWith('$parent.part.') &&
+          (tag == null ||
+              (tag is String && RegExp(r'^[0-9a-f]{32}$').hasMatch(tag))) &&
+          current['sourceValidationRequired'] != true &&
+          mapEquals(old, current);
+    } on FormatException {
+      return false;
+    }
   }
 
   /// Identifies an archived 9.6.8 pair without returning its opaque token.
@@ -256,11 +346,42 @@ final class DownloadPersistentStorageV2 implements PersistentStorage {
     ]) as bool;
   }
 
+  // Persist no URLs/headers, credentials, opaque system resume data or byte
+  // credit in the predecessor receipt. Key ordering is not request identity.
+  static String pauseRequestDigest(Task task) {
+    final keys = task.headers.keys.toList()..sort();
+    return sha256
+        .convert(
+          utf8.encode(
+            jsonEncode([
+              1,
+              task.taskType,
+              task.taskId,
+              task.group,
+              task.metaData,
+              task.url,
+              task.httpRequestMethod,
+              task.post,
+              [
+                for (final key in keys) [key, task.headers[key]],
+              ],
+              task.baseDirectory.name,
+              task.directory,
+              task.filename,
+            ]),
+          ),
+        )
+        .toString();
+  }
+
   static bool _sameResumeRequest(Task actual, Task expected) =>
+      actual.metaData == expected.metaData &&
+      _sameRequestPayload(actual, expected);
+
+  static bool _sameRequestPayload(Task actual, Task expected) =>
       actual.runtimeType == expected.runtimeType &&
       actual.taskId == expected.taskId &&
       actual.group == expected.group &&
-      actual.metaData == expected.metaData &&
       actual.url == expected.url &&
       actual.httpRequestMethod == expected.httpRequestMethod &&
       actual.post == expected.post &&
@@ -296,11 +417,15 @@ final class DownloadPersistentStorageV2 implements PersistentStorage {
   /// native authority and are never passed to setResumeData.
   Future<bool> matchesNativePauseCheckpoint(
     String taskId,
-    String metadata,
-  ) async {
+    String metadata, {
+    Task? expectedTask,
+  }) async {
     if (usesNativeCheckpoints) {
       final paused = await retrievePausedTask(taskId);
-      if (paused == null || paused.metaData != metadata) return false;
+      if (paused == null ||
+          paused.metaData != metadata ||
+          (expectedTask != null && !_sameResumeRequest(paused, expectedTask)))
+        return false;
       final resume = await retrieveResumeData(taskId);
       return resume != null && _sameResumeRequest(resume.task, paused);
     }

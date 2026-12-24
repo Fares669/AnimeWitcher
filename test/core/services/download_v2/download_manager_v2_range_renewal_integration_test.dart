@@ -6,6 +6,8 @@ import 'package:animewitcher/core/services/download_parallel.dart';
 import 'package:animewitcher/core/services/download_concurrency.dart';
 import 'package:animewitcher/core/services/download_v2/background_downloader_gateway.dart';
 import 'package:animewitcher/core/services/download_v2/download_manager_v2.dart';
+import 'package:animewitcher/core/services/download_v2/download_persistent_storage_v2.dart';
+import 'package:animewitcher/core/storage/download_persistence_worker.dart';
 import 'package:animewitcher/core/services/download_v2/download_v2_diagnostics.dart';
 import 'package:animewitcher/core/services/download_v2/download_source_resolver_v2.dart';
 import 'package:animewitcher/core/services/download_v2/download_v2_identity.dart';
@@ -22,6 +24,8 @@ import 'package:path_provider_platform_interface/path_provider_platform_interfac
 part 'fixtures/native_assembly_queue.dart';
 part 'fixtures/foreground_range_reclamation.dart';
 part 'fixtures/native_capacity_gateway.dart';
+part 'fixtures/repeated_native_pause.dart';
+part 'fixtures/fresh_range_geometry.dart';
 
 // Real manager, production package gateway/coordinator, on-disk checkpoints,
 // task update stream and loopback HTTP byte verification. Package/native transport
@@ -484,8 +488,8 @@ final class _Storage implements PersistentStorage {
 }
 
 final class _Downloader implements FileDownloader {
-  _Downloader(this.storage, this.native, this.enqueued)
-    : database = Database(storage) {
+  _Downloader(this.storage, this.native, this.enqueued, {PersistentStorage? databaseStorage})
+    : database = Database(databaseStorage ?? storage) {
     transfers = _Transfers(this);
   }
   final _Storage storage;
@@ -494,6 +498,7 @@ final class _Downloader implements FileDownloader {
   final updatesController = StreamController<TaskUpdate>.broadcast();
   Future<bool> Function(Task)? enqueueDecision;
   Future<bool> Function(DownloadTask)? resumeDecision;
+  Future<bool> Function(DownloadTask)? pauseDecision;
   @override
   final Database database;
   @override
@@ -520,6 +525,7 @@ final class _Downloader implements FileDownloader {
   @override
   Future<bool> pause(Task task) async {
     if (task is! DownloadTask) return false;
+    if (pauseDecision case final decide?) return decide(task);
     native.remove(task.taskId);
     await storage.storePausedTask(task);
     await storage.storeResumeData(ResumeData(task, 'opaque-native-checkpoint'));

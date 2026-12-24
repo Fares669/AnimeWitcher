@@ -152,3 +152,11 @@ not a recommended default.
    change applies only to newly created test plans; never repartition a partial
    download. Only measured device evidence can support a later production
    change. The physical-device matrix is **PENDING**.
+
+The matrix intentionally retains its historical checkpointed-policy comparison.
+The production V2 iOS gateway now uses the exact configured connection width
+for fresh geometry only when each balanced part fits the existing 8 MiB
+historical callback proof budget; larger parts keep the bounded checkpoint
+fallback until independently validated large-range proof exists. The Dart
+production-parity test covers both modes and all widths through 32; the
+unbounded exact-width mode is not enabled in production iOS.

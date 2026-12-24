@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:animewitcher/core/theme/app_theme.dart';
+import 'package:animewitcher/core/services/download_parallel.dart';
 import 'package:animewitcher/features/settings/presentation/general_settings_provider.dart';
 import 'package:animewitcher/features/settings/presentation/player_settings_provider.dart';
 import 'package:animewitcher/features/settings/presentation/widgets/settings_dialogs.dart';
@@ -96,7 +97,11 @@ Future<_Write> _open(
                     case _Option.jobs:
                       showDownloadConcurrencyDialog(context, ref, initial ?? 1);
                     case _Option.parts:
-                      showDownloadPartsDialog(context, ref, initial ?? 0);
+                      showDownloadPartsDialog(
+                        context,
+                        ref,
+                        initial ?? kDownloadPartsDefault,
+                      );
                     case _Option.seek:
                       showDurationDialog(context, ref, initial ?? 10);
                     case _Option.buffer:
@@ -148,7 +153,7 @@ void main() {
   ) async {
     final storage = await _open(t, _Option.parts);
     storage.gate = Completer();
-    await _select(t, 8);
+    await _select(t, 3);
     await t.tap(_save);
     await t.pump();
     await t.binding.handlePopRoute();
@@ -200,7 +205,7 @@ void main() {
     (t) async {
       final storage = await _open(t, _Option.parts);
       storage.gate = Completer();
-      await _select(t, 7);
+      await _select(t, 4);
       await t.tap(_save);
       await t.pump();
       storage.gate!.completeError(StateError('private-fixture-value'));
@@ -208,11 +213,11 @@ void main() {
       expect(t.takeException(), isNull);
       expect(find.textContaining('private-fixture-value'), findsNothing);
       expect(find.text(_error), findsOneWidget);
-      expect(t.widget<CustomSlider>(_slider).value, 7);
+      expect(t.widget<CustomSlider>(_slider).value, 4);
       storage.gate = null;
       await t.tap(_save);
       await t.pumpAndSettle();
-      expect(storage.values, [(_Option.parts, 7), (_Option.parts, 7)]);
+      expect(storage.values, [(_Option.parts, 16), (_Option.parts, 16)]);
       expect(_dialog, findsNothing);
     },
   );
@@ -229,15 +234,17 @@ void main() {
     },
   );
   testWidgets(
-    'L057 leaving manual connection mode commits exactly the Auto sentinel',
+    'L057 legacy Auto opens the manual default and can save one connection',
     (t) async {
-      final storage = await _open(t, _Option.parts, initial: 12);
+      final storage = await _open(t, _Option.parts, initial: 0);
+      expect(t.widget<CustomSlider>(_slider).value, 2);
       await _select(t, 0);
-      expect(find.text('تلقائي'), findsOneWidget);
+      expect(find.text('اتصال واحد'), findsOneWidget);
+      expect(find.text('تلقائي'), findsNothing);
       expect(storage.values, isEmpty);
       await t.tap(_save);
       await t.pumpAndSettle();
-      expect(storage.values, [(_Option.parts, 0)]);
+      expect(storage.values, [(_Option.parts, 1)]);
     },
   );
   testWidgets(

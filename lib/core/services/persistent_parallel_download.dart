@@ -694,6 +694,7 @@ class PersistentParallelDownload {
     this.diskProgressPollInterval = kParallelDiskProgressPollInterval,
     this.pendingStartLeaseDelay = kParallelPendingStartLeaseDelay,
     this.maxActiveConnections = kDownloadGlobalConnectionBudget,
+    this.freshRangeLayout = DownloadFreshRangeLayout.checkpointed,
     this.onHostPressure,
     this.onHostSample,
     this.availableStorageBytes,
@@ -702,6 +703,7 @@ class PersistentParallelDownload {
     this.reclaimSettledRangeFiles = false,
     this.nativeAssemblyBackgrounded,
     this.beginIncrementalNativeAssembly,
+    this.beginLargeRangeSnapshotAssembly,
     this.commitNativeAssemblyRange,
     this.sealIncrementalNativeAssembly,
     this.beginNativeAssembly,
@@ -728,6 +730,7 @@ class PersistentParallelDownload {
   final void Function(String parent, String child, double progress)
   onPartProgress;
   final int maxActiveConnections;
+  final DownloadFreshRangeLayout freshRangeLayout;
   final Future<Set<String>> Function()? livePartIds;
   final bool Function(String childTaskId)? shouldRecoverFailedStart;
   /// Optional native concrete execution fence. Evaluate inside the owning
@@ -770,6 +773,9 @@ class PersistentParallelDownload {
   final bool reclaimSettledRangeFiles;
   final bool Function()? nativeAssemblyBackgrounded;
   final Future<bool> Function(Map<String, Object> request)? beginIncrementalNativeAssembly;
+  /// Positively enroll this exact ID/volume in the versioned historical COW
+  /// protocol BEFORE selecting large immutable ranges. Never used on restore.
+  final Future<bool> Function(Map<String, Object> request)? beginLargeRangeSnapshotAssembly;
   final Future<String?> Function(Map<String, Object> request)? commitNativeAssemblyRange;
   final Future<bool> Function(Map<String, Object> request)? sealIncrementalNativeAssembly;
   final Future<bool> Function(Map<String, Object> request)? beginNativeAssembly;
@@ -885,6 +891,36 @@ class PersistentParallelDownload {
 
   /// Exact recoverable bytes proven by the current multipart manifest/disk.
   int? durableBytesFor(String id) => _sessions[id]?.creditedBytes;
+
+  /// Rehydrate the last actual transfer sample for a paused child only after
+  /// validating its exact package-owned checkpoint. This display value is
+  /// never disk credit, source authority, or a requested network offset.
+  Future<int?> restoredTransferSample(String parentId,
+      Future<Set<String>> Function(Map<DownloadTask, NativePausedRangeSourceV2>) verify) async {
+    final session = _sessions[parentId];
+    if (session == null) return null;
+    final receipts = <DownloadTask, NativePausedRangeSourceV2>{};
+    final samples = <String, int>{};
+    for (final part in session.parts) {
+      if (part.complete || part.launched) continue;
+      final digest = nativePausePredecessorFor(part.task);
+      final sample = (part.credibleProgress * part.size).round() - part.durableBytes;
+      if (digest == null || sample <= 0) continue;
+      receipts[part.task] = digest;
+      samples[part.task.taskId] = sample;
+    }
+    if (receipts.isEmpty) return null;
+    final ids = await verify(receipts);
+    if (_disposed || !identical(_sessions[parentId], session) || session.deleted) return null;
+    var total = session.creditedBytes;
+    for (final entry in receipts.entries) {
+      if (ids.contains(entry.key.taskId) &&
+          nativePausePredecessorFor(entry.key) == entry.value) {
+        total += samples[entry.key.taskId]!;
+      }
+    }
+    return total.clamp(0, session.size);
+  }
 
   /// Fresh, generation-fenced Range children that iOS may start directly on
   /// the already-running background URLSession while Dart is suspended. The
@@ -1044,6 +1080,27 @@ class PersistentParallelDownload {
       await _persist(session);
       await _status(session, TaskStatus.paused);
     });
+  }
+
+  /// Called inside the session's serialized pause, only after the native
+  /// package acknowledged the concrete writer. The receipt is persisted with
+  /// the pause's next attempt; it is NOT a byte count or a writer reservation.
+  void rememberNativePauseRequest(DownloadTask task, String digest) {
+    final part = _children[task.taskId]?.partsByTaskId[task.taskId];
+    if (part == null || !part.launched || part.complete ||
+        part.sourceValidationRequired || part.attemptGeneration <= 0 ||
+        part.attemptGeneration != _taskAttemptGeneration(task)) return;
+    part.nativePauseSource = (attempt: part.attemptGeneration + 1,
+        origin: part.attemptGeneration, digest: digest);
+  }
+
+  NativePausedRangeSourceV2? nativePausePredecessorFor(DownloadTask task) {
+    final part = _children[task.taskId]?.partsByTaskId[task.taskId];
+    final source = part?.nativePauseSource;
+    if (part == null || source == null || part.complete ||
+        part.sourceValidationRequired || part.attemptGeneration != source.attempt ||
+        part.attemptGeneration != _taskAttemptGeneration(task)) return null;
+    return (origin: source.origin, digest: source.digest);
   }
 
   /// Clear the one-shot source-refresh fence after a confirmed fresh native
@@ -1678,6 +1735,9 @@ class PersistentParallelDownload {
         if ((session.nativeIncremental || claimNativeAssembly != null) &&
             nativeId is String && _validStoreId(nativeId)) {
           session.nativeAssemblyId = nativeId;
+          if (session.nativeIncremental && json['nativeLargeSnapshotAssembly'] == true) {
+            session.largeSnapshotAssemblyId = nativeId;
+          }
         }
         if (parts.any((part) => part.settledDigest != null) && storeId == null) continue;
         final rawReady = json['readyToPublish'];
@@ -1865,7 +1925,7 @@ class PersistentParallelDownload {
     _register(session);
   }
 
-  Future<bool> start(ParallelDownloadTask task, int totalBytes) async {
+  Future<bool> start(ParallelDownloadTask task, int totalBytes, {String? freshValidator}) async {
     if (_disposed) return false;
     final alreadyRegistered = _sessions.containsKey(task.taskId);
     final restored = await restore(task);
@@ -1882,9 +1942,33 @@ class PersistentParallelDownload {
       final requestedConnections = task.chunks
           .clamp(kDownloadPartsMin, kDownloadPartsMax)
           .toInt();
-      final count = selectDownloadWorkUnitCount(
+      final incremental = beginIncrementalNativeAssembly != null &&
+          commitNativeAssemblyRange != null && sealIncrementalNativeAssembly != null;
+      final tryLarge = beginLargeRangeSnapshotAssembly;
+      String? enrolledLargeId;
+      // This is never a late upgrade of an existing plan. Only a typed ACK for
+      // the actual random ID and destination volume can select wider ranges.
+      // Older/unsupported hosts retain their original safe recovery geometry.
+      if (freshRangeLayout == DownloadFreshRangeLayout.connectionWidthWithinIOSProof &&
+          tryLarge != null && reclaimSettledRangeFiles && incremental &&
+          retireNativeAssembly != null &&
+          totalBytes > requestedConnections * kDownloadIOSHistoricalRangeProofBytes) {
+        final id = _randomStoreId();
+        final directory = (await _partsDirectory(task)).path;
+        try {
+          if (await tryLarge({'id': id, 'parentTaskId': task.taskId,
+              'directory': directory, 'total': totalBytes})) {
+            enrolledLargeId = id;
+          }
+        } on Exception {
+          // No writer or imported bytes are admitted on a capability error.
+        }
+      }
+      final count = selectFreshDownloadWorkUnitCount(
         connections: requestedConnections,
         totalBytes: totalBytes,
+        layout: enrolledLargeId == null
+            ? freshRangeLayout : DownloadFreshRangeLayout.connectionWidth,
       );
       final parts = <_DownloadPart>[];
       for (var index = 0; index < count; index++) {
@@ -1915,10 +1999,17 @@ class PersistentParallelDownload {
         );
       }
       final session = _ParallelSession(task, await _manifest(task), parts);
-      final incremental = beginIncrementalNativeAssembly != null &&
-          commitNativeAssemblyRange != null && sealIncrementalNativeAssembly != null;
+      if (freshValidator != null) {
+        session.resourceValidator = freshValidator;
+        _applyPinnedValidatorToPendingParts(session);
+      }
       final begin = incremental ? beginIncrementalNativeAssembly : beginNativeAssembly;
-      if (count > 1 && reclaimSettledRangeFiles && begin != null &&
+      if (enrolledLargeId != null) {
+        session.nativeAssemblyId = enrolledLargeId;
+        session.largeSnapshotAssemblyId = enrolledLargeId;
+        session.nativeStageEnrolled = true;
+        session.nativeIncremental = true;
+      } else if (count > 1 && reclaimSettledRangeFiles && begin != null &&
           (incremental || claimNativeAssembly != null) && retireNativeAssembly != null) {
         final id = _randomStoreId();
         final dir = (await _partsDirectory(task)).path;
@@ -5136,6 +5227,18 @@ class PersistentParallelDownload {
         continue;
       }
 
+      // An immediate re-pause may arrive before this sibling receives a
+      // capacity grant. Advance the callback generation as usual, but don't
+      // destroy its already-acknowledged native checkpoint: no writer was
+      // launched, fresh ownership is empty, and the complete concrete old
+      // row/blob must still match at the next actual resume.
+      final previousPause = part.nativePauseSource;
+      if (!part.launched && liveLookupSucceeded && lookupLive != null &&
+          !live.contains(part.task.taskId) && !part.sourceValidationRequired &&
+          previousPause != null && previousPause.attempt == part.attemptGeneration) {
+        part.nativePauseSource = (attempt: part.attemptGeneration + 1,
+            origin: previousPause.origin, digest: previousPause.digest);
+      }
       _invalidatePartAttempt(session, part,
             preserveRetryMetadata: !identical(part, retryMetadataResolvedPart));
       part.launched = false;
@@ -5228,7 +5331,11 @@ class PersistentParallelDownload {
     // to the session. A same-named foreign replacement is never ours to unlink.
     if (session.settledOwned && (cleanupId == null || cleanupId != session.settledStoreId) && store != null &&
         await FileSystemEntity.type(store.path, followLinks: false) == FileSystemEntityType.file) {
-      await store.delete();
+      try {
+        await store.delete();
+      } on PathNotFoundException {
+        // Already removed concurrently.
+      }
     }
     if (cleanupId != null) {
       await _retireNativeStage(session, retiredId: cleanupId, confirmedCancel: confirmedCancel, confirmedCompletion: !confirmedCancel);
@@ -5238,8 +5345,13 @@ class PersistentParallelDownload {
       File('${session.manifest.path}.tmp'),
     ]) {
       if (await FileSystemEntity.type(file.path, followLinks: false) ==
-          FileSystemEntityType.file)
-        await file.delete();
+          FileSystemEntityType.file) {
+        try {
+          await file.delete();
+        } on PathNotFoundException {
+          // Already removed concurrently.
+        }
+      }
     }
     final bytes = await _partsDirectory(session.task);
     final directories = <Directory>[session.manifest.parent];
@@ -5328,6 +5440,7 @@ class PersistentParallelDownload {
       if (session.settledStoreId != null) 'settledStoreId': session.settledStoreId,
       if (session.nativeAssemblyId != null) 'nativeAssemblyId': session.nativeAssemblyId,
       if (session.nativeIncremental) 'nativeIncrementalAssembly': true,
+      if (session.nativeLargeSnapshotAssembly) 'nativeLargeSnapshotAssembly': true,
       if (session.incrementalCleanupId != null) 'incrementalCleanupId': session.incrementalCleanupId,
       'parentTaskId': session.task.taskId,
       'parentTask': session.task.toJson(),
@@ -5776,7 +5889,13 @@ class PersistentParallelDownload {
     for (final part in session.parts) {
       _children.remove(part.task.taskId);
       final file = File(await part.task.filePath());
-      if (await file.exists()) await file.delete();
+      if (await file.exists()) {
+        try {
+          await file.delete();
+        } on PathNotFoundException {
+          // Already removed concurrently.
+        }
+      }
     }
     await _cleanupCheckpointDirectories(session);
     _sessions.remove(session.task.taskId);
@@ -8035,6 +8154,9 @@ class _ParallelSession {
   int? progressiveSuppressedGeneration;
   String? settledStoreId;
   String? nativeAssemblyId;
+  String? largeSnapshotAssemblyId;
+  bool get nativeLargeSnapshotAssembly => nativeIncremental && nativeAssemblyId != null &&
+      nativeAssemblyId == largeSnapshotAssemblyId;
   bool nativeStageRejected = false;
   bool nativeStageEnrolled = false;
   bool nativeIncremental = false;
@@ -8238,6 +8360,7 @@ class _DownloadPart {
     int? durableBytes,
     this.needsCredibleProgressRepair = false,
     this.nativeFallbackDigest,
+    this.nativePauseSource,
     this.recoveryAttempts = 0,
     this.retryNotBefore,
     this.pendingRetryMetadataGeneration,
@@ -8311,6 +8434,7 @@ class _DownloadPart {
   // historical read-only proof, even across nonmonotonic/coarse FileStat times.
   int? historicalSourceProofAttempt;
   String? nativeFallbackDigest;
+  ({int attempt, int origin, String digest})? nativePauseSource;
   int lastNativeBridgeBytes = -1;
   DateTime? lastNativeBridgeAt;
   DateTime? lastProgressAdvanceAt;
@@ -8343,6 +8467,17 @@ class _DownloadPart {
         !complete &&
         (!hasSavedCredible || !hasSavedDurableBytes) &&
         rawProgress >= kParallelNativeCompletionSentinel;
+    final pauseSource = json['nativePauseSource'];
+    final pauseDigest = pauseSource is Map ? pauseSource['digest'] : null;
+    final pauseAttempt = pauseSource is Map ? pauseSource['attempt'] : null;
+    final pauseOrigin = pauseSource is Map
+        ? pauseSource['origin'] ?? (pauseAttempt is int ? pauseAttempt - 1 : null)
+        : null;
+    // A malformed optional receipt supplies no bytes. Do not discard other
+    // valid completed ranges just because this checkpoint cannot resume.
+    final usablePauseReceipt = pauseDigest is String && pauseDigest.length == 64 &&
+        _settledDiscoveryDigest.hasMatch(pauseDigest) && pauseAttempt is int &&
+        pauseOrigin is int && pauseOrigin > 0 && pauseAttempt > pauseOrigin;
     final pendingGeneration = json['pendingRetryMetadataGeneration'];
     final attemptGeneration = (json['attemptGeneration'] as num?)?.toInt() ?? 0;
     if (pendingGeneration != null &&
@@ -8371,6 +8506,9 @@ class _DownloadPart {
           ? (json['to'] as int) - (json['from'] as int) + 1
           : (hasSavedDurableBytes ? savedDurableBytes.toInt() : 0),
       nativeFallbackDigest: fallbackDigest as String?,
+      nativePauseSource: usablePauseReceipt
+          ? (attempt: pauseAttempt, origin: pauseOrigin, digest: pauseDigest)
+          : null,
       needsCredibleProgressRepair:
           legacyTailSentinel || (!complete && !hasSavedDurableBytes),
     );
@@ -8388,6 +8526,9 @@ class _DownloadPart {
     'attemptGeneration': attemptGeneration,
     'sourceValidationRequired': sourceValidationRequired,
     if (nativeFallbackDigest != null) 'nativeFallbackDigest': nativeFallbackDigest,
+    if (nativePauseSource case final source?) 'nativePauseSource': {
+      'attempt': source.attempt, 'origin': source.origin, 'digest': source.digest,
+    },
     'recoveryAttempts': recoveryAttempts,
     if (pendingRetryMetadataGeneration != null)
       'pendingRetryMetadataGeneration': pendingRetryMetadataGeneration,

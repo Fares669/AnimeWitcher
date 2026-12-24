@@ -149,7 +149,7 @@ STATE = r'''
 FUNCTIONS += "\n" + declaration("  static var nativePromotionAvailable: Bool")
 if "  static func respondToDart(" in QUEUE:
     FUNCTIONS += "\n" + function("respondToDart")
-for name in ("hookInstallationLock", "dartCommandQueue"):
+for name in ("hookInstallationLock", "dartCommandQueue", "maximumRangeCapacity", "legacyRangeCapacity"):
     marker = f"  private static let {name} = "
     if marker in QUEUE:
         STATE += "\n" + next(line for line in QUEUE.splitlines() if line.startswith(marker)) + "\n"
@@ -219,6 +219,27 @@ CHECKS = r'''
       t.taskDescription = String(data:try! JSONSerialization.data(withJSONObject:obj), encoding:.utf8)!
       t.resume()
     }
+    // Explicit shared capacity now admits 32, but a legacy plan with no
+    // explicit capacities must not silently widen merely after app upgrade.
+    let legacyPlan = MultipartPlan.from(arguments: ["parentTaskId": parent, "maxConcurrent": 32, "waiters": []])!
+    precondition(legacyPlan.maxConcurrent == 16 && legacyPlan.parentCapacity == nil && legacyPlan.globalCapacity == nil)
+    let widePlan = MultipartPlan.from(arguments: ["parentTaskId": parent, "maxConcurrent": 32,
+      "parentCapacity": 32, "globalCapacity": 32, "waiters": []])!
+    precondition(widePlan.maxConcurrent == 32 && widePlan.parentCapacity == 32 && widePlan.globalCapacity == 32)
+    reset([], width: 32); stored.multipartPlans = [widePlan]
+    for index in 0..<32 {
+      let wide = args(waiter(index), "wide-\(index)", wcap: 32, gcap: 32)
+      precondition(claimRangeForDartCapacity(from: wide) == "granted", "explicit configured width rejected at \(index)")
+    }
+    precondition(stored.dartRangeSlots.count == 32)
+    precondition(claimRangeForDartCapacity(from: args(waiter(32), "over", wcap: 32, gcap: 32)) == "capacityDeferred")
+    precondition(claimRangeForDartCapacity(from: args(waiter(33), "invalid", wcap: 33, gcap: 33)) == "unavailable")
+    stored.multipartPlans[0].globalCapacity = 16
+    stored.multipartPlans[0].parentCapacity = 16
+    precondition(claimRangeForDartCapacity(from: args(waiter(34), "shrunk", wcap: 32, gcap: 32)) == "capacityDeferred")
+    precondition(stored.dartRangeSlots.count == 32, "shrinking capacity must not erase existing writer ownership")
+    print("PASS capacity: explicit 32 shared bound, legacy 16, shrink retains claims")
+
     reset([first, second, third])
     let dartFirst = URLSession(), a = args(first, "A")
     promoteMultipartIfPossible(on: dartFirst)

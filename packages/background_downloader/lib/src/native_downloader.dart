@@ -389,6 +389,28 @@ abstract base class NativeDownloader extends BaseDownloader {
         false;
   }
 
+  /// Guarded resume for an exact previously acknowledged iOS range pause.
+  Future<String?> resumeWithNativeRangeCheckpoint(
+    DownloadTask next,
+    DownloadTask previous, {
+    required String checkpointDigest,
+  }) async {
+    await super.resume(next);
+    registerTaskNotificationConfig(next);
+    final notificationConfig = notificationConfigForTask(next);
+    return methodChannel.invokeMethod<String>(
+      'resumeAnimeWitcherRangeCheckpoint',
+      [
+        jsonEncode(next.toJson()),
+        jsonEncode(previous.toJson()),
+        checkpointDigest,
+        notificationConfig == null
+            ? null
+            : jsonEncode(notificationConfig.toJson()),
+      ],
+    );
+  }
+
   @override
   Future<bool> taskCanResume(Task task) async =>
       await methodChannel.invokeMethod<bool>(

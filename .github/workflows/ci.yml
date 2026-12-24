@@ -241,6 +241,7 @@ jobs:
           cp -R "$downloader/." "$scratch/"
           ruby scripts/test_downloader_ios_patch_compatibility.rb "$scratch"
           BACKGROUND_DOWNLOADER_PLUGIN_ROOT="$scratch" python3 test/native/continued_download_session_test.py
+          BACKGROUND_DOWNLOADER_PLUGIN_ROOT="$scratch" python3 test/native/ios_range_checkpoint_resume_test.py
 
   cleanup-obsolete-workflows:
     name: Clean obsolete workflow history

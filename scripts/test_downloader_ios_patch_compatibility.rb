@@ -7,6 +7,7 @@ require_relative '../ios/downloader_build_copy'
 require_relative '../ios/downloader_chunk_updates_patch'
 require_relative '../ios/downloader_compatibility_version'
 require_relative '../ios/downloader_continued_session_patch'
+require_relative '../ios/downloader_range_resume_patch'
 require_relative '../ios/downloader_resume_patch'
 
 # Usage: ruby scripts/test_downloader_ios_patch_compatibility.rb <unmodified pub.dev package root>
@@ -50,12 +51,16 @@ Dir.mktmpdir('animewitcher-downloader-build-copy-') do |tmp|
     assert(build_copy == expected_copy && File.realpath(link) == expected_copy,
            'CocoaPods must resolve its declared pod path to generated sources')
     write_downloader_compatibility_version(build_copy)
+    patch_background_downloader_continued_session(build_copy)
+    patch_background_downloader_range_resume(build_copy)
     patch_background_downloader_chunk_updates(File.join(build_copy, swift_subdir))
     patch_background_downloader_resumable_failures(File.join(build_copy, swift_subdir))
     assert(vendor_snapshot.call == original_snapshot,
            'pod patch mutated the pinned package checkout')
     assert(!File.exist?(File.join(vendor, swift_subdir, 'AnimeWitcherCompatibility.swift')),
            'generated compatibility metadata leaked into vendor')
+    assert(!File.exist?(File.join(vendor, swift_subdir, 'AnimeWitcherRangeResumeFence.swift')),
+           'generated range resume fence leaked into vendor')
   end
 end
 
@@ -65,6 +70,7 @@ Dir.mktmpdir('animewitcher-downloader-contract-') do |tmp|
   patch = lambda do
     write_downloader_compatibility_version(tmp)
     patch_background_downloader_continued_session(tmp)
+    patch_background_downloader_range_resume(tmp)
     patch_background_downloader_resumable_failures(dir)
     patch_background_downloader_chunk_updates(dir)
   end
@@ -93,6 +99,14 @@ Dir.mktmpdir('animewitcher-downloader-contract-') do |tmp|
          'cancellation waiters must be isolated by native session')
   assert(File.read(File.join(dir, 'TaskCoordinator+Lifecycle.swift')).include?('state: .failedResumable,'),
          'package continues to own resumable failures')
+  assert(File.read(File.join(dir, 'BDPlugin.swift')).scan('case "resumeAnimeWitcherRangeCheckpoint":').size == 1,
+         'range checkpoint resume method route was not installed')
+  assert(File.read(File.join(dir, 'TaskCoordinator.swift')).scan('func resumeAnimeWitcherRange(').size == 1,
+         'range checkpoint coordinator method was not installed')
+  assert(File.read(File.join(dir, 'TaskStore.swift')).scan('func compareAndReplaceRangeRow(').size == 1,
+         'range checkpoint compare-and-replace method was not installed')
+  assert(File.exist?(File.join(dir, 'AnimeWitcherRangeResumeFence.swift')),
+         'range checkpoint fence helper was not installed')
 
   # An upstream drift must be reported before a partial patch is written.
   file = File.join(dir, 'ParallelDownloader.swift')
@@ -120,6 +134,20 @@ Dir.mktmpdir('animewitcher-downloader-contract-') do |tmp|
   rescue RuntimeError => e
     assert(e.message.include?('HTTP failure retry forwarding changed'), e.message)
     assert(File.read(file) == drifted, 'drifted delegate was partially patched')
+  end
+
+  # A drifted range-resume coordinator seam must never be partially patched.
+  file = File.join(dir, 'TaskCoordinator.swift')
+  pristine = File.read(File.join(upstream, swift_subdir, 'TaskCoordinator.swift'))
+  drifted = pristine.sub('func configureHoldingQueue(', 'func configureHoldingQueueRenamed(')
+  assert(pristine != drifted, 'test did not perturb the range resume seam')
+  File.write(file, drifted)
+  begin
+    patch_background_downloader_range_resume(tmp)
+    raise 'drifted range resume seam silently accepted'
+  rescue RuntimeError => e
+    assert(e.message.include?('range resume checkpoint seam changed'), e.message)
+    assert(File.read(file) == drifted, 'drifted coordinator was partially patched')
   end
 end
 

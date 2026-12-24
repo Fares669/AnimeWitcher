@@ -11,6 +11,7 @@ import 'database.dart';
 import 'localstore/localstore.dart';
 import 'logical_task/logical_task_models.dart';
 import 'models.dart';
+import 'native_downloader.dart';
 import 'permissions.dart';
 import 'persistent_storage.dart';
 import 'queue/task_queue.dart';
@@ -1661,4 +1662,43 @@ Future<(http.Response, List<String>)> _doRequest(
     await Future.delayed(waitTime);
   }
   throw ArgumentError('Request to ${request.url} had no retries remaining');
+}
+
+/// The result of submitting an exact package-owned iOS range checkpoint.
+/// Only [started] proves that this call successfully admitted its writer.
+enum NativeRangeCheckpointResumeResult {
+  started,
+  checkpointChanged,
+  dispatchRejected,
+  unavailable,
+}
+
+extension FileDownloaderNativeRangeCheckpoint on FileDownloader {
+  /// Reuse only the previously acknowledged [previous] native checkpoint,
+  /// identified by a SHA-256 of its exact nonempty base64 string. Native
+  /// verification atomically exchanges that row for the new [next] generation.
+  Future<NativeRangeCheckpointResumeResult> resumeWithNativeRangeCheckpoint(
+    DownloadTask next,
+    DownloadTask previous, {
+    required String checkpointDigest,
+  }) async {
+    final implementation = _downloader;
+    if (kIsWeb ||
+        defaultTargetPlatform != TargetPlatform.iOS ||
+        implementation is! NativeDownloader ||
+        hasNamespace) {
+      return NativeRangeCheckpointResumeResult.unavailable;
+    }
+    return switch (await implementation.resumeWithNativeRangeCheckpoint(
+      next,
+      previous,
+      checkpointDigest: checkpointDigest,
+    )) {
+      'started' => NativeRangeCheckpointResumeResult.started,
+      'checkpointChanged' =>
+        NativeRangeCheckpointResumeResult.checkpointChanged,
+      'dispatchRejected' => NativeRangeCheckpointResumeResult.dispatchRejected,
+      _ => NativeRangeCheckpointResumeResult.unavailable,
+    };
+  }
 }

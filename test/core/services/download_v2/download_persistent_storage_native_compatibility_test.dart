@@ -151,6 +151,87 @@ void main() {
   );
 
   test(
+    'only an exact paused range donates its opaque checkpoint to its successor',
+    () async {
+      const parent = 'aw_v2_scope_g1';
+      String meta(
+        int attempt, {
+        String? tag,
+        bool renewal = false,
+        String id = parent,
+      }) => jsonEncode({
+        'parentTaskId': id,
+        'attemptGeneration': attempt,
+        'sourceValidationRequired': renewal,
+        if (tag != null) 'awCapacityClaimId': tag,
+      });
+      final old = DownloadTask(
+        taskId: '$parent.part.1',
+        group: 'animewitcher_parts',
+        url: 'https://example.invalid/file',
+        filename: '1.part',
+        headers: {'Range': 'bytes=100-199', 'If-Range': '"v1"'},
+        metaData: meta(7, tag: 'a' * 32),
+      );
+      final next = old.copyWith(metaData: meta(8));
+      final receipt = DownloadPersistentStorageV2.pauseRequestDigest(old);
+      pausedRows.add(old);
+      resumeRows[old.taskId] = ResumeData(old, 'opaque-retained');
+      Future<bool> allowed(Task t, [String? digest]) =>
+          mobile.matchesNativeResumeCheckpoint(
+            t,
+            pausedPredecessorDigest: digest ?? receipt,
+          );
+      expect(await mobile.matchesNativeResumeCheckpoint(next), isFalse);
+      expect(await allowed(next), isTrue);
+      for (final bad in [
+        next.copyWith(headers: {'Range': 'bytes=101-199', 'If-Range': '"v1"'}),
+        next.copyWith(headers: {'Range': 'bytes=100-199', 'If-Range': '"v2"'}),
+        next.copyWith(url: 'https://example.invalid/renewed'),
+        next.copyWith(filename: 'other.part'),
+        next.copyWith(group: 'other'),
+        next.copyWith(metaData: meta(9)),
+        next.copyWith(metaData: meta(7)),
+        next.copyWith(metaData: meta(8, renewal: true)),
+        next.copyWith(metaData: meta(8, id: 'aw_v2_unrelated')),
+      ]) {
+        expect(await allowed(bad), isFalse);
+      }
+      expect(await allowed(next, '0' * 64), isFalse);
+      final stale = old.copyWith(metaData: meta(7, tag: 'b' * 32));
+      resumeRows[old.taskId] = ResumeData(stale, 'opaque-retained');
+      expect(await allowed(next), isFalse);
+      expect(
+        await mobile.matchesNativePauseCheckpoint(
+          old.taskId,
+          old.metaData,
+          expectedTask: old,
+        ),
+        isFalse,
+      );
+      resumeRows[old.taskId] = ResumeData(old, '');
+      expect(await allowed(next), isFalse);
+      resumeRows[old.taskId] = ResumeData(old, 'opaque-retained');
+      pausedRows.clear();
+      expect(
+        await allowed(next),
+        isFalse,
+      ); // An unrelated unpaired cached blob.
+      final wrong = old.copyWith(url: 'https://example.invalid/other');
+      resumeRows[old.taskId] = ResumeData(wrong, 'opaque-other');
+      pausedRows.add(wrong);
+      expect(
+        await mobile.matchesNativePauseCheckpoint(
+          old.taskId,
+          old.metaData,
+          expectedTask: old,
+        ),
+        isFalse,
+      );
+    },
+  );
+
+  test(
     'only the exact upgrade notification leaves an archived pause intact',
     () async {
       final old = task('paused-before-upgrade');

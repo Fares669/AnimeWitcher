@@ -121,7 +121,7 @@ void main() {
   );
 
   testWidgets(
-    'Unreadable transfer width can be repaired from Auto without changing the episode limit',
+    'Unreadable transfer width can be repaired from the manual default without changing the episode limit',
     (t) async {
       final box = _PrefsBox({
         kDownloadConcurrencyStorageKey: 3,
@@ -130,20 +130,20 @@ void main() {
       final container = await _open(t, box, SettingsSection.downloads);
       expect(t.takeException(), isNull);
       expect(
-        find.text(downloadPartsSubtitle(kDownloadPartsAuto)),
+        find.text(downloadPartsSubtitle(kDownloadPartsDefault)),
         findsOneWidget,
       );
       await _openTile(t, downloadPartsTitle());
       final slider = t.widget<CustomSlider>(find.byType(CustomSlider));
-      expect(slider.value, 0);
-      slider.onChanged!(6);
+      expect(slider.value, 2);
+      slider.onChanged!(5);
       await t.pumpAndSettle();
       await t.tap(find.widgetWithText(CustomButton, 'حفظ'));
       await t.pumpAndSettle();
       expect(box.writes, [kDownloadPartsSettingKey]);
-      expect(box.entriesByKey[kDownloadPartsSettingKey], 6);
+      expect(box.entriesByKey[kDownloadPartsSettingKey], 32);
       expect(container.read(generalSettingsProvider).downloadConcurrency, 3);
-      expect(find.text(downloadPartsSubtitle(6)), findsOneWidget);
+      expect(find.text(downloadPartsSubtitle(32)), findsOneWidget);
     },
   );
 

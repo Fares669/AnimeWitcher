@@ -29,7 +29,7 @@ class GeneralSettings {
     this.taskbarOrder = defaultTaskbarOrderIds,
     this.hiddenTaskbarItems = const <String>{'manga'},
     this.downloadConcurrency = kDownloadConcurrencyDefault,
-    this.downloadParallelParts = kDownloadPartsAuto,
+    this.downloadParallelParts = kDownloadPartsDefault,
     this.downloadNotifications = const DownloadNotificationPrefs(),
     this.autoSelectStreamSource = false,
     this.streamServerPriority = defaultStreamServerPriority,

@@ -741,7 +741,6 @@ String downloadPartsTitle({bool english = false}) =>
 
 String downloadPartsSubtitle(int value, {bool english = false}) {
   final n = normalizeDownloadPartPreference(value);
-  if (n == kDownloadPartsAuto) return english ? 'Auto' : 'تلقائي';
   if (english) return n == 1 ? '1 connection' : '$n connections';
   return switch (n) {
     1 => 'اتصال واحد',
@@ -751,26 +750,25 @@ String downloadPartsSubtitle(int value, {bool english = false}) {
   };
 }
 
-/// 0 is Auto, followed by every manual connection count from 1 through 16.
-/// The backend already uses the same range; this changes only the picker UX.
+/// Each tick represents one supported manual connection count. The shared
+/// choice list keeps the setting, accessibility labels and backend in sync.
 void showDownloadPartsDialog(BuildContext context, WidgetRef ref, int current) {
   final english = appUsesEnglish(context);
   _showNumericSetting(
     context,
     title: downloadPartsTitle(english: english),
     keyPrefix: 'download-parts',
-    min: kDownloadPartsAuto,
-    max: kDownloadPartsMax,
-    initialStep: normalizeDownloadPartPreference(current),
+    min: 0,
+    max: kDownloadPartChoices.length - 1,
+    initialStep: kDownloadPartChoices.indexOf(
+      normalizeDownloadPartPreference(current),
+    ),
+    toValue: (i) => kDownloadPartChoices[i],
     current: current,
     label: (value) => downloadPartsSubtitle(value, english: english),
-    help: (value) => value == kDownloadPartsAuto
-        ? (english
-              ? 'Based on file size and server support.'
-              : 'حسب حجم الملف ودعم السيرفر.')
-        : (english
-              ? 'Maximum per episode, if the server supports it.'
-              : 'الحد الأقصى لكل حلقة إذا سمح السيرفر.'),
+    help: (_) => english
+        ? 'Maximum per download, when the server supports it.'
+        : 'الحد الأقصى لكل تنزيل إذا سمح السيرفر.',
     write: (value) => ref
         .read(generalSettingsProvider.notifier)
         .setDownloadParallelParts(value),

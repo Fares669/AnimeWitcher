@@ -20,8 +20,11 @@ class ProductionParityTest(unittest.TestCase):
         source = (ROOT / "lib/core/services/download_parallel.dart").read_text()
         constants = [re.search(r"const int " + name + r" = [^;]+;", source).group()
                      for name in ("kDownloadPartsMin", "kDownloadPartsMax", "kDownloadWorkUnitsMax",
-                                  "kDownloadCheckpointTargetBytes", "kDownloadTailBalanceMinUnitBytes")]
-        start = source.index("int selectDownloadWorkUnitCount(")
+                                  "kDownloadCheckpointTargetBytes", "kDownloadTailBalanceMinUnitBytes",
+                                  "kDownloadIOSHistoricalRangeProofBytes")]
+        layout_start = source.index("enum DownloadFreshRangeLayout")
+        layout_end = source.index("\n}", layout_start) + 2
+        start = source.index("int selectFreshDownloadWorkUnitCount(")
         end = source.index("\nconst String kLogicalDownloadGroup", start)
         transport = (ROOT / "lib/core/services/persistent_parallel_download.dart").read_text()
         bounds = re.search(r"for \(var index = 0; index < count; index\+\+\) \{\n"
@@ -29,18 +32,21 @@ class ProductionParityTest(unittest.TestCase):
         mib = experiment.MIB
         sizes = [1, 3, 16, 17, 512 * 1024 - 1, 512 * 1024, 4 * mib - 1,
                  4 * mib, 4 * mib + 1, 16 * mib, 100 * mib, 512 * mib, 752 * mib, 2048 * mib]
-        program = "import 'dart:convert';\n" + "\n".join(constants) + source[start:end] + """
+        program = "import 'dart:convert';\n" + "\n".join(constants) + "\n" + source[layout_start:layout_end] + "\n" + source[start:end] + """
 void main() {
   final results = [];
   for (final totalBytes in SIZES) {
-    for (var width = 1; width <= 16; width++) {
-      final count = selectDownloadWorkUnitCount(connections: width, totalBytes: totalBytes);
-      final ranges = [];
-      for (var index = 0; index < count; index++) {
-        BOUNDS
-        ranges.add([from, to]);
+    for (var width = 1; width <= 32; width++) {
+      for (final layout in DownloadFreshRangeLayout.values) {
+        final count = selectFreshDownloadWorkUnitCount(
+          connections: width, totalBytes: totalBytes, layout: layout);
+        final ranges = [];
+        for (var index = 0; index < count; index++) {
+          BOUNDS
+          ranges.add([from, to]);
+        }
+        results.add([totalBytes, width, layout.name, ranges]);
       }
-      results.add([totalBytes, width, ranges]);
     }
   }
   print(jsonEncode(results));
@@ -50,9 +56,9 @@ void main() {
             path = Path(directory) / "parity.dart"
             path.write_text(program)
             result = subprocess.run([DART, str(path)], capture_output=True, text=True, check=True)
-        for size, width, ranges in json.loads(result.stdout):
-            with self.subTest(size=size, width=width):
-                self.assertEqual(experiment.plan_ranges(size, width, 4 * mib),
+        for size, width, layout, ranges in json.loads(result.stdout):
+            with self.subTest(size=size, width=width, layout=layout):
+                self.assertEqual(experiment.plan_ranges(size, width, 4 * mib, layout),
                                  [tuple(bounds) for bounds in ranges])
 
 
@@ -68,6 +74,18 @@ class RangePlanTest(unittest.TestCase):
             with self.subTest(size=size, width=width):
                 self.assertEqual(len(experiment.plan_ranges(size, width, 4 * mib)), expected)
 
+    def test_fresh_guard_at_exact_proof_boundary(self):
+        mib = experiment.MIB
+        for width in (1, 2, 4, 8, 16, 32):
+            at = width * 8 * mib
+            self.assertEqual(len(experiment.plan_ranges(at, width, 4 * mib,
+                                                        "connectionWidthWithinIOSProof")), width)
+            self.assertEqual(experiment.plan_ranges(at + 1, width, 4 * mib,
+                                                     "connectionWidthWithinIOSProof"),
+                             experiment.plan_ranges(at + 1, width, 4 * mib))
+            self.assertEqual(len(experiment.plan_ranges(at + 1, width, 4 * mib,
+                                                        "connectionWidth")), width)
+
     def test_proposed_target_preserves_tail_and_cap(self):
         mib = experiment.MIB
         self.assertEqual(len(experiment.plan_ranges(512 * mib, 1, 16 * mib)), 32)
@@ -76,7 +94,7 @@ class RangePlanTest(unittest.TestCase):
 
     def test_ranges_cover_every_byte_once_and_are_evenly_divided(self):
         for size in (1, 3, 17, 524287, 524288, 4194305, 788529153):
-            for width in (1, 4, 8, 16):
+            for width in (1, 2, 4, 8, 16, 32):
                 ranges = experiment.plan_ranges(size, width, 4 * experiment.MIB)
                 self.assertEqual(ranges[0][0], 0)
                 self.assertEqual(ranges[-1][1], size - 1)
@@ -88,7 +106,7 @@ class RangePlanTest(unittest.TestCase):
 
     def test_rejects_invalid_inputs(self):
         for size, width, target in ((0, 1, 4), (-1, 1, 4), (10, 0, 4),
-                                    (10, 17, 4), (10, 1, 0)):
+                                    (10, 33, 4), (10, 1, 0)):
             with self.subTest(values=(size, width, target)):
                 with self.assertRaises(ValueError):
                     experiment.plan_ranges(size, width, target)

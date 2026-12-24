@@ -108,13 +108,13 @@ void _registerForegroundRangeCase(Directory Function() root) {
         _ => 'foreground reclaims two 4 MiB ranges while a slower sibling is still downloading (user pause: $pauseMidway)',
       },
       () async {
-        const count = 16 * 1024 * 1024, width = count ~/ 4;
+        const partCount = 5, width = 4 * 1024 * 1024, count = partCount * width;
         final media = Uint8List(count);
         for (var i = 0; i < count; i++) {
           media[i] = (i * 31 + (i >> 13) + (i ~/ width) * 27) & 255;
         }
         final expectedDigests = [
-          for (var i = 0; i < 4; i++)
+          for (var i = 0; i < partCount; i++)
             sha256
                 .convert(
                   Uint8List.sublistView(media, i * width, (i + 1) * width),
@@ -217,6 +217,8 @@ void _registerForegroundRangeCase(Directory Function() root) {
               return null;
             case 'availableDiskBytes':
               return 1024 * 1024 * 1024;
+            case 'beginLargeRangeSnapshotAssemblyV1':
+              return null;
             case 'beginNativeAssembly':
               return true; // previous release, used by red run
             case 'beginIncrementalNativeAssembly':
@@ -292,7 +294,7 @@ void _registerForegroundRangeCase(Directory Function() root) {
                   args['parentTaskId'] != firstId ||
                   args['total'] != count ||
                   args['directory'] != stage?.parent.path ||
-                  seen.length != 4 ||
+                  seen.length != partCount ||
                   adopted is! List<Object?> ||
                   adopted.length != seen.length) {
                 return false;
@@ -543,20 +545,22 @@ void _registerForegroundRangeCase(Directory Function() root) {
           blockSeal = true;
         }
         await finish(held);
-        await until(
-          () => admissions(firstId).any((t) => !finished.contains(t.taskId)),
-          'last range',
-        );
-        final remaining = admissions(firstId)
-            .firstWhere((t) => !finished.contains(t.taskId));
-        await until(
-          () => pkg.native.containsKey(remaining.taskId),
-          'last live range',
-        );
-        final last = pkg.native[remaining.taskId]! as DownloadTask;
-        await storage.removePausedTask(last.taskId);
-        pkg.updatesController.add(TaskStatusUpdate(last, TaskStatus.running));
-        await finish(last);
+        while (finished.length < partCount) {
+          await until(
+            () => admissions(firstId).any((t) => !finished.contains(t.taskId)),
+            'remaining range',
+          );
+          final remaining = admissions(firstId)
+              .firstWhere((t) => !finished.contains(t.taskId));
+          await until(
+            () => pkg.native.containsKey(remaining.taskId),
+            'remaining live range',
+          );
+          final last = pkg.native[remaining.taskId]! as DownloadTask;
+          await storage.removePausedTask(last.taskId);
+          pkg.updatesController.add(TaskStatusUpdate(last, TaskStatus.running));
+          await finish(last);
+        }
         if (backgroundExpiry) {
           await secondMiss.future.timeout(const Duration(seconds: 18));
           if (!nativeDeferral) {
@@ -613,8 +617,8 @@ void _registerForegroundRangeCase(Directory Function() root) {
           reason: 'seal must attest each exact committed range and digest',
         );
         expect(secondEnrolledAfterComplete, isTrue);
-        expect(seen, hasLength(4));
-        if (!pauseMidway) expect(admissions(firstId), hasLength(4));
+        expect(seen, hasLength(partCount));
+        if (!pauseMidway) expect(admissions(firstId), hasLength(partCount));
         for (final packed in packedBeforePause) {
           expect(
             admissions(firstId).where((t) => t.taskId == packed),
