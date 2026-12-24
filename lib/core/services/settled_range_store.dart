@@ -126,9 +126,38 @@ Future<bool> verifySettledDuplicate({
   required int offset,
   required int length,
   required String digest,
+}) async =>
+    await _verifySettledDuplicateReceipt(
+      store: store, source: source, offset: offset, length: length,
+      digest: digest, classifyStageChanges: false,
+    ) == SettledDuplicateVerification.verified;
+
+/// A matching extent in a changing stage is *not* a receipt. It can justify
+/// obtaining a fresh, independent native ownership proof, never reclamation.
+enum SettledDuplicateVerification { verified, stageChanged, invalid }
+
+Future<SettledDuplicateVerification> verifySettledDuplicateReceipt({
+  required File store,
+  required File source,
+  required int offset,
+  required int length,
+  required String digest,
+}) => _verifySettledDuplicateReceipt(
+  store: store, source: source, offset: offset, length: length, digest: digest,
+  classifyStageChanges: true,
+);
+
+Future<SettledDuplicateVerification> _verifySettledDuplicateReceipt({
+  required File store,
+  required File source,
+  required int offset,
+  required int length,
+  required String digest,
+  required bool classifyStageChanges,
 }) {
+  const invalid = SettledDuplicateVerification.invalid;
   if (offset < 0 || length <= 0 || !_sha256Hex.hasMatch(digest)) {
-    return Future<bool>.value(false);
+    return Future<SettledDuplicateVerification>.value(invalid);
   }
   final storePath = store.path;
   final sourcePath = source.path;
@@ -142,23 +171,36 @@ Future<bool> verifySettledDuplicate({
           offset > packedStamp.size ||
           length > packedStamp.size - offset ||
           FileSystemEntity.identicalSync(storePath, sourcePath)) {
-        return false;
+        return invalid;
       }
       final packedInput = packed.openSync();
       try {
         final originalInput = original.openSync();
         try {
-          if (packedInput.lengthSync() != packedStamp.size ||
+          final openedSize = packedInput.lengthSync();
+          if ((!classifyStageChanges && openedSize != packedStamp.size) ||
+              openedSize < packedStamp.size ||
               originalInput.lengthSync() != length) {
-            return false;
+            return invalid;
           }
           packedInput.setPositionSync(offset);
-          if (_equalExtentDigest(packedInput, originalInput, length) !=
-              digest) {
-            return false;
+          if (_equalExtentDigest(packedInput, originalInput, length) != digest ||
+              _fileStamp(original) != originalStamp) {
+            return invalid;
           }
-          return _fileStamp(original) == originalStamp &&
-              _fileStamp(packed) == packedStamp;
+          final packedAfter = _fileStamp(packed);
+          if (packedAfter == packedStamp && openedSize == packedStamp.size) {
+            return SettledDuplicateVerification.verified;
+          }
+          // A writer appending a different completed range can grow or update
+          // this file. Only identical requested bytes and an unchanged original
+          // are eligible for a retry, and never when the file shrank.
+          if (classifyStageChanges &&
+              packedAfter.size >= openedSize &&
+              !FileSystemEntity.identicalSync(storePath, sourcePath)) {
+            return SettledDuplicateVerification.stageChanged;
+          }
+          return invalid;
         } finally {
           originalInput.closeSync();
         }
@@ -166,7 +208,7 @@ Future<bool> verifySettledDuplicate({
         packedInput.closeSync();
       }
     } on FileSystemException {
-      return false;
+      return invalid;
     }
   });
 }

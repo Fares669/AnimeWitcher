@@ -67,6 +67,13 @@ final class _IncrementalDeadline {
   final bool crossedBackground;
 }
 
+// Both exact byte copies matched but the shared stage was changing. This is
+// only permission to retry the read-only proof, never a receipt or a digest
+// that can authorize a Dart writer handoff.
+final class _HistoricalStageChanging implements Exception {
+  const _HistoricalStageChanging();
+}
+
 class ParallelAssemblyFailure {
   const ParallelAssemblyFailure({
     required this.parentTaskId,
@@ -6315,11 +6322,20 @@ class PersistentParallelDownload {
   bool _deferNativeDeadline(
     _ParallelSession session,
     _DownloadPart? part,
-    bool crossedBackground,
-  ) {
-    if (!session.nativeIncremental ||
-        !_canSettle(session) ||
-        (!crossedBackground && nativeAssemblyBackgrounded?.call() != true)) {
+    bool crossedBackground, {
+    bool historicalStageChanging = false,
+  }) {
+    if (!session.nativeIncremental || !_canSettle(session)) return false;
+    if (historicalStageChanging) {
+      if (part == null) return false;
+      final attempts = session.historicalStageRetries[part] ?? 0;
+      if (attempts >= 3) return false;
+      session.historicalStageRetries[part] = attempts + 1;
+      _recordDiagnostic('assembly.historicalStageDeferred', {
+        'taskId': session.task.taskId, 'offset': part.from,
+        'attempt': attempts + 1,
+      });
+    } else if (!crossedBackground && nativeAssemblyBackgrounded?.call() != true) {
       return false;
     }
     if (part != null) {
@@ -6331,10 +6347,12 @@ class PersistentParallelDownload {
     final exponent = session.nativeDeadlineBackoff.clamp(0, 5);
     session.nativeDeadlineBackoff = (exponent + 1).clamp(0, 5);
     final delay = Duration(seconds: 1 << exponent);
-    _recordDiagnostic('assembly.nativeDeadlineDeferred', {
-      'taskId': session.task.taskId, 'delayMs': delay.inMilliseconds,
-      if (part != null) 'offset': part.from,
-    });
+    if (!historicalStageChanging) {
+      _recordDiagnostic('assembly.nativeDeadlineDeferred', {
+        'taskId': session.task.taskId, 'delayMs': delay.inMilliseconds,
+        if (part != null) 'offset': part.from,
+      });
+    }
     late final Timer timer;
     timer = Timer(delay, () {
       unawaited(session.serialize(() async {
@@ -6396,6 +6414,14 @@ class PersistentParallelDownload {
         part.sourceValidationRequired || part.sourceVerification != null) {
       throw const FileSystemException('Native range receipt unavailable');
     }
+    final generation = session.generation, epoch = session.sourceReplacementEpoch;
+    final attempt = part.attemptGeneration;
+    final childTaskId = part.task.taskId;
+    bool current() => _canSettle(session) && session.nativeIncremental &&
+        session.nativeAssemblyId == id && session.generation == generation &&
+        session.sourceReplacementEpoch == epoch && part.attemptGeneration == attempt &&
+        part.task.taskId == childTaskId && part.complete && !part.launched &&
+        !part.sourceValidationRequired && part.sourceVerification == null;
     // A prior accepted response is not authority for a replaced numbered file.
     final before = await source.stat();
     final known = part.incrementalSourceStamp;
@@ -6417,48 +6443,90 @@ class PersistentParallelDownload {
         throw const NativeAssemblyRangeConflict();
       }
     }
-    String? proof;
-    final sentAtForegroundEpoch = _nativeForegroundEpoch;
-    final startedInBackground = nativeAssemblyBackgrounded?.call() == true;
-    try {
-      proof = await commit({
-      'id': id, 'parentTaskId': session.task.taskId,
-      'directory': store.parent.path, 'total': session.size,
-      'range': <String,Object>{'taskId': part.task.taskId,
-        'attemptGeneration': part.attemptGeneration, 'from': part.from, 'to': part.to,
-        if (requireCommitted) 'requireCommittedReceipt': true,
-        if (sourceDigest != null) 'sourceDigest': sourceDigest},
-      });
-    } on NativeAssemblyRangeConflict {
-      rethrow;
-    } on TimeoutException {
-      throw _IncrementalDeadline(requireCommitted ? null : sourceDigest,
-          startedInBackground || sentAtForegroundEpoch != _nativeForegroundEpoch);
-    } on Exception {
-      // A lost ACK is recoverable if this Dart generation actually qualified
-      // the numbered file; otherwise a new source check is required.
-    }
-    if (proof == null || !_settledDiscoveryDigest.hasMatch(proof) || proof.length != 64) {
-      if (requireCommitted || sourceDigest == null) throw const NativeAssemblyRangeConflict();
-      throw _IncrementalCacheMiss(sourceDigest);
-    }
-    if (sourceDigest != null && proof != sourceDigest) throw const NativeAssemblyRangeConflict();
-    if (!await verifySettledDuplicate(store: store, source: source,
-        offset: part.from, length: part.size, digest: proof)) {
-      // A sibling can grow the file during the comparison. Retry this precise
-      // proof against a frozen store instead of trusting or discarding bytes.
-      if (requireCommitted) throw const NativeAssemblyRangeConflict();
-      throw _IncrementalProofChanged(proof);
-    }
-    if (requireCommitted) {
-      // Don't consume a replaced source after the qualified native reply.
+    Future<bool> sourceUnchanged() async {
       final after = await source.stat();
-      if (after.type != before.type || after.size != before.size ||
-          after.modified != before.modified || after.changed != before.changed) {
+      return after.type == before.type && after.size == before.size &&
+          after.modified == before.modified && after.changed == before.changed;
+    }
+
+    Future<String> readReceipt() async {
+      if (!current()) throw const NativeAssemblyRangeConflict();
+      String? proof;
+      final sentAtForegroundEpoch = _nativeForegroundEpoch;
+      final startedInBackground = nativeAssemblyBackgrounded?.call() == true;
+      try {
+        proof = await commit({
+          'id': id, 'parentTaskId': session.task.taskId,
+          'directory': store.parent.path, 'total': session.size,
+          'range': <String,Object>{'taskId': childTaskId,
+            'attemptGeneration': attempt, 'from': part.from, 'to': part.to,
+            if (requireCommitted) 'requireCommittedReceipt': true,
+            if (sourceDigest != null) 'sourceDigest': sourceDigest},
+        });
+      } on NativeAssemblyRangeConflict {
+        rethrow;
+      } on TimeoutException {
+        throw _IncrementalDeadline(requireCommitted ? null : sourceDigest,
+            startedInBackground || sentAtForegroundEpoch != _nativeForegroundEpoch);
+      } on Exception {
+        // A lost ACK is recoverable if this Dart generation actually qualified
+        // the numbered file; otherwise a new source check is required.
+      }
+      if (proof == null || !_settledDiscoveryDigest.hasMatch(proof) || proof.length != 64) {
+        if (requireCommitted || sourceDigest == null) throw const NativeAssemblyRangeConflict();
+        throw _IncrementalCacheMiss(sourceDigest);
+      }
+      if (sourceDigest != null && proof != sourceDigest) throw const NativeAssemblyRangeConflict();
+      return proof;
+    }
+
+    final proof = await readReceipt();
+    if (!requireCommitted) {
+      if (!await verifySettledDuplicate(store: store, source: source,
+          offset: part.from, length: part.size, digest: proof)) {
+        // A sibling can grow the file during the comparison. Retry this precise
+        // proof against a frozen store instead of trusting or discarding bytes.
+        throw _IncrementalProofChanged(proof);
+      }
+      return proof;
+    }
+
+    // Native's historical proof is still read-only. If a disjoint sibling
+    // writes the stage while Dart independently compares both exact byte
+    // copies, this is not evidence of corruption OR settled ownership.
+    // Re-attest the SAME native receipt; an actual mismatch never retries.
+    for (var comparison = 0; comparison < 2; comparison++) {
+      if (!current() || !await sourceUnchanged() || !current()) {
         throw const NativeAssemblyRangeConflict();
       }
+      final verification = await verifySettledDuplicateReceipt(
+        store: store, source: source, offset: part.from, length: part.size, digest: proof,
+      );
+      if (!current() || !await sourceUnchanged() || !current()) {
+        throw const NativeAssemblyRangeConflict();
+      }
+      switch (verification) {
+        case SettledDuplicateVerification.verified:
+          return proof;
+        case SettledDuplicateVerification.invalid:
+          throw const NativeAssemblyRangeConflict();
+        case SettledDuplicateVerification.stageChanged:
+          if (comparison != 0) throw const _HistoricalStageChanging();
+          _recordDiagnostic('assembly.historicalReceiptRecheck', {
+            'taskId': session.task.taskId, 'offset': part.from,
+            'attemptGeneration': attempt,
+          });
+          if (!current()) throw const NativeAssemblyRangeConflict();
+          try {
+            if (await readReceipt() != proof) throw const NativeAssemblyRangeConflict();
+          } on _IncrementalDeadline {
+            // A timed-out read-only recheck of previously matching bytes
+            // still confers no authority. Defer, bounded, without a seal.
+            throw const _HistoricalStageChanging();
+          }
+      }
     }
-    return proof;
+    throw const NativeAssemblyRangeConflict();
   }
 
   void _startIncrementalSlot(_ParallelSession session, _DownloadPart part,
@@ -6996,6 +7064,11 @@ class PersistentParallelDownload {
           _scheduleSettledRange(session); // only other eligible slots
           return;
         }
+        if (changed is _HistoricalStageChanging &&
+            _deferNativeDeadline(session, part, false, historicalStageChanging: true)) {
+          _scheduleSettledRange(session);
+          return;
+        }
         final expected = switch (changed) {
           _IncrementalDeadline() => changed.digest,
           _IncrementalCacheMiss() => changed.digest,
@@ -7070,6 +7143,7 @@ class PersistentParallelDownload {
         }
         if (part.settledDigest != null) {
           if (nativeId != null) {
+            session.historicalStageRetries.remove(part);
             // One healthy sibling is an opportunity to recheck ordinary
             // handoff misses, not a reason to hammer an expired range on every
             // completion. Its own capped timer (or foreground) wakes it.
@@ -7832,6 +7906,7 @@ class _ParallelSession {
   final deferredNativeSlots = <_DownloadPart>{};
   final pendingReclaims = <_DownloadPart>{};
   final reclaimAttempts = <_DownloadPart,int>{};
+  final historicalStageRetries = <_DownloadPart,int>{};
   bool settledOwned = false;
   bool waitingForSettledOwners = false;
   bool settledAncestorsSynced = false;
@@ -7938,6 +8013,7 @@ class _ParallelSession {
     pendingReclaims.clear();
     deferredNativeSlots.clear();
     reclaimAttempts.clear();
+    historicalStageRetries.clear();
     incrementalSealTimer?.cancel();
     incrementalSealTimer = null;
     coordinatorRecoveryTimer?.cancel();

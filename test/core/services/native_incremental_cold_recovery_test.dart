@@ -9,6 +9,7 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../../support/parallel_download_fixtures.dart';
+import '../../support/settled_sibling_test_writer.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -67,6 +68,145 @@ void main() {
       }
       expect(f.target.existsSync(), isFalse);
     });
+  }
+
+  // Keep the actual 8 MiB comparison and the worker isolate. Only the native
+  // URLSession bridge is modeled. Its first successful read-only receipt starts
+  // a disjoint writer to the same real stage; the second proves the same slot
+  // again after the writer has closed. No injected verifier or fake clock.
+  for (final outcome in [
+    'quiet', 'ongoing writes', 'brief second timeout', 'wrong digest', 'source tampered',
+    'stage tampered', 'stage replaced', 'source replaced', 'pause', 'cancel',
+  ]) {
+    test('strict duplicate overlap / $outcome', () async {
+      f.logicalSize = 1 << 30;
+      final parts = await f.startAndRun(), target = parts[1], sibling = parts[0];
+      final bounds = _bounds(target), peer = _bounds(sibling);
+      expect(bounds, [8388608, 16777215]);
+      expect(peer, [0, 8388607]);
+      expect(f.checkpoint()['parts'], hasLength(128));
+      final source = await f.prepareCtimeDrift(target, 'none');
+      final peerBytes = f.bytesFor(sibling);
+      final writer = DisjointStageWriter(f.stage, peer.first, peerBytes);
+      final secondReached = Completer<void>(), secondReply = Completer<void>();
+      // A hard link pins the native stage inode for the replacement control.
+      final originalStage = File('${f.root.path}/qa-native-stage-identity');
+      if (outcome == 'stage replaced') {
+        expect((await Process.run('ln', [f.stage.path, originalStage.path])).exitCode, 0);
+      }
+      try {
+        f.beforeStrictRead = (call) async {
+          if (call > 1) writer.stop();
+          if (call != 2) return;
+          if (outcome == 'brief second timeout') throw TimeoutException('strict proof timed out');
+          if (outcome == 'stage replaced') {
+            final clone = await f.stage.copy('${f.stage.path}.replacement');
+            await clone.rename(f.stage.path);
+            expect(await FileSystemEntity.identical(originalStage.path, f.stage.path), isFalse);
+            // Mirror the native read-only receipt's inode ownership gate.
+            throw const NativeAssemblyRangeConflict();
+          }
+        };
+        f.afterStrictRead = (call, proof) async {
+          if (outcome == 'ongoing writes' || call == 1) {
+            writer.start();
+            if (outcome == 'source tampered' || outcome == 'stage tampered') {
+              final file = outcome == 'source tampered' ? source : f.stage;
+              final raf = await file.open(mode: FileMode.append);
+              try {
+                await raf.setPosition(outcome == 'source tampered' ? 0 : bounds.first);
+                await raf.writeByte(f.bytesFor(target).first ^ 255);
+                await raf.flush();
+              } finally {
+                await raf.close();
+              }
+            }
+          } else if (call == 2) {
+            if (outcome == 'wrong digest') return '0' * 64;
+            if (outcome == 'source replaced') {
+              final old = await source.stat();
+              final clone = await source.copy('${source.path}.replacement');
+              await clone.setLastModified(old.modified);
+              await clone.rename(source.path);
+              final replacement = await source.stat();
+              expect(replacement.size, old.size);
+              expect(replacement.modified, old.modified);
+              expect(replacement.changed, isNot(old.changed));
+            }
+            if (outcome == 'pause' || outcome == 'cancel') {
+              secondReached.complete();
+              await secondReply.future;
+            }
+          }
+          return proof;
+        };
+
+        f.complete(target);
+        if (outcome == 'pause' || outcome == 'cancel') {
+          await f.waitFor(() => secondReached.isCompleted || f.statuses.contains(TaskStatus.paused),
+              'second native receipt for overlapping stage write');
+          expect(secondReached.isCompleted, isTrue);
+          final accepted = Completer<void>();
+          final control = outcome == 'pause'
+              ? f.coordinator.pause(f.parent, beforePause: () async { accepted.complete(); })
+              : f.coordinator.cancel(f.parent, beforeCancel: () async { accepted.complete(); });
+          await accepted.future.timeout(const Duration(seconds: 5));
+          secondReply.complete();
+          await control;
+          await f.coordinator.flushPendingUpdates();
+        } else {
+          await f.waitFor(() => !source.existsSync() || f.statuses.contains(TaskStatus.paused),
+              'target receipt or safe conflict while sibling wrote',
+              limit: outcome == 'ongoing writes' ? 5500 : 900);
+        }
+        writer.stop();
+
+        final calls = f.requests[target.taskId]!;
+        final tampered = outcome == 'source tampered' || outcome == 'stage tampered';
+        expect(calls, hasLength(tampered ? 1 : outcome == 'ongoing writes' ? 8 :
+            outcome == 'brief second timeout' ? 3 : 2),
+            reason: 'only matching bytes on a concurrently changing stage may re-request a receipt');
+        expect(calls.every((r) => r['requireCommittedReceipt'] == true &&
+            r['attemptGeneration'] == 1 && r['from'] == bounds.first &&
+            r['to'] == bounds.last && r['sourceDigest'] == f.historicalDigest), isTrue);
+        expect(f.rechecks, tampered ? 0 : outcome == 'ongoing writes' ? 4 : 1);
+        expect(f.deferrals, outcome == 'ongoing writes' ? [1, 2, 3] :
+            outcome == 'brief second timeout' ? [1] : isEmpty);
+        expect(f.boundSeals, 0, reason: 'a post-drift hash must never enable fallback');
+        expect(f.admissions.where((p) => p.taskId == target.taskId), hasLength(1));
+        expect(f.target.existsSync(), isFalse);
+        if (outcome == 'cancel') {
+          expect(f.manifest.existsSync(), isFalse);
+          expect(f.statuses, isNot(contains(TaskStatus.complete)));
+        } else {
+          final slot = f.slot(f.checkpoint(), target);
+          if (outcome == 'quiet' || outcome == 'brief second timeout') {
+            expect(slot['settledDigest'], f.historicalDigest);
+            expect(source.existsSync(), isFalse);
+            expect(f.statuses, isNot(contains(TaskStatus.paused)));
+            expect(f.coordinator.activeConnectionCountFor(f.parent.taskId), greaterThan(0));
+            expect(writer.writes, greaterThan(1));
+            // The sibling's partially written prefix is not modified by retry.
+            final handle = await f.stage.open();
+            try {
+              await handle.setPosition(peer.first);
+              final size = writer.writtenPrefix;
+              expect(sha256.convert(await handle.read(size)),
+                  sha256.convert(Uint8List.sublistView(peerBytes, 0, size)));
+            } finally {
+              await handle.close();
+            }
+          } else {
+            expect(slot['settledDigest'], isNull);
+            expect(source.existsSync(), isTrue);
+            expect(f.statuses.last, TaskStatus.paused);
+          }
+        }
+      } finally {
+        writer.stop();
+        if (!secondReply.isCompleted) secondReply.complete();
+      }
+    }, timeout: const Timeout(Duration(seconds: 90)));
   }
 
   test('strict ctime proof: publish with healthy siblings and no refetch', () async {
@@ -420,13 +560,16 @@ class _Cold {
 
   int? logicalSize;
   int get total => logicalSize ?? bytes.length;
-  int boundSeals = 0, deadlines = 0;
+  int boundSeals = 0, deadlines = 0, rechecks = 0;
+  final deferrals = <int>[];
   bool backgrounded = false;
   bool strictStarted = false;
   String? historicalDigest;
   String? driftTask, driftMode;
   Completer<void>? strictBarrier;
   Future<void> Function()? afterAccepted;
+  Future<void> Function(int call)? beforeStrictRead;
+  Future<String> Function(int call, String proof)? afterStrictRead;
 
   Future<File> prepareCtimeDrift(DownloadTask task, String mode) async {
     final source = File(await task.filePath());
@@ -496,7 +639,9 @@ class _Cold {
   void bind({bool noV2 = false}) {
     coordinator = PersistentParallelDownload(
       nativeAssemblyBackgrounded: () => backgrounded,
-      diagnosticEvent: (event, _) {
+      diagnosticEvent: (event, fields) {
+        if (event == 'assembly.historicalReceiptRecheck') rechecks++;
+        if (event == 'assembly.historicalStageDeferred') deferrals.add(fields['attempt'] as int);
         if (event == 'assembly.nativeDeadlineDeferred') deadlines++;
       },
       progressiveSettledRangeAssembly: true,
@@ -586,6 +731,8 @@ class _Cold {
                 if (slot['requireCommittedReceipt'] != true) {
                   throw StateError('Dart attempted an ordinary, mutating commit');
                 }
+                final call = requests[id]!.length;
+                await beforeStrictRead?.call(call);
                 strictStarted = true;
                 await strictBarrier?.future;
                 if (driftMode == 'timeout') throw TimeoutException('native verification expired');
@@ -594,7 +741,7 @@ class _Cold {
                 if (known != proof || known != staged.toString()) {
                   throw const NativeAssemblyRangeConflict();
                 }
-                return known;
+                return await afterStrictRead?.call(call, known) ?? known;
               }
               if (known != null) {
                 // A fresh Dart process can lack the old in-memory digest. The
@@ -632,8 +779,8 @@ class _Cold {
     );
   }
 
-  Future<void> waitFor(bool Function() check, String description) async {
-    for (var i = 0; i < 350; i++) {
+  Future<void> waitFor(bool Function() check, String description, {int limit = 350}) async {
+    for (var i = 0; i < limit; i++) {
       if (check()) return;
       await Future<void>.delayed(const Duration(milliseconds: 10));
     }
