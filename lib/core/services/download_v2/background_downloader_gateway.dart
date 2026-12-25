@@ -971,6 +971,12 @@ final class PackageBackgroundDownloaderGateway
   /// peek (inactive) or a generic inventory read must not extend retry.
   void noteApplicationBackgroundV2() => _sawApplicationBackground = true;
 
+  /// Resumes deferred foreground assembly and refreshes background-paused
+  /// watchdogs when returning to the app. Does not clear
+  /// [_sawApplicationBackground] so [reconcileNativeBackgroundTransfersV2]
+  /// still observes the foreground transition.
+  void resumeForegroundAssemblyV2() => _durableParallel?.resumeForegroundAssembly();
+
   Future<void> reconcileNativeBackgroundTransfersV2() async {
     final returningFromBackground = _sawApplicationBackground;
     _sawApplicationBackground = false;
@@ -980,6 +986,7 @@ final class PackageBackgroundDownloaderGateway
       _durablePartOwnershipIds,
       foregroundTransition: returningFromBackground,
     );
+    if (returningFromBackground) coordinator.resumeForegroundAssembly();
     coordinator.releaseNativeBackgroundOffers();
   }
 
@@ -1955,11 +1962,14 @@ final class PackageBackgroundDownloaderGateway
       } : null,
       progressiveSettledRangeAssembly: _isIOS(),
       reclaimSettledRangeFiles: _isIOS(),
-      beginIncrementalNativeAssembly: _isIOS() ? _beginIncrementalNativeAssembly : null,
-      beginLargeRangeSnapshotAssembly: _isIOS() ? _beginLargeRangeSnapshotAssembly : null,
+      // Dart owns assembly for all new iOS downloads (foreground and active
+      // background). Keep commit/seal/claim/retire wired only so pre-upgrade
+      // manifests with an existing nativeAssemblyId can finish safely.
+      beginIncrementalNativeAssembly: null,
+      beginLargeRangeSnapshotAssembly: null,
       commitNativeAssemblyRange: _isIOS() ? _commitNativeAssemblyRange : null,
       sealIncrementalNativeAssembly: _isIOS() ? _sealIncrementalNativeAssembly : null,
-      beginNativeAssembly: _isIOS() ? _beginNativeAssembly : null,
+      beginNativeAssembly: null,
       claimNativeAssembly: _isIOS() ? _claimNativeAssembly : null,
       retireNativeAssembly: _isIOS() ? _retireNativeAssembly : null,
       startPart: _startDurablePart,

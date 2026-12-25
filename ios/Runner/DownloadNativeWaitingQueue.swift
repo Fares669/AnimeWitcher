@@ -1882,6 +1882,7 @@ enum DownloadNativeWaitingQueue {
     #if canImport(background_downloader)
     AnimeWitcherDownloadSessions.setForeground(active)
     #endif
+    DownloadNativeAssemblyRuntime.setForeground(active)
     if changed {
       DownloadNativeDiagnosticLog.record("application.visibility", fields: ["inForeground": active])
     }

@@ -1616,6 +1616,79 @@ class PersistentParallelDownload {
     return previousGeneration != part.attemptGeneration || metadataChanged;
   }
 
+  /// Resumes deferred foreground assembly and refreshes watchdogs when the user
+  /// returns to the app. Background transfers keep running independently while
+  /// disk settlement and final publication happen strictly in the foreground.
+  void resumeForegroundAssembly() {
+    if (_disposed || nativeAssemblyBackgrounded?.call() == true) return;
+    _nativeForegroundEpoch++;
+    for (final session in List<_ParallelSession>.of(_sessions.values)) {
+      if (session.deleted || !session.active || session.pauseRequested) {
+        continue;
+      }
+      for (final part in session.parts) {
+        if (part.complete || !part.launched) continue;
+        if (part.tailStallTimer != null) {
+          _cancelTailStallWatch(part);
+          _armTailStallWatch(session, part);
+        }
+        if (part.pendingStartLeaseTimer != null) {
+          if (session.currentBatchPendingIds.contains(part.task.taskId)) {
+            _armPendingStartLease(session, part);
+          } else {
+            _armRestoredOwnershipLease(session, part);
+          }
+        }
+      }
+      if (session.readyToPublish != null) {
+        _scheduleCoordinatorRecovery(session);
+      } else if (session.parts.every((part) => part.complete)) {
+        final generation = session.generation;
+        unawaited(
+          session.serialize(() async {
+            if (!_canSettle(session) ||
+                session.generation != generation ||
+                !session.parts.every((part) => part.complete)) {
+              return;
+            }
+            await _assemble(session);
+          }),
+        );
+      } else {
+        if (session.nativeDeadlineTimer != null && _canSettle(session)) {
+          session.clearDeferredDeadline();
+        }
+        _queueProgressiveAssembly(session);
+      }
+    }
+  }
+
+  void _advancePausedPartAttempt(
+    _ParallelSession session,
+    _DownloadPart part, {
+    required bool preservePauseSource,
+    bool preserveRetryMetadata = true,
+  }) {
+    final previousPause = part.nativePauseSource;
+    if (preservePauseSource &&
+        part.pendingWideNativeReceipt == null &&
+        !part.launched &&
+        !part.sourceValidationRequired &&
+        previousPause != null &&
+        previousPause.attempt == part.attemptGeneration) {
+      part.nativePauseSource = (
+        attempt: part.attemptGeneration + 1,
+        origin: previousPause.origin,
+        digest: previousPause.digest,
+      );
+    }
+    _invalidatePartAttempt(
+      session,
+      part,
+      preserveRetryMetadata: preserveRetryMetadata,
+    );
+  }
+
   void _invalidatePartAttempt(
     _ParallelSession session,
     _DownloadPart part, {
@@ -2235,7 +2308,11 @@ class PersistentParallelDownload {
         await _restoreNativeOwnership(session);
         for (final part in session.parts) {
           if (!part.complete && !part.launched) {
-            _invalidatePartAttempt(session, part);
+            _advancePausedPartAttempt(
+              session,
+              part,
+              preservePauseSource: true,
+            );
           }
         }
       }
@@ -2486,6 +2563,10 @@ class PersistentParallelDownload {
               part.attemptGeneration != attemptGeneration) {
             return;
           }
+          if (nativeAssemblyBackgrounded?.call() == true) {
+            _armRestoredOwnershipLease(session, part);
+            return;
+          }
 
           final lookup = livePartIds;
           if (lookup == null) {
@@ -2550,6 +2631,10 @@ class PersistentParallelDownload {
               !part.launched ||
               part.attemptGeneration != attemptGeneration ||
               !session.currentBatchPendingIds.contains(part.task.taskId)) {
+            return;
+          }
+          if (nativeAssemblyBackgrounded?.call() == true) {
+            _armPendingStartLease(session, part);
             return;
           }
 
@@ -3051,6 +3136,10 @@ class PersistentParallelDownload {
               !part.launched) {
             return;
           }
+          if (nativeAssemblyBackgrounded?.call() == true) {
+            _armTailStallWatch(session, part);
+            return;
+          }
           if (part.credibleProgress > observedProgress) {
             _armTailStallWatch(session, part);
             return;
@@ -3119,6 +3208,10 @@ class PersistentParallelDownload {
   ) async {
     if (_disposed || !session.active || session.pauseRequested ||
         session.deleted || part.complete) {
+      return;
+    }
+    if (nativeAssemblyBackgrounded?.call() == true) {
+      _armTailStallWatch(session, part);
       return;
     }
 
@@ -4767,7 +4860,11 @@ class PersistentParallelDownload {
                   update.status == TaskStatus.paused)) {
             _markConnectionReady(session, part);
             _releaseConnection(part);
-            _invalidatePartAttempt(session, part);
+            _advancePausedPartAttempt(
+              session,
+              part,
+              preservePauseSource: update.status == TaskStatus.paused,
+            );
             await _persist(session);
             _notifyPausedDrainSettled(session);
             return;
@@ -5404,8 +5501,15 @@ class PersistentParallelDownload {
         if (owns) {
           _activeConnectionIds.add(part.task.taskId);
         } else {
-          _invalidatePartAttempt(session, part,
-            preserveRetryMetadata: !identical(part, retryMetadataResolvedPart));
+          _advancePausedPartAttempt(
+            session,
+            part,
+            preservePauseSource:
+                liveLookupSucceeded &&
+                lookupLive != null &&
+                !live.contains(part.task.taskId),
+            preserveRetryMetadata: !identical(part, retryMetadataResolvedPart),
+          );
           _releaseActiveConnection(part.task.taskId);
         }
       }
@@ -5469,15 +5573,15 @@ class PersistentParallelDownload {
           _rememberWideNativeReceipt(session, part);
         }
       }
-      final previousPause = part.nativePauseSource;
-      if (part.pendingWideNativeReceipt == null && !part.launched && liveLookupSucceeded && lookupLive != null &&
-          !live.contains(part.task.taskId) && !part.sourceValidationRequired &&
-          previousPause != null && previousPause.attempt == part.attemptGeneration) {
-        part.nativePauseSource = (attempt: part.attemptGeneration + 1,
-            origin: previousPause.origin, digest: previousPause.digest);
-      }
-      _invalidatePartAttempt(session, part,
-            preserveRetryMetadata: !identical(part, retryMetadataResolvedPart));
+      _advancePausedPartAttempt(
+        session,
+        part,
+        preservePauseSource:
+            liveLookupSucceeded &&
+            lookupLive != null &&
+            !live.contains(part.task.taskId),
+        preserveRetryMetadata: !identical(part, retryMetadataResolvedPart),
+      );
       part.launched = false;
       part.speed = 0;
       _releaseActiveConnection(part.task.taskId);

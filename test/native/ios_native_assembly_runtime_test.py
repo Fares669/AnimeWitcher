@@ -22,7 +22,7 @@ final class BGProcessingTaskRequest {
   var requiresNetworkConnectivity = true, requiresExternalPower = true
 }
 final class BGTaskScheduler {
-  static let shared = BGTaskScheduler(); var handler: ((BGTask) -> Void)?; var submissions = 0
+  static let shared = BGTaskScheduler(); var handler: ((BGTask) -> Void)?; var submissions = 0; var canceled: [String] = []
   func register(forTaskWithIdentifier id: String, using queue: DispatchQueue?, launchHandler: @escaping (BGTask) -> Void) -> Bool {
     precondition(handler == nil && id == "com.animewitcher.app.range-assembly")
     handler = launchHandler; return true
@@ -30,7 +30,7 @@ final class BGTaskScheduler {
   func submit(_ request: BGProcessingTaskRequest) throws {
     precondition(!request.requiresExternalPower && !request.requiresNetworkConnectivity); submissions += 1
   }
-  func cancel(taskRequestWithIdentifier id: String) {}
+  func cancel(taskRequestWithIdentifier id: String) { canceled.append(id) }
 }
 struct FakeToken: Equatable { let raw: Int; static let invalid = FakeToken(raw: -1) }
 @MainActor final class UIApplication {
@@ -118,20 +118,20 @@ TEST = '''
    var completionCount = 0; let delegate = AppDelegate()
    for name in ["owned", "other"] { delegate.application(app, handleEventsForBackgroundURLSession:name) { completionCount += 1 } }
    precondition(completionCount == 2 && delegate.fallback == 1 && BDPlugin.received == 1 && DownloadNativeWaitingQueue.installs == 2)
-   precondition(scheduler.handler != nil && scheduler.submissions == 0)
+   precondition(scheduler.handler == nil && scheduler.submissions == 0 && scheduler.canceled == [DownloadNativeAssemblyRuntime.identifier])
+   DownloadNativeAssemblyRuntime.setForeground(false)
    DownloadNativeAssemblyRuntime.accept(.init(id:id,source:dir.appendingPathComponent("0.part")))
-   until { app.started == 1 && scheduler.submissions == 1 }
+   RunLoop.current.run(until:Date().addingTimeInterval(0.08))
+   precondition(app.started == 0 && scheduler.submissions == 0, "background accept must not assemble or acquire a background lease")
+   precondition(DownloadNativeAssemblyCoordinator.entered.wait(timeout:.now()) == .timedOut)
+   DownloadNativeAssemblyRuntime.setForeground(true)
    until { DownloadNativeAssemblyCoordinator.entered.wait(timeout:.now()) == .success }
-   let immediateExpiry = app.expiration!; app.onEnd = immediateExpiry; immediateExpiry()
-   precondition(app.ended == 1, "assembly expiry returned without surrendering the UIKit token")
-   immediateExpiry(); precondition(app.ended == 1 && app.started == 1)
-   let bg = BGProcessingTask(); scheduler.handler!(bg); let backgroundExpiry = bg.expirationHandler!
-   backgroundExpiry(); backgroundExpiry(); until { bg.results == [false] }
-   // The disk operation was blocked throughout expiry. Late worker completion
-   // must not acknowledge either lease or schedule an unauthorized new attempt.
-   DownloadNativeAssemblyCoordinator.release.signal(); DownloadNativeAssemblyCoordinator.release.signal()
-   RunLoop.current.run(until:Date().addingTimeInterval(0.15))
-   precondition(app.ended == 1 && bg.results == [false]); precondition(scheduler.submissions == 2)
+   precondition(app.started == 0 && scheduler.submissions == 0, "foreground drain must not acquire BGTask or beginBackgroundTask")
+   // Leaving the app stops the foreground drain cooperatively without any background lease.
+   DownloadNativeAssemblyRuntime.setForeground(false)
+   DownloadNativeAssemblyCoordinator.release.signal()
+   RunLoop.current.run(until:Date().addingTimeInterval(0.08))
+   precondition(app.started == 0 && app.ended == 0 && scheduler.submissions == 0)
    // Enter the callback gate before Dart sees the plugin's terminal status.
    let args: [String:Any] = ["id":id,"directory":dir.path,"total":6,"parentTaskId":"aw_v2_test"]
    let release = DownloadNativeAssemblyRuntime.trackReceipt(id)
@@ -226,30 +226,20 @@ TEST = '''
      releaseAdmission(); until { app.ended == old+1 }; RunLoop.current.run(until:Date().addingTimeInterval(0.01))
      precondition(app.ended == old+1)
    }
-   // A denial or expiry while UIKit is still returning the identifier must
-   // not dispatch a drain, end .invalid, or end a granted token twice.
+   // Verify background accept stays queued with zero UIKit background leases,
+   // and returning to foreground drains the pending hint once.
    while DownloadNativeAssemblyCoordinator.entered.wait(timeout:.now()) == .success {}
-   app.expireDuringBegin = true
-   for (index, denied) in [false, true].enumerated() {
-     let before = app.ended, starts = app.started; app.denyDuringBegin = denied
-     let id = String(repeating: index == 0 ? "b" : "c", count:32)
-     DownloadNativeAssemblyRuntime.accept(.init(id:id,source:dir.appendingPathComponent("0.part")))
-     until { app.started == starts+1 }
-     precondition(app.ended == before+(denied ? 0 : 1), "missed expiry while acquiring assembly lease")
-     app.expiration?()
-     RunLoop.current.run(until: Date().addingTimeInterval(0.02))
-     precondition(DownloadNativeAssemblyCoordinator.entered.wait(timeout:.now()) == .timedOut,
-       "a stopped assembly lease dispatched work")
-     precondition(app.ended == before+(denied ? 0 : 1))
-   }
-   app.expireDuringBegin = false; app.denyDuringBegin = false
-   let before = app.ended, starts = app.started
+   DownloadNativeAssemblyRuntime.setForeground(false)
+   let bgStarts = app.started, bgEnds = app.ended
    DownloadNativeAssemblyRuntime.accept(.init(id:String(repeating:"e",count:32),source:dir.appendingPathComponent("0.part")))
-   until { app.started == starts+1 }
+   RunLoop.current.run(until:Date().addingTimeInterval(0.05))
+   precondition(app.started == bgStarts && app.ended == bgEnds && scheduler.submissions == 0)
+   precondition(DownloadNativeAssemblyCoordinator.entered.wait(timeout:.now()) == .timedOut)
+   DownloadNativeAssemblyRuntime.setForeground(true)
    until { DownloadNativeAssemblyCoordinator.entered.wait(timeout:.now()) == .success }
-   immediateExpiry(); precondition(app.ended == before, "stale assembly expiry ended the new owner")
-   app.expiration?(); precondition(app.ended == before+1)
    DownloadNativeAssemblyCoordinator.release.signal()
+   RunLoop.current.run(until:Date().addingTimeInterval(0.05))
+   precondition(app.started == bgStarts && app.ended == bgEnds && scheduler.submissions == 0)
    // The real delegate callback is not main-actor-isolated. If UIKit is busy,
    // forwarding must not wait synchronously for the optional refill lease.
    // The lease must still precede the plugin's subsequently scheduled main

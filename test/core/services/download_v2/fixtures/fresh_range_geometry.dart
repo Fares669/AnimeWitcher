@@ -24,9 +24,9 @@ void freshRangeGeometryCases() {
     (1, 1024 * mib, 1, 'qualified'),
     (2, 1024 * mib, 2, 'qualified'),
     (32, 1024 * mib, 32, 'qualified'),
-    (2, 1024 * mib, -1, 'plain-bool'),
-    (2, 1024 * mib, -1, 'wrong-id'),
-    (2, 1024 * mib, -1, 'wrong-version'),
+    (2, 1024 * mib, 2, 'plain-bool'),
+    (2, 1024 * mib, 2, 'wrong-id'),
+    (2, 1024 * mib, 2, 'wrong-version'),
     (2, 1024 * mib, 2, 'absent'),
     (2, 1024 * mib, 2, 'missing-etag'),
     (2, 1024 * mib, 2, 'weak-etag'),
@@ -209,41 +209,25 @@ void freshRangeGeometryCases() {
       final decoded = jsonDecode(await manifest.readAsString()) as Map;
       final parts = decoded['parts'] as List;
       if (bytes > width * kDownloadIOSHistoricalRangeProofBytes) {
-        if (capability == 'missing-etag' ||
-            capability == 'weak-etag' ||
-            capability == 'date-not-etag') {
-          expect(largeBegins, isEmpty);
-          expect(decoded.containsKey('nativeLargeSnapshotAssembly'), isFalse);
-          expect(decoded.containsKey('nativeAssemblyId'), isFalse);
-          expect(normalBegins, 0);
-          expect(decoded['schemaVersion'], 7);
-          final firstChild = Task.createFromJson(
-            Map<String, dynamic>.from((parts.first as Map)['task'] as Map),
-          ) as DownloadTask;
-          if (capability == 'date-not-etag') {
-            expect(
-              firstChild.headers['If-Range'],
-              'Tue, 01 Jul 2025 12:30:00 GMT',
-            );
-          } else {
-            expect(
-              firstChild.headers.keys.map((k) => k.toLowerCase()),
-              isNot(contains('if-range')),
-            );
-          }
-        } else {
-          expect(largeBegins, hasLength(1));
-          if (capability == 'qualified') {
-            expect(decoded['nativeAssemblyId'], largeBegins.single);
-            expect(decoded['nativeLargeSnapshotAssembly'], isTrue);
-            expect(decoded['schemaVersion'], 11);
-            expect(normalBegins, 0, reason: 'no second enrollment for the same logical download');
-          } else {
-            expect(decoded['nativeAssemblyId'], isNot(largeBegins.single));
-            expect(decoded.containsKey('nativeLargeSnapshotAssembly'), isFalse);
-            expect(normalBegins, 0);
-            expect(decoded['schemaVersion'], 7);
-          }
+        // Fresh iOS downloads use Dart-owned assembly only; never enroll native assembly.
+        expect(largeBegins, isEmpty);
+        expect(normalBegins, 0);
+        expect(decoded.containsKey('nativeLargeSnapshotAssembly'), isFalse);
+        expect(decoded.containsKey('nativeAssemblyId'), isFalse);
+        expect(decoded['schemaVersion'], 7);
+        final firstChild = Task.createFromJson(
+          Map<String, dynamic>.from((parts.first as Map)['task'] as Map),
+        ) as DownloadTask;
+        if (capability == 'missing-etag' || capability == 'weak-etag') {
+          expect(
+            firstChild.headers.keys.map((k) => k.toLowerCase()),
+            isNot(contains('if-range')),
+          );
+        } else if (capability == 'date-not-etag') {
+          expect(
+            firstChild.headers['If-Range'],
+            'Tue, 01 Jul 2025 12:30:00 GMT',
+          );
         }
       } else {
         expect(largeBegins, isEmpty);

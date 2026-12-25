@@ -177,10 +177,14 @@ enum DownloadNativeAssemblyRuntime {
           let entries = try? JSONDecoder().decode([String:Hint].self, from: data), entries.count <= 64 else { return [:] }
     return entries
   }()
-  @MainActor private static var registered = false
-  @MainActor private static var requested = false
+  @MainActor private static var installed = false
   @MainActor private static var active: Lease?
   @MainActor private static var pendingKick = false
+  private static let foregroundLock = NSLock()
+  private static var inForeground = false
+  private static var isInForeground: Bool {
+    foregroundLock.lock(); defer { foregroundLock.unlock() }; return inForeground
+  }
   static var documents: URL? { FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first }
   static func validID(_ value: String) -> Bool {
     value.utf8.count == 32 && value.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
@@ -246,41 +250,30 @@ enum DownloadNativeAssemblyRuntime {
         guard rows[item.id] != nil || rows.count < 64 else { return false }
         rows[item.id] = Hint(path: suffix, revision: UUID(), retries: 0); save(rows); return true
       }
-      if remembered { DispatchQueue.main.async { scheduleIfNeeded(); kick() } }
+      if remembered {
+        DispatchQueue.main.async {
+          if isInForeground { kick() }
+        }
+      }
     }
   }
   @MainActor static func install() {
-    guard !registered else { return }
-    registered = BGTaskScheduler.shared.register(forTaskWithIdentifier: identifier, using: .main) { task in
-      MainActor.assumeIsolated {
-        guard let task = task as? BGProcessingTask else { task.setTaskCompleted(success: false); return }
-        requested = false
-        let lease = Lease(), finish = Finish()
-        finish.action = { ok in task.expirationHandler = nil; task.setTaskCompleted(success: ok); if ok { settleRequest() } }
-        task.expirationHandler = { lease.stop(); DispatchQueue.main.async { finish.once(false) } }
-        // Pre-schedule remaining credit before heavy work; expiry never needs disk I/O.
-        let snapshot = withHints { rows in
-          let selected = rows.filter { $0.value.retries < 2 }
-          for id in selected.keys { rows[id]?.retries += 1 }
-          save(rows); return selected
-        }
-        scheduleIfNeeded()
-        worker.async { let ok = drain(snapshot, lease: lease); DispatchQueue.main.async {
-          finish.once(ok && lease.live)
-        } }
-      }
-    }
-    scheduleIfNeeded()
+    guard !installed else { return }
+    installed = true
+    // Background assembly is disabled: cancel any pre-upgrade scheduled task
+    // and drain receipts/ranges only while the user is inside the app.
+    BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: identifier)
   }
-  @MainActor private static func scheduleIfNeeded() {
-    guard registered, !requested, withHints({ $0.values.contains { $0.retries < 2 } }) else { return }
-    let request = BGProcessingTaskRequest(identifier: identifier)
-    request.requiresExternalPower = false; request.requiresNetworkConnectivity = false
-    do { try BGTaskScheduler.shared.submit(request); requested = true } catch { /* OS discretion; data intact */ }
-  }
-  @MainActor private static func settleRequest() {
-    if requested && !withHints({ $0.values.contains { $0.retries < 2 } }) {
-      BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: identifier); requested = false
+  @MainActor static func setForeground(_ visible: Bool) {
+    foregroundLock.lock()
+    let changed = inForeground != visible
+    inForeground = visible
+    foregroundLock.unlock()
+    if visible {
+      kick()
+    } else if changed {
+      active?.stop()
+      pendingKick = false
     }
   }
   private final class Lease: @unchecked Sendable {
@@ -288,32 +281,22 @@ enum DownloadNativeAssemblyRuntime {
     var live: Bool { gate.lock(); defer { gate.unlock() }; return !stopped }
     func stop() { gate.lock(); stopped = true; gate.unlock() }
   }
-  @MainActor private final class Finish {
-    var action: ((Bool) -> Void)?
-    func once(_ ok: Bool) { let fn = action; action = nil; fn?(ok) }
-  }
   @MainActor private static func kick() {
+    guard isInForeground else { return }
     if active != nil { pendingKick = true; return }
+    guard withHints({ !$0.isEmpty }) else { return }
     let lease = Lease(); active = lease
-    let finish = Finish()
-    let token = UIApplication.shared.beginBackgroundTask(withName: "Settle downloaded ranges") {
-      // UIKit calls expiry on main; surrender the token before returning.
-      // Stop cooperatively. Never wait here for disk or receipt admission.
-      lease.stop(); finish.once(false)
+    worker.async {
+      _ = drain(withHints { $0 }, lease: lease)
+      DispatchQueue.main.async {
+        let completed = lease.live
+        lease.stop()
+        if active === lease { active = nil }
+        let again = pendingKick && completed && isInForeground
+        pendingKick = false
+        if again { kick() }
+      }
     }
-    guard token != .invalid else { active = nil; return }
-    finish.action = { completed in
-      UIApplication.shared.endBackgroundTask(token); active = nil; if completed { settleRequest() }
-      let again = pendingKick && completed; pendingKick = false
-      if again { kick() }
-    }
-    // UIKit can deny or expire immediately. If it called out before returning
-    // a valid token, release that token now and don't dispatch a stopped drain.
-    guard lease.live else { finish.once(false); return }
-    DispatchQueue.main.asyncAfter(deadline: .now() + 8) { lease.stop(); finish.once(false) }
-    worker.async { _ = drain(withHints { $0 }, lease: lease); DispatchQueue.main.async {
-      let completed = lease.live; lease.stop(); finish.once(completed)
-    } }
   }
   private static func drain(_ snapshot: [String:Hint], lease: Lease) -> Bool {
     var done = true
@@ -435,12 +418,12 @@ enum DownloadNativeAssemblyRuntime {
         if !sealed && exhausted && !retired(id) {
           DispatchQueue.main.async { result(retired(id) ? false as Any : ["id": id, "deferred": true]) }
         } else {
-          DispatchQueue.main.async { if sealed { settleRequest() }; result(sealed) }
+          DispatchQueue.main.async { result(sealed) }
         }
       case .retire:
         DownloadNativeAssemblyCoordinator.retire(arguments)
         withHints { rows in rows.removeValue(forKey: id); save(rows) }
-        DispatchQueue.main.async { settleRequest(); result(nil) }
+        DispatchQueue.main.async { result(nil) }
       }
     }
   }

@@ -12,6 +12,7 @@ private enum EntryChecks {
     while !done() { precondition(Date() < end, "native work timed out"); RunLoop.current.run(until: Date().addingTimeInterval(0.005)) }
   }
   @MainActor static func main() throws {
+    DownloadNativeAssemblyRuntime.setForeground(true)
     try exercise(incremental:false)
     try exercise(incremental:true)
   }
