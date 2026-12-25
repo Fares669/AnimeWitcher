@@ -44,7 +44,7 @@ int? parseRangeProbeTotalBytesV2(String? contentRange) {
 /// range. Native URLSession/background_downloader children cannot safely change
 /// their Range header after launch, so AnimeWitcher uses immutable checkpoint
 /// ranges instead. Connection count stays capped at [kDownloadPartsMax].
-/// The checkpointed fallback remains available for iOS proof limitations.
+/// Legacy checkpoint layouts remain readable; never repartition one on restore.
 ///
 /// Keep the queued recovery map deliberately bounded. The old 1 MiB / 512-unit
 /// policy created hundreds of short-lived DownloadTasks for a single episode,
@@ -79,14 +79,13 @@ enum DownloadFreshRangeLayout {
   /// Retain the old bounded checkpoint plan for isolated legacy callers.
   checkpointed,
 
-  /// One immutable part per configured connection when native proof can cover
-  /// each balanced part. Otherwise retain the existing bounded fallback.
+  /// One immutable part per configured connection within the synchronous
+  /// source-proof bound. Wider slots require distinct positive proof first.
   connectionWidthWithinIOSProof,
 
   /// One immutable part per configured connection, including greater than the
   /// native historical digest limit. For a transport without that restriction,
-  /// or an iOS path with independently validated large-range proof. Production
-  /// iOS must not choose this policy until the latter proof is implemented.
+  /// or an iOS enrollment acknowledged by the private snapshot writer.
   connectionWidth,
 }
 
@@ -186,16 +185,18 @@ int selectFreshDownloadWorkUnitCount({
               kDownloadIOSHistoricalRangeProofBytes)) {
     return exact;
   }
-  // The former layout can exceed 8 MiB per slot when total > 1 GiB (the
-  // existing 128-part maximum). Preserve that fallback, not an assertion
-  // that every large historical callback can qualify for native proof.
+  if (layout == DownloadFreshRangeLayout.connectionWidthWithinIOSProof) {
+    // An ordinary whole-file fallback is a different transport, not a
+    // single-child range plan. Its caller must choose it before any manifest.
+    throw StateError('Large iOS range plan has not been qualified');
+  }
   return selectDownloadWorkUnitCount(
     connections: connections,
     totalBytes: totalBytes,
   );
 }
 
-/// Legacy bounded checkpoint geometry for unqualified large iOS ranges.
+/// Historical bounded checkpoint geometry for explicit legacy callers.
 ///
 /// This never raises the active connection ceiling. It only creates spare work
 /// for a connection that finishes early. Extra units are used only when they

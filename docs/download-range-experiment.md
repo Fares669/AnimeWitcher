@@ -153,10 +153,12 @@ not a recommended default.
    download. Only measured device evidence can support a later production
    change. The physical-device matrix is **PENDING**.
 
-The matrix intentionally retains its historical checkpointed-policy comparison.
-The production V2 iOS gateway now uses the exact configured connection width
-for fresh geometry only when each balanced part fits the existing 8 MiB
-historical callback proof budget; larger parts keep the bounded checkpoint
-fallback until independently validated large-range proof exists. The Dart
-production-parity test covers both modes and all widths through 32; the
-unbounded exact-width mode is not enabled in production iOS.
+The matrix retains its historical checkpointed-policy comparison. On iOS a new
+qualified file uses the requested number of immutable ranges (capped by bytes
+for tiny files). Ranges above the synchronous 8 MiB proof bound also need a
+strong ETag from an exact one-byte identity probe and an acknowledged private
+snapshot writer on the destination volume. If that capability is unavailable,
+an unowned new request uses one ordinary whole-file task, not a 128-piece
+manifest. An ambiguous acknowledgment or prior owner does not authorize a
+fallback. Existing on-disk plans keep their original layout. See the gateway
+geometry regression for these branches; this is not a physical-device result.

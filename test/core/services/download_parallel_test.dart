@@ -166,14 +166,11 @@ void main() {
           width,
         );
         expect(
-          plan(
+          () => plan(
             width * 8 * mib + 1,
             DownloadFreshRangeLayout.connectionWidthWithinIOSProof,
           ),
-          selectDownloadWorkUnitCount(
-            connections: width,
-            totalBytes: width * 8 * mib + 1,
-          ),
+          throwsStateError,
         );
         expect(
           plan(width * 8 * mib + 1, DownloadFreshRangeLayout.connectionWidth),
