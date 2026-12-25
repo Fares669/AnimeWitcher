@@ -17,6 +17,8 @@ struct DownloadNativeAssemblyCandidate {
   let sourceProof: DownloadNativeAssemblyIO.SourceProof
   // Retain the exact OS-delivered inode through asynchronous admission.
   var pinnedSource: DownloadNativeAssemblyIO.PinnedSource? = nil
+  // Only runtime's authenticated URLSession callback supplies this marker.
+  var retainedPrefix: Int64? = nil
 }
 
 enum DownloadNativeAssemblyCoordinator {
@@ -79,6 +81,8 @@ enum DownloadNativeAssemblyCoordinator {
     var transportDigest: String? = nil  // historical, captured before pending admission
     var snapshot: IO.HistoricalSnapshot? = nil
     var snapshotBlocks: [String]? = nil // exact independently written/read-back prefix chunks
+    // nil is an older (untyped) receipt, never evidence of a zero offset.
+    var retainedPrefix: Int64? = nil
   }
   private struct Ledger: Codable {
     var version = 1, id: String, parent: String, total: Int64
@@ -249,7 +253,8 @@ enum DownloadNativeAssemblyCoordinator {
         s.expectedDigest.map(validDigest) ?? true, s.transportDigest.map(validDigest) ?? true,
         s.transportDigest == nil || (l.version == 2 && s.expectedDigest == nil),
         s.digest == nil || s.expectedDigest == nil || s.digest == s.expectedDigest,
-        s.digest == nil || s.transportDigest == nil || s.digest == s.transportDigest
+        s.digest == nil || s.transportDigest == nil || s.digest == s.transportDigest,
+        s.retainedPrefix.map({ s.snapshot != nil && $0 >= 0 && $0 < s.proof.size }) ?? true
       else { throw Fault.invalid }
       if let snapshot = s.snapshot {
         let prefix = snapshotPrefix(l.id, s.index, s.attempt)
@@ -366,7 +371,8 @@ enum DownloadNativeAssemblyCoordinator {
       ]),
       let i = index(x.taskId, parent: c.parent), x.source.lastPathComponent == "\(i).part",
       x.attemptGeneration > 0, x.from >= 0, x.to >= x.from, x.to < c.total,
-      x.sourceProof.size == x.to - x.from + 1
+      x.sourceProof.size == x.to - x.from + 1,
+      x.retainedPrefix.map({ $0 >= 0 && $0 < x.sourceProof.size }) ?? true
     else { return false }
     return
       (try? onLane(c.id) {
@@ -420,7 +426,8 @@ enum DownloadNativeAssemblyCoordinator {
           let replacement = Slot(
             task: x.taskId, index: i, attempt: x.attemptGeneration, from: x.from, to: x.to,
             proof: x.sourceProof, digest: nil, transportDigest: historicalDigest, snapshot: captured,
-            snapshotBlocks: captured == nil ? nil : [])
+            snapshotBlocks: captured == nil ? nil : [],
+            retainedPrefix: captured == nil ? nil : x.retainedPrefix)
           if let j = existing {
             l.slots[j] = replacement
           } else {
@@ -808,7 +815,13 @@ enum DownloadNativeAssemblyCoordinator {
           // to create a new slot, promote a pending one or adopt another attempt.
           let strict = r["requireCommittedReceipt"] != nil
           let snapshotStrict = r["requireSnapshotReceipt"] != nil
+          let attestWide = r["attestWideTransportReceipt"] != nil
           guard !(strict && snapshotStrict) else { return conflict }
+          if attestWide {
+            guard snapshotStrict, expected == nil,
+              let flag = r["attestWideTransportReceipt"] as? NSNumber,
+              CFGetTypeID(flag) == CFBooleanGetTypeID(), flag.boolValue else { return conflict }
+          } else if r["expectedRetainedPrefix"] != nil { return conflict }
           let existing = l.slots.firstIndex(where: { $0.index == i })
           if strict {
             guard let flag = r["requireCommittedReceipt"] as? NSNumber,
@@ -830,6 +843,12 @@ enum DownloadNativeAssemblyCoordinator {
               prior.snapshot != nil, prior.expectedDigest == nil,
               expected == nil || prior.digest == nil || prior.digest == expected,
               sameSourceExceptChangeTime(prior.proof, proof) else { return conflict }
+            if attestWide {
+              guard let retained = prior.retainedPrefix else { return conflict }
+              if r["expectedRetainedPrefix"] != nil {
+                guard retained > 0, number(r["expectedRetainedPrefix"]) == retained else { return conflict }
+              }
+            }
           }
           let j: Int
           var reattest = strict
@@ -874,6 +893,22 @@ enum DownloadNativeAssemblyCoordinator {
             j = l.slots.count
             l.slots.append(current)
             try save(l, c, fd)
+          }
+          // Only expose the scope proven by the same private ledger row; a
+          // typed ACK never reconstructs lineage from Dart or a late file read.
+          func snapshotReply(_ digest: String) -> [String: Any] {
+            var reply: [String: Any] = ["id": l.id, "digest": digest, "snapshotReceiptVerified": true]
+            if attestWide, let retained = l.slots[j].retainedPrefix {
+              reply["wideTransportReceiptVersion"] = 1
+              reply["parentTaskId"] = l.parent
+              reply["taskId"] = l.slots[j].task
+              reply["attemptGeneration"] = l.slots[j].attempt
+              reply["from"] = l.slots[j].from
+              reply["to"] = l.slots[j].to
+              reply["total"] = l.total
+              reply["retainedPrefix"] = retained
+            }
+            return reply
           }
           var confirmedSource = proof
           if l.slots[j].digest == nil {
@@ -922,7 +957,7 @@ enum DownloadNativeAssemblyCoordinator {
                 return snapshotPending(l, c, j)
               }
               rememberReplay(key, nil)
-              return ["id": c.id, "digest": digest, "snapshotReceiptVerified": true]
+              return snapshotReply(digest)
             } catch IO.Failure.cancelled {
               return snapshotPending(l, c, j)
             } catch IO.Failure.identity {
@@ -970,7 +1005,7 @@ enum DownloadNativeAssemblyCoordinator {
           if strict { return ["id": c.id, "digest": digest, "committedReceiptVerified": true] }
           if snapshotStrict {
             rememberReplay(progressKey(c.id, l.slots[j]), nil)
-            return ["id": c.id, "digest": digest, "snapshotReceiptVerified": true]
+            return snapshotReply(digest)
           }
           guard fsync(fd) == 0, try withJournal(l.version, c, fd, { fsync($0) == 0 }) else { return nil }
           return ["id": c.id, "digest": digest]

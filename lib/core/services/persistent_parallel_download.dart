@@ -450,7 +450,10 @@ _discoverParallelManifestCandidates(
                 packedRanges.add((offset: from, length: size, digest: digest));
               }
             } else {
-              durableBytes += complete ? size : (savedDurable ?? 0);
+              final unprovedWide = snapshot['nativeLargeSnapshotAssembly'] == true &&
+                  size > kDownloadIOSHistoricalRangeProofBytes &&
+                  (complete || savedDurable == size);
+              if (!unprovedWide) durableBytes += complete ? size : (savedDurable ?? 0);
             }
             childTasks.add(restored);
             calculatedBytes += size;
@@ -855,7 +858,8 @@ class PersistentParallelDownload {
   bool canStartPart(String childTaskId) {
     final session = _children[childTaskId];
     return !_disposed && session != null && session.active &&
-        !session.pauseRequested && !session.deleted;
+        !session.pauseRequested && !session.deleted &&
+        session.partsByTaskId[childTaskId]?.pendingWideNativeReceipt == null;
   }
 
   /// Foreground admission can grow to the adaptive ceiling; background refill
@@ -985,6 +989,7 @@ class PersistentParallelDownload {
             part.launched ||
             part.recoveryTimer != null ||
             part.pendingRetryMetadataGeneration != null ||
+            part.pendingWideNativeReceipt != null ||
             part.retryCheckpointPending ||
             _recoveryDeadlinePending(part) ||
             part.attemptGeneration <= 0 ||
@@ -1064,6 +1069,12 @@ class PersistentParallelDownload {
     }
     if (part == null || part.complete) return false;
     if (durableBytes < 0 || durableBytes > part.size) return false;
+    if (part.pendingWideNativeReceipt != null) return true;
+    if (durableBytes == part.size && session.hasWideNativeReceipt(part)) {
+      // A stopped URLSession inventory plus file size is not wide provenance.
+      _rememberWideNativeReceipt(session, part);
+      return true;
+    }
 
     final repaired = part.size > 0
         ? (durableBytes / part.size).clamp(0.0, 1.0).toDouble()
@@ -1596,6 +1607,9 @@ class PersistentParallelDownload {
     _DownloadPart part, {
     bool preserveRetryMetadata = true,
   }) {
+    // A closed wide candidate must keep the old native receipt token even
+    // across a user pause/Resume. No later attempt can own these bytes.
+    if (part.pendingWideNativeReceipt != null) return;
     // Pause fences callbacks immediately, but a lost failure may still carry a
     // server wait. Keep its lookup token until that metadata is resolved.
     if (preserveRetryMetadata && failureMetadataResolver != null && !part.complete &&
@@ -1778,6 +1792,23 @@ class PersistentParallelDownload {
           }
         }
         if (parts.any((part) => part.settledDigest != null) && storeId == null) continue;
+        for (final part in parts) {
+          if (part.pendingWideNativeReceipt != null &&
+              !session.hasWideNativeReceipt(part)) {
+            throw const FormatException('Wide receipt without native writer');
+          }
+          if (session.hasWideNativeReceipt(part) && part.settledDigest == null &&
+              (part.complete || part.durableBytes == part.size)) {
+            // Older wide manifests could checkpoint length-based completion
+            // before native proof. Keep the original attempt & bytes, not the
+            // old logical credit. Never turn it into a new transport attempt.
+            part.complete = false;
+            part.nativeFallbackDigest = null;
+            part.progress = part.credibleProgress = 0;
+            session.setDurableBytes(part, 0);
+            _rememberWideNativeReceipt(session, part);
+          }
+        }
         if (session.requireWideOriginProof && parts.any((p) => session.needsWideOriginProof(p) &&
             p.complete && p.settledDigest == null && p.nativeFallbackDigest == null)) {
           // A torn proof manifest may not turn a length-only file into a
@@ -2368,6 +2399,7 @@ class PersistentParallelDownload {
         (part) =>
             !part.complete &&
             !part.launched &&
+            part.pendingWideNativeReceipt == null &&
             part.sourceVerification == null &&
             part.recoveryTimer == null &&
             !part.retryCheckpointPending &&
@@ -2858,6 +2890,11 @@ class PersistentParallelDownload {
           // unconditional child retry here used to relaunch the same expired
           // signed URL forever.
           rollbackUnownedReservation();
+          if (part.pendingWideNativeReceipt != null) {
+            await _persist(session);
+            _scheduleSettledRange(session);
+            return true;
+          }
           final shouldRecover =
               shouldRecoverFailedStart?.call(part.task.taskId) ?? true;
           if (!shouldRecover) {
@@ -3569,6 +3606,10 @@ class PersistentParallelDownload {
     bool Function()? canCommit,
   }) async {
     if (session.deleted) return false;
+    if (part.pendingWideNativeReceipt != null) {
+      _scheduleSettledRange(session);
+      return true;
+    }
     if (part.sourceVerification != null && !verifiedSource) return true;
     final path = await part.task.filePath();
     final saved = part.launched
@@ -3580,8 +3621,9 @@ class PersistentParallelDownload {
         await file.length() != part.size) {
       return false;
     }
-    // Persisted complete checkpoints retain their legacy completion authority.
-    if (!part.complete && verifyPartSource == null) return false;
+    final requiresWideReceipt = !part.complete && session.hasWideNativeReceipt(part);
+    // Persisted complete legacy checkpoints retain their completion authority.
+    if (!part.complete && !requiresWideReceipt && verifyPartSource == null) return false;
 
     if (settleNativeOwner) {
       try {
@@ -3593,6 +3635,13 @@ class PersistentParallelDownload {
     }
 
     if (!await file.exists() || await file.length() != part.size) return false;
+    if (requiresWideReceipt) {
+      // No alternate temp name or downloaded source probe grants native wide
+      // provenance. Even if this came from disk reconciliation rather than a
+      // callback, the original private COW receipt must match its exact owner.
+      await _queueWideNativeReceipt(session, part);
+      return true;
+    }
     if (!part.complete && !verifiedSource) {
       if (!session.active || session.pauseRequested) return false;
       _queueSourceVerification(session, part, file);
@@ -4289,8 +4338,8 @@ class PersistentParallelDownload {
       }
 
       final part = session.partsByTaskId[chunkTaskId];
-      if (part == null || part.complete || part.sourceVerification != null)
-        return;
+      if (part == null || part.complete || part.sourceVerification != null ||
+          part.pendingWideNativeReceipt != null) return;
       // Native background refill tasks are created from a pre-fenced child
       // definition while Dart can be asleep. Adopt that ownership only when
       // Swift echoed the exact current attempt token. A late callback from an
@@ -4326,7 +4375,12 @@ class PersistentParallelDownload {
       }
 
       // didFinishDownloadingTo is hooked after the plugin moves the temp body
-      // to our final child path. Completion still requires exact local bytes.
+      // to our final child path. Wide completion also needs that inode's
+      // authenticated native transport receipt.
+      if (completed && session.hasWideNativeReceipt(part)) {
+        await _queueWideNativeReceipt(session, part);
+        return;
+      }
       if (completed) {
         final file = File(await part.task.filePath());
         if (await file.exists() &&
@@ -4460,6 +4514,15 @@ class PersistentParallelDownload {
           // Completion is durable; a late running/progress/retry callback must
           // never reserve its connection again or park the remaining parts.
           if (part.complete) return;
+          if (part.pendingWideNativeReceipt != null) {
+            if (update is TaskStatusUpdate && update.status == TaskStatus.complete &&
+                callbackAttempt == part.attemptGeneration) {
+              _markConnectionReady(session, part);
+              _releaseConnection(part);
+              _scheduleSettledRange(session);
+            }
+            return;
+          }
           // The saved file has already fenced this native writer. Late status
           // or progress must not resurrect its slot while recovery verifies it.
           if (part.sourceVerification != null &&
@@ -4581,6 +4644,11 @@ class PersistentParallelDownload {
           }
 
           if (update.status == TaskStatus.complete) {
+            if (session.hasWideNativeReceipt(part)) {
+              await _queueWideNativeReceipt(session, part,
+                  expectedRetainedPrefix: _observedWideSuffix(session, part, update));
+              return;
+            }
             final file = File(await part.task.filePath());
             final exists = await file.exists();
             final length = exists ? await file.length() : -1;
@@ -4967,10 +5035,17 @@ class PersistentParallelDownload {
     bool metadataResolved = false,
     bool stabilizeConnections = false,
   }) async {
-    if (part.recoveryTimer != null || part.sourceVerification != null)
-      return true;
+    if (part.recoveryTimer != null || part.sourceVerification != null ||
+        part.pendingWideNativeReceipt != null) return true;
     if (!session.active || (session.pauseRequested && !metadataResolved) || session.deleted || _disposed || part.complete) {
       return false;
+    }
+    if (!part.launched && session.hasWideNativeReceipt(part) &&
+        await assemblyPartMatchesLength(File(await part.task.filePath()), part.size)) {
+      // A late native move during enqueue/recovery must not retire the
+      // attempted generation before its receipt has been read.
+      await _queueWideNativeReceipt(session, part);
+      return true;
     }
     final original = failure ?? TaskStatusUpdate(part.task, TaskStatus.failed);
     final update = metadataResolved ? original : await _resolvePartFailure(session, part, original);
@@ -5081,6 +5156,17 @@ class PersistentParallelDownload {
           }
 
           final nativeOwnsPart = live.contains(part.task.taskId);
+          if (part.pendingWideNativeReceipt != null) {
+            // A restored package terminal row can look live until the native
+            // inventory catches up. A confirmed absence releases that hold;
+            // the only next operation is on the same private receipt.
+            if (!nativeOwnsPart && part.launched) {
+              _markConnectionReady(session, part);
+              _releaseConnection(part);
+            }
+            _scheduleSettledRange(session);
+            continue;
+          }
           final wasLaunched = part.launched;
           // Native may have started an exported immutable range while Flutter
           // was suspended, before any callback could adopt it in Dart.
@@ -5345,8 +5431,19 @@ class PersistentParallelDownload {
       // destroy its already-acknowledged native checkpoint: no writer was
       // launched, fresh ownership is empty, and the complete concrete old
       // row/blob must still match at the next actual resume.
+      if (liveLookupSucceeded && !live.contains(part.task.taskId) &&
+          session.hasWideNativeReceipt(part) && part.pendingWideNativeReceipt == null &&
+          part.attemptGeneration > 0) {
+        // The user may pause in the window between move and terminal callback.
+        // A numbered candidate in that window retains the original attempt;
+        // it is not credited or turned into an opaque checkpoint for a retry.
+        final file = File(await part.task.filePath());
+        if (await assemblyPartMatchesLength(file, part.size)) {
+          _rememberWideNativeReceipt(session, part);
+        }
+      }
       final previousPause = part.nativePauseSource;
-      if (!part.launched && liveLookupSucceeded && lookupLive != null &&
+      if (part.pendingWideNativeReceipt == null && !part.launched && liveLookupSucceeded && lookupLive != null &&
           !live.contains(part.task.taskId) && !part.sourceValidationRequired &&
           previousPause != null && previousPause.attempt == part.attemptGeneration) {
         part.nativePauseSource = (attempt: part.attemptGeneration + 1,
@@ -5849,6 +5946,58 @@ class PersistentParallelDownload {
     await saveRecord(TaskRecord(part.task, TaskStatus.paused, 0, part.size));
     onPartProgress(session.task.taskId, part.task.taskId, 0);
     await _persist(session);
+  }
+
+  // The app-observed suffix adds a constraint; it is never its own proof.
+  // The receipt was captured directly from the native URLSession delegate.
+  int? _observedWideSuffix(_ParallelSession session, _DownloadPart part,
+      TaskStatusUpdate update) {
+    if (update.responseStatusCode != 206 || update.responseHeaders == null) return null;
+    final values = update.responseHeaders!.entries
+        .where((h) => h.key.toLowerCase() == 'content-range')
+        .map((h) => h.value.trim().toLowerCase()).toList();
+    if (values.length != 1) return null;
+    final match = RegExp(r'^bytes\s+(\d+)\s*-\s*(\d+)\s*/\s*(\d+)$')
+        .firstMatch(values.single);
+    if (match == null) return null;
+    final start = int.tryParse(match[1]!);
+    if (start == null || start <= part.from || start > part.to ||
+        int.tryParse(match[2]!) != part.to || int.tryParse(match[3]!) != session.size) {
+      return null;
+    }
+    return start - part.from;
+  }
+
+  void _rememberWideNativeReceipt(_ParallelSession session, _DownloadPart part,
+      {int? expectedRetainedPrefix}) {
+    if (part.attemptGeneration <= 0) {
+      throw const FormatException('Wide native receipt has no owning attempt');
+    }
+    part.pendingWideNativeReceipt ??=
+        (attempt: part.attemptGeneration, retainedPrefix: expectedRetainedPrefix);
+    if (part.durableBytes == part.size) session.setDurableBytes(part, 0);
+    // Do not publish a synthetic 100% during native proof. A sane prior
+    // live sample (or paused checkpoint) remains presentation evidence.
+    if (part.credibleProgress >= 1) {
+      part.credibleProgress = part.durableBytes / part.size;
+    }
+  }
+
+  Future<void> _queueWideNativeReceipt(_ParallelSession session, _DownloadPart part,
+      {int? expectedRetainedPrefix}) async {
+    _rememberWideNativeReceipt(session, part,
+        expectedRetainedPrefix: expectedRetainedPrefix);
+    _markConnectionReady(session, part);
+    _releaseConnection(part);
+    _cancelSourceVerification(part);
+    await _persist(session);
+    _recordDiagnostic('assembly.wideReceiptQuarantined', {
+      'taskId': session.task.taskId,
+      'offset': part.from,
+      'attemptGeneration': part.attemptGeneration,
+    });
+    _scheduleSettledRange(session);
+    _notifyPausedDrainSettled(session);
   }
 
   Future<bool> _validateCompletedNativeRange(
@@ -6606,6 +6755,15 @@ class PersistentParallelDownload {
     try {
       final dir = (await _partsDirectory(session.task)).path;
       final protectedHandoff = session.nativeLargeSnapshotAssembly;
+      if (!stopOnly && protectedHandoff) {
+        for (final p in session.parts) {
+          if (p.pendingWideNativeReceipt != null) return false;
+          if (!p.complete && session.hasWideNativeReceipt(p) &&
+              await assemblyPartMatchesLength(File(await p.task.filePath()), p.size)) {
+            return false;
+          }
+        }
+      }
       if (!stopOnly && protectedHandoff &&
           session.parts.any((p) => p.complete && p.size > kDownloadIOSHistoricalRangeProofBytes &&
               p.settledDigest == null && p.nativeFallbackDigest == null &&
@@ -6812,15 +6970,22 @@ class PersistentParallelDownload {
     final generation = session.generation, epoch = session.sourceReplacementEpoch;
     final attempt = part.attemptGeneration;
     final childTaskId = part.task.taskId;
+    final pendingReceipt = part.pendingWideNativeReceipt;
     bool current() => _canSettle(session) && session.nativeIncremental &&
         session.nativeAssemblyId == id && session.generation == generation &&
         session.sourceReplacementEpoch == epoch && part.attemptGeneration == attempt &&
-        part.task.taskId == childTaskId && part.complete && !part.launched &&
+        part.task.taskId == childTaskId && !part.launched &&
+        (part.complete || (pendingReceipt != null && pendingReceipt.attempt == attempt &&
+            part.pendingWideNativeReceipt == pendingReceipt)) &&
         !part.sourceValidationRequired && part.sourceVerification == null;
     // A prior accepted response is not authority for a replaced numbered file.
     var before = await source.stat();
-    final snapshotOnly = session.nativeLargeSnapshotAssembly &&
-        part.size > kDownloadIOSHistoricalRangeProofBytes;
+    final snapshotOnly = session.hasWideNativeReceipt(part);
+    if (pendingReceipt != null && (!snapshotOnly || !current() ||
+        await FileSystemEntity.type(source.path, followLinks: false) != FileSystemEntityType.file ||
+        before.type != FileSystemEntityType.file || before.size != part.size)) {
+      throw const NativeAssemblyRangeConflict();
+    }
     final known = part.incrementalSourceStamp;
     if (known != null && (before.type != FileSystemEntityType.file ||
         before.size != known.size || before.modified != known.modified)) {
@@ -6896,6 +7061,9 @@ class PersistentParallelDownload {
             'attemptGeneration': attempt, 'from': part.from, 'to': part.to,
             if (requireCommitted) 'requireCommittedReceipt': true,
             if (snapshotOnly) 'requireSnapshotReceipt': true,
+            if (pendingReceipt != null) 'attestWideTransportReceipt': true,
+            if (pendingReceipt?.retainedPrefix case final retained?)
+              'expectedRetainedPrefix': retained,
             if (sourceDigest != null) 'sourceDigest': sourceDigest},
         });
       } on NativeAssemblyRangeConflict {
@@ -7210,7 +7378,9 @@ class PersistentParallelDownload {
   }
 
   bool _eligibleSettledSlot(_ParallelSession session, _DownloadPart part) =>
-      part.complete && !part.launched && part.settledDigest == null &&
+      (part.complete ||
+          (session.hasWideNativeReceipt(part) && part.pendingWideNativeReceipt != null)) &&
+      !part.launched && part.settledDigest == null &&
       (!session.nativeIncremental || !session.deferredNativeSlots.contains(part));
 
   void _scheduleSettledRange(_ParallelSession session) {
@@ -7550,6 +7720,14 @@ class PersistentParallelDownload {
           if (current()) _scheduleSettledRange(session);
           return;
         }
+        if (part.pendingWideNativeReceipt != null) {
+          // Historical evidence is absent, conflicting or stalled. Quarantine
+          // the same attempt unchanged, never seal, probe, re-fetch or unlink.
+          if (current() && !await _pause(session, preserveLiveParts: true)) {
+            _scheduleCoordinatorRecovery(session);
+          }
+          return;
+        }
         // No independently bound fallback evidence: revoke this attempt. A
         // later explicit Resume must verify the source, not infer from length.
         if (!current()) return;
@@ -7574,9 +7752,23 @@ class PersistentParallelDownload {
       if (proof == null) {
         session.settledInsufficientStorage = storageFailure;
         session.settledSuppressed = generation;
-      } else if (part.complete &&
+      } else if ((part.complete || part.pendingWideNativeReceipt != null) &&
           !part.launched &&
           part.settledDigest == null) {
+        final pendingReceipt = part.pendingWideNativeReceipt;
+        if (pendingReceipt != null &&
+            (nativeId == null || pendingReceipt.attempt != part.attemptGeneration ||
+                !session.hasWideNativeReceipt(part))) return;
+        final oldProgress = part.progress, oldCredible = part.credibleProgress;
+        final oldBytes = part.durableBytes;
+        if (pendingReceipt != null) {
+          // Only a native historical digest AND our independent byte comparison
+          // can commit the pending child's record and durable manifest credit.
+          part.pendingWideNativeReceipt = null;
+          part.complete = true;
+          part.progress = part.credibleProgress = 1;
+          session.setDurableBytes(part, part.size);
+        }
         if (nativeId != null) {
           session.settledStoreId = nativeId;
           session.settledOwned = true;
@@ -7594,12 +7786,37 @@ class PersistentParallelDownload {
           session.settledInsufficientStorage =
               error is FileSystemException && _isInsufficientStorageError(error);
           part.settledDigest = null;
+          if (pendingReceipt != null) {
+            part.pendingWideNativeReceipt = pendingReceipt;
+            part.complete = false;
+            part.progress = oldProgress;
+            part.credibleProgress = oldCredible;
+            session.setDurableBytes(part, oldBytes);
+            if (!_deferNativeDeadline(session, part, false, snapshotControlPending: true) &&
+                !await _pause(session, preserveLiveParts: true)) {
+              _scheduleCoordinatorRecovery(session);
+            }
+            return;
+          }
           // Even when the manifest ACK fails, the known slot proof must
           // constrain the bytes if the final fallback reads numbered sources.
           if (nativeId != null) part.nativeFallbackDigest = proof;
           session.settledSuppressed = generation;
         }
         if (part.settledDigest != null) {
+          if (pendingReceipt != null) {
+            try {
+              await saveRecord(TaskRecord(part.task, TaskStatus.complete, 1, part.size));
+            } catch (_) {
+              // The manifest is already committed; a package DB failure cannot
+              // demote it to an unqualified writer or repeat the transfer.
+              _recordDiagnostic('assembly.wideReceiptRecordUnavailable', {
+                'taskId': session.task.taskId, 'offset': part.from,
+              });
+            }
+            onPartProgress(session.task.taskId, part.task.taskId, 1);
+            _scheduleAggregateProgress(session);
+          }
           if (nativeId != null) {
             session.historicalStageRetries.remove(part);
             session.snapshotWorkRetries.remove(part);
@@ -8360,6 +8577,8 @@ class _ParallelSession {
       requireWideOriginProof && part.size > kDownloadIOSHistoricalRangeProofBytes;
   bool get nativeLargeSnapshotAssembly => nativeIncremental && nativeAssemblyId != null &&
       nativeAssemblyId == largeSnapshotAssemblyId;
+  bool hasWideNativeReceipt(_DownloadPart part) => nativeLargeSnapshotAssembly &&
+      part.size > kDownloadIOSHistoricalRangeProofBytes;
   bool nativeStageRejected = false;
   bool nativeStageEnrolled = false;
   bool nativeIncremental = false;
@@ -8566,6 +8785,7 @@ class _DownloadPart {
     this.needsCredibleProgressRepair = false,
     this.nativeFallbackDigest,
     this.nativePauseSource,
+    this.pendingWideNativeReceipt,
     this.recoveryAttempts = 0,
     this.retryNotBefore,
     this.pendingRetryMetadataGeneration,
@@ -8640,6 +8860,8 @@ class _DownloadPart {
   int? historicalSourceProofAttempt;
   String? nativeFallbackDigest;
   ({int attempt, int origin, String digest})? nativePauseSource;
+  // Persistent quarantine only: not a receipt, offset or resume permit.
+  ({int attempt, int? retainedPrefix})? pendingWideNativeReceipt;
   int lastNativeBridgeBytes = -1;
   DateTime? lastNativeBridgeAt;
   DateTime? lastProgressAdvanceAt;
@@ -8685,6 +8907,19 @@ class _DownloadPart {
         pauseOrigin is int && pauseOrigin > 0 && pauseAttempt > pauseOrigin;
     final pendingGeneration = json['pendingRetryMetadataGeneration'];
     final attemptGeneration = (json['attemptGeneration'] as num?)?.toInt() ?? 0;
+    final pendingWide = json['pendingWideNativeReceipt'];
+    ({int attempt, int? retainedPrefix})? wide;
+    if (pendingWide != null) {
+      final size = (json['to'] as int) - (json['from'] as int) + 1;
+      final rawAttempt = pendingWide is Map ? pendingWide['attempt'] : null;
+      final retained = pendingWide is Map ? pendingWide['retainedPrefix'] : null;
+      if (pendingWide is! Map || complete || rawAttempt is! int || rawAttempt <= 0 ||
+          rawAttempt != attemptGeneration ||
+          (retained != null && (retained is! int || retained <= 0 || retained >= size))) {
+        throw const FormatException('Invalid pending native wide receipt');
+      }
+      wide = (attempt: rawAttempt, retainedPrefix: retained as int?);
+    }
     if (pendingGeneration != null &&
         (pendingGeneration is! int || pendingGeneration <= 0 || pendingGeneration > attemptGeneration)) {
       throw const FormatException('Invalid pending retry metadata generation');
@@ -8711,6 +8946,7 @@ class _DownloadPart {
           ? (json['to'] as int) - (json['from'] as int) + 1
           : (hasSavedDurableBytes ? savedDurableBytes.toInt() : 0),
       nativeFallbackDigest: fallbackDigest as String?,
+      pendingWideNativeReceipt: wide,
       nativePauseSource: usablePauseReceipt
           ? (attempt: pauseAttempt, origin: pauseOrigin, digest: pauseDigest)
           : null,
@@ -8730,6 +8966,10 @@ class _DownloadPart {
     if (settledDigest != null) 'settledDigest': settledDigest,
     'attemptGeneration': attemptGeneration,
     'sourceValidationRequired': sourceValidationRequired,
+    if (pendingWideNativeReceipt case final pending?) 'pendingWideNativeReceipt': {
+      'attempt': pending.attempt,
+      if (pending.retainedPrefix != null) 'retainedPrefix': pending.retainedPrefix,
+    },
     if (nativeFallbackDigest != null) 'nativeFallbackDigest': nativeFallbackDigest,
     if (nativePauseSource case final source?) 'nativePauseSource': {
       'attempt': source.attempt, 'origin': source.origin, 'digest': source.digest,

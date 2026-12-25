@@ -12,6 +12,9 @@ struct DownloadAssemblyReceipt {
   let id: String, identity: DownloadRangeIdentity, source: URL
   let from: Int64, to: Int64, total: Int64
   let pin: DownloadNativeAssemblyIO.PinnedSource
+  // Zero means the complete original request was observed. Positive is the
+  // exact offset authenticated by the native resume/claim predecessor.
+  let retainedPrefix: Int64
 
   // Supplied only by the native URLSession delegate and evaluated lazily on
   // a real suffix response. Neither task JSON nor a late file hash can supply
@@ -48,9 +51,11 @@ struct DownloadAssemblyReceipt {
     let fullLength = to - from + 1
     let contentRange = http.value(forHTTPHeaderField: "Content-Range")?.lowercased()
     let validators = recorded.filter { $0.key.caseInsensitiveCompare("If-Range") == .orderedSame }.map(\.value)
+    let retainedPrefix: Int64
     if currentRange == range && contentRange == "bytes \(from)-\(to)/\(total)" {
       // Original full-slot delivery, including a genuine zero-offset restart.
       if let length = http.value(forHTTPHeaderField: "Content-Length"), Int64(length) != fullLength { return nil }
+      retainedPrefix = 0
     } else {
       // Foundation can retain a predecessor's Range on currentRequest even
       // when the actual HTTP response starts at the latest resume offset.
@@ -77,6 +82,7 @@ struct DownloadAssemblyReceipt {
             currentRange == "bytes=\(currentStart)-\(to)",
             contentRange == "bytes \(suffix)-\(to)/\(total)",
             http.value(forHTTPHeaderField: "Content-Length") == String(fullLength - retained) else { return nil }
+      retainedPrefix = retained
     }
     if let validator = request.value(forHTTPHeaderField: "If-Range") {
       guard validators == [validator], !validator.hasPrefix("W/"),
@@ -93,13 +99,14 @@ struct DownloadAssemblyReceipt {
     } else { return nil }
     guard let safe = DownloadNativeAssemblyRuntime.trustedDirectory(dir.path),
           let pin = try? DownloadNativeAssemblyIO.pinCallbackFile(at: temporary, expectedLength: to - from + 1) else { return nil }
-    return Self(id: id, identity: identity, source: safe.appendingPathComponent(filename), from: from, to: to, total: total, pin: pin)
+    return Self(id: id, identity: identity, source: safe.appendingPathComponent(filename),
+      from: from, to: to, total: total, pin: pin, retainedPrefix: retainedPrefix)
   }
   func accepted(then completion: @escaping () -> Void = {}) {
     guard let proof = try? DownloadNativeAssemblyIO.qualify(pin, numberedSource: source) else { completion(); return }
     DownloadNativeAssemblyRuntime.accept(.init(id: id, parentTaskId: identity.parentTaskId, taskId: identity.taskId,
       attemptGeneration: identity.generation, from: from, to: to, total: total, source: source,
-      sourceProof: proof, pinnedSource: pin), then: completion)
+      sourceProof: proof, pinnedSource: pin, retainedPrefix: retainedPrefix), then: completion)
   }
 }
 
@@ -326,6 +333,7 @@ enum DownloadNativeAssemblyRuntime {
     case verifyCommitted = "verifyCommittedNativeAssemblyRange"
     case beginLargeSnapshots = "beginLargeRangeSnapshotAssemblyV1"
     case commitHistoricalSnapshot = "commitHistoricalNativeAssemblyRange"
+    case attestWideTransport = "attestWideNativeAssemblyRangeV1"
     case seal = "sealIncrementalNativeAssembly"
   }
   static func method(_ name: String, args: [String:Any], result: @escaping (Any?) -> Void) {
@@ -360,11 +368,18 @@ enum DownloadNativeAssemblyRuntime {
             result(accepted && !retired(id) ? ["id": id, "largeRangeSnapshotsVersion": 1, "ready": true] : nil)
           } else { result(accepted && !retired(id)) }
         }
-      case .claim, .commit, .verifyCommitted, .commitHistoricalSnapshot:
+      case .claim, .commit, .verifyCommitted, .commitHistoricalSnapshot, .attestWideTransport:
         // A distinct method never permits older binaries to silently treat a
         // verification-only request as a normal (possibly stage-creating) commit.
         let range = arguments["range"] as? [String:Any]
-        if method == .verifyCommitted || method == .commitHistoricalSnapshot {
+        if method == .attestWideTransport {
+          guard let flag = range?["attestWideTransportReceipt"] as? NSNumber,
+            CFGetTypeID(flag) == CFBooleanGetTypeID(), flag.boolValue,
+            range?["sourceDigest"] == nil else { DispatchQueue.main.async { result(nil) }; return }
+        } else if range?["attestWideTransportReceipt"] != nil || range?["expectedRetainedPrefix"] != nil {
+          DispatchQueue.main.async { result(nil) }; return
+        }
+        if method == .verifyCommitted || method == .commitHistoricalSnapshot || method == .attestWideTransport {
           let key = method == .verifyCommitted ? "requireCommittedReceipt" : "requireSnapshotReceipt"
           let other = method == .verifyCommitted ? "requireSnapshotReceipt" : "requireCommittedReceipt"
           guard let flag = range?[key] as? NSNumber,

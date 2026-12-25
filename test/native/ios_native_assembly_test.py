@@ -128,7 +128,8 @@ def main():
             *((m, m, 0) for m in ("normal", "ctime", "source-tamper", "clone-tamper",
                                   "stage-tamper", "missing-proof", "unsupported", "cancel",
                                   "preexisting-target", "replacement", "substitute", "foreign-stage",
-                                  "ctime-during-block", "budget-expiry")),
+                                  "ctime-during-block", "budget-expiry", "typed-resumed-receipt",
+                                  "typed-receipt-legacy", "typed-receipt-full", "typed-receipt-missing")),
             ("before-death", "restart", 86), ("after-death", "restart", 0)):
             path = scratch / ("snapshot-" + folder)
             path.mkdir(exist_ok=True)

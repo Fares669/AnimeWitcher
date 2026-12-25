@@ -40,6 +40,11 @@ void main() {
       expect(f.checkpoint()['nativeLargeSnapshotAssembly'], isTrue);
       final source = await f.prepareCtimeDrift(child, failure == 'missing receipt'
           ? 'missing receipt' : failure == 'corrupt stage' ? 'corrupt stage' : 'none');
+      // Wide logical completion now occurs after the receipt. Tamper before
+      // completion is offered so this still tests rejection while pending.
+      final drift = f.afterAccepted;
+      f.afterAccepted = null;
+      await drift?.call();
       var dartHashStarts = 0;
       f.onNativeHashBegin = (_) => dartHashStarts++;
       f.complete(child);
@@ -63,6 +68,81 @@ void main() {
       }
     });
   }
+  for (final result in ['accepted', 'missing', 'paused while pending']) {
+    test('wide resumed suffix never earns credit before its native receipt: $result', () async {
+      f.logicalSize = 27 * 1024 * 1024;
+      f.largePlan = true;
+      final parts = await f.startAndRun();
+      // Exercise the next real Dart attempt rather than a suffix in the
+      // original attempt. The native callback and stage are fixture inputs.
+      expect(await f.coordinator.pause(f.parent), isTrue);
+      f.admissions.clear();
+      f.statuses.clear();
+      expect(await f.coordinator.start(f.parent, f.total), isTrue);
+      await f.waitFor(() => f.admissions.isNotEmpty, 'resumed attempt');
+      final child = f.admissions.first;
+      expect(child.taskId, parts.first.taskId);
+      final attempt = (jsonDecode(child.metaData) as Map)['attemptGeneration'];
+      expect(attempt, 2);
+      final source = await f.prepareCtimeDrift(child,
+          result == 'missing' ? 'missing receipt' : 'none');
+      f.afterAccepted = null;
+      final entered = Completer<void>(), reply = Completer<void>();
+      f.beforeWideRead = () async {
+        if (!entered.isCompleted) entered.complete();
+        await reply.future;
+      };
+      const retainedPrefix = 256 * 1024;
+      try {
+        f.complete(child, retainedPrefix: retainedPrefix);
+        await entered.future.timeout(const Duration(seconds: 3));
+        await f.coordinator.flushPendingUpdates();
+        expect(f.records[child.taskId]?.status, isNot(TaskStatus.complete),
+            reason: 'a suffix header plus a full-length file is not native proof');
+        expect(f.coordinator.durableBytesFor(f.parent.taskId), 0);
+        expect(f.target.existsSync(), isFalse);
+        expect(f.slot(f.checkpoint(), child)['complete'], false);
+        expect(f.requests[child.taskId]!.first['expectedRetainedPrefix'], retainedPrefix);
+        expect(f.requests[child.taskId]!.first['attestWideTransportReceipt'], true);
+
+        if (result == 'paused while pending') {
+          expect(await f.coordinator.pause(f.parent), true);
+        }
+        reply.complete();
+        if (result == 'accepted') {
+          await f.waitFor(() => f.records[child.taskId]?.status == TaskStatus.complete,
+              'positive historical receipt');
+          final slot = f.slot(f.checkpoint(), child);
+          expect(slot['settledDigest'], f.historicalDigest);
+          expect(slot['complete'], true);
+          expect(f.coordinator.durableBytesFor(f.parent.taskId), 9 * 1024 * 1024);
+        } else {
+          await f.waitFor(() => f.statuses.contains(TaskStatus.paused), 'uncredited pause');
+          await f.coordinator.flushPendingUpdates();
+          expect(f.slot(f.checkpoint(), child)['complete'], false);
+          expect(f.coordinator.durableBytesFor(f.parent.taskId), 0);
+          expect(source.existsSync(), isTrue);
+          expect(f.admissions.where((p) => p.taskId == child.taskId), hasLength(1));
+          expect(f.boundSeals, 0);
+          if (result == 'paused while pending') {
+            expect(f.slot(f.checkpoint(), child)['attemptGeneration'], attempt);
+            // The quarantined original must not be relaunched even if the
+            // numbered path disappears before a cold reopen.
+            await source.rename('${source.path}.retained');
+            await f.reopen();
+            expect(await f.coordinator.start(f.parent, f.total), true);
+            await f.waitFor(() => f.statuses.contains(TaskStatus.paused),
+                'missing quarantined source');
+            expect(f.admissions.where((p) => p.taskId == child.taskId), isEmpty);
+            expect(f.coordinator.durableBytesFor(f.parent.taskId), 0);
+          }
+        }
+      } finally {
+        if (!reply.isCompleted) reply.complete();
+      }
+    });
+  }
+
   // The 1 GiB plan is real; only the out-of-order 8 MiB range is downloaded.
   // The transport boundary creates its independent stage and digest *before*
   // the validated 206 callback. Never derive historical authority on lookup.
@@ -840,6 +920,7 @@ class _Cold {
   String? driftTask, driftMode;
   Completer<void>? strictBarrier;
   Future<void> Function()? afterAccepted;
+  Future<void> Function()? beforeWideRead;
   Future<void> Function(int call)? beforeStrictRead;
   Future<String> Function(int call, String proof)? afterStrictRead;
 
@@ -1009,6 +1090,7 @@ class _Cold {
               if (largePlan && id == driftTask) {
                 expect(slot['requireSnapshotReceipt'], isTrue);
                 expect(slot['sourceDigest'], isNull);
+                await beforeWideRead?.call();
                 if (known == null) return null;
                 final call = requests[id]!.length;
                 if (largeFailure == 'timeout once' && call == 1) {
@@ -1113,7 +1195,7 @@ class _Cold {
     return file;
   }
 
-  void complete(DownloadTask t) {
+  void complete(DownloadTask t, {int retainedPrefix = 0}) {
     final range = _bounds(t);
     coordinator.handleUpdate(
       TaskStatusUpdate(t, TaskStatus.complete).copyWith(
@@ -1121,7 +1203,7 @@ class _Cold {
         responseHeaders: {
           'content-range':
               'bytes ' +
-              range.first.toString() +
+              (range.first + retainedPrefix).toString() +
               '-' +
               range.last.toString() +
               '/' +

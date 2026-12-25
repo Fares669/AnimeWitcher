@@ -71,18 +71,22 @@ private struct Fixture {
   var stage:URL { dir.appendingPathComponent(".settled-\(id).stage") }
   var privateDir:URL { root.appendingPathComponent(".fixture-private-native-range-proofs",isDirectory:true) }
   func source(_ i:Int)->URL { dir.appendingPathComponent("\(i).part") }
-  func range(_ i:Int, attempt:Int=1, digest:String?=nil, historical:Bool=false) -> [String:Any] {
+  func range(_ i:Int, attempt:Int=1, digest:String?=nil, historical:Bool=false,
+             attest:Bool=false, retained:Int64?=nil) -> [String:Any] {
     var r:[String:Any] = ["taskId":"\(parent).part.\(i)","attemptGeneration":attempt,
       "from":i==0 ? 0:first,"to":i==0 ? first-1:total-1]
     if let digest { r["sourceDigest"]=digest }
-    if historical { r["requireSnapshotReceipt"]=true }
+    if historical || attest { r["requireSnapshotReceipt"]=true }
+    if attest { r["attestWideTransportReceipt"]=true }
+    if let retained { r["expectedRetainedPrefix"]=retained }
+
     return args.merging(["range":r]) { _,b in b }
   }
   func digest(_ i:Int) throws -> String {
     let p=try IO.sourceProof(at:source(i),root:dir)
     return try IO.receiptDigest(at:source(i),requiredProof:p,root:dir,continueIf:{true})
   }
-  func admit(_ i:Int, attempt:Int=1, seed:UInt8?=nil, pinned:Bool=true) throws -> Bool {
+  func admit(_ i:Int, attempt:Int=1, seed:UInt8?=nil, pinned:Bool=true, retained:Int64?=nil) throws -> Bool {
     let tmp=dir.appendingPathComponent("tmp-\(i)-\(attempt)")
     let length=i==0 ? first:second
     try fill(tmp,size:length,seed:seed ?? UInt8(i+40))
@@ -91,7 +95,7 @@ private struct Fixture {
     let p=try IO.qualify(pin,numberedSource:source(i),root:dir)
     return C.enqueue(.init(id:id,parentTaskId:parent,taskId:"\(parent).part.\(i)",
       attemptGeneration:attempt,from:i==0 ? 0:first,to:i==0 ? first-1:total-1,total:total,
-      source:source(i),sourceProof:p,pinnedSource:pinned ? pin:nil))
+      source:source(i),sourceProof:p,pinnedSource:pinned ? pin:nil,retainedPrefix:retained))
   }
   func clones() throws -> [URL] {
     try FileManager.default.contentsOfDirectory(at:privateDir,includingPropertiesForKeys:nil)
@@ -161,6 +165,58 @@ private func corrupt(_ url:URL,restore:Bool) throws {
       try need(files.count==1 && Data(contentsOf:files[0]) == Data([0x71]),"foreign file overwritten/deleted")
       try need(C.commitRange(f.range(0,digest:try f.digest(0)))?["conflict"] as? Bool==true,"foreign file promoted")
       return
+    }
+    if mode == "typed-resumed-receipt" || mode == "typed-receipt-legacy" ||
+        mode == "typed-receipt-full" || mode == "typed-receipt-missing" {
+      let prefix: Int64 = 2_670_592
+      let witness: Int64? = mode == "typed-resumed-receipt" ? prefix :
+        mode == "typed-receipt-full" ? 0 : nil
+      var valid = f.range(0,attest:true,retained:witness == prefix ? prefix : nil)
+      if mode == "typed-receipt-missing" {
+        try fill(f.source(0),size:first,seed:40)
+        try need(C.commitRange(valid)?["conflict"] as? Bool == true,
+          "late size-only file cannot mint a native wide receipt")
+        try need(!FileManager.default.fileExists(atPath:f.stage.path),"missing witness staged bytes")
+        return
+      }
+      try need(try f.admit(0,retained:witness),"pin + private callback snapshot")
+      if mode == "typed-receipt-legacy" {
+        try need(C.commitRange(valid)?["conflict"] as? Bool == true,
+          "untyped historical receipt reinterpreted as a known resume offset")
+        return
+      }
+      try need(C.commitRange(f.range(0,attest:true,retained:prefix+1))?["conflict"] as? Bool == true,
+        "unqualified suffix must not enter receipt processing")
+      try need(C.commitRange(f.range(0,attempt:2,attest:true,retained:prefix))?["conflict"] as? Bool == true,
+        "wrong attempt may not replay the native witness")
+      try need(C.commitRange(f.range(0,digest:try f.digest(0),attest:true))?["conflict"] as? Bool == true,
+        "a Dart late digest cannot grant resume authority")
+      try need(!FileManager.default.fileExists(atPath:f.stage.path),"negative checks unexpectedly staged bytes")
+      let digest=try f.digest(0)
+      for _ in 0..<16 {
+        guard let reply=C.commitRange(valid) else { throw NSError(domain:"no receipt answer",code:1) }
+        if reply["snapshotPending"] as? Bool == true {
+          try need(reply["wideTransportReceiptVersion"] == nil && reply["digest"] == nil,
+            "partial native work exposed a final receipt")
+          continue
+        }
+        try need(reply["wideTransportReceiptVersion"] as? Int == 1 &&
+          reply["snapshotReceiptVerified"] as? Bool == true && reply["digest"] as? String == digest &&
+          reply["id"] as? String == id && reply["parentTaskId"] as? String == parent &&
+          reply["taskId"] as? String == parent+".part.0" &&
+          reply["attemptGeneration"] as? Int == 1 && reply["from"] as? Int64 == 0 &&
+          reply["to"] as? Int64 == first-1 && reply["total"] as? Int64 == total &&
+          reply["retainedPrefix"] as? Int64 == witness,
+          "typed receipt did not bind proof to the exact original attempt and bytes")
+        // Scope-less recovery may match the original native attestation;
+        // the exact originally observed suffix remains in the durable row.
+        valid=f.range(0,attest:true)
+        try need(C.commitRange(valid)?["retainedPrefix"] as? Int64 == witness,
+          "same-epoch replay lost durable lineage")
+        print("PASS: "+mode+" bound to authentic native receipt before logical credit")
+        return
+      }
+      throw NSError(domain:"stalled attestation",code:1)
     }
     if mode != "after-death" {
       try need(try f.admit(0),"callback snapshot")

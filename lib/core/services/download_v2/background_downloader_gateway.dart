@@ -239,6 +239,41 @@ const _nativeControlAckTimeoutV2 = Duration(seconds: 5);
   }
 }
 
+/// Match a positive attestation against the exact wide receipt request.
+bool nativeWideTransportAttestationMatchesV2(
+  Map<String, Object> request,
+  Map<Object?, Object?> reply,
+) {
+  final range = request['range'];
+  if (range is! Map ||
+      range['attestWideTransportReceipt'] != true ||
+      range['requireSnapshotReceipt'] != true ||
+      range['requireCommittedReceipt'] != null ||
+      range['sourceDigest'] != null ||
+      reply['wideTransportReceiptVersion'] is! int ||
+      reply['wideTransportReceiptVersion'] != 1 ||
+      reply['snapshotReceiptVerified'] != true ||
+      reply['committedReceiptVerified'] != null ||
+      reply['snapshotPending'] != null ||
+      reply['conflict'] != null ||
+      reply['deferred'] != null) return false;
+  final attempt = range['attemptGeneration'];
+  final from = range['from'], to = range['to'], total = request['total'];
+  final retained = reply['retainedPrefix'];
+  final expected = range['expectedRetainedPrefix'];
+  return request['id'] is String && reply['id'] == request['id'] &&
+      request['parentTaskId'] is String && reply['parentTaskId'] == request['parentTaskId'] &&
+      range['taskId'] is String && reply['taskId'] == range['taskId'] &&
+      attempt is int && attempt > 0 && reply['attemptGeneration'] is int &&
+      reply['attemptGeneration'] == attempt &&
+      from is int && from >= 0 && to is int && to >= from && total is int && to < total &&
+      reply['from'] is int && reply['from'] == from &&
+      reply['to'] is int && reply['to'] == to &&
+      reply['total'] is int && reply['total'] == total &&
+      retained is int && retained >= 0 && retained < to - from + 1 &&
+      (expected == null || (expected is int && expected > 0 && retained == expected));
+}
+
 /// Strict bounded-work reply from the negotiated snapshot-only channel.
 /// Neither progress nor an uncertain response authorizes a fallback writer.
 NativeAssemblySnapshotPending nativeSnapshotPendingReplyV2(
@@ -2116,10 +2151,13 @@ final class PackageBackgroundDownloaderGateway
     final range = request['range'];
     final historicalOnly = range is Map && range['requireCommittedReceipt'] == true;
     final snapshotOnly = range is Map && range['requireSnapshotReceipt'] == true;
-    if (historicalOnly && snapshotOnly) throw const NativeAssemblyRangeConflict();
+    final attestWide = range is Map && range['attestWideTransportReceipt'] == true;
+    if ((historicalOnly && snapshotOnly) ||
+        (attestWide && !snapshotOnly)) throw const NativeAssemblyRangeConflict();
     // An older native host must not interpret re-attestation as permission to
     // create or write a new slot from source bytes observed after the change.
-    final method = snapshotOnly ? 'commitHistoricalNativeAssemblyRange'
+    final method = attestWide ? 'attestWideNativeAssemblyRangeV1'
+        : snapshotOnly ? 'commitHistoricalNativeAssemblyRange'
         : historicalOnly ? 'verifyCommittedNativeAssemblyRange' : 'commitNativeAssemblyRange';
     final reply = await _assemblyChannel
         .invokeMethod<Object?>(method, request)
@@ -2132,6 +2170,8 @@ final class PackageBackgroundDownloaderGateway
     if (reply['deferred'] == true) throw TimeoutException('Native range work budget expired');
     if (historicalOnly && reply['committedReceiptVerified'] != true) return null;
     if (snapshotOnly && reply['snapshotReceiptVerified'] != true) return null;
+    if (attestWide && !nativeWideTransportAttestationMatchesV2(
+        request, Map<Object?, Object?>.from(reply))) return null;
     final digest = reply['digest'];
     return digest is String && digest.length == 64 &&
         RegExp(r'^[a-f0-9]{64}$').hasMatch(digest) ? digest : null;

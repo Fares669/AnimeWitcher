@@ -142,12 +142,14 @@ private enum ReceiptChecks {
     guard let wideReceipt = wide({ plan, owner, claim, start, end, size in
       return plan == id && owner == owner1 && claim == "face0000face0000face0000face0000" && start == wideFrom && end == wideTo && size == wideTotal ? retained : nil
     }) else { fatalError("qualified >8MiB Apple resumed slot was lost") }
-    precondition(wideReceipt.from == wideFrom && wideReceipt.to == wideTo)
+    precondition(wideReceipt.from == wideFrom && wideReceipt.to == wideTo &&
+                 wideReceipt.retainedPrefix == retained)
     wideReceipt.accepted()
     precondition(DownloadNativeAssemblyRuntime.acceptedCandidate == nil, "no post-move authority yet")
     let numberedWide = dir.appendingPathComponent("1.part")
     try fm.moveItem(at: osFile, to: numberedWide); wideReceipt.accepted()
-    precondition(DownloadNativeAssemblyRuntime.acceptedCandidate?.taskId == child1)
+    precondition(DownloadNativeAssemblyRuntime.acceptedCandidate?.taskId == child1 &&
+                 DownloadNativeAssemblyRuntime.acceptedCandidate?.retainedPrefix == retained)
     DownloadNativeAssemblyRuntime.acceptedCandidate = nil
     try fm.moveItem(at: numberedWide, to: dir.appendingPathComponent("old-1.part"))
     _ = fm.createFile(atPath: numberedWide.path, contents: nil)
@@ -166,7 +168,7 @@ private enum ReceiptChecks {
     try fm.moveItem(at: temporary, to: result)
     receipt.accepted()
     guard let accepted = DownloadNativeAssemblyRuntime.acceptedCandidate else { fatalError("same moved inode not handed off") }
-    precondition(accepted.id == id && accepted.taskId == child && accepted.attemptGeneration == 1 && accepted.from == 0 && accepted.to == 2 && accepted.total == 7)
+    precondition(accepted.id == id && accepted.taskId == child && accepted.attemptGeneration == 1 && accepted.from == 0 && accepted.to == 2 && accepted.total == 7 && accepted.retainedPrefix == 0)
     DownloadNativeAssemblyRuntime.acceptedCandidate = nil
     try fm.moveItem(at: result, to: dir.appendingPathComponent("original")); try original.write(to: result)
     receipt.accepted(); precondition(DownloadNativeAssemblyRuntime.acceptedCandidate == nil, "same-length replacement is not the callback's file")
