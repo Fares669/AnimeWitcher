@@ -125,7 +125,18 @@ void main() {
           expect(f.admissions.where((p) => p.taskId == child.taskId), hasLength(1));
           expect(f.boundSeals, 0);
           if (result == 'paused while pending') {
-            expect(f.slot(f.checkpoint(), child)['attemptGeneration'], attempt);
+            final paused = f.checkpoint();
+            expect(paused['schemaVersion'], 11);
+            expect(f.slot(paused, child)['attemptGeneration'], attempt);
+            final pending = f.slot(paused, child)['pendingWideNativeReceipt'];
+            expect(pending, {'attempt': attempt, 'retainedPrefix': retainedPrefix});
+            await f.reopen();
+            // A torn/mislabeled older header is not permission to ignore the
+            // newer exact-attempt quarantine. Never fall through to fresh IO.
+            await f.manifest.writeAsString(jsonEncode({...paused, 'schemaVersion': 10}));
+            expect(await f.coordinator.restore(f.parent), false);
+            expect(f.admissions, isEmpty);
+            await f.manifest.writeAsString(jsonEncode(paused));
             // The quarantined original must not be relaunched even if the
             // numbered path disappears before a cold reopen.
             await source.rename('${source.path}.retained');
@@ -142,6 +153,36 @@ void main() {
       }
     });
   }
+
+  test('v10 wide restart refuses old length-only credit without changing geometry', () async {
+    f.logicalSize = 27 * 1024 * 1024;
+    f.largePlan = true;
+    f.largeFailure = 'missing receipt';
+    final parts = await f.startAndRun(), child = parts.first;
+    final source = await f.prepareCtimeDrift(child, 'missing receipt');
+    f.afterAccepted = null;
+    final legacy = f.checkpoint()..['schemaVersion'] = 10;
+    final slot = f.slot(legacy, child)
+      ..['complete'] = true
+      ..['progress'] = 1
+      ..['credibleProgress'] = 1
+      ..['durableBytes'] = 9 * 1024 * 1024;
+    final attempt = slot['attemptGeneration'];
+    await f.reopen();
+    await f.manifest.writeAsString(jsonEncode(legacy));
+    expect(await f.coordinator.restore(f.parent), true);
+    expect(f.coordinator.durableBytesFor(f.parent.taskId), 0);
+    expect(await f.coordinator.start(f.parent, f.total), true);
+    await f.waitFor(() => f.statuses.contains(TaskStatus.paused),
+        'old wide length-only candidate safely quarantined');
+    final saved = f.checkpoint();
+    expect(saved['schemaVersion'], 11);
+    expect((saved['parts'] as List).length, 3);
+    expect(f.slot(saved, child)['pendingWideNativeReceipt'], {'attempt': attempt});
+    expect(f.slot(saved, child)['complete'], false);
+    expect(source.existsSync(), isTrue);
+    expect(f.admissions.where((t) => t.taskId == child.taskId), isEmpty);
+  });
 
   // The 1 GiB plan is real; only the out-of-order 8 MiB range is downloaded.
   // The transport boundary creates its independent stage and digest *before*

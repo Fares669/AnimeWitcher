@@ -144,7 +144,7 @@ void main() {
           );
           final sealedManifest = jsonDecode(await manifest.readAsString()) as Map;
           expect(sealedManifest['requireWideOriginProof'], true);
-          expect(sealedManifest['schemaVersion'], 10);
+          expect(sealedManifest['schemaVersion'], 11);
           await e.dispose();
           e = engine();
           expect(await e.start(fresh!, size), true);

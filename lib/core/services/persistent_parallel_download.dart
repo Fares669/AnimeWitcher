@@ -129,7 +129,12 @@ class ParallelAssemblyFailure {
 // V10 is reserved for authenticated wide-snapshot ownership or its sealed
 // origin-proof handoff. V9 readers must leave these slots in place, not
 // publish a same-length numbered file while ignoring the stronger proof.
-const int kParallelManifestSchemaVersion = 10;
+// V11 fences durable wide receipt quarantine before any completion credit.
+// A V10 reader cannot reinterpret pending source bytes by length or retry the
+// quarantined writer after the numbered file disappears.
+const int _wideNativeReceiptFenceSchema = 11;
+const int kParallelManifestSchemaVersion = _wideNativeReceiptFenceSchema;
+const int _wideNativeManifestSchema = 10;
 const int _nativeManifestSchema = 9;
 const int _settledManifestSchema = 8;
 
@@ -146,7 +151,7 @@ bool _compatibleAssemblyHeader(Map<String, dynamic> snapshot, int schema) {
       sealedWide && (active || !valid(cleanup) || id != null)) {
     return false;
   }
-  if (schema == kParallelManifestSchemaVersion && !(wide || sealedWide)) {
+  if ((schema >= _wideNativeManifestSchema) != (wide || sealedWide)) {
     return false;
   }
   if (active) {
@@ -435,6 +440,12 @@ _discoverParallelManifestCandidates(
             final size = to - from + 1;
             final savedDurable = (part['durableBytes'] as num?)?.toInt();
             final complete = part['complete'] == true;
+            if (part['pendingWideNativeReceipt'] != null &&
+                (schemaVersion < _wideNativeReceiptFenceSchema || snapshot['nativeLargeSnapshotAssembly'] != true ||
+                    complete || size <= kDownloadIOSHistoricalRangeProofBytes)) {
+              layoutValid = false;
+              break;
+            }
             if (savedDurable != null &&
                 (savedDurable < 0 || savedDurable > size)) {
               layoutValid = false;
@@ -1794,7 +1805,7 @@ class PersistentParallelDownload {
         if (parts.any((part) => part.settledDigest != null) && storeId == null) continue;
         for (final part in parts) {
           if (part.pendingWideNativeReceipt != null &&
-              !session.hasWideNativeReceipt(part)) {
+              (schemaVersion < _wideNativeReceiptFenceSchema || !session.hasWideNativeReceipt(part))) {
             throw const FormatException('Wide receipt without native writer');
           }
           if (session.hasWideNativeReceipt(part) && part.settledDigest == null &&

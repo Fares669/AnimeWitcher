@@ -283,7 +283,14 @@ void main() {
     expect(await discoverParallelManifestRecoveryEvidence([root]), isEmpty);
     snapshot['nativeLargeSnapshotAssembly'] = true;
     await manifest.writeAsString(jsonEncode(snapshot), flush: true);
-    expect((await discover()).schemaVersion, kParallelManifestSchemaVersion);
+    expect((await discover()).schemaVersion, 10, reason: 'legacy wide geometry remains readable');
+    snapshot['schemaVersion'] = 9;
+    await manifest.writeAsString(jsonEncode(snapshot), flush: true);
+    expect(await discoverParallelManifestRecoveryEvidence([root]), isEmpty,
+        reason: 'older manifest must not masquerade as a wide owner');
+    snapshot['schemaVersion'] = kParallelManifestSchemaVersion;
+    await manifest.writeAsString(jsonEncode(snapshot), flush: true);
+    expect((await discover()).schemaVersion, 11);
     snapshot['requireWideOriginProof'] = true;
     await manifest.writeAsString(jsonEncode(snapshot), flush: true);
     expect(await discoverParallelManifestRecoveryEvidence([root]), isEmpty);
