@@ -302,6 +302,34 @@ final class DownloadManagerV2 {
   // Reservation covers the entire immutable physical width, not only the
   // parent row. New source resolution can precede creation of that row.
   final Map<DownloadLogicalId, int> _admissionReservations = {};
+  // Only a transport started with our frozen page list can prove a chapter
+  // has fewer possible writers than the user's configured width. Keep the
+  // bound on that exact handle, never on a logical ID or task-ID string that
+  // can outlive a replacement/recovery. Unknown owners reserve full width.
+  final Expando<int> _mangaWriterBodyWeights = Expando<int>();
+  int _occupiedWriterWeight(
+    LogicalDownloadRecordV2 record,
+    DownloadTransportHandle? handle,
+  ) {
+    if (record.mediaKind == DownloadMediaKind.mangaChapter &&
+        handle != null &&
+        handle.taskId == record.taskId) {
+      final proven = _mangaWriterBodyWeights[handle];
+      if (proven != null) return proven;
+    }
+    if (record.mediaKind == DownloadMediaKind.mangaChapter) {
+      // Without exact ownership proof the persisted and reported configured
+      // widths are conservative ceilings; never infer a limit from progress.
+      final persisted = _bodyWeight(record.parallelChunks);
+      final reported = _bodyWeight(
+        handle?.current.configuredConnections ?? record.parallelChunks,
+      );
+      return persisted > reported ? persisted : reported;
+    }
+    return _bodyWeight(
+      handle?.current.configuredConnections ?? record.parallelChunks,
+    );
+  }
   int _bodyWeight(int? width) =>
       (width ?? kDownloadGlobalConnectionBudget).clamp(1, kDownloadGlobalConnectionBudget);
   void _holdExistingAdmission(DownloadLogicalId id) {
@@ -2518,9 +2546,10 @@ final class DownloadManagerV2 {
 
       final snapshot = _snapshots[record.logicalId];
       final taskId = _currentTaskIds[record.logicalId] ?? record.taskId;
-      final transport = _taskBelongsToLogicalId(record.logicalId, taskId)
-          ? _handlesByTaskId[taskId]?.current
+      final owner = _taskBelongsToLogicalId(record.logicalId, taskId)
+          ? _handlesByTaskId[taskId]
           : null;
+      final transport = owner?.current;
       if (!canAccessSourceDescriptor(record.sourceDescriptor)) {
         // Unavailable providers' parked records cannot consume queue
         // slots. Count an unpausable native writer until
@@ -2531,7 +2560,7 @@ final class DownloadManagerV2 {
               DownloadTransportStatus.running,
               DownloadTransportStatus.held,
             }.contains(transport.status)) {
-          charge(record.logicalId, _bodyWeight(transport?.configuredConnections ?? record.parallelChunks));
+          charge(record.logicalId, _occupiedWriterWeight(record, owner));
           if (full()) return false;
         }
         continue;
@@ -2564,7 +2593,7 @@ final class DownloadManagerV2 {
           snapshot.status == DownloadTransportStatus.held ||
           snapshot.status == DownloadTransportStatus.paused;
       if (!reservesSlot) continue;
-      charge(record.logicalId, _bodyWeight(transport?.configuredConnections ?? record.parallelChunks));
+      charge(record.logicalId, _occupiedWriterWeight(record, owner));
       // A synchronous scan can only add owners. Once enough are known,
       // later parked rows cannot reopen a slot in this admission pass.
       if (full()) return false;
@@ -3101,11 +3130,16 @@ final class DownloadManagerV2 {
           throw StateError('Manga chapter transport is unavailable.');
         }
         final mangaGateway = gateway as MangaChapterGatewayV2;
-        final pages = await _resolveUntilStop(
-          request.logicalId,
-          () => _resolveMangaPages(request),
+        final pages = List<MangaPage>.unmodifiable(
+          await _resolveUntilStop(
+            request.logicalId,
+            () => _resolveMangaPages(request),
+          ),
         );
-        return await mangaGateway.startMangaChapter(
+        final configured = mangaChapterPageConnectionsFromPreference(
+          parallelChunks,
+        );
+        final handle = await mangaGateway.startMangaChapter(
           MangaChapterTransportSpecV2(
             taskId: taskId,
             mangaId: request.mediaId,
@@ -3113,11 +3147,21 @@ final class DownloadManagerV2 {
             destinationDirectory: request.destinationPath,
             pages: pages,
             retries: request.retries,
-            maxConcurrentPages: mangaChapterPageConnectionsFromPreference(
-              parallelChunks,
-            ),
+            maxConcurrentPages: configured,
           ),
         );
+        if (handle.taskId == taskId) {
+          // The startup admission has already reserved configured width.
+          // Charge a smaller ceiling only after this exact immutable spec
+          // acknowledged its handle. A reused handle cannot lose an older,
+          // higher bound until the old writer has actually been replaced.
+          final bound = pages.length.clamp(1, configured);
+          final previous = _mangaWriterBodyWeights[handle];
+          if (previous == null || bound > previous) {
+            _mangaWriterBodyWeights[handle] = bound;
+          }
+        }
+        return handle;
       }
 
       final source =
