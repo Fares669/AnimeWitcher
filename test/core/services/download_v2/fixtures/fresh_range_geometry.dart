@@ -1,9 +1,10 @@
 part of '../download_manager_v2_range_renewal_integration_test.dart';
 
 /// Production V2 gateway and real on-disk coordinator. Only package/native
-/// channel and Range-capability probe are modeled; no iOS network claim.
+/// channel are modeled; the 0–0 probe uses a real loopback origin.
 void freshRangeGeometryCases() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  HttpOverrides.global = null;
   const bridge = MethodChannel(
     'com.animewitcher.app/download_continued_processing',
   );
@@ -19,14 +20,23 @@ void freshRangeGeometryCases() {
     (32, 128 * mib + 1, 32, 'absent'),
     (16, 3, 3, 'absent'),
     (2, 16 * mib, 2, 'absent'), // inclusive existing 8 MiB proof bound
-    (2, 16 * mib + 1, 5, 'absent'), // defer larger exact ranges; retain old safe layout
+    (2, 16 * mib + 1, 0, 'absent'), // ordinary whole file; no manifest
     (1, 1024 * mib, 1, 'qualified'),
     (2, 1024 * mib, 2, 'qualified'),
     (32, 1024 * mib, 32, 'qualified'),
-    (2, 1024 * mib, 128, 'plain-bool'),
-    (2, 1024 * mib, 128, 'wrong-id'),
-    (2, 1024 * mib, 128, 'wrong-version'),
-    (2, 1024 * mib, 128, 'absent'), // existing large-file fallback geometry
+    (2, 1024 * mib, -1, 'plain-bool'),
+    (2, 1024 * mib, -1, 'wrong-id'),
+    (2, 1024 * mib, -1, 'wrong-version'),
+    (2, 1024 * mib, 0, 'absent'),
+    (2, 1024 * mib, 0, 'missing-etag'),
+    (2, 1024 * mib, 0, 'weak-etag'),
+    (2, 1024 * mib, 0, 'wrong-size'),
+    (2, 1024 * mib, 0, 'encoded'),
+    (2, 1024 * mib, 0, 'overlong'),
+    (2, 1024 * mib, 0, 'ignored'),
+    (2, 1024 * mib, -2, 'orphan-part'),
+    (2, 1024 * mib, -3, 'corrupt-manifest'),
+    (2, 1024 * mib, -2, 'orphan-owner'),
   ]) {
     test('V2 fresh iOS layout: $width connections, $bytes bytes, $capability', () async {
       final root = await Directory.systemTemp.createTemp('aw-fresh-layout-');
@@ -34,6 +44,20 @@ void freshRangeGeometryCases() {
       PathProviderPlatform.instance = _Paths(root.path);
       final storage = _Storage();
       final downloader = _Downloader(storage, {}, []);
+      final origin = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      final probes = <String?>[];
+      origin.listen((req) async {
+        probes.add(req.headers.value('range'));
+        final res = req.response;
+        res.statusCode = capability == 'ignored' ? 200 : 206;
+        res.headers.set('content-range', 'bytes 0-0/${capability == 'wrong-size' ? bytes + 1 : bytes}');
+        if (capability != 'missing-etag') {
+          res.headers.set('etag', capability == 'weak-etag' ? 'W/"r1"' : '"r1"');
+        }
+        if (capability == 'encoded') res.headers.set('content-encoding', 'gzip');
+        res.add(capability == 'overlong' ? [3, 4] : [3]);
+        await res.close();
+      });
       final largeBegins = <String>[];
       var normalBegins = 0;
       messenger.setMockMethodCallHandler(bridge, (call) async {
@@ -60,8 +84,6 @@ void freshRangeGeometryCases() {
         initializePackage: () async {},
         notificationPreferences: () => DownloadNotificationPrefs.disabled,
         isIOS: () => true,
-        rangeCapabilityProbe: (_) async =>
-            (supportsRanges: true, totalBytes: bytes),
         retireDurableResumeCheckpoint: (id) async {
           await storage.removeResumeData(id);
           await storage.removePausedTask(id);
@@ -69,7 +91,7 @@ void freshRangeGeometryCases() {
       );
       final request = DownloadTaskSpecV2(
         taskId: 'aw_v2_fresh_geometry',
-        url: 'https://fixture.invalid/movie',
+        url: 'http://127.0.0.1:${origin.port}/movie',
         destinationPath: '${root.path}/episode.mp4',
         headers: const {},
         allowPause: true,
@@ -80,9 +102,10 @@ void freshRangeGeometryCases() {
       DownloadTransportHandle? handle;
       addTearDown(() async {
         try {
-          await handle?.cancel();
+          if (expected > 0) await handle?.cancel();
           if (handle != null) await gateway.removeTracking(handle!.taskId);
         } finally {
+          await origin.close(force: true);
           await downloader.updatesController.close();
           downloader.database.destroy();
           messenger.setMockMethodCallHandler(bridge, null);
@@ -90,7 +113,48 @@ void freshRangeGeometryCases() {
           await root.delete(recursive: true);
         }
       });
+      final probeParent = await packageTaskForV2(request, isIOS: true,
+          group: kDownloadV2DurableParallelGroup);
+      final checkpoint = await privateParallelManifestFileV2(probeParent);
+      final orphan = File('${request.destinationPath}.parts/0.part');
+      if (capability == 'orphan-part') {
+        await orphan.parent.create(recursive: true);
+        await orphan.writeAsBytes([17, 18], flush: true);
+      } else if (capability == 'corrupt-manifest') {
+        await checkpoint.parent.create(recursive: true);
+        await checkpoint.writeAsString('not-a-manifest', flush: true);
+      } else if (capability == 'orphan-owner') {
+        final old = DownloadTask(taskId: '${request.taskId}.part.1',
+            url: request.url, group: kPersistentDownloadChunkGroup);
+        downloader.native[old.taskId] = old;
+      }
+      if (expected == -2) {
+        await expectLater(gateway.start(request), throwsStateError);
+        expect(downloader.enqueued, isEmpty);
+        if (capability == 'orphan-part') expect(await orphan.readAsBytes(), [17, 18]);
+        if (capability == 'orphan-owner') expect(downloader.native, hasLength(1));
+        return;
+      }
       handle = await gateway.start(request);
+      expect(probes, ['bytes=0-0']);
+      if (expected <= 0) {
+        if (expected == 0) {
+          final single = downloader.enqueued.single;
+          expect(single.taskId, request.taskId);
+          expect(single.runtimeType, DownloadTask);
+          expect(single.headers.keys.map((k) => k.toLowerCase()), isNot(contains('range')));
+        } else {
+          expect(handle.current.status, DownloadTransportStatus.failed);
+          expect(downloader.enqueued, isEmpty);
+        }
+        expect(normalBegins, 0);
+        if (capability == 'corrupt-manifest') {
+          expect(await checkpoint.readAsString(), 'not-a-manifest');
+        } else {
+          expect(await checkpoint.exists(), isFalse);
+        }
+        return;
+      }
       final parent = await downloader.database.recordForId(request.taskId);
       expect(parent?.task, isA<ParallelDownloadTask>());
       final manifest = await privateParallelManifestFileV2(

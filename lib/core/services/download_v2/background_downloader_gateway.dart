@@ -721,6 +721,8 @@ final class PackageBackgroundDownloaderGateway
   String? _lastOwnershipSignature;
   final Map<String, _PackageDownloadTransportHandle> _handles =
       <String, _PackageDownloadTransportHandle>{};
+  final _pendingIOSStarts =
+      <String, (DownloadTaskSpecV2, Future<DownloadTransportHandle>)>{};
   final Map<String, _DurableParallelDownloadTransportHandle> _durableHandles =
       <String, _DurableParallelDownloadTransportHandle>{};
   final _mangaHandles = <String, MangaChapterTransportHandleV2>{};
@@ -1057,6 +1059,28 @@ final class PackageBackgroundDownloaderGateway
 
   @override
   Future<DownloadTransportHandle> start(DownloadTaskSpecV2 spec) async {
+    if (!_isIOS()) return _startEpisode(spec);
+    final pending = _pendingIOSStarts[spec.taskId];
+    if (pending != null) {
+      final old = pending.$1;
+      if (old.url != spec.url || old.destinationPath != spec.destinationPath ||
+          old.allowPause != spec.allowPause || old.retries != spec.retries ||
+          old.parallelChunks != spec.parallelChunks || old.expectedBytes != spec.expectedBytes ||
+          !mapEquals(old.headers, spec.headers)) {
+        throw StateError('Another request already owns this task identity');
+      }
+      return pending.$2;
+    }
+    final attempt = _startEpisode(spec);
+    _pendingIOSStarts[spec.taskId] = (spec, attempt);
+    try {
+      return await attempt;
+    } finally {
+      _pendingIOSStarts.remove(spec.taskId);
+    }
+  }
+
+  Future<DownloadTransportHandle> _startEpisode(DownloadTaskSpecV2 spec) async {
     await initialize();
     final prefs = _notificationPreferences();
     await configurePackageNotificationsV2(
@@ -1069,8 +1093,9 @@ final class PackageBackgroundDownloaderGateway
       String? freshValidator;
       final capability =
           await (_rangeCapabilityProbe?.call(spec) ??
-              _probeRangeCapabilityV2(spec, onValidator: (v) => freshValidator = v));
-      if (capability.supportsRanges && capability.totalBytes > 0) {
+              _probeRangeCapabilityV2(spec, verifyOneByte: true,
+                onValidator: (v) => freshValidator = v));
+      {
         final parent = await packageTaskForV2(
           spec,
           userInitiated: prefs.running,
@@ -1078,14 +1103,28 @@ final class PackageBackgroundDownloaderGateway
           isIOS: true,
         );
         if (parent is ParallelDownloadTask) {
-          final handle = await _durableHandleFor(
-            parent,
-            capability.totalBytes,
-            freshValidator: freshValidator,
-            initialStatus: DownloadTransportStatus.queued,
-            restoreOnly: false,
-          );
-          return handle;
+          final expected = spec.expectedBytes;
+          final mismatch = expected != null && expected > 0 &&
+              capability.totalBytes != expected;
+          try {
+            return await _durableHandleFor(
+              parent,
+              capability.totalBytes,
+              freshValidator: freshValidator,
+              freshWholeFileReason: !capability.supportsRanges || capability.totalBytes <= 0
+                  ? 'noExactRangeProbe' : mismatch ? 'rangeSizeMismatch' : null,
+              initialStatus: DownloadTransportStatus.queued,
+              restoreOnly: false,
+            );
+          } on FreshWholeFileRequiredV2 catch (fallback) {
+            // The coordinator found no restorable manifest or numbered file.
+            // Old native ownership or a failed inventory must still block a new
+            // writer, including the ordinary-package route.
+            await _requireUnownedFreshWholeFile(parent);
+            _diagnostics.recordTransport('range.wholeFileFallback', {
+              'taskId': parent.taskId, 'reason': fallback.reason,
+            });
+          }
         }
       }
 
@@ -1119,6 +1158,29 @@ final class PackageBackgroundDownloaderGateway
     }
     final transfer = await _downloader.transfers.start(task);
     return _handleFor(transfer);
+  }
+
+  Future<void> _requireUnownedFreshWholeFile(DownloadTask parent) async {
+    final id = parent.taskId;
+    bool belongs(String key) => key == id || key.startsWith('$id.part.');
+    // ignore: invalid_use_of_visible_for_testing_member
+    final storage = _downloader.database.storage;
+    final childRecord = storage is DownloadPersistentStorageV2
+        ? await storage.hasDurableChildRecord(id)
+        : (await _downloader.database.allRecords(group: kPersistentDownloadChunkGroup))
+            .any((record) => belongs(record.taskId));
+    if (childRecord || await _downloader.database.recordForId(id) != null ||
+        _handles.containsKey(id) || _durableHandles.containsKey(id) ||
+        _downloader.transfers.forId(id) != null ||
+        _pendingDurableStarts.keys.any(belongs) ||
+        _pendingDurablePauses.keys.any(belongs) ||
+        _capacityStarts.keys.any(belongs) ||
+        (await _downloader.allTasks(allGroups: true)
+            .timeout(_nativeControlAckTimeoutV2)).any((task) => belongs(task.taskId)) ||
+        await FileSystemEntity.type(await parent.filePath(), followLinks: false) !=
+            FileSystemEntityType.notFound) {
+      throw StateError('A previous transfer may still own this destination');
+    }
   }
 
   @override
@@ -2018,7 +2080,7 @@ final class PackageBackgroundDownloaderGateway
     }
     unawaited(_retireNativeAssembly({...request, 'discardUnadoptedClaim': true})
         .catchError((Object _) {}));
-    return false;
+    throw StateError('Unknown large snapshot enrollment');
   }
 
   static Future<bool> _beginIncrementalNativeAssembly(Map<String, Object> request) =>
@@ -2664,6 +2726,7 @@ final class PackageBackgroundDownloaderGateway
     required DownloadTransportStatus initialStatus,
     required bool restoreOnly,
     String? freshValidator,
+    String? freshWholeFileReason,
   }) async {
     final existing = _durableHandles[parent.taskId];
     if (existing != null) return existing;
@@ -2714,9 +2777,16 @@ final class PackageBackgroundDownloaderGateway
     _durableHandles[parent.taskId] = handle;
 
     if (!restoreOnly) {
-      final started = await coordinator.start(parent, totalBytes, freshValidator: freshValidator);
-      if (!started) {
-        handle.fail('Unable to start durable parallel transfer');
+      try {
+        final started = await coordinator.start(parent, totalBytes,
+            freshValidator: freshValidator, freshWholeFileReason: freshWholeFileReason);
+        if (!started) handle.fail('Unable to start durable parallel transfer');
+      } catch (_) {
+        if (identical(_durableHandles[parent.taskId], handle)) {
+          _durableHandles.remove(parent.taskId);
+        }
+        handle.dispose();
+        rethrow;
       }
     }
     return handle;
@@ -3469,6 +3539,7 @@ Future<DownloadRangeCapabilityV2> _probeRangeCapabilityV2(
     final exactHeaders = response.statusCode == HttpStatus.partialContent && total != null &&
         (response.contentLength == 1 || response.contentLength == -1) &&
         (response.headers.value(HttpHeaders.contentEncodingHeader) ?? 'identity').toLowerCase() == 'identity';
+    var exactResponse = exactHeaders;
     if (verifyOneByte && exactHeaders) {
       var bytes = 0;
       // Do not drain an arbitrarily long/chunked response pretending to be 0-0.
@@ -3476,7 +3547,8 @@ Future<DownloadRangeCapabilityV2> _probeRangeCapabilityV2(
         bytes += chunk.length;
         if (bytes > 1) break;
       }
-      if (bytes == 1) {
+      exactResponse = bytes == 1;
+      if (exactResponse) {
         final validator = _rangeResponseValidator(response.headers);
         if (validator != null) onValidator(validator);
       }
@@ -3490,10 +3562,7 @@ Future<DownloadRangeCapabilityV2> _probeRangeCapabilityV2(
     }
     return (
       totalBytes: total ?? spec.expectedBytes ?? -1,
-      supportsRanges:
-          response.statusCode == HttpStatus.partialContent &&
-          total != null &&
-          total > 0,
+      supportsRanges: exactResponse,
     );
   } catch (_) {
     return (totalBytes: spec.expectedBytes ?? -1, supportsRanges: false);

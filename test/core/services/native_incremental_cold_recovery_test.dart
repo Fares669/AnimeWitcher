@@ -1087,7 +1087,7 @@ class _Cold {
 
   Future<List<DownloadTask>> startAndRun({bool noV2 = false}) async {
     bind(noV2: noV2);
-    expect(await coordinator.start(parent, total), isTrue);
+    expect(await coordinator.start(parent, total, freshValidator: largePlan ? '"origin"' : null), isTrue);
     for (var i = 0; i < 3; i++) {
       await waitFor(() => admissions.length > i, 'next native admission');
       coordinator.handleUpdate(

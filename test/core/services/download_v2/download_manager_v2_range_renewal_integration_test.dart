@@ -562,6 +562,11 @@ final class _Transfers implements Transfers {
   @override
   Transfer? forId(String taskId) => null;
   @override
+  Future<Transfer> start(Task task) async {
+    if (!await downloader.enqueue(task)) throw StateError('ordinary request rejected');
+    return Transfer(task, downloader);
+  }
+  @override
   Transfer? remove(String taskId, {bool dispose = true}) => null;
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);

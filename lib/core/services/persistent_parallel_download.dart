@@ -56,6 +56,14 @@ class DownloadPublicationNotAcknowledged extends FileSystemException {
 
 /// A numbered file or its byte geometry contradicts an existing, qualified
 /// native receipt. It is not a cache miss: size alone cannot restore credit.
+/// A proven fresh plan cannot use its negotiated range layout. This signal
+/// alone does not authorize a second writer: the package gateway must also
+/// verify that no previous task or checkpoint exists before starting a whole file.
+final class FreshWholeFileRequiredV2 implements Exception {
+  const FreshWholeFileRequiredV2(this.reason);
+  final String reason;
+}
+
 class NativeAssemblyRangeConflict implements Exception {
   const NativeAssemblyRangeConflict();
 }
@@ -1969,7 +1977,10 @@ class PersistentParallelDownload {
     _register(session);
   }
 
-  Future<bool> start(ParallelDownloadTask task, int totalBytes, {String? freshValidator}) async {
+  Future<bool> start(ParallelDownloadTask task, int totalBytes, {
+    String? freshValidator,
+    String? freshWholeFileReason,
+  }) async {
     if (_disposed) return false;
     final alreadyRegistered = _sessions.containsKey(task.taskId);
     final restored = await restore(task);
@@ -1982,6 +1993,18 @@ class PersistentParallelDownload {
       if (partsType != FileSystemEntityType.notFound &&
           partsType != FileSystemEntityType.directory)
         return false;
+      // Restore/import above always wins. Only a never-started parent is
+      // eligible to select a different transport, never a failed resume.
+      Future<Never> whole(String reason) async {
+        final dir = await _partsDirectory(task);
+        if (await FileSystemEntity.type(dir.path, followLinks: false) ==
+                FileSystemEntityType.directory &&
+            !await dir.list(followLinks: false).isEmpty) {
+          throw StateError('Unclaimed range files prevent a fresh transfer');
+        }
+        throw FreshWholeFileRequiredV2(reason);
+      }
+      if (freshWholeFileReason != null) return await whole(freshWholeFileReason);
       if (totalBytes <= 0) return false;
       final requestedConnections = task.chunks
           .clamp(kDownloadPartsMin, kDownloadPartsMax)
@@ -1990,23 +2013,32 @@ class PersistentParallelDownload {
           commitNativeAssemblyRange != null && sealIncrementalNativeAssembly != null;
       final tryLarge = beginLargeRangeSnapshotAssembly;
       String? enrolledLargeId;
-      // This is never a late upgrade of an existing plan. Only a typed ACK for
-      // the actual random ID and destination volume can select wider ranges.
-      // Older/unsupported hosts retain their original safe recovery geometry.
+      // Wide APFS receipts bind the exact original strong validator and the
+      // host's private same-volume snapshot capability. Without positive proof,
+      // do not create an alternate 128-piece manifest or start a single child.
       if (freshRangeLayout == DownloadFreshRangeLayout.connectionWidthWithinIOSProof &&
-          tryLarge != null && reclaimSettledRangeFiles && incremental &&
-          retireNativeAssembly != null &&
           totalBytes > requestedConnections * kDownloadIOSHistoricalRangeProofBytes) {
+        if (freshValidator == null ||
+            downloadIfRangeValidator({'etag': freshValidator}) == null) {
+          return await whole('wideRangeNeedsStrongETag');
+        }
+        if (tryLarge == null || !reclaimSettledRangeFiles || !incremental ||
+            retireNativeAssembly == null) {
+          return await whole('wideSnapshotUnavailable');
+        }
         final id = _randomStoreId();
         final directory = (await _partsDirectory(task)).path;
+        bool available;
         try {
-          if (await tryLarge({'id': id, 'parentTaskId': task.taskId,
-              'directory': directory, 'total': totalBytes})) {
-            enrolledLargeId = id;
-          }
-        } on Exception {
-          // No writer or imported bytes are admitted on a capability error.
+          available = await tryLarge({'id': id, 'parentTaskId': task.taskId,
+            'directory': directory, 'total': totalBytes});
+        } catch (_) {
+          // ACK loss, unknown owner, or incompatible reply is not an affirmative
+          // capability rejection. Do not admit either a range or a whole writer.
+          return false;
         }
+        if (!available) return await whole('wideSnapshotUnavailable');
+        enrolledLargeId = id;
       }
       final count = selectFreshDownloadWorkUnitCount(
         connections: requestedConnections,

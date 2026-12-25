@@ -108,7 +108,7 @@ void _registerForegroundRangeCase(Directory Function() root) {
         _ => 'foreground reclaims two 4 MiB ranges while a slower sibling is still downloading (user pause: $pauseMidway)',
       },
       () async {
-        const partCount = 5, width = 4 * 1024 * 1024, count = partCount * width;
+        const partCount = 8, width = 2560 * 1024, count = partCount * width;
         final media = Uint8List(count);
         for (var i = 0; i < count; i++) {
           media[i] = (i * 31 + (i >> 13) + (i ~/ width) * 27) & 255;
@@ -175,7 +175,7 @@ void _registerForegroundRangeCase(Directory Function() root) {
           variantKey: '1080p',
           destinationPath: '${dir.path}/$key.mp4',
           sourceDescriptor: {'provider': 'test', 'episode': key},
-          parallelChunks: 2,
+          parallelChunks: partCount,
           expectedBytes: count,
           allowPause: true,
           retries: 0,
