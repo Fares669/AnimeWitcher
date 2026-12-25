@@ -100,9 +100,23 @@ final class _Fixture {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  // FileDownloader is a process singleton; destroy does not reset its
+  // constructor. Keep one real private database for the file, and isolate
+  // test records and transfer listeners between independent controls.
+  late _Fixture f;
+  setUpAll(() async {
+    f = await _Fixture.open();
+  });
+  tearDown(() async {
+    await f.pkg.transfers.clear(cancelActive: false);
+    await f.pkg.database.deleteAllRecords(group: kDownloadV2PackageGroup);
+    await f.pkg.resetUpdates();
+  });
+  tearDownAll(() async {
+    await f.dispose();
+  });
+
   test('cold package records restore last-reported paused byte metrics before any network update, not owned prefix credit', () async {
-    final f = await _Fixture.open();
-    addTearDown(f.dispose);
     final rehydrated = _task('rehydrate');
     final attached = _task('attach');
     final wrongRequest = _task('wrong-request');
@@ -204,8 +218,6 @@ void main() {
     test(
       'cold paused manager ${desktop ? 'revokes report when physical proof rejects' : 'preserves display hint when physical proof is unsupported'}',
       () async {
-        final f = await _Fixture.open();
-        addTearDown(f.dispose);
         final oldPlatform = debugDefaultTargetPlatformOverride;
         debugDefaultTargetPlatformOverride = desktop
             ? (Platform.isMacOS
@@ -216,15 +228,16 @@ void main() {
             : TargetPlatform.android;
         addTearDown(() => debugDefaultTargetPlatformOverride = oldPlatform);
 
-        final task = _task('manager');
+        final label = desktop ? 'manager-desktop' : 'manager-unsupported';
+        final task = _task(label);
         await f.save(task);
         final logical = InMemoryLogicalDownloadStoreV2();
-        final id = _logical('manager');
+        final id = _logical(label);
         await logical.put(
           LogicalDownloadRecordV2(
             schemaVersion: kLogicalDownloadSchemaVersionV2,
             logicalId: id,
-            mediaId: 'manager',
+            mediaId: label,
             unitKey: '1',
             variantKey: '720p',
             generation: 1,
