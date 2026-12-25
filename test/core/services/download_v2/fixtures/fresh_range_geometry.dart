@@ -30,6 +30,7 @@ void freshRangeGeometryCases() {
     (2, 1024 * mib, 0, 'absent'),
     (2, 1024 * mib, 0, 'missing-etag'),
     (2, 1024 * mib, 0, 'weak-etag'),
+    (2, 1024 * mib, 0, 'date-not-etag'),
     (2, 1024 * mib, 0, 'wrong-size'),
     (2, 1024 * mib, 0, 'encoded'),
     (2, 1024 * mib, 0, 'overlong'),
@@ -37,6 +38,7 @@ void freshRangeGeometryCases() {
     (2, 1024 * mib, -2, 'orphan-part'),
     (2, 1024 * mib, -3, 'corrupt-manifest'),
     (2, 1024 * mib, -2, 'orphan-owner'),
+    (2, 12 * mib, 3, 'cold-legacy-layout'),
   ]) {
     test('V2 fresh iOS layout: $width connections, $bytes bytes, $capability', () async {
       final root = await Directory.systemTemp.createTemp('aw-fresh-layout-');
@@ -51,7 +53,10 @@ void freshRangeGeometryCases() {
         final res = req.response;
         res.statusCode = capability == 'ignored' ? 200 : 206;
         res.headers.set('content-range', 'bytes 0-0/${capability == 'wrong-size' ? bytes + 1 : bytes}');
-        if (capability != 'missing-etag') {
+        if (capability == 'date-not-etag') {
+          res.headers.set('Last-Modified', 'Tue, 01 Jul 2025 12:30:00 GMT');
+          res.headers.set('Date', 'Tue, 01 Jul 2025 14:00:00 GMT');
+        } else if (capability != 'missing-etag') {
           res.headers.set('etag', capability == 'weak-etag' ? 'W/"r1"' : '"r1"');
         }
         if (capability == 'encoded') res.headers.set('content-encoding', 'gzip');
@@ -117,7 +122,39 @@ void freshRangeGeometryCases() {
           group: kDownloadV2DurableParallelGroup);
       final checkpoint = await privateParallelManifestFileV2(probeParent);
       final orphan = File('${request.destinationPath}.parts/0.part');
-      if (capability == 'orphan-part') {
+      if (capability == 'cold-legacy-layout') {
+        // A previously saved three-slot plan is authoritative even though the
+        // current configured choice is two. No fresh GET or volume probe.
+        await checkpoint.parent.create(recursive: true);
+        await checkpoint.writeAsString(jsonEncode({
+          'schemaVersion': 8,
+          'parentTaskId': probeParent.taskId,
+          'parentTask': probeParent.toJson(),
+          'generation': 1,
+          'checkpointSequence': 1,
+          'expectedBytes': bytes,
+          'totalBytes': bytes,
+          'resourceValidator': '"old-entity"',
+          'parts': [for (var i = 0; i < 3; i++) {
+            'task': DownloadTask(
+              taskId: '${probeParent.taskId}.part.$i',
+              url: request.url,
+              filename: '$i.part',
+              directory: probeParent.directory.isEmpty ? '${probeParent.filename}.parts'
+                  : '${probeParent.directory}/${probeParent.filename}.parts',
+              baseDirectory: probeParent.baseDirectory,
+              headers: {'Range': 'bytes=${i * (bytes ~/ 3)}-${(i+1) * (bytes ~/ 3)-1}',
+                'Accept-Encoding': 'identity', 'If-Range': '"old-entity"'},
+              group: kPersistentDownloadChunkGroup,
+              metaData: jsonEncode({'parentTaskId': probeParent.taskId}),
+            ).toJson(),
+            'from': i * (bytes ~/ 3),
+            'to': (i + 1) * (bytes ~/ 3) - 1,
+            'complete': false, 'progress': 0.0, 'credibleProgress': 0.0,
+            'durableBytes': 0, 'attemptGeneration': 0,
+          }],
+        }), flush: true);
+      } else if (capability == 'orphan-part') {
         await orphan.parent.create(recursive: true);
         await orphan.writeAsBytes([17, 18], flush: true);
       } else if (capability == 'corrupt-manifest') {
@@ -144,7 +181,8 @@ void freshRangeGeometryCases() {
         final restored = await gateway.start(request);
         expect(identical(restored, handle), isTrue);
       }
-      expect(probes, capability == 'corrupt-manifest' ? isEmpty : ['bytes=0-0']);
+      expect(probes, capability == 'corrupt-manifest' || capability == 'cold-legacy-layout'
+          ? isEmpty : ['bytes=0-0']);
       if (expected <= 0) {
         if (expected == 0) {
           final single = downloader.enqueued.single;
