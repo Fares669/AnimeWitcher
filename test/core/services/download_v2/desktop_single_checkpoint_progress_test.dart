@@ -26,6 +26,8 @@ final class _Paths extends PathProviderPlatform {
   @override
   Future<String?> getApplicationSupportPath() async => path;
   @override
+  Future<String?> getLibraryPath() async => path;
+  @override
   Future<String?> getApplicationDocumentsPath() async => path;
 }
 

@@ -38,14 +38,18 @@ void main() {
   for (final totalBytes in SIZES) {
     for (var width = 1; width <= 32; width++) {
       for (final layout in DownloadFreshRangeLayout.values) {
-        final count = selectFreshDownloadWorkUnitCount(
-          connections: width, totalBytes: totalBytes, layout: layout);
-        final ranges = [];
-        for (var index = 0; index < count; index++) {
-          BOUNDS
-          ranges.add([from, to]);
+        try {
+          final count = selectFreshDownloadWorkUnitCount(
+            connections: width, totalBytes: totalBytes, layout: layout);
+          final ranges = [];
+          for (var index = 0; index < count; index++) {
+            BOUNDS
+            ranges.add([from, to]);
+          }
+          results.add([totalBytes, width, layout.name, ranges]);
+        } on StateError {
+          results.add([totalBytes, width, layout.name, null]);
         }
-        results.add([totalBytes, width, layout.name, ranges]);
       }
     }
   }
@@ -58,8 +62,12 @@ void main() {
             result = subprocess.run([DART, str(path)], capture_output=True, text=True, check=True)
         for size, width, layout, ranges in json.loads(result.stdout):
             with self.subTest(size=size, width=width, layout=layout):
-                self.assertEqual(experiment.plan_ranges(size, width, 4 * mib, layout),
-                                 [tuple(bounds) for bounds in ranges])
+                if ranges is None:
+                    with self.assertRaises(ValueError):
+                        experiment.plan_ranges(size, width, 4 * mib, layout)
+                else:
+                    self.assertEqual(experiment.plan_ranges(size, width, 4 * mib, layout),
+                                     [tuple(bounds) for bounds in ranges])
 
 
 class RangePlanTest(unittest.TestCase):
@@ -80,9 +88,9 @@ class RangePlanTest(unittest.TestCase):
             at = width * 8 * mib
             self.assertEqual(len(experiment.plan_ranges(at, width, 4 * mib,
                                                         "connectionWidthWithinIOSProof")), width)
-            self.assertEqual(experiment.plan_ranges(at + 1, width, 4 * mib,
-                                                     "connectionWidthWithinIOSProof"),
-                             experiment.plan_ranges(at + 1, width, 4 * mib))
+            with self.assertRaises(ValueError):
+                experiment.plan_ranges(at + 1, width, 4 * mib,
+                                       "connectionWidthWithinIOSProof")
             self.assertEqual(len(experiment.plan_ranges(at + 1, width, 4 * mib,
                                                         "connectionWidth")), width)
 

@@ -19,6 +19,8 @@ def plan_ranges(size, width, target, layout="checkpointed"):
     if (layout == "connectionWidth" or
             (layout == "connectionWidthWithinIOSProof" and (size + exact - 1) // exact <= 8 * MIB)):
         count = exact
+    elif layout == "connectionWidthWithinIOSProof":
+        raise ValueError("Large iOS range plan has not been qualified")
     elif size < width:
         count = size
     else:
