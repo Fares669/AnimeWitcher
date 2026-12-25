@@ -1327,13 +1327,24 @@ final class DownloadManagerV2 {
         !{DownloadTransportStatus.paused,DownloadTransportStatus.failed}.contains(fallback.status)) {
       return fallback;
     }
+    DownloadTransportSnapshot withoutReportedPause() =>
+        fallback.reportedPausedMetrics == null ? fallback :
+            _snapshotWithStatus(fallback, fallback.status,
+                retainReportedPause: false);
     try {
       final verified = await (owner as SettledCheckpointProgressTransportV2)
           .verifySettledCheckpointProgress(expectedBytes: record.expectedBytes);
       if (verified == null || verified.taskId != record.taskId ||
           verified.transferredBytes == null || verified.totalBytes == null ||
           !{DownloadTransportStatus.paused,DownloadTransportStatus.failed}.contains(verified.status)) {
-        return fallback;
+        // The gateway retires the report when it attempts actual desktop
+        // proof. Do not preserve an earlier snapshot's estimate on failure.
+        // Unsupported platforms can still display the exact paused DB report.
+        final report = fallback.reportedPausedMetrics;
+        return report != null &&
+                ((record.expectedBytes != null && record.expectedBytes != report.totalBytes) ||
+                 owner.current.reportedPausedMetrics != report)
+            ? withoutReportedPause() : fallback;
       }
       // Change metrics only, never the caller's ownership/status decision.
       return DownloadTransportSnapshot(taskId:fallback.taskId,status:fallback.status,
@@ -1343,7 +1354,7 @@ final class DownloadManagerV2 {
           timeRemaining:fallback.timeRemaining,failureCategory:fallback.failureCategory,
           failureMessage:fallback.failureMessage);
     } catch (_) {
-      return fallback;
+      return withoutReportedPause();
     }
   }
 
@@ -5237,8 +5248,9 @@ DownloadTransportSnapshot _snapshotWithPresentationBytes(
 
 DownloadTransportSnapshot _snapshotWithStatus(
   DownloadTransportSnapshot snapshot,
-  DownloadTransportStatus status,
-) {
+  DownloadTransportStatus status, {
+  bool retainReportedPause = true,
+}) {
   return DownloadTransportSnapshot(
     taskId: snapshot.taskId,
     status: status,
@@ -5253,6 +5265,10 @@ DownloadTransportSnapshot _snapshotWithStatus(
             progress: snapshot.progress,
           ),
     totalBytes: snapshot.totalBytes,
+    reportedPausedMetrics: retainReportedPause &&
+            status == DownloadTransportStatus.paused &&
+            snapshot.status == DownloadTransportStatus.paused
+        ? snapshot.reportedPausedMetrics : null,
     networkSpeedMBps: snapshot.networkSpeedMBps,
     timeRemaining: snapshot.timeRemaining,
     configuredConnections: snapshot.configuredConnections,

@@ -1236,7 +1236,23 @@ final class PackageBackgroundDownloaderGateway
 
     final tracked = _downloader.transfers.forId(taskId);
     if (tracked != null && !_isDurableInternalTask(tracked.task)) {
-      return _handleFor(tracked);
+      final existing = _handles[taskId];
+      if (existing != null && identical(existing.transfer, tracked)) {
+        return existing;
+      }
+      // A tracked package Transfer can have been created from persistence
+      // before this gateway attaches. Read the exact private row, not its
+      // cached expected size alone, and avoid adopting a replaced handle.
+      if (!_canReportColdPause(tracked)) return _handleFor(tracked);
+      TaskRecord? reportedRecord;
+      try {
+        reportedRecord = await _downloader.database.recordForId(taskId);
+      } catch (_) {
+        // Optional presentation does not make attachment fail.
+      }
+      if (identical(_downloader.transfers.forId(taskId), tracked)) {
+        return _handleFor(tracked, reportedRecord: reportedRecord);
+      }
     }
 
     var record = await _downloader.database.recordForId(taskId);
@@ -1265,7 +1281,7 @@ final class PackageBackgroundDownloaderGateway
     final rehydrated = await _downloader.transfers.rehydrateFromDatabase();
     for (final transfer in rehydrated) {
       if (transfer.taskId == taskId && !_isDurableInternalTask(transfer.task)) {
-        return _handleFor(transfer);
+        return _handleFor(transfer, reportedRecord: record);
       }
     }
     return null;
@@ -1281,7 +1297,9 @@ final class PackageBackgroundDownloaderGateway
     _mangaHandles.clear();
     if (_isIOS()) await _discoverDurableCheckpointRecordsV2();
 
-    for (final record in await _downloader.database.allRecords()) {
+    final records = await _downloader.database.allRecords();
+    final recordsById = {for (final record in records) record.taskId: record};
+    for (final record in records) {
       if (record.task is ParallelDownloadTask &&
           record.task.group == kDownloadV2DurableParallelGroup) {
         result.add(
@@ -1298,7 +1316,7 @@ final class PackageBackgroundDownloaderGateway
     final transfers = await _downloader.transfers.rehydrateFromDatabase();
     for (final transfer in transfers) {
       if (_isDurableInternalTask(transfer.task)) continue;
-      result.add(_handleFor(transfer));
+      result.add(_handleFor(transfer, reportedRecord: recordsById[transfer.taskId]));
     }
     return List<DownloadTransportHandle>.unmodifiable(result);
   }
@@ -2843,22 +2861,68 @@ final class PackageBackgroundDownloaderGateway
     return handle;
   }
 
-  _PackageDownloadTransportHandle _handleFor(Transfer transfer) {
+  bool _canReportColdPause(Transfer transfer) {
+    final task = transfer.task;
+    final identity = parseDownloadTaskIdentityV2(task.taskId);
+    // Only this app's real private package parent records. A child, bare
+    // in-memory Transfer, or synthetic downloader is not a persisted owner.
+    return _downloader.runtimeType == FileDownloader &&
+        // ignore: invalid_use_of_visible_for_testing_member
+        _downloader.database.storage is DownloadPersistentStorageV2 &&
+        task is DownloadTask &&
+        task.group == kDownloadV2PackageGroup &&
+        identity != null &&
+        identity.pageIndex == null &&
+        identity.logicalId.value.startsWith('dl_') &&
+        transfer.status == TaskStatus.paused;
+  }
+
+  DownloadReportedPausedMetricsV2? _reportedColdPause(
+    Transfer transfer, TaskRecord? record,
+  ) {
+    if (!_canReportColdPause(transfer) || record == null ||
+        record.taskId != transfer.taskId ||
+        record.status != TaskStatus.paused ||
+        record.expectedFileSize <= 0 ||
+        record.expectedFileSize != transfer.expectedFileSize ||
+        !record.progress.isFinite || record.progress < 0 || record.progress >= 1 ||
+        record.progress != transfer.progress) return null;
+    final task = transfer.task;
+    final saved = _downloader.withoutNamespacedGroup(record.task);
+    if (saved.runtimeType != task.runtimeType ||
+        DownloadPersistentStorageV2.pauseRequestDigest(saved) !=
+            DownloadPersistentStorageV2.pauseRequestDigest(task)) return null;
+    if (task is ParallelDownloadTask && saved is ParallelDownloadTask &&
+        (task.chunks != saved.chunks || task.urls.length != saved.urls.length ||
+         !task.urls.asMap().entries.every((entry) =>
+            entry.value == saved.urls[entry.key]))) return null;
+    final transferred = (record.expectedFileSize * record.progress).round();
+    if (transferred < 0 || transferred > record.expectedFileSize) return null;
+    return (transferredBytes: transferred, totalBytes: record.expectedFileSize,
+        progress: record.progress);
+  }
+
+  _PackageDownloadTransportHandle _handleFor(
+    Transfer transfer, {TaskRecord? reportedRecord},
+  ) {
     final existing = _handles[transfer.taskId];
     if (existing != null && identical(existing.transfer, transfer)) {
       return existing;
     }
     existing?.dispose();
+    final reported = _reportedColdPause(transfer, reportedRecord);
     final handle = transfer.task is ParallelDownloadTask
         ? _PackageDownloadTransportHandle(
             transfer,
             _downloader,
             isIOS: _isIOS(),
+            reportedPausedMetrics: reported,
           )
         : _SelfSettlingPackageDownloadTransportHandle(
             transfer,
             _downloader,
             isIOS: _isIOS(),
+            reportedPausedMetrics: reported,
           );
     _handles[transfer.taskId] = handle;
     return handle;
@@ -4138,7 +4202,9 @@ class _PackageDownloadTransportHandle
     this.transfer,
     this._downloader, {
     required this.isIOS,
-  }) {
+    DownloadReportedPausedMetricsV2? reportedPausedMetrics,
+  }) : _reportedPausedMetrics = reportedPausedMetrics,
+       _reportedTask = reportedPausedMetrics == null ? null : transfer.task {
     _updatesSubscription = transfer.updates.listen(_onUpdate);
     _holdReasonListener = _emitCurrent;
     transfer.holdReasonNotifier.addListener(_holdReasonListener);
@@ -4162,6 +4228,8 @@ class _PackageDownloadTransportHandle
   // ordinary live-byte projection if the physical proof is later revoked.
   bool _hasObservedTotal = false;
   int? _verifiedCheckpointBytes;
+  DownloadReportedPausedMetricsV2? _reportedPausedMetrics;
+  final Task? _reportedTask;
   bool _disposed = false;
 
   @override
@@ -4198,6 +4266,9 @@ class _PackageDownloadTransportHandle
         task is! DownloadTask || !{TaskStatus.paused, TaskStatus.failed}.contains(transfer.status)) {
       return null;
     }
+    // Attempting a real physical proof retires the last reported estimate.
+    // Missing/conflicting proof must not revive that estimate.
+    _reportedPausedMetrics = null;
     // This exact task's persisted receipt is the byte authority. No whole
     // database scans and no raw files discovered by name.
     _verifiedCheckpointBytes = null;
@@ -4335,6 +4406,7 @@ class _PackageDownloadTransportHandle
     final task = transfer.task;
     if (task is! DownloadTask || (isIOS && task is ParallelDownloadTask) ||
         !{TaskStatus.failed, TaskStatus.paused}.contains(transfer.status)) return false;
+    _reportedPausedMetrics = null;
 
     // ignore: invalid_use_of_visible_for_testing_member
     final storage = _downloader.database.storage;
@@ -4434,6 +4506,7 @@ class _PackageDownloadTransportHandle
 
   @override
   Future<bool> resume() async {
+    _reportedPausedMetrics = null;
     final task = transfer.task;
     if (task is! DownloadTask) return false;
 
@@ -4479,9 +4552,13 @@ class _PackageDownloadTransportHandle
   }
 
   @override
-  Future<bool> cancel() => transfer.cancel();
+  Future<bool> cancel() {
+    _reportedPausedMetrics = null;
+    return transfer.cancel();
+  }
 
   void _onUpdate(TaskUpdate update) {
+    _reportedPausedMetrics = null;
     if (update is TaskStatusUpdate) {
       _statusRevision++;
       if (update.status==TaskStatus.canceled || update.status==TaskStatus.complete) {
@@ -4515,6 +4592,8 @@ class _PackageDownloadTransportHandle
         : null,
     isIOS: isIOS,
     verifiedCheckpointBytes: _verifiedCheckpointBytes,
+    reportedPausedMetrics: identical(transfer.task, _reportedTask)
+        ? _reportedPausedMetrics : null,
   );
 
   void dispose() {
@@ -4535,7 +4614,9 @@ final class _SelfSettlingPackageDownloadTransportHandle
     Transfer transfer,
     FileDownloader downloader, {
     required bool isIOS,
-  }) : super(transfer, downloader, isIOS: isIOS);
+    DownloadReportedPausedMetricsV2? reportedPausedMetrics,
+  }) : super(transfer, downloader, isIOS: isIOS,
+       reportedPausedMetrics: reportedPausedMetrics);
 
   @override
   Future<void> get completion => transfer.result.then<void>((_) {});
@@ -4550,6 +4631,7 @@ DownloadTransportSnapshot packageTransportSnapshotForV2(
   int? totalBytes,
   bool? isIOS,
   int? verifiedCheckpointBytes,
+  DownloadReportedPausedMetricsV2? reportedPausedMetrics,
 }) {
   final rawProgress =
       transfer.progress ?? (transfer.status == TaskStatus.complete ? 1.0 : 0.0);
@@ -4591,6 +4673,12 @@ DownloadTransportSnapshot packageTransportSnapshotForV2(
     progress: progress,
     transferredBytes: transferredBytes,
     totalBytes: totalBytes,
+    reportedPausedMetrics: projectedStatus == DownloadTransportStatus.paused &&
+            totalBytes == null && transferredBytes == null &&
+            reportedPausedMetrics != null &&
+            reportedPausedMetrics.progress == rawProgress &&
+            reportedPausedMetrics.totalBytes == transfer.expectedFileSize
+        ? reportedPausedMetrics : null,
     // background_downloader derives ParallelDownloadTask parent speed from
     // aggregate child-progress jumps. Those callbacks can arrive in bursts and
     // report impossible transient rates (for example 200+ MB/s) followed by 0.

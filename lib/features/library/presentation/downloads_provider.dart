@@ -61,10 +61,23 @@ class DownloadItem {
     final fraction = rawProgress.isFinite && rawProgress >= 0
         ? rawProgress.clamp(0.0, 1.0).toDouble()
         : -1.0;
+    // A last-reported cold package percentage may provide a display total
+    // only for the current paused row. Neither the row nor the manager turns
+    // this hint into retained transport bytes. A missing/newer snapshot or
+    // rejected physical proof cannot revive an earlier report.
+    final reported = snapshot?.reportedPausedMetrics;
+    final reportedTotal = reported != null &&
+            snapshot?.taskId == id &&
+            snapshot?.status == DownloadTransportStatus.paused &&
+            status == TaskStatus.paused &&
+            snapshot?.transferredBytes == null &&
+            snapshot?.totalBytes == null &&
+            (totalBytes == null || totalBytes == reported.totalBytes)
+        ? reported.totalBytes : null;
     final data = DownloadProgressData(
       taskId: id,
       progress: fraction,
-      totalSize: snapshot?.totalBytes ?? totalBytes ?? -1,
+      totalSize: snapshot?.totalBytes ?? reportedTotal ?? totalBytes ?? -1,
       completedPages: mediaKind == DownloadMediaKind.mangaChapter
           ? (snapshot?.completedPages ?? completedPages ?? 0)
           : null,
@@ -430,6 +443,7 @@ bool _sameDownloadRowSnapshot(
     previous.progress == next.progress &&
     previous.transferredBytes == next.transferredBytes &&
     previous.totalBytes == next.totalBytes &&
+    previous.reportedPausedMetrics == next.reportedPausedMetrics &&
     previous.completedPages == next.completedPages &&
     previous.totalPages == next.totalPages &&
     previous.configuredConnections == next.configuredConnections &&

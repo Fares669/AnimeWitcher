@@ -27,6 +27,32 @@ import 'package:flutter/widgets.dart' show AppLifecycleState;
 import 'package:flutter/services.dart';
 
 void main() {
+  test('paused byte report is display-only and cannot survive a newer snapshot', () {
+    final row = _projectionRow('cold', TaskStatus.paused);
+    const size = 16 * 1024 * 1024;
+    const report = (progress: .375, transferredBytes: 6 * 1024 * 1024,
+        totalBytes: size);
+    final paused = DownloadTransportSnapshot(
+      taskId: row.id, status: DownloadTransportStatus.paused,
+      progress: .375, reportedPausedMetrics: report,
+    );
+    final view = row.progressViewFor(paused);
+    expect(view.totalSize, size);
+    expect((view.progress * view.totalSize).round(), 6 * 1024 * 1024);
+    expect(paused.transferredBytes, isNull);
+    expect(paused.totalBytes, isNull);
+    final rejected = DownloadTransportSnapshot(
+      taskId: row.id, status: DownloadTransportStatus.paused, progress: .375,
+    );
+    expect(row.progressViewFor(rejected).totalSize, -1);
+    final foreign = DownloadTransportSnapshot(
+      taskId: 'another-generation', status: DownloadTransportStatus.paused,
+      progress: .375, reportedPausedMetrics: report,
+    );
+    expect(row.progressViewFor(foreign).totalSize, -1);
+    expect(row.progressViewFor(null).totalSize, -1);
+  });
+
   test('legacy grouping keeps provider-scoped aliases distinct', () {
     DownloadItem row(String id, String provider) => DownloadItem(
       task: DownloadTask(taskId: id, url: 'https://example.invalid/fixture'),

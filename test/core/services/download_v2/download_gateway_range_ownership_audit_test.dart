@@ -813,6 +813,7 @@ void main() {
         expect(handle.current.progress, .25);
         expect(handle.current.transferredBytes, isNull);
         expect(handle.current.totalBytes, isNull);
+        expect(handle.current.reportedPausedMetrics, isNull);
         // The legacy live projection still has an explicitly observed size
         // when a new package callback reaches this exact handle.
         final next = handle.snapshots.first;
