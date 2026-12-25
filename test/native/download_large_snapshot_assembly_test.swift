@@ -132,7 +132,12 @@ private func corrupt(_ url:URL,restore:Bool) throws {
 }
 @main struct Main {
   static func main() throws {
-    let mode=CommandLine.arguments[1], root=URL(fileURLWithPath:CommandLine.arguments[2],isDirectory:true)
+    let mode=CommandLine.arguments[1]
+    // The production Runtime passes a Foundation-canonicalized directory to
+    // the strict coordinator. Match that fixture contract: Python realpath
+    // may report /private/var while Foundation uses the equivalent /var.
+    let root=URL(fileURLWithPath:CommandLine.arguments[2],isDirectory:true)
+      .resolvingSymlinksInPath()
     #if AW_NATIVE_APFS_TESTING && !canImport(Darwin)
       IO.testClone=fixtureClone
     #endif
