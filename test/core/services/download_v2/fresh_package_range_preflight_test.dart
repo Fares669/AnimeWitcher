@@ -77,14 +77,17 @@ void main() {
   }
   for (final mode in ['weak', 'missing', 'date']) {
     test(
-      'fresh source $mode retains selected connections without invalid If-Match',
+      'fresh source $mode retains selected connections without invalid If-Match when strong ETag is optional',
       () async {
         final a = spec(
           mode,
           width: 16,
           headers: {'Authorization': 'synthetic', 'User-Agent': 'CustomUA/1.0'},
         );
-        final b = await prepareFreshPackageRangeSpecV2(a);
+        final b = await prepareFreshPackageRangeSpecV2(
+          a,
+          requireStrongETag: false,
+        );
         expect(b.parallelChunks, 16);
         expect(b.expectedBytes, 400);
         expect(b.headers['Authorization'], 'synthetic');
@@ -94,6 +97,25 @@ void main() {
           b.headers.keys.map((k) => k.toLowerCase()),
           isNot(contains('if-match')),
         );
+        expect(calls, [('GET', 'bytes=0-0', 'identity', 'CustomUA/1.0')]);
+      },
+    );
+    test(
+      'fresh source $mode uses a whole file when Android requires a strong ETag',
+      () async {
+        final a = spec(
+          mode,
+          width: 16,
+          headers: {'Authorization': 'synthetic', 'User-Agent': 'CustomUA/1.0'},
+        );
+        final b = await prepareFreshPackageRangeSpecV2(
+          a,
+          requireStrongETag: true,
+        );
+        expect(b.parallelChunks, 1);
+        expect(b.headers, a.headers);
+        expect(b.taskId, a.taskId);
+        expect(b.destinationPath, a.destinationPath);
         expect(calls, [('GET', 'bytes=0-0', 'identity', 'CustomUA/1.0')]);
       },
     );

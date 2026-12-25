@@ -3622,7 +3622,10 @@ DownloadTaskSpecV2 _copyPackageGeometryV2(DownloadTaskSpecV2 spec, {
 /// range support *before* dispatch. This never runs on reattachment/resume.
 /// With no positive proof use an ordinary whole-file transfer, not a partial
 /// layout that will destructively restart when the origin ignores Range.
-Future<DownloadTaskSpecV2> prepareFreshPackageRangeSpecV2(DownloadTaskSpecV2 spec) async {
+Future<DownloadTaskSpecV2> prepareFreshPackageRangeSpecV2(
+  DownloadTaskSpecV2 spec, {
+  bool? requireStrongETag,
+}) async {
   if (spec.parallelChunks <= 1) return spec;
   DownloadTaskSpecV2 whole() => _copyPackageGeometryV2(spec, chunks: 1);
   final keys = spec.headers.keys.map((key) => key.toLowerCase()).toList();
@@ -3635,7 +3638,12 @@ Future<DownloadTaskSpecV2> prepareFreshPackageRangeSpecV2(DownloadTaskSpecV2 spe
     final checked = downloadIfRangeValidator({'etag': v});
     if (checked != null) entityTag = checked.trim();
   });
+  // Android's ParallelDownloadTaskRunner and chunk resume proofs strictly
+  // require a strong ETag; fall back to a whole-file task there instead of
+  // failing inside native chunk creation.
+  final needsStrongETag = requireStrongETag ?? Platform.isAndroid;
   if (!cap.supportsRanges || cap.totalBytes <= 0 ||
+      (needsStrongETag && entityTag == null) ||
       (spec.expectedBytes != null && spec.expectedBytes! > 0 && spec.expectedBytes != cap.totalBytes)) {
     return whole();
   }
