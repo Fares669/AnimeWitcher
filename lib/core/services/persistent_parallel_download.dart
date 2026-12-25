@@ -54,8 +54,6 @@ class DownloadPublicationNotAcknowledged extends FileSystemException {
     : super('Native exclusive publication was not committed', path);
 }
 
-/// A numbered file or its byte geometry contradicts an existing, qualified
-/// native receipt. It is not a cache miss: size alone cannot restore credit.
 /// A proven fresh plan cannot use its negotiated range layout. This signal
 /// alone does not authorize a second writer: the package gateway must also
 /// verify that no previous task or checkpoint exists before starting a whole file.
@@ -64,6 +62,8 @@ final class FreshWholeFileRequiredV2 implements Exception {
   final String reason;
 }
 
+/// A numbered file or its byte geometry contradicts an existing, qualified
+/// native receipt. It is not a cache miss: size alone cannot restore credit.
 class NativeAssemblyRangeConflict implements Exception {
   const NativeAssemblyRangeConflict();
 }
@@ -1975,6 +1975,22 @@ class PersistentParallelDownload {
     final session = _ParallelSession(task, await _manifest(task), parts);
     await _persist(session);
     _register(session);
+  }
+
+  /// Read the on-disk owner before any fresh-origin or native enrollment request.
+  /// An unreadable checkpoint returns zero: only the existing coordinator may
+  /// report its failure. A null result is a clean, never-started destination.
+  Future<int?> retainedTotalBeforeFreshProbe(ParallelDownloadTask task) async {
+    if (await restore(task)) return _sessions[task.taskId]!.size;
+    if (_unresolvedCheckpointIds.contains(task.taskId)) return 0;
+    final directory = await _partsDirectory(task);
+    final type = await FileSystemEntity.type(directory.path, followLinks: false);
+    if (type != FileSystemEntityType.notFound &&
+        (type != FileSystemEntityType.directory ||
+         !await directory.list(followLinks: false).isEmpty)) {
+      throw StateError('Unclaimed range files prevent a fresh transfer');
+    }
+    return null;
   }
 
   Future<bool> start(ParallelDownloadTask task, int totalBytes, {

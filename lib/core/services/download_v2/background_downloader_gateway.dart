@@ -1090,41 +1090,47 @@ final class PackageBackgroundDownloaderGateway
     );
 
     if (_isIOS()) {
-      String? freshValidator;
-      final capability =
-          await (_rangeCapabilityProbe?.call(spec) ??
-              _probeRangeCapabilityV2(spec, verifyOneByte: true,
-                onValidator: (v) => freshValidator = v));
-      {
-        final parent = await packageTaskForV2(
-          spec,
-          userInitiated: prefs.running,
-          group: kDownloadV2DurableParallelGroup,
-          isIOS: true,
-        );
-        if (parent is ParallelDownloadTask) {
-          final expected = spec.expectedBytes;
-          final mismatch = expected != null && expected > 0 &&
-              capability.totalBytes != expected;
-          try {
-            return await _durableHandleFor(
-              parent,
-              capability.totalBytes,
-              freshValidator: freshValidator,
-              freshWholeFileReason: !capability.supportsRanges || capability.totalBytes <= 0
-                  ? 'noExactRangeProbe' : mismatch ? 'rangeSizeMismatch' : null,
-              initialStatus: DownloadTransportStatus.queued,
-              restoreOnly: false,
-            );
-          } on FreshWholeFileRequiredV2 catch (fallback) {
-            // The coordinator found no restorable manifest or numbered file.
-            // Old native ownership or a failed inventory must still block a new
-            // writer, including the ordinary-package route.
-            await _requireUnownedFreshWholeFile(parent);
-            _diagnostics.recordTransport('range.wholeFileFallback', {
-              'taskId': parent.taskId, 'reason': fallback.reason,
-            });
-          }
+      final parent = await packageTaskForV2(
+        spec,
+        userInitiated: prefs.running,
+        group: kDownloadV2DurableParallelGroup,
+        isIOS: true,
+      );
+      if (parent is ParallelDownloadTask) {
+        final existing = _durableHandles[parent.taskId];
+        if (existing != null) return existing;
+        final coordinator = _ensureDurableParallelCoordinator();
+        final retained = await coordinator.retainedTotalBeforeFreshProbe(parent);
+        if (retained != null) {
+          return _durableHandleFor(
+            parent, retained, initialStatus: DownloadTransportStatus.queued,
+            restoreOnly: false,
+          );
+        }
+        // The immutable saved layout and live/paused package owners always
+        // take precedence over current URL, settings and volume capability.
+        await _requireUnownedFreshDestination(parent);
+        String? freshValidator;
+        final capability = await (_rangeCapabilityProbe?.call(spec) ??
+            _probeRangeCapabilityV2(spec, verifyOneByte: true,
+              onValidator: (value) => freshValidator = value));
+        final expected = spec.expectedBytes;
+        final mismatch = expected != null && expected > 0 &&
+            capability.totalBytes != expected;
+        try {
+          return await _durableHandleFor(
+            parent, capability.totalBytes, freshValidator: freshValidator,
+            freshWholeFileReason: !capability.supportsRanges || capability.totalBytes <= 0
+                ? 'noExactRangeProbe' : mismatch ? 'rangeSizeMismatch' : null,
+            initialStatus: DownloadTransportStatus.queued, restoreOnly: false,
+          );
+        } on FreshWholeFileRequiredV2 catch (fallback) {
+          // Ownership may have changed during the source/volume probe. Recheck
+          // immediately before admission, never turn ambiguous resume into fresh.
+          await _requireUnownedFreshDestination(parent);
+          _diagnostics.recordTransport('range.wholeFileFallback', {
+            'taskId': parent.taskId, 'reason': fallback.reason,
+          });
         }
       }
 
@@ -1160,7 +1166,7 @@ final class PackageBackgroundDownloaderGateway
     return _handleFor(transfer);
   }
 
-  Future<void> _requireUnownedFreshWholeFile(DownloadTask parent) async {
+  Future<void> _requireUnownedFreshDestination(DownloadTask parent) async {
     final id = parent.taskId;
     bool belongs(String key) => key == id || key.startsWith('$id.part.');
     // ignore: invalid_use_of_visible_for_testing_member
@@ -2781,11 +2787,16 @@ final class PackageBackgroundDownloaderGateway
         final started = await coordinator.start(parent, totalBytes,
             freshValidator: freshValidator, freshWholeFileReason: freshWholeFileReason);
         if (!started) handle.fail('Unable to start durable parallel transfer');
-      } catch (_) {
+      } on FreshWholeFileRequiredV2 {
         if (identical(_durableHandles[parent.taskId], handle)) {
           _durableHandles.remove(parent.taskId);
         }
         handle.dispose();
+        rethrow;
+      } catch (_) {
+        // The native bridge may have already accepted work. Keep a failed
+        // handle fenced to this identity rather than authorizing a second writer.
+        handle.fail('Unable to establish exclusive download ownership');
         rethrow;
       }
     }

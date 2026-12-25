@@ -131,12 +131,20 @@ void freshRangeGeometryCases() {
       if (expected == -2) {
         await expectLater(gateway.start(request), throwsStateError);
         expect(downloader.enqueued, isEmpty);
+        expect(probes, isEmpty);
+        expect(largeBegins, isEmpty);
         if (capability == 'orphan-part') expect(await orphan.readAsBytes(), [17, 18]);
         if (capability == 'orphan-owner') expect(downloader.native, hasLength(1));
         return;
       }
-      handle = await gateway.start(request);
-      expect(probes, ['bytes=0-0']);
+      final simultaneous = await Future.wait([gateway.start(request), gateway.start(request)]);
+      handle = simultaneous.first;
+      expect(identical(handle, simultaneous.last), isTrue);
+      if (expected > 0) {
+        final restored = await gateway.start(request);
+        expect(identical(restored, handle), isTrue);
+      }
+      expect(probes, capability == 'corrupt-manifest' ? isEmpty : ['bytes=0-0']);
       if (expected <= 0) {
         if (expected == 0) {
           final single = downloader.enqueued.single;
