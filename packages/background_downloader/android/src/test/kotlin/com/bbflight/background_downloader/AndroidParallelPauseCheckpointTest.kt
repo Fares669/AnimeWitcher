@@ -282,50 +282,85 @@ class AndroidParallelPauseCheckpointTest {
     fun ordinaryProofChecksRealHttp200BeforeAppendAndAcceptsExactNativeSuffix() {
         val body = ByteArray(20) { (it * 13).toByte() }
         val seen = mutableListOf<String?>()
-        val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
-        server.createContext("/") { exchange ->
-            try {
-                synchronized(seen) { seen.add(exchange.requestHeaders.getFirst("Range")) }
-                val ignored = exchange.requestURI.path == "/ignored"
-                exchange.responseHeaders.set("ETag", "\"tag\"")
-                if (!ignored) exchange.responseHeaders.set("Content-Range", "bytes 7-19/20")
-                val bytes = if (ignored) body else body.copyOfRange(7, body.size)
-                exchange.sendResponseHeaders(if (ignored) 200 else 206, bytes.size.toLong())
-                exchange.responseBody.use { it.write(bytes) }
-            } finally {
-                exchange.close()
-            }
-        }
         val temp = File.createTempFile("android-http-resume", ".partial")
-        server.start()
         try {
-            temp.writeBytes(body.copyOfRange(0, 7))
-            for (path in listOf("/ignored", "/valid")) {
-                val url = "http://127.0.0.1:${server.address.port}$path"
-                val ordinary = parent.copyWith(taskId = "ordinary-http", taskType = "DownloadTask", chunks = 1, url = url)
-                val conn = java.net.URI(url).toURL().openConnection() as java.net.HttpURLConnection
-                conn.connectTimeout = 3000
-                conn.readTimeout = 3000
-                conn.setRequestProperty("Range", "bytes=7-")
+            java.net.ServerSocket(0, 2, java.net.InetAddress.getByName("127.0.0.1")).use { server ->
+                server.soTimeout = 3000
+                val worker = java.util.concurrent.Executors.newSingleThreadExecutor()
                 try {
-                    val proof = proveAndroidOrdinaryResume(ordinary, 7L, "\"tag\"", conn.responseCode, conn.headerFields)
-                    if (path == "/ignored") {
-                        assertNull(proof)
-                        assertTrue(body.copyOfRange(0, 7).contentEquals(temp.readBytes()))
-                    } else {
-                        assertNotNull(proof)
-                        BoundedAndroidChunkOutput(java.io.FileOutputStream(temp, true), proof!!.remaining).use { out ->
-                            conn.inputStream.use { it.copyTo(out) }
+                    val serving = worker.submit(Runnable {
+                        repeat(2) {
+                            server.accept().use { socket ->
+                                socket.soTimeout = 3000
+                                val input = socket.getInputStream().bufferedReader(Charsets.US_ASCII)
+                                val request = checkNotNull(input.readLine()).split(' ')
+                                check(request.size == 3 && request[0] == "GET" && request[1] in listOf("/ignored", "/valid"))
+                                var range: String? = null
+                                var lines = 0
+                                while (true) {
+                                    check(++lines <= 64)
+                                    val header = checkNotNull(input.readLine())
+                                    if (header.isEmpty()) break
+                                    val colon = header.indexOf(':')
+                                    check(colon > 0)
+                                    if (header.substring(0, colon).equals("Range", ignoreCase = true)) {
+                                        check(range == null)
+                                        range = header.substring(colon + 1).trim()
+                                    }
+                                }
+                                synchronized(seen) { seen.add(range) }
+                                val ignored = request[1] == "/ignored"
+                                val bytes = if (ignored) body else body.copyOfRange(7, body.size)
+                                val response = buildString {
+                                    append(if (ignored) "HTTP/1.1 200 OK\r\n" else "HTTP/1.1 206 Partial Content\r\n")
+                                    append("ETag: \"tag\"\r\n")
+                                    if (!ignored) append("Content-Range: bytes 7-19/20\r\n")
+                                    append("Content-Length: ${bytes.size}\r\nConnection: close\r\n\r\n")
+                                }
+                                socket.getOutputStream().let { out ->
+                                    out.write(response.toByteArray(Charsets.US_ASCII))
+                                    out.write(bytes)
+                                    out.flush()
+                                }
+                            }
+                        }
+                    })
+                    temp.writeBytes(body.copyOfRange(0, 7))
+                    for (path in listOf("/ignored", "/valid")) {
+                        val url = "http://127.0.0.1:${server.localPort}$path"
+                        val ordinary = parent.copyWith(taskId = "ordinary-http", taskType = "DownloadTask", chunks = 1, url = url)
+                        val conn = java.net.URI(url).toURL().openConnection(java.net.Proxy.NO_PROXY) as java.net.HttpURLConnection
+                        conn.connectTimeout = 3000
+                        conn.readTimeout = 3000
+                        conn.setRequestProperty("Range", "bytes=7-")
+                        try {
+                            val proof = proveAndroidOrdinaryResume(ordinary, 7L, "\"tag\"", conn.responseCode, conn.headerFields)
+                            if (path == "/ignored") {
+                                assertNull(proof)
+                                assertTrue(body.copyOfRange(0, 7).contentEquals(temp.readBytes()))
+                            } else {
+                                assertNotNull(proof)
+                                BoundedAndroidChunkOutput(java.io.FileOutputStream(temp, true), proof!!.remaining).use { out ->
+                                    conn.inputStream.use { it.copyTo(out) }
+                                }
+                            }
+                        } finally {
+                            conn.disconnect()
                         }
                     }
+                    serving.get(5, java.util.concurrent.TimeUnit.SECONDS)
+                    assertEquals(listOf("bytes=7-", "bytes=7-"), synchronized(seen) { seen.toList() })
+                    assertTrue(body.contentEquals(temp.readBytes()))
                 } finally {
-                    conn.disconnect()
+                    try {
+                        server.close()
+                    } finally {
+                        worker.shutdownNow()
+                        worker.awaitTermination(5, java.util.concurrent.TimeUnit.SECONDS)
+                    }
                 }
             }
-            assertEquals(listOf("bytes=7-", "bytes=7-"), synchronized(seen) { seen.toList() })
-            assertTrue(body.contentEquals(temp.readBytes()))
         } finally {
-            server.stop(0)
             temp.delete()
         }
     }
