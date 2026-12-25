@@ -50,6 +50,11 @@ void main() {
       progress: .375, reportedPausedMetrics: report,
     );
     expect(row.progressViewFor(foreign).totalSize, -1);
+    final mismatched = DownloadTransportSnapshot(
+      taskId: row.id, status: DownloadTransportStatus.paused,
+      progress: .5, reportedPausedMetrics: report,
+    );
+    expect(row.progressViewFor(mismatched).totalSize, -1);
     expect(row.progressViewFor(null).totalSize, -1);
   });
 

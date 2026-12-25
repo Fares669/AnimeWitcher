@@ -72,6 +72,11 @@ class DownloadItem {
             status == TaskStatus.paused &&
             snapshot?.transferredBytes == null &&
             snapshot?.totalBytes == null &&
+            reported.totalBytes > 0 &&
+            fraction.isFinite && fraction >= 0 && fraction < 1 &&
+            snapshotFraction == reported.progress &&
+            fraction == reported.progress &&
+            reported.transferredBytes == (reported.totalBytes * fraction).round() &&
             (totalBytes == null || totalBytes == reported.totalBytes)
         ? reported.totalBytes : null;
     final data = DownloadProgressData(

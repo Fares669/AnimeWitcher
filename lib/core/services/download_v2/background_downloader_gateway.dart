@@ -2863,24 +2863,22 @@ final class PackageBackgroundDownloaderGateway
 
   bool _canReportColdPause(Transfer transfer) {
     final task = transfer.task;
-    final identity = parseDownloadTaskIdentityV2(task.taskId);
     // Only this app's real private package parent records. A child, bare
     // in-memory Transfer, or synthetic downloader is not a persisted owner.
-    return _downloader.runtimeType == FileDownloader &&
+    if (transfer.status != TaskStatus.paused ||
+        task is! DownloadTask || task.group != kDownloadV2PackageGroup ||
+        _downloader.runtimeType != FileDownloader ||
         // ignore: invalid_use_of_visible_for_testing_member
-        _downloader.database.storage is DownloadPersistentStorageV2 &&
-        task is DownloadTask &&
-        task.group == kDownloadV2PackageGroup &&
-        identity != null &&
-        identity.pageIndex == null &&
-        identity.logicalId.value.startsWith('dl_') &&
-        transfer.status == TaskStatus.paused;
+        _downloader.database.storage is! DownloadPersistentStorageV2) return false;
+    final identity = parseDownloadTaskIdentityV2(task.taskId);
+    return identity != null && identity.pageIndex == null &&
+        identity.logicalId.value.startsWith('dl_');
   }
 
   DownloadReportedPausedMetricsV2? _reportedColdPause(
     Transfer transfer, TaskRecord? record,
   ) {
-    if (!_canReportColdPause(transfer) || record == null ||
+    if (record == null || !_canReportColdPause(transfer) ||
         record.taskId != transfer.taskId ||
         record.status != TaskStatus.paused ||
         record.expectedFileSize <= 0 ||

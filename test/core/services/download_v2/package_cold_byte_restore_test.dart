@@ -35,15 +35,18 @@ const _reported = (
 DownloadLogicalId _logical(String label) =>
     logicalDownloadIdFor(animeId: label, episodeKey: '1', variantKey: '720p');
 
-ParallelDownloadTask _task(String label, {int generation = 1}) =>
-    ParallelDownloadTask(
-      taskId: taskIdForGeneration(_logical(label), generation),
-      url: 'https://example.invalid/$label',
-      filename: '$label.mp4',
-      chunks: 4,
-      group: kDownloadV2PackageGroup,
-      allowPause: true,
-    );
+ParallelDownloadTask _task(
+  String label, {
+  int generation = 1,
+  int chunks = 4,
+}) => ParallelDownloadTask(
+  taskId: taskIdForGeneration(_logical(label), generation),
+  url: 'https://example.invalid/$label',
+  filename: '$label.mp4',
+  chunks: chunks,
+  group: kDownloadV2PackageGroup,
+  allowPause: true,
+);
 
 final class _Fixture {
   _Fixture(this.root, this.previousPaths, this.worker, this.store, this.pkg);
@@ -127,7 +130,7 @@ void main() {
     await f.save(
       wrongRequest.copyWith(url: 'https://example.invalid/replaced'),
     );
-    await f.save(wrongWidth.copyWith(chunks: 8));
+    await f.save(_task('wrong-width', chunks: 8));
     await f.save(wrongStatus, status: TaskStatus.running);
     await f.save(wrongProgress, progress: .5);
     await f.save(wrongTotal, size: _total * 2);
