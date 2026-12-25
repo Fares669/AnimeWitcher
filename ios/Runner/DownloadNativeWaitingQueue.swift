@@ -841,7 +841,22 @@ enum DownloadNativeWaitingQueue {
           session.configuration.identifier == UrlSessionDelegate.sessionIdentifier,
           let json = taskJSON(for: task) else { return nil }
     return DownloadAssemblyReceipt.parse(taskJSON: json, request: task.currentRequest ?? task.originalRequest,
-      response: task.response, temporary: location, identity: identity)
+      response: task.response, temporary: location, identity: identity, originalRequest: task.originalRequest,
+      verifiedRetainedPrefix: { id, owner, expectedClaim, from, to, total in
+        guard let proof = UrlSessionDelegate.animeWitcherValidatedResumedRange(session: session, task: task),
+              proof.taskId == owner.taskId, proof.parentTaskId == owner.parentTaskId,
+              proof.attemptGeneration == Int64(owner.generation),
+              DownloadAssemblyReceipt.matchesDaemonClaim(task.taskDescription, taskId: owner.taskId,
+                nativeGeneration: proof.nativeGeneration, expected: expectedClaim, proven: proof.claimId),
+              proof.assemblyId == id, proof.from == from, proof.to == to, proof.total == total else { return nil }
+        // A live concrete-task binding cannot disagree with its durable
+        // witness. It can legitimately be absent after process relaunch.
+        if let row = boundCapacityRow(task),
+           !row.running || row.id != owner.taskId || row.parent != owner.parentTaskId ||
+           row.attempt != owner.generation || row.token != expectedClaim ||
+           row.generation != proof.nativeGeneration { return nil }
+        return proof.retainedPrefix
+      })
     #else
     return nil
     #endif

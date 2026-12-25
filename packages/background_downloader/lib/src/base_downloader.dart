@@ -1188,6 +1188,18 @@ abstract base class BaseDownloader {
     }
   }
 
+  /// A desktop resume refusal may have preserved the original bytes. The
+  /// owner has already durably stored its checkpoint before this notification.
+  /// Never clear that checkpoint or schedule a fresh automatic download here.
+  @protected
+  void processRetainedResumeFailure(TaskStatusUpdate update) {
+    assert(update.status == TaskStatus.failed);
+    _retryProgressStates.remove(update.task.taskId);
+    tasksWaitingToRetry.remove(update.task);
+    notifyTaskQueues(update.task);
+    _emitStatusUpdate(update);
+  }
+
   Future<void> _processFailedTaskForRetry(TaskStatusUpdate update) async {
     final task = update.task;
     final resumeData = await getResumeData(task.taskId);

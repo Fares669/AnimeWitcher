@@ -30,6 +30,7 @@ class Chunk {
     required this.filename,
     required this.fromByte,
     required this.toByte,
+    int? resourceSize,
   }) : parentTaskId = parentTask.taskId,
        task = DownloadTask(
          url: url,
@@ -46,6 +47,7 @@ class Chunk {
            'parentTaskId': parentTask.taskId,
            'from': fromByte,
            'to': toByte,
+           if (resourceSize != null) 'resourceSize': resourceSize,
          }),
        ) {
     status = TaskStatus.enqueued;

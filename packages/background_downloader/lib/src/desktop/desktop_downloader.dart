@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:collection';
+import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
 import 'dart:isolate';
@@ -64,6 +65,10 @@ final class DesktopDownloader._internal() extends BaseDownloader {
   final _recentCompletions = <String, (TaskStatus, DateTime, String)>{};
   var _dependentStoreAccessCount = 0;
   final _resume = <Task>{};
+  final _taskSettlements = <Task, Completer<void>>{};
+  final _pauseBeforePort = <Task>{};
+  final _stoppingParallelChildren = <String>{};
+  final _parallelChildResults = <String, Map<String, TaskStatusUpdate>>{};
   final _subTaskResumeData = <String, ResumeData>{};
   final _isolateSendPorts =
       <Task, SendPort?>{}; // isolate SendPort for running task
@@ -503,6 +508,7 @@ final class DesktopDownloader._internal() extends BaseDownloader {
       final task = _getNextTask();
       if (task != null) {
         _running.add(task);
+        final settlement = _taskSettlements[task] = Completer<void>();
         _executeTask(task)
             .catchError((Object e, StackTrace stackTrace) {
               // an unexpected error must not leave the task without a final
@@ -522,6 +528,9 @@ final class DesktopDownloader._internal() extends BaseDownloader {
             })
             .whenComplete(() {
               _remove(task);
+              _pauseBeforePort.remove(task);
+              _taskSettlements.remove(task);
+              settlement.complete();
               _advanceQueue();
             });
       } else {
@@ -535,7 +544,9 @@ final class DesktopDownloader._internal() extends BaseDownloader {
     final tasksThatHaveToWait = <Task>[];
     while (_queue.isNotEmpty) {
       final task = _queue.removeFirst();
-      if (_numActiveWithHostname(task.hostName) < maxConcurrentByHost &&
+      if (!_taskSettlements.containsKey(task) &&
+          !_stoppingParallelChildren.contains(task.taskId) &&
+          _numActiveWithHostname(task.hostName) < maxConcurrentByHost &&
           _numActiveWithGroup(task.group) < maxConcurrentByGroup) {
         _queue.addAll(tasksThatHaveToWait); // put back in queue
         return task;
@@ -594,6 +605,11 @@ final class DesktopDownloader._internal() extends BaseDownloader {
         _resume.remove(task) &&
         resumeData != null &&
         resumeData.data.isNotEmpty;
+    // Resolve the exact existing package temp location before spawning a
+    // desktop Range worker. No per-child platform messages or path changes.
+    final resolvedTemporaryDirectory = task is ParallelDownloadTask ||
+        task.group == BaseDownloader.chunkGroup
+        ? await Task.baseDirectoryPath(BaseDirectory.temporary) : null;
     // spawn an isolate to do the task
     final receivePort = ReceivePort();
     final errorPort = ReceivePort();
@@ -642,17 +658,20 @@ final class DesktopDownloader._internal() extends BaseDownloader {
         bypassTLSCertificateValidation,
         _mtlsConfigs,
         tempFilePath,
+        resolvedTemporaryDirectory,
       ));
       if (_isolateSendPorts.keys.contains(task)) {
         // if already registered with null value, cancel immediately
         sendPort.send('cancel');
       }
+      if (_pauseBeforePort.remove(task)) sendPort.send('pause');
       // store the isolate's sendPort so we can send it messages for
       // cancellation, and for managing parallel downloads
       _isolateSendPorts[task] = sendPort;
       // listen for messages sent back from the isolate, until 'done'
       // note that the task sent by the isolate may have changed. Therefore, we
       // use updatedTask instead of task from here on
+      var checkpointWriteFailed = false;
       while (await messagesFromIsolate.hasNext) {
         final message = await messagesFromIsolate.next;
         switch (message) {
@@ -670,10 +689,11 @@ final class DesktopDownloader._internal() extends BaseDownloader {
             final String? mimeType,
             final String? charSet,
           ):
+            final pausedWithoutCheckpoint = status == TaskStatus.paused && checkpointWriteFailed;
             final taskStatusUpdate = TaskStatusUpdate(
-              updatedTask,
-              status,
-              exception,
+              pausedWithoutCheckpoint ? updatedTask.copyWith(retries: 0) : updatedTask,
+              pausedWithoutCheckpoint ? TaskStatus.failed : status,
+              pausedWithoutCheckpoint ? TaskResumeException('Could not save paused checkpoint') : exception,
               responseBody,
               responseHeaders,
               responseCode,
@@ -684,10 +704,40 @@ final class DesktopDownloader._internal() extends BaseDownloader {
               if (status.isFinalState) {
                 _remove(updatedTask);
               }
-              processStatusUpdate(taskStatusUpdate);
+              if (taskStatusUpdate.status == TaskStatus.paused &&
+                  updatedTask.options?.subTaskOptions == null) {
+                await setPausedTask(updatedTask);
+              }
+              if (!checkpointWriteFailed &&
+                  taskStatusUpdate.status == TaskStatus.failed &&
+                  exception is TaskResumeException &&
+                  exception.description.startsWith(
+                    'Desktop range checkpoint: ',
+                  )) {
+                // The original immutable parent plan is also the cleanup
+                // authority if a resumed child rejects the new source.
+                if (task is ParallelDownloadTask &&
+                    isResume &&
+                    resumeData != null &&
+                    await getResumeData(task.taskId) == null) {
+                  await setResumeData(resumeData);
+                }
+                if (await getResumeData(task.taskId) != null) {
+                  await setPausedTask(updatedTask);
+                  processRetainedResumeFailure(taskStatusUpdate);
+                } else {
+                  processStatusUpdate(taskStatusUpdate);
+                }
+              } else {
+                processStatusUpdate(taskStatusUpdate);
+              }
             } else {
-              _parallelTaskSendPort(Chunk.getParentTaskId(updatedTask))
-                  ?.send(taskStatusUpdate);
+              final parentId = Chunk.getParentTaskId(updatedTask);
+              if (status.isFinalState || status == TaskStatus.paused) {
+                (_parallelChildResults[parentId] ??= {})[updatedTask.taskId] =
+                    taskStatusUpdate;
+              }
+              _parallelTaskSendPort(parentId)?.send(taskStatusUpdate);
             }
 
           case (
@@ -730,24 +780,25 @@ final class DesktopDownloader._internal() extends BaseDownloader {
               try {
                 await setResumeData(resumeData);
               } catch (e) {
+                checkpointWriteFailed = true;
                 _log.warning('Failed to store resume data: $e');
               }
             }
 
           // from [ParallelDownloadTask]
           case ('enqueueChild', final DownloadTask childTask):
+            _parallelChildResults[task.taskId]?.remove(childTask.taskId);
             await FileDownloader().enqueue(childTask);
 
           // from [ParallelDownloadTask]
           case ('resumeChild', final Chunk chunk):
             final childTask = chunk.task;
-            final resumed =
-                (await getResumeData(childTask.taskId) != null &&
-                    await FileDownloader().resume(childTask)) ||
-                await FileDownloader().enqueue(childTask);
-            if (!resumed) {
-              await FileDownloader().cancelTaskWithId(task.taskId);
-            }
+            await _resumeParallelChild(task.taskId, childTask, allowFresh: chunk.progress == 0,
+                parentPort: sendPort);
+
+          case ('retryChild', final DownloadTask childTask):
+            await _resumeParallelChild(task.taskId, childTask, allowFresh: true,
+                parentPort: sendPort);
 
           // from [ParallelDownloadTask]
           case ('cancelTasksWithId', final List<String> taskIds):
@@ -755,8 +806,17 @@ final class DesktopDownloader._internal() extends BaseDownloader {
 
           // from [ParallelDownloadTask]
           case ('pauseTasks', final List<DownloadTask> tasks):
-            for (final chunkTask in tasks) {
-              await FileDownloader().pause(chunkTask);
+            // Prevent releasing a settled child from starting another child
+            // on the same paused parent while all pause controls are issued.
+            _stoppingParallelChildren.addAll(tasks.map((task) => task.taskId));
+            try {
+              final results = await Future.wait(
+                tasks.map((child) => _settlePausedChild(task.taskId, child)),
+              );
+              sendPort.send(('parallelPauseReady', results));
+            } finally {
+              _stoppingParallelChildren.removeAll(tasks.map((task) => task.taskId));
+              _advanceQueue();
             }
 
           case ('log', final String logMessage):
@@ -773,7 +833,56 @@ final class DesktopDownloader._internal() extends BaseDownloader {
       receivePort.close();
       errorPort.close();
       _isolateSendPorts.remove(task);
+      if (task is ParallelDownloadTask) _parallelChildResults.remove(task.taskId);
     }
+  }
+
+  Future<void> _resumeParallelChild(String parentId, DownloadTask child, {
+    required bool allowFresh,
+    required SendPort parentPort,
+  }) async {
+    _parallelChildResults[parentId]?.remove(child.taskId);
+    final checkpoint = await getResumeData(child.taskId);
+    final resumed = checkpoint != null
+        ? await FileDownloader().resume(child)
+        : allowFresh && await FileDownloader().enqueue(child);
+    if (!resumed) {
+      parentPort.send(TaskStatusUpdate(
+        child, TaskStatus.failed, TaskResumeException('Exact saved range could not be resumed'),
+      ));
+    }
+  }
+
+  // The worker's own pause data must have been stored and its writer closed
+  // before contributing to the parent checkpoint. A genuine completed status
+  // wins a race with the control, even if it overtakes the pause message.
+  Future<(String, TaskStatus, int, TaskStatusUpdate?)> _settlePausedChild(
+    String parentId,
+    DownloadTask child,
+  ) async {
+    final settlement = _taskSettlements[child]?.future;
+    await pause(child);
+    await settlement;
+    final outcome = _parallelChildResults[parentId]?[child.taskId];
+    if (outcome?.status == TaskStatus.complete) {
+      return (child.taskId, TaskStatus.complete, 0, outcome);
+    }
+    final checkpoint = await getResumeData(child.taskId);
+    if (checkpoint != null && checkpoint.task.taskId == child.taskId &&
+        checkpoint.task.url == child.url && checkpoint.task.metaData == child.metaData &&
+        const MapEquality<String, String>().equals(checkpoint.task.headers, child.headers)) {
+      final bytes = checkpoint.requiredStartByte;
+      if (checkpoint.data.isEmpty && bytes == 0) {
+        return (child.taskId, TaskStatus.paused, 0, null);
+      }
+      final file = File(checkpoint.tempFilepath);
+      if (bytes >= 0 &&
+          await FileSystemEntity.type(file.path, followLinks: false) == FileSystemEntityType.file &&
+          await file.length() == bytes) {
+        return (child.taskId, TaskStatus.paused, bytes, null);
+      }
+    }
+    return (child.taskId, TaskStatus.failed, 0, outcome);
   }
 
   // intercept the status and progress updates for tasks that are 'chunks', i.e.
@@ -1098,12 +1207,18 @@ final class DesktopDownloader._internal() extends BaseDownloader {
       return true;
     }
     if (task is DownloadTask && task.allowPause && task.post == null) {
+      if (_taskSettlements.containsKey(task)) {
+        _pauseBeforePort.add(task);
+        return true;
+      }
       final queued = _queue.unorderedElements
           .where((e) => e.taskId == task.taskId)
           .firstOrNull;
       if (queued != null && _queue.remove(queued)) {
         _resume.remove(queued);
-        await setResumeData(ResumeData(queued, ''));
+        if (await getResumeData(queued.taskId) == null) {
+          await setResumeData(ResumeData(queued, ''));
+        }
         processStatusUpdate(TaskStatusUpdate(queued, TaskStatus.paused));
         return true;
       }
@@ -1680,6 +1795,281 @@ final class DesktopDownloader._internal() extends BaseDownloader {
     );
   }
 
+  /// Check exact physical ownership without scanning stored or archived
+  /// task records. Used only for already-paused/failed checkpoint presentation.
+  Future<bool> waitForSettledCheckpointOwner(DownloadTask parent,
+      {Duration timeout = const Duration(seconds: 3)}) async {
+    bool belongs(Task candidate) {
+      if (candidate.taskId == parent.taskId) return true;
+      if (parent is! ParallelDownloadTask || candidate.group != BaseDownloader.chunkGroup) return false;
+      try { return Chunk.getParentTaskId(candidate) == parent.taskId; }
+      catch (_) { return false; }
+    }
+    final settlements = _taskSettlements.entries
+        .where((entry) => belongs(entry.key))
+        .map((entry) => entry.value.future).toList();
+    await Future.wait(settlements).timeout(timeout);
+    return !_taskSettlements.keys.any(belongs) &&
+        !_running.any(belongs) &&
+        !_queue.unorderedElements.any(belongs) &&
+        !_scheduledTasks.values.any((entry) => belongs(entry.$1)) &&
+        !tasksWaitingToRetry.any(belongs);
+  }
+
+  /// Explicit cleanup of a stopped Desktop package owner. Discover only
+  /// package-authenticated child paths, including orphaned child receipts
+  /// when a previous version discarded the aggregate checkpoint.
+  Future<void> deleteSettledDownloadCheckpoints(DownloadTask parent) async {
+    bool belongsToParent(Task candidate) {
+      if (candidate.taskId == parent.taskId) return true;
+      if (parent is! ParallelDownloadTask ||
+          candidate.group != BaseDownloader.chunkGroup)
+        return false;
+      try {
+        return Chunk.getParentTaskId(candidate) == parent.taskId;
+      } catch (_) {
+        return false;
+      }
+    }
+
+    // A prior failed parent callback can precede sibling worker termination.
+    // Wait the real execution settlements, not a terminal display snapshot.
+    final owners = _taskSettlements.entries
+        .where((entry) => belongsToParent(entry.key))
+        .map((entry) => entry.value.future)
+        .toList();
+    await Future.wait(owners).timeout(const Duration(seconds: 10));
+    if (_taskSettlements.keys.any(belongsToParent) ||
+        _running.any(belongsToParent) ||
+        _queue.unorderedElements.any(belongsToParent) ||
+        _scheduledTasks.values.any((entry) => belongsToParent(entry.$1)) ||
+        tasksWaitingToRetry.any(belongsToParent)) {
+      throw StateError('A download checkpoint still has a possible writer');
+    }
+
+    // ignore: invalid_use_of_visible_for_testing_member
+    final storage = database.storage;
+    final all = await storage.retrieveAllResumeData();
+    final owned = all
+        .where((receipt) => belongsToParent(receipt.task))
+        .toList();
+    if (owned.isEmpty) return; // no physical checkpoint to retire
+    final files = <String, (File, int)>{};
+    final childIds = <String>{};
+    final slots = <(int, int)>{};
+    bool requestMatches(Task a, Task b) =>
+        a.runtimeType == b.runtimeType &&
+        a.taskId == b.taskId &&
+        a.url == b.url &&
+        a.group == b.group &&
+        a.metaData == b.metaData &&
+        a.httpRequestMethod == b.httpRequestMethod &&
+        a.post == b.post &&
+        a.baseDirectory == b.baseDirectory &&
+        a.directory == b.directory &&
+        a.filename == b.filename &&
+        const MapEquality<String, String>().equals(a.headers, b.headers) &&
+        (!(a is ParallelDownloadTask && b is ParallelDownloadTask) ||
+            (a.chunks == b.chunks &&
+                const ListEquality<String>().equals(a.urls, b.urls)));
+    final tempRoot = await Task.baseDirectoryPath(BaseDirectory.temporary);
+    final allowedDirectoryPaths = <String>{
+      tempRoot,
+      if (tempFilePath != null) tempFilePath!,
+    };
+    if (Platform.isLinux) {
+      try {
+        allowedDirectoryPaths.add(
+          path.join((await getApplicationSupportDirectory()).path, 'tmp'),
+        );
+      } on Exception {
+        /* A missing default cannot authorize a deletion. */
+      }
+    }
+
+    Future<String> canonicalDirectory(String directory) async {
+      return path.normalize(await Directory(directory).resolveSymbolicLinks());
+    }
+
+    final canonicalTemp = await canonicalDirectory(tempRoot);
+    final allowedDirectories = <String>{canonicalTemp};
+    for (final directory in allowedDirectoryPaths) {
+      if (await Directory(directory).exists()) {
+        allowedDirectories.add(await canonicalDirectory(directory));
+      }
+    }
+    final children = <String, DownloadTask>{};
+    void registerChild(Task raw) {
+      if (parent is! ParallelDownloadTask ||
+          raw is! DownloadTask ||
+          raw.group != BaseDownloader.chunkGroup ||
+          raw.baseDirectory != BaseDirectory.temporary ||
+          raw.directory.isNotEmpty ||
+          !parent.urls.contains(raw.url) ||
+          !RegExp(r'^chunk_[a-f0-9]{32}$').hasMatch(raw.filename)) {
+        throw StateError('Unverified retained range identity');
+      }
+      final metadata = jsonDecode(raw.metaData);
+      final range = parseRange(
+        raw.headers.entries
+                .firstWhereOrNull((kv) => kv.key.toLowerCase() == 'range')
+                ?.value ??
+            '',
+      );
+      if (metadata is! Map) throw StateError('Unverified retained range metadata');
+      final Object? from = metadata['from'];
+      final Object? to = metadata['to'];
+      if (metadata['parentTaskId'] != parent.taskId ||
+          from is! int || to is! int || from < 0 || to < from ||
+          range.$1 != from || range.$2 != to) {
+        throw StateError('Unverified retained range extent');
+      }
+      final previous = children[raw.taskId];
+      if (previous != null) {
+        if (!requestMatches(previous, raw))
+          throw StateError('Conflicting retained range requests');
+        return;
+      }
+      final end = range.$2!;
+      if (slots.any(
+        (existing) => range.$1 <= existing.$2 && end >= existing.$1,
+      )) {
+        throw StateError('Overlapping retained range requests');
+      }
+      slots.add((range.$1, end));
+      children[raw.taskId] = raw;
+      childIds.add(raw.taskId);
+    }
+
+    Future<void> addFile(File file, int length, Set<String> allowed) async {
+      if (!path.isAbsolute(file.path))
+        throw StateError('Unverified retained file path');
+      final kind = await FileSystemEntity.type(file.path, followLinks: false);
+      if (kind == FileSystemEntityType.notFound)
+        return; // interrupted prior delete
+      if (kind != FileSystemEntityType.file || await file.length() != length) {
+        throw StateError('Retained file ownership could not be confirmed');
+      }
+      final directory = await canonicalDirectory(file.parent.path);
+      if (!allowed.any((root) => path.equals(root,directory)))
+        throw StateError('Retained file is outside the package directory');
+      final canonical = path.normalize(
+        path.join(directory, path.basename(file.path)),
+      );
+      if (files.keys.any((key) => path.equals(key,canonical)))
+        throw StateError('Ambiguous retained file ownership');
+      files[canonical] = (file, length);
+    }
+
+    final parentRows = owned
+        .where((receipt) => receipt.taskId == parent.taskId)
+        .toList();
+    if (parentRows.length > 1) throw StateError('Ambiguous parent checkpoint');
+    if (parentRows.isNotEmpty &&
+        !requestMatches(parentRows.single.task, parent)) {
+      throw StateError('Unverified retained parent request');
+    }
+
+    if (parent is ParallelDownloadTask &&
+        parentRows.isNotEmpty &&
+        parentRows.single.data.isNotEmpty) {
+      final Object? rawLayout =
+          jsonDecode(parentRows.single.data, reviver: Chunk.listReviver);
+      if (rawLayout is! List || rawLayout.any((entry) => entry is! Chunk)) {
+        throw StateError('Unverified retained parent layout');
+      }
+      for (final chunk in rawLayout.cast<Chunk>()) {
+        registerChild(chunk.task);
+      }
+    }
+    for (final receipt in owned) {
+      if (receipt.taskId != parent.taskId) registerChild(receipt.task);
+    }
+
+    // Exact numbered chunk destinations remain attributable even if their
+    // individual resume row was consumed when the part settled.
+    for (final child in children.values) {
+      final metadata = jsonDecode(child.metaData) as Map;
+      await addFile(
+        File(await child.filePath()),
+        (metadata['to'] as int) - (metadata['from'] as int) + 1,
+        {canonicalTemp},
+      );
+    }
+    for (final receipt in owned) {
+      if (receipt.taskId == parent.taskId && parent is ParallelDownloadTask)
+        continue;
+      if (receipt.data.isEmpty && receipt.requiredStartByte == 0) continue;
+      if (receipt.data.isEmpty || receipt.requiredStartByte < 0) {
+        throw StateError('Invalid retained file receipt');
+      }
+      final file = File(receipt.tempFilepath);
+      final destination = receipt.task as DownloadTask;
+      if (receipt.taskId != parent.taskId) {
+        final childRange = parseRange(destination.headers.entries
+            .firstWhereOrNull((kv) => kv.key.toLowerCase()=='range')?.value ?? '');
+        if (childRange.$2 == null || receipt.requiredStartByte > childRange.$2! - childRange.$1 + 1) {
+          throw StateError('Retained byte count exceeds its exact range');
+        }
+      }
+      final destinationDirectory = path.dirname(await destination.filePath());
+      final fallbackName = path.basename(file.path).startsWith('.');
+      final name = path.basename(file.path);
+      if (!RegExp(r'^\.?com\.bbflight\.background_downloader\.[a-f0-9]{32}$')
+          .hasMatch(name)) {
+        throw StateError('Unknown retained package temporary filename');
+      }
+      final permitted = {...allowedDirectories};
+      if (fallbackName && await Directory(destinationDirectory).exists()) {
+        permitted.add(await canonicalDirectory(destinationDirectory));
+      }
+      await addFile(file, receipt.requiredStartByte, permitted);
+    }
+
+    // An independent receipt must never alias a candidate, including via
+    // directory symlinks or different normalization of the same path.
+    for (final other in all) {
+      if (belongsToParent(other.task) ||
+          other.task is! DownloadTask ||
+          other.task is ParallelDownloadTask ||
+          !path.isAbsolute(other.data))
+        continue;
+      final otherFile = File(other.data);
+      if (!await otherFile.parent.exists()) continue;
+      final alias = path.join(
+        await canonicalDirectory(otherFile.parent.path),
+        path.basename(otherFile.path),
+      );
+      if (files.keys.any((key) => path.equals(key,alias))) {
+        throw StateError('Retained temporary file has another owner');
+      }
+    }
+    // All candidates must validate before the first unlink.
+    if (_taskSettlements.keys.any(belongsToParent) ||
+        _running.any(belongsToParent) ||
+        _queue.unorderedElements.any(belongsToParent) ||
+        _scheduledTasks.values.any((entry) => belongsToParent(entry.$1)) ||
+        tasksWaitingToRetry.any(belongsToParent)) {
+      throw StateError('A retained range acquired another writer');
+    }
+    for (final entry in files.entries) {
+      final canonical = entry.key;
+      final (file, length) = entry.value;
+      final target = File(canonical);
+      if (!path.equals(await canonicalDirectory(file.parent.path),
+              path.dirname(canonical)) ||
+          await FileSystemEntity.type(canonical, followLinks: false) !=
+              FileSystemEntityType.file ||
+          await target.length() != length)
+        throw StateError('Retained file changed before cleanup');
+      await target.delete();
+    }
+    for (final id in {...childIds, parent.taskId}) {
+      await removeResumeData(id);
+      await removePausedTask(id);
+    }
+  }
+
   @override
   void destroy() {
     super.destroy();
@@ -1687,6 +2077,10 @@ final class DesktopDownloader._internal() extends BaseDownloader {
     _queue.clear();
     _running.clear();
     _isolateSendPorts.clear();
+    _taskSettlements.clear();
+    _pauseBeforePort.clear();
+    _stoppingParallelChildren.clear();
+    _parallelChildResults.clear();
     _subTaskResumeData.clear();
   }
 
@@ -1802,7 +2196,10 @@ final class _RedirectClient(
         : const <int>[];
 
     while (true) {
-      final hopRequest = http.Request(currentMethod, currentUri)
+      final hopRequest = (request is http.Abortable
+            ? http.AbortableRequest(currentMethod, currentUri,
+                abortTrigger: (request as http.Abortable).abortTrigger)
+            : http.Request(currentMethod, currentUri))
         ..followRedirects = false
         ..persistentConnection = request.persistentConnection;
       if (currentBodyBytes.isNotEmpty) {

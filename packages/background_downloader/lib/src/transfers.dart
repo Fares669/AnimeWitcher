@@ -348,6 +348,20 @@ class Transfers(
     return null;
   }
 
+  /// Resume the exact existing transfer without re-enqueuing on refusal.
+  ///
+  /// A terminal transfer rehydrated from storage normally has no group
+  /// callbacks. Register its observer before native submission so fast
+  /// completion and every status update reach this same Transfer instance.
+  Future<bool> resumeExact(Transfer transfer) async {
+    final task = transfer.task;
+    if (!identical(_transfers[transfer.taskId], transfer) ||
+        task is! DownloadTask || !task.allowPause) return false;
+    _ensureDatabaseSubscription();
+    _ensureTransferGroupRegistered(downloader.withNamespacedGroup(task).group);
+    return downloader.resume(task);
+  }
+
   /// Returns the [Transfer] for [taskId], or null if not found.
   Transfer? forId(String taskId) => _transfers[taskId];
 
@@ -475,6 +489,9 @@ class Transfers(
     final cleanTask = downloader.withoutNamespacedGroup(record.task);
     var transfer = _transfers[cleanTask.taskId];
     if (transfer != null) {
+      if (transfer.task.group == cleanTask.group) {
+        transfer.seedExpectedFileSize(record.expectedFileSize);
+      }
       return transfer;
     }
     final normalizedProgress =
@@ -487,7 +504,7 @@ class Transfers(
       record.status,
       normalizedProgress,
       record.exception,
-    );
+    )..seedExpectedFileSize(record.expectedFileSize);
     _transfers[cleanTask.taskId] = transfer;
     _notifyTransfersChanged();
     if (record.status.isNotFinalState) {

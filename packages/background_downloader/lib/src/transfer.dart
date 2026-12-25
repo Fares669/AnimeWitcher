@@ -117,6 +117,15 @@ class Transfer(
   /// Current normalized progress (`0.0` to `1.0`, or `null`).
   double? get progress => progressNotifier.value;
 
+  int? _expectedFileSize;
+  /// Latest positive wire size, also available before the first callback on
+  /// cold reattachment to the exact persisted transfer.
+  int? get expectedFileSize => _expectedFileSize;
+
+  void seedExpectedFileSize(int bytes) {
+    if (bytes > 0) _expectedFileSize ??= bytes;
+  }
+
   /// Current network speed in MB/s.
   double get networkSpeed => networkSpeedNotifier.value;
 
@@ -308,6 +317,7 @@ class Transfer(
     if (_isDisposed) return;
     _task = update.task;
     _lastProgressTime = DateTime.now();
+    if (update.expectedFileSize > 0) _expectedFileSize = update.expectedFileSize;
     if (update.progress >= 0.0 && update.progress <= 1.0) {
       progressNotifier.value = update.progress;
     }

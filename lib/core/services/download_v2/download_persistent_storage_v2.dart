@@ -38,8 +38,10 @@ final class DownloadPersistentStorageV2 implements PersistentStorage {
   DownloadPersistentStorageV2({
     DownloadPersistenceWorker? worker,
     PersistentStorage? nativeCheckpoints,
+    bool? androidCheckpoints,
   }) : _worker = worker == null ? null : Future.value(worker),
-       _nativeCheckpoints = nativeCheckpoints;
+       _nativeCheckpoints = nativeCheckpoints,
+       _androidCheckpoints = androidCheckpoints ?? Platform.isAndroid;
 
   // Keep the worker for task records on all platforms. 9.8.1's default
   // NativePersistentStorage initialization migrates legacy non-final task
@@ -47,6 +49,7 @@ final class DownloadPersistentStorageV2 implements PersistentStorage {
   // Resume/paused methods on NativePersistentStorage query the native store
   // directly without invoking its task-record migration.
   final PersistentStorage? _nativeCheckpoints;
+  final bool _androidCheckpoints;
 
   bool get usesNativeCheckpoints => _nativeCheckpoints != null;
 
@@ -443,7 +446,12 @@ final class DownloadPersistentStorageV2 implements PersistentStorage {
     if (usesNativeCheckpoints) {
       var count = 0;
       for (final id in taskIds) {
-        if (await hasResumeData(id)) count++;
+        final resume = await retrieveResumeData(id);
+        if (resume == null) continue;
+        if (resume.data.isNotEmpty ||
+            (_androidCheckpoints && _isAndroidZeroByteChunkCheckpoint(resume))) {
+          count++;
+        }
       }
       return count;
     }
@@ -462,6 +470,36 @@ final class DownloadPersistentStorageV2 implements PersistentStorage {
           await _run('local.countResumeData', [resumeDataPath, ids]) as int;
     }
     return count;
+  }
+
+  /// A zero-byte native chunk marker does not prove partial byte ownership.
+  /// Its only use is parallel readiness; the Android runner independently
+  /// verifies that exact row is settled before enqueueing it.
+  static bool _isAndroidZeroByteChunkCheckpoint(ResumeData resume) {
+    final task = resume.task;
+    if (task is! DownloadTask ||
+        task is ParallelDownloadTask ||
+        task.group != 'chunk' ||
+        resume.requiredStartByte != 0 ||
+        resume.eTag != null) {
+      return false;
+    }
+    try {
+      final metadata = jsonDecode(task.metaData);
+      if (metadata is! Map<String, dynamic>) return false;
+      final parent = metadata['parentTaskId'];
+      final from = metadata['from'];
+      final to = metadata['to'];
+      return parent is String &&
+          parent.startsWith('aw_v2_') &&
+          from is int &&
+          to is int &&
+          from >= 0 &&
+          to >= from &&
+          task.headers['Range'] == 'bytes=$from-$to';
+    } on FormatException {
+      return false;
+    }
   }
 
   @override

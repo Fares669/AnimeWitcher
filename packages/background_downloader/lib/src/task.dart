@@ -596,6 +596,13 @@ sealed class Task extends Request implements Comparable {
     }
   }
 
+  /// Reuse the desktop host's resolved temporary directory in a worker
+  /// isolate. This seeds only the same cache entry that path_provider fills.
+  @internal
+  static void primeDesktopTemporaryDirectory(String directory) {
+    _baseDirectoryPathCache[(BaseDirectory.temporary, false)] = directory;
+  }
+
   /// Returns the path to the directory represented by [baseDirectory]
   ///
   /// On Windows, if [baseDirectory] is .root, returns the empty string

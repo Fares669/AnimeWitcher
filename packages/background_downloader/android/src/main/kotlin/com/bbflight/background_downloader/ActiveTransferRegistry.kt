@@ -107,6 +107,11 @@ internal object ActiveTransferRegistry {
         }
     }
 
+    fun interruptPausedRun(taskId: String, generation: Long) {
+        val entry = entries[RunKey(taskId, generation)] ?: return
+        if (entry.pauseRequested) runCatching { entry.cancelHook?.invoke() }
+    }
+
     fun isActive(taskId: String): Boolean = entries.values.any { it.taskId == taskId }
 
     fun isUidtActive(taskId: String): Boolean = entries.values.any { it.taskId == taskId && it.isUidt }

@@ -118,6 +118,24 @@ def main():
             if result.returncode != code:
                 raise AssertionError(f"pending {mode}: expected {code}, got {result.returncode}")
 
+        snapshots = scratch / "large-snapshot-checks"
+        subprocess.run(["swiftc", "-parse-as-library", "-D", "AW_NATIVE_APFS_TESTING",
+                        str(ROOT / "ios/Runner/DownloadNativeAssemblyIO.swift"),
+                        str(ROOT / "ios/Runner/DownloadNativeAssemblyCoordinator.swift"),
+                        str(ROOT / "test/native/download_large_snapshot_assembly_test.swift"), "-o", str(snapshots)],
+                       check=True, timeout=120)
+        for mode, folder, code in (
+            *((m, m, 0) for m in ("normal", "ctime", "source-tamper", "clone-tamper",
+                                  "stage-tamper", "missing-proof", "unsupported", "cancel",
+                                  "preexisting-target", "replacement", "substitute", "foreign-stage",
+                                  "ctime-during-block", "budget-expiry")),
+            ("before-death", "restart", 86), ("after-death", "restart", 0)):
+            path = scratch / ("snapshot-" + folder)
+            path.mkdir(exist_ok=True)
+            result = subprocess.run([str(snapshots), mode, str(path)], timeout=60)
+            if result.returncode != code:
+                raise AssertionError(f"snapshot {mode}: expected {code}, got {result.returncode}")
+
         for mode, directory in (("staggered-v2-before-claim", "staggered-v2-before-claim"), ("parallel-plans", "parallel-plans"), ("capacity", "capacity"), ("tail", "resume"), ("finish", "resume"), ("attempt", "attempt"), ("conflict", "conflict"), ("tamper", "tamper"), ("interleaved-damage", "interleaved-damage")):
             path = scratch / directory
             path.mkdir(exist_ok=True)

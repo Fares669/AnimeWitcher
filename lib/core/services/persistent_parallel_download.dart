@@ -4,7 +4,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
-import 'dart:math' show Random;
+import 'dart:math' show Random, max;
 
 import 'package:background_downloader/background_downloader.dart';
 import 'package:path/path.dart' as p;
@@ -60,6 +60,17 @@ class NativeAssemblyRangeConflict implements Exception {
   const NativeAssemblyRangeConflict();
 }
 
+/// A versioned native reply for a still-owned historical snapshot. This is
+/// diagnostic work progress only, not downloaded/settled bytes or permission
+/// to hand off the stage.
+class NativeAssemblySnapshotPending implements Exception {
+  const NativeAssemblySnapshotPending(this.stagedBytes, this.hashedBytes);
+  final int stagedBytes, hashedBytes;
+}
+final class _SnapshotControlPending implements Exception {
+  const _SnapshotControlPending();
+}
+
 // A missed callback/deadline is not positive evidence of conflicting bytes.
 final class _IncrementalDeadline {
   const _IncrementalDeadline(this.digest, this.crossedBackground);
@@ -107,7 +118,11 @@ class ParallelAssemblyFailure {
 // V8 adds a random, episode-owned settled backing store and per-slot digests.
 // V9 prevents older coordinators from writing an actively native-owned store
 // or ignoring the digest of a not-yet-packed fallback extent.
-const int kParallelManifestSchemaVersion = 9;
+// V10 is reserved for authenticated wide-snapshot ownership or its sealed
+// origin-proof handoff. V9 readers must leave these slots in place, not
+// publish a same-length numbered file while ignoring the stronger proof.
+const int kParallelManifestSchemaVersion = 10;
+const int _nativeManifestSchema = 9;
 const int _settledManifestSchema = 8;
 
 bool _compatibleAssemblyHeader(Map<String, dynamic> snapshot, int schema) {
@@ -116,12 +131,22 @@ bool _compatibleAssemblyHeader(Map<String, dynamic> snapshot, int schema) {
   bool valid(Object? token) => token is String && token.length == 32 &&
       _settledDiscoveryStoreId.hasMatch(token);
   if (cleanup != null && !valid(cleanup)) return false;
-  if (snapshot['nativeIncrementalAssembly'] == true) {
-    return schema == 9 && valid(id) && cleanup == null &&
+  final active = snapshot['nativeIncrementalAssembly'] == true;
+  final wide = snapshot['nativeLargeSnapshotAssembly'] == true;
+  final sealedWide = snapshot['requireWideOriginProof'] == true;
+  if (wide && (!active || sealedWide) ||
+      sealedWide && (active || !valid(cleanup) || id != null)) {
+    return false;
+  }
+  if (schema == kParallelManifestSchemaVersion && !(wide || sealedWide)) {
+    return false;
+  }
+  if (active) {
+    return schema >= _nativeManifestSchema && valid(id) && cleanup == null &&
         (snapshot['settledStoreId'] == null || snapshot['settledStoreId'] == id) &&
         snapshot['readyToPublish'] == null;
   }
-  return schema != 9 || (valid(cleanup) && id == null);
+  return schema < _nativeManifestSchema || (valid(cleanup) && id == null);
 }
 
 // For wider manifests, encode directly into UTF-8 chunks instead of creating
@@ -685,6 +710,7 @@ class PersistentParallelDownload {
     this.failureMetadataResolver,
     this.onSourceRefreshNeeded,
     this.verifyPartSource,
+    this.verifyPartSourceDigest,
     this.cancelPartSourceVerification,
     this.shouldDrainPartOnPause,
     this.onPausedDrainSettled,
@@ -746,6 +772,9 @@ class PersistentParallelDownload {
     int resourceSize,
   )?
   verifyPartSource;
+  final Future<({bool matches, String? validator})> Function(
+    DownloadTask task, File file, int bytes, int totalBytes, void Function(String) onDigest,
+  )? verifyPartSourceDigest;
   final void Function(String childTaskId)? cancelPartSourceVerification;
 
   /// Whether this launched child must avoid transport pause and finish its
@@ -1718,6 +1747,7 @@ class PersistentParallelDownload {
                     downloadIfRangeValidator({'etag': savedValidator}) != null,
               )
               ..checkpointSequence = checkpointSequence
+              ..requireWideOriginProof = json['requireWideOriginProof'] == true
               ..sourceRefreshPending = json['sourceRefreshPending'] == true
               ..fullBodyCancellationPending =
                   json['fullBodyCancellationPending'] == true;
@@ -1740,6 +1770,18 @@ class PersistentParallelDownload {
           }
         }
         if (parts.any((part) => part.settledDigest != null) && storeId == null) continue;
+        if (session.requireWideOriginProof && parts.any((p) => session.needsWideOriginProof(p) &&
+            p.complete && p.settledDigest == null && p.nativeFallbackDigest == null)) {
+          // A torn proof manifest may not turn a length-only file into a
+          // completed verified range. Keep all inputs; retry independent proof.
+          for (final p in parts.where(session.needsWideOriginProof)) {
+            if (p.complete && p.settledDigest == null && p.nativeFallbackDigest == null) {
+              p.complete = false;
+              p.progress = p.credibleProgress = 0;
+              session.setDurableBytes(p, 0);
+            }
+          }
+        }
         final rawReady = json['readyToPublish'];
         if (rawReady != null) {
           session.readyToPublish = await _readReadyPromotion(
@@ -1756,10 +1798,12 @@ class PersistentParallelDownload {
         // marker + full-file digest take precedence over individual source slots.
         if (session.readyToPublish == null &&
             !await _reconcileSettledParts(session)) return false;
-        _applyPinnedValidatorToPendingParts(session);
         _register(session);
         try {
+          // Restore actual writer ownership before adjusting unsubmitted plans.
+          // Changing a live request header breaks the native pause identity.
           await _restoreNativeOwnership(session);
+          _applyPinnedValidatorToPendingParts(session);
         } on Exception {
           // A valid sealed checkpoint remains recoverable if the iOS owner
           // inventory is momentarily unavailable. Restore the descriptor, not
@@ -3222,6 +3266,7 @@ class PersistentParallelDownload {
         _verificationConnections[pending] = session;
         final watch = Stopwatch()..start();
         FileStat? before;
+        String? trustedRemoteDigest;
         Object? failure;
         const rejected = (matches: false, validator: null);
         final verification = Future.sync(() async {
@@ -3242,6 +3287,14 @@ class PersistentParallelDownload {
             });
             // A sibling may have pinned identity while this range backed off.
             // Reuse the latest qualified If-Range header on the retry.
+            if (session.needsWideOriginProof(part)) {
+              final verifyAndDigest = verifyPartSourceDigest;
+              if (verifyAndDigest == null) {
+                throw const DownloadSourceVerificationException(reason: DownloadSourceVerificationFailure.invalidResponse);
+              }
+              return await verifyAndDigest(part.task, file, part.size, session.size,
+                  (digest) => trustedRemoteDigest = digest);
+            }
             return await verifier(part.task, file, part.size, session.size);
           } catch (error) {
             failure = error;
@@ -3360,6 +3413,9 @@ class PersistentParallelDownload {
               after.changed == before?.changed;
           final valid =
               evidence.matches &&
+              (!session.needsWideOriginProof(part) ||
+                  (trustedRemoteDigest != null && _settledDiscoveryDigest.hasMatch(trustedRemoteDigest!) &&
+                   evidence.validator != null && downloadIfRangeValidator({'etag': evidence.validator!}) != null)) &&
               fileUnchanged &&
               (pinned == null || evidence.validator == pinned);
           _recordDiagnostic('parallel.sourceVerificationSettled', {
@@ -3396,6 +3452,7 @@ class PersistentParallelDownload {
             settleNativeOwner: owners.contains(task.taskId),
             verifiedSource: true,
             verifiedFileState: before,
+            verifiedRemoteDigest: trustedRemoteDigest,
             canCommit: current,
           )) {
             await _afterAdoptedPart(session);
@@ -3460,6 +3517,7 @@ class PersistentParallelDownload {
     required bool settleNativeOwner,
     bool verifiedSource = false,
     FileStat? verifiedFileState,
+    String? verifiedRemoteDigest,
     bool Function()? canCommit,
   }) async {
     if (session.deleted) return false;
@@ -3504,6 +3562,13 @@ class PersistentParallelDownload {
     }
 
     if (canCommit != null && !canCommit()) return false;
+    if (session.needsWideOriginProof(part) && part.settledDigest == null && !part.complete) {
+      // Only the exact generation's successful remote probe can cross this
+      // boundary. Later assembly validates the stage against this same digest.
+      if (!verifiedSource || verifiedRemoteDigest == null ||
+          !_settledDiscoveryDigest.hasMatch(verifiedRemoteDigest)) return false;
+      part.nativeFallbackDigest = verifiedRemoteDigest;
+    }
     if (session.nativeIncremental && verifiedFileState != null) {
       part.incrementalSourceStamp = verifiedFileState;
     }
@@ -5433,14 +5498,16 @@ class PersistentParallelDownload {
     await session.manifest.parent.create(recursive: true);
     session.checkpointSequence++;
     final checkpoint = {
-      'schemaVersion': session.nativeIncremental ||
-          (session.incrementalCleanupId != null &&
-           session.parts.any((p) => p.nativeFallbackDigest != null && p.settledDigest == null))
-          ? kParallelManifestSchemaVersion : session.settledStoreId != null ? _settledManifestSchema : 7,
+      'schemaVersion': session.nativeLargeSnapshotAssembly || session.requireWideOriginProof
+          ? kParallelManifestSchemaVersion
+          : session.nativeIncremental || (session.incrementalCleanupId != null &&
+              session.parts.any((p) => p.nativeFallbackDigest != null && p.settledDigest == null))
+              ? _nativeManifestSchema : session.settledStoreId != null ? _settledManifestSchema : 7,
       if (session.settledStoreId != null) 'settledStoreId': session.settledStoreId,
       if (session.nativeAssemblyId != null) 'nativeAssemblyId': session.nativeAssemblyId,
       if (session.nativeIncremental) 'nativeIncrementalAssembly': true,
       if (session.nativeLargeSnapshotAssembly) 'nativeLargeSnapshotAssembly': true,
+      if (session.requireWideOriginProof) 'requireWideOriginProof': true,
       if (session.incrementalCleanupId != null) 'incrementalCleanupId': session.incrementalCleanupId,
       'parentTaskId': session.task.taskId,
       'parentTask': session.task.toJson(),
@@ -5687,7 +5754,10 @@ class PersistentParallelDownload {
     if (!session.resourceValidatorQualified) return;
     final validator = session.resourceValidator;
     for (final part in session.parts) {
-      if (part.complete) continue;
+      // Only change an unclaimed future request. Existing native writers and
+      // authentic paused prefixes must retain their exact original headers.
+      if (part.complete || part.launched || part.nativePauseSource != null ||
+          _activeConnectionIds.contains(part.task.taskId) || _hasActiveNativeClaimOffer(part)) continue;
       final headers = Map<String, String>.from(part.task.headers)
         ..removeWhere((key, _) => key.toLowerCase() == 'if-range');
       if (validator != null && validator.isNotEmpty) {
@@ -5738,7 +5808,12 @@ class PersistentParallelDownload {
     _DownloadPart part,
     TaskStatusUpdate update,
   ) async {
-    if (update.responseStatusCode == null && update.responseHeaders == null) {
+    final pinned = session.resourceValidator;
+    final observedValidator = downloadIfRangeValidator(update.responseHeaders);
+    final requestedPin = part.task.headers.entries.where((h) => h.key.toLowerCase() == 'if-range');
+    final initiallyUnpinned = pinned != null && !requestedPin.any((h) => h.value == pinned);
+    if ((update.responseStatusCode == null && update.responseHeaders == null) ||
+        session.needsWideOriginProof(part) || (initiallyUnpinned && observedValidator == null)) {
       _queueSourceVerification(
         session,
         part,
@@ -5773,9 +5848,7 @@ class PersistentParallelDownload {
       return false;
     }
 
-    final observedValidator = downloadIfRangeValidator(update.responseHeaders);
     if (observedValidator == null) return true;
-    final pinned = session.resourceValidator;
     if (pinned == null) {
       session.resourceValidator = observedValidator;
       _applyPinnedValidatorToPendingParts(session);
@@ -5797,6 +5870,7 @@ class PersistentParallelDownload {
     _DownloadPart sourcePart,
     TaskStatusUpdate update,
   ) async {
+    if (session.requireWideOriginProof || session.nativeLargeSnapshotAssembly) return false;
     if (update.responseStatusCode != 200 || !_requestedByteRange(sourcePart)) {
       return false;
     }
@@ -6402,7 +6476,9 @@ class PersistentParallelDownload {
   // if native handed a slot back to Dart with a constrained source digest.
   Future<bool> _matchesFallbackDigests(_ParallelSession session, File file) async {
     for (final part in session.parts) {
-      final expected = part.nativeFallbackDigest;
+      final expected = part.nativeFallbackDigest ??
+          (session.needsWideOriginProof(part) ? part.settledDigest : null);
+      if (session.needsWideOriginProof(part) && expected == null) return false;
       if (expected != null && !await verifySettledRange(
           store: file, offset: part.from, length: part.size, digest: expected)) return false;
     }
@@ -6481,6 +6557,14 @@ class PersistentParallelDownload {
     final startedInBackground = nativeAssemblyBackgrounded?.call() == true;
     try {
       final dir = (await _partsDirectory(session.task)).path;
+      final protectedHandoff = session.nativeLargeSnapshotAssembly;
+      if (!stopOnly && protectedHandoff &&
+          session.parts.any((p) => p.complete && p.size > kDownloadIOSHistoricalRangeProofBytes &&
+              p.settledDigest == null && p.nativeFallbackDigest == null &&
+              !(identical(p, part) && expected != null))) {
+        // A handoff may transfer only slots whose exact bytes are already bound.
+        return false;
+      }
       if (!await seal({'id': id, 'parentTaskId': session.task.taskId,
           'directory': dir, 'total': session.size,
           if (stopOnly) 'stopOnly': true,
@@ -6513,12 +6597,15 @@ class PersistentParallelDownload {
       }
       final previousDigest = part?.nativeFallbackDigest;
       if (part != null) part.nativeFallbackDigest = expected;
+      final previousWidePolicy = session.requireWideOriginProof;
+      session.requireWideOriginProof |= protectedHandoff;
       session.nativeIncremental = false;
       session.nativeAssemblyId = null;
       try {
         await _persist(session);
       } catch (_) {
         // Even a lost manifest ACK can only replay the same idempotent seal.
+        session.requireWideOriginProof = previousWidePolicy;
         session.nativeIncremental = true;
         session.nativeAssemblyId = id;
         session.incrementalCleanupId = null;
@@ -6550,9 +6637,37 @@ class PersistentParallelDownload {
     bool crossedBackground, {
     bool historicalStageChanging = false,
     bool historicalSourceChanging = false,
+    bool snapshotControlPending = false,
+    NativeAssemblySnapshotPending? snapshotProgress,
   }) {
     if (!session.nativeIncremental || !_canSettle(session)) return false;
-    if (historicalStageChanging || historicalSourceChanging) {
+    final snapshotRetry = snapshotControlPending || snapshotProgress != null;
+    var advanced = false;
+    if (snapshotRetry) {
+      if (part == null || !session.nativeLargeSnapshotAssembly ||
+          part.size <= kDownloadIOSHistoricalRangeProofBytes) return false;
+      final previous = session.snapshotWorkRetries[part];
+      final sameAttempt = previous?.attempt == part.attemptGeneration;
+      final oldStaged = sameAttempt ? previous!.staged : 0;
+      final oldHashed = sameAttempt ? previous!.hashed : 0;
+      final staged = snapshotProgress?.stagedBytes ?? 0;
+      final hashed = snapshotProgress?.hashedBytes ?? 0;
+      if (staged < 0 || staged > part.size || hashed < 0 ||
+          hashed > part.size || (hashed > 0 && staged != part.size)) return false;
+      advanced = staged > oldStaged || hashed > oldHashed;
+      final stalls = advanced ? 0 : (sameAttempt ? previous!.stalls : 0) + 1;
+      if (stalls > 6) return false;
+      session.snapshotWorkRetries[part] = (
+        attempt: part.attemptGeneration,
+        staged: max(staged, oldStaged),
+        hashed: max(hashed, oldHashed),
+        stalls: stalls,
+      );
+      _recordDiagnostic('assembly.snapshotProgressDeferred', {
+        'taskId': session.task.taskId, 'offset': part.from,
+        'stagedBytes': staged, 'hashedBytes': hashed, 'stalls': stalls,
+      });
+    } else if (historicalStageChanging || historicalSourceChanging) {
       if (part == null) return false;
       final attempts = session.historicalStageRetries[part] ?? 0;
       if (attempts >= 3) return false;
@@ -6572,10 +6687,14 @@ class PersistentParallelDownload {
     }
     if (session.nativeDeadlineTimer != null) return true;
     final generation = session.generation, epoch = session.sourceReplacementEpoch;
+    if (advanced) session.nativeDeadlineBackoff = 0;
     final exponent = session.nativeDeadlineBackoff.clamp(0, 5);
     session.nativeDeadlineBackoff = (exponent + 1).clamp(0, 5);
-    final delay = Duration(seconds: 1 << exponent);
-    if (!historicalStageChanging && !historicalSourceChanging) {
+    // Each fast continuation follows verified new bounded native work, never
+    // a zero-progress spin; a stalled/absent ACK gets normal bounded backoff.
+    final delay = advanced ? const Duration(milliseconds: 30)
+        : Duration(seconds: 1 << exponent);
+    if (!snapshotRetry && !historicalStageChanging && !historicalSourceChanging) {
       _recordDiagnostic('assembly.nativeDeadlineDeferred', {
         'taskId': session.task.taskId, 'delayMs': delay.inMilliseconds,
         if (part != null) 'offset': part.from,
@@ -6652,6 +6771,8 @@ class PersistentParallelDownload {
         !part.sourceValidationRequired && part.sourceVerification == null;
     // A prior accepted response is not authority for a replaced numbered file.
     var before = await source.stat();
+    final snapshotOnly = session.nativeLargeSnapshotAssembly &&
+        part.size > kDownloadIOSHistoricalRangeProofBytes;
     final known = part.incrementalSourceStamp;
     if (known != null && (before.type != FileSystemEntityType.file ||
         before.size != known.size || before.modified != known.modified)) {
@@ -6661,11 +6782,14 @@ class PersistentParallelDownload {
     // Only native's pre-existing transport-qualified, committed slot can vouch
     // for this inode, attempt, and both byte copies. A fresh Dart hash on its
     // own cannot authorize enrollment, sealing or a fallback writer.
-    var requireCommitted = part.historicalSourceProofAttempt == attempt ||
-        (known != null && before.changed != known.changed);
+    var requireCommitted = !snapshotOnly && (part.historicalSourceProofAttempt == attempt ||
+        (known != null && before.changed != known.changed));
     if (requireCommitted) part.historicalSourceProofAttempt = attempt;
     String? sourceDigest;
-    if (known != null) {
+    // The separately negotiated private historical snapshot verifies full
+    // bytes natively in bounded checkpoints. Rehashing a giant numbered
+    // source before every pending ACK would be quadratic I/O.
+    if (known != null && !snapshotOnly) {
       for (var sample = 0; sample < 2; sample++) {
         if (!current()) throw const NativeAssemblyRangeConflict();
         _recordDiagnostic('assembly.nativeSourceHashBegin', {
@@ -6701,8 +6825,14 @@ class PersistentParallelDownload {
     }
     Future<bool> sourceUnchanged() async {
       final after = await source.stat();
-      return after.type == before.type && after.size == before.size &&
-          after.modified == before.modified && after.changed == before.changed;
+      final sameOrigin = after.type == before.type && after.size == before.size &&
+          after.modified == before.modified;
+      if (snapshotOnly && sameOrigin && after.changed != before.changed) {
+        // Native must re-attest the exact private receipt again; this does not
+        // authorize any newly observed bytes or a fallback writer.
+        throw const _HistoricalSourceChanging();
+      }
+      return sameOrigin && after.changed == before.changed;
     }
 
     Future<String> readReceipt() async {
@@ -6717,11 +6847,16 @@ class PersistentParallelDownload {
           'range': <String,Object>{'taskId': childTaskId,
             'attemptGeneration': attempt, 'from': part.from, 'to': part.to,
             if (requireCommitted) 'requireCommittedReceipt': true,
+            if (snapshotOnly) 'requireSnapshotReceipt': true,
             if (sourceDigest != null) 'sourceDigest': sourceDigest},
         });
       } on NativeAssemblyRangeConflict {
         rethrow;
+      } on NativeAssemblySnapshotPending {
+        if (!snapshotOnly || !current()) throw const NativeAssemblyRangeConflict();
+        rethrow;
       } on TimeoutException {
+        if (snapshotOnly) throw const _SnapshotControlPending();
         throw _IncrementalDeadline(requireCommitted ? null : sourceDigest,
             startedInBackground || sentAtForegroundEpoch != _nativeForegroundEpoch);
       } on Exception {
@@ -6729,7 +6864,7 @@ class PersistentParallelDownload {
         // the numbered file; otherwise a new source check is required.
       }
       if (proof == null || !_settledDiscoveryDigest.hasMatch(proof) || proof.length != 64) {
-        if (requireCommitted || sourceDigest == null) throw const NativeAssemblyRangeConflict();
+        if (snapshotOnly || requireCommitted || sourceDigest == null) throw const NativeAssemblyRangeConflict();
         throw _IncrementalCacheMiss(sourceDigest);
       }
       if (sourceDigest != null && proof != sourceDigest) throw const NativeAssemblyRangeConflict();
@@ -6737,7 +6872,7 @@ class PersistentParallelDownload {
     }
 
     final proof = await readReceipt();
-    if (!requireCommitted) {
+    if (!requireCommitted && !snapshotOnly) {
       if (!await verifySettledDuplicate(store: store, source: source,
           offset: part.from, length: part.size, digest: proof)) {
         // A sibling can grow the file during the comparison. Retry this precise
@@ -7311,21 +7446,35 @@ class PersistentParallelDownload {
       }
       if (nativeId != null && !session.nativeIncremental) return;
       if ((nativeId != null && proof == null) || (nativeId == null && proof != null &&
-          part.nativeFallbackDigest != null && part.nativeFallbackDigest != proof)) {
+          ((session.needsWideOriginProof(part) && part.nativeFallbackDigest == null) ||
+           (part.nativeFallbackDigest != null && part.nativeFallbackDigest != proof)))) {
         final changed = nativeId == null ? const NativeAssemblyRangeConflict() : copyError;
         bool current() => _canSettle(session) && session.generation == generation &&
             session.sourceReplacementEpoch == epoch;
+        if (changed is NativeAssemblySnapshotPending &&
+            _deferNativeDeadline(session, part, false, snapshotProgress: changed)) {
+          _scheduleSettledRange(session);
+          return;
+        }
+        if ((changed is _SnapshotControlPending ||
+            (session.nativeLargeSnapshotAssembly &&
+             part.size > kDownloadIOSHistoricalRangeProofBytes &&
+             (changed is _HistoricalSourceChanging || changed is _HistoricalStageChanging))) &&
+            _deferNativeDeadline(session, part, false, snapshotControlPending: true)) {
+          _scheduleSettledRange(session);
+          return;
+        }
         if (changed is _IncrementalDeadline &&
             _deferNativeDeadline(session, part, changed.crossedBackground)) {
           _scheduleSettledRange(session); // only other eligible slots
           return;
         }
-        if (changed is _HistoricalSourceChanging &&
+        if (changed is _HistoricalSourceChanging && !(session.nativeLargeSnapshotAssembly && part.size > kDownloadIOSHistoricalRangeProofBytes) &&
             _deferNativeDeadline(session, part, false, historicalSourceChanging: true)) {
           _scheduleSettledRange(session);
           return;
         }
-        if (changed is _HistoricalStageChanging &&
+        if (changed is _HistoricalStageChanging && !(session.nativeLargeSnapshotAssembly && part.size > kDownloadIOSHistoricalRangeProofBytes) &&
             _deferNativeDeadline(session, part, false, historicalStageChanging: true)) {
           _scheduleSettledRange(session);
           return;
@@ -7405,6 +7554,7 @@ class PersistentParallelDownload {
         if (part.settledDigest != null) {
           if (nativeId != null) {
             session.historicalStageRetries.remove(part);
+            session.snapshotWorkRetries.remove(part);
             // One healthy sibling is an opportunity to recheck ordinary
             // handoff misses, not a reason to hammer an expired range on every
             // completion. Its own capped timer (or foreground) wakes it.
@@ -8155,6 +8305,11 @@ class _ParallelSession {
   String? settledStoreId;
   String? nativeAssemblyId;
   String? largeSnapshotAssemblyId;
+  // The old private writer was sealed. In this retained wide layout never
+  // replace its provenance with a hash first taken from an app-visible path.
+  bool requireWideOriginProof = false;
+  bool needsWideOriginProof(_DownloadPart part) =>
+      requireWideOriginProof && part.size > kDownloadIOSHistoricalRangeProofBytes;
   bool get nativeLargeSnapshotAssembly => nativeIncremental && nativeAssemblyId != null &&
       nativeAssemblyId == largeSnapshotAssemblyId;
   bool nativeStageRejected = false;
@@ -8171,6 +8326,7 @@ class _ParallelSession {
   final pendingReclaims = <_DownloadPart>{};
   final reclaimAttempts = <_DownloadPart,int>{};
   final historicalStageRetries = <_DownloadPart,int>{};
+  final snapshotWorkRetries = <_DownloadPart, ({int attempt, int staged, int hashed, int stalls})>{};
   bool settledOwned = false;
   bool waitingForSettledOwners = false;
   bool settledAncestorsSynced = false;
@@ -8280,6 +8436,7 @@ class _ParallelSession {
     deferredNativeSlots.clear();
     reclaimAttempts.clear();
     historicalStageRetries.clear();
+    snapshotWorkRetries.clear();
     incrementalSealTimer?.cancel();
     incrementalSealTimer = null;
     coordinatorRecoveryTimer?.cancel();

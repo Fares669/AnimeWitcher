@@ -12,6 +12,9 @@ enum DownloadFailureCategory {
   filesystem,
   integrity,
   unknown,
+  /// Resume was refused while progress may still be recoverable. Retry must
+  /// preserve this exact generation and independently verify its checkpoint.
+  retainedCheckpoint,
 }
 
 enum DownloadTransportStatus {
@@ -153,6 +156,11 @@ final class LogicalDownloadRecordV2 {
   /// created before this field existed; [queueOrderMillis] falls back to
   /// [updatedAtMillis] for those.
   final int enqueuedAtMillis;
+
+  /// Whether recovery must retain this generation rather than starting fresh.
+  bool get retainsCheckpointOnRetry =>
+      mediaKind == DownloadMediaKind.videoEpisode &&
+      failureCategory == DownloadFailureCategory.retainedCheckpoint;
 
   /// Stable admission (queue) order key.
   int get queueOrderMillis =>

@@ -275,7 +275,22 @@ void main() {
     snapshot['nativeIncrementalAssembly'] = true;
     await manifest.writeAsString(jsonEncode(snapshot), flush: true);
     final nativeOwned = await discover();
-    expect(nativeOwned.schemaVersion, kParallelManifestSchemaVersion);
+    expect(nativeOwned.schemaVersion, 9);
+    // Legacy v9 native ownership stays readable. Wide owners and their
+    // explicit sealed handoff must not be confused with a bare newer number.
+    snapshot['schemaVersion'] = 10;
+    await manifest.writeAsString(jsonEncode(snapshot), flush: true);
+    expect(await discoverParallelManifestRecoveryEvidence([root]), isEmpty);
+    snapshot['nativeLargeSnapshotAssembly'] = true;
+    await manifest.writeAsString(jsonEncode(snapshot), flush: true);
+    expect((await discover()).schemaVersion, kParallelManifestSchemaVersion);
+    snapshot['requireWideOriginProof'] = true;
+    await manifest.writeAsString(jsonEncode(snapshot), flush: true);
+    expect(await discoverParallelManifestRecoveryEvidence([root]), isEmpty);
+    snapshot.remove('requireWideOriginProof');
+    snapshot.remove('nativeLargeSnapshotAssembly');
+    snapshot['schemaVersion'] = 9;
+    await manifest.writeAsString(jsonEncode(snapshot), flush: true);
     expect(nativeOwned.durableBytes, length);
 
     bytes[offset] ^= 0xff;

@@ -56,11 +56,21 @@ void main() {
     fail('Timed out waiting for the real package parent owner');
   }
 
-  for (final scenario in ['complete', 'pause-resume', 'cancel', 'single']) {
+  for (final scenario in [
+    'complete',
+    'pause-resume',
+    'cancel',
+    'single',
+    'wide',
+  ]) {
     test(
       'desktop package owner: $scenario',
       () async {
-        final chunks = scenario == 'single' ? 1 : 2;
+        final chunks = scenario == 'single'
+            ? 1
+            : scenario == 'wide'
+            ? 32
+            : 2;
         final body = Uint8List.fromList(
           List.generate(2 * 1024 * 1024 + 19, (i) => (i * 13 + (i >> 7)) & 255),
         );
@@ -72,6 +82,7 @@ void main() {
         final port = ReceivePort();
         final client = HttpClient();
         var headCount = 0;
+        final wire = <(int, int)>[];
         addTearDown(() async {
           if (!gate.isCompleted) gate.complete();
           client.close(force: true);
@@ -89,6 +100,7 @@ void main() {
                 .firstMatch(request.headers.value('range') ?? '')!;
             final from = int.parse(range.group(1)!);
             final to = int.parse(range.group(2)!);
+            wire.add((from, to));
             response.statusCode = HttpStatus.partialContent;
             response.contentLength = to - from + 1;
             response.headers.set(
@@ -146,6 +158,19 @@ void main() {
           }
           if (message case ('resumeChild', final Chunk chunk)) {
             live.add(drive(chunk.task, true));
+          }
+          if (message case (
+            'pauseTasks',
+            final List<DownloadTask> unfinished,
+          )) {
+            // This fixture models the control boundary; the full V2 test
+            // exercises the real isolate and on-disk paused child rows.
+            unawaited(
+              owner.finishParallelPause(task, [
+                for (final child in unfinished)
+                  (child.taskId, TaskStatus.paused, 0, null),
+              ], port.sendPort),
+            );
           }
           if (message case ('resumeData', final String checkpoint, _, _)) {
             saved = checkpoint;
@@ -232,12 +257,58 @@ void main() {
         await Future.wait([...live]);
         expect(failures, isEmpty);
         expect(await target.readAsBytes(), orderedEquals(body));
+        if (scenario == 'wide') {
+          expect(childPaths, hasLength(32));
+          expect(wire, hasLength(32));
+          wire.sort((a, b) => a.$1.compareTo(b.$1));
+          var offset = 0;
+          for (final (from, to) in wire) {
+            expect(from, offset);
+            expect(to, greaterThanOrEqualTo(from));
+            offset = to + 1;
+          }
+          expect(offset, body.length);
+        }
         expect(stage.existsSync(), isFalse);
       },
       skip: !desktop,
       timeout: const Timeout(Duration(minutes: 2)),
     );
   }
+
+  test(
+    'a strongly pinned range plan does not require advisory HEAD Accept-Ranges',
+    () {
+      final task = ParallelDownloadTask(
+        url: 'http://127.0.0.1/test',
+        filename: 'asset.mp4',
+        chunks: 4,
+        headers: const {'If-Match': '"v1"'},
+      );
+      expect(
+        owner.createChunks(task, const {
+          'content-length': '100',
+          'etag': '"v1"',
+        }),
+        hasLength(4),
+      );
+      expect(
+        () => owner.createChunks(task, const {
+          'content-length': '100',
+          'etag': '"v2"',
+        }),
+        throwsStateError,
+      );
+      expect(
+        () => owner.createChunks(task.copyWith(headers: {}), const {
+          'content-length': '100',
+          'etag': '"v1"',
+        }),
+        throwsStateError,
+      );
+    },
+    skip: !desktop,
+  );
 
   test(
     'unknown space fails back and exclusive publish never replaces',

@@ -19,6 +19,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.encodeToString
@@ -362,13 +363,26 @@ open class TaskRunner(
             }
 
             var status = TaskStatus.failed
-            ActiveTransferRegistry.register(
-                taskId = task.taskId,
-                generation = context.generation,
-                host = task.host(),
-                group = task.group,
-                isUidt = context is UIDTJobService.UIDTJobContext
-            )
+            val admitted = TaskCoordinator.coordinatorMutex.withLock {
+                // A dispatched worker may have loaded a running row before
+                // explicit settled Delete. Recheck generation atomically at
+                // physical registration, before opening files or networking.
+                if (context.generation != 0L && isTaskCanceled()) false
+                else {
+                    ActiveTransferRegistry.register(
+                        taskId = task.taskId,
+                        generation = context.generation,
+                        host = task.host(),
+                        group = task.group,
+                        isUidt = context is UIDTJobService.UIDTJobContext
+                    )
+                    true
+                }
+            }
+            if (!admitted) {
+                timeoutJob.cancel()
+                return@withContext
+            }
             try {
                 task = getModifiedTask(
                     context = context.appContext,
@@ -544,6 +558,10 @@ open class TaskRunner(
                 activeConnection?.disconnect()
             }
             try {
+                if (task.chunkParentId() != null &&
+                    ActiveTransferRegistry.isPauseRequested(task.taskId, context.generation)) {
+                    return handlePause()
+                }
                 return connectAndProcessUntilCanceled(initialConnection)
             } finally {
                 ActiveTransferRegistry.setCancelHook(task.taskId, context.generation, null)

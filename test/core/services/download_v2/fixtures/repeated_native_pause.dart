@@ -8,9 +8,9 @@ void repeatedNativePauseCases() {
   );
   final messenger =
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-  for (final coldReopen in [false, true]) {
+  for (final (coldReopen, renewal) in [(false, false), (true, false), (false, true)]) {
     test(
-      'tagged native task preserves repeated paused prefixes and promotes queued file (cold reopen: $coldReopen)',
+      'tagged native task preserves repeated paused prefixes and promotes queued file (cold reopen: $coldReopen; renewed: $renewal)',
       () async {
         final root = await Directory.systemTemp.createTemp('aw-repeat-pause-');
         final previous = PathProviderPlatform.instance;
@@ -88,9 +88,10 @@ void repeatedNativePauseCases() {
                 await native.removePausedTask(id);
               },
             );
+        late PackageBackgroundDownloaderGateway currentGateway;
         DownloadManagerV2 makeManager() => DownloadManagerV2(
           store: records,
-          gateway: makeGateway(),
+          gateway: currentGateway = makeGateway(),
           sourceResolver: _Resolver(
             () => ResolvedDownloadSourceV2(url: origin, expectedBytes: size),
           ),
@@ -330,6 +331,17 @@ void repeatedNativePauseCases() {
         await manager.initialize();
         await manager.start(first);
         await until(() => live(p1).isNotEmpty, 'first range');
+        if (renewal) {
+          // A zero-body old signed URL was retired before a fresh writer starts.
+          // All bytes attributed below belong to the verified replacement URL.
+          await manager.pause(first.logicalId);
+          final handle = await currentGateway.attach(p1);
+          expect(await (handle as SourceRenewingDownloadTransportHandleV2).replaceSource(
+            url: '$origin?rev=2', headers: {}, expectedBytes: size), isTrue);
+          await manager.resume(first.logicalId);
+          await until(() => live(p1).isNotEmpty, 'first replacement range');
+          expect(live(p1).every((t) => t.url.endsWith('?rev=2')), isTrue);
+        }
         await downloadMore(live(p1).first, 128 * 1024);
         await until(() => live(p1).length >= 2, 'ramped second range');
         // Both siblings have independently received byte prefixes.

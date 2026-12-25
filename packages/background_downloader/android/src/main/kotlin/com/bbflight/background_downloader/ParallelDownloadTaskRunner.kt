@@ -43,6 +43,7 @@ class ParallelDownloadTaskRunner(context: TaskJobContext) : TaskRunner(context) 
     private val assemblyUpdates = Channel<Unit>(Channel.CONFLATED)
     @Volatile private var stoppingAssembly = false
     private val publicationGate = Any()
+    @Volatile private var checkpointRecoveryError: TaskException? = null
     private fun stopAssembly(): Boolean = synchronized(publicationGate) {
         if (parallelTaskStatusUpdateCompleter.isCompleted) false
         else { stoppingAssembly = true; true }
@@ -159,20 +160,28 @@ class ParallelDownloadTaskRunner(context: TaskJobContext) : TaskRunner(context) 
                         }
                         taskCanResume = task.allowPause
                         processCanResume(task, taskCanResume)
-                        // Complete chunks on resume have no new callback, including an
-                        // all-complete snapshot paused immediately before publication.
+                        // Capture all exact settled checkpoints before the
+                        // first enqueue can turn a row back into a live owner.
+                        val resumable = decoded.filter { it.status != TaskStatus.complete }.map {
+                            it to readSettledAndroidChunkCheckpoint(context.appContext, it)
+                        }
+                        if (!hasSettledAndroidParallelResume(
+                                context.appContext, task, ResumeData(task, chunksJsonString, -1L, null)
+                            ) || resumable.any { it.second == null }) {
+                            taskException = androidChunkRecoveryException(
+                                "An Android parallel chunk has not safely settled"
+                            )
+                            parallelTaskStatusUpdateCompleter.complete(TaskStatus.failed)
+                            return@launch
+                        }
+                        // All-complete snapshots have no further child callback.
                         assemblyUpdates.trySend(Unit)
-                        for (chunk in decoded) {
-                            if (chunk.status != TaskStatus.complete) {
-                                val chunkResumeData = TaskCoordinator.getResumeData(
-                                    context.appContext,
-                                    chunk.task.taskId
-                                )
-                                BDPlugin.enqueueChunkTask(
-                                    context.appContext,
-                                    chunk.task,
-                                    chunkResumeData
-                                )
+                        for ((chunk, checkpoint) in resumable) {
+                            if (!BDPlugin.enqueueChunkTask(context.appContext, chunk.task, checkpoint)) {
+                                // A rejected resume must not enqueue from zero
+                                // or discard the prior durable checkpoints.
+                                ActiveTransferRegistry.markPendingPause(task.taskId, context.generation)
+                                break
                             }
                         }
                     }
@@ -182,34 +191,70 @@ class ParallelDownloadTaskRunner(context: TaskJobContext) : TaskRunner(context) 
                         // check if task is stopped (canceled), paused or timed out
                         if (context.isTaskStopped) {
                             withContext(NonCancellable) {
-                                cancelAllChunkTasks()
+                                if (checkpointRecoveryError != null ||
+                                    ActiveTransferRegistry.isPauseRequested(task.taskId, context.generation)) {
+                                    // OS stopping a parent during pause/recovery
+                                    // cannot authorize removal of its children.
+                                    stopAssembly()
+                                    enqueueJob.join()
+                                    pauseAllChunkTasks()
+                                    val snapshot = stateMutex.withLock { chunks.toList() }
+                                    if (snapshot.isNotEmpty()) TaskCoordinator.putResumeData(
+                                        context.appContext, ResumeData(task, bdJson.encodeToString(snapshot), -1L, null),
+                                        expectedGeneration = context.generation, requireRunningOwner = context.generation > 0L
+                                    )
+                                    taskException = androidChunkRecoveryException(
+                                        "Parent stopped before pause settlement; existing parts were retained"
+                                    )
+                                } else cancelAllChunkTasks()
                                 parallelTaskStatusUpdateCompleter.complete(TaskStatus.failed)
                             }
                             break
                         }
                         if (ActiveTransferRegistry.isPauseRequested(task.taskId, context.generation)) {
                             if (!stopAssembly()) break
+                            // No child can be dispatched after this stop
+                            // transaction begins checking durable ownership.
+                            enqueueJob.join()
                             pauseAllChunkTasks()
-                            val deadline = System.currentTimeMillis() + 2000L
-                            while (System.currentTimeMillis() < deadline) {
-                                val pendingChunkIds = stateMutex.withLock {
-                                    chunks.filter {
-                                        it.status != TaskStatus.complete && !it.status.isFinalState()
-                                    }.map { it.task.taskId }
+                            val missingGraceUntil = android.os.SystemClock.elapsedRealtime() + 1000L
+                            while (isActive && !context.isTaskStopped) {
+                                val chunksSnapshot = stateMutex.withLock { chunks.toList() }
+                                val dispositions = chunksSnapshot.map {
+                                    readAndroidChunkPauseDisposition(context.appContext, it)
                                 }
-                                if (pendingChunkIds.all { TaskCoordinator.hasResumeData(context.appContext, it) }) {
+                                val incomplete = dispositions.any { it == AndroidChunkPauseDisposition.waiting }
+                                val impossible = dispositions.any { it == AndroidChunkPauseDisposition.recovery }
+                                if (chunksSnapshot.isNotEmpty() && !incomplete &&
+                                    (!impossible || android.os.SystemClock.elapsedRealtime() >= missingGraceUntil)) {
+                                    // A definitive stopped child without usable
+                                    // checkpoint is an explicit recovery failure,
+                                    // not an endless poll or a false paused ACK.
+                                    if (impossible && checkpointRecoveryError == null) {
+                                        checkpointRecoveryError = androidChunkRecoveryException(
+                                            "A stopped part has no usable resume checkpoint; existing files were retained"
+                                        )
+                                    }
+                                    val chunksJson = bdJson.encodeToString<List<Chunk>>(chunksSnapshot)
+                                    val stored = TaskCoordinator.putResumeData(
+                                        context.appContext,
+                                        ResumeData(task, chunksJson, -1L, null),
+                                        expectedGeneration = context.generation,
+                                        requireRunningOwner = context.generation > 0L
+                                    )
+                                    taskException = checkpointRecoveryError
+                                    parallelTaskStatusUpdateCompleter.complete(
+                                        if (!stored) TaskStatus.canceled
+                                        else if (checkpointRecoveryError != null) TaskStatus.failed
+                                        else TaskStatus.paused
+                                    )
                                     break
                                 }
-                                delay(50)
+                                // Keep waiting for a real outstanding writer,
+                                // but avoid a tight permanent 50 ms polling loop.
+                                delay(250)
                             }
-                            val chunksSnapshot = stateMutex.withLock { chunks.toList() }
-                            val chunksJson = bdJson.encodeToString<List<Chunk>>(chunksSnapshot)
-                            TaskCoordinator.putResumeData(
-                                context.appContext,
-                                ResumeData(task, chunksJson, -1L, null),
-                                expectedGeneration = context.generation
-                            )
-                            parallelTaskStatusUpdateCompleter.complete(TaskStatus.paused)
+                            if (context.isTaskStopped) continue
                             break
                         }
                         delay(200)
@@ -258,16 +303,30 @@ class ParallelDownloadTaskRunner(context: TaskJobContext) : TaskRunner(context) 
         if (newStatusUpdate != null) {
             when (newStatusUpdate) {
                 TaskStatus.failed -> {
-                    this.taskException = taskException
-                    cancelAllChunkTasks()
-                    parallelTaskStatusUpdateCompleter.complete(TaskStatus.failed)
+                    if (taskException.isAndroidChunkRecovery() ||
+                        ActiveTransferRegistry.isPauseRequested(task.taskId, context.generation)) {
+                        checkpointRecoveryError = if (taskException.isAndroidChunkRecovery()) taskException
+                            else androidChunkRecoveryException("A part failed during pause; existing files were retained")
+                        stopAssembly()
+                        ActiveTransferRegistry.markPendingPause(task.taskId, context.generation)
+                    } else {
+                        this.taskException = taskException
+                        cancelAllChunkTasks()
+                        parallelTaskStatusUpdateCompleter.complete(TaskStatus.failed)
+                    }
                 }
 
                 TaskStatus.notFound -> {
-                    this.taskException = taskException
-                    this.responseBody = responseBody
-                    cancelAllChunkTasks()
-                    parallelTaskStatusUpdateCompleter.complete(TaskStatus.notFound)
+                    if (ActiveTransferRegistry.isPauseRequested(task.taskId, context.generation)) {
+                        checkpointRecoveryError = androidChunkRecoveryException("Source disappeared during pause; existing files were retained")
+                        stopAssembly()
+                        ActiveTransferRegistry.markPendingPause(task.taskId, context.generation)
+                    } else {
+                        this.taskException = taskException
+                        this.responseBody = responseBody
+                        cancelAllChunkTasks()
+                        parallelTaskStatusUpdateCompleter.complete(TaskStatus.notFound)
+                    }
                 }
 
                 else -> {
@@ -556,16 +615,21 @@ class ParallelDownloadTaskRunner(context: TaskJobContext) : TaskRunner(context) 
             throw IllegalStateException("Number of chunks must be greater than 0")
         }
         try {
-            val contentLength = getContentLength(headers, task)
-            if (contentLength <= 0) {
-                throw IllegalStateException("Server does not provide content length - cannot chunk download. If you know the length, set Range or Known-Content-Length header")
+            val contentLength = singleAndroidRangeHeader(headers, "Content-Length")?.toLongOrNull() ?: -1L
+            val representationETag = strongAndroidRangeETag(singleAndroidRangeHeader(headers, "ETag"))
+                ?: throw IllegalStateException("Server does not provide a strong representation validator - cannot chunk download")
+            val assertedETag = task.headers.entries.firstOrNull { it.key.equals("If-Match", true) }?.value
+            val assertedTotal = task.headers.entries.firstOrNull { it.key.equals("Known-Content-Length", true) }?.value
+            if (contentLength <= 0L || (assertedETag != null && assertedETag != representationETag) ||
+                (assertedTotal != null && assertedTotal.toLongOrNull() != contentLength)) {
+                throw IllegalStateException("Server representation changed - cannot chunk download")
             }
             parallelDownloadContentLength = contentLength
             context.updateEstimatedNetworkBytes(contentLength, 0L)
-            try {
-                headers.entries
-                    .first { it.key.equals("accept-ranges", ignoreCase = true) && it.value.firstOrNull()?.equals("bytes", ignoreCase = true) == true }
-            } catch (_: NoSuchElementException) {
+            // A pinned V2 GET 0-0 already proved real range support;
+            // Accept-Ranges is optional and HEAD may omit it.
+            if (assertedETag == null &&
+                singleAndroidRangeHeader(headers, "Accept-Ranges")?.equals("bytes", true) != true) {
                 throw IllegalStateException("Server does not accept ranges - cannot chunk download")
             }
             val actualChunks = min(requestedChunks.toLong(), contentLength).toInt()
@@ -582,7 +646,9 @@ class ParallelDownloadTaskRunner(context: TaskJobContext) : TaskRunner(context) 
                     url = task.urls[i % task.urls.size],
                     filename = "com.bbflight.background_downloader.${Random.nextInt().absoluteValue}",
                     from = from,
-                    to = to
+                    to = to,
+                    expectedTotalBytes = contentLength,
+                    representationETag = representationETag
                 )
             }
         } catch (_: NoSuchElementException) {
@@ -619,14 +685,21 @@ class Chunk private constructor(
     /**
      * Constructor that also creates the [Task] associated with this [Chunk]
      */
-    constructor(parentTask: Task, url: String, filename: String, from: Long, to: Long) : this(
+    constructor(
+        parentTask: Task, url: String, filename: String, from: Long, to: Long,
+        expectedTotalBytes: Long? = null, representationETag: String? = null
+    ) : this(
         parentTaskId = parentTask.taskId,
         url,
         filename,
         task = Task(
             url = url,
             filename = filename,
-            headers = parentTask.headers + mapOf("Range" to "bytes=$from-$to"),
+            headers = parentTask.headers.filterKeys {
+                !it.equals("Range", true) && !it.equals("If-Range", true) &&
+                    !it.equals("If-Match", true) && !it.equals("Accept-Encoding", true)
+            } + mapOf("Range" to "bytes=$from-$to", "Accept-Encoding" to "identity") +
+                if (representationETag != null) mapOf("If-Match" to representationETag) else emptyMap(),
             httpRequestMethod = "GET",
             chunks = 1,
             post = null,
@@ -640,7 +713,9 @@ class Chunk private constructor(
             requiresWiFi = parentTask.requiresWiFi,
             allowPause = parentTask.allowPause,
             priority = parentTask.priority,
-            metaData = bdJson.encodeToString<ChunkTaskMetaData>(ChunkTaskMetaData(parentTask.taskId, from, to)),
+            metaData = bdJson.encodeToString<ChunkTaskMetaData>(
+                ChunkTaskMetaData(parentTask.taskId, from, to, expectedTotalBytes, representationETag)
+            ),
             taskType = "DownloadTask"
         ),
         from,
@@ -651,4 +726,10 @@ class Chunk private constructor(
 @Serializable
 @OptIn(InternalSerializationApi::class)
 /// Holder for metaData for [Task] related to a [Chunk]
-data class ChunkTaskMetaData(val parentTaskId: String, val from: Long, val to: Long)
+data class ChunkTaskMetaData(
+    val parentTaskId: String,
+    val from: Long,
+    val to: Long,
+    val expectedTotalBytes: Long? = null,
+    val representationETag: String? = null
+)

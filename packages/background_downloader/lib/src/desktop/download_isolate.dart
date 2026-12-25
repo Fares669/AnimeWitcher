@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 import 'dart:math';
@@ -8,6 +9,7 @@ import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
+import '../base_downloader.dart' show BaseDownloader;
 import '../exceptions.dart';
 import '../models.dart';
 import '../task.dart';
@@ -53,18 +55,21 @@ Future<void> doDownloadTask(
   var filePath = await downloadTask.filePath();
   // tempFilePath is taken from [resumeDataString] if this is a resuming task.
   // Otherwise, it is an unpredictable CSPRNG path in a private temp directory
-  final tempFilePath = isResume && resumeData != null
-      ? resumeData.tempFilepath
+  final checkpoint = isResume ? resumeData : null;
+  final requiredStartByte = checkpoint?.requiredStartByte ?? 0;
+  final byteResume = requiredStartByte > 0;
+  final tempFilePath = byteResume
+      ? checkpoint!.tempFilepath
       : p.join(
           tempFilePathConfig ?? await _defaultPrivateTempDirPath(),
           generateSecureTempFilename(),
         );
-  final requiredStartByte =
-      resumeData?.requiredStartByte ?? 0; // start for resume
-  final eTag = resumeData?.eTag;
-  isResume =
-      isResume &&
-      await determineIfResumeIsPossible(tempFilePath, requiredStartByte);
+  final validator = checkpoint?.eTag;
+  final rangeHeader = downloadTask.headers.entries
+      .where((entry) => entry.key.toLowerCase() == 'range').firstOrNull?.value ?? '';
+  final range = parseRange(rangeHeader);
+  taskRangeStartByte = range.$1;
+  final isChunk = task.group == BaseDownloader.chunkGroup;
   var resultStatus = TaskStatus.failed;
   if (isCanceled) {
     await processStatusUpdateInIsolate(
@@ -76,23 +81,25 @@ Future<void> doDownloadTask(
   }
   try {
     final client = DesktopDownloader.httpClientForUrl(downloadTask.url);
-    final request = http.Request(
+    if (isPaused) throw http.RequestAbortedException();
+    if (byteResume &&
+        (!await determineIfResumeIsPossible(tempFilePath, requiredStartByte) ||
+         !_isResumeValidator(validator))) {
+      throw TaskResumeException('Saved prefix or strong resource validator is unavailable');
+    }
+    final request = http.AbortableRequest(
       downloadTask.httpRequestMethod,
       Uri.parse(downloadTask.url),
+      abortTrigger: stopDownloadRequest(),
     );
     request.headers.addAll(downloadTask.headers);
     request.maxRedirects = defaultMaxRedirects;
     request.persistentConnection = false;
-    if (isResume) {
-      final taskRangeHeader = downloadTask.headers['Range'] ?? '';
-      final taskRange = parseRange(taskRangeHeader);
-      taskRangeStartByte = taskRange.$1;
-      final resumeRange = (
-        taskRangeStartByte + requiredStartByte,
-        taskRange.$2,
-      );
-      final newRangeString = 'bytes=${resumeRange.$1}-${resumeRange.$2 ?? ""}';
-      request.headers['Range'] = newRangeString;
+    if (byteResume || isChunk) request.headers['Accept-Encoding'] = 'identity';
+    if (byteResume) {
+      request.headers['Range'] =
+          'bytes=${taskRangeStartByte + requiredStartByte}-${range.$2 ?? ""}';
+      request.headers['If-Range'] = validator!;
     }
     switch (downloadTask.postBody) {
       case final Uint8List bytes:
@@ -102,7 +109,7 @@ Future<void> doDownloadTask(
     }
     final response = await client.send(request).timeout(requestTimeout);
     if (!isCanceled) {
-      eTagHeader = response.headers['etag'] ?? response.headers['ETag'];
+      eTagHeader = desktopResumeValidator(response.headers);
       final acceptRangesHeader = response.headers['accept-ranges'];
       final serverAcceptsRanges =
           acceptRangesHeader == 'bytes' || response.statusCode == 206;
@@ -112,10 +119,26 @@ Future<void> doDownloadTask(
         taskCanResume = serverAcceptsRanges;
         sendPort.send(('taskCanResume', taskCanResume));
       }
-      isResume =
-          isResume && response.statusCode == 206; // confirm resume response
-      if (isResume && (eTagHeader != eTag || eTag?.startsWith('W/') == true)) {
-        throw TaskException('Cannot resume: ETag is not identical, or is weak');
+      // Never overwrite or truncate a valid prefix because an origin returned
+      // 200, an earlier offset, another validator, or a malformed range.
+      final offered = _parseContentRange(response.headers['content-range']);
+      if ((byteResume || isChunk) && okResponses.contains(response.statusCode)) {
+        final parentPin = desktopStrongETag(request.headers['If-Match']);
+        final pinned = byteResume ? validator : request.headers['If-Range'];
+        final expectedResourceSize = isChunk
+            ? (jsonDecode(task.metaData) as Map<String, dynamic>)['resourceSize'] as int?
+            : null;
+        if (response.statusCode != 206 || offered == null ||
+            offered.$1 != taskRangeStartByte + requiredStartByte ||
+            offered.$2 != (range.$2 ?? offered.$3 - 1) ||
+            (expectedResourceSize != null && offered.$3 != expectedResourceSize) ||
+            (response.contentLength != null &&
+                response.contentLength != offered.$2 - offered.$1 + 1) ||
+            (response.headers['content-encoding'] ?? 'identity').toLowerCase() != 'identity' ||
+            (pinned != null && eTagHeader != pinned) ||
+            (parentPin != null && eTagHeader != parentPin)) {
+          throw TaskResumeException('Server did not confirm the exact saved byte range and validator');
+        }
       }
       if (!downloadTask.hasFilename) {
         downloadTask = await taskWithSuggestedFilename(
@@ -138,11 +161,21 @@ Future<void> doDownloadTask(
           tempFilePath,
           serverAcceptsRanges,
           taskCanResume,
-          isResume,
+          byteResume,
           requestTimeout,
           response,
           sendPort,
+          requiredStartByte: requiredStartByte,
+          verifiedRange: offered,
         );
+        if (resultStatus == TaskStatus.complete && isChunk && byteResume && offered != null) {
+          // The current response attested only the requested suffix. After
+          // verified append, report the covered whole slot to the parent.
+          responseHeaders = {
+            ...response.headers,
+            'content-range': 'bytes $taskRangeStartByte-${offered.$2}/${offered.$3}',
+          };
+        }
       } else {
         // not an OK response
         responseBody = await responseContent(
@@ -150,7 +183,13 @@ Future<void> doDownloadTask(
           timeout: requestTimeout,
           maxBytes: DesktopDownloader.maxErrorBodyBytes,
         );
-        if (response.statusCode == 404) {
+        if (byteResume && const {401, 403, 404}.contains(response.statusCode)) {
+          // A failed renewal must not let the app cancel a proven old prefix
+          // and start a new source implicitly. No new body has been appended.
+          taskException = TaskResumeException(
+            'Desktop range checkpoint: source returned HTTP ${response.statusCode}',
+          );
+        } else if (response.statusCode == 404) {
           resultStatus = TaskStatus.notFound;
         } else {
           taskException = TaskHttpException(
@@ -162,9 +201,30 @@ Future<void> doDownloadTask(
         }
       }
     }
+  } on http.RequestAbortedException catch (e) {
+    if (isPaused && !isCanceled) {
+      sendPort.send(('resumeData', checkpoint?.data ?? '',
+          checkpoint?.requiredStartByte ?? 0, checkpoint?.eTag));
+      resultStatus = TaskStatus.paused;
+    } else if (!isCanceled) {
+      setTaskError(e);
+    }
   } catch (e) {
     logError(downloadTask, e.toString());
     setTaskError(e);
+  }
+  if (byteResume && resultStatus != TaskStatus.paused &&
+      resultStatus != TaskStatus.complete && !isCanceled &&
+      await determineIfResumeIsPossible(tempFilePath, requiredStartByte)) {
+    // A rejected new response has not touched the prior prefix.
+    sendPort.send(('resumeData', tempFilePath, requiredStartByte, validator));
+  }
+  if (byteResume && resultStatus == TaskStatus.failed &&
+      taskException is TaskResumeException &&
+      !taskException!.description.startsWith('Desktop range checkpoint: ')) {
+    taskException = TaskResumeException(
+      'Desktop range checkpoint: ${taskException!.description}',
+    );
   }
   if (isCanceled) {
     // cancellation overrides other results
@@ -181,7 +241,8 @@ Future<bool> determineIfResumeIsPossible(
   String tempFilePath,
   int requiredStartByte,
 ) async {
-  if (File(tempFilePath).existsSync()) {
+  if (await FileSystemEntity.type(tempFilePath, followLinks: false) ==
+      FileSystemEntityType.file) {
     if (await File(tempFilePath).length() == requiredStartByte) {
       return true;
     } else {
@@ -208,18 +269,19 @@ Future<TaskStatus> processOkDownloadResponse(
   bool isResume,
   Duration requestTimeout,
   http.StreamedResponse response,
-  SendPort sendPort,
-) async {
+  SendPort sendPort, {
+  required int requiredStartByte,
+  required (int, int, int)? verifiedRange,
+}) async {
   // contentLength is extracted from response header, and if not available
   // we attempt to extract from [Task.headers], allowing developer to
   // set the content length if already known
-  final contentLength = getContentLength(response.headers, downloadTask);
-  isResume = isResume && response.statusCode == 206;
-  if (isResume && !await prepareResume(response, tempFilePath)) {
-    deleteTempFile(tempFilePath);
-    return TaskStatus.failed;
-  }
+  final contentLength = verifiedRange == null
+      ? getContentLength(response.headers, downloadTask)
+      : verifiedRange.$2 - verifiedRange.$1 + 1;
+  startByte = requiredStartByte;
   var resultStatus = TaskStatus.failed;
+  var oversized = false;
   var actualTempFilePath = tempFilePath;
   IOSink? outStream;
   try {
@@ -247,16 +309,31 @@ Future<TaskStatus> processOkDownloadResponse(
         rethrow;
       }
     }
+    // Content-Length is optional for chunked responses. Never let unframed
+    // bytes write beyond the claimed slot, even before the file is published.
+    var remaining = contentLength;
+    final body = verifiedRange == null ? response.stream : response.stream.takeWhile((data) {
+      if (data.length > remaining) {
+        oversized = true;
+        return false;
+      }
+      remaining -= data.length;
+      return true;
+    });
     final transferBytesResult = await transferBytes(
-      response.stream,
+      body,
       outStream,
       contentLength,
       downloadTask,
       sendPort,
       requestTimeout,
     );
+    if (oversized) throw TaskResumeException('Range body exceeded its declared bounds');
     switch (transferBytesResult) {
       case .complete:
+        if (verifiedRange != null && bytesTotal != contentLength) {
+          throw TaskConnectionException('Range ended before its declared length');
+        }
         // verify destination path stays inside configured base/target directory
         await verifyTaskDestinationPath(downloadTask, filePath);
         // copy file to destination, creating dirs if needed
@@ -272,12 +349,15 @@ Future<TaskStatus> processOkDownloadResponse(
 
       case .paused:
         if (taskCanResume) {
-          sendPort.send((
-            'resumeData',
-            actualTempFilePath,
-            bytesTotal + startByte,
-            eTagHeader,
-          ));
+          await outStream.flush();
+          await outStream.close();
+          outStream = null;
+          final file = File(actualTempFilePath);
+          final actualBytes = await file.length();
+          if (actualBytes != bytesTotal + startByte) {
+            throw TaskResumeException('Could not persist the exact paused prefix');
+          }
+          sendPort.send(('resumeData', actualTempFilePath, actualBytes, eTagHeader));
           resultStatus = TaskStatus.paused;
         } else {
           taskException = TaskResumeException(
@@ -301,8 +381,22 @@ Future<TaskStatus> processOkDownloadResponse(
         await outStream?.close();
       } catch (_) {}
       final tempFile = File(actualTempFilePath);
+      if (oversized && tempFile.existsSync()) {
+        // The new response violated its framing. Discard that response only,
+        // not the pre-existing validated prefix of a resumed range.
+        final file = await tempFile.open(mode: FileMode.writeOnlyAppend);
+        try {
+          if (await file.length() < requiredStartByte) {
+            throw const FileSystemException('Previous prefix is no longer available');
+          }
+          await file.truncate(requiredStartByte);
+          await file.flush();
+        } finally {
+          await file.close();
+        }
+      }
       final verifiedBytes = tempFile.existsSync()
-          ? min(bytesTotal + startByte, tempFile.lengthSync())
+          ? min(oversized ? requiredStartByte : bytesTotal + startByte, tempFile.lengthSync())
           : 0;
       final retryConfig = downloadTask.options?.retryConfig;
       final minResumeBytes = retryConfig?.resetRetriesOnProgress == true
@@ -324,74 +418,61 @@ Future<TaskStatus> processOkDownloadResponse(
     } catch (e) {
       logError(
         downloadTask,
-        'Could not delete temp file $actualTempFilePath: $e',
+        'Could not settle temp file $actualTempFilePath: $e',
       );
     }
   }
   return resultStatus;
 }
 
-/// Prepare for resume if possible
-///
-/// Returns true if task can continue, false if task failed.
-/// Extracts and parses Range headers, and truncates temp file
-Future<bool> prepareResume(
-  http.StreamedResponse response,
-  String tempFilePath,
-) async {
-  final range = response.headers['content-range'];
-  if (range == null) {
-    log.fine('Could not process partial response Content-Range');
-    taskException = TaskResumeException(
-      'Could not process partial response Content-Range',
-    );
-    return false;
+final _strictContentRange = RegExp(r'^bytes (\d+)-(\d+)/(\d+)$');
+final _strongETag = RegExp(r'^"[!#-~\x80-\xff]*"$');
+
+(int, int, int)? _parseContentRange(String? header) {
+  final match = _strictContentRange.firstMatch(header?.trim() ?? '');
+  if (match == null) return null;
+  final start = int.tryParse(match[1]!);
+  final end = int.tryParse(match[2]!);
+  final total = int.tryParse(match[3]!);
+  if (start == null || end == null || total == null || end < start || total <= end) {
+    return null;
   }
-  final contentRangeRegEx = RegExp(r"(\d+)-(\d+)/(\d+)");
-  final matchResult = contentRangeRegEx.firstMatch(range);
-  if (matchResult == null) {
-    log.fine('Could not process partial response Content-Range $range');
-    taskException = TaskResumeException(
-      'Could not process '
-      'partial response Content-Range $range',
-    );
-    return false;
-  }
-  final start = int.parse(matchResult.group(1) ?? '0');
-  final end = int.parse(matchResult.group(2) ?? '0');
-  final total = int.parse(matchResult.group(3) ?? '0');
-  final tempFile = File(tempFilePath);
-  final tempFileLength = await tempFile.length();
-  log.finest(
-    'Resume start=$start, end=$end of total=$total bytes, tempFile = $tempFileLength bytes',
-  );
-  startByte = start - taskRangeStartByte; // relative to start of range
-  if (startByte > tempFileLength) {
-    log.fine('Offered range not feasible: $range with startByte $startByte');
-    taskException = TaskResumeException(
-      'Offered range not feasible: $range with startByte $startByte',
-    );
-    return false;
-  }
-  try {
-    final file = await tempFile.open(mode: FileMode.writeOnlyAppend);
-    await file.truncate(startByte);
-    await file.close();
-  } on FileSystemException {
-    log.fine('Could not truncate temp file');
-    taskException = TaskResumeException('Could not truncate temp file');
-    return false;
-  }
-  return true;
+  return (start, end, total);
 }
 
-/// Delete the temporary file
-void deleteTempFile(String tempFilePath) async {
+bool _isResumeValidator(String? validator) {
+  if (validator == null) return false;
+  if (_strongETag.stringMatch(validator) == validator) return true;
+  return _validatorDate(validator) != null;
+}
+
+DateTime? _validatorDate(String? value) {
+  if (value == null) return null;
   try {
-    File(tempFilePath).deleteSync();
-  } on FileSystemException {
-    log.fine('Could not delete temp file $tempFilePath');
+    final parsed = HttpDate.parse(value);
+    return HttpDate.format(parsed) == value ? parsed : null;
+  } on FormatException {
+    return null;
+  } on HttpException {
+    return null;
   }
+}
+
+/// A single strong tag, not a wildcard, weak tag, or an If-Match tag list.
+String? desktopStrongETag(String? value) {
+  final tag = value?.trim();
+  return tag != null && _strongETag.stringMatch(tag) == tag ? tag : null;
+}
+
+/// A weak or missing validator cannot authorize an append to prior bytes.
+String? desktopResumeValidator(Map<String, String> headers) {
+  final etag = headers['etag']?.trim();
+  if (etag != null) return desktopStrongETag(etag);
+  final modified = headers['last-modified']?.trim();
+  final modifiedAt = _validatorDate(modified);
+  final date = _validatorDate(headers['date']?.trim());
+  return modifiedAt != null && date != null &&
+      date.difference(modifiedAt) >= const Duration(seconds: 60) ? modified : null;
 }
 
 /// Extract content type from [headers] and set [mimeType] and [charSet]

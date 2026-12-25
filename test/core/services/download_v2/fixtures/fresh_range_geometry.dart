@@ -103,6 +103,7 @@ void freshRangeGeometryCases() {
         if (capability == 'qualified') {
           expect(decoded['nativeAssemblyId'], largeBegins.single);
           expect(decoded['nativeLargeSnapshotAssembly'], isTrue);
+          expect(decoded['schemaVersion'], 10);
           expect(normalBegins, 0, reason: 'no second enrollment for the same logical download');
         } else {
           expect(decoded['nativeAssemblyId'], isNot(largeBegins.single));

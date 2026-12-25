@@ -58,6 +58,7 @@ class NotificationReceiver : BroadcastReceiver() {
             resumeWithData,
             restartWithoutResumeData,
             ignoreAlreadyActive,
+            ignoreUnverifiedResume,
             cancelMissingTask
         }
 
@@ -86,6 +87,12 @@ class NotificationReceiver : BroadcastReceiver() {
                 return ResumeActionPlan(ResumeActionKind.ignoreAlreadyActive)
             }
             val resumeData = resolveResumeData(taskId, store)
+            if (taskId.startsWith("aw_v2_")) {
+                val owner = store.getTask(taskId)
+                if (owner == null || !canSubmitAndroidResume(owner, owner.generation) ||
+                    resumeData?.task?.taskId != taskId || notificationConfigJsonString == null)
+                    return ResumeActionPlan(ResumeActionKind.ignoreUnverifiedResume)
+            }
             return when {
                 resumeData != null && notificationConfigJsonString != null -> ResumeActionPlan(
                     ResumeActionKind.resumeWithData,
@@ -205,6 +212,10 @@ class NotificationReceiver : BroadcastReceiver() {
                                 resumeData = plan.resumeData,
                                 notificationConfigJsonString = notificationConfigJsonString
                             )
+                        }
+
+                        ResumeActionKind.ignoreUnverifiedResume -> {
+                            Log.i(TAG, "Ignoring unverified AnimeWitcher notification resume for taskId $taskId")
                         }
 
                         ResumeActionKind.restartWithoutResumeData -> {
@@ -345,16 +356,20 @@ class NotificationReceiver : BroadcastReceiver() {
         resumeData: ResumeData?,
         notificationConfigJsonString: String?
     ) {
-        if (!TaskCoordinator.submit(
-                context = context,
-                task = task,
-                notificationConfigJsonString = notificationConfigJsonString,
-                resumeData = resumeData,
-                isResume = true,
-                bypassHoldingQueue = true,
-                bypassGates = true
-            )
-        ) {
+        val accepted = if (taskId.startsWith("aw_v2_")) {
+            // Revalidate native ownership/current generation at submission;
+            // a cached notification plan is not restart authority.
+            TaskCoordinator.resume(context, task, notificationConfigJsonString)
+        } else TaskCoordinator.submit(
+            context = context,
+            task = task,
+            notificationConfigJsonString = notificationConfigJsonString,
+            resumeData = resumeData,
+            isResume = true,
+            bypassHoldingQueue = true,
+            bypassGates = true
+        )
+        if (!accepted) {
             Log.i(TAG, "Could not enqueue taskId $taskId to resume")
         } else {
             Log.i(TAG, "Resumed taskId $taskId from notification")

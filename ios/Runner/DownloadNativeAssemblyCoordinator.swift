@@ -15,6 +15,8 @@ struct DownloadNativeAssemblyCandidate {
   let from: Int64, to: Int64, total: Int64
   let source: URL
   let sourceProof: DownloadNativeAssemblyIO.SourceProof
+  // Retain the exact OS-delivered inode through asynchronous admission.
+  var pinnedSource: DownloadNativeAssemblyIO.PinnedSource? = nil
 }
 
 enum DownloadNativeAssemblyCoordinator {
@@ -29,17 +31,61 @@ enum DownloadNativeAssemblyCoordinator {
   // already runs on Runtime's utility queue, never on UIKit or the delegate.
   // Larger/expired admissions retain legacy stamp-only fail-closed behavior.
   private static let transportDigestLimit: Int64 = 8 * 1024 * 1024
+  private static let snapshotBlockBytes: Int64 = 8 * 1024 * 1024
+  private static let maxSnapshotBlocks = 4096
+  private static let hashLock = NSLock()
+  private static var hashProgress = [String: IO.SnapshotHashProgress]()
+  private static var replayProgress = [String: IO.CommittedHashProgress]()
+  private static func progressKey(_ id: String, _ slot: Slot) -> String { "\(id):\(slot.index):\(slot.attempt)" }
+  private static func hashFor(_ key: String, source: IO.SourceProof, snapshot: IO.HistoricalSnapshot) -> IO.SnapshotHashProgress {
+    hashLock.lock(); defer { hashLock.unlock() }
+    if let existing = hashProgress[key], existing.sourceProof == source, existing.snapshot == snapshot {
+      return existing
+    }
+    return IO.SnapshotHashProgress(sourceProof: source, snapshot: snapshot)
+  }
+  private static func rememberHash(_ key: String, _ value: IO.SnapshotHashProgress?) {
+    hashLock.lock(); defer { hashLock.unlock() }
+    if value != nil && hashProgress[key] == nil && hashProgress.count >= 64,
+       let oldest = hashProgress.keys.first { hashProgress.removeValue(forKey: oldest) }
+    hashProgress[key] = value
+  }
+  private static func replayFor(_ key: String, source: IO.SourceProof, stage: IO.SourceProof,
+      offset: Int64, digest: String) -> IO.CommittedHashProgress {
+    hashLock.lock(); defer { hashLock.unlock() }
+    if let existing = replayProgress[key], existing.sourceProof == source, existing.stageProof == stage,
+       existing.stageOffset == offset, existing.digest == digest { return existing }
+    return IO.CommittedHashProgress(sourceProof: source, stageProof: stage, stageOffset: offset, digest: digest)
+  }
+  private static func rememberReplay(_ key: String, _ value: IO.CommittedHashProgress?) {
+    hashLock.lock(); defer { hashLock.unlock() }
+    if value != nil && replayProgress[key] == nil && replayProgress.count >= 64,
+       let oldest = replayProgress.keys.first { replayProgress.removeValue(forKey: oldest) }
+    replayProgress[key] = value
+  }
+  private static func discardHashes(_ id: String) {
+    hashLock.lock(); defer { hashLock.unlock() }
+    for key in Array(hashProgress.keys) where key.hasPrefix(id + ":") { hashProgress.removeValue(forKey: key) }
+    for key in Array(replayProgress.keys) where key.hasPrefix(id + ":") { replayProgress.removeValue(forKey: key) }
+  }
+  private static func blocks(_ size: Int64) -> Int64 { (size - 1) / snapshotBlockBytes + 1 }
+  private static func snapshotPrefix(_ id: String, _ index: Int, _ attempt: Int) -> String {
+    ".native-snapshot-\(id)-\(index)-\(attempt)-"
+  }
   private struct Slot: Codable {
     var task: String, index: Int, attempt: Int, from: Int64, to: Int64
     var proof: IO.SourceProof, digest: String?
     var expectedDigest: String? = nil  // provided only for Dart-bound fallback input
     var transportDigest: String? = nil  // historical, captured before pending admission
+    var snapshot: IO.HistoricalSnapshot? = nil
+    var snapshotBlocks: [String]? = nil // exact independently written/read-back prefix chunks
   }
   private struct Ledger: Codable {
     var version = 1, id: String, parent: String, total: Int64
     var directory: IO.StoreIdentity
     var stage: IO.StoreIdentity?, stamp: IO.SourceProof?, sealed = false, slots: [Slot] = []
     var handedOff: Bool? = nil   // A stop-only fence never confers file ownership.
+    var requiresLargeSnapshots: Bool? = nil
   }
   private struct Context {
     let id: String, parent: String, dir: URL, total: Int64
@@ -113,15 +159,19 @@ enum DownloadNativeAssemblyCoordinator {
   private static func regular(_ st: stat) -> Bool { (st.st_mode & S_IFMT) == S_IFREG }
   // v2 metadata can protect the last good copy of a range. Editing a
   // public Files JSON must never unfreeze an already-committed extent.
-  private static func privateJournalDirectory(_ c: Context, create: Bool) throws -> Int32? {
+  private static func privateJournalRootAndComponents(_ c: Context) -> (URL, [String]) {
     #if os(iOS)
-      let root = IO.appHome.resolvingSymlinksInPath()
-      let components = ["Library", "Application Support", "AnimeWitcherNativeRangeProofsV2"]
+      return (IO.appHome.resolvingSymlinksInPath(), ["Library", "Application Support", "AnimeWitcherNativeRangeProofsV2"])
     #else
-      // Portable tests get a separate authority directory outside the shared .parts.
-      let root = c.dir.deletingLastPathComponent()
-      let components = [".fixture-private-native-range-proofs"]
+      return (c.dir.deletingLastPathComponent(), [".fixture-private-native-range-proofs"])
     #endif
+  }
+  private static func privateJournalURL(_ c: Context) -> URL {
+    let (root, components) = privateJournalRootAndComponents(c)
+    return components.reduce(root) { $0.appendingPathComponent($1, isDirectory: true) }
+  }
+  private static func privateJournalDirectory(_ c: Context, create: Bool) throws -> Int32? {
+    let (root, components) = privateJournalRootAndComponents(c)
     let flags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC
     var fd = open(root.path, flags)
     guard fd >= 0 else { throw Fault.invalid }
@@ -186,10 +236,12 @@ enum DownloadNativeAssemblyCoordinator {
     let l = try JSONDecoder().decode(Ledger.self, from: data)
     guard l.version == version, l.id == c.id, c.parent.isEmpty || c.parent == l.parent,
       c.total == 0 || c.total == l.total, l.directory == dir, l.total > 0,
-      l.slots.count <= maxSlots, !l.parent.isEmpty, l.parent.utf8.count <= 1024
+      l.slots.count <= maxSlots, !l.parent.isEmpty, l.parent.utf8.count <= 1024,
+      l.requiresLargeSnapshots != true || (version == 2 && blocks(l.total) <= Int64(maxSnapshotBlocks))
     else { throw Fault.invalid }
     var seen = Set<Int>()
     var previous: Int64 = -1
+    var blockCount: Int64 = 0
     for s in l.slots.sorted(by: { $0.from < $1.from }) {
       guard s.from >= 0, s.from > previous, s.to >= s.from, s.to < l.total, s.attempt > 0,
         index(s.task, parent: l.parent) == s.index, seen.insert(s.index).inserted,
@@ -199,6 +251,23 @@ enum DownloadNativeAssemblyCoordinator {
         s.digest == nil || s.expectedDigest == nil || s.digest == s.expectedDigest,
         s.digest == nil || s.transportDigest == nil || s.digest == s.transportDigest
       else { throw Fault.invalid }
+      if let snapshot = s.snapshot {
+        let prefix = snapshotPrefix(l.id, s.index, s.attempt)
+        let suffix = String(snapshot.name.dropFirst(prefix.count))
+        guard version == 2, l.requiresLargeSnapshots == true, s.expectedDigest == nil, s.transportDigest == nil,
+          s.proof.size > transportDigestLimit, snapshot.proof.size == s.proof.size,
+          snapshot.proof.id != s.proof.id, snapshot.proof.id.device == s.proof.id.device,
+          snapshot.directory.device == snapshot.proof.id.device,
+          snapshot.name.hasPrefix(prefix), suffix.count == 32, validId(suffix), IO.safeSnapshotLeaf(snapshot.name),
+          let digests = s.snapshotBlocks, Int64(digests.count) <= blocks(s.proof.size),
+          digests.allSatisfy(validDigest),
+          s.digest == nil || digests.isEmpty else { throw Fault.invalid }
+        blockCount += blocks(s.proof.size)
+        guard blockCount <= Int64(maxSnapshotBlocks) else { throw Fault.invalid }
+      } else {
+        guard s.snapshotBlocks == nil,
+          l.requiresLargeSnapshots != true || s.proof.size <= transportDigestLimit else { throw Fault.invalid }
+      }
       previous = s.to
     }
     return l
@@ -259,14 +328,16 @@ enum DownloadNativeAssemblyCoordinator {
   }
   static func begin(_ args: [String: Any]) -> Bool { begin(args, version: 1) }
   static func beginIncremental(_ args: [String: Any]) -> Bool { begin(args, version: 2) }
-  private static func begin(_ args: [String: Any], version: Int) -> Bool {
+  static func beginLargeSnapshots(_ args: [String: Any]) -> Bool { begin(args, version: 2, requiresLarge: true) }
+  private static func begin(_ args: [String: Any], version: Int, requiresLarge: Bool = false) -> Bool {
     guard let c = context(args) else { return false }
     return
       (try? onLane(c.id) {
         try withDir(c) { fd, di in
           guard live(c.id) else { return false }
           if let existing = try readLedger(c, fd, di) {
-            return existing.version == version && (version == 1 || !existing.sealed)
+            return existing.version == version && (version == 1 || !existing.sealed) &&
+              (!requiresLarge || existing.requiresLargeSnapshots == true)
           }
           let free = available(c.dir)
           // v2 releases each trusted duplicate while the app runs. Check capacity
@@ -274,7 +345,14 @@ enum DownloadNativeAssemblyCoordinator {
           guard free >= reserve, (version == 2 || c.total <= (free - reserve) / 2),
             try leaf(fd, c.stage) == nil, try leaf(fd, c.settled) == nil
           else { return false }
-          let ledger = Ledger(version: version, id: c.id, parent: c.parent, total: c.total, directory: di)
+          if requiresLarge {
+            guard version == 2, blocks(c.total) <= Int64(maxSnapshotBlocks),
+              let metadata = try privateJournalDirectory(c, create: true) else { return false }
+            defer { _ = close(metadata) }
+            guard IO.probeSnapshotCapability(sourceDir: fd, privateDir: metadata) else { return false }
+          }
+          let ledger = Ledger(version: version, id: c.id, parent: c.parent, total: c.total,
+                              directory: di, requiresLargeSnapshots: requiresLarge ? true : nil)
           try save(ledger, c, fd, create: true)
           return true
         }
@@ -309,7 +387,19 @@ enum DownloadNativeAssemblyCoordinator {
             else { return false }
           }
           var historicalDigest: String?
-          if l.version == 2 && x.sourceProof.size <= transportDigestLimit {
+          var captured: IO.HistoricalSnapshot?
+          if l.requiresLargeSnapshots == true && x.sourceProof.size > transportDigestLimit {
+            guard let pinned = x.pinnedSource,
+              l.slots.filter({ $0.index != i && $0.snapshot != nil }).reduce(Int64(0), { $0 + blocks($1.proof.size) })
+                + blocks(x.sourceProof.size) <= Int64(maxSnapshotBlocks),
+              let privateFd = try privateJournalDirectory(c, create: false) else { return false }
+            defer { _ = close(privateFd) }
+            let nonce = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+            let name = snapshotPrefix(c.id, i, x.attemptGeneration) + nonce
+            captured = try IO.captureSnapshot(pinned: pinned, source: x.source, qualified: x.sourceProof,
+              privateDir: privateFd, privateURL: privateJournalURL(c), name: name, root: ioRoot(c.dir),
+              continueIf: { live(c.id) })
+          } else if l.version == 2 && x.sourceProof.size <= transportDigestLimit {
             let deadline = DispatchTime.now() + .seconds(1)
             historicalDigest = try? IO.receiptDigest(
               at: x.source, requiredProof: x.sourceProof, root: ioRoot(c.dir),
@@ -318,17 +408,33 @@ enum DownloadNativeAssemblyCoordinator {
           // A failed/interrupted hash is not proof, nor permission to record
           // a newly changed source. Keep the exact legacy receipt only when
           // the original stamp still matches; nothing is reconstructed later.
+          var saved = false
+          defer {
+            if !saved, let captured, let metadata = try? privateJournalDirectory(c, create: false) {
+              _ = IO.retireSnapshot(captured, privateDir: metadata); _ = close(metadata)
+            }
+          }
           guard live(c.id), try IO.sourceProof(at: x.source, root: ioRoot(c.dir)) == x.sourceProof
           else { return false }
+          let replaced = existing.map { l.slots[$0] }
           let replacement = Slot(
             task: x.taskId, index: i, attempt: x.attemptGeneration, from: x.from, to: x.to,
-            proof: x.sourceProof, digest: nil, transportDigest: historicalDigest)
+            proof: x.sourceProof, digest: nil, transportDigest: historicalDigest, snapshot: captured,
+            snapshotBlocks: captured == nil ? nil : [])
           if let j = existing {
             l.slots[j] = replacement
           } else {
             l.slots.append(replacement)
           }
+          // If the journal rename lands but fsync fails, do NOT remove the
+          // snapshot; the durable state may already reference it.
+          saved = true
           try save(l, c, fd)
+          if let replaced, let snapshot = replaced.snapshot,
+             let metadata = try? privateJournalDirectory(c, create: false) {
+            _ = IO.retireSnapshot(snapshot, privateDir: metadata); _ = close(metadata)
+            rememberHash(progressKey(c.id, replaced), nil)
+          }
           return true
         }
       }) ?? false
@@ -337,14 +443,164 @@ enum DownloadNativeAssemblyCoordinator {
     original.id == current.id && original.size == current.size &&
       original.msec == current.msec && original.mnsec == current.mnsec
   }
+  private static func stagedSnapshotBytes(_ slot: Slot) -> Int64 {
+    slot.digest != nil ? slot.proof.size :
+      min(slot.proof.size, Int64(slot.snapshotBlocks?.count ?? 0) * snapshotBlockBytes)
+  }
+  private static func snapshotPending(_ l: Ledger, _ c: Context, _ j: Int) -> [String: Any] {
+    let s = l.slots[j]
+    hashLock.lock()
+    let key = progressKey(c.id, s)
+    let hashed = replayProgress[key]?.offset ?? hashProgress[key]?.offset ?? 0
+    hashLock.unlock()
+    return ["id": c.id, "snapshotPending": true, "taskId": s.task,
+      "attemptGeneration": s.attempt, "from": s.from, "to": s.to,
+      "stagedBytes": stagedSnapshotBytes(s), "hashedBytes": hashed]
+  }
+  // Verify every durable extent after a changed stage, including private
+  // snapshot prefixes. A torn unjournalled write cannot become credit.
+  private static func checkStageCoverage(_ l: Ledger, _ c: Context, _ stage: URL,
+      owner: IO.StoreIdentity, stamp: IO.SourceProof, keep: () -> Bool) throws {
+    guard stamp.id == owner, stamp.size <= l.total else { throw Fault.conflict }
+    if l.stamp == stamp { return }
+    let root = ioRoot(c.dir)
+    for s in l.slots {
+      if let digest = s.digest {
+        guard try IO.verify(store: stage, owner: owner, offset: s.from,
+          length: s.proof.size, digest: digest, requiredProof: stamp, root: root,
+          continueIf: { keep() && live(c.id) }) else { throw Fault.conflict }
+      } else if let blocks = s.snapshotBlocks {
+        for (index, digest) in blocks.enumerated() {
+          let start = Int64(index) * snapshotBlockBytes
+          let length = min(snapshotBlockBytes, s.proof.size - start)
+          guard try IO.verify(store: stage, owner: owner, offset: s.from + start,
+            length: length, digest: digest, requiredProof: stamp, root: root,
+            continueIf: { keep() && live(c.id) }) else { throw Fault.conflict }
+        }
+      }
+    }
+    guard try IO.sourceProof(at: stage, root: root) == stamp else { throw Fault.conflict }
+  }
+  // At most one bounded block per lane acquisition. Durable staged blocks
+  // survive process death; the raw SHA context can restart without recopying.
+  private static func processSnapshot(_ l: inout Ledger, _ c: Context, _ fd: Int32, _ i: Int,
+      _ keep: () -> Bool) throws -> Bool {
+    let s = l.slots[i]
+    guard live(c.id), keep() else { throw IO.Failure.cancelled }
+    guard let snapshot = s.snapshot, let proofs = s.snapshotBlocks, s.digest == nil,
+      l.version == 2, l.requiresLargeSnapshots == true, !l.sealed,
+      let privateFd = try privateJournalDirectory(c, create: false)
+    else { throw Fault.invalid }
+    defer { _ = close(privateFd) }
+    let root = ioRoot(c.dir), source = c.dir.appendingPathComponent("\(s.index).part"),
+      stage = c.dir.appendingPathComponent(c.settled)
+    let current = try IO.sourceProof(at: source, root: root)
+    guard sameSourceExceptChangeTime(s.proof, current), current.size == s.proof.size,
+      try IO.snapshotIsExact(snapshot, privateDir: privateFd) else { throw Fault.conflict }
+    let staged = stagedSnapshotBytes(s)
+    guard staged <= s.proof.size, staged >= 0 else { throw Fault.conflict }
+    if l.stage == nil {
+      guard staged == 0, try leaf(fd, c.settled) == nil else { throw Fault.invalid }
+      l.stage = try IO.createStage(at: stage, root: root)
+      try save(l, c, fd)
+    }
+    guard let owner = l.stage else { throw Fault.invalid }
+    let before = try IO.sourceProof(at: stage, root: root)
+    try checkStageCoverage(l, c, stage, owner: owner, stamp: before, keep: keep)
+    if l.stamp != before {
+      // Re-attested all durable chunks; record this exact stage stamp, not
+      // any uncredited tail bytes. Avoid rescanning every block on restart.
+      l.stamp = before
+      try save(l, c, fd)
+    }
+    func sourceCTimeChanged() -> Bool {
+      guard keep(), live(c.id), let now = try? IO.sourceProof(at: source, root: root),
+        now != current, sameSourceExceptChangeTime(current, now),
+        (try? IO.snapshotIsExact(snapshot, privateDir: privateFd)) == true,
+        let storeNow = try? IO.sourceProof(at: stage, root: root), storeNow.id == owner
+      else { return false }
+      return true
+    }
+    if staged < s.proof.size {
+      let count = min(snapshotBlockBytes, s.proof.size - staged)
+      guard keep(), live(c.id) else { throw IO.Failure.cancelled }
+      guard available(c.dir) - reserve >= count else { throw Fault.invalid }
+      do {
+        let verified = try IO.packSnapshotBlock(snapshot: snapshot, privateDir: privateFd,
+          source: source, sourceProof: current, store: stage, owner: owner,
+          rangeOffset: s.from, blockStart: staged, length: count, total: l.total, root: root,
+          continueIf: { keep() && live(c.id) })
+        guard live(c.id), keep() else { throw IO.Failure.cancelled }
+        guard try IO.sourceProof(at: stage, root: root) == verified.stamp,
+          try IO.sourceProof(at: source, root: root) == current,
+          try IO.snapshotIsExact(snapshot, privateDir: privateFd) else {
+          if sourceCTimeChanged() { return false }
+          throw Fault.conflict
+        }
+        l.slots[i].snapshotBlocks = proofs + [verified.digest]
+        l.stamp = verified.stamp
+        try save(l, c, fd)
+        return false
+      } catch IO.Failure.identity {
+          // Retain prior journal. Fresh next-block comparison against the
+          // private snapshot must prove new ctime; never credit this write.
+          if sourceCTimeChanged() { return false }
+          throw Fault.conflict
+        }
+        catch IO.Failure.extent { throw Fault.conflict }
+        catch IO.Failure.digest { throw Fault.conflict }
+    }
+    let key = progressKey(c.id, s)
+    var state = hashFor(key, source: current, snapshot: snapshot)
+    let length = min(snapshotBlockBytes, s.proof.size - state.offset)
+    guard length > 0 else { rememberHash(key, nil); throw Fault.invalid }
+    do {
+      let digest = try IO.advanceSnapshotHash(&state, source: source, privateDir: privateFd,
+        length: length, root: root, continueIf: { keep() && live(c.id) })
+      guard keep(), live(c.id) else { throw IO.Failure.cancelled }
+      guard try IO.sourceProof(at: source, root: root) == current,
+        try IO.sourceProof(at: stage, root: root) == before,
+        try IO.snapshotIsExact(snapshot, privateDir: privateFd) else {
+        if sourceCTimeChanged() { rememberHash(key, nil); return false }
+        throw Fault.conflict
+      }
+      if let digest {
+        rememberHash(key, nil)
+        // Raw whole SHA from both exact sources. Every staged chunk was
+        // independently read back against those immutable historical bytes.
+        l.slots[i].proof = current
+        l.slots[i].digest = digest
+        l.slots[i].snapshotBlocks = []
+        l.stamp = before
+        try save(l, c, fd)
+        // Only AFTER durable committed digest, retire exact private copy.
+        _ = IO.retireSnapshot(snapshot, privateDir: privateFd)
+        return true
+      }
+      rememberHash(key, state)
+      return false
+    } catch IO.Failure.identity {
+        rememberHash(key, nil)
+        if sourceCTimeChanged() { return false }
+        throw Fault.conflict
+      }
+      catch IO.Failure.extent { rememberHash(key, nil); throw Fault.conflict }
+      catch IO.Failure.digest { rememberHash(key, nil); throw Fault.conflict }
+  }
+
+  @discardableResult
   private static func process(_ l: inout Ledger, _ c: Context, _ fd: Int32, _ keep: () -> Bool, only indexWanted: Int? = nil)
-    throws
+    throws -> Bool
   {
     let name = l.version == 2 ? c.settled : c.stage
     let stage = c.dir.appendingPathComponent(name)
     let root = ioRoot(c.dir)
     for i in l.slots.indices where l.slots[i].digest == nil && (indexWanted == nil || indexWanted == l.slots[i].index) {
       let s = l.slots[i]
+      if s.snapshot != nil {
+        if try !processSnapshot(&l, c, fd, i, keep) { return false }
+        continue
+      }
       let n = s.to - s.from + 1
       guard !l.sealed, keep(), live(c.id), n > 0, available(c.dir) - reserve >= n,
         s.from >= 0, s.to >= s.from, s.to < l.total, s.proof.size == n,
@@ -375,6 +631,9 @@ enum DownloadNativeAssemblyCoordinator {
       // if the already-committed ranges still match every durable digest.
       let before = try IO.sourceProof(at: stage, root: root)
       guard before.id == owner else { throw Fault.invalid }
+      if l.requiresLargeSnapshots == true {
+        try checkStageCoverage(l, c, stage, owner: owner, stamp: before, keep: keep)
+      } else {
       if l.stamp != before {
         for committed in l.slots where committed.digest != nil {
           guard
@@ -385,6 +644,7 @@ enum DownloadNativeAssemblyCoordinator {
           else { throw Fault.invalid }
         }
         guard try IO.sourceProof(at: stage, root: root) == before else { throw Fault.invalid }
+      }
       }
       let digest = try IO.pack(
         source: source, store: stage, owner: owner, offset: s.from, length: n, total: l.total,
@@ -401,6 +661,7 @@ enum DownloadNativeAssemblyCoordinator {
       l.slots[i].digest = digest
       try save(l, c, fd)
     }
+    return true
   }
   static func drain(directory: URL, id: String, continueIf: () -> Bool = { true }) -> Bool {
     guard validId(id), directory.path.hasSuffix(".parts"),
@@ -408,14 +669,22 @@ enum DownloadNativeAssemblyCoordinator {
       directory.resolvingSymlinksInPath().path == directory.path
     else { return false }
     let c = Context(id: id, parent: "", dir: directory, total: 0)
-    return
-      (try? onLane(id) {
-        try withDir(c) { fd, di in
-          guard var l = try readLedger(c, fd, di), live(id) else { return false }
-          if !l.sealed { try process(&l, c, fd, continueIf) }
-          return true
+    // Release the per-plan lane after each large checkpoint, allowing a
+    // healthy sibling's receipt and explicit controls to acquire it.
+    while continueIf(), live(id) {
+      do {
+        let done: Bool? = try onLane(id) {
+          try withDir(c) { fd, di -> Bool? in
+            guard var l = try readLedger(c, fd, di), live(id) else { return nil }
+            if l.sealed { return true }
+            return try process(&l, c, fd, continueIf)
+          }
         }
-      }) ?? false
+        guard let done else { return false }
+        if done { return true }
+      } catch { return false }
+    }
+    return false
   }
   static func record(_ x: DownloadNativeAssemblyCandidate, continueIf: () -> Bool = { true })
     -> Bool
@@ -538,6 +807,8 @@ enum DownloadNativeAssemblyCoordinator {
           // computed by Dart *after* noticing a ctime change is not permission
           // to create a new slot, promote a pending one or adopt another attempt.
           let strict = r["requireCommittedReceipt"] != nil
+          let snapshotStrict = r["requireSnapshotReceipt"] != nil
+          guard !(strict && snapshotStrict) else { return conflict }
           let existing = l.slots.firstIndex(where: { $0.index == i })
           if strict {
             guard let flag = r["requireCommittedReceipt"] as? NSNumber,
@@ -549,6 +820,16 @@ enum DownloadNativeAssemblyCoordinator {
               prior.proof.id == proof.id, prior.proof.size == proof.size,
               prior.proof.msec == proof.msec, prior.proof.mnsec == proof.mnsec
             else { return conflict }
+          }
+          if snapshotStrict {
+            guard let flag = r["requireSnapshotReceipt"] as? NSNumber,
+              CFGetTypeID(flag) == CFBooleanGetTypeID(), flag.boolValue,
+              let existing, l.requiresLargeSnapshots == true else { return conflict }
+            let prior = l.slots[existing]
+            guard prior.task == task, prior.attempt == attempt, prior.from == from, prior.to == to,
+              prior.snapshot != nil, prior.expectedDigest == nil,
+              expected == nil || prior.digest == nil || prior.digest == expected,
+              sameSourceExceptChangeTime(prior.proof, proof) else { return conflict }
           }
           let j: Int
           var reattest = strict
@@ -564,7 +845,7 @@ enum DownloadNativeAssemblyCoordinator {
                 // A newly read Dart digest cannot bless a pending slot. Only a
                 // native transport hash captured while that proof was current
                 // permits process() to re-attest and commit the exact extent.
-                guard !strict, prior.transportDigest != nil, prior.expectedDigest == nil,
+                guard !strict, (prior.transportDigest != nil || prior.snapshot != nil), prior.expectedDigest == nil,
                   sameSourceExceptChangeTime(prior.proof, proof) else { return conflict }
               } else if prior.proof != proof {
                 // A metadata-only ctime change (e.g. file attributes) is not
@@ -574,15 +855,19 @@ enum DownloadNativeAssemblyCoordinator {
                 // A pending slot has no historical committed content proof.
                 guard prior.proof.id == proof.id, prior.proof.size == proof.size,
                   prior.proof.msec == proof.msec, prior.proof.mnsec == proof.mnsec,
-                  let expected, prior.digest == expected else { return conflict }
+                  prior.digest != nil,
+                  (snapshotStrict && expected == nil) || (expected != nil && prior.digest == expected)
+                else { return conflict }
                 reattest = true
               }
             } else {
-              guard prior.attempt < attempt, prior.digest == nil, expected != nil else { return conflict }
+              guard prior.attempt < attempt, prior.digest == nil, expected != nil,
+                !(l.requiresLargeSnapshots == true && proof.size > transportDigestLimit) else { return conflict }
               l.slots[j] = current
               try save(l, c, fd)
             }
           } else {
+            guard !(l.requiresLargeSnapshots == true && proof.size > transportDigestLimit) else { return conflict }
             guard expected != nil else { return nil } // no independently captured transport receipt
             guard l.slots.count < maxSlots, !l.slots.contains(where: { $0.from <= to && from <= $0.to })
             else { return conflict }
@@ -592,7 +877,14 @@ enum DownloadNativeAssemblyCoordinator {
           }
           var confirmedSource = proof
           if l.slots[j].digest == nil {
-            try process(&l, c, fd, continueIf, only: i)
+            do {
+              if try !process(&l, c, fd, continueIf, only: i) {
+                return snapshotPending(l, c, j)
+              }
+            } catch IO.Failure.cancelled {
+              if l.slots[j].snapshot != nil, live(c.id) { return snapshotPending(l, c, j) }
+              throw IO.Failure.cancelled
+            }
             // A metadata change between this call's stat and the worker's
             // stat may itself have been fully re-attested by process().
             confirmedSource = l.slots[j].proof
@@ -600,9 +892,50 @@ enum DownloadNativeAssemblyCoordinator {
           let stage = c.dir.appendingPathComponent(c.settled)
           guard continueIf(), live(c.id), let owner = l.stage, let stamp = l.stamp,
             let digest = l.slots[j].digest, validDigest(digest) else { return nil }
-          guard try IO.sourceProof(at: url, root: root) == confirmedSource, expected == nil || expected == digest else { return conflict }
+          let sourceNow = try IO.sourceProof(at: url, root: root)
+          guard expected == nil || expected == digest else { return conflict }
+          if sourceNow != confirmedSource {
+            if snapshotStrict && sameSourceExceptChangeTime(confirmedSource, sourceNow) {
+              return snapshotPending(l, c, j)
+            }
+            return conflict
+          }
           let now = try IO.sourceProof(at: stage, root: root)
           guard now.id == owner else { return conflict }
+          if snapshotStrict && now != stamp { reattest = true }
+          if reattest && snapshotStrict {
+            // The older committed-only bridge retains its exact semantics.
+            // New large receipts can re-attest raw full digest in bounded
+            // read-only blocks (no 640MiB re-read on every ACK).
+            let key = progressKey(c.id, l.slots[j])
+            var state = replayFor(key, source: proof, stage: now, offset: from, digest: digest)
+            let length = min(snapshotBlockBytes, proof.size - state.offset)
+            guard length > 0 else { rememberReplay(key, nil); return conflict }
+            do {
+              let done = try IO.advanceCommittedHash(&state, source: url, stage: stage,
+                length: length, root: root, continueIf: { continueIf() && live(c.id) })
+              guard continueIf(), live(c.id) else { return snapshotPending(l, c, j) }
+              guard try IO.sourceProof(at: url, root: root) == proof,
+                    try IO.sourceProof(at: stage, root: root) == now else { return conflict }
+              if !done {
+                rememberReplay(key, state)
+                return snapshotPending(l, c, j)
+              }
+              rememberReplay(key, nil)
+              return ["id": c.id, "digest": digest, "snapshotReceiptVerified": true]
+            } catch IO.Failure.cancelled {
+              return snapshotPending(l, c, j)
+            } catch IO.Failure.identity {
+              rememberReplay(key, nil)
+              if let fresh = try? IO.sourceProof(at: url, root: root), fresh != proof,
+                 sameSourceExceptChangeTime(proof, fresh),
+                 (try? IO.sourceProof(at: stage, root: root)) == now {
+                return snapshotPending(l, c, j)
+              }
+              return conflict
+            } catch IO.Failure.digest { rememberReplay(key, nil); return conflict }
+              catch IO.Failure.extent { rememberReplay(key, nil); return conflict }
+          }
           if reattest {
             // Read both exact immutable extents, even when the stage stamp
             // otherwise matches. Verify the captured proofs on open and after
@@ -621,7 +954,7 @@ enum DownloadNativeAssemblyCoordinator {
             guard continueIf(), live(c.id) else { return nil }
             // Verification-only cannot rewrite even the private source proof.
             // Preserve its original transport provenance for strict replay.
-            if !strict {
+            if !strict && !snapshotStrict {
               l.slots[j].proof = proof
               try save(l, c, fd)
             }
@@ -635,6 +968,10 @@ enum DownloadNativeAssemblyCoordinator {
           }
           guard continueIf(), live(c.id) else { return nil }
           if strict { return ["id": c.id, "digest": digest, "committedReceiptVerified": true] }
+          if snapshotStrict {
+            rememberReplay(progressKey(c.id, l.slots[j]), nil)
+            return ["id": c.id, "digest": digest, "snapshotReceiptVerified": true]
+          }
           guard fsync(fd) == 0, try withJournal(l.version, c, fd, { fsync($0) == 0 }) else { return nil }
           return ["id": c.id, "digest": digest]
         }
@@ -664,7 +1001,10 @@ enum DownloadNativeAssemblyCoordinator {
     }
     // A pending native source also holds stronger provenance. Leave native
     // running until it can offer a digest and Dart has durably accepted it.
-    return l.slots.allSatisfy { $0.task == bound || matched.contains($0.index) }
+    return l.slots.allSatisfy { slot in
+      (slot.snapshot == nil || slot.digest != nil) &&
+        (slot.task == bound || matched.contains(slot.index))
+    }
   }
 
   // After a nil/lost slot acknowledgement, only this exact, closed original
@@ -691,7 +1031,10 @@ enum DownloadNativeAssemblyCoordinator {
       } else if sibling.digest == nil { return false }
     }
     let p = try IO.sourceProof(at: source, root: root)
-    guard p.size == to - from + 1 else { return false }
+    guard p.size == to - from + 1,
+      l.requiresLargeSnapshots != true || p.size <= transportDigestLimit ||
+        l.slots.contains(where: { $0.index == i && $0.snapshot != nil && $0.digest != nil })
+    else { return false }
     if let prior = l.slots.first(where: { $0.index == i }) {
       guard prior.task == task, prior.attempt == attempt, prior.from == from, prior.to == to,
         prior.proof == p, prior.expectedDigest == nil || prior.expectedDigest == digest
@@ -765,6 +1108,7 @@ enum DownloadNativeAssemblyCoordinator {
   static func retire(_ args: [String: Any]) {
     guard let c = context(args, wantsTotal: false) else { return }
     requestStop(id: c.id)
+    discardHashes(c.id)
     defer {
       stopLock.lock()
       stopping.remove(c.id)
@@ -793,6 +1137,15 @@ enum DownloadNativeAssemblyCoordinator {
           sealed.sealed = true
           try save(sealed, c, fd)
           return
+        }
+        if l.version == 2, let metadata = try privateJournalDirectory(c, create: false) {
+          defer { _ = close(metadata) }
+          for slot in l.slots {
+            if let snapshot = slot.snapshot, !IO.retireSnapshot(snapshot, privateDir: metadata) {
+              // An uncertain or substituted private file is never unlinked.
+              throw Fault.invalid
+            }
+          }
         }
         guard fsync(fd) == 0,
           try withJournal(l.version, c, fd, { unlinkat($0, c.ledger, 0) == 0 && fsync($0) == 0 })

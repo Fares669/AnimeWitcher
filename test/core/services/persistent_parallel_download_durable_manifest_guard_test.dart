@@ -7,7 +7,7 @@ void main() {
     final source = File('lib/core/services/persistent_parallel_download.dart')
         .readAsStringSync();
 
-    expect(source, contains('kParallelManifestSchemaVersion = 9'));
+    expect(source, contains('kParallelManifestSchemaVersion = 10'));
     expect(source, contains('_settledManifestSchema = 8'));
     expect(source, contains("'parentTask': session.task.toJson()"));
     expect(source, contains("'durableBytes': durableBytes"));

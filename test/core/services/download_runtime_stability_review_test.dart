@@ -99,9 +99,9 @@ void main() {
         final source = File(
           'lib/core/services/persistent_parallel_download.dart',
         ).readAsStringSync();
-        expect(source, contains('kParallelManifestSchemaVersion = 9'));
+        expect(source, contains('kParallelManifestSchemaVersion = 10'));
         expect(source, contains('_settledManifestSchema = 8'));
-        expect(source, contains("'schemaVersion': session.nativeIncremental ||"));
+        expect(source, contains("'schemaVersion': session.nativeLargeSnapshotAssembly || session.requireWideOriginProof"));
         expect(source, contains('session.settledStoreId != null ? _settledManifestSchema : 7'));
         // Both discovery and restore must reject malformed native journals,
         // never downgrade an actively owned stage into an ordinary v8 writer.

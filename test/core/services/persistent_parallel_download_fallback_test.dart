@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:animewitcher/core/services/persistent_parallel_download.dart';
@@ -15,6 +16,115 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 5));
     }
     fail('Timed out waiting for parallel fallback');
+  }
+
+  for (final cold in [false, true]) {
+    test(
+      'late sibling validator cannot rewrite an already running pause owner (cold: $cold)',
+      () async {
+        final root = await Directory.systemTemp.createTemp('aw-active-pin-');
+        final parent = ParallelDownloadTask(
+          taskId: 'late-pin',
+          url: 'https://example.invalid/media',
+          filename: 'v',
+          directory: root.path,
+          baseDirectory: BaseDirectory.root,
+          chunks: 4,
+          allowPause: true,
+        );
+        final records = <String, TaskRecord>{},
+            owners = <String, DownloadTask>{};
+        final stops = <(String, String?, String?)>[];
+        PersistentParallelDownload open() => PersistentParallelDownload(
+          startPart: (task, _, _) async {
+            owners[task.taskId] = task;
+            return true;
+          },
+          pausePart: (task) async {
+            final owner = owners[task.taskId];
+            if (owner == null) return;
+            stops.add((
+              task.taskId,
+              owner.headers['If-Range'],
+              task.headers['If-Range'],
+            ));
+            if (task.headers['If-Range'] != owner.headers['If-Range'])
+              throw StateError('wrong writer');
+            owners.remove(task.taskId);
+          },
+          cancelParts: (ids) async {
+            for (final id in ids) {
+              owners.remove(id);
+            }
+          },
+          saveRecord: (r) async {
+            records[r.taskId] = r;
+          },
+          recordForId: (id) async => records[id],
+          livePartIds: () async => owners.keys.toSet(),
+          onUpdate: (_) {},
+          onPartProgress: (_, _, _) {},
+        );
+        var engine = open();
+        try {
+          expect(await engine.start(parent, 32), true);
+          final first = owners.values.single;
+          engine.handleUpdate(TaskStatusUpdate(first, TaskStatus.running));
+          await waitUntil(() => owners.length >= 2);
+          final second = owners.values.firstWhere(
+            (t) => t.taskId != first.taskId,
+          );
+          expect(second.headers['If-Range'], isNull);
+          final bytes = File(await first.filePath());
+          await bytes.parent.create(recursive: true);
+          await bytes.writeAsBytes(List.filled(8, 1));
+          owners.remove(first.taskId);
+          engine.handleUpdate(
+            TaskStatusUpdate(first, TaskStatus.complete, null, null, {
+              'etag': '"late"',
+              'content-range': 'bytes 0-7/32',
+            }, 206),
+          );
+          await waitUntil(
+            () => records[first.taskId]?.status == TaskStatus.complete,
+          );
+          if (cold) {
+            final manifest = File(
+              '${await parent.filePath()}.parts/manifest.json',
+            );
+            var pinned = false;
+            for (var i = 0; i < 300; i++) {
+              if (manifest.existsSync() &&
+                  jsonDecode(
+                        manifest.readAsStringSync(),
+                      )['resourceValidator'] ==
+                      '"late"') {
+                pinned = true;
+                break;
+              }
+              await Future<void>.delayed(const Duration(milliseconds: 15));
+            }
+            expect(
+              pinned,
+              true,
+              reason: 'must use the persisted pin during real cold restore',
+            );
+            await engine.dispose();
+            engine = open();
+            expect(await engine.restore(parent), true);
+          }
+          // Stop must compare/pause the exact original wire request.
+          expect(await engine.pause(parent), true, reason: stops.toString());
+          expect(
+            stops.where((s) => s.$1 == second.taskId),
+            contains((second.taskId, null, null)),
+          );
+        } finally {
+          await engine.dispose();
+          await root.delete(recursive: true);
+        }
+      },
+    );
   }
 
   test(

@@ -13,8 +13,18 @@ struct DownloadAssemblyReceipt {
   let from: Int64, to: Int64, total: Int64
   let pin: DownloadNativeAssemblyIO.PinnedSource
 
+  // Supplied only by the native URLSession delegate and evaluated lazily on
+  // a real suffix response. Neither task JSON nor a late file hash can supply
+  // this witness. The delegate binds it to the exact concrete writer/claim.
+  typealias VerifiedRetainedPrefix = (String, DownloadRangeIdentity, String, Int64, Int64, Int64) -> Int64?
+  static func matchesDaemonClaim(_ description: String?, taskId: String, nativeGeneration: Int64,
+                                 expected: String, proven: String) -> Bool {
+    nativeGeneration > 0 && DownloadNativeAssemblyRuntime.validID(expected) && expected == proven &&
+      description == "bd2:\(nativeGeneration):\(taskId)"
+  }
   static func parse(taskJSON: String, request: URLRequest?, response: URLResponse?, temporary: URL,
-                    identity: DownloadRangeIdentity) -> Self? {
+                    identity: DownloadRangeIdentity, originalRequest: URLRequest? = nil,
+                    verifiedRetainedPrefix: VerifiedRetainedPrefix? = nil) -> Self? {
     guard let json = try? JSONSerialization.jsonObject(with: Data(taskJSON.utf8)) as? [String: Any],
           json["taskId"] as? String == identity.taskId,
           json["group"] as? String == "animewitcher_parts",
@@ -28,15 +38,46 @@ struct DownloadAssemblyReceipt {
           let base = json["baseDirectory"] as? NSNumber, CFGetTypeID(base) != CFBooleanGetTypeID(),
           let recorded = json["headers"] as? [String: String], let request,
           request.httpMethod == "GET", let http = response as? HTTPURLResponse, http.statusCode == 206,
-          let range = request.value(forHTTPHeaderField: "Range"), range.hasPrefix("bytes="),
-          recorded.filter({ $0.key.caseInsensitiveCompare("Range") == .orderedSame }).map(\.value) == [range],
+          let currentRange = request.value(forHTTPHeaderField: "Range"),
           (http.value(forHTTPHeaderField: "Content-Encoding") ?? "identity").lowercased() == "identity" else { return nil }
+    let recordedRanges = recorded.filter { $0.key.caseInsensitiveCompare("Range") == .orderedSame }.map(\.value)
+    guard recordedRanges.count == 1, let range = recordedRanges.first, range.hasPrefix("bytes=") else { return nil }
     let total = Int64(totalInt), bounds = range.dropFirst(6).split(separator: "-", omittingEmptySubsequences: false)
     guard bounds.count == 2, let from = Int64(bounds[0]), let to = Int64(bounds[1]),
-          from >= 0, to >= from, to < total, range == "bytes=\(from)-\(to)",
-          http.value(forHTTPHeaderField: "Content-Range")?.lowercased() == "bytes \(from)-\(to)/\(total)" else { return nil }
-    if let length = http.value(forHTTPHeaderField: "Content-Length"), Int64(length) != to - from + 1 { return nil }
+          from >= 0, to >= from, to < total, range == "bytes=\(from)-\(to)" else { return nil }
+    let fullLength = to - from + 1
+    let contentRange = http.value(forHTTPHeaderField: "Content-Range")?.lowercased()
     let validators = recorded.filter { $0.key.caseInsensitiveCompare("If-Range") == .orderedSame }.map(\.value)
+    if currentRange == range && contentRange == "bytes \(from)-\(to)/\(total)" {
+      // Original full-slot delivery, including a genuine zero-offset restart.
+      if let length = http.value(forHTTPHeaderField: "Content-Length"), Int64(length) != fullLength { return nil }
+    } else {
+      // Foundation can retain a predecessor's Range on currentRequest even
+      // when the actual HTTP response starts at the latest resume offset.
+      // The complete OS tempfile belongs to this slot only if the package
+      // witnessed the continuous validated transfer through each pause.
+      guard let tag = request.value(forHTTPHeaderField: "If-Range"), validators == [tag],
+            tag.utf8.count >= 2, tag.utf8.first == 0x22, tag.utf8.last == 0x22,
+            tag.dropFirst().dropLast().utf8.allSatisfy({ $0 == 0x21 || (0x23...0x7e).contains($0) || $0 >= 0x80 }),
+            http.value(forHTTPHeaderField: "ETag") == tag,
+            let originalRequest, originalRequest.httpMethod == "GET",
+            originalRequest.value(forHTTPHeaderField: "Range") == range,
+            originalRequest.value(forHTTPHeaderField: "If-Range") == tag,
+            let url = json["url"] as? String, !url.isEmpty,
+            originalRequest.url?.absoluteString == url, request.url?.absoluteString == url,
+            http.url?.absoluteString == url, currentRange.hasPrefix("bytes="),
+            let expectedClaim = meta["awCapacityClaimId"] as? String,
+            DownloadNativeAssemblyRuntime.validID(expectedClaim),
+            let retained = verifiedRetainedPrefix?(id, identity, expectedClaim, from, to, total),
+            retained > 0, retained < fullLength else { return nil }
+      let suffix = from + retained
+      let currentBounds = currentRange.dropFirst(6).split(separator: "-", omittingEmptySubsequences: false)
+      guard currentBounds.count == 2, let currentStart = Int64(currentBounds[0]),
+            currentStart >= from, currentStart <= suffix,
+            currentRange == "bytes=\(currentStart)-\(to)",
+            contentRange == "bytes \(suffix)-\(to)/\(total)",
+            http.value(forHTTPHeaderField: "Content-Length") == String(fullLength - retained) else { return nil }
+    }
     if let validator = request.value(forHTTPHeaderField: "If-Range") {
       guard validators == [validator], !validator.hasPrefix("W/"),
             http.value(forHTTPHeaderField: validator.hasPrefix("\"") ? "ETag" : "Last-Modified") == validator else { return nil }
@@ -57,7 +98,8 @@ struct DownloadAssemblyReceipt {
   func accepted(then completion: @escaping () -> Void = {}) {
     guard let proof = try? DownloadNativeAssemblyIO.qualify(pin, numberedSource: source) else { completion(); return }
     DownloadNativeAssemblyRuntime.accept(.init(id: id, parentTaskId: identity.parentTaskId, taskId: identity.taskId,
-      attemptGeneration: identity.generation, from: from, to: to, total: total, source: source, sourceProof: proof), then: completion)
+      attemptGeneration: identity.generation, from: from, to: to, total: total, source: source,
+      sourceProof: proof, pinnedSource: pin), then: completion)
   }
 }
 
@@ -282,6 +324,8 @@ enum DownloadNativeAssemblyRuntime {
     case begin = "beginNativeAssembly", claim = "claimNativeAssembly", retire = "retireNativeAssembly"
     case beginIncremental = "beginIncrementalNativeAssembly", commit = "commitNativeAssemblyRange"
     case verifyCommitted = "verifyCommittedNativeAssemblyRange"
+    case beginLargeSnapshots = "beginLargeRangeSnapshotAssemblyV1"
+    case commitHistoricalSnapshot = "commitHistoricalNativeAssemblyRange"
     case seal = "sealIncrementalNativeAssembly"
   }
   static func method(_ name: String, args: [String:Any], result: @escaping (Any?) -> Void) {
@@ -296,27 +340,38 @@ enum DownloadNativeAssemblyRuntime {
     let deadline = DispatchTime.now() + .seconds(3)
     commands.async {
       switch method {
-      case .begin, .beginIncremental:
+      case .begin, .beginIncremental, .beginLargeSnapshots:
         var enrolled = false
         if !retired(id), DownloadNativeWaitingQueue.nativePromotionAvailable, ensurePlanDirectory(dir) {
-          enrolled = method == .beginIncremental
-            ? DownloadNativeAssemblyCoordinator.beginIncremental(arguments)
-            : DownloadNativeAssemblyCoordinator.begin(arguments)
+          switch method {
+          case .beginLargeSnapshots: enrolled = DownloadNativeAssemblyCoordinator.beginLargeSnapshots(arguments)
+          case .beginIncremental: enrolled = DownloadNativeAssemblyCoordinator.beginIncremental(arguments)
+          default: enrolled = DownloadNativeAssemblyCoordinator.begin(arguments)
+          }
         }
         if enrolled && retired(id) {
           // Only the explicit v2 seal may hand its shared stage to Dart.
           if method == .begin { DownloadNativeAssemblyCoordinator.retire(arguments) }
           enrolled = false
         }
-        let accepted = enrolled; DispatchQueue.main.async { result(accepted && !retired(id)) }
-      case .claim, .commit, .verifyCommitted:
+        let accepted = enrolled
+        DispatchQueue.main.async {
+          if method == .beginLargeSnapshots {
+            result(accepted && !retired(id) ? ["id": id, "largeRangeSnapshotsVersion": 1, "ready": true] : nil)
+          } else { result(accepted && !retired(id)) }
+        }
+      case .claim, .commit, .verifyCommitted, .commitHistoricalSnapshot:
         // A distinct method never permits older binaries to silently treat a
         // verification-only request as a normal (possibly stage-creating) commit.
         let range = arguments["range"] as? [String:Any]
-        if method == .verifyCommitted {
-          guard let flag = range?["requireCommittedReceipt"] as? NSNumber,
-            CFGetTypeID(flag) == CFBooleanGetTypeID(), flag.boolValue
+        if method == .verifyCommitted || method == .commitHistoricalSnapshot {
+          let key = method == .verifyCommitted ? "requireCommittedReceipt" : "requireSnapshotReceipt"
+          let other = method == .verifyCommitted ? "requireSnapshotReceipt" : "requireCommittedReceipt"
+          guard let flag = range?[key] as? NSNumber,
+            CFGetTypeID(flag) == CFBooleanGetTypeID(), flag.boolValue, range?[other] == nil
           else { DispatchQueue.main.async { result(nil) }; return }
+        } else if range?["requireCommittedReceipt"] != nil || range?["requireSnapshotReceipt"] != nil {
+          DispatchQueue.main.async { result(nil) }; return
         }
         let taskId = range?["taskId"] as? String
         guard method == .claim || (taskId?.isEmpty == false && (taskId?.utf8.count ?? 0) <= 1100) else {

@@ -82,6 +82,7 @@ enum DownloadNativeAssemblyCoordinator {
  static let proofReady = DispatchSemaphore(value: 0)
  static var signalProofReady = false
  static func beginIncremental(_ args: [String:Any]) -> Bool { admitted.signal(); return true }
+ static func beginLargeSnapshots(_ args: [String:Any]) -> Bool { admitted.signal(); return true }
  static func commitRange(_ args: [String:Any], continueIf: () -> Bool) -> [String:Any]? {
    commitEntered.signal(); _ = commitRelease.wait(timeout: .now()+3)
    guard continueIf(), let id = args["id"] as? String else { return nil }

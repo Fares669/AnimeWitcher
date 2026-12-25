@@ -304,6 +304,7 @@ internal object TaskCoordinator {
         skipEnqueuedStatusUpdate: Boolean = false,
         preserveRetryState: Boolean = false,
         initialDelayMillis: Long = 0L,
+        expectedResumeGeneration: Long? = null,
         plugin: BDPlugin? = null
     ): Boolean {
         val appContext = context.applicationContext
@@ -311,6 +312,9 @@ internal object TaskCoordinator {
         val isChunk = task.group == TaskRunner.chunkGroup
         val isChild = task.logicalParentId() != null
         val effectiveParentId = task.compositeParentId()
+        if (expectedResumeGeneration != null &&
+            !canSubmitAndroidResume(TaskStoreProvider.getInstance(appContext).getTask(task.taskId),
+                expectedResumeGeneration)) return false
 
         QueueService.markTaskActive(task.taskId)
         BDPlugin.backgroundChannel(plugin)?.let {
@@ -346,8 +350,10 @@ internal object TaskCoordinator {
         }
 
         val store = TaskStoreProvider.getInstance(appContext)
-        ActiveTransferRegistry.clearPendingPause(task.taskId)
-        TransferDispatcher.cancelDelayedWakeWork(appContext, task.taskId)
+        if (expectedResumeGeneration == null) {
+            ActiveTransferRegistry.clearPendingPause(task.taskId)
+            TransferDispatcher.cancelDelayedWakeWork(appContext, task.taskId)
+        }
 
         val hqConfig = loadHoldingQueueConfig(appContext)
         val useHoldingQueue = hqConfig.active && !bypassHoldingQueue && !(isLogical && !isChild)
@@ -369,6 +375,10 @@ internal object TaskCoordinator {
                 val now = clock()
                 expiredToEmit = DependencyEvaluator.maybePurgeExpiredLocked(store, now)
                 val existing = store.getTask(task.taskId)
+                if (expectedResumeGeneration != null) {
+                    if (!canSubmitAndroidResume(existing, expectedResumeGeneration)) return@inTransaction false
+                    ActiveTransferRegistry.clearPendingPause(task.taskId)
+                }
                 val nextGen = (existing?.generation ?: 0L) + 1L
                 val carryRetryHighWater = if (preserveRetryState && existing != null) existing.retryHighWaterBytes else 0L
                 val carryRetryTotalUsed = if (preserveRetryState && existing != null) existing.retryTotalUsed else 0
@@ -485,6 +495,7 @@ internal object TaskCoordinator {
                         taskJson = bdJson.encodeToString(task),
                         notificationConfigJson = effectiveNotificationConfigJson,
                         resumeDataJson = resumeJson,
+                        tempFilePath = existing?.tempFilePath?.takeIf { it == resumeData?.data },
                         canResume = false,
                         retryHighWaterBytes = carryRetryHighWater,
                         retryTotalUsed = carryRetryTotalUsed,
@@ -521,6 +532,7 @@ internal object TaskCoordinator {
                     taskJson = bdJson.encodeToString(task),
                     notificationConfigJson = effectiveNotificationConfigJson,
                     resumeDataJson = resumeJson,
+                    tempFilePath = existing?.tempFilePath?.takeIf { it == resumeData?.data },
                     canResume = false,
                     retryHighWaterBytes = carryRetryHighWater,
                     retryTotalUsed = carryRetryTotalUsed,

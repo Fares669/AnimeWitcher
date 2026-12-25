@@ -36,6 +36,10 @@ class DownloadTaskRunner(context: TaskJobContext) : TaskRunner(context) {
     private var requiredStartByte = 0L // required start byte within the task range
     private var taskRangeStartByte = 0L // Start of the Task's download range
     private var eTag: String? = null
+    private var rejectedAndroidResumeExtent = false
+    private var guardedAndroidOrdinaryResume = false
+    private var preserveAndroidRecoveryCheckpoint = false
+    private var androidResponseProof: AndroidChunkResponseProof? = null
 
     private fun shouldSkipExistingFile(): Boolean {
         val skipThreshold = prefs.getInt(BDPlugin.keyConfigSkipExistingFiles, -1)
@@ -58,12 +62,25 @@ class DownloadTaskRunner(context: TaskJobContext) : TaskRunner(context) {
      * Returns the [TaskStatus]
      * */
     override suspend fun connectAndProcess(connection: HttpURLConnection): TaskStatus {
-        if (!isResume && shouldSkipExistingFile()) {
+        if (rejectedAndroidResumeExtent) {
+            return rejectAndroidChunk("Saved partial extent does not match its checkpoint")
+        }
+        if (guardedAndroidOrdinaryResume) {
+            val original = strongAndroidRangeETag(eTag)
+                ?: return rejectAndroidChunk("Ordinary resume lacks a strong original validator")
+            val sourcePin = task.headers.entries.firstOrNull { it.key.equals("If-Match", true) }?.value
+            if (sourcePin != null && sourcePin != original) {
+                return rejectAndroidChunk("Ordinary resume source precondition changed")
+            }
+            connection.setRequestProperty("If-Match", original)
+            connection.setRequestProperty("Accept-Encoding", "identity")
+        }
+        if (task.chunkParentId() == null && !guardedAndroidOrdinaryResume && !isResume && shouldSkipExistingFile()) {
             responseStatusCode = 304
             return TaskStatus.complete
         }
         if (isResume) {
-            val taskRangeHeader = task.headers["Range"] ?: ""
+            val taskRangeHeader = task.headers.entries.firstOrNull { it.key.equals("Range", true) }?.value ?: ""
             val taskRange = parseRange(taskRangeHeader)
             taskRangeStartByte = taskRange.first
             val resumeRange = Pair(taskRangeStartByte + requiredStartByte, taskRange.second)
@@ -71,10 +88,10 @@ class DownloadTaskRunner(context: TaskJobContext) : TaskRunner(context) {
             connection.setRequestProperty("Range", newRangeString)
         }
         val result = super.connectAndProcess(connection)
-        if (result == TaskStatus.canceled) {
+        if (result == TaskStatus.canceled && !preserveAndroidRecoveryCheckpoint) {
             deleteTempFile()
         }
-        if (result == TaskStatus.failed) {
+        if (result == TaskStatus.failed && !preserveAndroidRecoveryCheckpoint) {
             prepResumeAfterFailure()
         }
         return result
@@ -87,20 +104,36 @@ class DownloadTaskRunner(context: TaskJobContext) : TaskRunner(context) {
     override suspend fun process(
         connection: HttpURLConnection,
     ): TaskStatus {
-        if (!isResume && shouldSkipExistingFile()) {
+        val nativeChunk = task.chunkParentId() != null
+        val protectedRange = nativeChunk || guardedAndroidOrdinaryResume
+        if (!protectedRange && !isResume && shouldSkipExistingFile()) {
             responseStatusCode = 304
             return TaskStatus.complete
         }
 
         responseStatusCode = connection.responseCode
+        if (protectedRange) {
+            // Gate ignored Range (200), wrong suffix, changed representation,
+            // and unexpected coding before opening or truncating any file.
+            val proof = (if (nativeChunk) proveAndroidChunkResponse(
+                task, requiredStartByte, eTag, connection.responseCode, connection.headerFields
+            ) else proveAndroidOrdinaryResume(
+                task, requiredStartByte, eTag, connection.responseCode, connection.headerFields
+            )) ?: return rejectAndroidChunk("Range response or stable representation did not match")
+            if ((requiredStartByte > 0L) != isResume ||
+                (isResume && !hasExactAndroidChunkExtent(tempFilePath, requiredStartByte))) {
+                return rejectAndroidChunk("Saved partial extent changed before resume")
+            }
+            androidResponseProof = proof
+        }
         if (connection.responseCode in 200..206) {
             // determine if we are using Uri or not.  Uri means pause/resume not allowed
             val directoryUri = UriUtils.uriFromStringValue(task.directory)
             val usesUri = directoryUri != null
-            eTagHeader = connection.headerFields["ETag"]?.first()
-            val acceptRangesHeader = connection.headerFields["Accept-Ranges"]
+            eTagHeader = connection.getHeaderField("ETag")
             serverAcceptsRanges =
-                acceptRangesHeader?.first() == "bytes" || connection.responseCode == 206
+                connection.getHeaderField("Accept-Ranges").equals("bytes", ignoreCase = true) ||
+                    connection.responseCode == 206
             if (task.allowPause) {
                 taskCanResume = !usesUri && serverAcceptsRanges
                 processCanResume(
@@ -109,11 +142,15 @@ class DownloadTaskRunner(context: TaskJobContext) : TaskRunner(context) {
                 )
             }
             isResume = isResume && connection.responseCode == 206  // confirm resume response
-            if (isResume && !prepareResume(connection)) {
+            if (protectedRange && isResume) {
+                // Exact offset was already proven. Do not truncate that file.
+                startByte = requiredStartByte
+            }
+            if (!protectedRange && isResume && !prepareResume(connection)) {
                 deleteTempFile()
                 return TaskStatus.failed
             }
-            if (isResume && (eTagHeader != eTag || eTag?.startsWith("W/") == true)) {
+            if (!protectedRange && isResume && (eTagHeader != eTag || eTag?.startsWith("W/") == true)) {
                 deleteTempFile()
                 Log.i(TAG, "Cannot resume: ETag is not identical, or is weak")
                 taskException = TaskException(
@@ -145,7 +182,7 @@ class DownloadTaskRunner(context: TaskJobContext) : TaskRunner(context) {
             }
             extractResponseHeaders(connection.headerFields)
             extractContentType(connection.headerFields)
-            val contentLength = getContentLength(connection.headerFields, task)
+            val contentLength = androidResponseProof?.remaining ?: getContentLength(connection.headerFields, task)
             // determine tempFile, or set to null if Uri is used
             val tempFile = if (!usesUri) {
                 val applicationSupportPath =
@@ -184,9 +221,6 @@ class DownloadTaskRunner(context: TaskJobContext) : TaskRunner(context) {
                 if (!tempDir.exists()) {
                     tempDir.mkdirs()
                 }
-                tempFilePath =
-                    tempFilePath.ifEmpty { "${tempDir.absolutePath}/com.bbflight.background_downloader${Random.nextInt()}" }
-
                 // confirm enough storage space for download
                 if (insufficientSpace(context.appContext, contentLength)) {
                     Log.i(
@@ -199,7 +233,19 @@ class DownloadTaskRunner(context: TaskJobContext) : TaskRunner(context) {
                     )
                     return TaskStatus.failed
                 }
-                File(tempFilePath)
+                val created = tempFilePath.isEmpty()
+                val ownedFile = if (created) File.createTempFile("com.bbflight.background_downloader", "", tempDir)
+                    else File(tempFilePath)
+                tempFilePath = ownedFile.absolutePath
+                if (!TaskCoordinator.recordAndroidWorkingTemp(context.appContext, task,
+                        context.generation, tempFilePath)) {
+                    if (created) ownedFile.delete() // exclusive creation by this exact invocation
+                    // Do not let the stale completion cleanup delete a file
+                    // that another generation could now own.
+                    preserveAndroidRecoveryCheckpoint = true
+                    return TaskStatus.canceled
+                }
+                ownedFile
             } else {
                 null
             }
@@ -273,14 +319,28 @@ class DownloadTaskRunner(context: TaskJobContext) : TaskRunner(context) {
             determineRunInForeground(task, contentLength) // sets 'runInForeground'
             context.updateEstimatedNetworkBytes(contentLength, 0L)
             // transfer the bytes from the server to the output stream
-            val transferBytesResult: TaskStatus
-            outputStream.use { os ->
+            var transferBytesResult: TaskStatus
+            val bounded = androidResponseProof?.let { BoundedAndroidChunkOutput(outputStream, it.remaining) }
+            (bounded ?: outputStream).use { os ->
                 BufferedInputStream(connection.inputStream).use { inputStream ->
                     transferBytesResult = transferBytes(
                         inputStream, os, contentLength, task
                     )
                 }
                 os.flush()
+            }
+            if (bounded?.overflowed == true ||
+                (protectedRange && transferBytesResult == TaskStatus.complete && bytesTotal != contentLength)) {
+                return rejectAndroidChunk("Range body did not match the verified suffix extent")
+            }
+            // A pause can win the EOF race even though the writer already
+            // received the exact final byte. Publish that complete range
+            // rather than save an impossible one-past-end resume offset.
+            val proof = androidResponseProof
+            if (transferBytesResult == TaskStatus.paused && proof != null &&
+                bytesTotal == proof.remaining && bytesTotal + startByte == proof.extent &&
+                tempFile != null && tempFile.length() == proof.extent) {
+                transferBytesResult = TaskStatus.complete
             }
             // act on the result of the bytes transfer
             when (transferBytesResult) {
@@ -382,6 +442,27 @@ class DownloadTaskRunner(context: TaskJobContext) : TaskRunner(context) {
         }
     }
 
+    /** Retain prior data, or a newly written verified prefix, without retrying
+     * an invalid response or converting it into a false zero-byte pause. */
+    private suspend fun rejectAndroidChunk(reason: String): TaskStatus {
+        preserveAndroidRecoveryCheckpoint = true
+        taskException = androidChunkRecoveryException(reason)
+        val durable = tempFileLength()
+        val proof = androidResponseProof
+        val checkpoint = when {
+            proof != null && durable > 0L && durable < proof.extent &&
+                durable == bytesTotal + startByte -> ResumeData(task, tempFilePath, durable, proof.eTag)
+            requiredStartByte == 0L && durable == 0L -> ResumeData(task, "", 0L, null)
+            else -> null // Keep the prior row/path untouched; it may still prove valid bytes.
+        }
+        if (checkpoint != null && context.generation > 0L &&
+            !TaskCoordinator.putResumeData(context.appContext, checkpoint,
+                expectedGeneration = context.generation, requireRunningOwner = true)) {
+            return TaskStatus.canceled
+        }
+        return TaskStatus.failed
+    }
+
     /**
      * Returns the final [TaskStatus] for a task that was paused, with [resumeStart]
      * the number of bytes in the temp file.
@@ -389,6 +470,28 @@ class DownloadTaskRunner(context: TaskJobContext) : TaskRunner(context) {
      * Posts resume data if the task can resume, otherwise fails the task
      */
     private suspend fun pauseResult(usesUri: Boolean, destUri: Uri?, resumeStart: Long): TaskStatus {
+        if ((task.chunkParentId() != null || guardedAndroidOrdinaryResume) &&
+            context.generation > 0L && !usesUri && task.allowPause) {
+            val durable = tempFileLength()
+            val checkpoint = if (durable == 0L && resumeStart == 0L && !isResume) {
+                // No bytes or file can be reused when a chunk is interrupted
+                // before its first response/body. An explicit zero checkpoint
+                // is not evidence of byte-resume, only a safe pause.
+                deleteTempFile()
+                ResumeData(task, "", 0L, null)
+            } else if (durable == resumeStart && durable > 0L &&
+                (taskCanResume || isResume)) {
+                ResumeData(task, tempFilePath, durable, eTagHeader ?: eTag)
+            } else null
+            if (checkpoint != null) {
+                val stored = TaskCoordinator.putResumeData(
+                    context.appContext, checkpoint,
+                    expectedGeneration = context.generation, requireRunningOwner = true
+                )
+                return if (stored) TaskStatus.paused else TaskStatus.canceled
+            }
+            return rejectAndroidChunk("Partial writer did not supply an exact pause checkpoint")
+        }
         if (taskCanResume) {
             Log.i(TAG, "Task ${task.taskId} paused")
             processResumeData(
@@ -528,6 +631,12 @@ class DownloadTaskRunner(context: TaskJobContext) : TaskRunner(context) {
         tempFilePath = if (requiredStartByte > 0) context.getInputString(keyResumeDataData) ?: ""
         else ""
         val tempFile = File(tempFilePath)
+        guardedAndroidOrdinaryResume = task.chunkParentId() == null && requiredStartByte > 0L &&
+            task.httpRequestMethod.equals("GET", true) && task.post == null && !usesUriDestination()
+        if (task.chunkParentId() != null || guardedAndroidOrdinaryResume) {
+            rejectedAndroidResumeExtent = !hasExactAndroidChunkExtent(tempFilePath, requiredStartByte)
+            return !rejectedAndroidResumeExtent
+        }
         if (tempFile.exists()) {
             val tempFileLength = tempFile.length()
             if (tempFileLength == requiredStartByte) {
@@ -627,6 +736,32 @@ class DownloadTaskRunner(context: TaskJobContext) : TaskRunner(context) {
             kotlin.math.min(bytesTotal + startByte, tempFile.length())
         } else {
             0L
+        }
+        if ((task.chunkParentId() != null || guardedAndroidOrdinaryResume) && context.generation > 0L) {
+            val proof = androidResponseProof
+            val checkpoint = when {
+                proof != null && verifiedBytes > 0L && verifiedBytes < proof.extent &&
+                    verifiedBytes == bytesTotal + startByte && tempFile?.length() == verifiedBytes ->
+                    ResumeData(task, tempFilePath, verifiedBytes, proof.eTag)
+                requiredStartByte > 0L && hasExactAndroidChunkExtent(tempFilePath, requiredStartByte) ->
+                    ResumeData(task, tempFilePath, requiredStartByte, eTag)
+                requiredStartByte == 0L && tempFileLength() == 0L ->
+                    ResumeData(task, "", 0L, null)
+                else -> null
+            }
+            if (checkpoint != null && TaskCoordinator.putResumeData(context.appContext, checkpoint,
+                    expectedGeneration = context.generation, requireRunningOwner = true)) {
+                if (RetryPolicy.willRetryAfterFailure(TaskStoreProvider.getInstance(context.appContext),
+                        task, checkpoint.requiredStartByte)) {
+                    pendingRetryResumeData = checkpoint
+                    return
+                }
+            }
+            // No safe automatic continuation: preserve any closed file and
+            // its native row instead of cleaning up the sibling ranges.
+            preserveAndroidRecoveryCheckpoint = true
+            taskException = androidChunkRecoveryException("Transfer failed; existing partial files were retained")
+            return
         }
         val retryConfig = task.options?.retryConfig
         val minResumeBytes = if (retryConfig?.resetRetriesOnProgress == true) {

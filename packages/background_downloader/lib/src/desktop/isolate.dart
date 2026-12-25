@@ -35,6 +35,11 @@ var isPaused = false;
 var isCanceled = false;
 var _sentFinalStatus = false;
 final cancelCompleter = Completer<void>();
+final pauseCompleter = Completer<void>();
+
+/// Interrupt HTTP even when the origin has not sent its next body packet.
+Future<void> stopDownloadRequest() =>
+    Future.any([cancelCompleter.future, pauseCompleter.future]);
 
 // additional parameters for final TaskStatusUpdate
 TaskException? taskException;
@@ -69,7 +74,11 @@ Future<void> doTask((RootIsolateToken, SendPort) isolateArguments) async {
     bool bypassTLSCertificateValidation,
     List<MTLSConfig> mtlsConfigs,
     String? tempFilePathConfig,
+    String? resolvedTemporaryDirectory,
   ) = await messagesToIsolate.next;
+  if (resolvedTemporaryDirectory != null) {
+    Task.primeDesktopTemporaryDirectory(resolvedTemporaryDirectory);
+  }
   DesktopDownloader.setHttpClient(
     requestTimeout,
     proxy,
@@ -213,10 +222,15 @@ Future<void> listenToIncomingMessages(
         }
 
       case 'pause':
-        isPaused = true; // checked in loop elsewhere
+        isPaused = true;
+        if (!pauseCompleter.isCompleted) pauseCompleter.complete();
         if (task is ParallelDownloadTask) {
           await pauseParallelDownloadTask(task, sendPort);
         }
+
+      case ('parallelPauseReady', final List<(String, TaskStatus, int, TaskStatusUpdate?)> results)
+          when task is ParallelDownloadTask:
+        await finishParallelPause(task, results, sendPort);
 
       // Status and progress updates are incoming from chunk tasks, part of a
       // [ParallelDownloadTask]. We update the chunk status/progress and
@@ -266,15 +280,24 @@ Future<TaskStatus> transferBytes(
               sink.close(); // ends the stream
             },
           )
+          .transform(StreamTransformer<List<int>, List<int>>.fromHandlers(
+            handleError: (error, stack, sink) {
+              if (isPaused || isCanceled) {
+                // Stop the socket but finish the file sink normally. Adding
+                // an abort error to IOSink prevents flush/close of good bytes.
+                resultStatus = isCanceled ? TaskStatus.canceled : TaskStatus.paused;
+                sink.close();
+              } else {
+                sink.addError(error, stack);
+              }
+            },
+          ))
+          .takeWhile((_) {
+            if (!isCanceled && !isPaused) return true;
+            resultStatus = isCanceled ? TaskStatus.canceled : TaskStatus.paused;
+            return false;
+          })
           .map((bytes) {
-            if (isCanceled) {
-              resultStatus = TaskStatus.canceled;
-              throw StateError('Canceled');
-            }
-            if (isPaused) {
-              resultStatus = TaskStatus.paused;
-              throw StateError('Paused');
-            }
             bytesTotal += bytes.length;
             final progress = min(
               (bytesTotal + startByte).toDouble() / (contentLength + startByte),
@@ -297,7 +320,9 @@ Future<TaskStatus> transferBytes(
           }),
     );
   } catch (e) {
-    if (resultStatus == TaskStatus.complete) {
+    if (e is http.RequestAbortedException && (isCanceled || isPaused)) {
+      resultStatus = isCanceled ? TaskStatus.canceled : TaskStatus.paused;
+    } else if (resultStatus == TaskStatus.complete) {
       // this was an unintentional error thrown within the stream processing
       logError(task, e.toString());
       setTaskError(e);

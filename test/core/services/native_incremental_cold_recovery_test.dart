@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:animewitcher/core/services/persistent_parallel_download.dart';
+import 'package:animewitcher/core/services/download_parallel.dart';
 import 'package:background_downloader/background_downloader.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -28,6 +29,40 @@ void main() {
   );
   tearDown(() => f.dispose());
 
+
+  for (final failure in ['none', 'missing receipt', 'corrupt stage', 'timeout once']) {
+    test('wide plan snapshot-only bounded work and no late fallback / $failure', () async {
+      f.logicalSize = 27 * 1024 * 1024;
+      f.largePlan = true;
+      f.largeFailure = failure;
+      final parts = await f.startAndRun(), child = parts.first;
+      expect(_bounds(child), [0, 9 * 1024 * 1024 - 1]);
+      expect(f.checkpoint()['nativeLargeSnapshotAssembly'], isTrue);
+      final source = await f.prepareCtimeDrift(child, failure == 'missing receipt'
+          ? 'missing receipt' : failure == 'corrupt stage' ? 'corrupt stage' : 'none');
+      var dartHashStarts = 0;
+      f.onNativeHashBegin = (_) => dartHashStarts++;
+      f.complete(child);
+      await f.waitFor(() => !source.existsSync() ||
+          f.statuses.contains(TaskStatus.paused), 'snapshot proof or safe conflict');
+      final requests = f.requests[child.taskId]!;
+      expect(requests.every((r) => r['requireSnapshotReceipt'] == true &&
+          r['requireCommittedReceipt'] == null && r['sourceDigest'] == null), isTrue);
+      expect(dartHashStarts, 0, reason: 'no repeated giant pre-bridge Dart hash');
+      expect(f.boundSeals, 0, reason: 'private historical proof cannot hand off pending/absent evidence');
+      if (failure == 'none' || failure == 'timeout once') {
+        expect(requests.length, greaterThanOrEqualTo(3));
+        expect(f.slot(f.checkpoint(), child)['settledDigest'], f.historicalDigest);
+        expect(f.statuses, isNot(contains(TaskStatus.paused)));
+        expect(source.existsSync(), isFalse);
+        expect(f.admissions.where((t) => t.taskId == child.taskId), hasLength(1));
+      } else {
+        expect(source.existsSync(), isTrue);
+        expect(f.slot(f.checkpoint(), child)['settledDigest'], isNull);
+        expect(f.statuses.last, TaskStatus.paused);
+      }
+    });
+  }
   // The 1 GiB plan is real; only the out-of-order 8 MiB range is downloaded.
   // The transport boundary creates its independent stage and digest *before*
   // the validated 206 callback. Never derive historical authority on lookup.
@@ -798,6 +833,8 @@ class _Cold {
   final sourceDeferrals = <int>[];
   void Function(Map<String, Object?> fields)? onNativeHashBegin;
   bool backgrounded = false;
+  bool largePlan = false;
+  String largeFailure = 'none';
   bool strictStarted = false;
   String? historicalDigest;
   String? driftTask, driftMode;
@@ -874,6 +911,13 @@ class _Cold {
   void bind({bool noV2 = false}) {
     coordinator = PersistentParallelDownload(
       nativeAssemblyBackgrounded: () => backgrounded,
+      freshRangeLayout: largePlan ? DownloadFreshRangeLayout.connectionWidthWithinIOSProof
+          : DownloadFreshRangeLayout.checkpointed,
+      beginLargeRangeSnapshotAssembly: largePlan ? (args) async {
+        nativeStageId = args['id'] as String;
+        stage = File((args['directory'] as String) + '/.settled-' + nativeStageId! + '.stage');
+        return true;
+      } : null,
       diagnosticEvent: (event, fields) {
         if (event == 'assembly.nativeSourceHashBegin') onNativeHashBegin?.call(fields);
         if (event == 'assembly.historicalSourceDeferred') sourceDeferrals.add(fields['attempt'] as int);
@@ -962,6 +1006,23 @@ class _Cold {
               final proof = sha256.convert(data).toString();
               expect(data.length, range.$2 - range.$1 + 1);
               final known = committed[id];
+              if (largePlan && id == driftTask) {
+                expect(slot['requireSnapshotReceipt'], isTrue);
+                expect(slot['sourceDigest'], isNull);
+                if (known == null) return null;
+                final call = requests[id]!.length;
+                if (largeFailure == 'timeout once' && call == 1) {
+                  throw TimeoutException('native work budget expired');
+                }
+                final step = call - (largeFailure == 'timeout once' ? 1 : 0);
+                if (step == 1) throw const NativeAssemblySnapshotPending(8 * 1024 * 1024, 0);
+                if (step == 2) throw NativeAssemblySnapshotPending(data.length, 8 * 1024 * 1024);
+                final staged = await sha256.bind(stage.openRead(range.$1, range.$2 + 1)).single;
+                if (known != proof || known != staged.toString()) {
+                  throw const NativeAssemblyRangeConflict();
+                }
+                return known;
+              }
               if (id == driftTask) {
                 // The Swift boundary is simulated; source, eligible attempt,
                 // duplicate verification and durable state above it are real.

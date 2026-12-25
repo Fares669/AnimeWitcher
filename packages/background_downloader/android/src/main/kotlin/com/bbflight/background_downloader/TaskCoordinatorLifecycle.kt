@@ -32,7 +32,11 @@ internal suspend fun TaskCoordinator.onTransferFinished(
     val chunkParentId = task.chunkParentId()
 
     // 1. Intercept WiFi re-enqueue transitions before modifying retry/terminal state
-    if ((status.isFinalState() || status == TaskStatus.paused) && isPendingReEnqueue(task)) {
+    val explicitAndroidRecovery = status == TaskStatus.failed &&
+        (chunkParentId != null || task.isParallelDownloadTask() ||
+            (task.isDownloadTask() && task.httpRequestMethod.equals("GET", true) && task.post == null)) &&
+        taskException.isAndroidChunkRecovery()
+    if (!explicitAndroidRecovery && (status.isFinalState() || status == TaskStatus.paused) && isPendingReEnqueue(task)) {
         var matchedGeneration = false
         var reEnqueueResumeData: ResumeData? = null
         var tempResumeToDelete: ResumeData? = null
@@ -167,7 +171,11 @@ internal suspend fun TaskCoordinator.onTransferFinished(
             }
 
             // Check retry eligibility on failure (shared by top-level transfers and parallel chunks)
-            if (status == TaskStatus.failed && task.retries > 0) {
+            val retainAndroidRecovery = explicitAndroidRecovery
+            // Only the exact admitted generation may retire a re-enqueue
+            // marker. A stale failure cannot change the new owner's intent.
+            if (retainAndroidRecovery) removeFromReEnqueue(task)
+            if (status == TaskStatus.failed && task.retries > 0 && !retainAndroidRecovery) {
                 val durableBytes = retryResumeData?.requiredStartByte ?: 0L
                 val decision = RetryPolicy.evaluateRetry(
                     task = task,
@@ -188,6 +196,7 @@ internal suspend fun TaskCoordinator.onTransferFinished(
                             taskJson = bdJson.encodeToString(retryTask),
                             notificationConfigJson = effectiveNotifConfig,
                             resumeDataJson = retryResume?.let { bdJson.encodeToString(it) },
+                            tempFilePath = row.tempFilePath?.takeIf { it == retryResume?.data },
                             canResume = retryResume != null,
                             nextRunAtMs = retryAtMs,
                             retryHighWaterBytes = decision.newHighWaterMarkBytes,
@@ -219,6 +228,16 @@ internal suspend fun TaskCoordinator.onTransferFinished(
                     } else {
                         store.deleteTask(task.taskId)
                     }
+                } else if (retainAndroidRecovery) {
+                    // A validation defect must never delete the existing
+                    // prefix or launch a retry from zero behind its parent.
+                    store.upsertTask(row.copy(
+                        state = TaskState.failedResumable,
+                        generation = row.generation + 1L,
+                        canResume = row.resumeDataJson != null,
+                        platformRef = null,
+                        updatedAtMs = now
+                    ))
                 } else if (status.isFinalState()) {
                     tempResumeToDeleteOnSuccess = decodeResumeData(row.resumeDataJson)
                     store.deleteTask(task.taskId)

@@ -7,6 +7,7 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.preference.PreferenceManager
 import androidx.work.WorkManager
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
@@ -31,45 +32,73 @@ internal suspend fun TaskCoordinator.cancel(context: Context, taskIds: Collectio
     }
     if (regularIds.isEmpty()) return allSucceeded
 
+    // A parent recovered from process interruption may still have one exact
+    // child finishing its pause. Ask only its native children to settle, then
+    // validate no writer remains before the explicit discard transaction.
+    quiesceRetainedAndroidWriters(appContext, store, regularIds)
     val canceledRows = ArrayList<StoredTaskRow>()
     val canceledChildRows = ArrayList<StoredTaskRow>()
     var combinedDepPlan = DependencyCompletionPlan()
     val missingIds = ArrayList<String>()
+    val nativeDiscarded = HashSet<String>()
+    val discardedChildren = HashSet<String>()
+    val blockedDiscards = HashSet<String>()
 
     coordinatorMutex.withLock {
         store.inTransaction {
             val now = clock()
+            val explicitlyDiscarded = ArrayList<StoredTaskRow>()
+            // This is intentionally distinct from generic resume-data removal,
+            // which can be used for non-destructive source retirement.
+            for (id in regularIds) {
+                if (id in discardedChildren || id in nativeDiscarded) continue
+                when (val result = discardSettledAndroidCheckpoint(appContext, store, id)) {
+                    AndroidSettledDiscard.notApplicable -> {}
+                    AndroidSettledDiscard.blocked -> {
+                        blockedDiscards.add(id)
+                        allSucceeded = false
+                    }
+                    is AndroidSettledDiscard.removed -> {
+                        nativeDiscarded.add(id)
+                        discardedChildren.addAll(result.children.map { it.taskId })
+                        result.root?.let { explicitlyDiscarded.add(it) }
+                    }
+                }
+            }
             val deleted = store.deleteTasksByIds(
-                regularIds,
+                regularIds.filter { it !in nativeDiscarded && it !in discardedChildren && it !in blockedDiscards },
                 states = TaskStoreConstants.taskForIdStates
             )
-            val deletedMap = deleted.associateBy { it.taskId }
+            val deletedMap = (deleted + explicitlyDiscarded).associateBy { it.taskId }
             val toCancelDeps = ArrayList<StoredTaskRow>()
             val toLaunchDeps = ArrayList<StoredTaskRow>()
             val toPurgeDeps = ArrayList<StoredTaskRow>()
 
-            for (id in regularIds) {
+            for (id in regularIds.distinct()) {
+                if (id in blockedDiscards || id in discardedChildren) continue
                 val row = deletedMap[id]
                 if (row != null) {
                     canceledRows.add(row)
-                    val plan = DependencyEvaluator.processCompletionInStore(
-                        taskStore = store,
-                        finishedTaskId = id,
-                        status = TaskStatus.canceled,
-                        nowMs = now,
-                        recordRecentCompletion = row.parentTaskId == null
-                    )
-                    toCancelDeps.addAll(plan.toCancel)
-                    toLaunchDeps.addAll(plan.toLaunch)
-                    toPurgeDeps.addAll(plan.toPurge)
-                    if (row.parentTaskId == null && row.taskType == "ParallelDownloadTask") {
+                    if (row.state != TaskState.failedResumable) {
+                        val plan = DependencyEvaluator.processCompletionInStore(
+                            taskStore = store,
+                            finishedTaskId = id,
+                            status = TaskStatus.canceled,
+                            nowMs = now,
+                            recordRecentCompletion = row.parentTaskId == null
+                        )
+                        toCancelDeps.addAll(plan.toCancel)
+                        toLaunchDeps.addAll(plan.toLaunch)
+                        toPurgeDeps.addAll(plan.toPurge)
+                    }
+                    if (id !in nativeDiscarded && row.parentTaskId == null && row.taskType == "ParallelDownloadTask") {
                         val children = store.queryTasks(parentTaskId = row.taskId, includeChildren = true)
                         if (children.isNotEmpty()) {
                             val deletedChildren = store.deleteTasksByIds(children.map { it.taskId })
                             canceledChildRows.addAll(deletedChildren)
                         }
                     }
-                } else {
+                } else if (id !in nativeDiscarded) {
                     missingIds.add(id)
                 }
             }
@@ -78,6 +107,7 @@ internal suspend fun TaskCoordinator.cancel(context: Context, taskIds: Collectio
     }
 
     val prefs = PreferenceManager.getDefaultSharedPreferences(appContext)
+    for (childId in discardedChildren) QueueService.cleanupTaskId(childId)
     for (childRow in canceledChildRows) {
         if (childRow.state == TaskState.running) {
             ActiveTransferRegistry.cancelActiveHooks(childRow.taskId)
@@ -99,7 +129,7 @@ internal suspend fun TaskCoordinator.cancel(context: Context, taskIds: Collectio
     }
     for (row in canceledRows) {
         val task = runCatching { bdJson.decodeFromString<Task>(row.taskJson) }.getOrNull()
-        if (row.taskType == "ParallelDownloadTask") {
+        if (row.taskId !in nativeDiscarded && row.taskType == "ParallelDownloadTask") {
             BDPlugin.parallelDownloadTaskWorkers[row.taskId]?.cancelAllChunkTasks()
         }
         if (row.state == TaskState.running) {
@@ -110,7 +140,7 @@ internal suspend fun TaskCoordinator.cancel(context: Context, taskIds: Collectio
             TransferDispatcher.cancelDelayedWakeWork(appContext, row.taskId)
         }
         if (task != null) {
-            decodeResumeData(row.resumeDataJson)?.let {
+            if (row.taskId !in nativeDiscarded) decodeResumeData(row.resumeDataJson)?.let {
                 deleteTempFilesForResumeData(appContext, task, it)
             }
             val isReEnqueue = (row.state == TaskState.running || row.state == TaskState.queued) &&
@@ -184,6 +214,36 @@ internal suspend fun TaskCoordinator.cancel(context: Context, taskIds: Collectio
     return allSucceeded
 }
 
+private suspend fun TaskCoordinator.quiesceRetainedAndroidWriters(
+    context: Context, store: TaskStore, ids: Collection<String>
+) {
+    val settled = setOf(TaskState.paused, TaskState.failedResumable)
+    val owners = linkedSetOf<String>()
+    for (id in ids) {
+        val row = store.getTask(id)
+        if (row != null && (row.parentTaskId != null || row.state !in settled ||
+                row.taskType !in setOf("DownloadTask", "ParallelDownloadTask"))) continue
+        val children = if (row == null || row.taskType == "ParallelDownloadTask")
+            store.queryTasks(parentTaskId = id, includeChildren = true) else emptyList()
+        if ((row == null && children.isEmpty()) ||
+            children.any { exactStoredTask(it)?.chunkParentId() != id }) continue
+        owners.add(id)
+        for (child in children) {
+            owners.add(child.taskId)
+            if (child.state in TaskStoreConstants.activeStates) pause(context, child.taskId)
+        }
+    }
+    if (owners.isEmpty()) return
+    val deadline = android.os.SystemClock.elapsedRealtime() + 5000L
+    while (owners.any { owner ->
+            ActiveTransferRegistry.isActive(owner) || store.getTask(owner)?.state in TaskStoreConstants.activeStates
+        } && android.os.SystemClock.elapsedRealtime() < deadline) {
+        delay(100)
+    }
+    // The discard planner rechecks all identities under the lock. A timeout
+    // is not permission to delete a live or ambiguously owned file.
+}
+
 internal suspend fun TaskCoordinator.cancelMissingLegacyTask(context: Context, taskId: String): Boolean {
     var found = false
     if (Build.VERSION.SDK_INT >= 34) {
@@ -224,7 +284,8 @@ internal data class PauseTransactionOutcome(
     val isRunningPause: Boolean = false,
     val fromState: TaskState? = null,
     val pausedTransitionRow: StoredTaskRow? = null,
-    val pausedTransitionTask: Task? = null
+    val pausedTransitionTask: Task? = null,
+    val interruptPausedChunkGeneration: Long? = null
 )
 
 internal fun isPausableDownloadTask(task: Task): Boolean =
@@ -238,22 +299,19 @@ internal fun TaskCoordinator.pauseInStore(
     val row = store.getTask(taskId) ?: return@inTransaction PauseTransactionOutcome()
     val fromState = row.state
     when (fromState) {
-        TaskState.retrying -> PauseTransactionOutcome(
-            handled = true,
-            result = false,
-            fromState = fromState
-        )
-        TaskState.dependent, TaskState.scheduled, TaskState.queued -> {
+        TaskState.retrying, TaskState.dependent, TaskState.scheduled, TaskState.queued -> {
             val task = runCatching { bdJson.decodeFromString<Task>(row.taskJson) }.getOrNull()
             if (task == null) {
-                store.deleteTask(taskId)
+                if (fromState != TaskState.retrying) store.deleteTask(taskId)
                 return@inTransaction PauseTransactionOutcome(
                     handled = true,
                     result = false,
                     fromState = fromState
                 )
             }
-            if (!isPausableDownloadTask(task)) {
+            if (!isPausableDownloadTask(task) ||
+                (fromState == TaskState.retrying && task.chunkParentId() == null)
+            ) {
                 return@inTransaction PauseTransactionOutcome(
                     handled = true,
                     result = false,
@@ -297,7 +355,10 @@ internal fun TaskCoordinator.pauseInStore(
                     handled = true,
                     result = true,
                     isRunningPause = true,
-                    fromState = fromState
+                    fromState = fromState,
+                    interruptPausedChunkGeneration = row.generation.takeIf {
+                        task.chunkParentId() != null
+                    }
                 )
             }
         }
@@ -331,13 +392,18 @@ internal suspend fun TaskCoordinator.pause(context: Context, taskId: String): Bo
     val isRunningPause = outcome.isRunningPause
 
     if (isRunningPause) {
+        outcome.interruptPausedChunkGeneration?.let {
+            // A chunk may be waiting for response headers, where its
+            // transfer loop has not yet started polling the pause request.
+            ActiveTransferRegistry.interruptPausedRun(taskId, it)
+        }
         return true
     }
 
     val task = pausedTransitionTask
     val row = pausedTransitionRow
     if (result && task != null && row != null) {
-        if (fromState == TaskState.scheduled) {
+        if (fromState == TaskState.scheduled || fromState == TaskState.retrying) {
             TransferDispatcher.cancelDelayedWakeWork(appContext, taskId)
         }
         val prefs = PreferenceManager.getDefaultSharedPreferences(appContext)
@@ -376,8 +442,8 @@ internal suspend fun TaskCoordinator.resume(
 ): Boolean {
     val appContext = context.applicationContext
     val store = TaskStoreProvider.getInstance(appContext)
-    ActiveTransferRegistry.clearPendingPause(task.taskId)
     if (task.isLogicalTask() || LogicalTaskManager.hasTask(appContext, task.taskId)) {
+        ActiveTransferRegistry.clearPendingPause(task.taskId)
         return LogicalTaskManager.resume(
             appContext,
             task,
@@ -385,11 +451,12 @@ internal suspend fun TaskCoordinator.resume(
             plugin = plugin
         )
     }
-    val currentRow = store.getTask(task.taskId)
-    if (currentRow != null && currentRow.state in TaskStoreConstants.activeStates) {
-        return false
-    }
-    val storedResumeData = getResumeData(appContext, task.taskId) ?: return false
+    val currentRow = store.getTask(task.taskId) ?: return false
+    if (!canSubmitAndroidResume(currentRow, currentRow.generation)) return false
+    val storedResumeData = decodeResumeData(currentRow.resumeDataJson) ?: return false
+    if (task.isParallelDownloadTask() &&
+        !hasSettledAndroidParallelResume(appContext, task, storedResumeData)
+    ) return false
     val updatedResumeData = storedResumeData.copy(task = task)
     return submit(
         context = appContext,
@@ -397,9 +464,16 @@ internal suspend fun TaskCoordinator.resume(
         notificationConfigJsonString = notificationConfigJsonString,
         resumeData = updatedResumeData,
         isResume = true,
+        expectedResumeGeneration = currentRow.generation,
         plugin = plugin
     )
 }
+
+/** A stale explicit or notification Resume cannot recreate a deleted owner. */
+internal fun canSubmitAndroidResume(row: StoredTaskRow?, expectedGeneration: Long): Boolean =
+    row != null && row.generation == expectedGeneration &&
+        row.state in setOf(TaskState.paused, TaskState.failedResumable) &&
+        row.resumeDataJson != null
 
 /**
  * Cancels and removes all tasks belonging to [group], returning the count of top-level
@@ -658,18 +732,23 @@ internal fun TaskCoordinator.getResumeData(context: Context, taskId: String): Re
 internal suspend fun TaskCoordinator.putResumeData(
     context: Context,
     resumeData: ResumeData,
-    expectedGeneration: Long? = null
-) {
+    expectedGeneration: Long? = null,
+    requireRunningOwner: Boolean = false
+): Boolean {
     val appContext = context.applicationContext
     val store = TaskStoreProvider.getInstance(appContext)
     val encoded = bdJson.encodeToString(resumeData)
-    coordinatorMutex.withLock {
+    return coordinatorMutex.withLock {
         store.inTransaction {
             val now = clock()
             val existing = store.getTask(resumeData.task.taskId)
+            if (requireRunningOwner && (existing?.state != TaskState.running ||
+                    expectedGeneration == null || existing.generation != expectedGeneration)) {
+                return@inTransaction false
+            }
             if (existing != null) {
                 if (expectedGeneration != null && expectedGeneration != 0L && existing.generation != expectedGeneration) {
-                    return@inTransaction
+                    return@inTransaction false
                 }
                 store.upsertTask(
                     existing.copy(
@@ -698,8 +777,32 @@ internal suspend fun TaskCoordinator.putResumeData(
                     )
                 )
             }
+            true
         }
     }
+}
+
+/** Persist the actual native-created/ reopened file path, never byte credit.
+ * This lets explicit cold Delete find even a quarantined, nonresumable file. */
+internal suspend fun TaskCoordinator.recordAndroidWorkingTemp(
+    context: Context, task: Task, generation: Long, path: String
+): Boolean {
+    if (generation <= 0L) return true
+    val store = TaskStoreProvider.getInstance(context.applicationContext)
+    return coordinatorMutex.withLock {
+        recordAndroidWorkingTempInStore(store, task.taskId, generation, path, clock())
+    }
+}
+
+internal fun recordAndroidWorkingTempInStore(
+    store: TaskStore, taskId: String, generation: Long, path: String, now: Long
+): Boolean = store.inTransaction {
+    val owner = store.getTask(taskId)
+    if (generation <= 0L || owner == null || owner.state != TaskState.running ||
+        owner.generation != generation ||
+        (owner.tempFilePath != null && owner.tempFilePath != path)) return@inTransaction false
+    store.upsertTask(owner.copy(tempFilePath = path, updatedAtMs = now))
+    true
 }
 
 internal suspend fun TaskCoordinator.deleteResumeData(context: Context, taskId: String): Boolean {

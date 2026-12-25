@@ -5,6 +5,7 @@ import 'dart:isolate';
 import 'dart:math';
 
 import 'package:collection/collection.dart';
+import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 
 import '../chunk.dart';
@@ -42,6 +43,9 @@ var lastTaskStatus = TaskStatus.running;
 Completer<TaskStatusUpdate> parallelTaskStatusUpdateCompleter = Completer();
 var parallelDownloadContentLength = -1;
 SettledRangeStaging? _settledStage;
+bool _parallelPausePending = false;
+TaskResumeException? _retainedFailure;
+final _childRetryTimers = <String, Timer>{};
 
 /// Execute the parallel download task
 ///
@@ -68,18 +72,30 @@ Future<void> doParallelDownloadTask(
 ) async {
   parentTask = task;
   _settledStage = null;
+  _parallelPausePending = false;
+  _retainedFailure = null;
   if (isCanceled) {
     await processStatusUpdateInIsolate(task, TaskStatus.canceled, sendPort);
+    return;
+  }
+  if (isPaused) {
+    await _pauseUnstartedParent(task, resumeData, sendPort);
     return;
   }
   if (!isResume) {
     try {
       // start the download by creating [Chunk]s and enqueuing chunk tasks
-      final response = await DesktopDownloader.httpClientForUrl(task.url)
-          .head(Uri.parse(task.url), headers: task.headers)
-          .timeout(requestTimeout);
+      final request = http.AbortableRequest(
+        'HEAD', Uri.parse(task.url), abortTrigger: stopDownloadRequest(),
+      )..headers.addAll(task.headers);
+      final response = await http.Response.fromStream(await DesktopDownloader
+          .httpClientForUrl(task.url).send(request).timeout(requestTimeout));
       if (isCanceled) {
         await processStatusUpdateInIsolate(task, TaskStatus.canceled, sendPort);
+        return;
+      }
+      if (isPaused) {
+        await _pauseUnstartedParent(task, null, sendPort);
         return;
       }
       responseHeaders = response.headers;
@@ -97,8 +113,22 @@ Future<void> doParallelDownloadTask(
             'Suggested filename for taskId ${task.taskId}: ${task.filename}',
           );
         }
+        if (isPaused) {
+          await _pauseUnstartedParent(task, null, sendPort);
+          return;
+        }
         extractContentType(response.headers);
-        chunks = createChunks(task, response.headers);
+        final validator = desktopResumeValidator(response.headers);
+        final headers = {...task.headers};
+        final parentPin = _parallelParentStrongETag(task);
+        if (parentPin != null && validator != parentPin) {
+          throw TaskResumeException('Source changed after the exact Range probe');
+        }
+        if (validator != null) {
+          headers.removeWhere((key, _) => key.toLowerCase() == 'if-range');
+          headers['If-Range'] = validator;
+        }
+        chunks = createChunks(task.copyWith(headers: headers), response.headers);
         for (final chunk in chunks) {
           // Ask main isolate to enqueue the child task. Updates related to the child
           // will be sent to this isolate (the child's metaData contains the parent taskId).
@@ -128,6 +158,15 @@ Future<void> doParallelDownloadTask(
           );
           await processStatusUpdateInIsolate(task, TaskStatus.failed, sendPort);
         }
+      }
+    } on http.RequestAbortedException catch (e) {
+      if (isPaused && !isCanceled) {
+        await _pauseUnstartedParent(task, null, sendPort);
+      } else if (isCanceled) {
+        await processStatusUpdateInIsolate(task, TaskStatus.canceled, sendPort);
+      } else {
+        setTaskError(e);
+        await processStatusUpdateInIsolate(task, TaskStatus.failed, sendPort);
       }
     } catch (e) {
       logError(task, e.toString());
@@ -176,8 +215,20 @@ Future<void> chunkStatusUpdate(
   SendPort sendPort,
 ) async {
   final chunkTask = update.task;
+  if (isCanceled || parallelTaskStatusUpdateCompleter.isCompleted) return;
+  if (_parallelPausePending) return; // the owner barrier supplies final state
+  final current = chunks.firstWhereOrNull((chunk) => chunk.task == chunkTask);
+  if (update.status == TaskStatus.complete && current != null &&
+      !_matchesRangeResponse(current, update)) {
+    taskException = TaskResumeException('Completed range does not match its immutable slot');
+    await _settledStage?.stop();
+    cancelAllChunkTasks(sendPort);
+    _completeParallelTask(TaskStatusUpdate(task, TaskStatus.failed, taskException));
+    return;
+  }
   // first check for fail -> retry
-  if (update.status == TaskStatus.failed && chunkTask.retriesRemaining > 0) {
+  if (update.status == TaskStatus.failed && chunkTask.retriesRemaining > 0 &&
+      update.exception is! TaskResumeException) {
     chunkTask.decreaseRetriesRemaining();
     final waitTime = Duration(
       seconds: 2 << min(chunkTask.retries - chunkTask.retriesRemaining - 1, 8),
@@ -187,9 +238,12 @@ Future<void> chunkStatusUpdate(
       ' seconds before retrying. ${chunkTask.retriesRemaining}'
       ' retries remaining',
     );
-    Future.delayed(waitTime, () async {
-      // after delay, resume or enqueue task again if it's still waiting
-      sendPort.send(('enqueueChild', chunkTask));
+    _childRetryTimers.remove(chunkTask.taskId)?.cancel();
+    _childRetryTimers[chunkTask.taskId] = Timer(waitTime, () {
+      _childRetryTimers.remove(chunkTask.taskId);
+      if (!isPaused && !isCanceled && !parallelTaskStatusUpdateCompleter.isCompleted) {
+        sendPort.send(('retryChild', chunkTask));
+      }
     });
   } else {
     // no retry
@@ -235,9 +289,20 @@ Future<void> chunkStatusUpdate(
         );
 
       case TaskStatus.failed:
-        await _settledStage?.stop();
         taskException = update.exception;
         responseBody = update.responseBody;
+        final failure = update.exception;
+        if (failure is TaskResumeException &&
+            failure.description.startsWith('Desktop range checkpoint: ')) {
+          // A rejected suffix is not a deletion request. Quiesce and persist
+          // the current manifest using the same real child ownership barrier
+          // as explicit Pause. A sibling may have advanced since the previous
+          // checkpoint, or even completed; never cancel its valid bytes.
+          _retainedFailure = failure;
+          await pauseParallelDownloadTask(parentTask, sendPort);
+          break;
+        }
+        await _settledStage?.stop();
         cancelAllChunkTasks(sendPort);
         _completeParallelTask(
           TaskStatusUpdate(
@@ -382,13 +447,10 @@ double? updateChunkProgress(TaskProgressUpdate update) {
 /// Only true progress updates (in range 0-1) are passed on to this method,
 /// so we just calculate the average progress
 double parentTaskProgress() {
-  final avgProgress =
-      chunks.fold(
-        0.0,
-        (previousValue, chunk) => previousValue + chunk.progress,
-      ) /
-      chunks.length;
-  return avgProgress;
+  if (parallelDownloadContentLength <= 0) return 0;
+  return chunks.fold<double>(0, (bytes, chunk) =>
+      bytes + chunk.progress * (chunk.toByte - chunk.fromByte + 1)) /
+      parallelDownloadContentLength;
 }
 
 void _completeParallelTask(TaskStatusUpdate update) {
@@ -400,6 +462,7 @@ void _completeParallelTask(TaskStatusUpdate update) {
 
 /// Cancel this [ParallelDownloadTask]
 Future<void> cancelParallelDownloadTask(ParallelDownloadTask task, SendPort sendPort) async {
+  _cancelChildRetries();
   cancelAllChunkTasks(sendPort);
   await _settledStage?.stop();
   _completeParallelTask(TaskStatusUpdate(task, TaskStatus.canceled));
@@ -426,18 +489,87 @@ void cancelAllChunkTasks(SendPort sendPort) {
 /// the resumed [ParallelDownloadTask], then resume each of the
 /// [DownloadTask]s. This is done in [DesktopDownloader.resume]
 Future<void> pauseParallelDownloadTask(ParallelDownloadTask task, SendPort sendPort) async {
-  pauseAllChunkTasks(sendPort);
-  sendPort.send(('resumeData', jsonEncode(chunks), -1, null));
-  await _settledStage?.stop();
-  _completeParallelTask(TaskStatusUpdate(task, TaskStatus.paused));
+  // HEAD (or an isolate starting up) has not created the plan yet. That
+  // path will acknowledge using its untouched checkpoint or zero-byte marker.
+  if (_parallelPausePending || chunks.isEmpty ||
+      parallelTaskStatusUpdateCompleter.isCompleted) return;
+  _parallelPausePending = true;
+  _cancelChildRetries();
+  sendPort.send(('pauseTasks', [for (final chunk in chunks)
+    if (chunk.status != TaskStatus.complete) chunk.task,
+  ]));
 }
 
-/// Pause the tasks associated with each chunk
-///
-/// Accomplished by sending list of tasks to pause to the
-/// [DesktopDownloader]
-void pauseAllChunkTasks(SendPort sendPort) {
-  sendPort.send(('pauseTasks', chunks.map((e) => e.task).toList()));
+void _cancelChildRetries() {
+  for (final timer in _childRetryTimers.values) {
+    timer.cancel();
+  }
+  _childRetryTimers.clear();
+}
+
+Future<void> _pauseUnstartedParent(
+  ParallelDownloadTask task, ResumeData? checkpoint, SendPort sendPort,
+) async {
+  sendPort.send(('resumeData', checkpoint?.data ?? '', -1, null));
+  await processStatusUpdateInIsolate(task, TaskStatus.paused, sendPort);
+}
+
+Future<void> finishParallelPause(
+  ParallelDownloadTask task,
+  List<(String, TaskStatus, int, TaskStatusUpdate?)> results,
+  SendPort sendPort,
+) async {
+  if (isCanceled ||
+      !_parallelPausePending ||
+      parallelTaskStatusUpdateCompleter.isCompleted)
+    return;
+  final byId = {for (final result in results) result.$1: result};
+  for (final chunk in chunks) {
+    if (chunk.status == TaskStatus.complete) continue;
+    final result = byId[chunk.task.taskId];
+    final size = chunk.toByte - chunk.fromByte + 1;
+    if (result == null ||
+        result.$3 < 0 ||
+        result.$3 > size ||
+        (result.$2 != TaskStatus.complete && result.$2 != TaskStatus.paused) ||
+        (result.$2 == TaskStatus.complete &&
+            (result.$4 == null || !_matchesRangeResponse(chunk, result.$4!)))) {
+      await _settledStage?.stop();
+      taskException =
+          _retainedFailure ??
+          TaskResumeException('Could not settle the exact range checkpoint');
+      _completeParallelTask(
+        TaskStatusUpdate(task, TaskStatus.failed, taskException),
+      );
+      return;
+    }
+    chunk.status = result.$2;
+    chunk.progress = result.$2 == TaskStatus.complete ? 1 : result.$3 / size;
+  }
+  if (_retainedFailure == null &&
+      chunks.every((chunk) => chunk.status == TaskStatus.complete)) {
+    _completeParallelTask(TaskStatusUpdate(task, await stitchChunks()));
+    return;
+  }
+  await _settledStage?.stop();
+  if (isCanceled) return;
+  final progress = parentTaskProgress();
+  if (progress > 0) {
+    processProgressUpdateInIsolate(
+      task,
+      progress,
+      sendPort,
+      parallelDownloadContentLength,
+    );
+  }
+  sendPort.send(('resumeData', jsonEncode(chunks), -1, null));
+  final failure = _retainedFailure;
+  if (failure != null) {
+    taskException = failure;
+    _completeParallelTask(TaskStatusUpdate(task, TaskStatus.failed, failure));
+  } else {
+    _completeParallelTask(TaskStatusUpdate(task, TaskStatus.paused));
+  }
 }
 
 /// Stitch all chunks together into one file, per the [parentTask]
@@ -538,7 +670,11 @@ List<Chunk> createChunks(
         element.key.toLowerCase() == 'accept-ranges' &&
         element.value.toLowerCase() == 'bytes',
   );
-  if (!acceptsRanges) {
+  final parentPin = _parallelParentStrongETag(task);
+  // Accept-Ranges is advisory. A pinned V2 parent already got a real 206
+  // probe; the HEAD and all GETs still have to match its representation.
+  if (!acceptsRanges &&
+      (parentPin == null || desktopResumeValidator(headers) != parentPin)) {
     throw StateError('Server does not accept ranges - cannot chunk download');
   }
   final actualChunks = min(requestedChunks, contentLength);
@@ -558,7 +694,14 @@ List<Chunk> createChunks(
           filename: generateSecureTempFilename('chunk_'),
           fromByte: from,
           toByte: to,
+          resourceSize: contentLength,
         );
       }(),
   ];
 }
+
+String? _parallelParentStrongETag(Task task) => desktopStrongETag(
+  task.headers.entries.firstWhereOrNull(
+    (entry) => entry.key.toLowerCase() == 'if-match',
+  )?.value,
+);
