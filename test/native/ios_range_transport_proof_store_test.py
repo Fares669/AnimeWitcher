@@ -154,7 +154,58 @@ func need(_ v:@autoclosure()->Bool,_ reason:String){checks+=1;precondition(v(),r
     // A missing optional sidecar must not touch the ordinary durable owner.
     need(store.consumeRangeResume(expected:rollback,replacement:next,priorProof:nil,nextProof:nil)==true,"ordinary exact resume with no proof")
     need(store.getTask(taskId:"range")?.generation==5,"ordinary owner preserved")
-    print("\(checks) actual SQLite + extracted production Swift sidecar checks passed")
+
+    // Repeated native pause/checkpoint/consume cycles in the actual SQLite
+    // fixture. A stale callback or a discarded attempt must never steal the
+    // current row, and a failed transactional write must not dispatch.
+    let stress=Store();stress.initTables()
+    var current=stress.getTask(taskId:"range")!
+    var currentProof="initial"
+    need(stress.setAWRangeProof(currentProof,for:current,replacing:nil),"initial rapid-cycle proof")
+    for cycle in 0..<64 {
+        let retired=current
+        if cycle % 4 == 0 {
+            need(stress.nativeStore.exec("CREATE TRIGGER fail_bump BEFORE INSERT ON tasks WHEN NEW.generation=\(retired.generation+1) BEGIN SELECT RAISE(ABORT,'denied'); END;"),"bump fault installed")
+            need(stress.fenceRangePause(retired,now:Int64(cycle+10))==nil,"failed rapid pause cannot retire owner")
+            need(stress.awRangeProof(for:retired)==currentProof,"failed rapid pause preserves previous proof")
+            need(stress.nativeStore.exec("DROP TRIGGER fail_bump;"),"bump fault removed")
+        }
+        let (fenced,oldProof)=stress.fenceRangePause(retired,now:Int64(cycle+10))!
+        need(fenced.generation==retired.generation+1 && oldProof==currentProof,"exact preceding rapid writer")
+        let pausedProof="checkpoint-\(cycle)", opaque="opaque-\(cycle)"
+        let paused=stress.settleRangePause(taskId:"range",generation:fenced.generation,group:fenced.group,
+                                           proof:pausedProof){ row in
+            var row=row;row.state = .paused;row.resumeDataJson=opaque;row.canResume=true;return row
+        }!
+        need(paused.resumeDataJson==opaque && stress.awRangeProof(for:paused)==pausedProof,"exact paused bytes committed")
+        need(!stress.revokeAWRangeProof("delayed-old",for:retired),"old completion cannot revoke current checkpoint")
+        var successor=paused;successor.generation+=1;successor.state = .running
+        successor.resumeDataJson=nil;successor.canResume=nil
+        if cycle % 3 == 0 {
+            need(stress.nativeStore.exec("CREATE TRIGGER fail_consume BEFORE INSERT ON tasks WHEN NEW.generation=\(successor.generation) BEGIN SELECT RAISE(ABORT,'denied'); END;"),"consume fault installed")
+            need(stress.consumeRangeResume(expected:paused,replacement:successor,priorProof:pausedProof,nextProof:"bad") == nil,"failed rapid resume cannot dispatch")
+            need(stress.awRangeProof(for:paused)==pausedProof && stress.getTask(taskId:"range")?.resumeDataJson==opaque,"failed rapid resume retains checkpoint")
+            need(stress.nativeStore.exec("DROP TRIGGER fail_consume;"),"consume fault removed")
+        }
+        currentProof="resuming-\(cycle)"
+        need(stress.consumeRangeResume(expected:paused,replacement:successor,priorProof:pausedProof,nextProof:currentProof)==true,
+             "one exact admitted retry")
+        need(stress.consumeRangeResume(expected:paused,replacement:successor,priorProof:pausedProof,nextProof:"duplicate")==false,
+             "same checkpoint replay never admits duplicate native writer")
+        need(stress.awRangeProof(for:successor)==currentProof && stress.awRangeProof(for:paused)==nil,
+             "new generation alone owns the resume proof")
+        need(!stress.setAWRangeProof("late-old",for:retired,replacing:oldProof),"delayed retired proof cannot replace current")
+        current=successor
+    }
+    // Explicit deletion after many successful cycles. Existing row checks must
+    // prevent any stale status/rollback from recreating the deleted owner.
+    need(stress.nativeStore.exec("DELETE FROM tasks WHERE task_id='range';"),"explicit deletion")
+    var staleReplacement=current;staleReplacement.generation+=1
+    need(stress.consumeRangeResume(expected:current,replacement:staleReplacement,priorProof:currentProof,nextProof:"stale")==false,
+         "stale after deletion cannot resurrect task")
+    need(stress.getTask(taskId:"range")==nil && !stress.observeAWRangeProof(for:current).available,
+         "deleted owner and its proof no longer authoritative")
+    print("\(checks) actual SQLite + extracted production Swift sidecar checks passed (64 rapid cycles)")
  }
 }
 '''

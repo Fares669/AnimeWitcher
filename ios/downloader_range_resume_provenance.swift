@@ -277,9 +277,9 @@ enum AnimeWitcherRangeResumeProvenance {
               sameURL(original.url, source), sameURL(current.url, source),
               let http = response as? HTTPURLResponse, sameURL(http.url, source), http.statusCode == 206,
               let tag = header(model, "If-Range"), strongTag(tag),
-              original.value(forHTTPHeaderField: "If-Range") == tag,
-              current.value(forHTTPHeaderField: "If-Range") == tag,
-              http.value(forHTTPHeaderField: "ETag") == tag,
+              original.value(forHTTPHeaderField: "If-Range")?.utf8.elementsEqual(tag.utf8) == true,
+              current.value(forHTTPHeaderField: "If-Range")?.utf8.elementsEqual(tag.utf8) == true,
+              http.value(forHTTPHeaderField: "ETag")?.utf8.elementsEqual(tag.utf8) == true,
               (http.value(forHTTPHeaderField: "Content-Encoding") ?? "identity").lowercased() == "identity",
               original.value(forHTTPHeaderField: "Range") == "bytes=\(b.from)-\(b.to)" else { return nil }
         let start: Int64

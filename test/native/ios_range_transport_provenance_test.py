@@ -135,6 +135,46 @@ func done(_ task: URLSessionDownloadTask) -> AnimeWitcherResumedRangeTransportPr
 @main struct Runner {
     static func main() {
         let store = TaskStore.shared
+        // String canonical equality is not byte identity for HTTP validators.
+        // A transport receipt cannot grant a historical prefix if Foundation's
+        // actual header differs in bytes (including a non-ASCII spelling).
+        var asciiModel = model(1, "a")
+        asciiModel.headers["If-Range"] = "\"K\""
+        let asciiTag = "\"K\"", changedTag = "\"\u{212A}\""
+        need(asciiTag == changedTag && !asciiTag.utf8.elementsEqual(changedTag.utf8),
+             "fixture distinguishes canonical and byte equality")
+        let binding = P.Binding.make(asciiModel, 1)!
+        let validRequest = req(S, tag: asciiTag)
+        let changedRequest = req(S, tag: changedTag)
+        let validResponse = resp(S, tag: asciiTag)
+        let changedResponse = resp(S, tag: changedTag)
+        need(changedResponse.value(forHTTPHeaderField: "ETag")?.utf8.elementsEqual(changedTag.utf8) == true,
+             "Foundation keeps the actual distinct response header bytes")
+        need(P.qualifiedResponseStart(binding: binding, phase: .fresh, retained: nil, priorStart: nil,
+                                     priorCurrentStart: nil, original: validRequest, current: validRequest,
+                                     response: validResponse, model: asciiModel) == S,
+             "identical validators remain eligible")
+        need(P.qualifiedResponseStart(binding: binding, phase: .fresh, retained: nil, priorStart: nil,
+                                     priorCurrentStart: nil, original: validRequest, current: validRequest,
+                                     response: changedResponse, model: asciiModel) == nil,
+             "reject distinct actual response validator bytes")
+        need(P.qualifiedResponseStart(binding: binding, phase: .fresh, retained: nil, priorStart: nil,
+                                     priorCurrentStart: nil, original: changedRequest, current: validRequest,
+                                     response: validResponse, model: asciiModel) == nil,
+             "reject distinct original request validator bytes")
+        need(P.qualifiedResponseStart(binding: binding, phase: .fresh, retained: nil, priorStart: nil,
+                                     priorCurrentStart: nil, original: validRequest, current: changedRequest,
+                                     response: validResponse, model: asciiModel) == nil,
+             "reject distinct current request validator bytes")
+        let suffixRequest = req(S + 64, tag: asciiTag)
+        need(P.qualifiedResponseStart(binding: binding, phase: .resuming, retained: 64, priorStart: S,
+                                     priorCurrentStart: S, original: validRequest, current: suffixRequest,
+                                     response: resp(S + 64, tag: asciiTag), model: asciiModel) == S + 64,
+             "exact resumed suffix with matching strong validator remains eligible")
+        need(P.qualifiedResponseStart(binding: binding, phase: .resuming, retained: 64, priorStart: S,
+                                     priorCurrentStart: S, original: validRequest, current: suffixRequest,
+                                     response: resp(S + 64, tag: changedTag), model: asciiModel) == nil,
+             "reject distinct resumed suffix validator bytes")
         var m = model(1, "a"), r = row(m, 1)
         var task = worker(m, 1, 1)
         store.install(r)

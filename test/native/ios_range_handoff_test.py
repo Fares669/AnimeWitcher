@@ -240,6 +240,61 @@ CHECKS = r'''
     precondition(stored.dartRangeSlots.count == 32, "shrinking capacity must not erase existing writer ownership")
     print("PASS capacity: explicit 32 shared bound, legacy 16, shrink retains claims")
 
+    // Replay all six public connection choices under mixed reservation/native
+    // dispatch, stale inventory, explicit owner settlement and a delayed old
+    // callback after same-child replacement. Never infer absence from an ID
+    // disappearing from one snapshot.
+    for cap in [1, 2, 4, 8, 16, 32] {
+      for cycle in 0..<8 {
+        let requested = (0..<(cap + 2)).map { waiter($0) }
+        reset(requested, width: cap)
+        stored.multipartPlans[0].parentCapacity = cap
+        stored.multipartPlans[0].globalCapacity = cap
+        let mixed = URLSession()
+        let dartCount = 1 + cycle % cap
+        for index in 0..<dartCount {
+          let w = requested[index], token = "stress-\(cap)-\(cycle)-\(index)"
+          let q = args(w, token, wcap: cap, gcap: cap)
+          precondition(claimRangeForDartCapacity(from: q) == "granted")
+          precondition(markDartRangeSubmitted(from: q))
+          wire(w, mixed, token)
+          let row: CapacityRow = (w.taskId, parent, w.generation!, token, 10, true)
+          packageRows!.append(row)
+          bindings[ObjectIdentifier(mixed.tasks.last!)] = row
+        }
+        // A stale daemon census misses all already-written package tasks;
+        // their durable censused owners still charge the shared capacity.
+        promoteMultipartIfPossible(on: mixed); mixed.answer([])
+        precondition(mixed.tasks.count == cap, "all admitted concrete writers exactly fill configured capacity")
+        precondition(rangeOccupancy(stored, package: packageRows!, tasks: mixed.tasks)!.values.reduce(0, +) == cap)
+        precondition(stored.dartRangeSlots.count == dartCount && stored.multipartClaims.count == cap - dartCount)
+        let before = stored.dartRangeSlots[requested[0].taskId]!
+        var other = args(requested.last!, "other-parent", wcap: cap, gcap: cap)
+        other["parentTaskId"] = "aw_v2_other"
+        other["taskId"] = "aw_v2_other.part.0"
+        precondition(claimRangeForDartCapacity(from: other) == "capacityDeferred", "cross-parent request cannot exceed shared global cap")
+        precondition(claimRangeForDartCapacity(from: args(requested[cap], "too-many", wcap: cap, gcap: cap)) == "capacityDeferred")
+        precondition(finishCapacityRelease([before], native: [], inactive: [])?.isEmpty == true)
+        precondition(stored.dartRangeSlots[requested[0].taskId] == before)
+        let oldTask = mixed.tasks[0]
+        oldTask.state = .completed
+        packageRows!.removeAll { $0.id == requested[0].taskId }
+        precondition(finishCapacityRelease([before], native: [], inactive: [requested[0].taskId]) == [before.claimId])
+        let retry = args(waiter(0, generation: 2), "retry-\(cap)-\(cycle)", wcap: cap, gcap: cap)
+        precondition(claimRangeForDartCapacity(from: retry) == "granted")
+        precondition(markDartRangeSubmitted(from: retry))
+        precondition(finishCapacityRelease([before], native: [], inactive: [requested[0].taskId])?.isEmpty == true,
+                     "delayed settlement cannot clear a new attempt")
+        let oldCallback = DownloadUrlSessionHook.callbacks(for: oldTask)
+        _ = oldCallback.beginFinish(); oldCallback.recordSuccessfulCapacityToken(before.claimId)
+        _ = oldCallback.beginComplete(); oldCallback.markCompletionSettled()
+        settleMultipartClaim(task: oldTask, identity: rangeIdentity(for: oldTask)!)
+        precondition(stored.dartRangeSlots[requested[0].taskId]?.claimId == retry["claimId"] as? String)
+        precondition(rangeOccupancy(stored, package: packageRows!, tasks: mixed.tasks)!.values.reduce(0, +) == cap)
+      }
+    }
+    print("PASS capacity: all six manual widths, 48 mixed admission/retry cycles with stale callback rejection")
+
     reset([first, second, third])
     let dartFirst = URLSession(), a = args(first, "A")
     promoteMultipartIfPossible(on: dartFirst)
