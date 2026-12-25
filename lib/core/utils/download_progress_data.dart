@@ -4,6 +4,19 @@ import 'package:background_downloader/background_downloader.dart';
 double? visibleDownloadFraction(double raw) =>
     raw.isFinite && raw >= 0 ? raw.clamp(0.0, 1.0).toDouble() : null;
 
+/// An explicit unknown paused-video fraction means the current owner has no
+/// displayable byte credit. Other row types retain their prior fallback.
+double? visibleDownloadFractionFromProjection(
+  double? projected,
+  double fallback, {
+  bool fallbackOnUnknown = false,
+}) {
+  final fraction = visibleDownloadFraction(projected ?? fallback);
+  return fallbackOnUnknown
+      ? fraction ?? visibleDownloadFraction(fallback)
+      : fraction;
+}
+
 /// Package-neutral presentation values projected from the V2 parent transfer.
 ///
 /// Deliberately carries no speed or remaining-time values: per-download

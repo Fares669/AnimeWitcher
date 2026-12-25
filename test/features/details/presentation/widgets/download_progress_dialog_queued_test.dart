@@ -1,4 +1,6 @@
 import 'package:animewitcher/core/utils/download_progress_data.dart';
+import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
+import 'package:animewitcher/core/services/download_v2/download_v2_models.dart';
 import 'package:animewitcher/features/details/presentation/widgets/download_progress_dialog.dart';
 import 'package:animewitcher/features/library/presentation/download_progress_v2_provider.dart';
 import 'package:animewitcher/features/library/presentation/downloads_provider.dart';
@@ -60,6 +62,27 @@ void main() {
       expect(subtitle.textDirection, TextDirection.rtl);
     },
   );
+
+  testWidgets('rejected paused proof keeps known total without a downloaded amount', (tester) async {
+    final row = DownloadItem(
+      task: DownloadTask(taskId: 'task-1', url: 'https://example.invalid/fixture'),
+      status: TaskStatus.paused,
+      progress: 393216 / 16777216,
+      totalBytes: 16777216,
+      item: MultimediaItem(title: 'Known', url: '/known', posterUrl: ''),
+      timestamp: 1,
+    );
+    final rejected = DownloadTransportSnapshot(
+      taskId: row.id,
+      status: DownloadTransportStatus.paused,
+      progress: row.progress,
+    );
+    await tester.pumpWidget(_dialogApp(row.progressViewFor(rejected)));
+    await tester.pump();
+    expect(find.text('-- / 16.78 MB'), findsOneWidget);
+    expect(find.text('0.39 MB / 16.78 MB'), findsNothing);
+    expect(find.text('--%'), findsOneWidget);
+  });
 
   testWidgets('running download shows no speed or remaining rows', (
     tester,

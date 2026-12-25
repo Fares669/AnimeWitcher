@@ -13,6 +13,7 @@ import 'package:animewitcher/core/services/download_v2/download_manager_v2.dart'
 import 'package:animewitcher/core/services/download_v2/download_continued_processing_v2.dart';
 import 'package:animewitcher/core/services/download_v2/logical_download_store_v2.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
+import 'package:animewitcher/core/utils/download_progress_data.dart';
 
 import 'download_v2_test_support.dart';
 import '../../../support/memory_storage_service.dart';
@@ -56,6 +57,149 @@ void main() {
     );
     expect(row.progressViewFor(mismatched).totalSize, -1);
     expect(row.progressViewFor(null).totalSize, -1);
+  });
+
+  test('cold rejected paused proof cannot turn a known expected total into retained bytes', () {
+    const size = 16 * 1024 * 1024;
+    final row = DownloadItem(
+      task: DownloadTask(taskId: 'cold-known', url: 'https://example.invalid/file'),
+      status: TaskStatus.paused,
+      progress: .375,
+      item: MultimediaItem(title: 'Known', url: '/known', posterUrl: ''),
+      transferredBytes: 6 * 1024 * 1024,
+      totalBytes: size,
+      timestamp: 1,
+    );
+    // The exact existing row is still a valid display before a newer sample.
+    expect(row.progressViewFor(null).progress, .375);
+    const rejected = DownloadTransportSnapshot(
+      taskId: 'cold-known',
+      status: DownloadTransportStatus.paused,
+      progress: .375,
+    );
+    final view = row.progressViewFor(rejected);
+    expect(view.totalSize, size);
+    expect(view.progress, -1);
+    expect(visibleDownloadFractionFromProjection(view.progress, row.progress), isNull);
+    expect(rejected.transferredBytes, isNull);
+    expect(row.transferredBytes, 6 * 1024 * 1024);
+    expect(visibleDownloadFractionFromProjection(null, row.progress), .375);
+
+    const reported = DownloadTransportSnapshot(
+      taskId: 'cold-known',
+      status: DownloadTransportStatus.paused,
+      progress: .375,
+      reportedPausedMetrics: (
+        transferredBytes: 6 * 1024 * 1024,
+        totalBytes: size,
+        progress: .375,
+      ),
+    );
+    expect(row.progressViewFor(reported).progress, .375);
+    expect(row.progressViewFor(reported).totalSize, size);
+    expect(reported.transferredBytes, isNull);
+    const mismatchedReport = DownloadTransportSnapshot(
+      taskId: 'cold-known',
+      status: DownloadTransportStatus.paused,
+      progress: .375,
+      reportedPausedMetrics: (
+        transferredBytes: 12 * 1024 * 1024,
+        totalBytes: size * 2,
+        progress: .375,
+      ),
+    );
+    expect(row.progressViewFor(mismatchedReport).progress, -1);
+    expect(row.progressViewFor(mismatchedReport).totalSize, size);
+    const verified = DownloadTransportSnapshot(
+      taskId: 'cold-known',
+      status: DownloadTransportStatus.paused,
+      progress: .375,
+      transferredBytes: 3 * 1024 * 1024,
+      totalBytes: size,
+    );
+    // Exact bytes win even if a transport's raw fraction was cached.
+    expect(row.progressViewFor(verified).progress, .1875);
+    expect(row.progressViewFor(verified).totalSize, size);
+    const measuredWithoutTotal = DownloadTransportSnapshot(
+      taskId: 'cold-known',
+      status: DownloadTransportStatus.paused,
+      progress: .375,
+      transferredBytes: 3 * 1024 * 1024,
+    );
+    expect(row.progressViewFor(measuredWithoutTotal).progress, .1875);
+    expect(row.progressViewFor(measuredWithoutTotal).totalSize, size);
+    expect(row.progressViewFor(rejected).progress, -1);
+  });
+
+  test('a frozen paused row is not the same as a rejected current owner', () {
+    final row = DownloadItem(
+      task: DownloadTask(taskId: 'frozen-only', url: 'https://example.invalid/file'),
+      status: TaskStatus.paused,
+      progress: .2,
+      totalBytes: 100,
+      item: MultimediaItem(title: 'Frozen', url: '/frozen', posterUrl: ''),
+      timestamp: 1,
+    );
+    expect(row.progressViewFor(null).progress, .2);
+    const foreign = DownloadTransportSnapshot(
+      taskId: 'new-generation',
+      status: DownloadTransportStatus.running,
+      progress: .7,
+      transferredBytes: 700,
+      totalBytes: 1000,
+    );
+    expect(row.progressViewFor(foreign).progress, -1);
+    expect(row.progressViewFor(foreign).totalSize, 100);
+    const rejected = DownloadTransportSnapshot(
+      taskId: 'frozen-only',
+      status: DownloadTransportStatus.paused,
+      progress: .2,
+    );
+    expect(row.progressViewFor(rejected).progress, -1);
+    expect(row.progressViewFor(rejected).totalSize, 100);
+  });
+
+  test('paused byte guard keeps live and manga progress projections', () {
+    final running = _projectionRow('running-known', TaskStatus.running);
+    final live = DownloadTransportSnapshot(
+      taskId: running.id,
+      status: DownloadTransportStatus.running,
+      progress: .375,
+      totalBytes: 16 * 1024 * 1024,
+    );
+    expect(running.progressViewFor(live).progress, .375);
+    final manga = DownloadItem(
+      task: DownloadTask(taskId: 'pages-paused', url: 'https://example.invalid/pages'),
+      status: TaskStatus.paused,
+      progress: .4,
+      item: MultimediaItem(title: 'Pages', url: '/pages', posterUrl: ''),
+      mediaKind: DownloadMediaKind.mangaChapter,
+      completedPages: 2,
+      totalPages: 5,
+      timestamp: 1,
+    );
+    const pages = DownloadTransportSnapshot(
+      taskId: 'pages-paused',
+      status: DownloadTransportStatus.paused,
+      progress: .4,
+      completedPages: 2,
+      totalPages: 5,
+    );
+    final view = manga.progressViewFor(pages);
+    expect(view.progress, .4);
+    expect(view.completedPages, 2);
+    expect(view.totalPages, 5);
+    expect(visibleDownloadFractionFromProjection(view.progress, manga.progress), .4);
+    expect(visibleDownloadFractionFromProjection(
+      -1,
+      running.progress,
+      fallbackOnUnknown: true,
+    ), running.progress);
+    expect(visibleDownloadFractionFromProjection(
+      -1,
+      manga.progress,
+      fallbackOnUnknown: true,
+    ), manga.progress);
   });
 
   test('legacy grouping keeps provider-scoped aliases distinct', () {
