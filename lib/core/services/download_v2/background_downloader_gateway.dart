@@ -2901,8 +2901,9 @@ final class PackageBackgroundDownloaderGateway
   }
 
   _PackageDownloadTransportHandle _handleFor(
-    Transfer transfer, {TaskRecord? reportedRecord},
-  ) {
+    Transfer transfer, {
+    TaskRecord? reportedRecord,
+  }) {
     final existing = _handles[transfer.taskId];
     if (existing != null && identical(existing.transfer, transfer)) {
       return existing;

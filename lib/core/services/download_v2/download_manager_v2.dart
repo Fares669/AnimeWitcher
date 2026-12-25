@@ -1343,7 +1343,7 @@ final class DownloadManagerV2 {
         final report = fallback.reportedPausedMetrics;
         return report != null &&
                 ((record.expectedBytes != null && record.expectedBytes != report.totalBytes) ||
-                 owner.current.reportedPausedMetrics != report)
+                 owner?.current.reportedPausedMetrics != report)
             ? withoutReportedPause() : fallback;
       }
       // Change metrics only, never the caller's ownership/status decision.
