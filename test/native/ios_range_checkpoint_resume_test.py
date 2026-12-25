@@ -4,7 +4,6 @@ Lineage, checkpoint validation, transactional comparison, and coordinator code
 are taken from production verbatim. Darwin transaction I/O and URLSession are
 faked. A real iOS simulator remains necessary for opaque-token/wire behavior.
 """
-import json
 import os
 from pathlib import Path
 import shutil
@@ -13,8 +12,7 @@ import sys
 import tempfile
 
 
-ROOT = Path(__file__).resolve().parents[2]
-RELATIVE_SOURCES = Path("ios/background_downloader/Sources/background_downloader")
+from ios_range_plugin_sources import stage_plugin_sources
 
 
 def declaration(path, match):
@@ -75,7 +73,16 @@ final class TaskStore {
     }
     func getTask(taskId: String) -> StoredTaskRow? { getTaskLocked(db: 1, taskId: taskId) }
     func upsertTaskLocked(db: Int, row: StoredTaskRow) { if !writeBlocked { self.row = row } }
+    // The proof store and classifier are exercised separately with their
+    // actual production code. These controls model a valid old row with no
+    // optional attestation; this still must retain ordinary resume ownership.
+    func awRangeProof(for row: StoredTaskRow) -> String? { nil }
+    func observeAWRangeProof(for row: StoredTaskRow) -> (available: Bool, json: String?) {
+        (false, nil)
+    }
+    func writeAWRangeProof(_ proof: String?, for row: StoredTaskRow) -> Bool { false }
 CAS_METHOD
+CONSUME_METHOD
 }
 
 final class Worker {
@@ -117,6 +124,13 @@ final class TaskCoordinator {
     func emitEnqueuedStatus(task: Task, notificationConfigJsonString: String?, notifyGroup: Bool) {}
     func registerEnqueue(task: Task, notificationConfigJsonString: String?, success: Bool) async {}
 RESUME_METHOD
+}
+
+// Transport attestation is optional for the old ownership controls.
+enum AnimeWitcherRangeResumeProvenance {
+    static func carry(oldJSON: String?, paused: StoredTaskRow, previous: Task,
+                      active: StoredTaskRow, next: Task, opaque: String) -> String? { nil }
+    static func rebasedPause(_ json: String?, from paused: StoredTaskRow, to restored: StoredTaskRow) -> String? { nil }
 }
 
 struct Fixture {
@@ -252,24 +266,12 @@ def main():
     compiler = os.environ.get("SWIFTC") or shutil.which("swiftc")
     if not compiler:
         raise SystemExit("swiftc is required")
-    plugin_root = Path(
-        os.environ.get("BACKGROUND_DOWNLOADER_PLUGIN_ROOT")
-        or (ROOT / "packages/background_downloader")
-    )
-    patch = ROOT / "ios/downloader_range_resume_patch.rb"
     with tempfile.TemporaryDirectory(prefix="aw-ios-resume-") as scratch:
         root = Path(scratch)
-        staged = root / "background_downloader"
-        shutil.copytree(plugin_root, staged)
-        if patch.exists():
-            invocation = (
-                f"require {json.dumps(str(patch))}; "
-                "patch_background_downloader_range_resume(ARGV[0])"
-            )
-            subprocess.run(["ruby", "-e", invocation, str(staged)], check=True)
-        plugin_sources = staged / RELATIVE_SOURCES
+        plugin_sources = stage_plugin_sources(root)
         fence = (plugin_sources / "AnimeWitcherRangeResumeFence.swift").read_text()
         stubs = FAKES.replace("CAS_METHOD", declaration(plugin_sources / "TaskStore.swift", "    func compareAndReplaceRangeRow("))
+        stubs = stubs.replace("CONSUME_METHOD", declaration(plugin_sources / "TaskStore.swift", "    func consumeRangeResume("))
         stubs = stubs.replace("RESUME_METHOD", declaration(plugin_sources / "TaskCoordinator.swift", "    func resumeAnimeWitcherRange("))
         stubs = stubs.replace("CONTROL_DIGEST", '"' + hashlib.sha256(b"cHJpdmF0ZS1wcmVmaXg=").hexdigest() + '"')
         stubs = stubs.replace("CORRUPT_DIGEST", '"' + hashlib.sha256(b"!bad-b64!").hexdigest() + '"')

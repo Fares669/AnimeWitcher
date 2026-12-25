@@ -61,6 +61,8 @@ Dir.mktmpdir('animewitcher-downloader-build-copy-') do |tmp|
            'generated compatibility metadata leaked into vendor')
     assert(!File.exist?(File.join(vendor, swift_subdir, 'AnimeWitcherRangeResumeFence.swift')),
            'generated range resume fence leaked into vendor')
+    assert(!File.exist?(File.join(vendor, swift_subdir, 'AnimeWitcherRangeResumeProvenance.swift')),
+           'generated range resume provenance leaked into vendor')
   end
 end
 
@@ -107,6 +109,23 @@ Dir.mktmpdir('animewitcher-downloader-contract-') do |tmp|
          'range checkpoint compare-and-replace method was not installed')
   assert(File.exist?(File.join(dir, 'AnimeWitcherRangeResumeFence.swift')),
          'range checkpoint fence helper was not installed')
+  helper = File.join(dir, 'AnimeWitcherRangeResumeProvenance.swift')
+  proof_source = File.read(File.expand_path('../ios/downloader_range_resume_provenance.swift', __dir__))
+  assert(File.read(helper) == proof_source &&
+          proof_source.scan('static func animeWitcherValidatedResumedRange(').size == 1,
+         'exact resumed-transport proof must be present when CocoaPods enumerates sources')
+  assert(File.read(File.join(dir, 'TaskCoordinator.swift')).scan('taskStore.consumeRangeResume(').size == 2,
+         'ownership/provenance exchange and rollback must both be installed once')
+  assert(File.read(File.join(dir, 'NativeStore.swift')).scan('CREATE TABLE IF NOT EXISTS aw_range_resume_proofs').size == 1,
+         'private additive proof storage must install once')
+  controls = File.read(File.join(dir, 'TaskCoordinator+Controls.swift'))
+  assert(controls.scan('taskStore.fenceRangePause(').size == 1 &&
+          controls.scan('taskStore.settleRangePause(').size == 1,
+         'concrete pause fence and its settled proof must each install once')
+  assert(File.read(File.join(dir, 'TransferDispatcher.swift')).scan('AnimeWitcherRangeResumeProvenance.didCreate(').size == 1 &&
+          delegate.scan('AnimeWitcherRangeResumeProvenance.observeOffset(').size == 1 &&
+          delegate.scan('AnimeWitcherRangeResumeProvenance.revokeForRedirect(').size == 1,
+         'concrete native dispatch, resume-offset and redirect proof hooks must each install once')
 
   # An upstream drift must be reported before a partial patch is written.
   file = File.join(dir, 'ParallelDownloader.swift')
@@ -148,6 +167,27 @@ Dir.mktmpdir('animewitcher-downloader-contract-') do |tmp|
   rescue RuntimeError => e
     assert(e.message.include?('range resume checkpoint seam changed'), e.message)
     assert(File.read(file) == drifted, 'drifted coordinator was partially patched')
+  end
+end
+
+# This is a late seam: earlier candidate replacements must all remain in
+# memory if the actual offset callback cannot be wired exactly.
+Dir.mktmpdir('animewitcher-downloader-provenance-drift-') do |tmp|
+  FileUtils.cp_r(File.join(upstream, '.'), tmp)
+  dir = File.join(tmp, swift_subdir)
+  delegate = File.join(dir, 'UrlSessionDelegate.swift')
+  original = File.read(delegate)
+  drifted = original.sub('didWriteData bytesWritten:', 'didWriteDataChanged bytesWritten:')
+  assert(original != drifted, 'test did not perturb the native offset-adjacent delegate anchor')
+  File.write(delegate, drifted)
+  snapshot = -> { Dir[File.join(dir, '*.swift')].sort.to_h { |path| [path, Digest::SHA256.file(path).hexdigest] } }
+  genuine_before = snapshot.call
+  begin
+    patch_background_downloader_range_resume(tmp)
+    raise 'drifted transport provenance seam silently accepted'
+  rescue RuntimeError => e
+    assert(e.message.include?('UrlSessionDelegate.swift range resume checkpoint seam changed'), e.message)
+    assert(snapshot.call == genuine_before, 'drifted provenance seam wrote a partial patch')
   end
 end
 
