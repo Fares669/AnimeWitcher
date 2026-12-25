@@ -99,7 +99,10 @@ void main() {
         final source = File(
           'lib/core/services/persistent_parallel_download.dart',
         ).readAsStringSync();
-        expect(source, contains('kParallelManifestSchemaVersion = 10'));
+        expect(source, contains('_wideNativeReceiptFenceSchema = 11'));
+        expect(source, contains('_wideNativeManifestSchema = 10'));
+        expect(source, contains('kParallelManifestSchemaVersion = _wideNativeReceiptFenceSchema'));
+        expect(source, contains("'pendingWideNativeReceipt':"));
         expect(source, contains('_settledManifestSchema = 8'));
         expect(source, contains("'schemaVersion': session.nativeLargeSnapshotAssembly || session.requireWideOriginProof"));
         expect(source, contains('session.settledStoreId != null ? _settledManifestSchema : 7'));
