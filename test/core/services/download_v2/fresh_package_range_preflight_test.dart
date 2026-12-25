@@ -1,11 +1,12 @@
 import 'dart:io';
 
+import 'package:animewitcher/core/network/http_defaults.dart';
 import 'package:animewitcher/core/services/download_v2/background_downloader_gateway.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   late HttpServer server;
-  late List<(String, String?, String?)> calls;
+  late List<(String, String?, String?, String?)> calls;
   DownloadTaskSpecV2 spec(
     String scenario, {
     int width = 32,
@@ -29,10 +30,15 @@ void main() {
         req.method,
         req.headers.value('range'),
         req.headers.value('accept-encoding'),
+        req.headers.value('user-agent'),
       ));
       final res = req.response..statusCode = s == 'ignored' ? 200 : 206;
-      if (s != 'missing')
+      if (s == 'date') {
+        res.headers.set('Last-Modified', 'Tue, 01 Jul 2025 12:30:00 GMT');
+        res.headers.set('Date', 'Tue, 01 Jul 2025 14:00:00 GMT');
+      } else if (s != 'missing') {
         res.headers.set('etag', s == 'weak' ? 'W/"abc"' : '"abc"');
+      }
       res.headers.set(
         'Content-Range',
         s == 'wrong'
@@ -60,17 +66,40 @@ void main() {
           expect(calls, isEmpty);
           expect(identical(a, b), isTrue);
         } else {
-          expect(calls, [('GET', 'bytes=0-0', 'identity')]);
+          expect(calls, [
+            ('GET', 'bytes=0-0', 'identity', kDefaultBrowserUserAgent),
+          ]);
           expect(b.headers['If-Match'], '"abc"');
           expect(b.headers['Accept-Encoding'], 'identity');
         }
       },
     );
   }
+  for (final mode in ['weak', 'missing', 'date']) {
+    test(
+      'fresh source $mode retains selected connections without invalid If-Match',
+      () async {
+        final a = spec(
+          mode,
+          width: 16,
+          headers: {'Authorization': 'synthetic', 'User-Agent': 'CustomUA/1.0'},
+        );
+        final b = await prepareFreshPackageRangeSpecV2(a);
+        expect(b.parallelChunks, 16);
+        expect(b.expectedBytes, 400);
+        expect(b.headers['Authorization'], 'synthetic');
+        expect(b.headers['User-Agent'], 'CustomUA/1.0');
+        expect(b.headers['Accept-Encoding'], 'identity');
+        expect(
+          b.headers.keys.map((k) => k.toLowerCase()),
+          isNot(contains('if-match')),
+        );
+        expect(calls, [('GET', 'bytes=0-0', 'identity', 'CustomUA/1.0')]);
+      },
+    );
+  }
   for (final mode in [
     'ignored',
-    'weak',
-    'missing',
     'wrong',
     'empty',
     'overlong',

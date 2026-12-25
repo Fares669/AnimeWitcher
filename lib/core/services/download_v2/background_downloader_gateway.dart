@@ -21,6 +21,7 @@ import '../download_http_validator.dart';
 import '../download_parallel.dart';
 import '../download_source_verification.dart';
 import '../persistent_parallel_download.dart';
+import '../../network/http_defaults.dart';
 import '../../utils/local_file_io.dart';
 import '../../utils/download_resume.dart';
 import 'download_file_planner_v2.dart';
@@ -3162,12 +3163,17 @@ Future<({bool matches, String? validator})> verifySavedRangeSourceV2(
     checkInterrupted();
     final request = await client.getUrl(Uri.parse(task.url));
     checkInterrupted();
+    var hasUserAgent = false;
     for (final header in task.headers.entries) {
       final name = header.key.toLowerCase();
+      if (name == HttpHeaders.userAgentHeader) hasUserAgent = true;
       if (name != HttpHeaders.rangeHeader &&
           name != HttpHeaders.acceptEncodingHeader) {
         request.headers.set(header.key, header.value);
       }
+    }
+    if (!hasUserAgent) {
+      request.headers.set(HttpHeaders.userAgentHeader, kDefaultBrowserUserAgent);
     }
     final from = range.$1;
     final to = from + bytes - 1;
@@ -3619,14 +3625,17 @@ Future<DownloadTaskSpecV2> prepareFreshPackageRangeSpecV2(DownloadTaskSpecV2 spe
     final checked = downloadIfRangeValidator({'etag': v});
     if (checked != null) entityTag = checked.trim();
   });
-  if (!cap.supportsRanges || cap.totalBytes <= 0 || entityTag == null ||
+  if (!cap.supportsRanges || cap.totalBytes <= 0 ||
       (spec.expectedBytes != null && spec.expectedBytes! > 0 && spec.expectedBytes != cap.totalBytes)) {
     return whole();
   }
   final headers = Map<String, String>.from(spec.headers)
     ..removeWhere((name, _) => name.toLowerCase() == 'accept-encoding')
-    ..['Accept-Encoding'] = 'identity'
-    ..['If-Match'] = entityTag!;
+    ..['Accept-Encoding'] = 'identity';
+  // Only strong ETags are valid for RFC 9110 If-Match. Servers that prove
+  // exact 206 byte ranges with a weak/missing ETag or Last-Modified still use
+  // the selected connection count without attaching an invalid If-Match header.
+  if (entityTag != null) headers['If-Match'] = entityTag!;
   return _copyPackageGeometryV2(spec, chunks: spec.parallelChunks,
       headers: headers, expectedBytes: cap.totalBytes);
 }
@@ -3639,8 +3648,15 @@ Future<DownloadRangeCapabilityV2> _probeRangeCapabilityV2(
     final request = await client
         .getUrl(Uri.parse(spec.url))
         .timeout(const Duration(seconds: 10));
+    var hasUserAgent = false;
     for (final entry in spec.headers.entries) {
+      if (entry.key.toLowerCase() == HttpHeaders.userAgentHeader) {
+        hasUserAgent = true;
+      }
       request.headers.set(entry.key, entry.value);
+    }
+    if (!hasUserAgent) {
+      request.headers.set(HttpHeaders.userAgentHeader, kDefaultBrowserUserAgent);
     }
     request.headers.set(HttpHeaders.rangeHeader, 'bytes=0-0');
     request.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
@@ -3657,7 +3673,7 @@ Future<DownloadRangeCapabilityV2> _probeRangeCapabilityV2(
     if (verifyOneByte && exactHeaders) {
       var bytes = 0;
       // Do not drain an arbitrarily long/chunked response pretending to be 0-0.
-      await for (final chunk in response.timeout(const Duration(seconds: 5))) {
+      await for (final chunk in response.timeout(const Duration(seconds: 10))) {
         bytes += chunk.length;
         if (bytes > 1) break;
       }

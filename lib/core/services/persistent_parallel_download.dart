@@ -2074,19 +2074,18 @@ class PersistentParallelDownload {
           commitNativeAssemblyRange != null && sealIncrementalNativeAssembly != null;
       final tryLarge = beginLargeRangeSnapshotAssembly;
       String? enrolledLargeId;
+      final isWideRange =
+          freshRangeLayout == DownloadFreshRangeLayout.connectionWidthWithinIOSProof &&
+          totalBytes > requestedConnections * kDownloadIOSHistoricalRangeProofBytes;
+      final hasStrongETag = freshValidator != null &&
+          downloadIfRangeValidator({'etag': freshValidator}) != null;
       // Wide APFS receipts bind the exact original strong validator and the
-      // host's private same-volume snapshot capability. Without positive proof,
-      // do not create an alternate 128-piece manifest or start a single child.
-      if (freshRangeLayout == DownloadFreshRangeLayout.connectionWidthWithinIOSProof &&
-          totalBytes > requestedConnections * kDownloadIOSHistoricalRangeProofBytes) {
-        if (freshValidator == null ||
-            downloadIfRangeValidator({'etag': freshValidator}) == null) {
-          return await whole('wideRangeNeedsStrongETag');
-        }
-        if (tryLarge == null || !reclaimSettledRangeFiles || !incremental ||
-            retireNativeAssembly == null) {
-          return await whole('wideSnapshotUnavailable');
-        }
+      // host's private same-volume snapshot capability. If either is absent,
+      // skip snapshot enrollment and run a normal max-width (<= 32) range plan
+      // instead of collapsing a range-capable download down to 1 connection.
+      if (isWideRange && hasStrongETag &&
+          tryLarge != null && reclaimSettledRangeFiles && incremental &&
+          retireNativeAssembly != null) {
         final id = _randomStoreId();
         final directory = (await _partsDirectory(task)).path;
         bool available;
@@ -2098,14 +2097,14 @@ class PersistentParallelDownload {
           // capability rejection. Do not admit either a range or a whole writer.
           return false;
         }
-        if (!available) return await whole('wideSnapshotUnavailable');
-        enrolledLargeId = id;
+        if (available) enrolledLargeId = id;
       }
       final count = selectFreshDownloadWorkUnitCount(
         connections: requestedConnections,
         totalBytes: totalBytes,
-        layout: enrolledLargeId == null
-            ? freshRangeLayout : DownloadFreshRangeLayout.connectionWidth,
+        layout: isWideRange || enrolledLargeId != null
+            ? DownloadFreshRangeLayout.connectionWidth
+            : freshRangeLayout,
       );
       final parts = <_DownloadPart>[];
       for (var index = 0; index < count; index++) {
@@ -2146,7 +2145,7 @@ class PersistentParallelDownload {
         session.largeSnapshotAssemblyId = enrolledLargeId;
         session.nativeStageEnrolled = true;
         session.nativeIncremental = true;
-      } else if (count > 1 && reclaimSettledRangeFiles && begin != null &&
+      } else if (!isWideRange && count > 1 && reclaimSettledRangeFiles && begin != null &&
           (incremental || claimNativeAssembly != null) && retireNativeAssembly != null) {
         final id = _randomStoreId();
         final dir = (await _partsDirectory(task)).path;
