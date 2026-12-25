@@ -84,15 +84,26 @@ void main() {
       expect(child.taskId, parts.first.taskId);
       final attempt = (jsonDecode(child.metaData) as Map)['attemptGeneration'];
       expect(attempt, 2);
+      const retainedPrefix = 256 * 1024;
+      final entered = Completer<void>(), reply = Completer<void>();
+      final exactEntered = Completer<void>(), releaseInitial = Completer<void>();
+      // A legitimate exact-size poll may beat the package HTTP status. Hold
+      // both scopes independently: only the authoritative bound replay may
+      // earn credit, regardless of which asynchronous callback arrived first.
+      f.driftTask = child.taskId;
+      f.beforeWideRead = () async {
+        final scope = f.requests[child.taskId]!.last;
+        if (!entered.isCompleted) entered.complete();
+        if (scope['expectedRetainedPrefix'] == null) {
+          await releaseInitial.future;
+        } else {
+          if (!exactEntered.isCompleted) exactEntered.complete();
+          await reply.future;
+        }
+      };
       final source = await f.prepareCtimeDrift(child,
           result == 'missing' ? 'missing receipt' : 'none');
       f.afterAccepted = null;
-      final entered = Completer<void>(), reply = Completer<void>();
-      f.beforeWideRead = () async {
-        if (!entered.isCompleted) entered.complete();
-        await reply.future;
-      };
-      const retainedPrefix = 256 * 1024;
       try {
         f.complete(child, retainedPrefix: retainedPrefix);
         await entered.future.timeout(const Duration(seconds: 3));
@@ -102,8 +113,15 @@ void main() {
         expect(f.coordinator.durableBytesFor(f.parent.taskId), 0);
         expect(f.target.existsSync(), isFalse);
         expect(f.slot(f.checkpoint(), child)['complete'], false);
-        expect(f.requests[child.taskId]!.first['expectedRetainedPrefix'], retainedPrefix);
-        expect(f.requests[child.taskId]!.first['attestWideTransportReceipt'], true);
+        releaseInitial.complete();
+        await exactEntered.future.timeout(const Duration(seconds: 5));
+        await f.coordinator.flushPendingUpdates();
+        expect(f.records[child.taskId]?.status, isNot(TaskStatus.complete));
+        expect(f.coordinator.durableBytesFor(f.parent.taskId), 0);
+        expect(f.requests[child.taskId]!.last['expectedRetainedPrefix'], retainedPrefix);
+        expect(f.requests[child.taskId]!.last['attestWideTransportReceipt'], true);
+        expect(f.slot(f.checkpoint(), child)['pendingWideNativeReceipt'],
+            {'attempt': attempt, 'retainedPrefix': retainedPrefix});
 
         if (result == 'paused while pending') {
           expect(await f.coordinator.pause(f.parent), true);
@@ -149,7 +167,129 @@ void main() {
           }
         }
       } finally {
+        if (!releaseInitial.isCompleted) releaseInitial.complete();
         if (!reply.isCompleted) reply.complete();
+      }
+    });
+  }
+
+  for (final outcome in ['success', 'missing', 'contradiction']) {
+    test('wide native receipt status-scope race: $outcome', () async {
+      f.logicalSize = 27 * 1024 * 1024;
+      f.largePlan = true;
+      f.largeFailure = 'immediate proof';
+      f.diskPoll = const Duration(days: 1);
+      final original = (await f.startAndRun()).first;
+      expect(await f.coordinator.pause(f.parent), true);
+      f.admissions.clear();
+      f.statuses.clear();
+      expect(await f.coordinator.start(f.parent, f.total), true);
+      await f.waitFor(() => f.admissions.isNotEmpty, 'resumed attempt');
+      final child = f.admissions.first;
+      expect(child.taskId, original.taskId);
+      final attempt = (jsonDecode(child.metaData) as Map)['attemptGeneration'] as int;
+      expect(attempt, 2);
+
+      const prefix = 256 * 1024;
+      final oldEntered = Completer<void>(), releaseOld = Completer<void>();
+      final exactEntered = Completer<void>(), releaseExact = Completer<void>();
+      f.beforeWideRead = () async {
+        final scope = f.requests[child.taskId]!.last;
+        if (scope['expectedRetainedPrefix'] == null) {
+          if (!oldEntered.isCompleted) oldEntered.complete();
+          await releaseOld.future;
+        } else {
+          if (!exactEntered.isCompleted) exactEntered.complete();
+          await releaseExact.future;
+        }
+      };
+      final source = await f.prepareCtimeDrift(
+        child, outcome == 'missing' ? 'missing receipt' : 'none',
+      );
+      f.afterAccepted = null;
+      try {
+        // The genuine bridge observer has exact attempt but no HTTP suffix.
+        await f.coordinator.handleNativeChunkUpdate(
+          parentTaskId: f.parent.taskId,
+          chunkTaskId: child.taskId,
+          attemptGeneration: attempt,
+          completed: true,
+        );
+        await oldEntered.future.timeout(const Duration(seconds: 3));
+        await f.coordinator.flushPendingUpdates();
+        expect(f.requests[child.taskId]!.single['expectedRetainedPrefix'], isNull);
+        expect(f.slot(f.checkpoint(), child)['pendingWideNativeReceipt'],
+            {'attempt': attempt});
+
+        // A stale writer's status is not a suffix constraint.
+        f.complete(original, retainedPrefix: prefix + 4096);
+        await f.coordinator.flushPendingUpdates();
+        expect(f.slot(f.checkpoint(), child)['pendingWideNativeReceipt'],
+            {'attempt': attempt});
+
+        // The actual exact-attempt status MUST strengthen the pending scope.
+        f.complete(child, retainedPrefix: prefix);
+        await f.coordinator.flushPendingUpdates();
+        expect(f.slot(f.checkpoint(), child)['pendingWideNativeReceipt'],
+            {'attempt': attempt, 'retainedPrefix': prefix},
+            reason: 'a status-less observation cannot shadow later exact suffix evidence');
+        if (outcome == 'contradiction') {
+          f.complete(child, retainedPrefix: prefix + 4096);
+          await f.coordinator.flushPendingUpdates();
+          final saved = f.slot(f.checkpoint(), child)['pendingWideNativeReceipt'] as Map;
+          expect(saved['retainedPrefix'], isNot(anyOf(isNull, prefix, prefix + 4096)),
+              reason: 'conflicting exact-attempt suffixes must quarantine both alternatives');
+        }
+        // A duplicate identical status cannot create a new scope or clear
+        // an already conflicting one.
+        f.complete(child, retainedPrefix: prefix);
+        await f.coordinator.flushPendingUpdates();
+        releaseOld.complete();
+        if (outcome == 'contradiction') {
+          await f.waitFor(() => f.statuses.contains(TaskStatus.paused), 'conflict parked');
+          expect(f.requests[child.taskId], hasLength(1));
+          expect(exactEntered.isCompleted, false);
+        } else {
+          // The first held read returns a matching digest OR negative. Both
+          // are stale after strengthening; neither may complete or park.
+          await exactEntered.future.timeout(const Duration(seconds: 5));
+          expect(f.statuses, isNot(contains(TaskStatus.paused)));
+          expect(f.records[child.taskId]?.status, isNot(TaskStatus.complete));
+          expect(f.coordinator.durableBytesFor(f.parent.taskId), 0);
+          expect(f.requests[child.taskId], hasLength(2));
+          expect(f.requests[child.taskId]!.last['expectedRetainedPrefix'], prefix);
+          releaseExact.complete();
+          if (outcome == 'success') {
+            await f.waitFor(() => f.records[child.taskId]?.status == TaskStatus.complete,
+                'exact replay credited');
+            expect(f.slot(f.checkpoint(), child)['settledDigest'], f.historicalDigest);
+            expect(f.coordinator.durableBytesFor(f.parent.taskId), 9 * 1024 * 1024);
+          } else {
+            await f.waitFor(() => f.statuses.contains(TaskStatus.paused), 'exact negative parked');
+          }
+        }
+        if (outcome != 'success') {
+          expect(f.slot(f.checkpoint(), child)['complete'], false);
+          expect(f.coordinator.durableBytesFor(f.parent.taskId), 0);
+          expect(source.existsSync(), true);
+          expect(f.boundSeals, 0);
+          expect(f.admissions.where((p) => p.taskId == child.taskId), hasLength(1));
+          if (outcome == 'contradiction') {
+            final saved = f.slot(f.checkpoint(), child)['pendingWideNativeReceipt'];
+            await f.reopen();
+            expect(await f.coordinator.restore(f.parent), true);
+            expect(f.slot(f.checkpoint(), child)['pendingWideNativeReceipt'], saved);
+            expect(await f.coordinator.start(f.parent, f.total), true);
+            await f.waitFor(() => f.statuses.contains(TaskStatus.paused), 'cold conflict parked');
+            expect(f.requests[child.taskId], hasLength(1));
+            expect(f.admissions.where((p) => p.taskId == child.taskId), isEmpty);
+            expect(source.existsSync(), true);
+            expect(f.coordinator.durableBytesFor(f.parent.taskId), 0);
+          }
+        }
+      } finally {
+        if (!releaseOld.isCompleted) releaseOld.complete();
+        if (!releaseExact.isCompleted) releaseExact.complete();
       }
     });
   }
@@ -956,6 +1096,7 @@ class _Cold {
   bool backgrounded = false;
   bool largePlan = false;
   String largeFailure = 'none';
+  Duration diskPoll = kParallelDiskProgressPollInterval;
   bool strictStarted = false;
   String? historicalDigest;
   String? driftTask, driftMode;
@@ -1087,6 +1228,7 @@ class _Cold {
       },
       promoteFile: publishCompletedTestFile,
       recoveryDelay: const Duration(milliseconds: 15),
+      diskProgressPollInterval: diskPoll,
       availableStorageBytes: (_) async => 512 * 1024 * 1024,
       beginNativeAssembly: (_) async => true,
       claimNativeAssembly: (_) async {
@@ -1138,8 +1280,10 @@ class _Cold {
                   throw TimeoutException('native work budget expired');
                 }
                 final step = call - (largeFailure == 'timeout once' ? 1 : 0);
-                if (step == 1) throw const NativeAssemblySnapshotPending(8 * 1024 * 1024, 0);
-                if (step == 2) throw NativeAssemblySnapshotPending(data.length, 8 * 1024 * 1024);
+                if (largeFailure != 'immediate proof') {
+                  if (step == 1) throw const NativeAssemblySnapshotPending(8 * 1024 * 1024, 0);
+                  if (step == 2) throw NativeAssemblySnapshotPending(data.length, 8 * 1024 * 1024);
+                }
                 final staged = await sha256.bind(stage.openRead(range.$1, range.$2 + 1)).single;
                 if (known != proof || known != staged.toString()) {
                   throw const NativeAssemblyRangeConflict();

@@ -135,6 +135,9 @@ class ParallelAssemblyFailure {
 const int _wideNativeReceiptFenceSchema = 11;
 const int kParallelManifestSchemaVersion = _wideNativeReceiptFenceSchema;
 const int _wideNativeManifestSchema = 10;
+// This durable nonpositive quarantine marker is never sent to native. Older
+// V11 readers already reject a nonpositive retained-prefix constraint.
+const int _contradictoryWideNativePrefix = -1;
 const int _nativeManifestSchema = 9;
 const int _settledManifestSchema = 8;
 
@@ -4199,6 +4202,9 @@ class PersistentParallelDownload {
               _scheduleCoordinatorRecovery(session);
               return;
             }
+            if (session.parts.any((part) => part.pendingWideNativeReceipt != null)) {
+              _scheduleSettledRange(session);
+            }
           }
           if (session.pauseRequested && session.parts.any(
             (part) => part.pendingRetryMetadataGeneration != null,
@@ -4525,12 +4531,23 @@ class PersistentParallelDownload {
           // Completion is durable; a late running/progress/retry callback must
           // never reserve its connection again or park the remaining parts.
           if (part.complete) return;
-          if (part.pendingWideNativeReceipt != null) {
+          if (part.pendingWideNativeReceipt case final pending?) {
             if (update is TaskStatusUpdate && update.status == TaskStatus.complete &&
                 callbackAttempt == part.attemptGeneration) {
-              _markConnectionReady(session, part);
-              _releaseConnection(part);
-              _scheduleSettledRange(session);
+              final suffix = _observedWideSuffix(session, part, update);
+              if (suffix != null && suffix != pending.retainedPrefix &&
+                  pending.retainedPrefix != _contradictoryWideNativePrefix) {
+                // A completed-file scan or the early native observer may
+                // have opened a scope before the package's HTTP metadata.
+                // Merge only exact-attempt suffixes; never ignore the
+                // later constraint in favor of an older in-flight receipt.
+                await _queueWideNativeReceipt(session, part,
+                    expectedRetainedPrefix: suffix);
+              } else {
+                _markConnectionReady(session, part);
+                _releaseConnection(part);
+                _scheduleSettledRange(session);
+              }
             }
             return;
           }
@@ -5984,8 +6001,34 @@ class PersistentParallelDownload {
     if (part.attemptGeneration <= 0) {
       throw const FormatException('Wide native receipt has no owning attempt');
     }
-    part.pendingWideNativeReceipt ??=
-        (attempt: part.attemptGeneration, retainedPrefix: expectedRetainedPrefix);
+    final previous = part.pendingWideNativeReceipt;
+    if (previous == null) {
+      part.pendingWideNativeReceipt =
+          (attempt: part.attemptGeneration, retainedPrefix: expectedRetainedPrefix);
+    } else {
+      if (previous.attempt != part.attemptGeneration) {
+        throw const FormatException('Wide native receipt changed owner');
+      }
+      if (expectedRetainedPrefix != null &&
+          expectedRetainedPrefix != previous.retainedPrefix &&
+          previous.retainedPrefix != _contradictoryWideNativePrefix) {
+        final retained = previous.retainedPrefix == null
+            ? expectedRetainedPrefix : _contradictoryWideNativePrefix;
+        part.pendingWideNativeReceipt =
+            (attempt: previous.attempt, retainedPrefix: retained);
+        // Do not dispatch a stronger constraint before its checkpoint. The
+        // old read may finish meanwhile but cannot grant credit or defeat it.
+        part.retryCheckpointPending = true;
+        session.snapshotWorkRetries.remove(part);
+        session.deadlineSlots.remove(part);
+        session.deferredNativeSlots.remove(part);
+        _recordDiagnostic('assembly.wideReceiptScopeChanged', {
+          'taskId': session.task.taskId, 'offset': part.from,
+          'attemptGeneration': previous.attempt,
+          'conflicting': retained == _contradictoryWideNativePrefix,
+        });
+      }
+    }
     if (part.durableBytes == part.size) session.setDurableBytes(part, 0);
     // Do not publish a synthetic 100% during native proof. A sane prior
     // live sample (or paused checkpoint) remains presentation evidence.
@@ -6972,7 +7015,8 @@ class PersistentParallelDownload {
   }
 
   Future<String> _copyIncrementalSlot(_ParallelSession session, _DownloadPart part,
-      File source, File store, String id) async {
+      File source, File store, String id,
+      ({int attempt, int? retainedPrefix})? pendingReceipt) async {
     final commit = commitNativeAssemblyRange;
     if (commit == null || part.attemptGeneration <= 0 ||
         part.sourceValidationRequired || part.sourceVerification != null) {
@@ -6981,7 +7025,11 @@ class PersistentParallelDownload {
     final generation = session.generation, epoch = session.sourceReplacementEpoch;
     final attempt = part.attemptGeneration;
     final childTaskId = part.task.taskId;
-    final pendingReceipt = part.pendingWideNativeReceipt;
+    if (pendingReceipt?.retainedPrefix == _contradictoryWideNativePrefix) {
+      // Conflicting transport observations are local quarantine, not a
+      // request for either of the competing offsets or a late byte hash.
+      throw const NativeAssemblyRangeConflict();
+    }
     bool current() => _canSettle(session) && session.nativeIncremental &&
         session.nativeAssemblyId == id && session.generation == generation &&
         session.sourceReplacementEpoch == epoch && part.attemptGeneration == attempt &&
@@ -7149,11 +7197,12 @@ class PersistentParallelDownload {
 
   void _startIncrementalSlot(_ParallelSession session, _DownloadPart part,
       File source, File store, String id, int generation, int epoch) {
-    final copy = _copyIncrementalSlot(session, part, source, store, id);
+    final scope = part.pendingWideNativeReceipt;
+    final copy = _copyIncrementalSlot(session, part, source, store, id, scope);
     session.settling = true;
     session.settledCopy = copy;
     unawaited(_finishSettledCopy(session, part, store, source, copy,
-        generation, epoch, nativeId: id));
+        generation, epoch, nativeId: id, wideReceiptScope: scope));
   }
 
   /// Legacy v1 enrollment keeps a single native stage across foreground and
@@ -7390,7 +7439,8 @@ class PersistentParallelDownload {
 
   bool _eligibleSettledSlot(_ParallelSession session, _DownloadPart part) =>
       (part.complete ||
-          (session.hasWideNativeReceipt(part) && part.pendingWideNativeReceipt != null)) &&
+          (session.hasWideNativeReceipt(part) && part.pendingWideNativeReceipt != null &&
+              !part.retryCheckpointPending)) &&
       !part.launched && part.settledDigest == null &&
       (!session.nativeIncremental || !session.deferredNativeSlots.contains(part));
 
@@ -7652,6 +7702,7 @@ class PersistentParallelDownload {
     int generation,
     int epoch, {
     String? nativeId,
+    ({int attempt, int? retainedPrefix})? wideReceiptScope,
   }) async {
     Object? copyError;
     String? digest;
@@ -7674,6 +7725,14 @@ class PersistentParallelDownload {
         return;
       }
       if (nativeId != null && !session.nativeIncremental) return;
+      if (nativeId != null && part.pendingWideNativeReceipt != wideReceiptScope) {
+        // The callback FIFO can strengthen the scope even after byte
+        // comparison finished but before this continuation commits. Ignore
+        // BOTH positive and negative replies of the old scope; re-read the
+        // same native private receipt with the newly persisted constraint.
+        _scheduleSettledRange(session);
+        return;
+      }
       if ((nativeId != null && proof == null) || (nativeId == null && proof != null &&
           ((session.needsWideOriginProof(part) && part.nativeFallbackDigest == null) ||
            (part.nativeFallbackDigest != null && part.nativeFallbackDigest != proof)))) {
@@ -8926,7 +8985,9 @@ class _DownloadPart {
       final retained = pendingWide is Map ? pendingWide['retainedPrefix'] : null;
       if (pendingWide is! Map || complete || rawAttempt is! int || rawAttempt <= 0 ||
           rawAttempt != attemptGeneration ||
-          (retained != null && (retained is! int || retained <= 0 || retained >= size))) {
+          (retained != null && (retained is! int ||
+              (retained != _contradictoryWideNativePrefix &&
+                  (retained <= 0 || retained >= size))))) {
         throw const FormatException('Invalid pending native wide receipt');
       }
       wide = (attempt: rawAttempt, retainedPrefix: retained as int?);
