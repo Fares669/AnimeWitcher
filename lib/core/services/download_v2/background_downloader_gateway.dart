@@ -4158,6 +4158,9 @@ class _PackageDownloadTransportHandle
   int get exactStatusRevision => _statusRevision;
 
   int? _totalBytes;
+  // The checkpoint ceiling is also used by Retry; it does not become an
+  // ordinary live-byte projection if the physical proof is later revoked.
+  bool _hasObservedTotal = false;
   int? _verifiedCheckpointBytes;
   bool _disposed = false;
 
@@ -4489,6 +4492,7 @@ class _PackageDownloadTransportHandle
       if (update.expectedFileSize > 0) {
         if (_totalBytes != null && _totalBytes != update.expectedFileSize) _verifiedCheckpointBytes=null;
         _totalBytes = update.expectedFileSize;
+        _hasObservedTotal = true;
       }
     }
     _emitCurrent();
@@ -4503,7 +4507,12 @@ class _PackageDownloadTransportHandle
 
   DownloadTransportSnapshot _snapshot() => packageTransportSnapshotForV2(
     transfer,
-    totalBytes: _totalBytes,
+    totalBytes: _hasObservedTotal ||
+            (_verifiedCheckpointBytes != null &&
+                transfer.status != TaskStatus.complete &&
+                transfer.status != TaskStatus.canceled)
+        ? _totalBytes
+        : null,
     isIOS: isIOS,
     verifiedCheckpointBytes: _verifiedCheckpointBytes,
   );

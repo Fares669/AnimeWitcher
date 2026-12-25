@@ -244,6 +244,11 @@ void main() {
           await owner.verifySettledCheckpointProgress(expectedBytes: total),
           isNull,
         );
+        // A rejected recheck cannot reclassify the old verified ceiling as
+        // an ordinary live observation or issue guessed percentage bytes.
+        final unverified = (owner as DownloadTransportHandle).current;
+        expect(unverified.transferredBytes, isNull);
+        expect(unverified.totalBytes, isNull);
         await persistence.storeResumeData(retained);
         expect(
           (await owner.verifySettledCheckpointProgress(expectedBytes: total))
