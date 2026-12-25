@@ -210,6 +210,21 @@ void main() {
         await pkg.resetUpdates();
         gateway = openGateway();
         manager = open();
+        // Before a new callback, the persisted package size and stale
+        // percentage are not byte authority. A cold gateway may use that
+        // size only as the ceiling of its exact owned-prefix verification.
+        final coldHandle = (await gateway.attach(taskId))!;
+        expect(pkg.transfers.forId(taskId)?.expectedFileSize, total);
+        expect(coldHandle.current.totalBytes, isNull);
+        expect(coldHandle.current.transferredBytes, isNull);
+        final coldVerifier =
+            coldHandle as SettledCheckpointProgressTransportV2;
+        expect(
+          (await coldVerifier.verifySettledCheckpointProgress())
+              ?.transferredBytes,
+          prefix,
+        );
+        expect(coldHandle.current.totalBytes, total);
         await manager.initialize();
         expect(manager.snapshotFor(id)?.status, DownloadTransportStatus.failed);
         expect(manager.snapshotFor(id)?.transferredBytes, prefix);

@@ -812,6 +812,19 @@ void main() {
         expect(handle.current.status, DownloadTransportStatus.running);
         expect(handle.current.progress, .25);
         expect(handle.current.transferredBytes, isNull);
+        expect(handle.current.totalBytes, isNull);
+        // The legacy live projection still has an explicitly observed size
+        // when a new package callback reaches this exact handle.
+        final next = handle.snapshots.first;
+        transfer.updateProgress(TaskProgressUpdate(task, .5, 400, 12.5,
+            const Duration(seconds: 16)));
+        final live = await next.timeout(const Duration(seconds: 5));
+        expect(live.progress, .5);
+        expect(live.totalBytes, 400);
+        expect(live.transferredBytes, 200);
+        expect(live.networkSpeedMBps, ios ? -1 : 12.5);
+        expect(live.timeRemaining,
+            ios ? Duration.zero : const Duration(seconds: 16));
       } finally {
         await gateway.removeTracking(task.taskId);
         await downloader.updatesController.close();

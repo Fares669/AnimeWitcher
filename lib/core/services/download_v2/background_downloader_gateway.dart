@@ -4200,7 +4200,12 @@ class _PackageDownloadTransportHandle
     _verifiedCheckpointBytes = null;
     final initialStatus = transfer.status;
     final revision = exactStatusRevision;
-    final total = (_totalBytes ?? 0) > 0 ? _totalBytes! : expectedBytes;
+    // A persisted package size can supply the ceiling for this exact
+    // desktop checkpoint verification, but cannot by itself supply byte
+    // credit. Publish it only after the owned prefixes below are verified.
+    final total = (_totalBytes ?? 0) > 0
+        ? _totalBytes!
+        : expectedBytes ?? transfer.expectedFileSize;
     if (total == null || total <= 0 ||
         (expectedBytes != null && expectedBytes > 0 && expectedBytes != total)) return null;
     // ignore: invalid_use_of_visible_for_testing_member
@@ -4539,7 +4544,11 @@ DownloadTransportSnapshot packageTransportSnapshotForV2(
 }) {
   final rawProgress =
       transfer.progress ?? (transfer.status == TaskStatus.complete ? 1.0 : 0.0);
-  totalBytes ??= transfer.expectedFileSize;
+  // A Transfer can cache an expected size and an aggregate percentage
+  // before this gateway owns the update stream. Neither is an exact retained
+  // byte measurement. Use the explicitly observed total (or the total from a
+  // successful settled checkpoint verification), not an inferred byte count
+  // from a cold/re-attached package snapshot.
   final exception = transfer.exception;
   final packageStatus = transfer.status;
   final rawBytes = totalBytes == null ? null : (totalBytes * rawProgress).round();
