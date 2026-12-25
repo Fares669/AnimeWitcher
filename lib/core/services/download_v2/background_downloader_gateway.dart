@@ -4368,9 +4368,9 @@ class _PackageDownloadTransportHandle
         if (native && isIOS) {
           // NSURLSession owns the opaque checkpoint; retain exact native
           // request identity and let the OS confirm the usable byte offset.
-          return await (storage as DownloadPersistentStorageV2).matchesNativeResumeCheckpoint(task);
+          return await storage.matchesNativeResumeCheckpoint(task);
         }
-        return hasVisibleBytes(saved, ceiling: _totalBytes ?? 0x7fffffffffffffff);
+        return await hasVisibleBytes(saved, ceiling: _totalBytes ?? 0x7fffffffffffffff);
       }
 
       final layout = jsonDecode(saved.data);
