@@ -173,7 +173,7 @@ void main() {
     });
   }
 
-  for (final outcome in ['success', 'missing', 'contradiction']) {
+  for (final outcome in ['success', 'missing', 'contradiction', 'journal unavailable']) {
     test('wide native receipt status-scope race: $outcome', () async {
       f.logicalSize = 27 * 1024 * 1024;
       f.largePlan = true;
@@ -228,8 +228,25 @@ void main() {
             {'attempt': attempt});
 
         // The actual exact-attempt status MUST strengthen the pending scope.
+        // If the journal's ACK is unavailable, there is no permission to
+        // dispatch the strengthened request or complete with the old scope.
+        f.blockCheckpoint = outcome == 'journal unavailable';
         f.complete(child, retainedPrefix: prefix);
         await f.coordinator.flushPendingUpdates();
+        if (outcome == 'journal unavailable') {
+          expect(f.rejected, greaterThan(0));
+          expect(f.slot(f.checkpoint(), child)['pendingWideNativeReceipt'],
+              {'attempt': attempt});
+          releaseOld.complete();
+          await Future<void>.delayed(const Duration(milliseconds: 250));
+          await f.coordinator.flushPendingUpdates();
+          expect(f.requests[child.taskId], hasLength(1));
+          expect(f.records[child.taskId]?.status, isNot(TaskStatus.complete));
+          expect(f.coordinator.durableBytesFor(f.parent.taskId), 0);
+          expect(source.existsSync(), true);
+          f.blockCheckpoint = false;
+          await exactEntered.future.timeout(const Duration(seconds: 5));
+        }
         expect(f.slot(f.checkpoint(), child)['pendingWideNativeReceipt'],
             {'attempt': attempt, 'retainedPrefix': prefix},
             reason: 'a status-less observation cannot shadow later exact suffix evidence');
@@ -244,7 +261,7 @@ void main() {
         // an already conflicting one.
         f.complete(child, retainedPrefix: prefix);
         await f.coordinator.flushPendingUpdates();
-        releaseOld.complete();
+        if (!releaseOld.isCompleted) releaseOld.complete();
         if (outcome == 'contradiction') {
           await f.waitFor(() => f.statuses.contains(TaskStatus.paused), 'conflict parked');
           expect(f.requests[child.taskId], hasLength(1));
@@ -259,7 +276,7 @@ void main() {
           expect(f.requests[child.taskId], hasLength(2));
           expect(f.requests[child.taskId]!.last['expectedRetainedPrefix'], prefix);
           releaseExact.complete();
-          if (outcome == 'success') {
+          if (outcome == 'success' || outcome == 'journal unavailable') {
             await f.waitFor(() => f.records[child.taskId]?.status == TaskStatus.complete,
                 'exact replay credited');
             expect(f.slot(f.checkpoint(), child)['settledDigest'], f.historicalDigest);
@@ -268,7 +285,7 @@ void main() {
             await f.waitFor(() => f.statuses.contains(TaskStatus.paused), 'exact negative parked');
           }
         }
-        if (outcome != 'success') {
+        if (outcome != 'success' && outcome != 'journal unavailable') {
           expect(f.slot(f.checkpoint(), child)['complete'], false);
           expect(f.coordinator.durableBytesFor(f.parent.taskId), 0);
           expect(source.existsSync(), true);
@@ -288,6 +305,7 @@ void main() {
           }
         }
       } finally {
+        f.blockCheckpoint = false;
         if (!releaseOld.isCompleted) releaseOld.complete();
         if (!releaseExact.isCompleted) releaseExact.complete();
       }
