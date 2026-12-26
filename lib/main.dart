@@ -670,7 +670,9 @@ class _MyAppState extends ConsumerState<MyApp>
           if (PlatformCapabilities.current.isTizen &&
               classifyTvRemoteKey(
                     event.logicalKey,
-                    keyLabel: event.character ?? event.logicalKey.keyLabel,
+                    keyLabel: event.character?.isNotEmpty == true
+                        ? event.character
+                        : event.logicalKey.keyLabel,
                   ) ==
                   TvRemoteAction.exit) {
             unawaited(SystemNavigator.pop());

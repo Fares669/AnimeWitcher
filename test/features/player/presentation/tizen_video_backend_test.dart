@@ -487,6 +487,80 @@ void main() {
     );
   });
 
+  test('treats 1ms duration on HTTP/HTTPS sources as live and non-seekable', () async {
+    controller.open('https://cdn.example.com/live/master.m3u8');
+    await _flush();
+
+    platform.eventsFor(1).add(
+      VideoEvent(
+        eventType: VideoEventType.initialized,
+        duration: const Duration(milliseconds: 1),
+        size: const Size(1280, 720),
+      ),
+    );
+    await _flush();
+
+    expect(controller.mediaInfo.value?.duration, 0);
+    expect(controller.mediaInfo.value?.isLive, isTrue);
+    expect(controller.mediaInfo.value?.isSeekable, isFalse);
+  });
+
+  test('play before initialized defers native play and polling until ready', () async {
+    controller.open('https://cdn.example.com/vod.mp4');
+    await _flush();
+    expect(controller.textureId.value, 1);
+
+    expect(controller.play(), isTrue);
+    await Future<void>.delayed(const Duration(milliseconds: 70));
+
+    expect(
+      controller.playbackState.value,
+      vv.VideoControllerPlaybackState.paused,
+    );
+    expect(platform.calls.where((c) => c == 'play:1'), isEmpty);
+    expect(platform.calls.where((c) => c.startsWith('getPosition:')), isEmpty);
+
+    platform.eventsFor(1).add(
+      VideoEvent(
+        eventType: VideoEventType.initialized,
+        duration: const Duration(seconds: 60),
+        size: const Size(1280, 720),
+      ),
+    );
+    await _flush();
+
+    expect(
+      controller.playbackState.value,
+      vv.VideoControllerPlaybackState.playing,
+    );
+    expect(platform.calls.where((c) => c == 'play:1'), hasLength(1));
+  });
+
+  test('pause before initialized cancels deferred autoplay cleanly', () async {
+    controller.setAutoPlay(true);
+    controller.open('https://cdn.example.com/vod.mp4');
+    await _flush();
+
+    expect(controller.pause(), isTrue);
+    await _flush();
+    expect(platform.calls.where((c) => c == 'pause:1'), isEmpty);
+
+    platform.eventsFor(1).add(
+      VideoEvent(
+        eventType: VideoEventType.initialized,
+        duration: const Duration(seconds: 60),
+        size: const Size(1280, 720),
+      ),
+    );
+    await _flush();
+
+    expect(
+      controller.playbackState.value,
+      vv.VideoControllerPlaybackState.paused,
+    );
+    expect(platform.calls.where((c) => c == 'play:1'), isEmpty);
+  });
+
   testWidgets('TizenAvPlayVideoView reacts to textureId changes', (tester) async {
     await tester.pumpWidget(
       Directionality(
