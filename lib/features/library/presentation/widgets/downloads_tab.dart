@@ -27,7 +27,7 @@ import '../../../../core/domain/entity/multimedia_item.dart'
     show Episode, MultimediaContentType;
 import '../../../../core/utils/download_progress_data.dart'
     show visibleDownloadFractionFromProjection;
-import '../../../../core/services/download_v2/download_continued_processing_v2.dart';
+import '../../../../core/services/download_v2/download_session_summary_v2.dart';
 import '../../../../core/services/download_v2/download_v2_models.dart';
 import '../../../../core/router/app_router.dart';
 import 'segmented_download_progress.dart';

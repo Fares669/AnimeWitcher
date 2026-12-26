@@ -3,7 +3,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:animewitcher/core/platform/platform_capabilities.dart';
-import 'package:animewitcher/core/services/download_v2/background_downloader_gateway.dart';
+import 'package:animewitcher/core/services/download_v2/download_transport_v2.dart';
 import 'package:animewitcher/core/services/download_v2/download_v2_models.dart';
 import 'package:animewitcher/core/services/gopeed/gopeed_client.dart';
 import 'package:animewitcher/core/services/gopeed/gopeed_download_gateway.dart';

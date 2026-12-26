@@ -1259,6 +1259,19 @@ class StorageService {
     );
   }
 
+  static const String kIosContinuedProcessingEnabledKey =
+      'ios_continued_processing_enabled';
+
+  Future<void> setIosContinuedProcessingEnabled(bool enabled) async {
+    await _settingsBox.put(kIosContinuedProcessingEnabledKey, enabled);
+  }
+
+  bool getIosContinuedProcessingEnabled() {
+    final raw = _settingsBox.get(kIosContinuedProcessingEnabledKey);
+    if (raw is bool) return raw;
+    return true;
+  }
+
   @visibleForTesting
   void debugBindSettingsBox(Box<dynamic> box) {
     _settingsBox = box;

@@ -70,10 +70,6 @@ dependencies:
   http: ^1.6.0
   html: ^0.15.7
   html_unescape: ^2.0.0
-  # Native completion hooks are validated against this exact upstream version.
-  # Local patch of exact upstream 9.8.1; see packages/background_downloader/UPSTREAM.md.
-  background_downloader:
-    path: packages/background_downloader
   flutter_hooks: ^0.21.4
   talker_flutter: ^5.3.0
   visibility_detector: ^0.4.0+2

@@ -414,5 +414,7 @@
   "upscalingSaveFailed": "Couldn't save this setting. Try again.",
   "upscalingPreviewUnavailable": "Couldn't load the comparison image.",
   "componentLicenses": "Component licenses",
-  "componentLicenseUnavailable": "Couldn't open the license text."
+  "componentLicenseUnavailable": "Couldn't open the license text.",
+  "iosContinuedProcessingTitle": "Continued Processing (iOS 26+)",
+  "iosContinuedProcessingSubtitle": "Keep downloads running in the background with iOS Continued Processing"
 }

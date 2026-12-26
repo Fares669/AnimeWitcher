@@ -6,7 +6,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import '../../platform/platform_capabilities.dart';
-import '../download_v2/background_downloader_gateway.dart';
+import '../download_v2/download_transport_v2.dart';
 import '../download_v2/download_v2_models.dart';
 import '../download_v2/manga_chapter_manifest_v2.dart';
 import '../download_v2/manga_chapter_transport_v2.dart';

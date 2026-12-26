@@ -2587,6 +2587,18 @@ abstract class AppLocalizations {
   /// In ar, this message translates to:
   /// **'تعذّر فتح نص الترخيص.'**
   String get componentLicenseUnavailable;
+
+  /// No description provided for @iosContinuedProcessingTitle.
+  ///
+  /// In ar, this message translates to:
+  /// **'المعالجة المستمرة (iOS 26+)'**
+  String get iosContinuedProcessingTitle;
+
+  /// No description provided for @iosContinuedProcessingSubtitle.
+  ///
+  /// In ar, this message translates to:
+  /// **'استمرار التنزيلات في الخلفية عبر المعالجة المستمرة في iOS'**
+  String get iosContinuedProcessingSubtitle;
 }
 
 class _AppLocalizationsDelegate

@@ -1382,4 +1382,11 @@ class AppLocalizationsAr extends AppLocalizations {
 
   @override
   String get componentLicenseUnavailable => 'تعذّر فتح نص الترخيص.';
+
+  @override
+  String get iosContinuedProcessingTitle => 'المعالجة المستمرة (iOS 26+)';
+
+  @override
+  String get iosContinuedProcessingSubtitle =>
+      'استمرار التنزيلات في الخلفية عبر المعالجة المستمرة في iOS';
 }

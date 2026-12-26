@@ -641,5 +641,7 @@
   "upscalingSaveFailed": "تعذّر حفظ الإعداد. حاول مرة أخرى.",
   "upscalingPreviewUnavailable": "تعذّر تحميل صورة المقارنة.",
   "componentLicenses": "تراخيص المكوّنات",
-  "componentLicenseUnavailable": "تعذّر فتح نص الترخيص."
+  "componentLicenseUnavailable": "تعذّر فتح نص الترخيص.",
+  "iosContinuedProcessingTitle": "المعالجة المستمرة (iOS 26+)",
+  "iosContinuedProcessingSubtitle": "استمرار التنزيلات في الخلفية عبر المعالجة المستمرة في iOS"
 }

@@ -10,8 +10,8 @@ import '../download_parallel.dart';
 import '../../utils/download_cleanup.dart';
 import '../../utils/local_file_io.dart';
 
-import 'background_downloader_gateway.dart';
-import 'download_continued_processing_v2.dart';
+import 'download_transport_v2.dart';
+import 'download_session_summary_v2.dart';
 import 'download_artwork_store_v2.dart';
 import 'download_integrity_verifier_v2.dart';
 import 'download_source_resolver_v2.dart';
@@ -189,7 +189,6 @@ final class DownloadManagerV2 {
     DownloadDiagnosticsV2? diagnostics,
     Iterable<DownloadPresentationObserverV2> presentationObservers =
         const <DownloadPresentationObserverV2>[],
-    NativeParallelPauseReadinessV2? parallelPauseReadiness,
     int Function()? maxConcurrentDownloads,
     int Function()? nowMillis,
     bool Function(Map<String, Object?>)? sourceAllowed,
@@ -204,7 +203,6 @@ final class DownloadManagerV2 {
            List<DownloadPresentationObserverV2>.unmodifiable(
              presentationObservers,
            ),
-       _parallelPauseReadiness = parallelPauseReadiness,
        _maxConcurrentDownloads =
            maxConcurrentDownloads ?? (() => kDownloadConcurrencyMax),
        _nowMillis = nowMillis ?? (() => DateTime.now().millisecondsSinceEpoch),
@@ -217,7 +215,6 @@ final class DownloadManagerV2 {
   final MangaChapterPageResolverV2? _mangaChapterPageResolver;
   final DownloadDiagnosticsV2 _diagnostics;
   final List<DownloadPresentationObserverV2> _presentationObservers;
-  final NativeParallelPauseReadinessV2? _parallelPauseReadiness;
   final int Function() _maxConcurrentDownloads;
   final int Function() _nowMillis;
   final bool Function(Map<String, Object?>) _sourceAllowed;
@@ -250,7 +247,6 @@ final class DownloadManagerV2 {
   final Map<String, StreamSubscription<DownloadTransportSnapshot>>
   _subscriptionsByTaskId =
       <String, StreamSubscription<DownloadTransportSnapshot>>{};
-  final Set<DownloadLogicalId> _parallelPausePending = <DownloadLogicalId>{};
   final Map<String, Future<bool>> _unsettledResumeAcks =
       <String, Future<bool>>{};
   final _sourceResolutionStops = <DownloadLogicalId, Completer<void>>{};
@@ -1581,15 +1577,6 @@ final class DownloadManagerV2 {
 
         final handle = await _recordHandle(record);
         DownloadTransportSnapshot? settledPause;
-        final readiness = _parallelPauseReadiness;
-        final waitsForParallelChildren =
-            record.mediaKind != DownloadMediaKind.mangaChapter &&
-            record.parallelChunks > 1 &&
-            readiness != null &&
-            handle is! SelfSettlingParallelDownloadTransportHandleV2;
-        if (waitsForParallelChildren) {
-          _parallelPausePending.add(logicalId);
-        }
         DownloadTransportSnapshot? packagePause;
         try {
           if (handle != null && !handle.current.isFinal) {
@@ -1598,20 +1585,6 @@ final class DownloadManagerV2 {
 
           packagePause =
               settledPause ?? handle?.current ?? _snapshots[logicalId];
-          if (waitsForParallelChildren &&
-              packagePause?.status == DownloadTransportStatus.paused) {
-            final ready = await readiness.waitUntilReady(
-              taskId: record.taskId,
-              expectedChildren: record.parallelChunks,
-              timeout: const Duration(seconds: 15),
-            );
-            if (!ready) {
-              throw StateError(
-                'Download parts did not finish pausing; '
-                'the download was not exposed as safely paused',
-              );
-            }
-          }
         } catch (error) {
           // A timeout is ambiguous: a late native pause must not be resumed on
           // startup. Keep paused intent and expose live transport truth.
@@ -1631,8 +1604,6 @@ final class DownloadManagerV2 {
           }
           await _publishRecords();
           rethrow;
-        } finally {
-          _parallelPausePending.remove(logicalId);
         }
 
         _rememberRecord(pausedRecord);
@@ -1866,23 +1837,6 @@ final class DownloadManagerV2 {
         }
 
         try {
-          final readiness = _parallelPauseReadiness;
-          if (record.mediaKind != DownloadMediaKind.mangaChapter &&
-              record.parallelChunks > 1 &&
-              readiness != null &&
-              handle is! SelfSettlingParallelDownloadTransportHandleV2) {
-            final ready = await readiness.waitUntilReady(
-              taskId: record.taskId,
-              expectedChildren: record.parallelChunks,
-            );
-            if (!ready) {
-              throw StateError(
-                'Download parts are still finishing pause; '
-                'existing progress was kept paused',
-              );
-            }
-          }
-
           final resumed = await _resumeHandleAndAwaitAcknowledgement(
             logicalId,
             handle,
@@ -2885,21 +2839,6 @@ final class DownloadManagerV2 {
         }
         final bool resumed;
         try {
-          final readiness = _parallelPauseReadiness;
-          if (record.mediaKind != DownloadMediaKind.mangaChapter &&
-              record.parallelChunks > 1 &&
-              readiness != null &&
-              existing is! SelfSettlingParallelDownloadTransportHandleV2) {
-            final ready = await readiness.waitUntilReady(
-              taskId: record.taskId,
-              expectedChildren: record.parallelChunks,
-            );
-            if (!ready) {
-              if (!canAccessSourceDescriptor(record.sourceDescriptor)) return;
-              await _preservePausedResumeFailure(record, existing);
-              return;
-            }
-          }
           if (!canAccessSourceDescriptor(record.sourceDescriptor)) {
             await _pauseUnavailableProviderHandle(existing);
             return;
@@ -4567,10 +4506,6 @@ final class DownloadManagerV2 {
     DownloadTransportSnapshot snapshot,
   ) {
     if (_currentTaskIds[logicalId] != snapshot.taskId) return false;
-    if (_parallelPausePending.contains(logicalId) &&
-        snapshot.status == DownloadTransportStatus.paused) {
-      return false;
-    }
 
     if (snapshot.status != DownloadTransportStatus.running) {
       _lastParentSpeedAtMillis.remove(snapshot.taskId);

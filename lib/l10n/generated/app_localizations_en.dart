@@ -1397,4 +1397,11 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get componentLicenseUnavailable => 'Couldn\'t open the license text.';
+
+  @override
+  String get iosContinuedProcessingTitle => 'Continued Processing (iOS 26+)';
+
+  @override
+  String get iosContinuedProcessingSubtitle =>
+      'Keep downloads running in the background with iOS Continued Processing';
 }

@@ -1,8 +1,3 @@
-import 'dart:convert';
-
-import 'package:background_downloader/background_downloader.dart'
-    hide TaskStatus;
-
 import 'download_v2/download_task_status.dart';
 
 /// Hive settings key used by official SkyStream and this fork.
@@ -42,36 +37,9 @@ int parseDownloadConcurrency(Object? raw) {
   return kDownloadConcurrencyDefault;
 }
 
-/// A dead URL must not occupy the only slot with plugin retries. Park that
+/// A dead URL must not occupy the only slot with retries. Park that
 /// episode as paused and let the next waiter run; the user can resume later.
 const int kDownloadTaskRetries = 0;
-
-/// ParallelDownloadTask creates native child DownloadTasks in the reserved
-/// `chunk` group. background_downloader's HoldingQueue counts both the parent
-/// and every child against the same global cap, which can deadlock at N=1 and
-/// couples "episodes at once" to "parts per episode".
-///
-/// AnimeWitcher therefore keeps the episode cap in its persisted logical queue
-/// and leaves native chunk scheduling unconstrained. Active native tasks still
-/// run in the background; parked episode rows are persisted and recovered.
-List<(String, dynamic)> downloadHoldingQueueGlobalConfig(int maxConcurrent) {
-  clampDownloadConcurrency(maxConcurrent);
-  return <(String, dynamic)>[(Config.holdingQueue, false)];
-}
-
-/// Persists the logical episode cap and disables the plugin HoldingQueue.
-/// `_syncQueueToCapUnlocked` owns promotion of queued episode rows.
-Future<int> applyDownloadQueueSettings({
-  required int maxConcurrent,
-  required Future<void> Function(int value) persist,
-  required Future<void> Function(List<(String, dynamic)> globalConfig)
-  configure,
-}) async {
-  final n = clampDownloadConcurrency(maxConcurrent);
-  await persist(n);
-  await configure(downloadHoldingQueueGlobalConfig(n));
-  return n;
-}
 
 /// True when Hive metadata marks this row as holding-queue waiting.
 bool isQueueWaitingMetadata(Map<String, dynamic>? metadata) =>
@@ -301,12 +269,6 @@ DownloadNotificationPrefs parseDownloadNotificationPrefs(Object? raw) {
   );
 }
 
-TaskNotification? downloadNotificationIfEnabled({
-  required bool enabled,
-  required String title,
-  required String body,
-}) => enabled ? TaskNotification(title, body) : null;
-
 /// Optional transport callback invoked when notification preferences change.
 ///
 /// Gateways register their handler here; when unset (or on platforms without
@@ -322,11 +284,6 @@ Future<void> applyDownloadNotificationPrefs(
     await applier(prefs);
   }
 }
-
-/// Plugin asserts at least one of running/complete/error/paused/canceled.
-/// Turning every type off means we must clear the config set instead.
-bool shouldClearDownloadNotificationConfigs(DownloadNotificationPrefs prefs) =>
-    prefs.noneEnabled;
 
 /// Native overlay finish: never report `failed` for a parked episode.
 /// Remaining waiters keep the session; an idle batch ends as canceled.
@@ -849,62 +806,8 @@ bool isCompleteDownloadCredible({
   return true;
 }
 
-/// Ordered native waiter task fields, with the legacy-only method and metadata.
-Map<String, Object> nativeWaiterFields(DownloadTask task, bool legacy) => {
-  'taskId': task.taskId,
-  'taskJson': jsonEncode(task.toJson()),
-  'displayName': task.displayName,
-  'url': task.url,
-  'headers': Map<String, String>.from(task.headers),
-  'filename': task.filename,
-  'directory': task.directory,
-  if (legacy) 'httpRequestMethod': task.httpRequestMethod,
-  'group': task.group,
-  if (legacy) 'metaData': task.metaData,
-};
-
-/// Full payload Swift needs to create the next `URLSessionDownloadTask`
-/// without Dart reconstructing the `DownloadTask`.
-Map<String, Object> nativeWaitingPayload(
-  DownloadTask task, {
-  String? notificationConfigJson,
-  String? resumeDataBase64,
-  double? progress,
-  int? expectedBytes,
-}) {
-  final payload = nativeWaiterFields(task, true);
-  if (notificationConfigJson != null && notificationConfigJson.isNotEmpty) {
-    payload['notificationConfigJson'] = notificationConfigJson;
-  }
-  if (resumeDataBase64 != null && resumeDataBase64.isNotEmpty) {
-    payload['resumeDataBase64'] = resumeDataBase64;
-  }
-  if (progress != null && progress > 0) payload['progress'] = progress;
-  if (expectedBytes != null && expectedBytes > 0) {
-    payload['expectedBytes'] = expectedBytes;
-  }
-  return payload;
-}
-
-bool nativeWaiterPayloadIsComplete(Map<String, Object?> payload) {
-  final taskJson = payload['taskJson'] as String?;
-  final url = payload['url'] as String?;
-  final filename = payload['filename'] as String?;
-  final taskId = payload['taskId'] as String?;
-  return taskJson != null &&
-      taskJson.isNotEmpty &&
-      url != null &&
-      url.isNotEmpty &&
-      filename != null &&
-      filename.isNotEmpty &&
-      taskId != null &&
-      taskId.isNotEmpty;
-}
-
-/// After a process kill, iOS `HoldingQueue` memory is gone. URLSession tasks
-/// already submitted can continue; waiters that never reached URLSession must
-/// be restored into the Swift waiting store. Never auto-resume a user-paused
-/// row.
+/// After a process kill, waiters that never started must be restored into the
+/// queue. Never auto-resume a user-paused row.
 bool shouldReenqueueWaitingAfterProcessKill({
   required TaskStatus persisted,
   required bool queueWaiting,

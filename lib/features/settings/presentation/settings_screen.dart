@@ -22,6 +22,7 @@ import '../../../core/utils/responsive_breakpoints.dart';
 import '../../../core/utils/window_controls_inset.dart';
 import '../../../core/providers/anime_data_source_settings_provider.dart';
 import '../../../core/providers/interface_effects_provider.dart';
+import '../../../core/services/download_v2/download_v2_provider.dart';
 import '../../../core/theme/theme_provider.dart';
 
 import '../../../shared/widgets/live_previews.dart';
@@ -1123,15 +1124,25 @@ class _SettingsSectionView extends ConsumerWidget {
         return const <Widget>[];
       }
       final english = appUsesEnglish(context);
+      final l10n = AppLocalizations.of(context)!;
       final settings = sectionRef.watch(
         generalSettingsProvider.select(
           (s) => (
             concurrency: s.downloadConcurrency,
             parts: s.downloadParallelParts,
             notifications: s.downloadNotifications,
+            iosContinuedProcessing: s.iosContinuedProcessingEnabled,
           ),
         ),
       );
+      final showIosContinuedProcessing =
+          !kIsWeb &&
+          Platform.isIOS &&
+          (sectionRef
+                  .watch(iosContinuedProcessingSupportedProvider)
+                  .asData
+                  ?.value ==
+              true);
       return [
         SettingsTile(
           icon: Icons.low_priority_rounded,
@@ -1158,8 +1169,19 @@ class _SettingsSectionView extends ConsumerWidget {
             english: english,
           ),
           onTap: () => showDownloadNotificationsDialog(routeContext, ref),
-          isLast: true,
+          isLast: !showIosContinuedProcessing,
         ),
+        if (showIosContinuedProcessing)
+          SettingsToggleTile(
+            icon: Icons.downloading_rounded,
+            title: l10n.iosContinuedProcessingTitle,
+            subtitle: l10n.iosContinuedProcessingSubtitle,
+            value: settings.iosContinuedProcessing,
+            onChanged: (value) => ref
+                .read(generalSettingsProvider.notifier)
+                .setIosContinuedProcessingEnabled(value),
+            isLast: true,
+          ),
       ];
     }
 

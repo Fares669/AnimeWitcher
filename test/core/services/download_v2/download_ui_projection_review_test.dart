@@ -8,9 +8,9 @@ import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/services/download_v2/download_v2_identity.dart';
 import 'package:animewitcher/core/services/download_v2/download_v2_models.dart';
 import 'package:animewitcher/core/services/download_v2/download_v2_provider.dart';
-import 'package:animewitcher/core/services/download_v2/background_downloader_gateway.dart';
+import 'package:animewitcher/core/services/download_v2/download_transport_v2.dart';
 import 'package:animewitcher/core/services/download_v2/download_manager_v2.dart';
-import 'package:animewitcher/core/services/download_v2/download_continued_processing_v2.dart';
+import 'package:animewitcher/core/services/download_v2/download_session_summary_v2.dart';
 import 'package:animewitcher/core/services/download_v2/logical_download_store_v2.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/core/utils/download_progress_data.dart';
@@ -262,11 +262,6 @@ void main() {
       store: store,
       gateway: gateway,
       sourceResolver: StaticSourceResolverV2(),
-      presentationObservers: [
-        IosDownloadContinuedProcessingObserverV2(
-          forceAvailableForTesting: true,
-        ),
-      ],
     );
     final storage = _DownloadMetadataStorage();
     storage.metadata[logical.value] = {
@@ -303,7 +298,6 @@ void main() {
       for (var i = 0; i < 20; i++) {
         await Future<void>.delayed(Duration.zero);
       }
-      expect(calls.where((call) => call.method == 'start'), isNotEmpty);
       calls.clear();
       gateway.removeTrackingError = StateError('raw owner inventory failed');
 
@@ -331,7 +325,6 @@ void main() {
       expect(await file.exists(), isTrue);
       expect(storage.metadata, isNotEmpty);
       expect(calls.where((call) => call.method == 'start'), isEmpty);
-      expect(calls.where((call) => call.method == 'stop'), isNotEmpty);
 
       calls.clear();
       gateway.removeTrackingError = null;

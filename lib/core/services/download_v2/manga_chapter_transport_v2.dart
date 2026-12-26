@@ -9,7 +9,7 @@ import 'package:path_provider/path_provider.dart';
 import '../../domain/entity/manga.dart';
 import '../../utils/manga_image_request_headers.dart';
 import '../download_parallel.dart';
-import 'background_downloader_gateway.dart';
+import 'download_transport_v2.dart';
 import 'download_v2_models.dart';
 import 'manga_chapter_manifest_v2.dart';
 

@@ -1,9 +1,5 @@
-import 'dart:convert';
-
-import 'package:background_downloader/background_downloader.dart';
-
-/// Available manual connection counts. Fresh native work still opens gradually
-/// and respects the active connection scheduler independently of range geometry.
+/// Available manual connection counts. Fresh work respects the configured
+/// connection ceiling independently of range geometry.
 const String kDownloadPartsSettingKey = 'download_parallel_parts';
 
 /// Legacy persisted Auto value; not a selectable preference anymore.
@@ -41,9 +37,8 @@ int? parseRangeProbeTotalBytesV2(String? contentRange) {
 }
 
 /// Gopeed lets an idle connection steal half of a slow connection's remaining
-/// range. Native URLSession/background_downloader children cannot safely change
-/// their Range header after launch, so AnimeWitcher uses immutable checkpoint
-/// ranges instead. Connection count stays capped at [kDownloadPartsMax].
+/// range. Legacy immutable checkpoint range constants are retained for compatibility.
+/// Connection count stays capped at [kDownloadPartsMax].
 /// Legacy checkpoint layouts remain readable; never repartition one on restore.
 ///
 /// Keep the queued recovery map deliberately bounded. The old 1 MiB / 512-unit
@@ -89,11 +84,7 @@ enum DownloadFreshRangeLayout {
   connectionWidth,
 }
 
-/// Multipart children deliberately disable background_downloader's own retry
-/// loop. PersistentParallelDownload owns recovery, backoff, connection pressure
-/// and saved-byte resumption. Running a second native retry loop underneath it
-/// makes many children enter waitingToRetry together and produces the observed
-/// download -> 0 B/s -> retry-wave cycle.
+/// Legacy constant retained for callers; retry ownership lives in the engine.
 const int kDownloadPartRetries = 0;
 
 /// Gopeed expands 1, 2, 4, 8... and waits for the current batch's HTTP
@@ -230,106 +221,3 @@ int selectDownloadWorkUnitCount({
 }
 
 const String kLogicalDownloadGroup = 'downloads';
-const String kPersistentDownloadChunkGroup = 'animewitcher_parts';
-
-bool isInternalDownloaderChunk(Task task) =>
-    task.group == FileDownloader.chunkGroup ||
-    task.group == kPersistentDownloadChunkGroup;
-
-/// True only for an exact locally owned durable range record of this parent.
-bool isDurableChildRecordForParentV2(TaskRecord record, String parentTaskId) =>
-    record.task.group == kPersistentDownloadChunkGroup &&
-    downloadInternalParentTaskId(record.task) == parentTaskId;
-
-/// Selects package child records owned by one durable V2 range parent.
-///
-/// Child transport state is private to the gateway and must be removed once a
-/// parent is terminal so background_downloader does not rehydrate stale
-/// part transfers on later launches.
-List<String> durableChildTaskIdsForParentV2(
-  Iterable<TaskRecord> records,
-  String parentTaskId,
-) {
-  final ids = <String>[
-    for (final record in records)
-      if (isDurableChildRecordForParentV2(record, parentTaskId)) record.taskId,
-  ];
-  ids.sort();
-  return ids;
-}
-
-/// Persistent multipart children store only their logical parent identity in
-/// JSON metadata. Keep this parsing centralized so retry/source-refresh code
-/// never mistakes a child for an independent logical download.
-String? downloadInternalParentTaskId(Task task) {
-  if (!isInternalDownloaderChunk(task)) return null;
-  final raw = task.metaData.trim();
-  if (raw.isEmpty) return null;
-  try {
-    final decoded = jsonDecode(raw);
-    if (decoded is! Map) return null;
-    final value = decoded['parentTaskId'];
-    final parent = value is String ? value.trim() : '';
-    return parent.isEmpty ? null : parent;
-  } catch (_) {
-    return null;
-  }
-}
-
-/// Read both range-start fields from the same immutable task metadata.
-({String? parentTaskId, bool sourceValidationRequired})
-downloadInternalStartMetadata(Task task) {
-  const absent = (parentTaskId: null, sourceValidationRequired: false);
-  if (!isInternalDownloaderChunk(task)) return absent;
-  final raw = task.metaData.trim();
-  if (raw.isEmpty) return absent;
-  try {
-    final decoded = jsonDecode(raw);
-    if (decoded is! Map) return absent;
-    final value = decoded['parentTaskId'];
-    final parent = value is String ? value.trim() : '';
-    return (
-      parentTaskId: parent.isEmpty ? null : parent,
-      sourceValidationRequired: decoded['sourceValidationRequired'] == true,
-    );
-  } catch (_) {
-    return absent;
-  }
-}
-
-bool isLogicalEpisodeDownloadTask(Task task) =>
-    task is DownloadTask && !isInternalDownloaderChunk(task);
-
-int downloadTaskPartCount(Task task) {
-  if (task is ParallelDownloadTask) {
-    return task.chunks.clamp(kDownloadPartsMin, kDownloadPartsMax).toInt();
-  }
-  return 1;
-}
-
-/// Convert a not-yet-started logical episode placeholder to the real transfer
-/// task. Keep the same taskId so Hive metadata, UI rows and queue ordering stay
-/// attached to one episode, never to individual chunks.
-DownloadTask buildAdaptiveDownloadTask({
-  required DownloadTask template,
-  required int parts,
-}) {
-  final count = parts.clamp(kDownloadPartsMin, kDownloadPartsMax).toInt();
-  if (count <= 1 || template is ParallelDownloadTask) return template;
-  return ParallelDownloadTask(
-    taskId: template.taskId,
-    url: template.url,
-    filename: template.filename,
-    displayName: template.displayName,
-    baseDirectory: template.baseDirectory,
-    directory: template.directory,
-    headers: Map<String, String>.from(template.headers),
-    httpRequestMethod: template.httpRequestMethod,
-    group: template.group,
-    updates: template.updates,
-    retries: template.retries,
-    allowPause: true,
-    metaData: template.metaData,
-    chunks: count,
-  );
-}

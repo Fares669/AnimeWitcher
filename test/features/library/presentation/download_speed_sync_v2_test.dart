@@ -1,8 +1,8 @@
 import 'dart:async';
 
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
-import 'package:animewitcher/core/services/download_v2/background_downloader_gateway.dart';
-import 'package:animewitcher/core/services/download_v2/download_continued_processing_v2.dart';
+import 'package:animewitcher/core/services/download_v2/download_transport_v2.dart';
+import 'package:animewitcher/core/services/download_v2/download_session_summary_v2.dart';
 import 'package:animewitcher/core/services/download_v2/download_manager_v2.dart';
 import 'package:animewitcher/core/services/download_v2/download_v2_identity.dart';
 import 'package:animewitcher/core/services/download_v2/download_v2_models.dart';
@@ -10,7 +10,6 @@ import 'package:animewitcher/core/services/download_v2/download_v2_provider.dart
 import 'package:animewitcher/core/services/download_v2/logical_download_store_v2.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/features/library/presentation/downloads_provider.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter/widgets.dart' show AppLifecycleState;
@@ -44,19 +43,10 @@ void main() {
     expect(meter.sample(at: start.add(const Duration(seconds: 6))), 0);
   });
 
-  test('app strip and iOS receive the same total speed sample without another timer', () async {
+  test('native speed updates stay in memory and reject stale generations', () async {
     TestWidgetsFlutterBinding.instance.handleAppLifecycleStateChanged(
       AppLifecycleState.resumed,
     );
-    const channel = MethodChannel(
-      'com.animewitcher.app/download_continued_processing',
-    );
-    final calls = <MethodCall>[];
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(channel, (call) async {
-          calls.add(call);
-          return true;
-        });
     final id = logicalDownloadIdFor(
       animeId: 'sync',
       episodeKey: '1',
@@ -79,14 +69,10 @@ void main() {
     final store = InMemoryLogicalDownloadStoreV2();
     await store.put(record);
     final handle = _Handle(record.taskId);
-    final observer = IosDownloadContinuedProcessingObserverV2(
-      forceAvailableForTesting: true,
-    );
     final manager = DownloadManagerV2(
       store: store,
       gateway: _Gateway(handle),
       sourceResolver: StaticSourceResolverV2(),
-      presentationObservers: [observer],
     );
     final storage = _Storage(id.value);
     final container = ProviderContainer(
@@ -102,47 +88,21 @@ void main() {
       subscription = container.listen(downloadsProvider, (_, _) {});
       await container.read(downloadsProvider.future);
       await Future<void>.delayed(Duration.zero);
-      for (var i = 0; i < 10; i++) {
-        await Future<void>.delayed(Duration.zero);
-      }
-      expect(calls.where((call) => call.method == 'start'), isNotEmpty);
       final metadataReads = storage.metadataReads;
-      calls.clear();
 
       for (final bytesPerSecond in <double>[2000000, 0, 3000000]) {
-        calls.clear();
         manager.observeNativeNetworkSpeed(
           taskId: record.taskId,
           bytesPerSecond: bytesPerSecond,
         );
         final speedMBps = bytesPerSecond / 1000000;
         expect(manager.snapshotFor(id)!.networkSpeedMBps, speedMBps);
-        // Drain platform calls, including zero-speed and recovery transitions.
-        for (var i = 0; i < 20; i++) {
-          await Future<void>.delayed(Duration.zero);
-        }
-        expect(
-          downloadSessionSummaryNotifier.value.totalSpeedBytesPerSecond,
-          bytesPerSecond,
-          reason:
-              'the in-app strip must publish the same session total immediately',
-        );
-        expect(
-          calls
-              .where((call) => call.method == 'update')
-              .last
-              .arguments['speedBytesPerSecond'],
-          bytesPerSecond,
-          reason:
-              'iOS must use this sample without its own second sampling timer',
-        );
       }
       expect(
         storage.metadataReads,
         metadataReads,
         reason: 'speed-only updates must stay in memory',
       );
-      calls.clear();
       final currentList = container.read(downloadsProvider).requireValue;
       manager.observeNativeNetworkSpeed(
         taskId: taskIdForGeneration(id, 2),
@@ -150,17 +110,10 @@ void main() {
       );
       await Future<void>.delayed(Duration.zero);
       expect(container.read(downloadsProvider).requireValue, same(currentList));
-      expect(
-        calls,
-        isEmpty,
-        reason: 'a non-current generation cannot update either presentation',
-      );
     } finally {
       subscription?.close();
       container.dispose();
       await manager.dispose();
-      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-          .setMockMethodCallHandler(channel, null);
     }
   });
 }

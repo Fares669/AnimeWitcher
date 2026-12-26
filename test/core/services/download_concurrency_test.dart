@@ -1,8 +1,6 @@
 import 'package:animewitcher/core/services/download_concurrency.dart';
 import 'package:animewitcher/core/storage/settings_repository.dart';
 import 'package:animewitcher/core/services/download_v2/download_task_status.dart';
-import 'package:background_downloader/background_downloader.dart'
-    hide TaskStatus;
 import 'package:flutter_test/flutter_test.dart';
 
 import '../../support/memory_storage_service.dart';
@@ -31,59 +29,6 @@ void main() {
       expect(parseDownloadConcurrency('3'), 1);
       expect(parseDownloadConcurrency(true), 1);
     });
-  });
-
-  group('parallel-compatible queue configuration', () {
-    test(
-      'disables plugin holding queue so chunks cannot consume episode slots',
-      () {
-        final config = downloadHoldingQueueGlobalConfig(2);
-        expect(config, hasLength(1));
-        expect(config.single.$1, Config.holdingQueue);
-        expect(config.single.$2, false);
-      },
-    );
-  });
-
-  group('applyDownloadQueueSettings', () {
-    test(
-      'writes the clamped value and the holding-queue configure tuple',
-      () async {
-        final storage = MemoryStorageService();
-        List<(String, dynamic)>? configured;
-
-        final applied = await applyDownloadQueueSettings(
-          maxConcurrent: 19,
-          persist: storage.setDownloadConcurrency,
-          configure: (globalConfig) async {
-            configured = globalConfig;
-          },
-        );
-
-        expect(applied, 10);
-        expect(storage.getDownloadConcurrency(), 10);
-        expect(configured, <(String, dynamic)>[(Config.holdingQueue, false)]);
-      },
-    );
-
-    test(
-      'sequential default persists as 1 and waits extras behind one slot',
-      () async {
-        final storage = MemoryStorageService();
-        late List<(String, dynamic)> configured;
-
-        await applyDownloadQueueSettings(
-          maxConcurrent: 1,
-          persist: storage.setDownloadConcurrency,
-          configure: (globalConfig) async {
-            configured = globalConfig;
-          },
-        );
-
-        expect(storage.getDownloadConcurrency(), 1);
-        expect(configured.single.$2, false);
-      },
-    );
   });
 
   group('queue gate / overlay', () {
@@ -663,82 +608,6 @@ void main() {
       expect(shouldStartDownloadLiveActivity(TaskStatus.enqueued), isFalse);
       expect(shouldStartDownloadLiveActivity(TaskStatus.running), isTrue);
     });
-
-    test(
-      'native snapshot contains app-owned waiters, never starting or user-paused rows',
-      () {
-        expect(
-          isNativeWaitingSnapshotWaiter(
-            status: TaskStatus.enqueued,
-            queueWaiting: false,
-            userPaused: false,
-          ),
-          isFalse,
-        );
-        expect(
-          isNativeWaitingSnapshotWaiter(
-            status: TaskStatus.paused,
-            queueWaiting: true,
-            userPaused: false,
-          ),
-          isTrue,
-        );
-        expect(
-          isNativeWaitingSnapshotWaiter(
-            status: TaskStatus.paused,
-            queueWaiting: false,
-            userPaused: true,
-          ),
-          isFalse,
-        );
-        expect(
-          isNativeWaitingSnapshotWaiter(
-            status: TaskStatus.running,
-            queueWaiting: false,
-            userPaused: false,
-          ),
-          isFalse,
-        );
-      },
-    );
-
-    test(
-      'native waiter payload has url, headers, filename, directory, task JSON',
-      () {
-        final task = DownloadTask(
-          taskId: 'ep2',
-          url: 'https://cdn.test/ep2.mp4',
-          filename: 'الحلقة 2.mp4',
-          directory: 'AnimeWitcher/Downloads/Show',
-          headers: const {'Authorization': 'Bearer x'},
-          displayName: 'الحلقة 2.mp4',
-        );
-        final payload = nativeWaitingPayload(task);
-        expect(nativeWaiterPayloadIsComplete(payload), isTrue);
-        expect(payload['taskId'], 'ep2');
-        expect(payload['url'], 'https://cdn.test/ep2.mp4');
-        expect(payload['filename'], 'الحلقة 2.mp4');
-        expect(payload['directory'], 'AnimeWitcher/Downloads/Show');
-        expect(payload['headers'], containsPair('Authorization', 'Bearer x'));
-        expect(payload['headers'], isA<Map<String, String>>());
-        expect(payload['taskJson'], contains('https://cdn.test/ep2.mp4'));
-        expect(payload['taskJson'], contains('ep2'));
-        expect(
-          nativeWaiterPayloadIsComplete({'taskId': 'ep2', 'url': ''}),
-          isFalse,
-        );
-
-        final resumePayload = nativeWaitingPayload(
-          task,
-          resumeDataBase64: 'cmVzdW1l',
-          progress: 0.42,
-          expectedBytes: 8000,
-        );
-        expect(resumePayload['resumeDataBase64'], 'cmVzdW1l');
-        expect(resumePayload['progress'], 0.42);
-        expect(resumePayload['expectedBytes'], 8000);
-      },
-    );
 
     test(
       'iOS concurrency=1, two episodes: app waiter promotes only after slot frees',
@@ -1528,34 +1397,6 @@ void main() {
         expect(
           repository.getDownloadNotificationPrefs(),
           const DownloadNotificationPrefs(running: false, canceled: false),
-        );
-        expect(
-          downloadNotificationIfEnabled(
-            enabled: false,
-            title: '{displayName}',
-            body: kDownloadCompleteNotificationBody,
-          ),
-          isNull,
-        );
-        expect(
-          downloadNotificationIfEnabled(
-            enabled: true,
-            title: '{displayName}',
-            body: kDownloadCompleteNotificationBody,
-          )?.body,
-          kDownloadCompleteNotificationBody,
-        );
-        expect(
-          shouldClearDownloadNotificationConfigs(
-            DownloadNotificationPrefs.disabled,
-          ),
-          isTrue,
-        );
-        expect(
-          shouldClearDownloadNotificationConfigs(
-            DownloadNotificationPrefs.enabled,
-          ),
-          isFalse,
         );
       },
     );

@@ -4,7 +4,7 @@ import 'package:animewitcher/core/extensions/providers/anime3rb_webview_solver.d
 import 'package:animewitcher/core/platform/platform_capabilities.dart';
 import 'package:animewitcher/core/providers/update_provider.dart';
 import 'package:animewitcher/core/services/download_concurrency.dart';
-import 'package:animewitcher/core/services/download_v2/background_downloader_gateway.dart';
+import 'package:animewitcher/core/services/download_v2/download_transport_v2.dart';
 import 'package:animewitcher/core/services/download_v2/download_v2_models.dart';
 import 'package:animewitcher/core/services/download_v2/download_v2_provider.dart';
 import 'package:animewitcher/core/services/external_player_service.dart';
@@ -278,5 +278,15 @@ final class _FakeSettingsRepository extends Fake implements SettingsRepository {
     DownloadNotificationPrefs prefs,
   ) async {
     savedNotificationPrefs = prefs;
+  }
+
+  bool _iosContinuedProcessingEnabled = true;
+
+  @override
+  bool getIosContinuedProcessingEnabled() => _iosContinuedProcessingEnabled;
+
+  @override
+  Future<void> setIosContinuedProcessingEnabled(bool enabled) async {
+    _iosContinuedProcessingEnabled = enabled;
   }
 }

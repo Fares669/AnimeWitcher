@@ -54,11 +54,11 @@ jobs:
             clang build-essential pkg-config libgtk-3-dev libx11-dev libxi-dev ruby
           pkg-config --print-errors --exists gtk+-3.0 x11 xi
 
-      - name: Focused V2 tests
-        # Keep the V2 architecture/reliability gate visible independently from
-        # the repository-wide baseline so a known unrelated suite failure can
-        # never hide a new download-manager regression.
-        run: flutter test test/core/services/download_v2
+      - name: Focused V2 and Gopeed tests
+        # Keep the V2 architecture and Gopeed gateway gate visible independently
+        # from the repository-wide baseline so a known unrelated suite failure
+        # can never hide a download-manager regression.
+        run: flutter test test/core/services/gopeed test/core/services/download_v2
 
       - name: Test
         # A mock Firestore client test exercises the configured REST path. This
@@ -153,8 +153,8 @@ jobs:
           flutter gen-l10n
           dart run build_runner build
 
-      - name: Test Windows durable download file semantics
-        run: flutter test test/core/services/persistent_parallel_download_test.dart
+      - name: Test Windows Gopeed and V2 download unit tests
+        run: flutter test test/core/services/gopeed/gopeed_client_test.dart test/core/services/gopeed/gopeed_download_gateway_test.dart
 
   ios-v2-build:
     if: >-
@@ -216,30 +216,6 @@ jobs:
           path: ios-v2-build.log
           if-no-files-found: warn
           retention-days: 14
-
-  native-log-typecheck:
-    if: >-
-      github.event.head_commit.message != 'chore: purge obsolete workflow history'
-    name: Typecheck native download logger
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v5
-      - name: Typecheck the production Foundation logger
-        run: |
-          python3 - <<'PYCODE'
-          from pathlib import Path
-          source = Path('ios/Runner/DownloadNativeWaitingQueue.swift').read_text()
-          logger = source[source.index('enum DownloadNativeDiagnosticLog'):source.index('import ObjectiveC')]
-          stub = 'enum DownloadNativeWaitingQueue { static func taskId(from task: URLSessionTask) -> String? { nil } }'
-          Path('/tmp/download-log.swift').write_text('import Foundation\n' + logger + stub)
-          PYCODE
-          swiftc -typecheck /tmp/download-log.swift
-
-      - name: Compile and exercise native queue safety helpers
-        run: |
-          python3 test/native/ios_native_download_safety_test.py
-          python3 test/native/continued_processing_lifecycle_test.py
-          python3 test/native/ios_retry_metadata_test.py
 
   cleanup-obsolete-workflows:
     name: Clean obsolete workflow history

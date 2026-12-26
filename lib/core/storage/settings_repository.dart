@@ -88,6 +88,12 @@ class SettingsRepository {
   DownloadNotificationPrefs getDownloadNotificationPrefs() =>
       _storageService.getDownloadNotificationPrefs();
 
+  Future<void> setIosContinuedProcessingEnabled(bool enabled) =>
+      _storageService.setIosContinuedProcessingEnabled(enabled);
+
+  bool getIosContinuedProcessingEnabled() =>
+      _storageService.getIosContinuedProcessingEnabled();
+
   Future<void> setDevLoadAssets(bool enabled) async {
     await _storageService.setDevLoadAssets(enabled);
   }

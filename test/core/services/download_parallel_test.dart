@@ -1,5 +1,4 @@
 import 'package:animewitcher/core/services/download_parallel.dart';
-import 'package:background_downloader/background_downloader.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
@@ -241,62 +240,6 @@ void main() {
       expect(downloadConnectionRampBatches(99), [1, 2, 4, 8, 16, 1]);
     });
 
-    test('builds one logical parent with the same taskId', () {
-      final normal = DownloadTask(
-        taskId: 'episode-12',
-        url: 'https://example.com/episode.mp4',
-        filename: 'episode.mp4',
-        displayName: 'Episode 12',
-        directory: 'downloads',
-        headers: const {'Referer': 'https://example.com'},
-        updates: Updates.statusAndProgress,
-        allowPause: true,
-        group: kLogicalDownloadGroup,
-        metaData: 'episode:12',
-      );
-      final parallel = buildAdaptiveDownloadTask(template: normal, parts: 16);
-      expect(parallel, isA<ParallelDownloadTask>());
-      expect(parallel.taskId, normal.taskId);
-      expect(parallel.filename, normal.filename);
-      expect(parallel.metaData, normal.metaData);
-      expect(parallel.group, kLogicalDownloadGroup);
-      expect(downloadTaskPartCount(parallel), 16);
-    });
-
-    test('persistent child metadata resolves only its logical parent', () {
-      final child = DownloadTask(
-        taskId: 'episode.part.0',
-        url: 'https://cdn.test/video',
-        group: kPersistentDownloadChunkGroup,
-        metaData: '{"parentTaskId":"episode"}',
-      );
-      final malformed = child.copyWith(metaData: 'not-json');
-      final logical = DownloadTask(
-        taskId: 'episode',
-        url: 'https://cdn.test/video',
-        group: kLogicalDownloadGroup,
-        metaData: '{"parentTaskId":"wrong"}',
-      );
-
-      expect(downloadInternalParentTaskId(child), 'episode');
-      expect(downloadInternalParentTaskId(malformed), isNull);
-      expect(downloadInternalParentTaskId(logical), isNull);
-    });
-
-    test('internal chunks are never logical episode tasks', () {
-      final child = DownloadTask(
-        url: 'https://example.com/episode.mp4',
-        group: FileDownloader.chunkGroup,
-      );
-      final parent = ParallelDownloadTask(
-        url: 'https://example.com/episode.mp4',
-        chunks: 16,
-      );
-      expect(isInternalDownloaderChunk(child), isTrue);
-      expect(isLogicalEpisodeDownloadTask(child), isFalse);
-      expect(kPersistentDownloadChunkGroup, isNot(kLogicalDownloadGroup));
-      expect(isLogicalEpisodeDownloadTask(parent), isTrue);
-    });
     test('range probe parser accepts HTTP case and whitespace variants', () {
       expect(parseRangeProbeTotalBytesV2('bytes 0-0/123'), 123);
       expect(parseRangeProbeTotalBytesV2('  ByTeS  0 - 0 / 456  '), 456);
