@@ -23,7 +23,8 @@ import '../../../support/memory_storage_service.dart';
 import 'package:animewitcher/features/library/presentation/download_progress_v2_provider.dart';
 import 'package:animewitcher/features/library/presentation/downloads_provider.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:background_downloader/background_downloader.dart' show TaskStatus, DownloadTask;
+import 'package:animewitcher/core/services/download_v2/download_task_presentation.dart';
+import 'package:animewitcher/core/services/download_v2/download_task_status.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 final class _EmptyDownloadsNotifier extends DownloadsNotifier {
@@ -68,7 +69,7 @@ void main() {
   test('a narrow live tick reuses all unchanged archive progress values', () async {
     DownloadItem row(String id, double progress) => DownloadItem(
       logicalId: id,
-      task: DownloadTask(taskId: id, url: 'https://example.invalid/fixture'),
+      task: DownloadTaskPresentation(taskId: id, url: 'https://example.invalid/fixture'),
       item: MultimediaItem(title: id, url: 'anime://$id', posterUrl: ''),
       status: progress == 1 ? TaskStatus.complete : TaskStatus.running,
       timestamp: 1,
@@ -110,7 +111,7 @@ void main() {
   test('legacy progress projection visits each row only once', () async {
     const rowCount = 500;
     final legacy = DownloadItem(
-      task: DownloadTask(
+      task: DownloadTaskPresentation(
         taskId: 'legacy',
         url: 'https://example.invalid/offline-fixture',
       ),
@@ -247,7 +248,7 @@ void main() {
       subscription.close(); container.dispose(); await manager.dispose(); await temp.delete(recursive: true);
     });
     await container.read(downloadsProvider.future);
-    final legacy = DownloadItem(task: DownloadTask(url: 'https://cdn.test/episode.mp4', taskId: 'legacy-row'),
+    final legacy = DownloadItem(task: DownloadTaskPresentation(url: 'https://cdn.test/episode.mp4', taskId: 'legacy-row'),
       status: TaskStatus.complete, progress: 1, item: media, timestamp: 1, destinationPath: file.path);
     final removed = await container.read(downloadsProvider.notifier).removeDownloads([legacy]);
     expect(removed, isFalse);

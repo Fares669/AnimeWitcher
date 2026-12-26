@@ -3,7 +3,6 @@ import 'dart:collection';
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:background_downloader/background_downloader.dart';
 import 'package:clock/clock.dart';
 import 'package:path/path.dart' as p;
 import 'package:riverpod_annotation/riverpod_annotation.dart';
@@ -14,6 +13,8 @@ import '../../../core/domain/entity/multimedia_item.dart';
 import '../../../core/services/download_concurrency.dart';
 import '../../../core/services/download_v2/download_artwork_store_v2.dart';
 import '../../../core/services/download_v2/download_manager_v2.dart';
+import '../../../core/services/download_v2/download_task_presentation.dart';
+import '../../../core/services/download_v2/download_task_status.dart';
 import '../../../core/services/download_v2/download_v2_identity.dart';
 import '../../../core/services/download_v2/download_v2_models.dart';
 import '../../../core/services/download_v2/download_v2_provider.dart';
@@ -23,7 +24,7 @@ import '../../../core/utils/download_progress_data.dart';
 part 'downloads_provider.g.dart';
 
 class DownloadItem {
-  final Task task;
+  final DownloadTaskPresentation task;
   final TaskStatus status;
   final double progress;
   final MultimediaItem item;
@@ -115,8 +116,7 @@ class DownloadItem {
     this.totalPages,
   }) : trackingUrl = trackingUrl ?? task.metaData,
        destinationPath = destinationPath ?? '',
-       parallelChunks =
-           parallelChunks ?? (task is ParallelDownloadTask ? task.chunks : 1);
+       parallelChunks = parallelChunks ?? task.chunks;
 
   String get id => task.taskId;
 }
@@ -1612,7 +1612,7 @@ double _progressFor(
   return progress.clamp(0.0, 1.0).toDouble();
 }
 
-Task _presentationTaskFor(
+DownloadTaskPresentation _presentationTaskFor(
   LogicalDownloadRecordV2 record, {
   required String trackingUrl,
 }) {
@@ -1624,13 +1624,12 @@ Task _presentationTaskFor(
   );
 }
 
-Task _presentationTask({
+DownloadTaskPresentation _presentationTask({
   required String taskId,
   required String destinationPath,
   required String trackingUrl,
   required int parallelChunks,
 }) {
-  final absolute = p.isAbsolute(destinationPath);
   final directory = p.dirname(destinationPath) == '.'
       ? ''
       : p.dirname(destinationPath);
@@ -1638,33 +1637,13 @@ Task _presentationTask({
   final url = trackingUrl.isNotEmpty
       ? trackingUrl
       : 'https://animewitcher.invalid/$taskId';
-  final baseDirectory = absolute
-      ? BaseDirectory.root
-      : BaseDirectory.applicationDocuments;
 
-  if (parallelChunks > 1) {
-    return ParallelDownloadTask(
-      taskId: taskId,
-      url: url,
-      filename: filename,
-      directory: directory,
-      baseDirectory: baseDirectory,
-      chunks: parallelChunks,
-      metaData: trackingUrl,
-      updates: Updates.none,
-      allowPause: true,
-      retries: 0,
-    );
-  }
-  return DownloadTask(
+  return DownloadTaskPresentation(
     taskId: taskId,
     url: url,
     filename: filename,
     directory: directory,
-    baseDirectory: baseDirectory,
     metaData: trackingUrl,
-    updates: Updates.none,
-    allowPause: true,
-    retries: 0,
+    chunks: parallelChunks > 1 ? parallelChunks : 1,
   );
 }

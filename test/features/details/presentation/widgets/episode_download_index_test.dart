@@ -2,7 +2,8 @@ import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/services/download_v2/download_v2_models.dart';
 import 'package:animewitcher/features/details/presentation/widgets/episode_download_index.dart';
 import 'package:animewitcher/features/library/presentation/downloads_provider.dart';
-import 'package:background_downloader/background_downloader.dart';
+import 'package:animewitcher/core/services/download_v2/download_task_presentation.dart';
+import 'package:animewitcher/core/services/download_v2/download_task_status.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -20,7 +21,7 @@ DownloadItem _download({
   String? episode,
   DownloadMediaKind kind = DownloadMediaKind.videoEpisode,
 }) => DownloadItem(
-  task: DownloadTask(
+  task: DownloadTaskPresentation(
     taskId: id,
     url: 'https://example.test/video.mp4',
     filename: 'video.mp4',

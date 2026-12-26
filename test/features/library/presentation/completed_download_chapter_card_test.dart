@@ -4,7 +4,8 @@ import 'package:animewitcher/core/services/download_v2/download_v2_models.dart';
 import 'package:animewitcher/core/storage/manga_reading_repository.dart';
 import 'package:animewitcher/features/library/presentation/downloads_provider.dart';
 import 'package:animewitcher/features/library/presentation/widgets/completed_download_chapter_card.dart';
-import 'package:background_downloader/background_downloader.dart';
+import 'package:animewitcher/core/services/download_v2/download_task_presentation.dart';
+import 'package:animewitcher/core/services/download_v2/download_task_status.dart';
 import 'package:animewitcher/shared/widgets/card_flight.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -37,7 +38,7 @@ void main() {
     (tester) async {
       final repo = MangaReadingRepository(_MemoryStorage());
       final item = DownloadItem(
-        task: DownloadTask(taskId: 'c', url: 'https://example.test/5'),
+        task: DownloadTaskPresentation(taskId: 'c', url: 'https://example.test/5'),
         status: TaskStatus.complete,
         progress: 1,
         timestamp: 1,
@@ -104,7 +105,7 @@ void main() {
       ),
     );
     final item = DownloadItem(
-      task: DownloadTask(
+      task: DownloadTaskPresentation(
         taskId: 'manga-c5',
         url: 'https://example.test/c5',
         filename: 'c5',

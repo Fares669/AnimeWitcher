@@ -19,7 +19,8 @@ import 'package:animewitcher/features/library/presentation/widgets/downloads_tab
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/shared/widgets/loading_indicator.dart';
 import 'package:animewitcher/shared/widgets/underline_segment_tabs.dart';
-import 'package:background_downloader/background_downloader.dart';
+import 'package:animewitcher/core/services/download_v2/download_task_presentation.dart';
+import 'package:animewitcher/core/services/download_v2/download_task_status.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
@@ -48,7 +49,7 @@ class _RefreshDownloads extends DownloadsNotifier {
   @override
   Future<List<DownloadItem>> build() async => [
     DownloadItem(
-      task: DownloadTask(
+      task: DownloadTaskPresentation(
         taskId: 'saved-row',
         url: 'https://example.test/video.mp4',
       ),

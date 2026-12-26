@@ -10,7 +10,7 @@ import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/core/utils/download_progress_data.dart';
 import 'package:animewitcher/features/library/presentation/download_progress_v2_provider.dart';
 import 'package:animewitcher/features/manga/presentation/widgets/manga_chapter_list.dart';
-import 'package:background_downloader/background_downloader.dart';
+import 'package:animewitcher/core/services/download_v2/download_task_status.dart';
 // Keep the Material compatibility API used by the Details widgets.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';

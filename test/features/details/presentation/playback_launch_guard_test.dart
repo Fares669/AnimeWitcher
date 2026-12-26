@@ -31,7 +31,8 @@ import 'package:animewitcher/features/library/presentation/widgets/completed_dow
 import 'package:animewitcher/features/settings/presentation/general_settings_provider.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/shared/widgets/loading_dialog.dart';
-import 'package:background_downloader/background_downloader.dart';
+import 'package:animewitcher/core/services/download_v2/download_task_presentation.dart';
+import 'package:animewitcher/core/services/download_v2/download_task_status.dart';
 import 'package:dio/dio.dart';
 import 'package:animewitcher/features/settings/presentation/player_settings_provider.dart';
 import 'package:flutter/material.dart';
@@ -736,7 +737,7 @@ void main() {
       final rows = [
         for (var episode = 1; episode <= 2; episode++)
           DownloadItem(
-            task: DownloadTask(
+            task: DownloadTaskPresentation(
               taskId: 'saved-$episode',
               url: 'https://cdn.test/$episode.mp4',
             ),
@@ -1343,7 +1344,7 @@ void main() {
         TaskStatus status = TaskStatus.complete,
         DownloadMediaKind mediaKind = DownloadMediaKind.videoEpisode,
       }) => DownloadItem(
-        task: DownloadTask(taskId: id, url: 'https://cdn.test/$id.mp4'),
+        task: DownloadTaskPresentation(taskId: id, url: 'https://cdn.test/$id.mp4'),
         status: status,
         progress: status == TaskStatus.complete ? 1 : .5,
         item: work ?? downloadedItem,
@@ -1456,7 +1457,7 @@ void main() {
 
   DownloadItem catalogueRow(String id, MultimediaItem media, Episode ep) =>
       DownloadItem(
-        task: DownloadTask(taskId: id, url: 'https://cdn.test/$id.mp4'),
+        task: DownloadTaskPresentation(taskId: id, url: 'https://cdn.test/$id.mp4'),
         status: TaskStatus.complete,
         progress: 1,
         item: media,
@@ -1920,7 +1921,7 @@ void main() {
           await store.put(record);
         });
         final row = DownloadItem(
-          task: DownloadTask(
+          task: DownloadTaskPresentation(
             taskId: record.taskId,
             url: 'https://downloads.invalid/fixture.mp4',
           ),
@@ -2213,7 +2214,7 @@ void main() {
     String tracking, {
     MultimediaItem? work,
   }) => DownloadItem(
-    task: DownloadTask(taskId: id, url: 'https://cdn.test/$id.mp4'),
+    task: DownloadTaskPresentation(taskId: id, url: 'https://cdn.test/$id.mp4'),
     status: TaskStatus.complete,
     progress: 1,
     item: work ?? _item,
@@ -2321,7 +2322,7 @@ void main() {
       );
       DownloadItem saved(String id, MultimediaItem media, Episode ep) =>
           DownloadItem(
-            task: DownloadTask(taskId: id, url: 'https://cdn.test/$id.mp4'),
+            task: DownloadTaskPresentation(taskId: id, url: 'https://cdn.test/$id.mp4'),
             status: TaskStatus.complete,
             progress: 1,
             item: media,
@@ -2382,7 +2383,7 @@ void main() {
       final seriesEpisode = _episode(2).copyWith(name: 'Saved series episode');
       DownloadItem saved(String id, MultimediaItem media, Episode ep) =>
           DownloadItem(
-            task: DownloadTask(taskId: id, url: 'https://cdn.test/$id.mp4'),
+            task: DownloadTaskPresentation(taskId: id, url: 'https://cdn.test/$id.mp4'),
             status: TaskStatus.complete,
             progress: 1,
             item: media,

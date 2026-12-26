@@ -6,7 +6,7 @@ import '../../../../shared/widgets/batch_selection_dock.dart';
 
 import 'dart:io';
 
-import 'package:background_downloader/background_downloader.dart';
+import '../../../../core/services/download_v2/download_task_status.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/foundation.dart' show listEquals, setEquals;
 import 'package:flutter/material.dart';

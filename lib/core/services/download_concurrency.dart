@@ -1,6 +1,9 @@
 import 'dart:convert';
 
-import 'package:background_downloader/background_downloader.dart';
+import 'package:background_downloader/background_downloader.dart'
+    hide TaskStatus;
+
+import 'download_v2/download_task_status.dart';
 
 /// Hive settings key used by official SkyStream and this fork.
 const String kDownloadConcurrencyStorageKey = 'download_concurrency';
@@ -303,6 +306,22 @@ TaskNotification? downloadNotificationIfEnabled({
   required String title,
   required String body,
 }) => enabled ? TaskNotification(title, body) : null;
+
+/// Optional transport callback invoked when notification preferences change.
+///
+/// Gateways register their handler here; when unset (or on platforms without
+/// background downloads), changing preferences only persists them.
+Future<void> Function(DownloadNotificationPrefs prefs)?
+downloadNotificationPrefsApplier;
+
+Future<void> applyDownloadNotificationPrefs(
+  DownloadNotificationPrefs prefs,
+) async {
+  final applier = downloadNotificationPrefsApplier;
+  if (applier != null) {
+    await applier(prefs);
+  }
+}
 
 /// Plugin asserts at least one of running/complete/error/paused/canceled.
 /// Turning every type off means we must clear the config set instead.

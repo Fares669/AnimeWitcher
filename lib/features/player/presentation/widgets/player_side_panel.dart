@@ -10,7 +10,7 @@ import 'package:cached_network_image/cached_network_image.dart';
 import 'dart:ui' show ImageFilter;
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:background_downloader/background_downloader.dart';
+import '../../../../core/services/download_v2/download_task_status.dart';
 import 'package:collection/collection.dart';
 import 'package:intl/intl.dart' show Bidi;
 import 'package:animewitcher/l10n/generated/app_localizations.dart';

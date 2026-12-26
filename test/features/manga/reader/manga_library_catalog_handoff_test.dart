@@ -25,7 +25,8 @@ import 'package:animewitcher/features/manga/reader/manga_reader_settings_provide
 import 'package:animewitcher/features/manga/reader/subsampling/src/subsampling_image_painter.dart';
 import 'package:animewitcher/features/manga/reader/widgets/manga_paged_reader.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
-import 'package:background_downloader/background_downloader.dart';
+import 'package:animewitcher/core/services/download_v2/download_task_presentation.dart';
+import 'package:animewitcher/core/services/download_v2/download_task_status.dart';
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
@@ -183,7 +184,7 @@ Future<DownloadItem> _save(
     isComplete: true,
   ).writeTo(folder);
   return DownloadItem(
-    task: DownloadTask(taskId: chapter.id, url: chapter.url, filename: 'manga'),
+    task: DownloadTaskPresentation(taskId: chapter.id, url: chapter.url, filename: 'manga'),
     status: TaskStatus.complete,
     progress: 1,
     item: item,

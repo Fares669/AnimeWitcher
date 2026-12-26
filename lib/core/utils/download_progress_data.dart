@@ -1,4 +1,4 @@
-import 'package:background_downloader/background_downloader.dart';
+import '../services/download_v2/download_task_status.dart';
 
 /// A native negative/non-finite fraction has no honest percentage yet.
 double? visibleDownloadFraction(double raw) =>
