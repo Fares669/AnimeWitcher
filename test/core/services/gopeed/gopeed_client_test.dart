@@ -6,6 +6,7 @@ import 'package:animewitcher/core/platform/platform_capabilities.dart';
 import 'package:animewitcher/core/services/gopeed/gopeed_android_foreground_service.dart';
 import 'package:animewitcher/core/services/gopeed/gopeed_client.dart';
 import 'package:animewitcher/core/services/gopeed/gopeed_continued_processing.dart';
+import 'package:animewitcher/core/services/gopeed/gopeed_location_keep_alive.dart';
 import 'package:animewitcher/core/services/gopeed/gopeed_models.dart';
 import 'package:animewitcher/core/services/gopeed/libgopeed_bindings.dart';
 import 'package:animewitcher/core/services/gopeed/libgopeed_channel.dart';
@@ -586,6 +587,51 @@ void main() {
         'isSupported',
         'setEnabled',
         'availableDiskBytes',
+      ]);
+    });
+
+    test('GopeedLocationKeepAlive is safe no-op off iOS and calls channel on iOS', () async {
+      const channel = MethodChannel(GopeedLocationKeepAlive.channelName);
+      final calls = <MethodCall>[];
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            calls.add(call);
+            return switch (call.method) {
+              'requestPermission' => true,
+              _ => null,
+            };
+          });
+      addTearDown(
+        () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(channel, null),
+      );
+
+      final linuxBridge = GopeedLocationKeepAlive(
+        channel: channel,
+        capabilities: const PlatformCapabilities.forEnvironment(
+          isWeb: false,
+          operatingSystem: 'linux',
+        ),
+      );
+      expect(await linuxBridge.requestPermission(), isFalse);
+      await linuxBridge.start();
+      await linuxBridge.stop();
+      expect(calls, isEmpty);
+
+      final iosBridge = GopeedLocationKeepAlive(
+        channel: channel,
+        capabilities: const PlatformCapabilities.forEnvironment(
+          isWeb: false,
+          operatingSystem: 'ios',
+        ),
+      );
+      expect(await iosBridge.requestPermission(), isTrue);
+      await iosBridge.start();
+      await iosBridge.stop();
+      expect(calls.map((c) => c.method).toList(), <String>[
+        'requestPermission',
+        'start',
+        'stop',
       ]);
     });
 

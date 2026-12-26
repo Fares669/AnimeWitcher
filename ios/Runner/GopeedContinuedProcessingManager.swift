@@ -107,6 +107,7 @@ final class GopeedContinuedProcessingManager: NSObject {
 
     private func setTaskOwnership(taskID: String, handled: Bool) {
         setHandledSnapshot(taskID: taskID, handled: handled)
+        GopeedLiveActivityManager.shared.setTaskSuppressed(handled, taskID: taskID)
     }
 
     private func cancelGroupCloseTimer(groupID: String) {

@@ -289,4 +289,14 @@ final class _FakeSettingsRepository extends Fake implements SettingsRepository {
   Future<void> setIosContinuedProcessingEnabled(bool enabled) async {
     _iosContinuedProcessingEnabled = enabled;
   }
+
+  bool _iosBackgroundLocationEnabled = false;
+
+  @override
+  bool getIosBackgroundLocationEnabled() => _iosBackgroundLocationEnabled;
+
+  @override
+  Future<void> setIosBackgroundLocationEnabled(bool enabled) async {
+    _iosBackgroundLocationEnabled = enabled;
+  }
 }

@@ -416,5 +416,8 @@
   "componentLicenses": "Component licenses",
   "componentLicenseUnavailable": "Couldn't open the license text.",
   "iosContinuedProcessingTitle": "Continued Processing (iOS 26+)",
-  "iosContinuedProcessingSubtitle": "Keep downloads running in the background with iOS Continued Processing"
+  "iosContinuedProcessingSubtitle": "Keep downloads running in the background with iOS Continued Processing",
+  "iosBackgroundLocationTitle": "Background Downloads",
+  "iosBackgroundLocationSubtitle": "Use location access to keep downloads active in the background",
+  "iosBackgroundLocationPermissionDenied": "Allow \"Always\" location access in iOS Settings to keep downloads running in the background."
 }

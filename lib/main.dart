@@ -409,10 +409,13 @@ class _MyAppState extends ConsumerState<MyApp>
     final caps = PlatformCapabilities.current;
     if (caps.supportsBackgroundDownloads) {
       if (!kIsWeb && Platform.isIOS) {
-        final enabled = ref
-            .read(generalSettingsProvider)
-            .iosContinuedProcessingEnabled;
-        await ref.read(gopeedContinuedProcessingProvider).setEnabled(enabled);
+        final generalSettings = ref.read(generalSettingsProvider);
+        await ref
+            .read(gopeedContinuedProcessingProvider)
+            .setEnabled(generalSettings.iosContinuedProcessingEnabled);
+        if (!generalSettings.iosBackgroundLocationEnabled) {
+          await ref.read(gopeedLocationKeepAliveProvider).stop();
+        }
       } else if (!kIsWeb && Platform.isAndroid) {
         await ref.read(gopeedAndroidForegroundServiceProvider).initialize();
       } else if (caps.isDesktopOS &&

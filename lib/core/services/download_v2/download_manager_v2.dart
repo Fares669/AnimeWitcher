@@ -2491,13 +2491,14 @@ final class DownloadManagerV2 {
   Future<bool> _hasAdmissionSlot({required DownloadLogicalId excluding, required int width}) async {
     final limit = clampDownloadConcurrency(_maxConcurrentDownloads());
     final occupied = Map<DownloadLogicalId, int>.of(_admissionReservations)..remove(excluding);
-    var used = occupied.values.fold(0, (int total, value) => total + value);
-    bool full() => occupied.length >= limit || used + width > kDownloadGlobalConnectionBudget;
+    // Gopeed manages per-task HTTP connections in-process without URLSession's
+    // legacy 32-child ceiling, so admission is governed by the user's
+    // concurrent-download limit instead of blocking 32× downloads at 1 task.
+    bool full() => occupied.length >= limit;
     void charge(DownloadLogicalId id, int actual) {
       final billed = occupied[id] ?? 0;
       if (actual <= billed) return;
       occupied[id] = actual;
-      used += actual - billed;
     }
     if (full()) return false;
     final store = _store;

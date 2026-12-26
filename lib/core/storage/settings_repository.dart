@@ -94,6 +94,12 @@ class SettingsRepository {
   bool getIosContinuedProcessingEnabled() =>
       _storageService.getIosContinuedProcessingEnabled();
 
+  Future<void> setIosBackgroundLocationEnabled(bool enabled) =>
+      _storageService.setIosBackgroundLocationEnabled(enabled);
+
+  bool getIosBackgroundLocationEnabled() =>
+      _storageService.getIosBackgroundLocationEnabled();
+
   Future<void> setDevLoadAssets(bool enabled) async {
     await _storageService.setDevLoadAssets(enabled);
   }

@@ -2599,6 +2599,24 @@ abstract class AppLocalizations {
   /// In ar, this message translates to:
   /// **'استمرار التنزيلات في الخلفية عبر المعالجة المستمرة في iOS'**
   String get iosContinuedProcessingSubtitle;
+
+  /// No description provided for @iosBackgroundLocationTitle.
+  ///
+  /// In ar, this message translates to:
+  /// **'التنزيل في الخلفية (الموقع)'**
+  String get iosBackgroundLocationTitle;
+
+  /// No description provided for @iosBackgroundLocationSubtitle.
+  ///
+  /// In ar, this message translates to:
+  /// **'استخدام صلاحية الموقع لإبقاء التنزيلات نشطة في الخلفية'**
+  String get iosBackgroundLocationSubtitle;
+
+  /// No description provided for @iosBackgroundLocationPermissionDenied.
+  ///
+  /// In ar, this message translates to:
+  /// **'اسمح بالوصول إلى الموقع «دائمًا» من إعدادات iOS لإبقاء التنزيلات نشطة في الخلفية.'**
+  String get iosBackgroundLocationPermissionDenied;
 }
 
 class _AppLocalizationsDelegate

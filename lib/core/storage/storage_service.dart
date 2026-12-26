@@ -1272,6 +1272,19 @@ class StorageService {
     return true;
   }
 
+  static const String kIosBackgroundLocationEnabledKey =
+      'ios_background_location_enabled';
+
+  Future<void> setIosBackgroundLocationEnabled(bool enabled) async {
+    await _settingsBox.put(kIosBackgroundLocationEnabledKey, enabled);
+  }
+
+  bool getIosBackgroundLocationEnabled() {
+    final raw = _settingsBox.get(kIosBackgroundLocationEnabledKey);
+    if (raw is bool) return raw;
+    return false;
+  }
+
   @visibleForTesting
   void debugBindSettingsBox(Box<dynamic> box) {
     _settingsBox = box;

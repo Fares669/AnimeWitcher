@@ -643,5 +643,8 @@
   "componentLicenses": "تراخيص المكوّنات",
   "componentLicenseUnavailable": "تعذّر فتح نص الترخيص.",
   "iosContinuedProcessingTitle": "المعالجة المستمرة (iOS 26+)",
-  "iosContinuedProcessingSubtitle": "استمرار التنزيلات في الخلفية عبر المعالجة المستمرة في iOS"
+  "iosContinuedProcessingSubtitle": "استمرار التنزيلات في الخلفية عبر المعالجة المستمرة في iOS",
+  "iosBackgroundLocationTitle": "التنزيل في الخلفية (الموقع)",
+  "iosBackgroundLocationSubtitle": "استخدام صلاحية الموقع لإبقاء التنزيلات نشطة في الخلفية",
+  "iosBackgroundLocationPermissionDenied": "اسمح بالوصول إلى الموقع «دائمًا» من إعدادات iOS لإبقاء التنزيلات نشطة في الخلفية."
 }

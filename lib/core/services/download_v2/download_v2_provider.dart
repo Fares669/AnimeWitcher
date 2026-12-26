@@ -19,6 +19,7 @@ import '../gopeed/gopeed_client.dart';
 import '../gopeed/gopeed_continued_processing.dart';
 import '../gopeed/gopeed_desktop_tray.dart';
 import '../gopeed/gopeed_download_gateway.dart';
+import '../gopeed/gopeed_location_keep_alive.dart';
 import '../gopeed/libgopeed_channel.dart';
 import '../gopeed/libgopeed_worker.dart';
 import 'download_artwork_store_v2.dart';
@@ -56,6 +57,12 @@ final gopeedContinuedProcessingProvider = Provider<GopeedContinuedProcessing>((
   return GopeedContinuedProcessing();
 });
 
+final gopeedLocationKeepAliveProvider = Provider<GopeedLocationKeepAlive>((
+  ref,
+) {
+  return GopeedLocationKeepAlive();
+});
+
 final iosContinuedProcessingSupportedProvider = FutureProvider<bool>((ref) {
   if (!PlatformCapabilities.current.supportsBackgroundDownloads ||
       !Platform.isIOS) {
@@ -68,9 +75,11 @@ final iosContinuedProcessingSupportedProvider = FutureProvider<bool>((ref) {
 final gopeedDownloadGatewayProvider = Provider<GopeedDownloadGateway>((ref) {
   final foregroundService = ref.read(gopeedAndroidForegroundServiceProvider);
   final desktopTray = ref.read(gopeedDesktopTrayProvider);
+  final locationKeepAlive = ref.read(gopeedLocationKeepAliveProvider);
   final settingsRepo = ref.read(settingsRepositoryProvider);
   final caps = PlatformCapabilities.current;
   final isAndroid = !caps.isWeb && !caps.isTizen && Platform.isAndroid;
+  final isIOS = !caps.isWeb && !caps.isTizen && Platform.isIOS;
   final isDesktop = caps.isDesktopOS;
 
   var notificationPrefs = settingsRepo.getDownloadNotificationPrefs();
@@ -101,6 +110,14 @@ final gopeedDownloadGatewayProvider = Provider<GopeedDownloadGateway>((ref) {
           bytesPerSec: notificationPrefs.running ? normalizedSpeed : 0,
         ),
       );
+    }
+    if (isIOS) {
+      if (settingsRepo.getIosBackgroundLocationEnabled() &&
+          normalizedCount > 0) {
+        unawaited(locationKeepAlive.start());
+      } else {
+        unawaited(locationKeepAlive.stop());
+      }
     }
     if (isDesktop) {
       desktopTray.updateActiveDownloads(

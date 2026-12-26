@@ -12,6 +12,7 @@ import Libgopeed
   private var libgopeedChannel: FlutterMethodChannel?
   private var gopeedTaskEventForwarder: GopeedTaskEventForwarder?
   private var continuedProcessingChannel: FlutterMethodChannel?
+  private var locationKeepAliveChannel: FlutterMethodChannel?
   private var liquidGlassPresenterChannel: FlutterMethodChannel?
   private var persistentGlassHeaderChannel: FlutterMethodChannel?
   private var persistentGlassHeaderController: ApplePersistentGlassHeaderNativeController?
@@ -230,13 +231,13 @@ import Libgopeed
       case "subscribeTaskEvents":
         let arguments = call.arguments as? [String: Any]
         let flutterMask = (arguments?["mask"] as? NSNumber)?.int64Value ?? 0
-        let continuedProcessingMask: Int64
-        if #available(iOS 26.0, *) {
-          continuedProcessingMask = LibgopeedLiveActivityTaskEventMask()
+        let liveActivityMask: Int64
+        if #available(iOS 16.2, *) {
+          liveActivityMask = LibgopeedLiveActivityTaskEventMask()
         } else {
-          continuedProcessingMask = 0
+          liveActivityMask = 0
         }
-        let combinedMask = flutterMask | continuedProcessingMask
+        let combinedMask = flutterMask | liveActivityMask
         GopeedSubscribeTaskEventsWithForwarder(
           combinedMask,
           flutterMask,
@@ -302,6 +303,28 @@ import Libgopeed
       }
     }
     continuedProcessingChannel = bgContinuedChannel
+
+    let locationChannel = FlutterMethodChannel(
+      name: "com.animewitcher.app/location_keep_alive",
+      binaryMessenger: messenger
+    )
+    locationChannel.setMethodCallHandler { call, result in
+      switch call.method {
+      case "requestPermission":
+        LocationKeepAliveManager.shared.requestPermission { authorized in
+          result(authorized)
+        }
+      case "start":
+        LocationKeepAliveManager.shared.start()
+        result(nil)
+      case "stop":
+        LocationKeepAliveManager.shared.stop()
+        result(nil)
+      default:
+        result(FlutterMethodNotImplemented)
+      }
+    }
+    locationKeepAliveChannel = locationChannel
 
     let anime3rbChannel = FlutterMethodChannel(
       name: "com.animewitcher.app/anime3rb_webview",

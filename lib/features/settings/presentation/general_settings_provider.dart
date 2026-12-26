@@ -6,6 +6,7 @@ import '../../../core/navigation/taskbar_destination.dart';
 import '../../../core/platform/platform_capabilities.dart';
 import '../../../core/services/download_concurrency.dart';
 import '../../../core/services/download_parallel.dart';
+import '../../../core/services/download_v2/download_session_summary_v2.dart';
 import '../../../core/services/download_v2/download_v2_provider.dart';
 import '../../../core/storage/settings_repository.dart';
 
@@ -20,6 +21,7 @@ class GeneralSettings {
   final int downloadParallelParts;
   final DownloadNotificationPrefs downloadNotifications;
   final bool iosContinuedProcessingEnabled;
+  final bool iosBackgroundLocationEnabled;
   final bool autoSelectStreamSource;
   final List<String> streamServerPriority;
   final List<String> streamQualityPriority;
@@ -33,6 +35,7 @@ class GeneralSettings {
     this.downloadParallelParts = kDownloadPartsDefault,
     this.downloadNotifications = const DownloadNotificationPrefs(),
     this.iosContinuedProcessingEnabled = true,
+    this.iosBackgroundLocationEnabled = false,
     this.autoSelectStreamSource = false,
     this.streamServerPriority = defaultStreamServerPriority,
     this.streamQualityPriority = defaultStreamQualityPriority,
@@ -47,6 +50,7 @@ class GeneralSettings {
     int? downloadParallelParts,
     DownloadNotificationPrefs? downloadNotifications,
     bool? iosContinuedProcessingEnabled,
+    bool? iosBackgroundLocationEnabled,
     bool? autoSelectStreamSource,
     List<String>? streamServerPriority,
     List<String>? streamQualityPriority,
@@ -63,6 +67,8 @@ class GeneralSettings {
           downloadNotifications ?? this.downloadNotifications,
       iosContinuedProcessingEnabled:
           iosContinuedProcessingEnabled ?? this.iosContinuedProcessingEnabled,
+      iosBackgroundLocationEnabled:
+          iosBackgroundLocationEnabled ?? this.iosBackgroundLocationEnabled,
       autoSelectStreamSource:
           autoSelectStreamSource ?? this.autoSelectStreamSource,
       streamServerPriority: streamServerPriority ?? this.streamServerPriority,
@@ -105,6 +111,8 @@ class GeneralSettingsNotifier extends _$GeneralSettingsNotifier {
       downloadNotifications: repository.getDownloadNotificationPrefs(),
       iosContinuedProcessingEnabled:
           repository.getIosContinuedProcessingEnabled(),
+      iosBackgroundLocationEnabled:
+          repository.getIosBackgroundLocationEnabled(),
       autoSelectStreamSource:
           repository.getPlayerSetting<bool>(
             'stream_source_auto_select',
@@ -305,6 +313,32 @@ class GeneralSettingsNotifier extends _$GeneralSettingsNotifier {
       await ref.read(gopeedContinuedProcessingProvider).setEnabled(enabled);
     }
     state = state.copyWith(iosContinuedProcessingEnabled: enabled);
+  }
+
+  Future<bool> setIosBackgroundLocationEnabled(bool enabled) async {
+    final locationKeepAlive = ref.read(gopeedLocationKeepAliveProvider);
+    final repo = ref.read(settingsRepositoryProvider);
+    if (!enabled) {
+      await repo.setIosBackgroundLocationEnabled(false);
+      await locationKeepAlive.stop();
+      state = state.copyWith(iosBackgroundLocationEnabled: false);
+      return true;
+    }
+
+    final authorized = await locationKeepAlive.requestPermission();
+    if (!authorized) {
+      await repo.setIosBackgroundLocationEnabled(false);
+      await locationKeepAlive.stop();
+      state = state.copyWith(iosBackgroundLocationEnabled: false);
+      return false;
+    }
+
+    await repo.setIosBackgroundLocationEnabled(true);
+    state = state.copyWith(iosBackgroundLocationEnabled: true);
+    if (downloadSessionSummaryNotifier.value.isActive) {
+      await locationKeepAlive.start();
+    }
+    return true;
   }
 }
 

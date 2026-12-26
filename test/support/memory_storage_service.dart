@@ -131,6 +131,18 @@ class MemoryStorageService extends StorageService {
   }
 
   @override
+  Future<void> setIosBackgroundLocationEnabled(bool enabled) async {
+    settings[StorageService.kIosBackgroundLocationEnabledKey] = enabled;
+  }
+
+  @override
+  bool getIosBackgroundLocationEnabled() {
+    final raw = settings[StorageService.kIosBackgroundLocationEnabledKey];
+    if (raw is bool) return raw;
+    return false;
+  }
+
+  @override
   T? getPlayerSetting<T>(String key, {T? defaultValue}) => defaultValue;
 
   @override

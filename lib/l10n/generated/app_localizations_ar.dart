@@ -1389,4 +1389,15 @@ class AppLocalizationsAr extends AppLocalizations {
   @override
   String get iosContinuedProcessingSubtitle =>
       'استمرار التنزيلات في الخلفية عبر المعالجة المستمرة في iOS';
+
+  @override
+  String get iosBackgroundLocationTitle => 'التنزيل في الخلفية (الموقع)';
+
+  @override
+  String get iosBackgroundLocationSubtitle =>
+      'استخدام صلاحية الموقع لإبقاء التنزيلات نشطة في الخلفية';
+
+  @override
+  String get iosBackgroundLocationPermissionDenied =>
+      'اسمح بالوصول إلى الموقع «دائمًا» من إعدادات iOS لإبقاء التنزيلات نشطة في الخلفية.';
 }

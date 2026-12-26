@@ -129,10 +129,24 @@ static int64_t GopeedTaskEventMaskForType(NSString * _Nullable type) {
   }
 
   NSString *type = [json[@"type"] isKindOfClass:[NSString class]] ? json[@"type"] : nil;
+  NSString *taskID = [json[@"taskId"] isKindOfClass:[NSString class]] ? json[@"taskId"] : nil;
+  NSString *groupID = [json[@"groupId"] isKindOfClass:[NSString class]] ? json[@"groupId"] : nil;
+
+  BOOL continuedProcessingHandlesTask = NO;
 
   // iOS 26 system continued-processing Live Activity.
   if (@available(iOS 26.0, *)) {
-    [[GopeedContinuedProcessingManager shared] handleTaskEventPayload:arguments];
+    GopeedContinuedProcessingManager *manager = [GopeedContinuedProcessingManager shared];
+    [manager handleTaskEventPayload:arguments];
+    if ((taskID.length > 0 && [manager isHandlingTaskId:taskID]) ||
+        (groupID.length > 0 && [manager isHandlingTaskId:groupID])) {
+      continuedProcessingHandlesTask = YES;
+    }
+  }
+
+  // When BGCPT is not handling the task, display Gopeed's custom ActivityKit Live Activity.
+  if (!continuedProcessingHandlesTask) {
+    [[GopeedLiveActivityManager shared] handleTaskEventPayload:arguments];
   }
 
   int64_t eventBit = GopeedTaskEventMaskForType(type);

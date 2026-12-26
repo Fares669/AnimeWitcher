@@ -23,6 +23,7 @@ import '../../../core/utils/window_controls_inset.dart';
 import '../../../core/providers/anime_data_source_settings_provider.dart';
 import '../../../core/providers/interface_effects_provider.dart';
 import '../../../core/services/download_v2/download_v2_provider.dart';
+import '../../../core/services/notification_service.dart';
 import '../../../core/theme/theme_provider.dart';
 
 import '../../../shared/widgets/live_previews.dart';
@@ -1131,10 +1132,12 @@ class _SettingsSectionView extends ConsumerWidget {
             concurrency: s.downloadConcurrency,
             parts: s.downloadParallelParts,
             notifications: s.downloadNotifications,
+            iosBackgroundLocation: s.iosBackgroundLocationEnabled,
             iosContinuedProcessing: s.iosContinuedProcessingEnabled,
           ),
         ),
       );
+      final showIosBackgroundLocation = !kIsWeb && Platform.isIOS;
       final showIosContinuedProcessing =
           !kIsWeb &&
           Platform.isIOS &&
@@ -1169,8 +1172,26 @@ class _SettingsSectionView extends ConsumerWidget {
             english: english,
           ),
           onTap: () => showDownloadNotificationsDialog(routeContext, ref),
-          isLast: !showIosContinuedProcessing,
+          isLast: !showIosBackgroundLocation && !showIosContinuedProcessing,
         ),
+        if (showIosBackgroundLocation)
+          SettingsToggleTile(
+            icon: Icons.location_on_rounded,
+            title: l10n.iosBackgroundLocationTitle,
+            subtitle: l10n.iosBackgroundLocationSubtitle,
+            value: settings.iosBackgroundLocation,
+            onChanged: (value) async {
+              final ok = await ref
+                  .read(generalSettingsProvider.notifier)
+                  .setIosBackgroundLocationEnabled(value);
+              if (!ok && routeContext.mounted) {
+                ref
+                    .read(notificationServiceProvider)
+                    .showError(l10n.iosBackgroundLocationPermissionDenied);
+              }
+            },
+            isLast: !showIosContinuedProcessing,
+          ),
         if (showIosContinuedProcessing)
           SettingsToggleTile(
             icon: Icons.downloading_rounded,
