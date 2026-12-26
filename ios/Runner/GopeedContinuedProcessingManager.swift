@@ -634,7 +634,7 @@ final class GopeedContinuedProcessingManager: NSObject {
 
         print("ContinuedProcessing: started:", taskID)
         if groupActiveMembers[taskID] != nil || groupTotals[taskID] != nil {
-            updateGroupProgress(taskID: taskID, generation: generation, force: true)
+            updateGroupProgress(groupID: taskID, generation: generation, force: true)
         } else {
             updateProgress(taskID: taskID, generation: generation, force: true)
         }
