@@ -102,6 +102,16 @@ install(FILES "${FLUTTER_ICU_DATA_FILE}" DESTINATION "${INSTALL_BUNDLE_DATA_DIR}
 install(FILES "${FLUTTER_LIBRARY}" DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
   COMPONENT Runtime)
 
+set(ANIMEWITCHER_LIBGOPEED_SO "${CMAKE_CURRENT_SOURCE_DIR}/libgopeed.so")
+if(EXISTS "${ANIMEWITCHER_LIBGOPEED_SO}")
+  message(STATUS "Bundling libgopeed.so: ${ANIMEWITCHER_LIBGOPEED_SO}")
+  install(FILES "${ANIMEWITCHER_LIBGOPEED_SO}"
+    DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
+    COMPONENT Runtime)
+else()
+  message(WARNING "libgopeed.so not found at ${ANIMEWITCHER_LIBGOPEED_SO}; Gopeed downloads will be unavailable.")
+endif()
+
 foreach(bundled_library ${PLUGIN_BUNDLED_LIBRARIES})
   install(FILES "${bundled_library}"
     DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"

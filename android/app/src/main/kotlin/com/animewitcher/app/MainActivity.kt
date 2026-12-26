@@ -16,16 +16,21 @@ import android.os.Bundle
 import android.util.Rational
 import android.view.View
 import androidx.core.content.FileProvider
+import com.gopeed.libgopeed.InvokeResultListener
+import com.gopeed.libgopeed.Libgopeed
+import com.gopeed.libgopeed.TaskEventListener
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
+import io.flutter.plugin.common.StandardMethodCodec
 import java.io.File
 
 class MainActivity : FlutterActivity() {
     private val CHANNEL = "com.animewitcher.app.player/pip"
     private val TV_CHANNEL = "com.animewitcher.app/tv_channel"
     private val PLAYER_CHANNEL = "com.animewitcher.app/external_player"
+    private val LIBGOPEED_CHANNEL = "com.animewitcher.app/libgopeed"
 
     private val episodeOrientation = EpisodeOrientationStream(this)
     private var pipChannel: MethodChannel? = null
@@ -40,6 +45,80 @@ class MainActivity : FlutterActivity() {
         val messenger = flutterEngine.dartExecutor.binaryMessenger
         EventChannel(messenger, "com.animewitcher.app.player/episode_orientation")
             .setStreamHandler(episodeOrientation)
+
+        val libgopeedTaskQueue = messenger.makeBackgroundTaskQueue()
+        val libgopeedChannel = MethodChannel(
+            messenger,
+            LIBGOPEED_CHANNEL,
+            StandardMethodCodec.INSTANCE,
+            libgopeedTaskQueue,
+        )
+        libgopeedChannel.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "start" -> {
+                    try {
+                        result.success(Libgopeed.start(call.argument<String>("cfg")))
+                    } catch (error: Exception) {
+                        result.error("ERROR", error.message, null)
+                    }
+                }
+                "stop" -> {
+                    Libgopeed.stop()
+                    result.success(null)
+                }
+                "getApiServerState" -> result.success(Libgopeed.getAPIServerState())
+                "startApiServer" -> result.success(Libgopeed.startAPIServer())
+                "stopApiServer" -> result.success(Libgopeed.stopAPIServer())
+                "restartApiServer" -> result.success(Libgopeed.restartAPIServer())
+                "invoke" -> {
+                    try {
+                        Libgopeed.invokeAsync(
+                            call.argument<String>("method") ?: "",
+                            call.argument<String>("path") ?: "",
+                            call.argument<String>("query") ?: "",
+                            call.argument<String>("body") ?: "",
+                            call.argument<Number>("requestID")?.toLong() ?: 0L,
+                            object : InvokeResultListener {
+                                override fun onResult(requestID: Long, success: Boolean, payload: String?) {
+                                    runOnUiThread {
+                                        if (success) {
+                                            result.success(payload ?: "")
+                                        } else {
+                                            result.error("ERROR", payload ?: "InvokeAsync failed", null)
+                                        }
+                                    }
+                                }
+                            },
+                        )
+                    } catch (error: Exception) {
+                        result.error("ERROR", error.message, null)
+                    }
+                }
+                "subscribeTaskEvents" -> {
+                    try {
+                        val mask = call.argument<Number>("mask")?.toLong() ?: 0L
+                        if (mask == 0L) {
+                            Libgopeed.subscribeTaskEvents(0L, null)
+                        } else {
+                            Libgopeed.subscribeTaskEvents(
+                                mask,
+                                object : TaskEventListener {
+                                    override fun onTaskEvent(payload: String?) {
+                                        runOnUiThread {
+                                            libgopeedChannel.invokeMethod("taskEvent", payload ?: "")
+                                        }
+                                    }
+                                },
+                            )
+                        }
+                        result.success(null)
+                    } catch (error: Exception) {
+                        result.error("ERROR", error.message, null)
+                    }
+                }
+                else -> result.notImplemented()
+            }
+        }
 
         // Official Android PiP: Activity.enterPictureInPictureMode +
         // PictureInPictureParams (API 26+), with setAutoEnterEnabled on

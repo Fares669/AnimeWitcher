@@ -32,12 +32,16 @@
 -dontwarn com.appcheap.flutter_js_ng.**
 
 # ─────────────────────────────────────────────────────────────────────────
-# background_downloader uses sqflite + WorkManager — keep both.
+# libgopeed (gomobile) — preserve Go/JNI bridge classes.
 # ─────────────────────────────────────────────────────────────────────────
--keep class com.bbflight.background_downloader.** { *; }
+-keep class com.gopeed.** { *; }
+-keep class go.** { *; }
+-dontwarn go.**
+
+# ─────────────────────────────────────────────────────────────────────────
+# sqflite — retained for plugins that still use it (e.g. sqflite_tizen).
+# ─────────────────────────────────────────────────────────────────────────
 -keep class com.tekartik.sqflite.** { *; }
--keep class androidx.work.** { *; }
--dontwarn androidx.work.**
 
 # ─────────────────────────────────────────────────────────────────────────
 # Hive — reflection on TypeAdapter subclasses (only matters if we register
