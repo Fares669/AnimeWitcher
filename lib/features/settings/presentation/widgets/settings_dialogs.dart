@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../shared/widgets/custom_widgets.dart';
 import '../../../../shared/widgets/glass_dialog.dart';
 import '../../../../core/account/account_providers.dart';
+import '../../../../core/platform/platform_capabilities.dart';
 import '../../../../core/storage/secure_token_storage.dart';
 import '../../../../core/services/external_player_service.dart';
 import '../../../../core/navigation/taskbar_destination.dart';
@@ -1172,9 +1173,10 @@ void showPlayerControlsDialog(BuildContext context, WidgetRef ref) {
   final includePip = defaultTargetPlatform == TargetPlatform.android;
 
   final isDesktop =
-      defaultTargetPlatform == TargetPlatform.windows ||
-      defaultTargetPlatform == TargetPlatform.macOS ||
-      defaultTargetPlatform == TargetPlatform.linux;
+      !PlatformCapabilities.current.isTizen &&
+      (defaultTargetPlatform == TargetPlatform.windows ||
+          defaultTargetPlatform == TargetPlatform.macOS ||
+          defaultTargetPlatform == TargetPlatform.linux);
   final isTouch =
       defaultTargetPlatform == TargetPlatform.android ||
       defaultTargetPlatform == TargetPlatform.iOS;

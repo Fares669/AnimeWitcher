@@ -9,6 +9,7 @@ import '../../account/animewitcher_comment_models.dart'
     show animeWitcherNativeProviderId;
 import '../../extensions/base_provider.dart';
 import '../../extensions/extension_manager.dart';
+import '../../platform/platform_capabilities.dart';
 import '../../providers/locale_provider.dart';
 import '../../storage/settings_repository.dart';
 import '../../storage/storage_service.dart';
@@ -20,6 +21,7 @@ import 'download_manager_v2.dart';
 import 'download_integrity_verifier_v2.dart';
 import 'download_source_resolver_v2.dart';
 import 'download_v2_diagnostics.dart';
+import 'download_v2_models.dart';
 import 'logical_download_store_v2.dart';
 import 'manga_chapter_transport_v2.dart';
 
@@ -50,9 +52,12 @@ final packageBackgroundDownloaderGatewayV2Provider =
     });
 
 final backgroundDownloaderGatewayV2Provider =
-    Provider<BackgroundDownloaderGateway>(
-      (ref) => ref.watch(packageBackgroundDownloaderGatewayV2Provider),
-    );
+    Provider<BackgroundDownloaderGateway>((ref) {
+      if (!PlatformCapabilities.current.supportsBackgroundDownloads) {
+        return const NoopBackgroundDownloaderGateway();
+      }
+      return ref.watch(packageBackgroundDownloaderGatewayV2Provider);
+    });
 
 /// Production source renewal adapter.
 final downloadSourceResolverV2Provider = Provider<DownloadSourceResolverV2>((
@@ -89,27 +94,33 @@ final downloadManagerV2Provider = Provider<DownloadManagerV2>((ref) {
   late final DownloadManagerV2 manager;
   final diagnostics = ref.read(downloadDiagnosticsV2Provider);
   final extensions = ref.read(extensionManagerProvider.notifier);
-  final pauseReadiness = Platform.isIOS
+  final supportsBackgroundDownloads =
+      PlatformCapabilities.current.supportsBackgroundDownloads;
+  final pauseReadiness = supportsBackgroundDownloads && Platform.isIOS
       ? NativeParallelPauseReadinessV2()
       : null;
-  final packageGateway = ref.read(packageBackgroundDownloaderGatewayV2Provider);
-  final continuedProcessing = IosDownloadContinuedProcessingObserverV2(
-    pauseReadiness: pauseReadiness,
-    onNativeChunkUpdate: packageGateway.observeNativeChunkUpdateV2,
-    diagnostics: diagnostics,
-    reconcileNativeBackgroundTransfers:
-        packageGateway.reconcileNativeBackgroundTransfersV2,
-    nativeBackgroundPlans: packageGateway.nativeBackgroundPlansV2,
-    releaseNativeBackgroundOffers:
-        packageGateway.releaseNativeBackgroundOffersV2,
-    onNativeNetworkSpeed:
-        ({required String taskId, required double bytesPerSecond}) {
-          manager.observeNativeNetworkSpeed(
-            taskId: taskId,
-            bytesPerSecond: bytesPerSecond,
-          );
-        },
-  );
+  final packageGateway = supportsBackgroundDownloads
+      ? ref.read(packageBackgroundDownloaderGatewayV2Provider)
+      : null;
+  final continuedProcessing = packageGateway == null
+      ? null
+      : IosDownloadContinuedProcessingObserverV2(
+          pauseReadiness: pauseReadiness,
+          onNativeChunkUpdate: packageGateway.observeNativeChunkUpdateV2,
+          diagnostics: diagnostics,
+          reconcileNativeBackgroundTransfers:
+              packageGateway.reconcileNativeBackgroundTransfersV2,
+          nativeBackgroundPlans: packageGateway.nativeBackgroundPlansV2,
+          releaseNativeBackgroundOffers:
+              packageGateway.releaseNativeBackgroundOffersV2,
+          onNativeNetworkSpeed:
+              ({required String taskId, required double bytesPerSecond}) {
+                manager.observeNativeNetworkSpeed(
+                  taskId: taskId,
+                  bytesPerSecond: bytesPerSecond,
+                );
+              },
+        );
   final artwork = DownloadArtworkObserverV2(
     sourceFor: (record) async {
       final storage = ref.read(storageServiceProvider);
@@ -142,7 +153,7 @@ final downloadManagerV2Provider = Provider<DownloadManagerV2>((ref) {
     integrityVerifier: ref.read(downloadIntegrityVerifierV2Provider),
     diagnostics: ref.read(downloadDiagnosticsV2Provider),
     presentationObservers: <DownloadPresentationObserverV2>[
-      continuedProcessing,
+      ?continuedProcessing,
       artwork,
     ],
     parallelPauseReadiness: pauseReadiness,
@@ -162,7 +173,7 @@ final downloadManagerV2Provider = Provider<DownloadManagerV2>((ref) {
   // iOS suspends Dart shortly after backgrounding, and queue advancement is
   // Dart-only: run a final admission pass (within the configured
   // concurrency cap) while the process is still alive to do it.
-  final lifecycleListener = Platform.isIOS
+  final lifecycleListener = packageGateway != null && Platform.isIOS
       ? AppLifecycleListener(
           onStateChange: (state) {
             if (state == AppLifecycleState.hidden ||
@@ -256,4 +267,59 @@ final class _ProviderDownloadSourceResolverV2
       headers: Map<String, String>.from(refreshed.headers),
     );
   }
+}
+
+/// No-op transport gateway used on platforms where background downloads are
+/// unavailable (such as Samsung Tizen and Web) so `background_downloader`
+/// platform channels and `DesktopDownloader` are never instantiated.
+final class NoopBackgroundDownloaderGateway
+    implements BackgroundDownloaderGateway {
+  const NoopBackgroundDownloaderGateway();
+
+  @override
+  Future<void> initialize() async {}
+
+  @override
+  Future<DownloadTransportHandle> start(DownloadTaskSpecV2 spec) async =>
+      _NoopDownloadTransportHandle(spec.taskId);
+
+  @override
+  Future<DownloadTransportHandle?> attach(String taskId) async => null;
+
+  @override
+  Future<List<DownloadTransportHandle>> rehydrate() async =>
+      const <DownloadTransportHandle>[];
+
+  @override
+  Future<void> removeTracking(String taskId) async {}
+}
+
+final class _NoopDownloadTransportHandle implements DownloadTransportHandle {
+  const _NoopDownloadTransportHandle(this.taskId);
+
+  @override
+  final String taskId;
+
+  @override
+  DownloadTransportSnapshot get current => DownloadTransportSnapshot(
+    taskId: taskId,
+    status: DownloadTransportStatus.canceled,
+    progress: 0,
+    activeConnections: 0,
+    failureCategory: DownloadFailureCategory.unknown,
+    failureMessage: 'Background downloads are not supported on this platform.',
+  );
+
+  @override
+  Stream<DownloadTransportSnapshot> get snapshots =>
+      const Stream<DownloadTransportSnapshot>.empty();
+
+  @override
+  Future<bool> pause() async => false;
+
+  @override
+  Future<bool> resume() async => false;
+
+  @override
+  Future<bool> cancel() async => true;
 }

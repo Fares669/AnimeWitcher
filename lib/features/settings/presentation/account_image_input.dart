@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:file_picker/file_picker.dart';
 
 import '../../../core/account/animewitcher_account_models.dart';
+import '../../../core/platform/platform_capabilities.dart';
 
 const _maxBytes = 20 * 1024 * 1024;
 const _tooLarge = AnimeWitcherAccountException(
@@ -39,6 +40,12 @@ Future<Uint8List> readAnimeWitcherAccountImage(
   PlatformFile selection, {
   AccountImageReadCancellation? cancellation,
 }) async {
+  if (!PlatformCapabilities.current.supportsFilePicker) {
+    throw const AnimeWitcherAccountException(
+      'file-picker-unsupported',
+      'File picking is not supported on this platform.',
+    );
+  }
   cancellation?._check();
   // Native pickers normally already know the size; reject before reading
   // an oversized file. Keep the actual byte check for unreliable metadata.

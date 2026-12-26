@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:open_file/open_file.dart';
+import '../platform/platform_capabilities.dart';
 import '../utils/app_utils.dart';
 
 /// Represents an external video player that can be launched from AnimeWitcher.
@@ -173,6 +174,9 @@ class ExternalPlayerService {
 
   /// Returns players available on the current platform.
   List<ExternalPlayer> getPlayersForPlatform() {
+    if (!PlatformCapabilities.current.supportsExternalPlayers) {
+      return const [];
+    }
     final platform = defaultTargetPlatform;
     return allPlayers
         .where((p) => p.supportedPlatforms.contains(platform))
@@ -181,6 +185,9 @@ class ExternalPlayerService {
 
   /// Finds a player by its ID.
   ExternalPlayer? getPlayerById(String id) {
+    if (!PlatformCapabilities.current.supportsExternalPlayers) {
+      return null;
+    }
     try {
       return allPlayers.firstWhere((p) => p.id == id);
     } catch (_) {
@@ -200,6 +207,9 @@ class ExternalPlayerService {
     required String playerId,
     String? title,
   }) async {
+    if (!PlatformCapabilities.current.supportsExternalPlayers) {
+      return false;
+    }
     final player = getPlayerById(playerId);
     if (player == null) return false;
 

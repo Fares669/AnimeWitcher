@@ -4,6 +4,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import 'package:animewitcher/core/platform/platform_capabilities.dart';
 import 'package:animewitcher/core/utils/localized_text.dart';
 
 import '../../../../shared/widgets/glass_dialog.dart';
@@ -207,7 +208,11 @@ class _Anime4kDialogState extends ConsumerState<Anime4kDialog> {
   }
 
   Future<void> _chooseFolder() async {
-    if (!_inFront || _installing) return;
+    if (!PlatformCapabilities.current.supportsFilePicker ||
+        !_inFront ||
+        _installing) {
+      return;
+    }
     setState(() => _picking = true);
     String? chosen;
     try {
@@ -378,23 +383,24 @@ class _Anime4kDialogState extends ConsumerState<Anime4kDialog> {
                               ),
                       ),
                     ),
-                    OutlinedButton.icon(
-                      onPressed: _installing ? null : _chooseFolder,
-                      icon: const Icon(Icons.folder_open_rounded, size: 18),
-                      label: Text(
-                        hasFolder
-                            ? appText(
-                                context,
-                                english: 'Change folder',
-                                arabic: 'تغيير المجلد',
-                              )
-                            : appText(
-                                context,
-                                english: 'I already have them',
-                                arabic: 'لديّ الملفات',
-                              ),
+                    if (PlatformCapabilities.current.supportsFilePicker)
+                      OutlinedButton.icon(
+                        onPressed: _installing ? null : _chooseFolder,
+                        icon: const Icon(Icons.folder_open_rounded, size: 18),
+                        label: Text(
+                          hasFolder
+                              ? appText(
+                                  context,
+                                  english: 'Change folder',
+                                  arabic: 'تغيير المجلد',
+                                )
+                              : appText(
+                                  context,
+                                  english: 'I already have them',
+                                  arabic: 'لديّ الملفات',
+                                ),
+                        ),
                       ),
-                    ),
                   ],
                 ),
               if (_downloadError != null) ...[

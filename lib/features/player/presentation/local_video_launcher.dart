@@ -8,6 +8,7 @@ import 'package:go_router/go_router.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
+import '../../../core/platform/platform_capabilities.dart';
 import '../../../core/router/app_router.dart';
 import '../../../core/services/notification_service.dart';
 import '../../../core/utils/localized_text.dart';
@@ -17,6 +18,9 @@ typedef PickLocalVideo = Future<Uri?> Function();
 
 final localVideoPickerProvider = Provider<PickLocalVideo>((ref) {
   return () async {
+    if (!PlatformCapabilities.current.supportsFilePicker) {
+      return null;
+    }
     // 'video' opens Photos on iOS; custom types open the Files picker. Do
     // not ask for media bytes, a Dart-side copy, or video transcoding.
     final selected = await FilePicker.pickFile(
@@ -49,6 +53,7 @@ final localVideoLauncherProvider = Provider<LocalVideoLauncher>(
 
 bool get supportsLocalVideoPlayback =>
     !kIsWeb &&
+    PlatformCapabilities.current.supportsFilePicker &&
     (Platform.isAndroid ||
         Platform.isIOS ||
         Platform.isLinux ||

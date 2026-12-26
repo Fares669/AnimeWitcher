@@ -12,6 +12,7 @@ import '../subtitle_typography.dart';
 import 'hotstar_player_style.dart';
 import 'player_ltr.dart';
 
+import 'package:animewitcher/core/platform/platform_capabilities.dart';
 import 'package:animewitcher/core/utils/localized_text.dart';
 // Unified settings card container that highlights border when any of its children are focused
 class DpadSettingCard extends StatelessWidget {
@@ -489,6 +490,7 @@ class _SubtitleAppearanceDialogState
   }
 
   Future<void> _pickCustomFont() async {
+    if (!PlatformCapabilities.current.supportsFilePicker) return;
     try {
       final result = await FilePicker.pickFile(
         type: FileType.custom,
@@ -1097,22 +1099,23 @@ class _SubtitleAppearanceDialogState
                     },
                   );
                 }),
-                ListTile(
-                  title: Text(
-                    appText(
-                      context,
-                      english: 'Custom Font File...',
-                      arabic: 'ملف خط مخصص...',
+                if (PlatformCapabilities.current.supportsFilePicker)
+                  ListTile(
+                    title: Text(
+                      appText(
+                        context,
+                        english: 'Custom Font File...',
+                        arabic: 'ملف خط مخصص...',
+                      ),
+                      style: TextStyle(color: HotstarPlayerStyle.primaryText),
                     ),
-                    style: TextStyle(color: HotstarPlayerStyle.primaryText),
+                    selected: _localSettings.subTypefaceFilePath != null,
+                    selectedColor: Theme.of(context).colorScheme.primary,
+                    onTap: () async {
+                      Navigator.of(context).pop();
+                      await _pickCustomFont();
+                    },
                   ),
-                  selected: _localSettings.subTypefaceFilePath != null,
-                  selectedColor: Theme.of(context).colorScheme.primary,
-                  onTap: () async {
-                    Navigator.of(context).pop();
-                    await _pickCustomFont();
-                  },
-                ),
               ],
             ),
           ),

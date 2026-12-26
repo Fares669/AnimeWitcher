@@ -9,6 +9,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/account/account_providers.dart';
 import '../../../core/account/animewitcher_account_models.dart';
+import '../../../core/platform/platform_capabilities.dart';
 import '../../../core/utils/account_profile_avatar.dart';
 import '../../../core/utils/account_profile_cover.dart';
 import '../../../core/utils/layout_constants.dart';
@@ -394,24 +395,26 @@ class _AnimeWitcherProfileEditScreenState
                       ),
                     ),
                   ),
-                  PositionedDirectional(
-                    end: 10,
-                    bottom: 10,
-                    child: FilledButton.tonalIcon(
-                      onPressed: busy
-                          ? null
-                          : () =>
-                                _pickImage(AnimeWitcherProfileImageKind.cover),
-                      icon: const Icon(Icons.photo_camera_back_rounded),
-                      label: Text(
-                        appText(
-                          context,
-                          english: 'Change cover',
-                          arabic: 'تغيير الغلاف',
+                  if (PlatformCapabilities.current.supportsFilePicker)
+                    PositionedDirectional(
+                      end: 10,
+                      bottom: 10,
+                      child: FilledButton.tonalIcon(
+                        onPressed: busy
+                            ? null
+                            : () => _pickImage(
+                                AnimeWitcherProfileImageKind.cover,
+                              ),
+                        icon: const Icon(Icons.photo_camera_back_rounded),
+                        label: Text(
+                          appText(
+                            context,
+                            english: 'Change cover',
+                            arabic: 'تغيير الغلاف',
+                          ),
                         ),
                       ),
                     ),
-                  ),
                 ],
               ),
             ),
@@ -435,21 +438,23 @@ class _AnimeWitcherProfileEditScreenState
                     color: colors.onPrimaryContainer,
                   ),
                 ),
-                PositionedDirectional(
-                  end: -4,
-                  bottom: 2,
-                  child: IconButton.filled(
-                    tooltip: appText(
-                      context,
-                      english: 'Change account picture',
-                      arabic: 'تغيير صورة الحساب',
+                if (PlatformCapabilities.current.supportsFilePicker)
+                  PositionedDirectional(
+                    end: -4,
+                    bottom: 2,
+                    child: IconButton.filled(
+                      tooltip: appText(
+                        context,
+                        english: 'Change account picture',
+                        arabic: 'تغيير صورة الحساب',
+                      ),
+                      onPressed: busy
+                          ? null
+                          : () =>
+                                _pickImage(AnimeWitcherProfileImageKind.avatar),
+                      icon: const Icon(Icons.photo_camera_rounded),
                     ),
-                    onPressed: busy
-                        ? null
-                        : () => _pickImage(AnimeWitcherProfileImageKind.avatar),
-                    icon: const Icon(Icons.photo_camera_rounded),
                   ),
-                ),
               ],
             ),
           ),
@@ -550,6 +555,7 @@ class _AnimeWitcherProfileEditScreenState
   }
 
   Future<void> _pickImage(AnimeWitcherProfileImageKind kind) async {
+    if (!PlatformCapabilities.current.supportsFilePicker) return;
     // The disabled controls become visible on the next frame. Before then,
     // a second callback must not open another system picker.
     if (_preparingImage || _saving || _askingToDiscard || !_foreground) return;

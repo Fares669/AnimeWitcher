@@ -11,6 +11,7 @@ import 'package:webview_flutter_android/webview_flutter_android.dart';
 import 'package:webview_flutter_wkwebview/webview_flutter_wkwebview.dart';
 
 import '../../../features/settings/presentation/widgets/anime3rb_auth_webview_screen.dart';
+import '../../platform/platform_capabilities.dart';
 import '../../router/app_router.dart';
 import '../../services/app_diagnostics.dart';
 import '../../utils/anime3rb_verification_copy.dart';
@@ -73,7 +74,7 @@ class _ParkedWebViewSession {
 /// whenever Dart's `HttpClient` (Dio) is rejected due to TLS/JA4 binding.
 class Anime3rbWebViewSolver {
   Anime3rbWebViewSolver._() {
-    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.iOS) {
+    if (_useNativeIosBridge) {
       _nativeIosChannel.setMethodCallHandler(_handleNativeChannelCall);
     }
   }
@@ -85,10 +86,14 @@ class Anime3rbWebViewSolver {
   );
 
   static bool get _useNativeIosBridge =>
-      !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
+      !kIsWeb &&
+      PlatformCapabilities.current.supportsWebView &&
+      defaultTargetPlatform == TargetPlatform.iOS;
 
   static bool get isSupported =>
-      !kIsWeb && Anime3rbAuthWebViewScreen.isSupported;
+      !kIsWeb &&
+      PlatformCapabilities.current.supportsWebView &&
+      Anime3rbAuthWebViewScreen.isSupported;
 
   Future<void> _handleNativeChannelCall(MethodCall call) async {
     if (call.method != 'diagnostic') return;
@@ -147,6 +152,7 @@ class Anime3rbWebViewSolver {
   static Future<String?> configurePlatformWebView(
     WebViewController controller,
   ) async {
+    if (!isSupported) return null;
     try {
       final platformController = controller.platform;
       final platformCookieManager = WebViewCookieManager().platform;
@@ -225,7 +231,7 @@ class Anime3rbWebViewSolver {
     Object? body,
     bool followRedirects = true,
   }) async {
-    if (!followRedirects || (body != null && body is! String)) {
+    if (!isSupported || !followRedirects || (body != null && body is! String)) {
       return null;
     }
 

@@ -7,6 +7,7 @@ import 'package:permission_handler/permission_handler.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../data/models/github_release.dart';
+import '../platform/platform_capabilities.dart';
 import '../services/update_service.dart';
 
 part 'update_provider.g.dart';
@@ -58,6 +59,10 @@ class UpdateController extends _$UpdateController {
   }
 
   Future<void> checkForUpdates() async {
+    if (PlatformCapabilities.current.isTizen) {
+      state = UpdateInitial();
+      return;
+    }
     if (kDebugMode) debugPrint('[UpdateController] Starting update check...');
     state = UpdateChecking();
     try {
@@ -82,6 +87,10 @@ class UpdateController extends _$UpdateController {
   }
 
   Future<void> downloadAndInstall(GithubRelease release) async {
+    if (PlatformCapabilities.current.isTizen) {
+      state = UpdateInitial();
+      return;
+    }
     // For iOS, just open the release URL
     // For iOS and Desktop platforms, use browser-managed downloads
     if (Platform.isIOS ||
