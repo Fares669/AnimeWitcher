@@ -37,13 +37,55 @@ struct GopeedTaskEvent {
     let type: GopeedTaskEventType
     let taskID: String
     let name: String
+    let displayName: String?
+    let groupID: String?
+    let groupName: String?
+    let groupTotal: Int?
     let error: String?
+
+    var displayTitle: String {
+        if let displayName, !displayName.isEmpty {
+            return displayName
+        }
+        let cleaned = Self.stripDownloadHashSuffix(name)
+        return cleaned.isEmpty ? "Download" : cleaned
+    }
+
+    var effectiveGroupTitle: String {
+        if let groupName, !groupName.isEmpty {
+            return groupName
+        }
+        return "Chapter"
+    }
 
     private struct Payload: Decodable {
         let type: String
         let taskId: String
         let name: String?
+        let displayName: String?
+        let groupId: String?
+        let groupName: String?
+        let groupTotal: Int?
         let error: String?
+    }
+
+    private static let hashSuffixRegex = try? NSRegularExpression(
+        pattern: "-[0-9a-fA-F]{12}(\\.[^./\\\\]+)?$"
+    )
+
+    static func stripDownloadHashSuffix(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let regex = hashSuffixRegex else {
+            return trimmed
+        }
+        let range = NSRange(trimmed.startIndex..<trimmed.endIndex, in: trimmed)
+        let stripped = regex.stringByReplacingMatches(
+            in: trimmed,
+            options: [],
+            range: range,
+            withTemplate: "$1"
+        )
+        return stripped.isEmpty ? trimmed : stripped
     }
 
     static func decode(
@@ -60,6 +102,11 @@ struct GopeedTaskEvent {
             return nil
         }
 
+        let trimmedDisplay = decoded.displayName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedGroupID = decoded.groupId?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedGroupName = decoded.groupName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let validGroupTotal = (decoded.groupTotal ?? 0) > 0 ? decoded.groupTotal : nil
+
         return GopeedTaskEvent(
             type:
                 GopeedTaskEventType(
@@ -67,6 +114,10 @@ struct GopeedTaskEvent {
                 ),
             taskID: decoded.taskId,
             name: decoded.name ?? "Download",
+            displayName: (trimmedDisplay?.isEmpty == false) ? trimmedDisplay : nil,
+            groupID: (trimmedGroupID?.isEmpty == false) ? trimmedGroupID : nil,
+            groupName: (trimmedGroupName?.isEmpty == false) ? trimmedGroupName : nil,
+            groupTotal: validGroupTotal,
             error: decoded.error
         )
     }

@@ -272,10 +272,14 @@ const AllTaskEventMask = TaskEventDone |
 	TaskEventDelete
 
 type TaskEvent struct {
-	Type   string `json:"type"`
-	TaskID string `json:"taskId"`
-	Name   string `json:"name,omitempty"`
-	Error  string `json:"error,omitempty"`
+	Type        string `json:"type"`
+	TaskID      string `json:"taskId"`
+	Name        string `json:"name,omitempty"`
+	DisplayName string `json:"displayName,omitempty"`
+	GroupID     string `json:"groupId,omitempty"`
+	GroupName   string `json:"groupName,omitempty"`
+	GroupTotal  int    `json:"groupTotal,omitempty"`
+	Error       string `json:"error,omitempty"`
 }
 
 type TaskEventListener func(payload string)

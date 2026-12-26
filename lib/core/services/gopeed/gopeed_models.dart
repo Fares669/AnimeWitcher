@@ -4,6 +4,29 @@ import 'dart:async';
 /// AnimeWitcher V2 task identity (`aw_v2_...`) across process restarts.
 const String kGopeedAwTaskIdLabel = 'aw_task_id';
 
+/// Optional label storing a clean human-facing download title without the
+/// internal `-<12hex>` filename collision suffix.
+const String kGopeedAwDisplayNameLabel = 'aw_display_name';
+
+/// Optional labels grouping manga chapter page tasks under one single
+/// iOS 26+ `BGContinuedProcessingTask` Live Activity card.
+const String kGopeedAwGroupIdLabel = 'aw_group_id';
+const String kGopeedAwGroupNameLabel = 'aw_group_name';
+const String kGopeedAwGroupTotalLabel = 'aw_group_total';
+
+final RegExp _logicalHashSuffixPattern = RegExp(
+  r'-[0-9a-fA-F]{12}(?=\.[^./\\]+$|$)',
+);
+
+/// Removes the internal 12-hex collision marker inserted by
+/// `_filenameForLogicalDownloadV2` while leaving normal names untouched.
+String stripLogicalDownloadHashSuffix(String name) {
+  final trimmed = name.trim();
+  if (trimmed.isEmpty) return trimmed;
+  final stripped = trimmed.replaceFirst(_logicalHashSuffixPattern, '');
+  return stripped.isEmpty ? trimmed : stripped;
+}
+
 /// Response codes returned in Gopeed's `{code, msg, data}` JSON envelope.
 abstract final class GopeedRespCode {
   static const int ok = 0;
@@ -109,12 +132,20 @@ final class GopeedTaskEvent {
     required this.type,
     required this.taskId,
     this.name = '',
+    this.displayName,
+    this.groupId,
+    this.groupName,
+    this.groupTotal,
     this.error,
   });
 
   final GopeedTaskEventType type;
   final String taskId;
   final String name;
+  final String? displayName;
+  final String? groupId;
+  final String? groupName;
+  final int? groupTotal;
   final String? error;
 
   static GopeedTaskEvent? tryFromJson(Map<String, dynamic> json) {
@@ -122,10 +153,24 @@ final class GopeedTaskEvent {
     final taskId = json['taskId'] as String?;
     if (type == null || taskId == null || taskId.isEmpty) return null;
     final rawError = json['error'] as String?;
+    final rawDisplayName = json['displayName'] as String?;
+    final rawGroupId = json['groupId'] as String?;
+    final rawGroupName = json['groupName'] as String?;
+    final rawGroupTotal = json['groupTotal'];
     return GopeedTaskEvent(
       type: type,
       taskId: taskId,
       name: json['name'] as String? ?? '',
+      displayName: (rawDisplayName == null || rawDisplayName.isEmpty)
+          ? null
+          : rawDisplayName,
+      groupId: (rawGroupId == null || rawGroupId.isEmpty) ? null : rawGroupId,
+      groupName: (rawGroupName == null || rawGroupName.isEmpty)
+          ? null
+          : rawGroupName,
+      groupTotal: rawGroupTotal is num && rawGroupTotal.toInt() > 0
+          ? rawGroupTotal.toInt()
+          : null,
       error: (rawError == null || rawError.isEmpty) ? null : rawError,
     );
   }

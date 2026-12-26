@@ -522,6 +522,12 @@ void main() {
       pagePayload['req']['labels'][kGopeedAwTaskIdLabel],
       'aw_v2_manga_00000000000000000000000000000001_g1_p0001',
     );
+    expect(
+      pagePayload['req']['labels'][kGopeedAwGroupIdLabel],
+      'aw_v2_manga_00000000000000000000000000000001_g1',
+    );
+    expect(pagePayload['req']['labels'][kGopeedAwGroupNameLabel], 'ch1');
+    expect(pagePayload['req']['labels'][kGopeedAwGroupTotalLabel], '1');
     await (chapterHandle as MangaChapterTransportHandleV2).dispose();
 
     // Fresh gateway attaches existing manga child tasks.
@@ -542,6 +548,92 @@ void main() {
     expect(recovered, isNotNull);
     expect(recovered!.recoveryOnly, isTrue);
     expect(recovered.current.totalPages, 1);
+  });
+
+  test('episode displayName strips 12-hex collision suffix while keeping disk filename unique', () async {
+    final dest = p.join(
+      tempDir.path,
+      'Shuiro no Kamen 012 1080p-658bb3abcdef.mp4',
+    );
+    await gateway.start(
+      DownloadTaskSpecV2(
+        taskId: 'aw_v2_dl_658bb3abcdef00000000000000000001_g1',
+        url: 'https://cdn.example/ep12.mp4',
+        destinationPath: dest,
+        headers: const <String, String>{},
+        allowPause: true,
+        retries: 1,
+        parallelChunks: 4,
+      ),
+    );
+    final created = transport.createPayloads.single;
+    expect(
+      created['opts']['name'],
+      'Shuiro no Kamen 012 1080p-658bb3abcdef.mp4',
+    );
+    expect(
+      created['req']['labels'][kGopeedAwDisplayNameLabel],
+      'Shuiro no Kamen 012 1080p.mp4',
+    );
+    expect(
+      stripLogicalDownloadHashSuffix('Episode 2026-1080.mp4'),
+      'Episode 2026-1080.mp4',
+    );
+    expect(
+      stripLogicalDownloadHashSuffix('Shuiro no Kamen 012 1080p-658bb3abcdef'),
+      'Shuiro no Kamen 012 1080p',
+    );
+  });
+
+  test('iOS manga chapter respects maxConcurrentPages and sends group labels', () async {
+    final iosGateway = GopeedDownloadGateway(
+      client: client,
+      storageDirProvider: () async => p.join(tempDir.path, 'store'),
+      autoStartEngine: false,
+      capabilities: const PlatformCapabilities.forEnvironment(
+        isWeb: false,
+        operatingSystem: 'ios',
+      ),
+    );
+    addTearDown(iosGateway.dispose);
+    final chapterDir = p.join(tempDir.path, 'manga', 'My Manga', 'Chapter 12');
+    await Directory(chapterDir).create(recursive: true);
+
+    final pages = List<MangaPage>.generate(
+      5,
+      (i) => MangaPage(
+        index: i,
+        imageUrl: 'https://img.example/0${i + 1}.jpg',
+        headers: const <String, String>{},
+      ),
+    );
+    final handle = await iosGateway.startMangaChapter(
+      MangaChapterTransportSpecV2(
+        taskId: 'aw_v2_manga_00000000000000000000000000000002_g1',
+        mangaId: 'm2',
+        chapterId: 'ch12',
+        destinationDirectory: chapterDir,
+        pages: pages,
+        retries: 1,
+        maxConcurrentPages: 2,
+      ),
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+
+    // Must NOT dump all 5 pages into Gopeed at once on iOS.
+    expect(transport.createPayloads, hasLength(2));
+    for (final payload in transport.createPayloads) {
+      expect(
+        payload['req']['labels'][kGopeedAwGroupIdLabel],
+        'aw_v2_manga_00000000000000000000000000000002_g1',
+      );
+      expect(
+        payload['req']['labels'][kGopeedAwGroupNameLabel],
+        'My Manga • Chapter 12',
+      );
+      expect(payload['req']['labels'][kGopeedAwGroupTotalLabel], '5');
+    }
+    await (handle as MangaChapterTransportHandleV2).dispose();
   });
 
   test('Tizen and Web never throw on any gateway method', () async {

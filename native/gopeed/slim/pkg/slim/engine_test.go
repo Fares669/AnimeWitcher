@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GopeedLab/gopeed/internal/fetcher"
 	"github.com/GopeedLab/gopeed/pkg/base"
 	fhttp "github.com/GopeedLab/gopeed/pkg/protocol/http"
 )
@@ -215,5 +216,55 @@ func TestHLSVodDownload(t *testing.T) {
 	}
 	if !bytes.Equal(got, want.Bytes()) {
 		t.Fatalf("HLS merged output mismatch: len=%d want=%d", len(got), want.Len())
+	}
+}
+
+func TestEventMetadataStripsHashAndDerivesMangaGroup(t *testing.T) {
+	if got := stripDownloadHashSuffix("Shuiro no Kamen 012 1080p-658bb3abcdef.mp4"); got != "Shuiro no Kamen 012 1080p.mp4" {
+		t.Fatalf("unexpected stripped name: %q", got)
+	}
+	if got := stripDownloadHashSuffix("Episode 2026-1080.mp4"); got != "Episode 2026-1080.mp4" {
+		t.Fatalf("unexpectedly modified normal name: %q", got)
+	}
+
+	legacy := &Task{
+		ID: "gp_legacy",
+		Meta: &fetcher.FetcherMeta{
+			Req: &base.Request{
+				Labels: map[string]string{
+					"aw_task_id": "aw_v2_manga_abcdef0123456789abcdef0123456789_g1_p0004",
+				},
+			},
+			Opts: &base.Options{Name: "0004.jpg"},
+		},
+	}
+	ev := TaskEvent{Type: "task.start", TaskID: legacy.ID}
+	populateEventMetadata(&ev, legacy)
+	if ev.GroupID != "aw_v2_manga_abcdef0123456789abcdef0123456789_g1" {
+		t.Fatalf("expected derived GroupID, got %q", ev.GroupID)
+	}
+	if ev.DisplayName != "0004.jpg" {
+		t.Fatalf("expected DisplayName 0004.jpg, got %q", ev.DisplayName)
+	}
+
+	labeled := &Task{
+		ID: "gp_ep",
+		Meta: &fetcher.FetcherMeta{
+			Req: &base.Request{
+				Labels: map[string]string{
+					"aw_task_id":      "aw_v2_dl_658bb3abcdef00000000000000000001_g1",
+					"aw_display_name": "Shuiro no Kamen 012 1080p.mp4",
+				},
+			},
+			Opts: &base.Options{Name: "Shuiro no Kamen 012 1080p-658bb3abcdef.mp4"},
+		},
+	}
+	ev2 := TaskEvent{Type: "task.start", TaskID: labeled.ID}
+	populateEventMetadata(&ev2, labeled)
+	if ev2.DisplayName != "Shuiro no Kamen 012 1080p.mp4" {
+		t.Fatalf("expected clean DisplayName, got %q", ev2.DisplayName)
+	}
+	if ev2.GroupID != "" {
+		t.Fatalf("expected empty GroupID for episode, got %q", ev2.GroupID)
 	}
 }

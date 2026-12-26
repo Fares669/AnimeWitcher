@@ -9,8 +9,11 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -1046,6 +1049,60 @@ func (e *Engine) SubscribeTaskEvents(mask TaskEventMask, listener TaskEventListe
 	e.eventListener = listener
 }
 
+var (
+	logicalHashSuffixPattern = regexp.MustCompile(`-[0-9a-fA-F]{12}(\.[^./\\]+)?$`)
+	mangaPageTaskIDPattern   = regexp.MustCompile(`^(aw_v2_manga_.+)_p\d+$`)
+)
+
+func stripDownloadHashSuffix(name string) string {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" {
+		return ""
+	}
+	stripped := logicalHashSuffixPattern.ReplaceAllString(trimmed, "$1")
+	if stripped == "" {
+		return trimmed
+	}
+	return stripped
+}
+
+func populateEventMetadata(ev *TaskEvent, task *Task) {
+	task.statusMu.Lock()
+	rawName := task.Name()
+	var labels map[string]string
+	if task.Meta != nil && task.Meta.Req != nil && len(task.Meta.Req.Labels) > 0 {
+		labels = make(map[string]string, len(task.Meta.Req.Labels))
+		for k, v := range task.Meta.Req.Labels {
+			labels[k] = v
+		}
+	}
+	task.statusMu.Unlock()
+
+	ev.Name = rawName
+	if dn := strings.TrimSpace(labels["aw_display_name"]); dn != "" {
+		ev.DisplayName = dn
+	} else if cleaned := stripDownloadHashSuffix(rawName); cleaned != "" {
+		ev.DisplayName = cleaned
+	}
+
+	if gid := strings.TrimSpace(labels["aw_group_id"]); gid != "" {
+		ev.GroupID = gid
+	} else if awID := strings.TrimSpace(labels["aw_task_id"]); awID != "" {
+		if m := mangaPageTaskIDPattern.FindStringSubmatch(awID); len(m) == 2 {
+			ev.GroupID = m[1]
+		}
+	}
+
+	if gname := strings.TrimSpace(labels["aw_group_name"]); gname != "" {
+		ev.GroupName = gname
+	}
+	if rawTotal := strings.TrimSpace(labels["aw_group_total"]); rawTotal != "" {
+		if total, convErr := strconv.Atoi(rawTotal); convErr == nil && total > 0 {
+			ev.GroupTotal = total
+		}
+	}
+}
+
 func (e *Engine) emitEvent(mask TaskEventMask, task *Task, err error) {
 	if task == nil {
 		return
@@ -1079,8 +1136,8 @@ func (e *Engine) emitEvent(mask TaskEventMask, task *Task, err error) {
 	ev := TaskEvent{
 		Type:   "task." + key,
 		TaskID: task.ID,
-		Name:   task.Name(),
 	}
+	populateEventMetadata(&ev, task)
 	if err != nil {
 		ev.Error = err.Error()
 	}

@@ -73,13 +73,6 @@ final class GopeedDownloadGateway
     return caps.supportsBackgroundDownloads;
   }
 
-  bool get _isIOS {
-    final caps = _capabilities ?? PlatformCapabilities.current;
-    return !caps.isWeb &&
-        !caps.isTizen &&
-        caps.operatingSystem.toLowerCase() == 'ios';
-  }
-
   static Future<String> _defaultStorageDirProvider() async {
     final supportDir = await getApplicationSupportDirectory();
     return p.join(supportDir.path, 'gopeed');
@@ -128,7 +121,13 @@ final class GopeedDownloadGateway
   }
 
   @override
-  Future<DownloadTransportHandle> start(DownloadTaskSpecV2 spec) async {
+  Future<DownloadTransportHandle> start(DownloadTaskSpecV2 spec) =>
+      _startTask(spec);
+
+  Future<DownloadTransportHandle> _startTask(
+    DownloadTaskSpecV2 spec, {
+    Map<String, String>? extraLabels,
+  }) async {
     if (!_isSupportedPlatform) {
       return _UnsupportedDownloadTransportHandle(spec.taskId);
     }
@@ -155,12 +154,18 @@ final class GopeedDownloadGateway
     }
 
     final configuredConnections = math.max(1, spec.parallelChunks);
+    final displayName = stripLogicalDownloadHashSuffix(fileName);
+    final labels = <String, String>{
+      kGopeedAwTaskIdLabel: spec.taskId,
+      if (displayName.isNotEmpty) kGopeedAwDisplayNameLabel: displayName,
+      ...?extraLabels,
+    };
     final gopeedTaskId = await client.createTask(
       url: spec.url,
       path: dir,
       name: fileName,
       headers: spec.headers,
-      labels: <String, String>{kGopeedAwTaskIdLabel: spec.taskId},
+      labels: labels,
       connections: configuredConnections,
       skipAutoCategorize: true,
       size: spec.expectedBytes,
@@ -261,9 +266,19 @@ final class GopeedDownloadGateway
     }
     await initialize();
 
+    final groupName = _deriveMangaGroupName(spec.destinationDirectory);
+    final groupTotal = spec.pages.length;
     final transport = MangaChapterTransportV2(
-      startPage: _startMangaPageTask,
-      startAllPagesImmediately: _isIOS,
+      startPage: (page) => _startMangaPageTask(
+        page,
+        groupId: spec.taskId,
+        groupName: groupName,
+        groupTotal: groupTotal,
+      ),
+      // Gopeed runs in-process under a single BGContinuedProcessingTask card
+      // per chapter on iOS 26+. Keep Dart slot concurrency instead of dumping
+      // every page into Gopeed at once (which was only needed for URLSession).
+      startAllPagesImmediately: false,
     );
     final handle = await transport.start(spec);
     final previous = _mangaHandles[spec.taskId];
@@ -311,8 +326,11 @@ final class GopeedDownloadGateway
   }
 
   Future<DownloadTransportHandle> _startMangaPageTask(
-    MangaChapterPageTaskV2 page,
-  ) async {
+    MangaChapterPageTaskV2 page, {
+    required String groupId,
+    required String groupName,
+    required int groupTotal,
+  }) async {
     final existing = await attach(page.taskId);
     if (existing != null) {
       final status = existing.current.status;
@@ -339,7 +357,7 @@ final class GopeedDownloadGateway
       }
     }
 
-    return start(
+    return _startTask(
       DownloadTaskSpecV2(
         taskId: page.taskId,
         url: page.url,
@@ -349,7 +367,31 @@ final class GopeedDownloadGateway
         retries: page.retries,
         parallelChunks: 1,
       ),
+      extraLabels: <String, String>{
+        kGopeedAwGroupIdLabel: groupId,
+        kGopeedAwGroupNameLabel: groupName,
+        if (groupTotal > 0) kGopeedAwGroupTotalLabel: '$groupTotal',
+      },
     );
+  }
+
+  static String _deriveMangaGroupName(String destinationDirectory) {
+    final normalized = p.normalize(destinationDirectory);
+    final chapter = stripLogicalDownloadHashSuffix(p.basename(normalized));
+    final parent = p.basename(p.dirname(normalized)).trim();
+    if (parent.isNotEmpty &&
+        parent != '.' &&
+        parent != '/' &&
+        parent.toLowerCase() != 'manga' &&
+        chapter.isNotEmpty &&
+        chapter != '.' &&
+        chapter != '/') {
+      return '$parent • $chapter';
+    }
+    if (chapter.isNotEmpty && chapter != '.' && chapter != '/') {
+      return chapter;
+    }
+    return 'Chapter';
   }
 
   Future<_GopeedDownloadTransportHandle> _recoverHandleFromTask(
