@@ -415,7 +415,10 @@ class _MyAppState extends ConsumerState<MyApp>
         await ref.read(gopeedContinuedProcessingProvider).setEnabled(enabled);
       } else if (!kIsWeb && Platform.isAndroid) {
         await ref.read(gopeedAndroidForegroundServiceProvider).initialize();
-      } else if (caps.isDesktopOS) {
+      } else if (caps.isDesktopOS &&
+          !Platform.environment.containsKey('FLUTTER_TEST') &&
+          defaultTargetPlatform != TargetPlatform.android &&
+          defaultTargetPlatform != TargetPlatform.iOS) {
         unawaited(
           ref
               .read(gopeedDesktopTrayProvider)

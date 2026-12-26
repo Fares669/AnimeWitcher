@@ -13,8 +13,13 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
-const String _kRealLibgopeedPath =
+const String _kDefaultLibgopeedPath =
     '/home/ubuntu/.gemini/antigravity-cli/brain/97c2a760-2714-46db-bfef-d85908ebc668/scratch/libgopeed/libgopeed.so';
+
+String _resolveTestLibgopeedPath() {
+  final fromEnv = Platform.environment['LIBGOPEED_PATH']?.trim() ?? '';
+  return fromEnv.isNotEmpty ? fromEnv : _kDefaultLibgopeedPath;
+}
 
 String _sha256Hex(List<int> bytes) => sha256.convert(bytes).toString();
 
@@ -29,10 +34,11 @@ Uint8List _buildDeterministicPayload(int size) {
 }
 
 void main() {
-  final libExists = File(_kRealLibgopeedPath).existsSync();
+  final libPath = _resolveTestLibgopeedPath();
+  final libExists = File(libPath).existsSync();
   final skipReason = libExists
       ? null
-      : 'Real libgopeed.so not found at $_kRealLibgopeedPath';
+      : 'Real libgopeed.so not found at $libPath';
 
   group('libgopeed live FFI integration', skip: skipReason, () {
     const payloadSize = 2 * 1024 * 1024; // 2 MiB
@@ -126,7 +132,7 @@ void main() {
         }),
       );
 
-      worker = LibgopeedWorker(libraryPath: _kRealLibgopeedPath);
+      worker = LibgopeedWorker(libraryPath: libPath);
       client = GopeedClient(transport: worker);
       gateway = GopeedDownloadGateway(
         client: client,

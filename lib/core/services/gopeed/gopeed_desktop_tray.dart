@@ -66,6 +66,15 @@ final class GopeedDesktopTray with WindowListener {
     _onResumeAll = onResumeAll;
     _onExit = onExit;
 
+    if (Platform.isLinux) {
+      final display = Platform.environment['DISPLAY']?.trim() ?? '';
+      final wayland = Platform.environment['WAYLAND_DISPLAY']?.trim() ?? '';
+      if (display.isEmpty && wayland.isEmpty) {
+        _traySupported = false;
+        return;
+      }
+    }
+
     try {
       _traySupported = TrayManager.instance.isSupported();
     } catch (_) {
