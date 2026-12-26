@@ -5,6 +5,7 @@ import 'package:device_info_plus/device_info_plus.dart';
 import 'package:flutter/foundation.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
+import '../platform/platform_capabilities.dart';
 import '../utils/artwork_quality.dart';
 
 part 'device_info_provider.g.dart';
@@ -29,6 +30,10 @@ class DeviceProfile {
 
 @riverpod
 Future<DeviceProfile> deviceProfile(Ref ref) async {
+  if (PlatformCapabilities.current.isTizen) {
+    return const DeviceProfile(isTv: true, isTablet: false, isDesktopOS: false);
+  }
+
   bool isTv = false;
   bool isTablet = false;
   bool isDesktopOS = false;
