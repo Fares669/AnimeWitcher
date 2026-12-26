@@ -166,13 +166,6 @@ jobs:
           restore-keys: |
             go-gopeed-${{ runner.os }}-${{ runner.arch }}-${{ matrix.gopeed_target }}-
             go-gopeed-${{ runner.os }}-${{ runner.arch }}-
-      - name: Build libgopeed (${{ matrix.gopeed_target }})
-        if: matrix.platform != 'windows'
-        run: bash scripts/build_libgopeed.sh "${{ matrix.gopeed_target }}"
-      - name: Build libgopeed (${{ matrix.gopeed_target }})
-        if: matrix.platform == 'windows'
-        shell: pwsh
-        run: pwsh -File scripts/build_libgopeed.ps1 -Target "${{ matrix.gopeed_target }}"
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
@@ -183,7 +176,14 @@ jobs:
         if: matrix.platform == 'linux'
         run: |
           sudo apt-get update -o Acquire::Retries=5
-          sudo apt-get install -y --no-install-recommends clang cmake ninja-build pkg-config libgtk-3-dev libx11-dev libxi-dev liblzma-dev libmpv-dev libasound2-dev libsecret-1-dev
+          sudo apt-get install -y --no-install-recommends clang cmake ninja-build pkg-config libgtk-3-dev libx11-dev libxi-dev libwebkit2gtk-4.1-dev liblzma-dev libmpv-dev libasound2-dev libsecret-1-dev
+      - name: Build libgopeed (${{ matrix.gopeed_target }})
+        if: matrix.platform != 'windows'
+        run: bash scripts/build_libgopeed.sh "${{ matrix.gopeed_target }}"
+      - name: Build libgopeed (${{ matrix.gopeed_target }})
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: pwsh -File scripts/build_libgopeed.ps1 -Target "${{ matrix.gopeed_target }}"
       - name: Cache Android Gradle dependencies
         if: matrix.platform == 'apk'
         uses: actions/cache@v4
