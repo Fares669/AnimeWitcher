@@ -12,7 +12,6 @@ depends:
   - libmpv-dev
   - libasound2
   - libsecret-1-0
-  - libwebkit2gtk-4.1-0
 installed_size: 0
 icon: ios/Runner/Assets.xcassets/AppIcon.appiconset/AppIcon~ios-marketing.png
 categories:

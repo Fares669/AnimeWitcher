@@ -159,6 +159,47 @@ else
   fi
 fi
 
+SLIM_DIR="$REPO_ROOT/native/gopeed/slim"
+SLIM_UPSTREAM_PACKAGES=(
+  pkg/base
+  pkg/util
+  pkg/protocol/http
+  internal/controller
+  internal/fetcher
+  internal/githubmirror
+  internal/httpclient
+  internal/logger
+  internal/production
+  internal/tempfiles
+  internal/protocol/http
+  internal/protocol/hls
+)
+
+# Assemble a slim HTTP+HLS-only Go module from the pinned upstream checkout
+# overlaid with native/gopeed/slim/ (omits BT, ed2k, FTP, extensions, goja,
+# wazero, go-git, archives, ffmpreg, MCP, REST server, and webview_go).
+BUILD_DIR="$(mktemp -d)"
+cleanup() {
+  rm -rf "$BUILD_DIR"
+}
+trap cleanup EXIT
+
+if [[ ! -d "$SLIM_DIR" ]]; then
+  echo "Missing slim overlay directory: $SLIM_DIR" >&2
+  exit 1
+fi
+
+echo "Assembling slim Gopeed workspace (HTTP + HLS only) in $BUILD_DIR"
+for pkg in "${SLIM_UPSTREAM_PACKAGES[@]}"; do
+  mkdir -p "$BUILD_DIR/$(dirname "$pkg")"
+  cp -a "$SRC_DIR/$pkg" "$BUILD_DIR/$pkg"
+  find "$BUILD_DIR/$pkg" -type f -name '*_test.go' -delete
+done
+cp -a "$SLIM_DIR/." "$BUILD_DIR/"
+
+# Use the slim workspace for all subsequent Go / gomobile commands.
+SRC_DIR="$BUILD_DIR"
+
 VERSION_LDFLAG="-X github.com/GopeedLab/gopeed/pkg/base.Version=${GOPEED_VERSION}"
 
 ensure_gomobile() {
@@ -167,12 +208,6 @@ ensure_gomobile() {
     "$GO_CMD" install golang.org/x/mobile/cmd/gomobile@latest
   fi
   if ! grep -q 'golang.org/x/mobile' "$SRC_DIR/go.mod"; then
-    if [[ "$USER_PROVIDED_SRC" == "1" ]]; then
-      MOD_BACKUP_DIR="$(mktemp -d)"
-      cp "$SRC_DIR/go.mod" "$MOD_BACKUP_DIR/go.mod"
-      cp "$SRC_DIR/go.sum" "$MOD_BACKUP_DIR/go.sum"
-      trap 'cp "$MOD_BACKUP_DIR/go.mod" "$SRC_DIR/go.mod" && cp "$MOD_BACKUP_DIR/go.sum" "$SRC_DIR/go.sum" && rm -rf "$MOD_BACKUP_DIR"' EXIT
-    fi
     (cd "$SRC_DIR" && "$GO_CMD" get golang.org/x/mobile/bind)
   fi
   gomobile init
@@ -250,7 +285,9 @@ case "$TARGET" in
 
   macos-universal)
     TEMP_DIR="$(mktemp -d)"
-    trap 'rm -rf "$TEMP_DIR"' EXIT
+    cleanup() {
+      rm -rf "$BUILD_DIR" "$TEMP_DIR"
+    }
     ARM64_DYLIB="${GOPEED_MACOS_ARM64_DYLIB:-}"
     AMD64_DYLIB="${GOPEED_MACOS_AMD64_DYLIB:-}"
     if [[ -z "$ARM64_DYLIB" ]]; then

@@ -177,32 +177,73 @@ if (-not [string]::IsNullOrWhiteSpace($env:GOPEED_SRC_DIR)) {
     }
 }
 
-Write-Host "Building libgopeed ($Target) -> $OutputPath"
-Push-Location $SrcDir
+$SlimDir = Join-Path $RepoRoot "native\gopeed\slim"
+if (-not (Test-Path -LiteralPath $SlimDir -PathType Container)) {
+    throw "Missing slim overlay directory: $SlimDir"
+}
+
+$SlimPackages = @(
+    "pkg\base",
+    "pkg\util",
+    "pkg\protocol\http",
+    "internal\controller",
+    "internal\fetcher",
+    "internal\githubmirror",
+    "internal\httpclient",
+    "internal\logger",
+    "internal\production",
+    "internal\tempfiles",
+    "internal\protocol\http",
+    "internal\protocol\hls"
+)
+
+$BuildDir = Join-Path ([System.IO.Path]::GetTempPath()) ("gopeed-slim-" + [System.Guid]::NewGuid().ToString("N"))
+New-Item -ItemType Directory -Path $BuildDir -Force | Out-Null
 try {
-    $prevCgo = $env:CGO_ENABLED
-    $prevGoOs = $env:GOOS
-    $prevGoArch = $env:GOARCH
-    $env:CGO_ENABLED = "1"
-    $env:GOOS = "windows"
-    $env:GOARCH = $GoArch
+    Write-Host "Assembling slim Gopeed workspace (HTTP + HLS only) in $BuildDir"
+    foreach ($pkg in $SlimPackages) {
+        $srcPkg = Join-Path $SrcDir $pkg
+        $dstPkg = Join-Path $BuildDir $pkg
+        $dstParent = Split-Path -Parent $dstPkg
+        if (-not (Test-Path -LiteralPath $dstParent)) {
+            New-Item -ItemType Directory -Path $dstParent -Force | Out-Null
+        }
+        Copy-Item -LiteralPath $srcPkg -Destination $dstPkg -Recurse -Force
+        Get-ChildItem -LiteralPath $dstPkg -Recurse -File -Filter "*_test.go" | Remove-Item -Force
+    }
+    Copy-Item -Path (Join-Path $SlimDir "*") -Destination $BuildDir -Recurse -Force
+
+    Write-Host "Building libgopeed ($Target) -> $OutputPath"
+    Push-Location $BuildDir
     try {
-        & go build `
-            -tags nosqlite `
-            "-ldflags=-w -s -X github.com/GopeedLab/gopeed/pkg/base.Version=$GopeedVersion" `
-            -buildmode=c-shared `
-            -o $OutputPath `
-            github.com/GopeedLab/gopeed/bind/desktop
-        if ($LASTEXITCODE -ne 0) {
-            throw "go build failed with exit code $LASTEXITCODE"
+        $prevCgo = $env:CGO_ENABLED
+        $prevGoOs = $env:GOOS
+        $prevGoArch = $env:GOARCH
+        $env:CGO_ENABLED = "1"
+        $env:GOOS = "windows"
+        $env:GOARCH = $GoArch
+        try {
+            & go build `
+                -tags nosqlite `
+                "-ldflags=-w -s -X github.com/GopeedLab/gopeed/pkg/base.Version=$GopeedVersion" `
+                -buildmode=c-shared `
+                -o $OutputPath `
+                github.com/GopeedLab/gopeed/bind/desktop
+            if ($LASTEXITCODE -ne 0) {
+                throw "go build failed with exit code $LASTEXITCODE"
+            }
+        } finally {
+            $env:CGO_ENABLED = $prevCgo
+            $env:GOOS = $prevGoOs
+            $env:GOARCH = $prevGoArch
         }
     } finally {
-        $env:CGO_ENABLED = $prevCgo
-        $env:GOOS = $prevGoOs
-        $env:GOARCH = $prevGoArch
+        Pop-Location
     }
 } finally {
-    Pop-Location
+    if (Test-Path -LiteralPath $BuildDir) {
+        Remove-Item -LiteralPath $BuildDir -Recurse -Force
+    }
 }
 
 if (-not (Test-Path -LiteralPath $OutputPath -PathType Leaf)) {
