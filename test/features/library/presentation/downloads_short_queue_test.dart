@@ -192,7 +192,8 @@ void main() {
       );
       expect(layoutError, isNull);
       expect(viewport, greaterThanOrEqualTo(48));
-      expect(find.text(_summary).hitTestable(), findsOneWidget);
+      expect(find.text(_summary), findsNothing);
+      expect(find.text(_speed), findsNothing);
       await _scrollToPause(t);
       expect(t.takeException(), isNull);
     },
@@ -200,11 +201,11 @@ void main() {
   );
 
   testWidgets(
-    'Short landscape queue keeps the live summary and both bulk buttons at normal text',
+    'Short landscape queue omits removed session strip and keeps both bulk buttons at normal text',
     (t) async {
       await _open(t, scale: 1);
-      expect(find.text(_summary).hitTestable(), findsOneWidget);
-      expect(find.text(_speed).hitTestable(), findsOneWidget);
+      expect(find.text(_summary), findsNothing);
+      expect(find.text(_speed), findsNothing);
       expect(_pauseAll.hitTestable(), findsOneWidget);
       expect(_deleteAll.hitTestable(), findsOneWidget);
       expect(t.getRect(_pauseAll).overlaps(t.getRect(_deleteAll)), isFalse);

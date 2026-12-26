@@ -85,10 +85,15 @@ class DownloadItem {
           reportedTotal ??
           totalBytes ??
           -1,
+      transferredBytes:
+          (pausedVideo ? matchingSnapshot : snapshot)?.transferredBytes ??
+          transferredBytes,
       completedPages: mediaKind == DownloadMediaKind.mangaChapter
           ? (snapshot?.completedPages ?? completedPages ?? 0)
           : null,
       totalPages: snapshot?.totalPages ?? totalPages,
+      networkSpeedMBps: snapshot?.networkSpeedMBps ?? -1,
+      timeRemaining: snapshot?.timeRemaining ?? Duration.zero,
       status: status,
     );
     _progressView = (snapshot: snapshot, data: data);

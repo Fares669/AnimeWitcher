@@ -190,6 +190,7 @@ DownloadItem _item({
   String? logicalId,
   int activeConnections = 0,
   int parallelChunks = 16,
+  int? totalBytes,
 }) {
   return DownloadItem(
     task: _task(taskId: taskId, filename: filename, metaData: metaData),
@@ -201,6 +202,7 @@ DownloadItem _item({
     logicalId: logicalId,
     activeConnections: activeConnections,
     parallelChunks: parallelChunks,
+    totalBytes: totalBytes,
   );
 }
 
@@ -574,6 +576,7 @@ void main() {
     Size size = const Size(390, 844),
     double scale = 1,
     ThemeData? theme,
+    Map<String, DownloadProgressData> progressData = const {},
   }) async {
     tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 1;
@@ -595,7 +598,7 @@ void main() {
         child: _downloadsApp(
           [],
           notifier: notifier,
-          progressData: const {},
+          progressData: progressData,
           openDownloadsScreen: true,
           theme: theme,
         ),
@@ -754,11 +757,17 @@ void main() {
       expect(countRect.overlaps(deleteRect), isFalse);
     },
   );
-  testWidgets('UI048 batch position remains fully visible beside total speed', (
+  testWidgets('UI048 session strip is removed and active card metrics stay legible', (
     tester,
   ) async {
+    const logicalId = 'ui048-logical';
     final notifier = _StubDownloadsNotifier([
-      _item(taskId: 'a', timestamp: 1, status: TaskStatus.running),
+      _item(
+        taskId: 'a',
+        timestamp: 1,
+        status: TaskStatus.running,
+        logicalId: logicalId,
+      ),
     ]);
     await activeFixture(
       tester,
@@ -766,6 +775,16 @@ void main() {
       size: const Size(360, 780),
       scale: 1.75,
       theme: AppTheme.createDarkTheme(null),
+      progressData: const {
+        logicalId: DownloadProgressData(
+          taskId: 'a',
+          progress: 0.4,
+          status: TaskStatus.running,
+          totalSize: 436500000,
+          networkSpeedMBps: 1.8,
+          timeRemaining: Duration(minutes: 3, seconds: 52),
+        ),
+      },
     );
     addTearDown(
       () => downloadSessionSummaryNotifier.value =
@@ -778,12 +797,21 @@ void main() {
     );
     await tester.pump();
     await _captureSelectionPreview(tester, 'download-batch-speed');
-    final title = find.text('يتم تنزيل 120 من 150');
+    expect(find.text('يتم تنزيل 120 من 150'), findsNothing);
+    expect(find.text('12.4 MB/s'), findsNothing);
+    expect(find.text('12.4MB/s'), findsNothing);
+    final speed = find.byKey(const ValueKey('download-card-speed'));
+    final eta = find.byKey(const ValueKey('download-card-eta'));
+    expect(speed, findsOneWidget);
+    expect(eta, findsOneWidget);
     expect(
-      tester.renderObject<RenderParagraph>(title).didExceedMaxLines,
+      tester.renderObject<RenderParagraph>(speed).didExceedMaxLines,
       isFalse,
     );
-    expect(find.text('12.4MB/s'), findsOneWidget);
+    expect(
+      tester.renderObject<RenderParagraph>(eta).didExceedMaxLines,
+      isFalse,
+    );
     expect(tester.takeException(), isNull);
   });
   testWidgets(
@@ -1590,6 +1618,9 @@ void main() {
         'C24_ACTIVE_TILE_BUILDS hot=${reads[0]} peers=${reads.sublist(1).join(",")}',
       );
       expect(reads, [8, 0, 0, 0]);
+      // Rapid progress ticks stay throttled until the 1-second card tick fires.
+      expect(within(0, find.text('2×  20%')), findsOneWidget);
+      await tester.pump(const Duration(seconds: 1));
       expect(within(0, find.text('2×  65%')), findsOneWidget);
       for (var i = 1; i < ids.length; i++) {
         expect(within(i, find.text('2×  25%')), findsOneWidget);
@@ -4212,30 +4243,52 @@ void main() {
       expect(find.text('في الانتظار...'), findsOneWidget);
       expect(find.byIcon(Icons.hourglass_top_rounded), findsOneWidget);
       expect(find.byIcon(Icons.download_rounded), findsNothing);
-      // Cards never show a per-download speed or remaining time.
+      // Queued cards never show speed or remaining time.
+      expect(find.byKey(const ValueKey('download-card-speed')), findsNothing);
+      expect(find.byKey(const ValueKey('download-card-eta')), findsNothing);
       expect(find.text('جارٍ الحساب…'), findsNothing);
     },
   );
 
-  testWidgets('running download card shows no speed or remaining time', (
+  testWidgets('running download card shows speed and remaining time while paused hides them', (
     tester,
   ) async {
     await _prepareArtworkStorage(tester);
-    const logicalId = 'running-logical-id';
+    const runningLogicalId = 'running-logical-id';
+    const pausedLogicalId = 'paused-logical-id';
     final running = _item(
       taskId: 'running-task',
       timestamp: 5,
       status: TaskStatus.running,
-      logicalId: logicalId,
+      logicalId: runningLogicalId,
+      totalBytes: 436500000,
+    );
+    final paused = _item(
+      taskId: 'paused-task',
+      timestamp: 6,
+      status: TaskStatus.paused,
+      logicalId: pausedLogicalId,
+      totalBytes: 436500000,
     );
     await tester.pumpWidget(
       _downloadsApp(
-        [running],
+        [running, paused],
         progressData: const <String, DownloadProgressData>{
-          logicalId: DownloadProgressData(
+          runningLogicalId: DownloadProgressData(
             taskId: 'running-task',
             progress: 0.4,
             status: TaskStatus.running,
+            totalSize: 436500000,
+            networkSpeedMBps: 1.8,
+            timeRemaining: Duration(minutes: 2, seconds: 25),
+          ),
+          pausedLogicalId: DownloadProgressData(
+            taskId: 'paused-task',
+            progress: 0.4,
+            status: TaskStatus.paused,
+            totalSize: 436500000,
+            networkSpeedMBps: 9.9,
+            timeRemaining: Duration(seconds: 40),
           ),
         },
       ),
@@ -4243,15 +4296,49 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
 
-    expect(find.byIcon(Icons.download_rounded), findsOneWidget);
-    expect(find.byIcon(Icons.hourglass_top_rounded), findsNothing);
-    // Per-download speed/ETA were removed from the card entirely; the only
-    // speed in the app is the session total in the strip above the list.
-    expect(find.textContaining('KB/s'), findsNothing);
-    expect(find.textContaining('MB/s'), findsNothing);
+    final runningCard = find.byKey(const ValueKey('running-task'));
+    final pausedCard = find.byKey(const ValueKey('paused-task'));
+    expect(
+      find.descendant(
+        of: runningCard,
+        matching: find.byKey(const ValueKey('download-card-speed')),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(
+        of: runningCard,
+        matching: find.byKey(const ValueKey('download-card-eta')),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: runningCard, matching: find.text('1.8 MB/s')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: runningCard, matching: find.text('2 د 25 ث')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(
+        of: pausedCard,
+        matching: find.byKey(const ValueKey('download-card-speed')),
+      ),
+      findsNothing,
+    );
+    expect(
+      find.descendant(
+        of: pausedCard,
+        matching: find.byKey(const ValueKey('download-card-eta')),
+      ),
+      findsNothing,
+    );
+    expect(find.text('9.9 MB/s'), findsNothing);
+    expect(find.text('40 ث'), findsNothing);
   });
 
-  testWidgets('session strip shows the batch position and total speed', (
+  testWidgets('session strip stays hidden even when summary notifier is active', (
     tester,
   ) async {
     await _prepareArtworkStorage(tester);
@@ -4272,21 +4359,14 @@ void main() {
       ], progressData: const <String, DownloadProgressData>{}),
     );
     await tester.pump();
-    expect(find.textContaining('يتم تنزيل'), findsNothing);
-
     downloadSessionSummaryNotifier.value = const DownloadSessionSummaryV2(
       currentIndex: 1,
       batchTotal: 2,
       totalSpeedBytesPerSecond: 274000,
     );
     await tester.pump();
-    expect(find.text('يتم تنزيل 1 من 2'), findsOneWidget);
-    expect(find.text('274KB/s'), findsOneWidget);
-
-    downloadSessionSummaryNotifier.value =
-        const DownloadSessionSummaryV2.inactive();
-    await tester.pump();
     expect(find.textContaining('يتم تنزيل'), findsNothing);
     expect(find.text('274KB/s'), findsNothing);
+    expect(find.text('274 KB/s'), findsNothing);
   });
 }

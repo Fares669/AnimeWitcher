@@ -27,7 +27,6 @@ import '../../../../core/domain/entity/multimedia_item.dart'
     show Episode, MultimediaContentType;
 import '../../../../core/utils/download_progress_data.dart'
     show visibleDownloadFractionFromProjection;
-import '../../../../core/services/download_v2/download_session_summary_v2.dart';
 import '../../../../core/services/download_v2/download_v2_models.dart';
 import '../../../../core/router/app_router.dart';
 import 'segmented_download_progress.dart';
@@ -688,10 +687,9 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          const _DownloadSessionStrip(),
           if (showBulk)
             Padding(
-              padding: const EdgeInsets.symmetric(vertical: 6),
+              padding: const EdgeInsets.only(top: 12, bottom: 6),
               child: Directionality(
                 textDirection: TextDirection.rtl,
                 child: Row(
@@ -1048,60 +1046,39 @@ class _DownloadTabs extends StatelessWidget {
   }
 }
 
-/// Compact session strip under the tab header: "يتم تنزيل x من y" with the
-/// TOTAL throughput of all active downloads on the left. Per-download speed
-/// is never shown; the strip disappears when no session is active.
-class _DownloadSessionStrip extends StatelessWidget {
-  const _DownloadSessionStrip();
-
-  @override
-  Widget build(BuildContext context) {
-    return ValueListenableBuilder<DownloadSessionSummaryV2>(
-      valueListenable: downloadSessionSummaryNotifier,
-      builder: (context, summary, _) {
-        if (!summary.isActive) return const SizedBox.shrink();
-        final style = Theme.of(context).textTheme.bodyMedium
-            ?.copyWith(fontWeight: FontWeight.w600);
-        return Padding(
-          padding: const EdgeInsets.only(top: 10, bottom: 2),
-          child: Directionality(
-            textDirection: TextDirection.rtl,
-            child: OverflowBar(
-              alignment: MainAxisAlignment.spaceBetween,
-              spacing: 8,
-              overflowSpacing: 2,
-              children: [
-                Text(
-                  appText(
-                    context,
-                    english:
-                        'Downloading ${summary.currentIndex} of ${summary.batchTotal}',
-                    arabic:
-                        'يتم تنزيل ${summary.currentIndex} من ${summary.batchTotal}',
-                  ),
-                  style: style,
-                ),
-                Text(
-                  formatTotalDownloadSpeed(summary.totalSpeedBytesPerSecond),
-                  textDirection: TextDirection.ltr,
-                  style: style,
-                ),
-              ],
-            ),
-          ),
-        );
-      },
-    );
-  }
+/// Formats per-download throughput like "497 KB/s" / "1.8 MB/s",
+/// returning "--" while the speed is unknown.
+String formatDownloadSpeed(double bytesPerSecond) {
+  if (!bytesPerSecond.isFinite || bytesPerSecond < 0) return '--';
+  if (bytesPerSecond == 0) return '0 KB/s';
+  final kiloBytes = bytesPerSecond / 1000;
+  if (kiloBytes < 1000) return '${kiloBytes.round()} KB/s';
+  return '${(kiloBytes / 1000).toStringAsFixed(1)} MB/s';
 }
 
-/// The one download speed the app displays: total bytes per second across
-/// every active download, formatted like "274KB/s" / "1.2MB/s".
-String formatTotalDownloadSpeed(double bytesPerSecond) {
-  if (!bytesPerSecond.isFinite || bytesPerSecond <= 0) return '0 KB/s';
-  final kiloBytes = bytesPerSecond / 1000;
-  if (kiloBytes < 1000) return '${kiloBytes.round()}KB/s';
-  return '${(kiloBytes / 1000).toStringAsFixed(1)}MB/s';
+/// Formats estimated remaining download time compactly for active cards,
+/// returning "--" when no positive estimate is available.
+String formatDownloadRemainingTime(
+  Duration remaining, {
+  required bool english,
+}) {
+  if (remaining <= Duration.zero) return '--';
+  final totalSeconds = remaining.inSeconds;
+  if (totalSeconds <= 0) return '--';
+  final hours = totalSeconds ~/ 3600;
+  final minutes = (totalSeconds % 3600) ~/ 60;
+  final seconds = totalSeconds % 60;
+  if (hours > 0) {
+    if (english) return minutes == 0 ? '${hours}h' : '${hours}h ${minutes}m';
+    return minutes == 0 ? '$hours س' : '$hours س $minutes د';
+  }
+  if (minutes > 0) {
+    if (english) {
+      return seconds == 0 ? '${minutes}m' : '${minutes}m ${seconds}s';
+    }
+    return seconds == 0 ? '$minutes د' : '$minutes د $seconds ث';
+  }
+  return english ? '${seconds}s' : '$seconds ث';
 }
 
 class _DownloadsEmptyState extends StatelessWidget {
@@ -2425,15 +2402,112 @@ class _DownloadItemTile extends ConsumerStatefulWidget {
   ConsumerState<_DownloadItemTile> createState() => _DownloadItemTileState();
 }
 
+typedef _ThrottledDownloadMetrics = ({
+  double? progress,
+  int? totalBytes,
+  int? completedPages,
+  int? totalPages,
+  double networkSpeedMBps,
+  Duration timeRemaining,
+});
+
 class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
+  static const Duration _metricsRefreshInterval = Duration(seconds: 1);
+
   final _rowFocus = FocusNode(debugLabel: 'Download queue row');
   bool _deleteInFlight = false;
   late TaskStatus _displayedStatus;
+  Timer? _metricsTimer;
+  String? _metricsTaskId;
+  TaskStatus? _metricsStatus;
+  _ThrottledDownloadMetrics? _displayedMetrics;
+  _ThrottledDownloadMetrics? _latestIncomingMetrics;
 
   String _progressKey(DownloadItem row) {
     final logical = row.logicalId?.trim();
     if (logical != null && logical.isNotEmpty) return logical;
     return row.task.metaData.isNotEmpty ? row.task.metaData : row.task.url;
+  }
+
+  void _syncMetricsThrottle({
+    required String metricsKey,
+    required TaskStatus status,
+    required bool isChapter,
+    required _ThrottledDownloadMetrics incoming,
+  }) {
+    final previous = _displayedMetrics;
+    _latestIncomingMetrics = incoming;
+    final identityOrStatusChanged =
+        _metricsTaskId != metricsKey || _metricsStatus != status;
+    final pageTotalResolved =
+        isChapter &&
+        previous != null &&
+        ((previous.totalPages ?? 0) <= 0) != ((incoming.totalPages ?? 0) <= 0);
+    _metricsTaskId = metricsKey;
+    _metricsStatus = status;
+
+    if (identityOrStatusChanged ||
+        pageTotalResolved ||
+        status != TaskStatus.running) {
+      _displayedMetrics = incoming;
+    }
+
+    if (status == TaskStatus.running) {
+      _metricsTimer ??= Timer.periodic(
+        _metricsRefreshInterval,
+        (_) => _onMetricsTick(),
+      );
+    } else {
+      _metricsTimer?.cancel();
+      _metricsTimer = null;
+    }
+  }
+
+  void _onMetricsTick() {
+    if (!mounted || _metricsStatus != TaskStatus.running) {
+      _metricsTimer?.cancel();
+      _metricsTimer = null;
+      return;
+    }
+    if (!TickerMode.valuesOf(context).enabled) return;
+
+    final logicalId = item.logicalId?.trim() ?? '';
+    final liveSnapshot = logicalId.isEmpty
+        ? null
+        : ref.read(downloadLiveSnapshotLookupProvider)(logicalId, item.id);
+    final incoming = _latestIncomingMetrics;
+    final isChapter = item.mediaKind == DownloadMediaKind.mangaChapter;
+    final _ThrottledDownloadMetrics? next;
+    if (liveSnapshot != null) {
+      final totalPages = liveSnapshot.totalPages ?? item.totalPages;
+      final effectiveTotal =
+          (liveSnapshot.totalBytes ?? -1) > 0
+          ? liveSnapshot.totalBytes
+          : (incoming?.totalBytes ?? item.totalBytes);
+      final running = liveSnapshot.status == DownloadTransportStatus.running;
+      next = (
+        progress: isChapter && (totalPages ?? 0) <= 0
+            ? null
+            : visibleDownloadFractionFromProjection(
+                liveSnapshot.progress,
+                item.progress,
+                fallbackOnUnknown: true,
+              ),
+        totalBytes: effectiveTotal,
+        completedPages: liveSnapshot.completedPages ?? incoming?.completedPages,
+        totalPages: totalPages,
+        networkSpeedMBps: running ? liveSnapshot.networkSpeedMBps : -1,
+        timeRemaining: running ? liveSnapshot.timeRemaining : Duration.zero,
+      );
+    } else {
+      next = incoming;
+    }
+
+    if (next != null && next != _displayedMetrics) {
+      setState(() {
+        _displayedMetrics = next;
+      });
+    }
   }
 
   bool _canActOn(DownloadItem shown, {TaskStatus? expectedStatus}) {
@@ -2518,6 +2592,8 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
 
   @override
   void dispose() {
+    _metricsTimer?.cancel();
+    _metricsTimer = null;
     _rowFocus.dispose();
     super.dispose();
   }
@@ -2525,6 +2601,7 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final english = appUsesEnglish(context);
     final largeType = MediaQuery.textScalerOf(context).scale(14) > 18;
     // At larger text the end of a title can identify a different episode or
     // edition. Let both names wrap in the existing scroll instead of hiding
@@ -2546,6 +2623,8 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
                 data.totalSize,
                 data.completedPages,
                 data.totalPages,
+                data.networkSpeedMBps,
+                data.timeRemaining,
               );
       }),
     );
@@ -2587,6 +2666,51 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
             item.progress,
             fallbackOnUnknown: !isPaused || isChapter,
           );
+    final incomingMetrics = (
+      progress: progress,
+      totalBytes: (progressData?.$3 ?? -1) > 0
+          ? progressData!.$3
+          : item.totalBytes,
+      completedPages: progressData?.$4,
+      totalPages: totalPages,
+      networkSpeedMBps: status == TaskStatus.running
+          ? (progressData?.$6 ?? -1.0)
+          : -1.0,
+      timeRemaining: status == TaskStatus.running
+          ? (progressData?.$7 ?? Duration.zero)
+          : Duration.zero,
+    );
+    final metricsKey =
+        '${item.id}|${item.logicalId ?? ''}|${item.chapter?.url ?? item.episode?.url ?? item.trackingUrl}';
+    _syncMetricsThrottle(
+      metricsKey: metricsKey,
+      status: status,
+      isChapter: isChapter,
+      incoming: incomingMetrics,
+    );
+    final displayedMetrics = _displayedMetrics ?? incomingMetrics;
+    final shownProgress = displayedMetrics.progress;
+    final shownTotalBytes = displayedMetrics.totalBytes;
+    final shownCompletedPages = displayedMetrics.completedPages;
+    final shownTotalPages = displayedMetrics.totalPages;
+    final shownSpeedMBps = displayedMetrics.networkSpeedMBps;
+    final shownEta = displayedMetrics.timeRemaining;
+    final showSpeedAndEta =
+        status == TaskStatus.running &&
+        (!isChapter || shownSpeedMBps > 0 || shownEta > Duration.zero);
+    final speedText = formatDownloadSpeed(
+      shownSpeedMBps >= 0 ? shownSpeedMBps * 1000000.0 : -1,
+    );
+    final etaText = formatDownloadRemainingTime(
+      shownSpeedMBps > 0 ? shownEta : Duration.zero,
+      english: english,
+    );
+    final metaStyle = theme.textTheme.bodySmall?.copyWith(
+      fontSize: 10,
+      fontWeight: FontWeight.w600,
+      color: theme.colorScheme.onSurfaceVariant,
+      fontFeatures: const [FontFeature.tabularFigures()],
+    );
     final chapter = item.chapter;
     final unitLabel = isChapter
         ? (chapter == null ? null : localizedChapterLabel(context, chapter))
@@ -2677,42 +2801,90 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
                     children: [
                       _downloadedAmount(
                         context,
-                        progress: progress,
-                        totalBytes: (progressData?.$3 ?? -1) > 0
-                            ? progressData!.$3
-                            : item.totalBytes,
-                        completedPages: progressData?.$4,
-                        totalPages: totalPages,
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          fontSize: 10,
-                          fontWeight: FontWeight.w600,
-                          color: theme.colorScheme.onSurfaceVariant,
-                        ),
+                        progress: shownProgress,
+                        totalBytes: shownTotalBytes,
+                        completedPages: shownCompletedPages,
+                        totalPages: shownTotalPages,
+                        style: metaStyle,
                       ),
-                      if (progress != null)
+                      if (shownProgress != null)
                         Text(
                           isChapter
-                              ? '${(progress * 100).floor()}%'
-                              : '${item.activeConnections}×  ${(progress * 100).floor()}%',
+                              ? '${(shownProgress * 100).floor()}%'
+                              : '${item.activeConnections}×  ${(shownProgress * 100).floor()}%',
                           textDirection: TextDirection.ltr,
                           textAlign: TextAlign.end,
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            fontSize: 10,
-                            fontWeight: FontWeight.w600,
-                            color: theme.colorScheme.onSurfaceVariant,
-                          ),
+                          style: metaStyle,
                         ),
                     ],
                   ),
                 ),
-                if (progress != null) ...[
+                if (shownProgress != null) ...[
                   const SizedBox(height: 4),
                   SegmentedDownloadProgress(
                     task: item.task,
-                    value: progress,
+                    value: shownProgress,
                     backgroundColor: theme.dividerColor.withValues(alpha: 0.1),
                     borderRadius: BorderRadius.circular(
                       LayoutConstants.radiusSm,
+                    ),
+                  ),
+                ],
+                if (showSpeedAndEta) ...[
+                  const SizedBox(height: 4),
+                  SizedBox(
+                    width: double.infinity,
+                    child: OverflowBar(
+                      textDirection: TextDirection.ltr,
+                      alignment: MainAxisAlignment.spaceBetween,
+                      overflowAlignment: OverflowBarAlignment.start,
+                      spacing: LayoutConstants.spacingSm,
+                      children: [
+                        Semantics(
+                          label: speedText == '--'
+                              ? appText(
+                                  context,
+                                  english: 'Download speed unavailable',
+                                  arabic: 'سرعة التنزيل غير معروفة',
+                                )
+                              : appText(
+                                  context,
+                                  english: 'Download speed: $speedText',
+                                  arabic: 'سرعة التنزيل: $speedText',
+                                ),
+                          excludeSemantics: true,
+                          child: Text(
+                            speedText,
+                            key: const ValueKey('download-card-speed'),
+                            textDirection: TextDirection.ltr,
+                            textAlign: TextAlign.start,
+                            style: metaStyle,
+                          ),
+                        ),
+                        Semantics(
+                          label: etaText == '--'
+                              ? appText(
+                                  context,
+                                  english: 'Time remaining unavailable',
+                                  arabic: 'الوقت المتبقي غير معروف',
+                                )
+                              : appText(
+                                  context,
+                                  english: 'Time remaining: $etaText',
+                                  arabic: 'الوقت المتبقي: $etaText',
+                                ),
+                          excludeSemantics: true,
+                          child: Text(
+                            etaText,
+                            key: const ValueKey('download-card-eta'),
+                            textDirection: english
+                                ? TextDirection.ltr
+                                : TextDirection.rtl,
+                            textAlign: TextAlign.end,
+                            style: metaStyle,
+                          ),
+                        ),
+                      ],
                     ),
                   ),
                 ],

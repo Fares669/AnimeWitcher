@@ -1,6 +1,8 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/services/download_v2/download_v2_identity.dart';
+import '../../../core/services/download_v2/download_v2_models.dart'
+    show DownloadTransportSnapshot;
 import '../../../core/services/download_v2/download_v2_provider.dart';
 import '../../../core/utils/download_progress_data.dart' show DownloadProgressData;
 import 'downloads_provider.dart';
@@ -57,3 +59,22 @@ final downloadProgressProvider = Provider<Map<String, DownloadProgressData>>((
 final downloadChunkProgressProvider = Provider<Map<String, Map<String, double>>>(
   (_) => const <String, Map<String, double>>{},
 );
+
+/// Reads the latest in-memory transport snapshot for an active download row
+/// without forcing [downloadsProvider] to rebuild on speed/ETA-only changes.
+/// Returns `null` if [downloadManagerV2Provider] has not been initialized.
+final downloadLiveSnapshotLookupProvider =
+    Provider<
+      DownloadTransportSnapshot? Function(String logicalId, String taskId)
+    >(
+      (ref) => (logicalId, taskId) {
+        final trimmed = logicalId.trim();
+        if (trimmed.isEmpty || !ref.read(downloadManagerV2Provider.exists)) {
+          return null;
+        }
+        final observed = ref
+            .read(downloadManagerV2Provider)
+            .snapshotFor(DownloadLogicalId(trimmed));
+        return observed?.taskId == taskId ? observed : null;
+      },
+    );

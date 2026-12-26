@@ -19,23 +19,28 @@ double? visibleDownloadFractionFromProjection(
 
 /// Package-neutral presentation values projected from the V2 parent transfer.
 ///
-/// Deliberately carries no speed or remaining-time values: per-download
-/// throughput is never displayed. The one speed the app shows is the session
-/// total published by the continued-processing observer.
+/// Includes per-download throughput and remaining-time telemetry so active
+/// download cards can display them on a throttled cadence.
 class DownloadProgressData {
   const DownloadProgressData({
     required this.taskId,
     required this.progress,
     required this.status,
     this.totalSize = -1,
+    this.transferredBytes,
     this.completedPages,
     this.totalPages,
+    this.networkSpeedMBps = -1,
+    this.timeRemaining = Duration.zero,
   });
 
   final String taskId;
   final double progress;
   final int totalSize;
+  final int? transferredBytes;
   final int? completedPages;
   final int? totalPages;
+  final double networkSpeedMBps;
+  final Duration timeRemaining;
   final TaskStatus status;
 }
