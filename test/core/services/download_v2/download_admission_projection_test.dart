@@ -22,6 +22,13 @@ void main() {
         _row(fixture.dir, 'paused', intent: DownloadUserIntent.paused),
       );
       await hive.put(_row(fixture.dir, 'no-wait', waiting: false));
+      final archived = _row(
+        fixture.dir,
+        'archive',
+        waiting: false,
+        complete: true,
+      );
+      await hive.put(archived);
       final legacy = _row(fixture.dir, 'legacy', stamp: 0).toJson()
         ..['schemaVersion'] = 1
         ..['animeId'] = 'anilist:21'
@@ -45,26 +52,50 @@ void main() {
       );
       expect(restoredLegacy.queueOrderMillis, 100);
 
+      final unfinished = (await hive.all()).where(
+        (row) => row.completedAtMillis == null,
+      );
+      final capacity = await hive.capacityRecords();
+      expect(capacity.map((r) => r.toJson()), unfinished.map((r) => r.toJson()));
+      expect(capacity, hasLength(4));
+      await hive.put(
+        _row(fixture.dir, 'no-wait', waiting: false, complete: true),
+      );
+      expect(await hive.capacityRecords(), hasLength(3));
+      await hive.put(_row(fixture.dir, 'archive', waiting: false));
+      expect(
+        (await hive.capacityRecords()).map((r) => r.logicalId),
+        contains(archived.logicalId),
+      );
+
       // Non-string map keys make the original decoder throw. An invalid
       // non-queue row must not be excluded before attempting the same decode.
       await fixture.worker.run('hive.put', [
         hive.boxName,
         'malformed',
-        {1: 'bad key', 'intent': 'canceled'},
+        {1: 'bad key', 'intent': 'canceled', 'completedAtMillis': 101},
       ]);
       await expectLater(hive.all(), throwsA(isA<TypeError>()));
       await expectLater(hive.admissionRecords(), throwsA(isA<TypeError>()));
+      await expectLater(hive.capacityRecords(), throwsA(isA<TypeError>()));
     },
   );
 
-  for (final projected in [false, true]) {
-    final label = projected ? 'projected' : 'legacy full read';
+  for (final (label, projected, capacity) in [
+    ('legacy full read', false, false),
+    ('projected queue', true, false),
+    ('projected queue and capacity', true, true),
+  ]) {
     test(
       'real Hive promotion keeps fresh head, ties and blocked rows ($label)',
       () async {
         final fixture = await _openHive();
         final hive = fixture.hive;
-        final store = projected ? _ProjectedStore(hive) : _TrackingStore(hive);
+        final store = capacity
+            ? _CapacityStore(hive)
+            : projected
+            ? _ProjectedStore(hive)
+            : _TrackingStore(hive);
         final gateway = _ConcurrencyGateway();
         final resolver = _Resolver();
         final manager = DownloadManagerV2(
@@ -134,10 +165,11 @@ void main() {
         await manager.stageQueuedDownloadsForBackground();
         final allLengths = List<int>.from(store.allReads);
         final narrowedLengths = List<int>.from(store.projectedReads);
-        // Conflict check on the conflicting waiter, then conflict/head/slot
-        // checks for the true head, preserving full ownership reads.
-        expect(allLengths, List.filled(projected ? 3 : 5, 186));
+        // The two path conflict checks still read exact ownership. The slot
+        // check never transfers completed rows when capacity is projected.
+        expect(allLengths, List.filled(capacity ? 2 : (projected ? 3 : 5), 186));
         expect(narrowedLengths, projected ? [4, 4] : isEmpty);
+        expect(store.capacityReads, capacity ? [141] : isEmpty);
         expect(gateway.startedSpecs, hasLength(1));
 
         // Put a new, older true head after the earlier head's awaited conflict
@@ -264,6 +296,7 @@ class _TrackingStore implements LogicalDownloadStoreV2 {
   final HiveLogicalDownloadStoreV2 inner;
   final allReads = <int>[];
   final projectedReads = <int>[];
+  final capacityReads = <int>[];
   Future<void> Function(int)? afterAll;
 
   List<int> get queueReads => [...allReads, ...projectedReads];
@@ -271,6 +304,7 @@ class _TrackingStore implements LogicalDownloadStoreV2 {
   void clearReads() {
     allReads.clear();
     projectedReads.clear();
+    capacityReads.clear();
   }
 
   @override
@@ -302,6 +336,18 @@ final class _ProjectedStore extends _TrackingStore
   Future<List<LogicalDownloadRecordV2>> admissionRecords() async {
     final rows = await inner.admissionRecords();
     projectedReads.add(rows.length);
+    return rows;
+  }
+}
+
+final class _CapacityStore extends _ProjectedStore
+    implements LogicalDownloadCapacityReaderV2 {
+  _CapacityStore(super.inner);
+
+  @override
+  Future<List<LogicalDownloadRecordV2>> capacityRecords() async {
+    final rows = await inner.capacityRecords();
+    capacityReads.add(rows.length);
     return rows;
   }
 }

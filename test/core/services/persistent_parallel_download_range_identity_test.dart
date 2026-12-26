@@ -34,9 +34,13 @@ void main() {
     );
   });
 
-  test(
-    'restore canonicalizes child Range header from manifest bounds',
-    () async {
+  void testRestore(
+    String name,
+    int version, {
+    Map<String, Object> header = const {},
+    bool valid = true,
+  }) {
+    test(name, () async {
       final directory = await Directory.systemTemp.createTemp(
         'parallel-range-identity-',
       );
@@ -96,7 +100,8 @@ void main() {
         await manifest.parent.create(recursive: true);
         await manifest.writeAsString(
           jsonEncode(<String, Object?>{
-            'schemaVersion': kParallelManifestSchemaVersion,
+            'schemaVersion': version,
+            ...header,
             'parentTaskId': parent.taskId,
             'parentTask': parent.toJson(),
             'generation': 1,
@@ -132,6 +137,13 @@ void main() {
           flush: true,
         );
 
+        if (!valid) {
+          final original = await manifest.readAsBytes();
+          expect(await coordinator.start(parent, 1000), isFalse);
+          expect(starts, isEmpty);
+          expect(await manifest.readAsBytes(), orderedEquals(original));
+          return;
+        }
         expect(await coordinator.start(parent, 1000), isTrue);
         expect(starts, hasLength(1));
         expect(starts.single.headers['Range'], 'bytes=0-499');
@@ -141,6 +153,24 @@ void main() {
           await directory.delete(recursive: true);
         }
       }
-    },
+    });
+  }
+
+  const name = 'restore canonicalizes child Range header from manifest bounds';
+  const storeId = 'cafe0000cafe0000cafe0000cafe0000';
+  // Mirror the production writer, not the maximum supported schema. Numbered
+  // ranges use v7; v8 may reserve a backing store before the first slot; an
+  // active native incremental plan requires its v9 ownership header.
+  testRestore(name, 7);
+  testRestore('$name (settled v8)', 8, header: {'settledStoreId': storeId});
+  testRestore(
+    '$name (native v9)',
+    9,
+    header: {'nativeIncrementalAssembly': true, 'nativeAssemblyId': storeId},
+  );
+  testRestore(
+    'restore rejects a v9 Range manifest without a native owner',
+    9,
+    valid: false,
   );
 }

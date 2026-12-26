@@ -6,16 +6,26 @@ import 'package:animewitcher/core/services/download_parallel.dart';
 import 'package:animewitcher/core/services/download_concurrency.dart';
 import 'package:animewitcher/core/services/download_v2/background_downloader_gateway.dart';
 import 'package:animewitcher/core/services/download_v2/download_manager_v2.dart';
+import 'package:animewitcher/core/services/download_v2/download_persistent_storage_v2.dart';
+import 'package:animewitcher/core/storage/download_persistence_worker.dart';
 import 'package:animewitcher/core/services/download_v2/download_v2_diagnostics.dart';
 import 'package:animewitcher/core/services/download_v2/download_source_resolver_v2.dart';
 import 'package:animewitcher/core/services/download_v2/download_v2_identity.dart';
 import 'package:animewitcher/core/services/download_v2/download_v2_models.dart';
 import 'package:animewitcher/core/services/download_v2/logical_download_store_v2.dart';
 import 'package:background_downloader/background_downloader.dart';
+import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/scheduler.dart' show AppLifecycleState;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
+
+part 'fixtures/native_assembly_queue.dart';
+part 'fixtures/foreground_range_reclamation.dart';
+part 'fixtures/native_capacity_gateway.dart';
+part 'fixtures/repeated_native_pause.dart';
+part 'fixtures/fresh_range_geometry.dart';
 
 // Real manager, production package gateway/coordinator, on-disk checkpoints,
 // task update stream and loopback HTTP byte verification. Package/native transport
@@ -383,8 +393,9 @@ void main() {
 Future<void> until(
   FutureOr<bool> Function() predicate, [
   String reason = 'condition',
+  Duration timeout = const Duration(seconds: 5),
 ]) async {
-  final deadline = DateTime.now().add(const Duration(seconds: 5));
+  final deadline = DateTime.now().add(timeout);
   while (!await predicate()) {
     if (DateTime.now().isAfter(deadline))
       throw TimeoutException('$reason was not reached');
@@ -419,6 +430,7 @@ final class _Paths extends PathProviderPlatform {
 }
 
 final class _Storage implements PersistentStorage {
+  Future<void> Function(TaskRecord)? afterStore;
   final records = <String, TaskRecord>{};
   final paused = <String, Task>{};
   final resume = <String, ResumeData>{};
@@ -432,6 +444,7 @@ final class _Storage implements PersistentStorage {
   @override
   Future<void> storeTaskRecord(TaskRecord value) async {
     records[value.taskId] = value;
+    await afterStore?.call(value);
   }
 
   @override
@@ -475,14 +488,17 @@ final class _Storage implements PersistentStorage {
 }
 
 final class _Downloader implements FileDownloader {
-  _Downloader(this.storage, this.native, this.enqueued)
-    : database = Database(storage) {
+  _Downloader(this.storage, this.native, this.enqueued, {PersistentStorage? databaseStorage})
+    : database = Database(databaseStorage ?? storage) {
     transfers = _Transfers(this);
   }
   final _Storage storage;
   final Map<String, Task> native;
   final List<Task> enqueued;
   final updatesController = StreamController<TaskUpdate>.broadcast();
+  Future<bool> Function(Task)? enqueueDecision;
+  Future<bool> Function(DownloadTask)? resumeDecision;
+  Future<bool> Function(DownloadTask)? pauseDecision;
   @override
   final Database database;
   @override
@@ -492,6 +508,7 @@ final class _Downloader implements FileDownloader {
   @override
   Future<bool> enqueue(Task task) async {
     enqueued.add(task);
+    if (enqueueDecision != null && !await enqueueDecision!(task)) return false;
     native[task.taskId] = task;
     return true;
   }
@@ -500,9 +517,15 @@ final class _Downloader implements FileDownloader {
   Future<bool> taskCanResume(Task task) async =>
       storage.resume.containsKey(task.taskId);
   @override
-  Future<bool> resume(DownloadTask task) => enqueue(task);
+  Future<bool> resume(Task task) async {
+    if (task is! DownloadTask) return false;
+    final decision = resumeDecision;
+    return decision == null ? enqueue(task) : decision(task);
+  }
   @override
-  Future<bool> pause(DownloadTask task) async {
+  Future<bool> pause(Task task) async {
+    if (task is! DownloadTask) return false;
+    if (pauseDecision case final decide?) return decide(task);
     native.remove(task.taskId);
     await storage.storePausedTask(task);
     await storage.storeResumeData(ResumeData(task, 'opaque-native-checkpoint'));
@@ -538,6 +561,11 @@ final class _Transfers implements Transfers {
   Future<List<Transfer>> rehydrateFromDatabase({String? group}) async => [];
   @override
   Transfer? forId(String taskId) => null;
+  @override
+  Future<Transfer> start(Task task) async {
+    if (!await downloader.enqueue(task)) throw StateError('ordinary request rejected');
+    return Transfer(task, downloader);
+  }
   @override
   Transfer? remove(String taskId, {bool dispose = true}) => null;
   @override

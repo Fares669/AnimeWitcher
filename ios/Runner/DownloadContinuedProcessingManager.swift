@@ -162,6 +162,17 @@ final class DownloadContinuedProcessingManager {
     DownloadNativeDiagnosticLog.record(event, fields: metadata)
   }
 
+  /// Consult actual window-scene visibility when the Flutter start method
+  /// reaches the main actor, not when Dart queued it. An inactive foreground
+  /// scene (e.g. notification shade/app-switcher peek) still qualifies.
+  /// This is a new-request gate, independent of native transport visibility.
+  static func hasForegroundSceneForNewRequest() -> Bool {
+    UIApplication.shared.connectedScenes.contains { scene in
+      scene is UIWindowScene &&
+      (scene.activationState == .foregroundActive || scene.activationState == .foregroundInactive)
+    }
+  }
+
   func start(
     taskId: String,
     displayName: String,
@@ -173,8 +184,15 @@ final class DownloadContinuedProcessingManager {
     speedBytesPerSecond: Double = 0,
     currentIndex: Int = 0,
     completedPages: Int? = nil,
-    totalPages: Int? = nil
+    totalPages: Int? = nil,
+    allowNewRequest: Bool = true
   ) throws -> String? {
+    // Passive native presentation is not foreground user intent. Preserve
+    // an already submitted/attached session, but never create a replacement
+    // from a late progress callback after expiry or an explicit stop. Reject
+    // before mutating the presentation snapshot so a stale launch cannot
+    // attach to a speculative session.
+    guard allowNewRequest || activeTask != nil || identifier != nil else { return nil }
     // BGContinuedProcessingTaskRequest itself validates that submission is
     // associated with the foreground app. Avoid an additional UIApplication
     // state check here: transient `.inactive` states during UI transitions can

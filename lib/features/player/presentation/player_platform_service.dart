@@ -8,6 +8,7 @@ import 'package:window_manager/legacy.dart';
 import 'package:flutter_volume_controller/flutter_volume_controller.dart';
 import 'package:video_view/video_view.dart' as vv;
 
+import '../../../core/platform/platform_capabilities.dart';
 import 'player_pip.dart';
 
 typedef _PipUpdate = ({
@@ -27,12 +28,16 @@ class PlayerPlatformService {
   final bool? _nativePip;
 
   ({_PipUpdate value, Future<void> result})? _pendingPipUpdate;
+  double _softwareVolume = 1.0;
 
   /// Owns the secondary VideoView controller configuration for the player.
   vv.VideoController createAdaptiveController() =>
       vv.VideoController(autoPlay: true, deferNativeCreation: true);
 
   Future<double> getVolumeLevel() async {
+    if (!PlatformCapabilities.current.supportsDeviceVolume) {
+      return _softwareVolume;
+    }
     final value = await FlutterVolumeController.getVolume();
     if (value == null || !value.isFinite) {
       throw StateError('Device volume is unavailable');
@@ -46,6 +51,11 @@ class PlayerPlatformService {
   }) async {
     if (!value.isFinite) throw ArgumentError.value(value, 'volume');
     final target = value.clamp(0.0, 1.0);
+    if (!PlatformCapabilities.current.supportsDeviceVolume) {
+      _softwareVolume = target;
+      await setEngineVolume(target);
+      return target;
+    }
     // Keep one volume control: engine attenuation must not multiply OS volume.
     await setEngineVolume(1.0);
     await FlutterVolumeController.setVolume(target);
@@ -60,6 +70,12 @@ class PlayerPlatformService {
   }) async {
     if (!step.isFinite) throw ArgumentError.value(step, 'step');
     if (step == 0) return getVolumeLevel();
+    if (!PlatformCapabilities.current.supportsDeviceVolume) {
+      return setVolumeLevel(
+        _softwareVolume + step,
+        setEngineVolume: setEngineVolume,
+      );
+    }
     if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
       await setEngineVolume(1.0);
       // A fixed 5% increment rounds down to zero on 15-step Android outputs.
@@ -349,7 +365,7 @@ class PlayerPlatformService {
   }
 
   Future<bool> toggleFullscreen() async {
-    if (Platform.isAndroid || Platform.isIOS) return false;
+    if (!PlatformCapabilities.current.supportsWindowManager) return false;
     try {
       final isFull = await windowManager.isFullScreen();
       if (!isFull) {

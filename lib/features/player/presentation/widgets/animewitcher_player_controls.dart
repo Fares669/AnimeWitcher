@@ -42,6 +42,7 @@ import 'player_settings_panel.dart';
 import 'hotstar_player_style.dart';
 import '../player_platform_service.dart';
 import '../player_pip.dart';
+import '../../../../core/platform/platform_capabilities.dart';
 import '../player_chrome_actions.dart';
 import '../player_gesture_handler.dart';
 import 'player_metadata_scrim.dart';
@@ -53,7 +54,7 @@ import 'anime4k_player_sheet.dart';
 enum _EpisodeStep { previous, next, story }
 
 class AnimeWitcherPlayerControls extends ConsumerStatefulWidget {
-  final Player player;
+  final Player? player;
   final PlayerPlatformService platformService;
   final vv.VideoController? videoViewController;
   final String? title;
@@ -467,7 +468,7 @@ class AnimeWitcherPlayerControlsState
     _deviceControlSession = _deviceGestureHandler.init(
       getSettings: () async => await ref.read(playerSettingsProvider.future),
       isTv: _isTv,
-      isDesktop: Platform.isMacOS || Platform.isWindows || Platform.isLinux,
+      isDesktop: PlatformCapabilities.current.isDesktopOS,
       getDuration: () => _duration,
       getPosition: _positionAtSwipeStart,
       canSeek: () => ref.read(playerControllerProvider).canSeek,
@@ -514,25 +515,27 @@ class AnimeWitcherPlayerControlsState
     _scrubFocusNode = FocusNode(debugLabel: 'controls_scrubber');
     _nextEpFocusNode = FocusNode(debugLabel: 'next_episode_prompt');
     _skipFocusNode = FocusNode(debugLabel: 'skip_segment_prompt');
-    unawaited(
-      FlutterVolumeController.updateShowSystemUI(false)
-          .catchError((Object error) {
-            if (kDebugMode) debugPrint('Volume UI: $error');
-          }),
-    );
-    final volumeChanges = FlutterVolumeController.addListener(
-      (value) {
-        if (!mounted) return;
-        ref.read(playerGestureHandlerProvider.notifier).syncDeviceVolume(value);
-      },
-      category: AudioSessionCategory.playback,
-      emitOnStart: false,
-    );
-    volumeChanges.onError((Object error) {
-      if (kDebugMode) debugPrint('Device volume listener: $error');
-    });
-    _subscriptions.add(volumeChanges);
-    if (Platform.isAndroid || Platform.isIOS) {
+    if (PlatformCapabilities.current.supportsDeviceVolume) {
+      unawaited(
+        FlutterVolumeController.updateShowSystemUI(false)
+            .catchError((Object error) {
+              if (kDebugMode) debugPrint('Volume UI: $error');
+            }),
+      );
+      final volumeChanges = FlutterVolumeController.addListener(
+        (value) {
+          if (!mounted) return;
+          ref.read(playerGestureHandlerProvider.notifier).syncDeviceVolume(value);
+        },
+        category: AudioSessionCategory.playback,
+        emitOnStart: false,
+      );
+      volumeChanges.onError((Object error) {
+        if (kDebugMode) debugPrint('Device volume listener: $error');
+      });
+      _subscriptions.add(volumeChanges);
+    }
+    if (PlatformCapabilities.current.supportsDeviceBrightness) {
       _subscriptions.add(
         ScreenBrightness().onSystemScreenBrightnessChanged.listen(
           (value) {
@@ -625,8 +628,8 @@ class AnimeWitcherPlayerControlsState
     _startHideTimer();
     FocusManager.instance.addListener(_onFocusChange);
 
-    // Surface revert-failure messages as a SnackBar whenever the controller
-    // sets one (e.g., source switch failed â reverted to previous stream).
+    // Surface fallback messages when the controller restores the previous
+    // stream after an unsuccessful switch.
     _revertMessageSub = ref.listenManual<PlayerState>(
       playerControllerProvider,
       (before, next) {
@@ -734,12 +737,14 @@ class AnimeWitcherPlayerControlsState
     _seekOverlayDeadline.cancel();
     _seekFeedback.dispose();
     _seekAnimController.dispose();
-    unawaited(
-      FlutterVolumeController.updateShowSystemUI(true)
-          .catchError((Object error) {
-            if (kDebugMode) debugPrint('Failed to restore volume UI: $error');
-          }),
-    );
+    if (PlatformCapabilities.current.supportsDeviceVolume) {
+      unawaited(
+        FlutterVolumeController.updateShowSystemUI(true)
+            .catchError((Object error) {
+              if (kDebugMode) debugPrint('Failed to restore volume UI: $error');
+            }),
+      );
+    }
     // Clear the PiP method channel handler to prevent a stale handler from
     // accessing the disposed provider after the player exits.
     if (Platform.isAndroid && !_isTv) {
@@ -771,8 +776,8 @@ class AnimeWitcherPlayerControlsState
 
         _platformService.updateOrientation(w.toInt(), h.toInt());
       }
-    } else {
-      final video = widget.player.state;
+    } else if (widget.player != null) {
+      final video = widget.player!.state;
       _platformService.updateOrientation(video.width, video.height);
     }
     _syncPipSession();
@@ -789,9 +794,9 @@ class AnimeWitcherPlayerControlsState
           return (size.width.round(), size.height.round());
         }
       }
-      final video = widget.player.state;
-      final width = video.width;
-      final height = video.height;
+      final video = widget.player?.state;
+      final width = video?.width;
+      final height = video?.height;
       if (width != null && height != null && width > 0 && height > 0) {
         return (width, height);
       }
@@ -854,6 +859,10 @@ class AnimeWitcherPlayerControlsState
   void _toggleOrientation() {
     _platformService.toggleOrientation(context);
   }
+
+  Future<void> playNextEpisode() => _playNextEpisodeWithSourcePicker();
+
+  Future<void> playPreviousEpisode() => _playPreviousEpisodeWithSourcePicker();
 
   Future<void> _playNextEpisodeWithSourcePicker() =>
       _chooseEpisodeSource(_EpisodeStep.next);
@@ -981,8 +990,7 @@ class AnimeWitcherPlayerControlsState
 
     // Desktop Double Tap -> Toggle Fullscreen
     try {
-      if (context.isDesktop &&
-          (Platform.isMacOS || Platform.isWindows || Platform.isLinux)) {
+      if (context.isDesktop && PlatformCapabilities.current.isDesktopOS) {
         unawaited(toggleFullscreen());
         return;
       }
@@ -1244,11 +1252,11 @@ class AnimeWitcherPlayerControlsState
       native.mediaInfo.addListener(_onVvMediaInfo);
       native.videoSize.addListener(_onVvGeometry);
       native.orientation.addListener(_onVvGeometry);
-    } else {
-      final media = widget.player.state;
+    } else if (widget.player != null) {
+      final media = widget.player!.state;
       _isPlaying = media.playing;
       _duration = media.duration;
-      final stream = widget.player.stream;
+      final stream = widget.player!.stream;
       _backendSubscriptions.addAll([
         stream.playing.listen(
           _applyPlaying,
@@ -1347,7 +1355,7 @@ class AnimeWitcherPlayerControlsState
     if (controller != null && ref.read(playerControllerProvider).useExoPlayer) {
       return Duration(milliseconds: controller.position.value);
     }
-    return widget.player.state.position;
+    return widget.player?.state.position ?? Duration.zero;
   }
 
   void _seekRelative(Duration amount) {
@@ -1617,17 +1625,15 @@ class AnimeWitcherPlayerControlsState
   }
 
   void _showEnhancementSaveError() {
-    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-      SnackBar(
-        content: Text(
+    ref
+        .read(notificationServiceProvider)
+        .showError(
           appText(
             context,
             english: 'Could not save your selection.',
             arabic: 'تعذّر حفظ اختيارك.',
           ),
-        ),
-      ),
-    );
+        );
   }
 
   void _invalidateRateDialog() {
@@ -1948,17 +1954,19 @@ class AnimeWitcherPlayerControlsState
         .showToast(message, LucideIcons200.circleAlert);
   }
 
-  bool _anime4kSupported() => anime4kAvailableOn(
-    isNativePlatform:
-        Platform.isMacOS ||
-        Platform.isWindows ||
-        Platform.isLinux ||
-        Platform.isAndroid ||
-        Platform.isIOS,
-    usingAdaptiveBackend: ref.watch(
-      playerControllerProvider.select((s) => s.useExoPlayer),
-    ),
-  );
+  bool _anime4kSupported() =>
+      PlatformCapabilities.current.supportsAnime4k &&
+      anime4kAvailableOn(
+        isNativePlatform:
+            Platform.isMacOS ||
+            Platform.isWindows ||
+            Platform.isLinux ||
+            Platform.isAndroid ||
+            Platform.isIOS,
+        usingAdaptiveBackend: ref.watch(
+          playerControllerProvider.select((s) => s.useExoPlayer),
+        ),
+      );
 
   void cycleResize() {
     setState(() {
@@ -2792,7 +2800,7 @@ class AnimeWitcherPlayerControlsState
     final isDesktop =
         !isTouch &&
         !widget.inline &&
-        (Platform.isMacOS || Platform.isWindows || Platform.isLinux);
+        PlatformCapabilities.current.isDesktopOS;
     // Subtitle appearance, buffering and other preferences are owned by
     // their own consumers. Only preferences that draw this chrome belong here.
     final playerSettings = ref.watch(
@@ -3013,12 +3021,14 @@ class AnimeWitcherPlayerControlsState
       // The button follows the feature, not the mode. Choosing "off"
       // from its own list must not retire the control that chose it.
       anime4kOn: playerSettings.showAnime4kButton,
-      anime4kSupported: anime4kAvailableOn(
-        isNativePlatform: isDesktop || Platform.isAndroid || Platform.isIOS,
-        usingAdaptiveBackend: ref.watch(
-          playerControllerProvider.select((s) => s.useExoPlayer),
-        ),
-      ),
+      anime4kSupported:
+          PlatformCapabilities.current.supportsAnime4k &&
+          anime4kAvailableOn(
+            isNativePlatform: isDesktop || Platform.isAndroid || Platform.isIOS,
+            usingAdaptiveBackend: ref.watch(
+              playerControllerProvider.select((s) => s.useExoPlayer),
+            ),
+          ),
     );
 
     // The compact row below serves touch and desktop. Build this full

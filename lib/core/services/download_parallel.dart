@@ -2,14 +2,16 @@ import 'dart:convert';
 
 import 'package:background_downloader/background_downloader.dart';
 
-/// 0 = Auto. Manual connection counts are allowed up to Gopeed's default
-/// ceiling, but fresh transfers still open them gradually instead of all at
-/// once.
+/// Available manual connection counts. Fresh native work still opens gradually
+/// and respects the active connection scheduler independently of range geometry.
 const String kDownloadPartsSettingKey = 'download_parallel_parts';
+
+/// Legacy persisted Auto value; not a selectable preference anymore.
 const int kDownloadPartsAuto = 0;
+const int kDownloadPartsDefault = 4;
 const int kDownloadPartsMin = 1;
-const int kDownloadPartsMax = 16;
-const int kDownloadGlobalConnectionBudget = 16;
+const int kDownloadPartsMax = 32;
+const int kDownloadGlobalConnectionBudget = 32;
 
 /// Preserve the selected width. Download Manager V2 applies its own
 /// package/platform safety policy at the gateway boundary instead of mutating
@@ -42,6 +44,7 @@ int? parseRangeProbeTotalBytesV2(String? contentRange) {
 /// range. Native URLSession/background_downloader children cannot safely change
 /// their Range header after launch, so AnimeWitcher uses immutable checkpoint
 /// ranges instead. Connection count stays capped at [kDownloadPartsMax].
+/// Legacy checkpoint layouts remain readable; never repartition one on restore.
 ///
 /// Keep the queued recovery map deliberately bounded. The old 1 MiB / 512-unit
 /// policy created hundreds of short-lived DownloadTasks for a single episode,
@@ -59,25 +62,32 @@ const int kDownloadLegacyWorkUnitsMax = 512;
 const int kDownloadCheckpointTargetBytes = 4 * 1024 * 1024;
 const int kDownloadTailBalanceMinUnitBytes = 512 * 1024;
 
-const List<int> kDownloadPartChoices = <int>[
-  0,
-  1,
-  2,
-  3,
-  4,
-  5,
-  6,
-  7,
-  8,
-  9,
-  10,
-  11,
-  12,
-  13,
-  14,
-  15,
-  16,
-];
+const List<int> kDownloadPartChoices = <int>[1, 2, 4, 8, 16, 32];
+
+/// Largest immutable iOS range whose original URLSession callback can capture
+/// a historical digest synchronously under the existing native proof budget.
+/// Match DownloadNativeAssemblyCoordinator.transportDigestLimit. Do not raise
+/// this limit until large-range historical proof is independently validated.
+const int kDownloadIOSHistoricalRangeProofBytes = 8 * 1024 * 1024;
+
+/// Frozen identity of the concrete native writer whose paused row may resume.
+/// Origin generation stays fixed even if an unstarted sibling waits over
+/// multiple user pauses; the coordinator binds it to its permitted successor.
+typedef NativePausedRangeSourceV2 = ({int origin, String digest});
+
+enum DownloadFreshRangeLayout {
+  /// Retain the old bounded checkpoint plan for isolated legacy callers.
+  checkpointed,
+
+  /// One immutable part per configured connection within the synchronous
+  /// source-proof bound. Wider slots require distinct positive proof first.
+  connectionWidthWithinIOSProof,
+
+  /// One immutable part per configured connection, including greater than the
+  /// native historical digest limit. For a transport without that restriction,
+  /// or an iOS enrollment acknowledged by the private snapshot writer.
+  connectionWidth,
+}
 
 /// Multipart children deliberately disable background_downloader's own retry
 /// loop. PersistentParallelDownload owns recovery, backoff, connection pressure
@@ -103,75 +113,90 @@ List<int> downloadConnectionRampBatches(int parts) {
   return batches;
 }
 
+/// Migrate the former Auto value and malformed values to a stable manual
+/// default. Older non-power-of-two preferences round down, never increasing
+/// their network width merely because the choices changed. Persisted *tasks*
+/// keep their immutable original width/layout; this is only for preferences.
 int normalizeDownloadPartPreference(Object? raw) {
-  if (raw is num && !raw.isFinite) return kDownloadPartsAuto;
-  final value = raw is num ? raw.toInt() : int.tryParse(raw?.toString() ?? '');
-  return kDownloadPartChoices.contains(value) ? value! : kDownloadPartsAuto;
+  final int? value;
+  if (raw is num) {
+    if (!raw.isFinite ||
+        raw < kDownloadPartsMin ||
+        raw > kDownloadPartsMax ||
+        raw != raw.roundToDouble()) {
+      return kDownloadPartsDefault;
+    }
+    value = raw.toInt();
+  } else {
+    value = raw is String ? int.tryParse(raw.trim()) : null;
+  }
+  if (value == null || value < kDownloadPartsMin || value > kDownloadPartsMax) {
+    return kDownloadPartsDefault;
+  }
+  return kDownloadPartChoices.lastWhere((width) => width <= value!);
 }
 
-/// Manga chapters have no file-size probe before their page URLs are resolved.
-/// Auto therefore uses four page requests, while explicit settings stay exact.
-int mangaChapterPageConnectionsFromPreference(int preference) {
-  final normalized = normalizeDownloadPartPreference(preference);
-  return normalized == kDownloadPartsAuto ? 4 : normalized;
-}
+int mangaChapterPageConnectionsFromPreference(int preference) =>
+    normalizeDownloadPartPreference(preference);
 
-/// Pick the requested connection ceiling. Parallel mode is never attempted
-/// unless the origin proved byte-range support and exposed a trustworthy size.
-/// Auto stays size-aware so small episodes do not pay for 16 tiny requests.
+/// Keep the manual width whenever the origin has proven byte-range support
+/// and exposed a trustworthy size. Never attempt a multipart transfer when
+/// either prerequisite is missing.
 int selectAdaptiveDownloadParts({
   required int preference,
   required int totalBytes,
   required bool supportsRanges,
 }) {
   if (!supportsRanges || totalBytes <= 0) return 1;
-  final normalized = normalizeDownloadPartPreference(preference);
-  if (normalized > 0) return normalized;
-
-  const mib = 1024 * 1024;
-  if (totalBytes < 100 * mib) return 1;
-  if (totalBytes < 200 * mib) return 2;
-  if (totalBytes < 400 * mib) return 4;
-  if (totalBytes < 800 * mib) return 8;
-  return 16;
+  return normalizeDownloadPartPreference(preference);
 }
 
-/// Selects the width handed to Download Manager V2.
-///
-/// On iOS the V2 gateway performs its own exact byte-range probe before it
-/// starts the durable ranged transport. Therefore preliminary metadata must not
-/// collapse an explicit manual width (for example 16) to one connection. Auto
-/// may likewise request a size-based candidate so the gateway gets a chance to
-/// prove Range support. Non-iOS keeps the existing conservative preflight.
+/// iOS V2 proves Range support itself before creating any immutable children,
+/// so it still receives the chosen width when preliminary metadata is weak.
+/// Non-iOS keeps the existing conservative preflight.
 int selectV2DownloadParts({
   required int preference,
   required int totalBytes,
   required bool metadataSupportsRanges,
   required bool isIOS,
 }) {
-  if (!isIOS) {
-    return selectAdaptiveDownloadParts(
-      preference: preference,
-      totalBytes: totalBytes,
-      supportsRanges: metadataSupportsRanges,
-    );
-  }
-
-  final normalized = normalizeDownloadPartPreference(preference);
-  if (normalized > 0) {
-    return normalized.clamp(kDownloadPartsMin, kDownloadPartsMax).toInt();
-  }
-
+  if (isIOS) return normalizeDownloadPartPreference(preference);
   return selectAdaptiveDownloadParts(
-    preference: kDownloadPartsAuto,
+    preference: preference,
     totalBytes: totalBytes,
-    // This is only a probe-worthy candidate. The iOS V2 gateway still proves
-    // Range support before opening more than one native writer.
-    supportsRanges: true,
+    supportsRanges: metadataSupportsRanges,
   );
 }
 
-/// Number of immutable byte ranges kept in the tail work queue.
+/// Select fresh immutable geometry once, before creating the manifest.
+/// Restore never calls this selector and never repartitions existing children.
+/// Integer division avoids computing ceil through a floating-point value.
+int selectFreshDownloadWorkUnitCount({
+  required int connections,
+  required int totalBytes,
+  required DownloadFreshRangeLayout layout,
+}) {
+  final width = connections.clamp(kDownloadPartsMin, kDownloadPartsMax).toInt();
+  if (totalBytes <= 0) return width;
+  final exact = totalBytes < width ? totalBytes : width;
+  if (layout == DownloadFreshRangeLayout.connectionWidth ||
+      (layout == DownloadFreshRangeLayout.connectionWidthWithinIOSProof &&
+          (totalBytes ~/ exact + (totalBytes % exact == 0 ? 0 : 1)) <=
+              kDownloadIOSHistoricalRangeProofBytes)) {
+    return exact;
+  }
+  if (layout == DownloadFreshRangeLayout.connectionWidthWithinIOSProof) {
+    // An ordinary whole-file fallback is a different transport, not a
+    // single-child range plan. Its caller must choose it before any manifest.
+    throw StateError('Large iOS range plan has not been qualified');
+  }
+  return selectDownloadWorkUnitCount(
+    connections: connections,
+    totalBytes: totalBytes,
+  );
+}
+
+/// Historical bounded checkpoint geometry for explicit legacy callers.
 ///
 /// This never raises the active connection ceiling. It only creates spare work
 /// for a connection that finishes early. Extra units are used only when they

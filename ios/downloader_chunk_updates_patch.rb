@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
-# background_downloader 9.6.8 moved the chunk lookup under stateLock. Keep the
-# lookup inside the package lock and emit notifications only after releasing it.
+# background_downloader 9.8.1 owns retries in TaskCoordinator. Observe exact
+# chunk membership under ParallelDownloader's lock, then post outside it.
 def patch_background_downloader_chunk_updates(plugin_dir)
   path = File.join(plugin_dir, 'ParallelDownloader.swift')
   source = File.read(path)
@@ -21,13 +21,13 @@ def patch_background_downloader_chunk_updates(plugin_dir)
 
   status_lookup = <<~'SWIFT'.lines.map { |line| "    #{line}" }.join.chomp
     func chunkStatusUpdate(chunkTaskId: String, status: TaskStatus, taskException: TaskException?, responseBody: String?) {
-        let shouldRetry: (chunk: Chunk, waitTimeSeconds: Int)? = stateLock.withLock {
+        let newStatusUpdate: TaskStatus? = stateLock.withLock {
             guard !isFinished, let chunk = chunks.first(where: { $0.task.taskId == chunkTaskId }) else {
                 return nil
             }
   SWIFT
   replacement.call(status_lookup, status_lookup
-    .sub('        let shouldRetry:', "        var animeWitcherObservedChunk = false\n        let shouldRetry:") +
+    .sub('        let newStatusUpdate:', "        var animeWitcherObservedChunk = false\n        let newStatusUpdate:") +
     "\n            animeWitcherObservedChunk = true")
 
   status_notification = <<~'SWIFT'.lines.map { |line| "        #{line}" }.join
@@ -43,7 +43,7 @@ def patch_background_downloader_chunk_updates(plugin_dir)
         )
     }
   SWIFT
-  status_delivery = '        if let retry = shouldRetry {'
+  status_delivery = '        if let newStatusUpdate = newStatusUpdate {'
   replacement.call(status_delivery, status_notification + status_delivery)
 
   progress_lookup = <<~'SWIFT'.lines.map { |line| "    #{line}" }.join.chomp

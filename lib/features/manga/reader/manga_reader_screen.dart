@@ -5,6 +5,7 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 
 import '../../../core/utils/catalog_title.dart';
+import '../../../core/services/notification_service.dart';
 import '../../../core/utils/media_display_labels.dart';
 import '../../../core/utils/localized_text.dart';
 
@@ -1523,30 +1524,28 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
           );
       await covers.setCover(manga.url, file.uri.toString());
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
+      ref
+          .read(notificationServiceProvider)
+          .showSuccess(
             appText(
               context,
               english: 'Cover updated',
               arabic: 'تم تحديث الغلاف',
             ),
-          ),
-        ),
-      );
+            duration: const Duration(seconds: 4),
+          );
     } catch (_) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
+      ref
+          .read(notificationServiceProvider)
+          .showError(
             appText(
               context,
               english: 'Could not update the cover',
               arabic: 'تعذر تحديث الغلاف',
             ),
-          ),
-        ),
-      );
+            duration: const Duration(seconds: 4),
+          );
     }
   }
 
@@ -1562,17 +1561,16 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
           );
     } catch (_) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
+      ref
+          .read(notificationServiceProvider)
+          .showError(
             appText(
               context,
               english: 'Could not share the image',
               arabic: 'تعذرت مشاركة الصورة',
             ),
-          ),
-        ),
-      );
+            duration: const Duration(seconds: 4),
+          );
     }
   }
 
@@ -1586,30 +1584,28 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
             chapterName: _controller.currentChapter.name,
           );
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
+      ref
+          .read(notificationServiceProvider)
+          .showSuccess(
             appText(
               context,
               english: 'Image saved: ${file.path}',
               arabic: 'تم حفظ الصورة: ${file.path}',
             ),
-          ),
-        ),
-      );
+            duration: const Duration(seconds: 4),
+          );
     } catch (_) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
+      ref
+          .read(notificationServiceProvider)
+          .showError(
             appText(
               context,
               english: 'Could not save the image',
               arabic: 'تعذر حفظ الصورة',
             ),
-          ),
-        ),
-      );
+            duration: const Duration(seconds: 4),
+          );
     }
   }
 

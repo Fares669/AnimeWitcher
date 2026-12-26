@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../../core/domain/entity/multimedia_item.dart';
+import '../../../core/services/notification_service.dart';
 import '../../../core/utils/localized_text.dart';
 
 /// Landscape news list shows two articles per row; portrait stays one.
@@ -59,24 +60,20 @@ class NewsArticleOpener {
     }
 
     if (opened || !context.mounted || route?.isCurrent == false) return;
-    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-      SnackBar(
-        content: Text(
-          appText(
-            context,
-            english: 'Could not open the article.',
-            arabic: 'تعذّر فتح رابط الخبر.',
-          ),
-        ),
-        action: SnackBarAction(
-          label: appText(context, english: 'Retry', arabic: 'إعادة المحاولة'),
-          onPressed: () {
-            if (context.mounted && route?.isCurrent != false) {
-              open(context, item);
-            }
-          },
-        ),
+    notificationServiceOf(context).showToast(
+      message: appText(
+        context,
+        english: 'Could not open the article.',
+        arabic: 'تعذّر فتح رابط الخبر.',
       ),
+      type: ToastType.error,
+      duration: const Duration(seconds: 4),
+      actionLabel: appText(context, english: 'Retry', arabic: 'إعادة المحاولة'),
+      onAction: () {
+        if (context.mounted && route?.isCurrent != false) {
+          open(context, item);
+        }
+      },
     );
   }
 }

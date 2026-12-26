@@ -4,6 +4,9 @@ import UIKit
 import SwiftUI
 import UserNotifications
 import WebKit
+#if canImport(background_downloader)
+import class background_downloader.BDPlugin
+#endif
 
 @main
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
@@ -21,6 +24,7 @@ import WebKit
     _ application: UIApplication,
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
   ) -> Bool {
+    DownloadNativeAssemblyRuntime.install()
     DownloadNativeWaitingQueue.installLifecycleObservers()
     DownloadNativeWaitingQueue.installUrlSessionHook()
     do {
@@ -40,13 +44,19 @@ import WebKit
 
   /// URLSession wakes the process when a range finishes. The validated delegate
   /// observer refills only persisted immutable ranges on the existing session.
-  /// Parent assembly and whole-episode scheduling remain with Dart/the plugin.
+  /// Swift may stage the completed range; Dart alone publishes the parent file.
   override func application(
     _ application: UIApplication,
     handleEventsForBackgroundURLSession identifier: String,
     completionHandler: @escaping () -> Void
   ) {
     DownloadNativeWaitingQueue.installUrlSessionHook()
+    #if canImport(background_downloader)
+    // Cold background launch may not have an implicit Flutter engine or scene.
+    // The pinned package exposes this same native handler for exactly this case.
+    // Do not also forward a handled session to the Flutter registrar.
+    if BDPlugin.handleEventsForBackgroundURLSession(identifier: identifier, completionHandler: completionHandler) { return }
+    #endif
     super.application(
       application,
       handleEventsForBackgroundURLSession: identifier,
@@ -205,6 +215,10 @@ import WebKit
 
     channel.setMethodCallHandler { call, result in
 #if os(iOS)
+      if DownloadNativeAssemblyRuntime.Method(rawValue: call.method) != nil {
+        DownloadNativeAssemblyRuntime.method(call.method, args: call.arguments as? [String:Any] ?? [:], result: result)
+        return
+      }
       if call.method == "promoteCompletedFile" {
         guard let arguments = call.arguments as? [String: Any],
               let source = arguments["sourcePath"] as? String,
@@ -273,26 +287,46 @@ import WebKit
       }
       if call.method == "withdrawRangeParent" {
         let arguments = call.arguments as? [String: Any] ?? [:]
-        result(DownloadNativeWaitingQueue.withdrawRangeParent(from: arguments))
+        DownloadNativeWaitingQueue.respondToDart({
+          DownloadNativeWaitingQueue.withdrawRangeParent(from: arguments)
+        }, result: result)
+        return
+      }
+      if call.method == "claimRangeForDartCapacity" || call.method == "markDartRangeSubmitted" {
+        let arguments = call.arguments as? [String: Any] ?? [:]
+        let claim = call.method == "claimRangeForDartCapacity"
+        DownloadNativeWaitingQueue.respondToDart({
+          if claim { return DownloadNativeWaitingQueue.claimRangeForDartCapacity(from: arguments) }
+          return DownloadNativeWaitingQueue.markDartRangeSubmitted(from: arguments)
+        }, result: result)
+        return
+      }
+      if call.method == "releaseDartRangeCapacity" || call.method == "reconcileDartRangeCapacity" {
+        let arguments = call.arguments as? [String: Any] ?? [:]
+        DownloadNativeWaitingQueue.resolveDartRangeCapacity(from: arguments,
+          reconcile: call.method == "reconcileDartRangeCapacity", result: result)
         return
       }
       if call.method == "claimRangeForDart" {
-        let arguments = call.arguments as? [String: Any] ?? [:]
-        result(DownloadNativeWaitingQueue.claimRangeForDart(from: arguments))
+        // The obsolete Bool conflates a capacity refusal with ownership.
+        // Never acknowledge or admit an unreserved writer on this binary.
+        result(FlutterError(code: "range_capacity_required", message: "Use the typed range capacity bridge.", details: nil))
         return
       }
       if call.method == "persistNativeQueue" || call.method == "persistWaitingQueue" {
         let arguments = call.arguments as? [String: Any] ?? [:]
-        // Retry the complete preflight, never a partially installed seam.
-        DownloadNativeWaitingQueue.installUrlSessionHook()
-        let acceptedVersion = DownloadNativeWaitingQueue.persist(from: arguments)
-        if acceptedVersion >= 0 { DownloadNativeWaitingQueue.promoteMultipartIfPossible() }
-        // Persistence is not a native ownership claim. Acknowledge it even
-        // when native promotion is unavailable so Dart's scheduler can run.
-        result([
-          "acceptedVersion": acceptedVersion,
-          "nativePromotionAvailable": DownloadNativeWaitingQueue.nativePromotionAvailable,
-        ])
+        DownloadNativeWaitingQueue.respondToDart({
+          // Retry the complete preflight, never a partially installed seam.
+          DownloadNativeWaitingQueue.installUrlSessionHook()
+          let acceptedVersion = DownloadNativeWaitingQueue.persist(from: arguments)
+          if acceptedVersion >= 0 { DownloadNativeWaitingQueue.promoteMultipartIfPossible() }
+          // Persistence is not a native ownership claim. Acknowledge it even
+          // when native promotion is unavailable so Dart's scheduler can run.
+          return [
+            "acceptedVersion": acceptedVersion,
+            "nativePromotionAvailable": DownloadNativeWaitingQueue.nativePromotionAvailable,
+          ]
+        }, result: result)
         return
       }
 
@@ -356,7 +390,8 @@ import WebKit
               speedBytesPerSecond: speedBytesPerSecond,
               currentIndex: currentIndex,
               completedPages: (arguments["completedPages"] as? NSNumber)?.intValue,
-              totalPages: (arguments["totalPages"] as? NSNumber)?.intValue
+              totalPages: (arguments["totalPages"] as? NSNumber)?.intValue,
+              allowNewRequest: DownloadContinuedProcessingManager.hasForegroundSceneForNewRequest()
             )
             if let identifier {
               result(identifier)
@@ -2089,7 +2124,6 @@ private final class AppleLiquidGlassPlatformView: NSObject, FlutterPlatformView 
     let parameters = args as? [String: Any]
     let cornerRadius = (parameters?["cornerRadius"] as? NSNumber)?.doubleValue ?? 999
     let requestedStyle = parameters?["style"] as? String ?? "regular"
-    let interactive = parameters?["interactive"] as? Bool ?? false
 
     rootView = UIView(frame: frame)
     rootView.backgroundColor = .clear
@@ -2338,9 +2372,11 @@ private final class AppleSearchGlassActionsPlatformView: NSObject, FlutterPlatfo
 }
 
 private func animeWitcherTopViewController() -> UIViewController? {
-  let scene = UIApplication.shared.connectedScenes
+  let windowScenes = UIApplication.shared.connectedScenes
     .compactMap { $0 as? UIWindowScene }
-    .first { $0.activationState == .foregroundActive }
+  let scene = windowScenes.first { $0.activationState == .foregroundActive }
+    ?? windowScenes.first { $0.activationState == .foregroundInactive }
+    ?? windowScenes.first
   let root = scene?.windows.first(where: { $0.isKeyWindow })?.rootViewController
     ?? scene?.windows.first?.rootViewController
 
@@ -2742,8 +2778,8 @@ private struct AppleSearchFilterOverlay: View {
           .padding(16)
         }
         .frame(
-          width: min(geometry.size.width - 32, 560),
-          height: min(geometry.size.height * 0.82, 720)
+          width: max(0, min(geometry.size.width - 32, 560)),
+          height: max(0, min(geometry.size.height * 0.82, 720))
         )
         .background(
           Color.black.opacity(0.34),
@@ -2756,6 +2792,10 @@ private struct AppleSearchFilterOverlay: View {
     .tint(tintColor)
     .environment(\.layoutDirection, .rightToLeft)
   }
+}
+
+private final class WeakViewControllerBox {
+  weak var controller: UIViewController?
 }
 
 @available(iOS 26.0, *)
@@ -2774,20 +2814,26 @@ private func presentAppleSearchSort(
   let tintColor = Color(
     uiColor: animeWitcherUIColor(arguments["tintColor"], fallback: .systemBlue)
   )
-  var hostingController: UIHostingController<AppleSearchSortOverlay>?
+  let box = WeakViewControllerBox()
+  var didReply = false
+  let finish: (Any?) -> Void = { payload in
+    guard !didReply else { return }
+    didReply = true
+    if let controller = box.controller {
+      controller.dismiss(animated: true) { result(payload) }
+    } else {
+      result(payload)
+    }
+  }
   let overlay = AppleSearchSortOverlay(
     items: items,
     initialValue: initialValue,
     tintColor: tintColor,
-    onCancel: {
-      hostingController?.dismiss(animated: true) { result(nil) }
-    },
-    onApply: { value in
-      hostingController?.dismiss(animated: true) { result(value) }
-    }
+    onCancel: { finish(nil) },
+    onApply: { value in finish(value) }
   )
   let host = UIHostingController(rootView: overlay)
-  hostingController = host
+  box.controller = host
   host.view.backgroundColor = .clear
   host.modalPresentationStyle = .overFullScreen
   host.modalTransitionStyle = .crossDissolve
@@ -2806,20 +2852,26 @@ private func presentAppleSearchFilters(
   let tintColor = Color(
     uiColor: animeWitcherUIColor(arguments["tintColor"], fallback: .systemBlue)
   )
-  var hostingController: UIHostingController<AppleSearchFilterOverlay>?
+  let box = WeakViewControllerBox()
+  var didReply = false
+  let finish: (Any?) -> Void = { payload in
+    guard !didReply else { return }
+    didReply = true
+    if let controller = box.controller {
+      controller.dismiss(animated: true) { result(payload) }
+    } else {
+      result(payload)
+    }
+  }
   let overlay = AppleSearchFilterOverlay(
     options: options,
     initialValue: initialValue,
     tintColor: tintColor,
-    onCancel: {
-      hostingController?.dismiss(animated: true) { result(nil) }
-    },
-    onApply: { value in
-      hostingController?.dismiss(animated: true) { result(value) }
-    }
+    onCancel: { finish(nil) },
+    onApply: { value in finish(value) }
   )
   let host = UIHostingController(rootView: overlay)
-  hostingController = host
+  box.controller = host
   host.view.backgroundColor = .clear
   host.modalPresentationStyle = .overFullScreen
   host.modalTransitionStyle = .crossDissolve
@@ -3016,7 +3068,7 @@ private final class Anime3rbNativeWebViewBridge: NSObject {
       if let sessionRef, self.activeSession === sessionRef {
         self.activeSession = nil
       }
-      if let outcome, let solvedWebView, let origin = Self.originString(for: url) {
+      if outcome != nil, let solvedWebView, let origin = Self.originString(for: url) {
         self.parkWebView(solvedWebView, origin: origin)
       }
       result(outcome)
@@ -3337,7 +3389,10 @@ private final class Anime3rbNativeChallengeSession: NSObject,
 
     // Keep WKWebView completely untouched: no customUserAgent override,
     // no WKScriptMessageHandler, no WKUserScript.
-    let wv = WKWebView(frame: UIScreen.main.bounds, configuration: config)
+    let initialBounds = animeWitcherTopViewController()?.view.window?.windowScene?.screen.bounds
+      ?? animeWitcherTopViewController()?.view.bounds
+      ?? CGRect(x: 0, y: 0, width: 390, height: 844)
+    let wv = WKWebView(frame: initialBounds, configuration: config)
     wv.navigationDelegate = self
     wv.uiDelegate = self
     wv.allowsBackForwardNavigationGestures = false

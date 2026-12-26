@@ -61,10 +61,29 @@ class DownloadItem {
     final fraction = rawProgress.isFinite && rawProgress >= 0
         ? rawProgress.clamp(0.0, 1.0).toDouble()
         : -1.0;
+    final reportedTotal = status == TaskStatus.paused
+        ? _reportedPauseTotal(snapshot, id, totalBytes, fraction)
+        : null;
+    final pausedVideo =
+        mediaKind == DownloadMediaKind.videoEpisode &&
+        status == TaskStatus.paused;
+    final matchingSnapshot = snapshot?.taskId == id ? snapshot : null;
     final data = DownloadProgressData(
       taskId: id,
-      progress: fraction,
-      totalSize: snapshot?.totalBytes ?? totalBytes ?? -1,
+      progress: pausedVideo
+          ? _pausedVideoFraction(
+              snapshot: snapshot,
+              taskId: id,
+              rowFraction: fraction,
+              rowBytes: transferredBytes,
+              knownTotal: totalBytes,
+              reportedTotal: reportedTotal,
+            )
+          : fraction,
+      totalSize: (pausedVideo ? matchingSnapshot : snapshot)?.totalBytes ??
+          reportedTotal ??
+          totalBytes ??
+          -1,
       completedPages: mediaKind == DownloadMediaKind.mangaChapter
           ? (snapshot?.completedPages ?? completedPages ?? 0)
           : null,
@@ -100,6 +119,55 @@ class DownloadItem {
            parallelChunks ?? (task is ParallelDownloadTask ? task.chunks : 1);
 
   String get id => task.taskId;
+}
+
+// A paused package report is display-only, and only for this exact owner.
+int? _reportedPauseTotal(
+  DownloadTransportSnapshot? snapshot,
+  String taskId,
+  int? knownTotal,
+  double fraction,
+) {
+  final reported = snapshot?.reportedPausedMetrics;
+  return reported != null &&
+          snapshot?.taskId == taskId &&
+          snapshot?.status == DownloadTransportStatus.paused &&
+          snapshot?.transferredBytes == null &&
+          snapshot?.totalBytes == null &&
+          reported.totalBytes > 0 &&
+          fraction.isFinite &&
+          fraction >= 0 &&
+          fraction < 1 &&
+          snapshot?.progress == reported.progress &&
+          fraction == reported.progress &&
+          reported.transferredBytes == (reported.totalBytes * fraction).round() &&
+          (knownTotal == null || knownTotal == reported.totalBytes)
+      ? reported.totalBytes
+      : null;
+}
+
+double _pausedVideoFraction({
+  required DownloadTransportSnapshot? snapshot,
+  required String taskId,
+  required double rowFraction,
+  required int? rowBytes,
+  required int? knownTotal,
+  required int? reportedTotal,
+}) {
+  final matching = snapshot?.taskId == taskId ? snapshot : null;
+  final measuredBytes = snapshot == null ? rowBytes : matching?.transferredBytes;
+  // A known logical denominator is safe if measured bytes actually exist.
+  final measuredTotal = matching?.totalBytes ?? knownTotal;
+  if (measuredBytes != null &&
+      measuredTotal != null &&
+      measuredTotal > 0 &&
+      measuredBytes >= 0 &&
+      measuredBytes <= measuredTotal) {
+    return measuredBytes / measuredTotal;
+  }
+  // No current sample: preserve the frozen historical/legacy row. A current
+  // sample supersedes it: rejected proof must not revive its old byte count.
+  return snapshot == null || reportedTotal != null ? rowFraction : -1.0;
 }
 
 bool sameDownloadProvider(MultimediaItem a, MultimediaItem b) =>
@@ -421,6 +489,23 @@ int? _storedTimestamp(Map<String, dynamic> metadata) {
   return timestamp is int ? timestamp : null;
 }
 
+bool _sameDownloadRowSnapshot(
+  DownloadTransportSnapshot previous,
+  DownloadTransportSnapshot next,
+) =>
+    previous.taskId == next.taskId &&
+    previous.status == next.status &&
+    previous.progress == next.progress &&
+    previous.transferredBytes == next.transferredBytes &&
+    previous.totalBytes == next.totalBytes &&
+    previous.reportedPausedMetrics == next.reportedPausedMetrics &&
+    previous.completedPages == next.completedPages &&
+    previous.totalPages == next.totalPages &&
+    previous.configuredConnections == next.configuredConnections &&
+    previous.activeConnections == next.activeConnections &&
+    previous.failureCategory == next.failureCategory &&
+    previous.failureMessage == next.failureMessage;
+
 // A presentation tick changes transport values, not the stored media JSON.
 final class _DownloadProjectionMetadata {
   // Only isolate decoding of a single cached JSON row. A failed storage read,
@@ -476,16 +561,50 @@ final class _DownloadProjectionMetadata {
     if (previous != null && identical(snapshot, _lastSnapshot)) {
       return previous;
     }
+    final before = _lastSnapshot;
+    if (previous != null &&
+        before != null &&
+        snapshot != null &&
+        _sameDownloadRowSnapshot(before, snapshot)) {
+      // Speed and ETA remain on the manager snapshot; its native/session
+      // telemetry does not depend on rebuilding this row.
+      _lastSnapshot = snapshot;
+      return previous;
+    }
     final trackingUrl =
         previous?.trackingUrl ??
         _trackingUrlFor(metadata, item, episode, chapter);
+    final status = _taskStatusFor(record, snapshot);
+    final rawProgress = _progressFor(record, snapshot);
+    final knownTotal = snapshot?.totalBytes ?? record.expectedBytes;
+    // Store an unknown fraction on the actual projected row when its current
+    // paused proof rejects. Losing the progress-provider sample later cannot
+    // resurrect the old package percentage via the row fallback.
+    final rowProgress =
+        status == TaskStatus.paused &&
+            record.mediaKind == DownloadMediaKind.videoEpisode &&
+            snapshot?.taskId == record.taskId
+        ? _pausedVideoFraction(
+            snapshot: snapshot,
+            taskId: record.taskId,
+            rowFraction: rawProgress,
+            rowBytes: null,
+            knownTotal: knownTotal,
+            reportedTotal: _reportedPauseTotal(
+              snapshot,
+              record.taskId,
+              knownTotal,
+              rawProgress,
+            ),
+          )
+        : rawProgress;
     final row = DownloadItem(
       // This is a display-only task, not the transport's mutable writer.
       task:
           previous?.task ??
           _presentationTaskFor(record, trackingUrl: trackingUrl),
-      status: _taskStatusFor(record, snapshot),
-      progress: _progressFor(record, snapshot),
+      status: status,
+      progress: rowProgress,
       item: item,
       episode: episode,
       chapter: chapter,
@@ -503,7 +622,7 @@ final class _DownloadProjectionMetadata {
       parallelChunks: record.parallelChunks,
       activeConnections: snapshot?.activeConnections ?? 0,
       transferredBytes: snapshot?.transferredBytes,
-      totalBytes: snapshot?.totalBytes ?? record.expectedBytes,
+      totalBytes: knownTotal,
       completedPages: snapshot?.completedPages,
       totalPages: snapshot?.totalPages,
     );

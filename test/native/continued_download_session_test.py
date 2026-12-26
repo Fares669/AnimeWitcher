@@ -39,7 +39,9 @@ final class URLSessionConfiguration {
   var waitsForConnectivity = false
   static var `default`: URLSessionConfiguration { URLSessionConfiguration() }
 }
-class URLSessionTask {
+public class URLSessionTask {
+  enum State { case running, completed, canceling }; var state: State = .running
+  var taskDescription: String?
   let taskIdentifier = 1
   let session: URLSession?
   init(session: URLSession? = nil) { self.session = session }
@@ -53,6 +55,7 @@ final class URLSession {
     self.configuration = configuration
     self.delegateQueue = delegateQueue ?? OperationQueue()
   }
+  func getAllTasks(completionHandler: @escaping ([URLSessionTask])->Void) { completionHandler(tasks) }
   var allTasks: [URLSessionTask] { get async { tasks } }
   func downloadTask(with request: String) -> URLSessionTask { URLSessionTask(session: self) }
   func downloadTask(withResumeData data: Data) -> URLSessionTask { URLSessionTask(session: self) }
@@ -66,9 +69,44 @@ enum UrlSessionDelegate {
   }()
 }
 struct PageTask { var taskId: String }
-enum BDPlugin {
-  static let propertyLock = NSLock()
-  static var uploaderForUrlSessionTaskIdentifier: [Int: String] = [1: "unrelated upload"]
+struct TestResolvedTask {
+  let task: PageTask
+  let generation: Int64?
+  let isSentinel: Bool
+}
+enum TaskDescriptionCodec {
+  enum Description {
+    case v2(String, Int64, Bool)
+    case legacySentinel(String)
+    case legacyTask(PageTask, String?)
+  }
+  static func parse(_ description: String?) -> Description? {
+    switch description {
+    case "current": return .v2("episode", 7, false)
+    case "stale": return .v2("episode", 6, false)
+    case "wrong-id": return .v2("wrong", 7, false)
+    case "sentinel": return .v2("episode", 7, true)
+    case "legacy": return .legacyTask(PageTask(taskId: "episode"), nil)
+    default: return nil
+    }
+  }
+  static func resolve(urlSessionTask task: URLSessionTask) -> TestResolvedTask? {
+    guard parse(task.taskDescription) != nil else { return nil }
+    return TestResolvedTask(task: PageTask(taskId: "episode"), generation: 7, isSentinel: false)
+  }
+}
+func jsonStringFor(task: PageTask) -> String? { task.taskId }
+final class TaskStore {
+  static let shared = TaskStore()
+  var rows: [String]? = []
+  func animeWitcherCapacityRows() -> [(String,Int64,String,Bool)]? { rows?.map { ($0,1,"{}",false) } }
+  var availableAndNoTask = true
+  func animeWitcherHasNoTask(taskId: String) -> Bool { availableAndNoTask }
+}
+final class Uploader {
+  let output: URL
+  init(_ output: URL) { self.output = output }
+  func outputFileUrl() -> URL { output }
 }
 '''
 CHECKS = r'''
@@ -85,6 +123,8 @@ CHECKS = r'''
     let direct = select(page)
     precondition(direct !== background && direct.configuration.identifier == nil,
                  "a live continued lease must start manga pages without discretionary background scheduling")
+    precondition(select(page, resumeData: Data([1])) === direct,
+                 "resume data must use the same lease-selected session")
     precondition(direct.delegateQueue === background.delegateQueue, "preserve serial delegate ordering")
     precondition(direct.configuration.timeoutIntervalForRequest == 45)
     precondition(direct.configuration.timeoutIntervalForResource == 900)
@@ -108,11 +148,57 @@ CHECKS = r'''
     let all = await AnimeWitcherDownloadSessions.allTasks()!
     precondition(all.count == 2 && all.contains { $0 === directTask } && all.contains { $0 === backgroundTask },
                  "pause/cancel/recovery inventory must see both sessions despite duplicate numeric task IDs")
-    cleanUploader(for: directTask)
-    precondition(BDPlugin.uploaderForUrlSessionTaskIdentifier[1] == "unrelated upload",
+    directTask.taskDescription = "current"
+    precondition(AnimeWitcherDownloadSessions.taskJSON(for: directTask) == "episode",
+                 "package-side resolver grants JSON only to the same current generation and task ID")
+    for description in ["stale", "wrong-id", "sentinel", "legacy"] {
+      directTask.taskDescription = description
+      precondition(AnimeWitcherDownloadSessions.taskJSON(for: directTask) == nil)
+    }
+
+    precondition(AnimeWitcherDownloadSessions.canDispatchUnownedLegacyTask(
+      description: "legacy", expectedTaskId: "episode"))
+    precondition(!AnimeWitcherDownloadSessions.canDispatchUnownedLegacyTask(
+      description: "legacy", expectedTaskId: "other"))
+    precondition(!AnimeWitcherDownloadSessions.canDispatchUnownedLegacyTask(
+      description: "current", expectedTaskId: "episode"))
+    TaskStore.shared.availableAndNoTask = false
+    precondition(!AnimeWitcherDownloadSessions.canDispatchUnownedLegacyTask(
+      description: "legacy", expectedTaskId: "episode"))
+
+    let actual = URLSessionTask(), otherExecution = URLSessionTask()
+    let tag = #"{"parentTaskId":"aw_v2_x","attemptGeneration":2,"awCapacityClaimId":"original"}"#
+    AnimeWitcherDownloadSessions.bindCapacity(actual,id:"aw_v2_x.part.1",metadata:tag,generation:7)
+    precondition(AnimeWitcherDownloadSessions.capacityBinding(actual)?.token == "original" &&
+      AnimeWitcherDownloadSessions.capacityBinding(actual)?.generation == 7 &&
+      AnimeWitcherDownloadSessions.capacityBinding(otherExecution) == nil)
+    let candidate: Set<String> = ["episode", "Q", "absent"]
+    var proof: Set<String>?
+    backgroundTask.taskDescription = "stale"; backgroundTask.state = .canceling
+    TaskStore.shared.rows = ["Q"]
+    AnimeWitcherDownloadSessions.checkedInactiveCapacityIds(candidate) { proof = $0 }
+    precondition(proof == ["absent"], "canceling compact daemon and pending database row are not absent")
+    TaskStore.shared.rows = nil
+    AnimeWitcherDownloadSessions.checkedInactiveCapacityIds(candidate) { proof = $0 }
+    precondition(proof == nil, "failed DB read is not proof of absence")
+    TaskStore.shared.rows = []; backgroundTask.taskDescription = "unreadable"
+    AnimeWitcherDownloadSessions.checkedInactiveCapacityIds(candidate) { proof = $0 }
+    precondition(proof == nil, "unresolved live daemon task denies release")
+    backgroundTask.state = .completed
+    AnimeWitcherDownloadSessions.checkedInactiveCapacityIds(candidate) { proof = $0 }
+    precondition(proof == candidate, "no retriable DB row nor daemon execution")
+    let uploadTask = URLSessionUploadTask(session: background)
+    let uploadKey = AnimeWitcherSessionTaskKey(session: background, taskIdentifier: uploadTask.taskIdentifier)
+    let directKey = AnimeWitcherSessionTaskKey(session: direct, taskIdentifier: directTask.taskIdentifier)
+    precondition(uploadKey != directKey, "task identifiers are scoped to a native session")
+    let uploadFile = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    precondition(FileManager.default.createFile(atPath: uploadFile.path, contents: Data()))
+    ActiveTransferRegistry.shared.registerUploader(Uploader(uploadFile), forSessionTaskKey: uploadKey)
+    cleanUploader(for: directTask, in: direct)
+    precondition(FileManager.default.fileExists(atPath: uploadFile.path),
                  "a page completion cannot retire an upload with the same session-local numeric ID")
-    cleanUploader(for: URLSessionUploadTask())
-    precondition(BDPlugin.uploaderForUrlSessionTaskIdentifier.isEmpty)
+    cleanUploader(for: uploadTask, in: background)
+    precondition(!FileManager.default.fileExists(atPath: uploadFile.path))
     AnimeWitcherDownloadSessions.deactivate(newLease)
     precondition(select(page) === background, "expired lease restores daemon fallback for NEW work")
     let retained = await AnimeWitcherDownloadSessions.allTasks()!
@@ -141,6 +227,51 @@ with tempfile.TemporaryDirectory(prefix='continued-download-session-') as direct
         before = {p.name: p.read_bytes() for p in (temp / relative).glob('*.swift')}
         subprocess.run(['ruby', '-e', invocation, str(temp)], check=True)
         assert before == {p.name: p.read_bytes() for p in (temp / relative).glob('*.swift')}, 'patch must be idempotent'
+    # Use a real SQLite database and the exact installed Swift DB method. A read
+    # of nil/closed/damaged storage is a failure, not an empty active inventory.
+    db_method = (temp / relative / 'TaskStore.swift').read_text()
+    db_method = db_method[db_method.index('    func animeWitcherCapacityRows('):]
+    db_method = db_method[:db_method.index('\n    }') + 6]
+    sql = temp / 'sqlmod'; sql.mkdir()
+    (sql / 'shim.h').write_text('#include <sqlite3.h>\n')
+    (sql / 'module.modulemap').write_text('module AWCapacitySQLite [system] { header "shim.h" link "sqlite3" export * }\n')
+    dbswift = temp / 'db.swift'
+    dbswift.write_text('''import Foundation
+import AWCapacitySQLite
+private let taskStoreSqliteTransient = unsafeBitCast(-1,to:sqlite3_destructor_type.self)
+enum TaskState:String { case running; case paused; case failedResumable = "failed_resumable" }
+final class NativeStore {
+  var db: OpaquePointer?
+  func withDatabase<T>(_ body:(OpaquePointer?)->T)->T { body(db) }
+}
+final class TaskStore {
+  let nativeStore = NativeStore()
+''' + db_method + '''
+}
+let store = TaskStore()
+precondition(store.animeWitcherCapacityRows() == nil)
+precondition(sqlite3_open(":memory:",&store.nativeStore.db) == SQLITE_OK)
+let db = store.nativeStore.db!
+precondition(store.animeWitcherCapacityRows() == nil)
+func exec(_ sql:String){ precondition(sqlite3_exec(db,sql,nil,nil,nil) == SQLITE_OK) }
+exec("CREATE TABLE tasks(task_id TEXT NOT NULL, task_group TEXT NOT NULL, state TEXT NOT NULL, generation INTEGER NOT NULL, task_json TEXT NOT NULL)")
+precondition(store.animeWitcherCapacityRows()?.isEmpty == true)
+for (i, state) in ["dependent","scheduled","queued","running","retrying","paused","failed_resumable","unknown"].enumerated() {
+  exec("INSERT INTO tasks VALUES('id-\\(i)','animewitcher_parts','\\(state)',9,'{}')")
+}
+exec("INSERT INTO tasks VALUES('other','other_group','running',3,'{}')")
+precondition(Set(store.animeWitcherCapacityRows()!.map { $0.0 }) == Set(["id-0","id-1","id-2","id-3","id-4","id-7"]))
+exec("DROP TABLE tasks"); precondition(store.animeWitcherCapacityRows() == nil)
+precondition(sqlite3_close(db) == SQLITE_OK)
+print("PASS: actual SQLite holding/retry/unknown rows retained; missing DB/table fails closed")
+''')
+    sqlflags = []
+    if os.environ.get('AW_SQLITE_INCLUDE'):
+        sqlflags += ['-Xcc', '-I' + os.environ['AW_SQLITE_INCLUDE']]
+    if os.environ.get('AW_SQLITE_LIB'):
+        sqlflags += ['-L', os.environ['AW_SQLITE_LIB']]
+    subprocess.run(['swiftc', '-I', str(sql), *sqlflags, str(dbswift), '-o', str(temp / 'dbcheck')],check=True)
+    subprocess.run([str(temp / 'dbcheck')],check=True)
     if patch.exists():
         # The real plugin exports a Task struct. A broad import would shadow
         # Swift's concurrency Task in the manager's actor-hop closures.
@@ -159,32 +290,49 @@ with tempfile.TemporaryDirectory(prefix='continued-download-session-') as direct
     # The app's scene lifecycle must feed the plugin selection cache.
     runner = (ROOT / 'ios/Runner/DownloadNativeWaitingQueue.swift').read_text()
     assert 'AnimeWitcherDownloadSessions.setForeground(active)' in runner
-    source = (temp / relative / 'BDPlugin.swift').read_text()
-    expression = next(line.strip() for line in source.splitlines() if 'let urlSessionDownloadTask = resumeData' in line)
-    selection = '''func select(_ id: String) -> URLSession {
-      let task = PageTask(taskId: id), request = "test", resumeData: Data? = nil
+    dispatcher = (temp / relative / 'TransferDispatcher.swift').read_text()
+    lane = next(line.strip() for line in dispatcher.splitlines()
+                if 'let urlSession = AnimeWitcherDownloadSessions.session(forTaskId:' in line)
+    creation = re.search(
+        r'let urlSessionDownloadTask = resumeData == nil\n[ \t]*\? urlSession\.downloadTask\(with: request\)\n'
+        r'[ \t]*: urlSession\.downloadTask\(withResumeData: resumeData!\)', dispatcher
+    ).group()
+    selection = '''func select(_ id: String, resumeData: Data? = nil) -> URLSession {
+      let task = PageTask(taskId: id), request = "test"
       %s
-      _ = urlSessionDownloadTask
-      return %s
-    }\n''' % (expression, 'urlSessionDownloadTask.session!')
+      %s
+      return urlSessionDownloadTask.session!
+    }
+''' % (lane, creation)
+
     delegate = (temp / relative / 'UrlSessionDelegate.swift').read_text()
-    cleanup = re.search(r'let multipartUploader = BDPlugin.propertyLock.withLock \{.*?\n        \}', delegate, re.S).group()
-    helper = temp / relative / 'AnimeWitcherDownloadSessions.swift'
-    if helper.exists():
-        helper_source = helper.read_text()
-        # No task lookup may omit direct transfers, including Wi-Fi and holding queue.
-        for name in ['BDPlugin.swift', 'UrlSessionDelegate.swift', 'WiFi.swift', 'HoldingQueue.swift']:
-            assert 'UrlSessionDelegate.urlSession?.allTasks' not in (temp / relative / name).read_text(), name
-    else:
-        # Characterize the old production scheduling expression before the fix.
-        helper_source = '''enum AnimeWitcherDownloadSessions {
-          static func activate(_ lease: AnyObject) {}
-          static func deactivate(_ lease: AnyObject) {}
-          static func allTasks() async -> [URLSessionTask]? { await UrlSessionDelegate.urlSession?.allTasks }
-        }'''
+    cleanup = re.search(
+        r'let sessionTaskKey = AnimeWitcherSessionTaskKey\(session: session, taskIdentifier: task\.taskIdentifier\)'
+        r'.*?ActiveTransferRegistry\.shared\.notifySessionTaskCompleted\(sessionTaskKey: sessionTaskKey\)',
+        delegate, re.S
+    ).group()
+    registry = (temp / relative / 'ActiveTransferRegistry.swift').read_text()
+    method_start = registry.index('    func registerUploader(')
+    method_end = registry.index('    func setTempUploadFilePath(', method_start)
+    fields = '\n'.join(line for line in registry.splitlines()
+                       if 'private var uploaderBySessionTaskId' in line
+                       or 'private var sessionTaskCompletionCallbacks' in line)
+    assert fields.count('AnimeWitcherSessionTaskKey') == 2
+    registry_code = ('''final class ActiveTransferRegistry {
+      static let shared = ActiveTransferRegistry()
+      private let lock = NSLock()
+    ''' + fields + '\n' + registry[method_start:method_end] + '\n}\n')
+
+    # Coordinator uses TransferDispatcher's inventory, including for its
+    # retry watchdog / holding queue. URLSessionDelegate also queries it.
+    assert 'UrlSessionDelegate.urlSession?.allTasks' not in dispatcher
+    assert 'UrlSessionDelegate.urlSession?.allTasks' not in delegate
+    helper_source = (temp / relative / 'AnimeWitcherDownloadSessions.swift').read_text()
     swift = temp / 'checks.swift'
-    swift.write_text(FAKES + helper_source.replace('import Foundation', '') + '\n' + selection +
-                     'func cleanUploader(for task: URLSessionTask) {\n' + cleanup + '\n_ = multipartUploader\n}\n' + CHECKS)
+    swift.write_text(FAKES + helper_source.replace('import Foundation', '') + '\n' +
+                     selection + registry_code +
+                     'func cleanUploader(for task: URLSessionTask, in session: URLSession) {\n' +
+                     cleanup + '\n}\n' + CHECKS)
     executable = temp / 'checks'
     subprocess.run(['swiftc', '-parse-as-library', str(swift), '-o', str(executable)], check=True)
     subprocess.run([str(executable)], check=True)

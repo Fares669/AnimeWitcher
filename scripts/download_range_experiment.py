@@ -10,11 +10,18 @@ import random
 MIB = 1024 * 1024
 
 
-def plan_ranges(size, width, target):
-    """Mirror selectDownloadWorkUnitCount and inclusive production ranges."""
-    if size <= 0 or not 1 <= width <= 16 or target <= 0:
-        raise ValueError("Positive size/target and width 1..16 required")
-    if size < width:
+def plan_ranges(size, width, target, layout="checkpointed"):
+    """Mirror both production fresh layouts and legacy fallback experiments."""
+    if (size <= 0 or not 1 <= width <= 32 or target <= 0 or
+            layout not in ("checkpointed", "connectionWidthWithinIOSProof", "connectionWidth")):
+        raise ValueError("Positive size/target, valid layout and width 1..32 required")
+    exact = min(size, width)
+    if (layout == "connectionWidth" or
+            (layout == "connectionWidthWithinIOSProof" and (size + exact - 1) // exact <= 8 * MIB)):
+        count = exact
+    elif layout == "connectionWidthWithinIOSProof":
+        raise ValueError("Large iOS range plan has not been qualified")
+    elif size < width:
         count = size
     else:
         desired = min(128, max(width * 2, (size + target - 1) // target))
@@ -37,7 +44,7 @@ def simulate(ranges, width, origin, interrupt_at=None, retain_partial=True):
     setup = Fraction(str(origin.setup_seconds))
     interruption = None if interrupt_at is None else Fraction(str(interrupt_at))
     pending = deque(Fraction(end - start + 1) for start, end in ranges)
-    if (not pending or min(pending) <= 0 or not 1 <= width <= 16 or setup < 0
+    if (not pending or min(pending) <= 0 or not 1 <= width <= 32 or setup < 0
             or min(origin.aggregate_bytes_per_second, origin.request_bytes_per_second) <= 0
             or (interruption is not None and interruption <= 0)):
         raise ValueError("Invalid ranges, width, origin, or interruption time")
@@ -126,7 +133,8 @@ def run_matrix(size, seed):
                     })
     return {
         "evidence": "OFFLINE SIMULATION, not a real network or device benchmark",
-        "model": "Immediate fixed-width refill; fair bandwidth sharing; per-request setup; "
+        "model": "Historical checkpointed-layout comparison, not current safe exact-width policy. "
+                 "Immediate fixed-width refill; fair bandwidth sharing; per-request setup; "
                  "one interruption; completed ranges always retained. See docs/download-range-experiment.md.",
         "not_measured": ["native callbacks", "OS scheduling", "energy", "disk I/O", "Resume implementation"],
         "seed": seed,

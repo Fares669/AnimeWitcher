@@ -10,8 +10,10 @@ import 'package:animewitcher/core/services/anizip_service.dart';
 import 'package:animewitcher/core/services/artwork_fallback_service.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/core/theme/app_theme.dart';
+import 'package:animewitcher/core/utils/anilist_synopsis.dart';
 import 'package:animewitcher/features/details/presentation/widgets/details_seasons_bar.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -47,6 +49,12 @@ class _Graph implements AniListFranchiseService {
   _Graph(this.related);
   final List<MultimediaItem> related;
   final calls = <int>[];
+  @override
+  Future<String?> fetchEnglishSynopsis(
+    AniListSynopsisLookup lookup, {
+    required CancelToken cancelToken,
+  }) async => null;
+
   @override
   Future<AniListFranchiseNode?> fetchByMalId(int malId) async {
     calls.add(malId);

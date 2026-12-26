@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:animewitcher/core/services/download_v2/background_downloader_gateway.dart';
 import 'package:animewitcher/core/services/download_v2/download_manager_v2.dart';
@@ -274,6 +275,138 @@ void main() {
     expect(third.status, DownloadTransportStatus.queued);
     expect(gateway.startedSpecs, isEmpty);
   });
+
+  test('cold resume timeout reconciles a late published file and releases the next episode', () async {
+    final directory = await Directory.systemTemp.createTemp('aw-late-cold-');
+    addTearDown(() => directory.delete(recursive: true));
+    final file = File('${directory.path}/first.mp4');
+    final f = await _startupFixture(
+      intent: DownloadUserIntent.active,
+      hasExactHandle: true,
+      exactHandleStatus: DownloadTransportStatus.paused,
+      maxConcurrentDownloads: 1,
+      destinationPath: file.path,
+    );
+    addTearDown(f.manager.dispose);
+    final handle = f.gateway.handleFor(f.record.taskId)!;
+    final acknowledged = Completer<bool>();
+    handle.onResume = () => acknowledged.future;
+    await _initializeWithShortControlDeadline(f.manager);
+    final waiting = await _queueNext(f, directory);
+    expect(waiting.status, DownloadTransportStatus.queued);
+    expect(f.gateway.startedSpecs, isEmpty);
+    // Cold publication reports completion before its exact resume() returns.
+    await file.writeAsBytes(List<int>.filled(100, 42), flush: true);
+    handle.emitStatus(DownloadTransportStatus.complete);
+    expect(
+      f.manager.snapshotFor(f.logicalId)?.status,
+      DownloadTransportStatus.held,
+    );
+    acknowledged.complete(true);
+    for (var i = 0; i < 100 && f.gateway.startedSpecs.isEmpty; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+    expect(
+      f.manager.snapshotFor(f.logicalId)?.status,
+      DownloadTransportStatus.complete,
+    );
+    final saved = await f.store.get(f.logicalId);
+    expect(saved?.taskId, f.record.taskId);
+    expect(saved?.completedAtMillis, isNotNull);
+    expect(handle.resumeCalls, 1);
+    expect(f.gateway.startedSpecs.map((s) => s.taskId), [waiting.taskId]);
+  });
+
+  for (final terminal in [
+    DownloadTransportStatus.failed,
+    DownloadTransportStatus.canceled,
+  ]) {
+    test(
+      'late accepted cold resume trusts a fresh ${terminal.name} without a running callback',
+      () async {
+        final directory = await Directory.systemTemp.createTemp(
+          'aw-late-stop-',
+        );
+        addTearDown(() => directory.delete(recursive: true));
+        final f = await _coldQueueFixture(directory);
+        final handle = f.gateway.handleFor(f.record.taskId)!;
+        final acknowledgement = Completer<bool>();
+        handle.onResume = () => acknowledgement.future;
+        await _initializeWithShortControlDeadline(f.manager);
+        final next = await _queueNext(f, directory);
+        acknowledgement.complete(true);
+        await Future<void>.delayed(Duration.zero);
+        // A stale pre-resume paused snapshot does not release the admission.
+        expect(
+          f.manager.snapshotFor(f.logicalId)?.status,
+          DownloadTransportStatus.held,
+        );
+        expect(f.gateway.startedSpecs, isEmpty);
+        handle.emitStatus(terminal);
+        await _waitUntil(() => f.gateway.startedSpecs.isNotEmpty);
+        expect(f.manager.snapshotFor(f.logicalId)?.status, terminal);
+        expect(f.gateway.startedSpecs.map((s) => s.taskId), [next.taskId]);
+        expect(handle.resumeCalls, 1);
+      },
+    );
+  }
+
+  test('late refused cold resume preserves the live writer until it actually pauses', () async {
+    final directory = await Directory.systemTemp.createTemp(
+      'aw-late-negative-',
+    );
+    addTearDown(() => directory.delete(recursive: true));
+    final f = await _coldQueueFixture(directory);
+    final handle = f.gateway.handleFor(f.record.taskId)!;
+    final acknowledgement = Completer<bool>();
+    handle.onResume = () => acknowledgement.future;
+    await _initializeWithShortControlDeadline(f.manager);
+    final next = await _queueNext(f, directory);
+    handle.emitStatus(DownloadTransportStatus.running);
+    acknowledgement.complete(false);
+    await Future<void>.delayed(Duration.zero);
+    expect((await f.store.get(f.logicalId))?.intent, DownloadUserIntent.paused);
+    expect(
+      f.manager.snapshotFor(f.logicalId)?.status,
+      DownloadTransportStatus.running,
+    );
+    expect(f.gateway.startedSpecs, isEmpty);
+    handle.emitStatus(DownloadTransportStatus.paused);
+    await _waitUntil(() => f.gateway.startedSpecs.isNotEmpty);
+    expect(f.gateway.startedSpecs.map((s) => s.taskId), [next.taskId]);
+  });
+
+  test(
+    'explicit cancel owns cold resume settlement despite a late positive ACK',
+    () async {
+      final directory = await Directory.systemTemp.createTemp(
+        'aw-cold-cancel-',
+      );
+      addTearDown(() => directory.delete(recursive: true));
+      final f = await _coldQueueFixture(directory);
+      final handle = f.gateway.handleFor(f.record.taskId)!;
+      final acknowledgement = Completer<bool>();
+      handle.onResume = () => acknowledgement.future;
+      await _initializeWithShortControlDeadline(f.manager);
+      final cancel = f.manager.cancel(f.logicalId);
+      await Future<void>.delayed(Duration.zero);
+      expect(handle.cancelCalls, 0);
+      handle.emitStatus(DownloadTransportStatus.complete);
+      acknowledgement.complete(true);
+      await cancel;
+      expect(
+        (await f.store.get(f.logicalId))?.intent,
+        DownloadUserIntent.canceled,
+      );
+      expect((await f.store.get(f.logicalId))?.completedAtMillis, isNull);
+      expect(
+        f.manager.snapshotFor(f.logicalId)?.status,
+        DownloadTransportStatus.canceled,
+      );
+      expect(handle.cancelCalls, 1);
+      expect(handle.resumeCalls, 1);
+    },
+  );
 
   test('startup resumes an exact paused transfer for active intent', () async {
     final f = await _startupFixture(
@@ -571,12 +704,73 @@ void main() {
   });
 }
 
+Future<_StartupFixture> _coldQueueFixture(Directory directory) async {
+  final f = await _startupFixture(
+    intent: DownloadUserIntent.active,
+    hasExactHandle: true,
+    exactHandleStatus: DownloadTransportStatus.paused,
+    maxConcurrentDownloads: 1,
+    destinationPath: '${directory.path}/first.mp4',
+  );
+  addTearDown(f.manager.dispose);
+  return f;
+}
+
+Future<void> _waitUntil(bool Function() finished) async {
+  for (var i = 0; i < 100 && !finished(); i++) {
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+  }
+}
+
+Future<void> _initializeWithShortControlDeadline(
+  DownloadManagerV2 manager,
+) async {
+  // Only advance the control deadline; perform all real filesystem operations
+  // and manager callbacks on their normal asynchronous event loop.
+  await runZoned(
+    manager.initialize,
+    zoneSpecification: ZoneSpecification(
+      createTimer: (self, parent, zone, delay, callback) => parent.createTimer(
+        zone,
+        delay == const Duration(seconds: 30)
+            ? const Duration(milliseconds: 25)
+            : delay,
+        callback,
+      ),
+    ),
+  );
+}
+
+Future<DownloadTransportSnapshot> _queueNext(
+  _StartupFixture f,
+  Directory directory,
+) async {
+  return f.manager.start(
+    DownloadStartRequestV2(
+      logicalId: logicalDownloadIdFor(
+        animeId: 'anilist:21',
+        episodeKey: '13',
+        variantKey: 'sub:1080p',
+      ),
+      mediaId: 'anilist:21',
+      unitKey: '13',
+      variantKey: 'sub:1080p',
+      destinationPath: '${directory.path}/second.mp4',
+      sourceDescriptor: f.record.sourceDescriptor,
+      allowPause: true,
+      retries: 2,
+      parallelChunks: 1,
+    ),
+  );
+}
+
 Future<_StartupFixture> _startupFixture({
   required DownloadUserIntent intent,
   bool hasExactHandle = false,
   bool hasDifferentHandle = false,
   DownloadTransportStatus exactHandleStatus = DownloadTransportStatus.running,
   int? maxConcurrentDownloads,
+  String destinationPath = 'downloads/anime/episode-12.mp4',
 }) async {
   final logicalId = logicalDownloadIdFor(
     animeId: 'anilist:21',
@@ -592,7 +786,7 @@ Future<_StartupFixture> _startupFixture({
     generation: 1,
     taskId: taskIdForGeneration(logicalId, 1),
     intent: intent,
-    destinationPath: 'downloads/anime/episode-12.mp4',
+    destinationPath: destinationPath,
     sourceDescriptor: const <String, Object?>{
       'providerId': 'provider.example',
       'trackingUrl': '/anime/21/12',
@@ -710,6 +904,7 @@ final class _StartupHandle implements DownloadTransportHandle {
   final StreamController<DownloadTransportSnapshot> _controller =
       StreamController<DownloadTransportSnapshot>.broadcast(sync: true);
   Future<bool> Function()? onPause;
+  Future<bool> Function()? onResume;
   int pauseCalls = 0;
   int resumeCalls = 0;
   int cancelCalls = 0;
@@ -747,6 +942,8 @@ final class _StartupHandle implements DownloadTransportHandle {
   @override
   Future<bool> resume() async {
     resumeCalls++;
+    final override = onResume;
+    if (override != null) return override();
     if (resumeError != null) throw resumeError!;
     if (!resumeResult) return false;
     emitStatus(DownloadTransportStatus.running);

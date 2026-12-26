@@ -38,9 +38,9 @@ void main() {
       if (timing == 'after') {
         await fixture.gateway.attach(fixture.parent.taskId);
         await emit();
-        await fixture.untilCompleted();
       }
       final handle = (await fixture.gateway.attach(fixture.parent.taskId))!;
+      await fixture.untilCompleted();
       expect((await fixture.partState())['complete'], isTrue);
       if (timing != 'after') expect(handle.current.transferredBytes, 4);
       expect(fixture.verificationEvents, isEmpty);
@@ -57,6 +57,7 @@ void main() {
       };
       await fixture.gateway.initialize();
       final handle = (await fixture.gateway.attach(fixture.parent.taskId))!;
+      await fixture.untilCompleted();
       expect(handle.current.transferredBytes, 4);
       expect((await fixture.partState())['complete'], isTrue);
       expect(fixture.verificationEvents, isEmpty);
@@ -121,6 +122,7 @@ void main() {
           fixture.downloader.emit(fixture.complete());
       await fixture.gateway.initialize();
       final handle = (await fixture.gateway.attach(fixture.parent.taskId))!;
+      await fixture.untilCompleted();
       expect(handle.current.transferredBytes, 4);
       expect((await fixture.partState())['complete'], isTrue);
       expect(fixture.verificationEvents, isEmpty);
@@ -243,17 +245,46 @@ void main() {
     'retry after initialization failure retains captured HTTP evidence',
     () async {
       var attempts = 0;
+      final saving = Completer<void>();
+      final releaseSave = Completer<void>();
+      fixture.downloader.storage.beforeStore = (record) {
+        if (record.taskId != fixture.child.taskId ||
+            record.status != TaskStatus.complete) {
+          return null;
+        }
+        if (!saving.isCompleted) saving.complete();
+        return releaseSave.future;
+      };
       fixture.downloader.onStart = () async {
         if (attempts++ == 0) {
           await fixture.downloader.emit(fixture.complete());
           throw StateError('transient startup failure');
         }
       };
-      await expectLater(fixture.gateway.initialize(), throwsStateError);
-      await fixture.gateway.initialize();
-      final handle = (await fixture.gateway.attach(fixture.parent.taskId))!;
-      expect(handle.current.transferredBytes, 4);
-      expect((await fixture.partState())['complete'], isTrue);
+      try {
+        await expectLater(
+          fixture.gateway.initialize().timeout(const Duration(seconds: 3)),
+          throwsStateError,
+        );
+        // Startup deliberately bounds its replay flush. A slow checkpoint
+        // must not block opening the app or lose the buffered HTTP evidence.
+        await fixture.gateway.initialize().timeout(const Duration(seconds: 3));
+        await saving.future.timeout(const Duration(seconds: 3));
+        final handle = (await fixture.gateway
+            .attach(fixture.parent.taskId)
+            .timeout(const Duration(seconds: 3)))!;
+        expect(handle.current.transferredBytes, 4);
+        expect((await fixture.partState())['complete'], isFalse);
+      } finally {
+        releaseSave.complete();
+      }
+      await fixture.untilCompleted();
+      final part = await fixture.partState();
+      expect(part['complete'], isTrue);
+      expect(part['durableBytes'], 4);
+      expect(part['attemptGeneration'], 1);
+      expect(await fixture.file.readAsBytes(), [1, 2, 3, 4]);
+      expect(attempts, 2);
       expect(fixture.verificationEvents, isEmpty);
     },
   );
@@ -459,11 +490,13 @@ final class _Fixture {
 }
 
 final class _Downloader implements FileDownloader {
-  _Downloader() : database = Database(_Storage()) {
+  _Downloader() : this._(_Storage());
+  _Downloader._(this.storage) : database = Database(storage) {
     transfers = _Transfers(this);
   }
   @override
   final Database database;
+  final _Storage storage;
   @override
   late Transfers transfers;
   final updatesController = StreamController<TaskUpdate>.broadcast();
@@ -511,8 +544,11 @@ final class _Downloader implements FileDownloader {
 
 final class _Storage implements PersistentStorage {
   final records = <String, TaskRecord>{};
+  Future<void>? Function(TaskRecord)? beforeStore;
   @override
   Future<void> storeTaskRecord(TaskRecord record) async {
+    final wait = beforeStore?.call(record);
+    if (wait != null) await wait;
     records[record.taskId] = record;
   }
 

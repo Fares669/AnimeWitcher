@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -39,24 +40,103 @@ Future<DownloadSourceMetadataV2?> probeDownloadSourceV2(
   Dio dio,
   String url, {
   Map<String, String>? headers,
+}) => _probeDownloadSourceV2(dio, url, headers: headers);
+
+/// A confirmation owns exactly one metadata attempt, not the shared client
+/// or the eventual download. Retiring it prevents any later probe phase.
+final class DownloadSourceProbeAttemptV2 {
+  DownloadSourceProbeAttemptV2(
+    Dio dio,
+    String url, {
+    Map<String, String>? headers,
+    bool Function()? canContinue,
+  }) : _abort = _DownloadProbeAbortV2(canContinue) {
+    result = Future.any([
+      _probeDownloadSourceV2(dio, url, headers: headers, abort: _abort),
+      _abort.canceled.future,
+    ]).timeout(
+      const Duration(seconds: 15),
+      onTimeout: () {
+        cancel();
+        return null;
+      },
+    );
+  }
+
+  final _DownloadProbeAbortV2 _abort;
+  late final Future<DownloadSourceMetadataV2?> result;
+
+  void cancel() => _abort.cancel();
+}
+
+final class _DownloadProbeAbortV2 {
+  _DownloadProbeAbortV2(this._canContinue);
+
+  final bool Function()? _canContinue;
+  final canceled = Completer<DownloadSourceMetadataV2?>();
+  CancelToken? _phase;
+
+  bool get isCanceled => canceled.isCompleted;
+
+  bool canContinue() {
+    if (isCanceled) return false;
+    if (_canContinue?.call() == false) {
+      cancel();
+      return false;
+    }
+    return true;
+  }
+
+  void begin(CancelToken token) => _phase = token;
+
+  void end(CancelToken token) {
+    if (identical(_phase, token)) _phase = null;
+  }
+
+  void cancel() {
+    if (isCanceled) return;
+    final token = _phase;
+    _phase = null;
+    canceled.complete(null);
+    token?.cancel();
+  }
+}
+
+Future<DownloadSourceMetadataV2?> _probeDownloadSourceV2(
+  Dio dio,
+  String url, {
+  Map<String, String>? headers,
+  _DownloadProbeAbortV2? abort,
 }) async {
   try {
+    if (abort?.canContinue() == false) return null;
     int? size;
     String? mimeType;
     String? filename;
     var finalUri = Uri.tryParse(url);
     var supportsRanges = false;
 
+    const headDeadline = Duration(seconds: 10);
+    final headProbe = CancelToken();
+    abort?.begin(headProbe);
     try {
       final response = await dio
           .head<dynamic>(
             url,
+            cancelToken: headProbe,
             options: Options(
               headers: {...?headers, 'Accept-Encoding': 'identity'},
               followRedirects: true,
             ),
           )
-          .timeout(const Duration(seconds: 10));
+          .timeout(
+            headDeadline,
+            onTimeout: () {
+              // Stop only this HEAD and leave the range fallback available.
+              headProbe.cancel();
+              throw TimeoutException('Future not completed', headDeadline);
+            },
+          );
       size = int.tryParse(response.headers.value('content-length') ?? '');
       mimeType = response.headers.value('content-type');
       filename = _dispositionFilenameV2(
@@ -69,12 +149,20 @@ Future<DownloadSourceMetadataV2?> probeDownloadSourceV2(
               ?.toLowerCase()
               .contains('bytes') ==
           true;
-    } catch (_) {}
+    } catch (_) {
+      // A HEAD deadline still permits the original range fallback.
+    } finally {
+      abort?.end(headProbe);
+    }
+    if (abort?.canContinue() == false) return null;
 
+    final rangeProbe = CancelToken();
+    abort?.begin(rangeProbe);
     try {
       final response = await dio
           .get<dynamic>(
             url,
+            cancelToken: rangeProbe,
             options: Options(
               headers: {
                 ...?headers,
@@ -112,7 +200,16 @@ Future<DownloadSourceMetadataV2?> probeDownloadSourceV2(
         final subscription = body.stream.listen(null);
         await subscription.cancel();
       }
-    } catch (_) {}
+    } catch (_) {
+      // A server can ignore Range, so this is still only a metadata probe.
+    } finally {
+      // The public body stream can stop without stopping its HTTP response.
+      // Release only this probe's underlying response, including when its
+      // headers fail validation or never arrive. Never cancel the shared Dio.
+      rangeProbe.cancel();
+      abort?.end(rangeProbe);
+    }
+    if (abort?.canContinue() == false) return null;
 
     if (filename == null) {
       try {

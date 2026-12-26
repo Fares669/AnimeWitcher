@@ -31,7 +31,9 @@ void main() {
     void Function(String parentTaskId)? onPausedDrainSettled,
     void Function(String event, Map<String, Object?> fields)? diagnosticEvent,
     Future<int?> Function(String path)? availableStorageBytes,
+    bool progressiveSettledRangeAssembly = false,
   }) => PersistentParallelDownload(
+    progressiveSettledRangeAssembly: progressiveSettledRangeAssembly,
     verifyPartSource: verifiedSavedTestRange,
     promoteFile: publishFile,
     startPart: (task, progress, size) async {
@@ -153,6 +155,100 @@ void main() {
     await Future<void>.delayed(Duration.zero);
   }
 
+
+  for (final width in [2, 3]) {
+    test('settled parts are staged before the last range ($width); v7 inputs stay authoritative', () async {
+    const total = 512 * 1024;
+    parent = ParallelDownloadTask(
+      taskId: parent.taskId,
+      url: parent.url,
+      filename: parent.filename,
+      directory: directory.path,
+      baseDirectory: BaseDirectory.root,
+      chunks: width,
+      allowPause: true,
+    );
+    await coordinator.dispose();
+    int? overlapped;
+    coordinator = create(
+      progressiveSettledRangeAssembly: true,
+      availableStorageBytes: (_) async => 512 * 1024 * 1024,
+      diagnosticEvent: (event, fields) {
+        if (event == 'assembly.complete') {
+          overlapped = fields['overlapBytes'] as int?;
+        }
+      },
+    );
+    expect(await coordinator.start(parent, total), isTrue);
+    await expandFreshTo(width);
+    final target = File(await parent.filePath());
+    final stage = File('${target.path}.assembling');
+    final byRange = [...starts]
+      ..sort((a, b) {
+        final aStart = a.headers['Range']!.split('=')[1].split('-')[0];
+        final bStart = b.headers['Range']!.split('=')[1].split('-')[0];
+        return int.parse(aStart).compareTo(int.parse(bStart));
+      });
+    final seeds = <int>[];
+    Future<File> settle(DownloadTask task, int fill) async {
+      final raw = task.headers['Range']!.split('=')[1].split('-');
+      final from = int.parse(raw[0]);
+      final to = int.parse(raw[1]);
+      final file = File(await task.filePath());
+      await file.parent.create(recursive: true);
+      final output = await file.open(mode: FileMode.write);
+      try {
+        await output.truncate(to - from + 1);
+        await output.setPosition(to - from);
+        await output.writeByte(fill);
+        await output.flush();
+      } finally {
+        await output.close();
+      }
+      seeds.add(to);
+      coordinator.handleUpdate(
+        TaskStatusUpdate(task, TaskStatus.complete).copyWith(
+          responseStatusCode: 206,
+          responseHeaders: {
+            'content-range': 'bytes $from-$to/$total',
+            'etag': '"stable-fixture"',
+          },
+        ),
+      );
+      return file;
+    }
+
+    final high = await settle(byRange.last, 99);
+    for (var i = 0; i < 400; i++) {
+      if (stage.existsSync() && stage.lengthSync() == total) break;
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    expect(stage.existsSync() ? stage.lengthSync() : 0, total);
+    expect(await high.exists(), isTrue);
+    expect(await target.exists(), isFalse);
+    for (var i = 0; i < byRange.length - 1; i++) {
+      await settle(byRange[i], i + 1);
+    }
+    await coordinator.flushPendingUpdates();
+    expect(
+      statuses.where((status) => status == TaskStatus.complete),
+      hasLength(1),
+    );
+    expect(overlapped, greaterThan(0));
+    expect(await target.length(), total);
+    final input = await target.open();
+    try {
+      final order = [...seeds.skip(1), seeds.first];
+      for (var i = 0; i < order.length; i++) {
+        await input.setPosition(order[i]);
+        expect(await input.readByte(), i == order.length - 1 ? 99 : i + 1);
+      }
+    } finally {
+      await input.close();
+    }
+    expect(await stage.exists(), isFalse);
+  }, timeout: const Timeout(Duration(minutes: 2)));
+  }
 
   test('fresh multipart start cannot adopt an unrelated same-size final file', () async {
     final target = File(await parent.filePath());

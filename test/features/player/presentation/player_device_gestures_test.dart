@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:animewitcher/core/platform/platform_capabilities.dart';
 import 'package:animewitcher/features/player/presentation/player_gesture_handler.dart';
 import 'package:animewitcher/features/settings/presentation/player_settings_provider.dart';
 import 'package:fake_async/fake_async.dart';
@@ -20,6 +21,10 @@ void main() {
   Completer<double>? readGate;
 
   setUp(() {
+    PlatformCapabilities.debugOverride = const PlatformCapabilities.forEnvironment(
+      isWeb: false,
+      operatingSystem: 'android',
+    );
     calls.clear();
     permission = true;
     writeGate = null;
@@ -44,6 +49,7 @@ void main() {
   });
 
   tearDown(() {
+    PlatformCapabilities.debugOverride = null;
     container.dispose();
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(channel, null);

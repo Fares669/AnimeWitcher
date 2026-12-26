@@ -39,12 +39,18 @@ target 'Runner' do
   flutter_install_all_ios_pods File.dirname(File.realpath(__FILE__))
   pin_media_kit_apple_frameworks(File.join(__dir__, '.symlinks/plugins/media_kit_libs_ios_video'), 'ios')
   # Flutter has created plugin symlinks; CocoaPods has not enumerated sources.
+  require_relative 'downloader_build_copy'
+  stage_background_downloader_ios_build_copy(__dir__)
   require_relative 'downloader_compatibility_version'
   write_downloader_compatibility_version(File.expand_path(
     '.symlinks/plugins/background_downloader', __dir__
   ))
   require_relative 'downloader_continued_session_patch'
   patch_background_downloader_continued_session(File.expand_path(
+    '.symlinks/plugins/background_downloader', __dir__
+  ))
+  require_relative 'downloader_range_resume_patch'
+  patch_background_downloader_range_resume(File.expand_path(
     '.symlinks/plugins/background_downloader', __dir__
   ))
   target 'RunnerTests' do

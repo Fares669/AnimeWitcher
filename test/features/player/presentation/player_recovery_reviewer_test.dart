@@ -7,6 +7,7 @@ import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/extensions/base_provider.dart';
 import 'package:animewitcher/core/extensions/extension_manager.dart';
 import 'package:animewitcher/core/providers/anime_data_source_settings_provider.dart';
+import 'package:animewitcher/core/router/app_router.dart';
 import 'package:animewitcher/core/storage/download_persistence_worker.dart';
 import 'package:animewitcher/core/storage/episode_watch_repository.dart';
 import 'package:animewitcher/core/storage/history_repository.dart';
@@ -1100,6 +1101,46 @@ void main() {
       controller.disposeController(player: player);
     }
   });
+
+  test(
+    'a picked video reaches the player without catalog or history work',
+    () async {
+      final folder = await testDirectory.createTemp('picked-video-');
+      final file = await File.fromUri(
+        folder.uri.resolve('a%20video%20%231.mp4'),
+      ).writeAsBytes([0, 0, 0, 24, 102, 116, 121, 112]);
+      final extra = PlayerRouteExtra.localVideo(
+        title: 'a video #1.mp4',
+        uri: file.uri,
+      );
+      // A legacy history row with no id must not become this file's bookmark.
+      history.position = 32000;
+      checkpointProbe.hold = true;
+      await controller.init(
+        player: player,
+        item: extra.item,
+        videoUrl: extra.videoUrl,
+      );
+      player.reportDuration(const Duration(minutes: 2));
+      player.advance(const Duration(seconds: 45));
+      controller.saveProgress();
+      player.advance(const Duration(seconds: 115));
+      controller.saveProgress();
+      controller.disposeController(player: player);
+      await flush();
+
+      // media_kit normalizes escaped file URLs to a native filesystem path.
+      expect(player.opened, [file.path]);
+      expect(player.seeks, isEmpty);
+      expect(catalog.detailCalls, 0);
+      expect(catalog.streamCalls, 0);
+      expect(catalog.episodes, isEmpty);
+      expect(checkpointProbe.requests, isEmpty);
+      expect(history.removedContinueItems, isEmpty);
+      expect(episodeWatch.marked, isEmpty);
+      expect(account.calls, 0);
+    },
+  );
 
   for (final bookmark in ['unrelated', 'matching', 'series override']) {
     test('offline playback picks the same saved source ($bookmark)', () async {

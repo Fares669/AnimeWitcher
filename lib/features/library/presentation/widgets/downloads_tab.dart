@@ -26,7 +26,7 @@ import '../../../../core/domain/entity/manga.dart';
 import '../../../../core/domain/entity/multimedia_item.dart'
     show Episode, MultimediaContentType;
 import '../../../../core/utils/download_progress_data.dart'
-    show visibleDownloadFraction;
+    show visibleDownloadFractionFromProjection;
 import '../../../../core/services/download_v2/download_continued_processing_v2.dart';
 import '../../../../core/services/download_v2/download_v2_models.dart';
 import '../../../../core/router/app_router.dart';
@@ -2582,8 +2582,11 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
     final totalPages = progressData?.$5 ?? item.totalPages;
     final progress = isChapter && (totalPages ?? 0) <= 0
         ? null
-        : visibleDownloadFraction(progressData?.$1 ?? -1) ??
-              visibleDownloadFraction(item.progress);
+        : visibleDownloadFractionFromProjection(
+            progressData?.$1,
+            item.progress,
+            fallbackOnUnknown: !isPaused || isChapter,
+          );
     final chapter = item.chapter;
     final unitLabel = isChapter
         ? (chapter == null ? null : localizedChapterLabel(context, chapter))

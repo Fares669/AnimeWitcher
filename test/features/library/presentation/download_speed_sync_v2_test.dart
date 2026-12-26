@@ -13,6 +13,7 @@ import 'package:animewitcher/features/library/presentation/downloads_provider.da
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter/widgets.dart' show AppLifecycleState;
 
 import '../../../core/services/download_v2/download_v2_test_support.dart';
 import '../../../support/memory_storage_service.dart';
@@ -44,6 +45,9 @@ void main() {
   });
 
   test('app strip and iOS receive the same total speed sample without another timer', () async {
+    TestWidgetsFlutterBinding.instance.handleAppLifecycleStateChanged(
+      AppLifecycleState.resumed,
+    );
     const channel = MethodChannel(
       'com.animewitcher.app/download_continued_processing',
     );

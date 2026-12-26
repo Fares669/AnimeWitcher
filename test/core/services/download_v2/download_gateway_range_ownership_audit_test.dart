@@ -812,6 +812,20 @@ void main() {
         expect(handle.current.status, DownloadTransportStatus.running);
         expect(handle.current.progress, .25);
         expect(handle.current.transferredBytes, isNull);
+        expect(handle.current.totalBytes, isNull);
+        expect(handle.current.reportedPausedMetrics, isNull);
+        // The legacy live projection still has an explicitly observed size
+        // when a new package callback reaches this exact handle.
+        final next = handle.snapshots.first;
+        transfer.updateProgress(TaskProgressUpdate(task, .5, 400, 12.5,
+            const Duration(seconds: 16)));
+        final live = await next.timeout(const Duration(seconds: 5));
+        expect(live.progress, .5);
+        expect(live.totalBytes, 400);
+        expect(live.transferredBytes, 200);
+        expect(live.networkSpeedMBps, ios ? -1 : 12.5);
+        expect(live.timeRemaining,
+            ios ? Duration.zero : const Duration(seconds: 16));
       } finally {
         await gateway.removeTracking(task.taskId);
         await downloader.updatesController.close();
@@ -1049,7 +1063,8 @@ final class _Downloader implements FileDownloader {
     return await canResumeAck ?? testStorage.resumeData.containsKey(task.taskId);
   }
   @override
-  Future<bool> pause(DownloadTask task) async {
+  Future<bool> pause(Task task) async {
+    if (task is! DownloadTask) return false;
     pauseCalls++;
     if (!pauseEntered.isCompleted) pauseEntered.complete();
     if (stopBeforePauseAck) native.removeWhere((item) => item.taskId == task.taskId);
@@ -1073,7 +1088,8 @@ final class _Downloader implements FileDownloader {
     return true;
   }
   @override
-  Future<bool> resume(DownloadTask task) {
+  Future<bool> resume(Task task) {
+    if (task is! DownloadTask) return Future.value(false);
     resumeCalls++;
     resumedIds.add(task.taskId);
     return enqueue(task);

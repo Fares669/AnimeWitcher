@@ -12,6 +12,7 @@ import 'package:animewitcher/core/storage/history_repository.dart';
 import 'package:animewitcher/core/storage/library_category.dart';
 import 'package:animewitcher/core/storage/secure_token_storage.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
+import 'package:animewitcher/core/widgets/m3_toast_overlay.dart';
 import 'package:animewitcher/features/library/presentation/history_provider.dart';
 import 'package:animewitcher/features/library/presentation/library_screen.dart';
 import 'package:animewitcher/features/more/presentation/recent_watched_screen.dart';
@@ -201,11 +202,12 @@ void main() {
         await tester.pumpWidget(
           UncontrolledProviderScope(
             container: container,
-            child: const MaterialApp(
-              locale: Locale('ar'),
+            child: MaterialApp(
+              locale: const Locale('ar'),
               localizationsDelegates: AppLocalizations.localizationsDelegates,
               supportedLocales: AppLocalizations.supportedLocales,
-              home: LibraryScreen(),
+              builder: (_, child) => M3ToastOverlay(child: child!),
+              home: const LibraryScreen(),
             ),
           ),
         );
@@ -368,19 +370,27 @@ void main() {
         account.rejectNext = true;
         await onRefresh();
         await tester.pump();
+        await tester.pump(const Duration(milliseconds: 450));
         expect(find.text('Offline history 0001'), findsWidgets);
+        final feedback = container.read(notificationServiceProvider);
+        final error = feedback.toasts.single;
+        expect(error.type, ToastType.error);
+        expect(error.message, contains('السجل المحفوظ لا يزال متاحًا'));
+        final warning = find.descendant(
+          of: find.byType(M3ToastOverlay),
+          matching: find.text(error.message),
+        );
+        expect(warning, findsOneWidget);
+        expect(find.byType(SnackBar), findsNothing);
         await onRefresh();
         await tester.pump();
         expect(account.recentRequests - beforeManual, 2);
-        final feedback = container.read(notificationServiceProvider);
-        expect(feedback.toasts.single.type, ToastType.error);
-        expect(
-          feedback.toasts.single.message,
-          contains('السجل المحفوظ لا يزال متاحًا'),
-        );
-        // Drive the real toast's auto-dismiss timer before ending the fixture.
-        await tester.pump(NotificationService.defaultDuration);
+        expect(feedback.toasts.single.id, error.id);
+        // The global error duration is longer than the copy-confirmation one.
+        await tester.pump(error.duration);
+        expect(warning, findsNothing);
         expect(feedback.toasts, isEmpty);
+        expect(find.text('Offline history 0001'), findsWidgets);
         await tester.pumpWidget(const SizedBox.shrink());
       },
     );

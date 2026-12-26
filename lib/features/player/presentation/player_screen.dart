@@ -16,6 +16,8 @@ import 'package:wakelock_plus/wakelock_plus.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 
 import '../../../core/domain/entity/multimedia_item.dart';
+import '../../../core/platform/platform_capabilities.dart';
+import '../../../core/platform/tv_remote_keys.dart';
 import '../../../core/utils/image_fallbacks.dart';
 import '../../../core/utils/immersive_mode.dart';
 import '../../../core/utils/responsive_breakpoints.dart';
@@ -45,6 +47,7 @@ import 'player_startup_watchdog.dart';
 import 'player_platform_service.dart';
 import 'player_gesture_handler.dart';
 import 'subtitle_typography.dart';
+import 'tizen_video_backend.dart';
 
 class PlayerScreen extends ConsumerStatefulWidget {
   final MultimediaItem item;
@@ -54,6 +57,8 @@ class PlayerScreen extends ConsumerStatefulWidget {
   final StreamResult? selectedSource;
   final Future<List<StreamResult>>? sourceResolution;
   final bool autoSelectEpisodeSource;
+  /// Releases a picker-owned copy after the native player has closed it.
+  final Future<void> Function()? onMediaReleased;
 
   const PlayerScreen({
     super.key,
@@ -64,6 +69,7 @@ class PlayerScreen extends ConsumerStatefulWidget {
     this.selectedSource,
     this.sourceResolution,
     this.autoSelectEpisodeSource = false,
+    this.onMediaReleased,
   });
 
   @override
@@ -72,10 +78,10 @@ class PlayerScreen extends ConsumerStatefulWidget {
 
 class _PlayerScreenState extends ConsumerState<PlayerScreen>
     with WidgetsBindingObserver {
-  late final Player _player;
-  late final VideoController _videoController; // media_kit renderer
+  Player? _player;
+  VideoController? _videoController; // media_kit renderer
   late final vv.VideoController
-  _videoViewController; // video_view (ExoPlayer/AVPlayer)
+  _videoViewController; // video_view (ExoPlayer/AVPlayer) or Tizen AVPlay
 
   final ValueNotifier<BoxFit> _videoFit = ValueNotifier(BoxFit.contain);
   // Mirrors AnimeWitcherPlayerControlsState._isVisible, fed by its
@@ -156,7 +162,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     final localPlaybackReady = Future<void>.delayed(
       const Duration(milliseconds: 500),
     );
-    MediaKit.ensureInitialized();
+    final caps = PlatformCapabilities.current;
+    if (caps.supportsMediaKit) {
+      MediaKit.ensureInitialized();
+    }
     WidgetsBinding.instance.addObserver(this);
 
     // The window's caption buttons are painted over the video, so they follow
@@ -164,94 +173,103 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     _controlsVisible.addListener(_syncWindowControls);
 
     final deviceProfile = ref.read(deviceProfileProvider).asData?.value;
-    _isTv = deviceProfile?.isTv ?? false;
+    _isTv = caps.forcesTvMode || (deviceProfile?.isTv ?? false);
     _isTablet = deviceProfile?.isTablet ?? false;
     _syncWindowControls();
 
     if (_usesEpisodePage) {
       _platformService.setEpisodePageOrientation(fullscreen: false);
-    } else {
+    } else if (!caps.isTizen) {
       holdImmersiveFullScreen(true);
     }
-    WakelockPlus.enable();
-
-    // Keep the renderer buffer bounded; mpv has its own adaptive demuxer cache.
-    _player = Player(
-      configuration: const PlayerConfiguration(
-        bufferSize: 64 * 1024 * 1024, // 64 MB
-      ),
-    );
-
-    // Increase network timeout to allow TorrServer to pre-buffer
-    if (_player.platform is NativePlayer) {
-      final native = _player.platform as NativePlayer;
-      native.setProperty('network-timeout', '120');
-      native.setProperty('force-seekable', 'yes');
-      // Increase metadata probing depth to match VLC (resolves missing language tags)
-      native.setProperty('demuxer-lavf-probesize', '33554432'); // 32MB
-      // 30s covers the worst-case HLS segment duration; shorter values cause
-      // mpv to miss video tracks in streams with 30s segments.
-      native.setProperty('demuxer-lavf-analyzeduration', '30');
-      // Enable verbose HLS/lavf logging in debug so variant selection and
-      // segment fetch errors are visible in logcat.
-      if (kDebugMode) {
-        native.setProperty('msg-level', 'hls=v,lavf=v,ffmpeg/demuxer=v');
-      }
-      // Disable native MPV subtitle rendering on the video surface.
-      // media_kit sets this at creation when libass=false, but MPV resets
-      // it when a new file is opened. We re-assert it here and in
-      // _applyPlaybackProperties / applySubtitleSettings as well.
-      native.setProperty('sub-visibility', 'no');
+    if (!caps.isTizen) {
+      WakelockPlus.enable();
     }
-    // Anime4K is a GPU render-stage effect. Make the shader-capable mpv
-    // output explicit whenever the feature is enabled so Android cannot fall
-    // back to a direct decoder surface that bypasses GLSL. Read the persisted
-    // setting synchronously: PlayerSettings is async and can still be loading
-    // during a cold-start player launch.
-    final settingsStorage = ref.read(settingsRepositoryProvider);
-    final storedAnime4kMode = Anime4kModeName.fromName(
-      settingsStorage.getPlayerSetting<String>(
-        'player_anime4k_mode',
-        defaultValue: Anime4kMode.off.name,
-      ),
-    );
-    final storedAnime4kEnabled = anime4kEnabledFrom(
-      stored: settingsStorage.getPlayerSetting<bool>('player_anime4k_enabled'),
-      mode: storedAnime4kMode,
-    );
-    final storedEngine = UpscalingEngine.fromStored(
-      settingsStorage.getPlayerSetting<Object>(UpscalingEngine.storageKey),
-      legacyAnime4kEnabled: storedAnime4kEnabled,
-    );
-    final forceAnime4kGpuPath =
-        (storedEngine == UpscalingEngine.anime4k ||
-            AdaptiveLines.parse(
-                  settingsStorage.getPlayerSetting<Object>(
-                    AdaptiveLines.storageKey,
-                  ),
-                ) !=
-                AdaptiveLines.off) &&
-        (Platform.isWindows ||
-            Platform.isMacOS ||
-            Platform.isLinux ||
-            Platform.isAndroid ||
-            Platform.isIOS);
-    _videoController = VideoController(
-      _player,
-      configuration: VideoControllerConfiguration(
-        vo: forceAnime4kGpuPath
-            ? (Platform.isAndroid ? 'gpu' : 'libmpv')
-            : null,
-        // auto-safe keeps Android hardware decoding where mpv can interop it
-        // safely while still routing the final image through vo=gpu.
-        hwdec: forceAnime4kGpuPath && Platform.isAndroid ? 'auto-safe' : null,
-      ),
-    );
 
-    // Phase 8: Initialize video_view engine (ExoPlayer on Android, AVPlayer on iOS/macOS)
-    _videoViewController = _platformService.createAdaptiveController();
-    if (_usesEpisodePage) {
-      final native = _player.platform;
+    if (caps.supportsMediaKit) {
+      // Keep the renderer buffer bounded; mpv has its own adaptive demuxer cache.
+      final player = Player(
+        configuration: const PlayerConfiguration(
+          bufferSize: 64 * 1024 * 1024, // 64 MB
+        ),
+      );
+      _player = player;
+
+      // Increase network timeout to allow TorrServer to pre-buffer
+      if (player.platform is NativePlayer) {
+        final native = player.platform as NativePlayer;
+        native.setProperty('network-timeout', '120');
+        native.setProperty('force-seekable', 'yes');
+        // Increase metadata probing depth to match VLC (resolves missing language tags)
+        native.setProperty('demuxer-lavf-probesize', '33554432'); // 32MB
+        // 30s covers the worst-case HLS segment duration; shorter values cause
+        // mpv to miss video tracks in streams with 30s segments.
+        native.setProperty('demuxer-lavf-analyzeduration', '30');
+        // Enable verbose HLS/lavf logging in debug so variant selection and
+        // segment fetch errors are visible in logcat.
+        if (kDebugMode) {
+          native.setProperty('msg-level', 'hls=v,lavf=v,ffmpeg/demuxer=v');
+        }
+        // Disable native MPV subtitle rendering on the video surface.
+        // media_kit sets this at creation when libass=false, but MPV resets
+        // it when a new file is opened. We re-assert it here and in
+        // _applyPlaybackProperties / applySubtitleSettings as well.
+        native.setProperty('sub-visibility', 'no');
+      }
+      // Anime4K is a GPU render-stage effect. Make the shader-capable mpv
+      // output explicit whenever the feature is enabled so Android cannot fall
+      // back to a direct decoder surface that bypasses GLSL. Read the persisted
+      // setting synchronously: PlayerSettings is async and can still be loading
+      // during a cold-start player launch.
+      final settingsStorage = ref.read(settingsRepositoryProvider);
+      final storedAnime4kMode = Anime4kModeName.fromName(
+        settingsStorage.getPlayerSetting<String>(
+          'player_anime4k_mode',
+          defaultValue: Anime4kMode.off.name,
+        ),
+      );
+      final storedAnime4kEnabled = anime4kEnabledFrom(
+        stored: settingsStorage.getPlayerSetting<bool>('player_anime4k_enabled'),
+        mode: storedAnime4kMode,
+      );
+      final storedEngine = UpscalingEngine.fromStored(
+        settingsStorage.getPlayerSetting<Object>(UpscalingEngine.storageKey),
+        legacyAnime4kEnabled: storedAnime4kEnabled,
+      );
+      final forceAnime4kGpuPath =
+          caps.supportsAnime4k &&
+          (storedEngine == UpscalingEngine.anime4k ||
+              AdaptiveLines.parse(
+                    settingsStorage.getPlayerSetting<Object>(
+                      AdaptiveLines.storageKey,
+                    ),
+                  ) !=
+                  AdaptiveLines.off) &&
+          (Platform.isWindows ||
+              Platform.isMacOS ||
+              Platform.isLinux ||
+              Platform.isAndroid ||
+              Platform.isIOS);
+      _videoController = VideoController(
+        player,
+        configuration: VideoControllerConfiguration(
+          vo: forceAnime4kGpuPath
+              ? (Platform.isAndroid ? 'gpu' : 'libmpv')
+              : null,
+          // auto-safe keeps Android hardware decoding where mpv can interop it
+          // safely while still routing the final image through vo=gpu.
+          hwdec: forceAnime4kGpuPath && Platform.isAndroid ? 'auto-safe' : null,
+        ),
+      );
+    }
+
+    // Phase 8: Initialize video_view engine (ExoPlayer/AVPlayer) or Tizen AVPlay.
+    _videoViewController = caps.supportsTizenVideoPlayer
+        ? TizenAvPlayVideoController(autoPlay: true)
+        : _platformService.createAdaptiveController();
+    final mediaKitPlayer = _player;
+    if (_usesEpisodePage && mediaKitPlayer != null) {
+      final native = mediaKitPlayer.platform;
       if (native is NativePlayer) {
         _mpvFrameSub = native.videoFrameReady.listen((ready) {
           if (!mounted || _isExiting) return;
@@ -283,13 +301,15 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     _rootFocusNode.addListener(_onRootFocusChanged);
     // Geometry notifications, not a frame callback or a playback-position
     // observer. The plugin may recreate its source-sized surface on ABR.
-    _displayParams = _player.stream.videoParams
-        .map(videoDisplayGeometry)
-        .distinct()
-        .listen((_) {
-          _lastDisplayWrite = null;
-          _scheduleDisplayGeometry();
-        });
+    if (mediaKitPlayer != null) {
+      _displayParams = mediaKitPlayer.stream.videoParams
+          .map(videoDisplayGeometry)
+          .distinct()
+          .listen((_) {
+            _lastDisplayWrite = null;
+            _scheduleDisplayGeometry();
+          });
+    }
     ref.listenManual(
       playerControllerProvider.select(
         (s) => (s.useExoPlayer, s.sourceSessionId, s.isLive),
@@ -337,7 +357,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
         localPlaybackReady: localPlaybackReady,
       );
       _scheduleDisplayGeometry();
-      _playerController.bindUpscalingSurface(_player, _readAnime4kViewport);
+      if (_player != null) {
+        _playerController.bindUpscalingSurface(_player!, _readAnime4kViewport);
+      }
     });
   }
 
@@ -374,11 +396,13 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
 
   Future<void> _applyDisplayGeometry() => _displayWrites.run((current) async {
     bool open() => current() && mounted && !_isExiting && !_displayHidden;
-    if (!open()) return;
+    final player = _player;
+    final videoController = _videoController;
+    if (!open() || player == null || videoController == null) return;
     final state = ref.read(playerControllerProvider);
-    final native = _player.platform;
+    final native = player.platform;
     if (state.useExoPlayer || native is! NativePlayer) return;
-    final geometry = videoDisplayGeometry(_player.state.videoParams);
+    final geometry = videoDisplayGeometry(player.state.videoParams);
     final swap = geometry.rotation == 90 || geometry.rotation == 270;
     final decoded = (
       width: (swap ? geometry.height : geometry.width) ?? 0,
@@ -404,7 +428,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
         open() &&
         !ref.read(playerControllerProvider).useExoPlayer &&
         ref.read(playerControllerProvider).sourceSessionId == key.session &&
-        videoDisplayGeometry(_player.state.videoParams) == geometry;
+        videoDisplayGeometry(player.state.videoParams) == geometry;
     // The pinned Android plugin tears down the old WID and seeks when it
     // changes SurfaceProducer size. Never do this to a live/nonseekable feed.
     if (Platform.isAndroid) {
@@ -413,14 +437,14 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
         return;
       if (!sameSource()) return;
     }
-    await _videoController.platform.future;
+    await videoController.platform.future;
     if (!sameSource()) return;
-    final handle = await _player.handle;
+    final handle = await player.handle;
     if (!sameSource()) return;
     final ownsApplePresentation = Platform.isIOS || Platform.isMacOS;
     if (ownsApplePresentation ||
-        _videoController.rect.value?.width != target.width ||
-        _videoController.rect.value?.height != target.height) {
+        videoController.rect.value?.width != target.width ||
+        videoController.rect.value?.height != target.height) {
       // A matching Apple rect can describe a frame published before a late
       // source-size write. Establish native presentation ownership even then.
       // Keep Android's guarded path; its resize can recreate WID and seek.
@@ -446,8 +470,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     // Defer reading actual render bounds until the layout after a resize.
     if (!_playerController.observesAnime4kViewport) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && !_isExiting)
-        _playerController.upscalingViewportChanged(_player);
+      if (mounted && !_isExiting && _player != null) {
+        _playerController.upscalingViewportChanged(_player!);
+      }
     });
   }
 
@@ -465,12 +490,16 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
         _lastDisplayWrite = null;
         _scheduleDisplayGeometry();
       }
-      if (!_displayHidden) _playerController.upscalingViewportChanged(_player);
+      if (!_displayHidden && _player != null) {
+        _playerController.upscalingViewportChanged(_player!);
+      }
     }
     // Desktop platforms (Windows, macOS, Linux) do not have mobile OS background
     // restrictions or socket freezes when minimized/unfocused; users expect playback
     // to continue in the background on desktop.
-    if (!Platform.isAndroid && !Platform.isIOS) {
+    if (!Platform.isAndroid &&
+        !Platform.isIOS &&
+        !PlatformCapabilities.current.isTizen) {
       return;
     }
 
@@ -478,10 +507,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
         state == AppLifecycleState.hidden) {
       _playerController.setAppBackgrounded(true);
       final ctrl = ref.read(playerControllerProvider);
-      _wasPlayingBeforeBackground = ctrl.useExoPlayer
+      _wasPlayingBeforeBackground = ctrl.useExoPlayer || _player == null
           ? _videoViewController.playbackState.value ==
                 vv.VideoControllerPlaybackState.playing
-          : _player.state.playing;
+          : _player!.state.playing;
       _playerController.saveProgress();
 
       // A backgrounded mobile app may never receive the matching key-up.
@@ -514,11 +543,11 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       // stream with NO wakelock, and the screen sleeps during playback.
       // (H-PLAYER-4)
       final ctrl = ref.read(playerControllerProvider);
-      final isCurrentlyPlaying = ctrl.useExoPlayer
+      final isCurrentlyPlaying = ctrl.useExoPlayer || _player == null
           ? _videoViewController.playbackState.value ==
                 vv.VideoControllerPlaybackState.playing
-          : _player.state.playing;
-      if (isCurrentlyPlaying) {
+          : _player!.state.playing;
+      if (isCurrentlyPlaying && !PlatformCapabilities.current.isTizen) {
         WakelockPlus.enable();
       }
 
@@ -526,7 +555,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       // user's explicit pause-before-background intent.
       if (_wasPlayingBeforeBackground) {
         _wasPlayingBeforeBackground = false;
-        WakelockPlus.enable();
+        if (!PlatformCapabilities.current.isTizen) {
+          WakelockPlus.enable();
+        }
         _playerController.play();
       }
     }
@@ -535,7 +566,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   void _updateResizeMode(BoxFit mode) {
     if (mounted) {
       _videoFit.value = mode;
-      _playerController.upscalingViewportChanged(_player);
+      if (_player != null) {
+        _playerController.upscalingViewportChanged(_player!);
+      }
     }
   }
 
@@ -572,11 +605,16 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     _startupWatchdog.close();
     _playerController.disposeController(player: _player);
 
-    unawaited(
-      _exitSilence?.then((_) => disposePlayerAfterExit(_player)) ??
-          disposePlayerAfterExit(_player),
-    );
+    final disposal =
+        _exitSilence?.then((_) => disposePlayerAfterExit(_player)) ??
+        disposePlayerAfterExit(_player);
     _videoViewController.dispose();
+    final onMediaReleased = widget.onMediaReleased;
+    unawaited(
+      onMediaReleased == null
+          ? disposal
+          : disposal.whenComplete(onMediaReleased),
+    );
     _controlsVisible.removeListener(_syncWindowControls);
     windowControlsHidden.value = false;
     _controlsVisible.dispose();
@@ -585,12 +623,13 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       ..removeListener(_onRootFocusChanged)
       ..dispose();
 
-    WakelockPlus.disable();
+    if (!PlatformCapabilities.current.isTizen) {
+      WakelockPlus.disable();
+    }
 
     // A departing player should not schedule a rate write into its teardown.
     _spaceHoldTimer?.cancel();
-    if (!Platform.isAndroid &&
-        !Platform.isIOS &&
+    if (PlatformCapabilities.current.supportsWindowManager &&
         !_isExiting &&
         _restorePlayerWindow) {
       // Normal Back already releases the window if necessary. Only a
@@ -708,6 +747,12 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   /// "a button is focused" without any manual focus bookkeeping.
   KeyEventResult _handleKey(FocusNode node, KeyEvent event) {
     final rootHasFocus = FocusManager.instance.primaryFocus == node;
+    final remoteAction = classifyTvRemoteKey(
+      event.logicalKey,
+      keyLabel: event.character?.isNotEmpty == true
+          ? event.character
+          : event.logicalKey.keyLabel,
+    );
 
     // Escape (desktop/keyboard) â dismiss via the single guarded handler.
     // Hardware/remote Back is intentionally NOT handled here: on Android/TV it
@@ -716,9 +761,11 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     // both act and walk past a dismissal into exiting the player. Desktop has
     // no PopScope-back, so Escape is its dismissal key.
     if (event is KeyDownEvent &&
-        event.logicalKey == LogicalKeyboardKey.escape) {
+        (event.logicalKey == LogicalKeyboardKey.escape ||
+            (PlatformCapabilities.current.isTizen &&
+                remoteAction == TvRemoteAction.back))) {
       if (_consumeBack()) return KeyEventResult.handled;
-      if (_usesEpisodePage) {
+      if (_usesEpisodePage || PlatformCapabilities.current.isTizen) {
         unawaited(_handleBack());
         return KeyEventResult.handled;
       }
@@ -731,6 +778,58 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
 
     if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
       return KeyEventResult.ignored;
+    }
+
+    // Dedicated TV/media transport keys act globally regardless of focus.
+    switch (remoteAction) {
+      case TvRemoteAction.playPause:
+        if (event is KeyDownEvent) {
+          _controlsKeyFinal.currentState?.togglePlayPause();
+          _controlsKeyFinal.currentState?.onUserInteraction();
+        }
+        return KeyEventResult.handled;
+      case TvRemoteAction.play:
+        if (event is KeyDownEvent) {
+          unawaited(_playerController.play());
+          _controlsKeyFinal.currentState?.onUserInteraction();
+        }
+        return KeyEventResult.handled;
+      case TvRemoteAction.pause:
+        if (event is KeyDownEvent) {
+          unawaited(_playerController.pause());
+          _controlsKeyFinal.currentState?.onUserInteraction();
+        }
+        return KeyEventResult.handled;
+      case TvRemoteAction.stop:
+        if (event is KeyDownEvent) {
+          unawaited(_playerController.pause());
+          unawaited(_handleBack());
+        }
+        return KeyEventResult.handled;
+      case TvRemoteAction.rewind:
+        _controlsKeyFinal.currentState?.triggerSeek(true);
+        return KeyEventResult.handled;
+      case TvRemoteAction.fastForward:
+        _controlsKeyFinal.currentState?.triggerSeek(false);
+        return KeyEventResult.handled;
+      case TvRemoteAction.nextTrack:
+        if (event is KeyDownEvent) {
+          final controls = _controlsKeyFinal.currentState;
+          if (controls != null) {
+            unawaited(controls.playNextEpisode());
+          }
+        }
+        return KeyEventResult.handled;
+      case TvRemoteAction.previousTrack:
+        if (event is KeyDownEvent) {
+          final controls = _controlsKeyFinal.currentState;
+          if (controls != null) {
+            unawaited(controls.playPreviousEpisode());
+          }
+        }
+        return KeyEventResult.handled;
+      default:
+        break;
     }
 
     // A chrome control is focused: let it activate (select/enter/space via
@@ -906,10 +1005,11 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     }
     if (_isTv && _controlsVisible.value) {
       final isPlaying =
-          ref.read(playerControllerProvider.select((s) => s.useExoPlayer))
+          ref.read(playerControllerProvider.select((s) => s.useExoPlayer)) ||
+              _player == null
           ? _videoViewController.playbackState.value ==
                 vv.VideoControllerPlaybackState.playing
-          : _player.state.playing;
+          : _player!.state.playing;
       if (isPlaying) {
         _lastBackAt = now;
         _controlsKeyFinal.currentState?.hideControls();
@@ -922,10 +1022,11 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   Future<void> _restoreOrientation() =>
       _platformService.restoreOrientation(isTablet: _isTablet, isTv: _isTv);
 
-  bool _hasEpisodeFrame(bool adaptive, int session) => adaptive
+  bool _hasEpisodeFrame(bool adaptive, int session) =>
+      adaptive || _player == null
       ? !_videoViewController.videoSize.value.isEmpty
       : _videoSurfaceReady &&
-            (_player.platform is! NativePlayer || _mpvFrameSession == session);
+            (_player!.platform is! NativePlayer || _mpvFrameSession == session);
 
   // The route still paints this page after pop, including through a return
   // from fullscreen. Retire the session and checkpoint now, but keep the
@@ -942,7 +1043,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
         CardFlight.isFlightRoute(route) &&
         route.reverseTransitionDuration > Duration.zero &&
         _playerController.hasInitializedPlayer &&
-        identical(_playerController.player, _player) &&
+        identical(_playerController.playerOrNull, _player) &&
         !_playerController.isDisposed &&
         !playback.uiPhase.fullscreenBlocking &&
         playback.errorMessage == null &&
@@ -1007,7 +1108,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
 
   Future<void> _finishPlayerExit(ModalRoute<dynamic>? route) async {
     if (!mounted || route == null || !route.isActive) return;
-    if (!Platform.isAndroid && !Platform.isIOS) {
+    if (PlatformCapabilities.current.supportsWindowManager) {
       await _windowModeChange;
       if (_restorePlayerWindow) {
         await restoreDesktopPlayerWindow(
@@ -1069,8 +1170,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   }
 
   Future<void> _waitForVideoSurface() async {
+    final videoController = _videoController;
+    if (videoController == null) return;
     try {
-      await _videoController.waitUntilFirstFrameRendered;
+      await videoController.waitUntilFirstFrameRendered;
       if (mounted && !_isExiting) setState(() => _videoSurfaceReady = true);
     } catch (error) {
       if (kDebugMode) debugPrint('Player video surface unavailable: $error');
@@ -1114,7 +1217,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     _syncEpisodeRotation();
     if (Platform.isIOS || Platform.isAndroid) {
       holdImmersiveFullScreen(fullscreen);
-    } else {
+    } else if (PlatformCapabilities.current.supportsWindowManager) {
       _windowModeChange = _windowModeChange
           .then((_) async {
             bool stillRequested() =>
@@ -1400,13 +1503,21 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                                 (s) => s.useExoPlayer,
                               ),
                             );
-                            final video = useAdaptive
+                            final videoView = _videoViewController;
+                            final videoController = _videoController;
+                            final video =
+                                videoView is TizenAvPlayVideoController
+                                ? TizenAvPlayVideoView(
+                                    controller: videoView,
+                                    videoFit: fit,
+                                  )
+                                : useAdaptive || videoController == null
                                 ? vv.VideoView(
-                                    controller: _videoViewController,
+                                    controller: videoView,
                                     videoFit: fit,
                                   )
                                 : Video(
-                                    controller: _videoController,
+                                    controller: videoController,
                                     fit: fit,
                                     filterQuality: videoTextureFilterQuality(
                                       defaultTargetPlatform,
@@ -1493,8 +1604,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
         onNotification: (_) {
           _scheduleDisplayGeometry();
           WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (mounted && !_isExiting) {
-              _playerController.upscalingViewportChanged(_player);
+            if (mounted && !_isExiting && _player != null) {
+              _playerController.upscalingViewportChanged(_player!);
             }
           });
           return false;

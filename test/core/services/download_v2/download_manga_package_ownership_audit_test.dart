@@ -585,7 +585,8 @@ final class _Downloader implements FileDownloader {
   @override
   Stream<TaskUpdate> get updates => updatesController.stream;
   @override
-  Future<bool> pause(DownloadTask task) async {
+  Future<bool> pause(Task task) async {
+    if (task is! DownloadTask) return false;
     pausedIds.add(task.taskId);
     if (rejectPause) return false;
     storage.paused[task.taskId] = task;
@@ -593,7 +594,8 @@ final class _Downloader implements FileDownloader {
     return true;
   }
   @override
-  Future<bool> resume(DownloadTask task) async {
+  Future<bool> resume(Task task) async {
+    if (task is! DownloadTask) return false;
     if (rejectResume) return false;
     storage.paused.remove(task.taskId);
     await _status(task.taskId, TaskStatus.running);

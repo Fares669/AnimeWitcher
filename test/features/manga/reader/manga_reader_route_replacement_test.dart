@@ -10,6 +10,9 @@ import 'package:animewitcher/core/services/download_v2/manga_chapter_manifest_v2
 import 'package:animewitcher/core/storage/manga_reading_repository.dart';
 import 'package:animewitcher/core/storage/settings_repository.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
+import 'package:animewitcher/core/providers/device_info_provider.dart';
+import 'package:animewitcher/core/widgets/m3_feedback_pill.dart';
+import 'package:animewitcher/core/widgets/m3_toast_overlay.dart';
 import 'package:animewitcher/features/library/presentation/downloads_provider.dart';
 import 'package:animewitcher/features/manga/reader/manga_reader_image_actions.dart';
 import 'package:animewitcher/features/manga/reader/manga_reader_screen.dart';
@@ -182,12 +185,14 @@ Future<GoRouter> _pumpRoute(
         if (coverSettings != null)
           settingsRepositoryProvider.overrideWithValue(coverSettings),
         mangaReadingRepositoryProvider.overrideWithValue(repo),
+        deviceProfileProvider.overrideWith((_) async => const DeviceProfile()),
         mangaReaderSettingsProvider.overrideWith(
           () => _Settings(mode, personalModes),
         ),
       ],
       child: MaterialApp.router(
         routerConfig: router,
+        builder: (_, child) => M3ToastOverlay(child: child!),
         locale: const Locale('ar'),
         localizationsDelegates: AppLocalizations.localizationsDelegates,
         supportedLocales: AppLocalizations.supportedLocales,
@@ -319,19 +324,40 @@ Future<void> _openActions(WidgetTester t) async {
   );
   await t.pump();
   await t.pump(const Duration(milliseconds: 450));
+  await t.pump(); // Paint the post-layout sheet clearance after the slide.
   expect(find.byType(MangaReaderImageActionsSheet), findsOneWidget);
 }
 
-Future<void> _openCoverConfirmation(WidgetTester t) async {
+Future<void> _openCoverConfirmation(
+  WidgetTester t, {
+  bool expectPreviousCoverNotice = false,
+}) async {
   await _openActions(t);
+  if (expectPreviousCoverNotice) {
+    final notice = find.text('تم تحديث الغلاف');
+    expect(notice.hitTestable(), findsOneWidget);
+    expect(
+      find.ancestor(of: notice, matching: find.byType(M3FeedbackPill)),
+      findsOneWidget,
+    );
+    for (final label in ['تعيين كغلاف', 'مشاركة', 'حفظ']) {
+      expect(find.widgetWithText(TextButton, label).hitTestable(), findsOneWidget);
+    }
+  }
   await t.tap(find.text('تعيين كغلاف'));
   await t.pump();
   await t.pump(const Duration(milliseconds: 450));
   expect(find.byType(AlertDialog), findsOneWidget);
 }
 
-Future<void> _confirmCover(WidgetTester t) async {
-  await _openCoverConfirmation(t);
+Future<void> _confirmCover(
+  WidgetTester t, {
+  bool expectPreviousCoverNotice = false,
+}) async {
+  await _openCoverConfirmation(
+    t,
+    expectPreviousCoverNotice: expectPreviousCoverNotice,
+  );
   await t.tap(find.text('موافق'));
   await t.pump();
   await t.pump(const Duration(milliseconds: 450));
@@ -598,9 +624,15 @@ void main() {
       await _openActions(t);
       await t.tap(find.text('حفظ'));
       await t.pump();
-      await t.pump(const Duration(milliseconds: 350));
+      await t.pump(const Duration(milliseconds: 450));
       expect(actions.saves.single.imageUrl, _onDisk(entry)[1].imageUrl);
-      expect(find.textContaining('تم حفظ الصورة'), findsOneWidget);
+      final saved = find.textContaining('تم حفظ الصورة');
+      expect(saved.hitTestable(), findsOneWidget);
+      expect(
+        find.ancestor(of: saved, matching: find.byType(M3FeedbackPill)),
+        findsOneWidget,
+      );
+      expect(find.byType(SnackBar), findsNothing);
       expect(actions.shares, isEmpty);
       await t.pumpWidget(const SizedBox.shrink());
     },
@@ -678,7 +710,7 @@ void main() {
         imageActions: MangaReaderImageActions(Dio()),
         coverSettings: coverRepo,
       );
-      for (final entry in books) {
+      for (final (index, entry) in books.indexed) {
         router.go(_stream, extra: entry);
         await _until(t, () {
           final pager = find.byType(MangaPagedReader);
@@ -686,7 +718,7 @@ void main() {
               t.widget<MangaPagedReader>(pager).pages.first.imageUrl ==
                   _onDisk(entry).first.imageUrl;
         });
-        await _confirmCover(t);
+        await _confirmCover(t, expectPreviousCoverNotice: index > 0);
         await _until(t, () => coverRepo.covers.containsKey(entry.manga.url));
       }
       final firstUri = coverRepo.covers[books.first.manga.url]!;
@@ -730,7 +762,7 @@ void main() {
       final before = coverRepo.covers[entry.manga.url];
       await t.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
       await t.pump(const Duration(milliseconds: 120));
-      await _confirmCover(t);
+      await _confirmCover(t, expectPreviousCoverNotice: true);
       await _until(t, () => coverRepo.writes == 2);
       final after = coverRepo.covers[entry.manga.url];
       expect(after, isNot(before));

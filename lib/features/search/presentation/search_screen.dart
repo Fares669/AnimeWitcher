@@ -2,6 +2,9 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+
+import '../../../core/services/notification_service.dart';
+
 import 'package:animewitcher/features/home/presentation/widgets/home_section_header.dart';
 import 'package:animewitcher/shared/widgets/app_side_menu.dart';
 import 'package:animewitcher/shared/widgets/app_search_field.dart';
@@ -298,23 +301,21 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
         // The first request precedes the dialog. Keep the existing results and
         // offer the same recovery as a failed category switch inside the sheet.
         if (!mounted || staleSource()) return;
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              appText(
+        ref
+            .read(notificationServiceProvider)
+            .showToast(
+              message: appText(
                 context,
                 english: 'Could not load filters',
                 arabic: 'تعذر تحميل الفلاتر',
               ),
-            ),
-            action: SnackBarAction(
-              label: AppLocalizations.of(context)!.retry,
-              onPressed: () {
-                if (mounted) unawaited(_showSearchFilters());
+              type: ToastType.error,
+              duration: const Duration(seconds: 6),
+              actionLabel: AppLocalizations.of(context)!.retry,
+              onAction: () {
+                if (mounted && !staleSource()) unawaited(_showSearchFilters());
               },
-            ),
-          ),
-        );
+            );
         return;
       }
       if (!mounted || staleSource()) return;
@@ -1744,18 +1745,18 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     final snapshot = ref.read(recentSearchesProvider);
     if (await write || !mounted || !_ownsHistory(snapshot)) return;
 
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          appText(
+    ref
+        .read(notificationServiceProvider)
+        .showToast(
+          message: appText(
             context,
             english: 'Could not save the change to your search history.',
             arabic: 'تعذّر حفظ التغيير في سجل البحث',
           ),
-        ),
-        action: SnackBarAction(
-          label: AppLocalizations.of(context)!.retry,
-          onPressed: () {
+          type: ToastType.error,
+          duration: const Duration(seconds: 6),
+          actionLabel: AppLocalizations.of(context)!.retry,
+          onAction: () {
             if (!mounted || !_ownsHistory(snapshot)) return;
             unawaited(
               _checkHistoryWrite(
@@ -1763,25 +1764,22 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
               ),
             );
           },
-        ),
-      ),
-    );
+        );
   }
 
   void _toggleRecentPin(String query) {
     final save = ref.read(recentSearchesProvider.notifier).togglePin(query);
     if (save == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
+      ref
+          .read(notificationServiceProvider)
+          .showWarning(
             appText(
               context,
               english: '3 searches pinned. Unpin one first.',
               arabic: 'لديك ٣ عمليات بحث مثبّتة. ألغِ تثبيت واحدة أولًا.',
             ),
-          ),
-        ),
-      );
+            duration: const Duration(seconds: 4),
+          );
       return;
     }
     unawaited(_checkHistoryWrite(save));
@@ -1841,17 +1839,16 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     );
     if (confirmed != true || !mounted) return;
     if (!identical(snapshot, ref.read(recentSearchesProvider))) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
+      ref
+          .read(notificationServiceProvider)
+          .showWarning(
             appText(
               context,
               english: 'Search history changed. Review it before clearing.',
               arabic: 'تغيّر سجل البحث. راجعه قبل المسح.',
             ),
-          ),
-        ),
-      );
+            duration: const Duration(seconds: 4),
+          );
       return;
     }
     await _checkHistoryWrite(ref.read(recentSearchesProvider.notifier).clear());

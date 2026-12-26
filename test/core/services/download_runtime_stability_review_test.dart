@@ -99,11 +99,17 @@ void main() {
         final source = File(
           'lib/core/services/persistent_parallel_download.dart',
         ).readAsStringSync();
-        expect(source, contains('kParallelManifestSchemaVersion = 7'));
-        expect(
-          source,
-          contains("'schemaVersion': kParallelManifestSchemaVersion"),
-        );
+        expect(source, contains('_wideNativeReceiptFenceSchema = 11'));
+        expect(source, contains('_wideNativeManifestSchema = 10'));
+        expect(source, contains('kParallelManifestSchemaVersion = _wideNativeReceiptFenceSchema'));
+        expect(source, contains("'pendingWideNativeReceipt':"));
+        expect(source, contains('_settledManifestSchema = 8'));
+        expect(source, contains("'schemaVersion': session.nativeLargeSnapshotAssembly || session.requireWideOriginProof"));
+        expect(source, contains('session.settledStoreId != null ? _settledManifestSchema : 7'));
+        // Both discovery and restore must reject malformed native journals,
+        // never downgrade an actively owned stage into an ordinary v8 writer.
+        expect(source, contains('_compatibleAssemblyHeader(snapshot, schemaVersion)'));
+        expect(source, contains('_compatibleAssemblyHeader(json, schemaVersion)'));
         expect(source, contains("'generation': session.generation"));
         expect(source, contains("'parentTask': session.task.toJson()"));
         expect(source, contains("'expectedBytes': session.size"));
@@ -133,9 +139,29 @@ void main() {
         expect(source, contains('_fileDigest(File file) => downloadFileDigest(file)'));
         final digestSource = File('lib/core/utils/download_file_digest.dart').readAsStringSync();
         expect(digestSource, contains('sha256.bind(file.openRead()).first'));
-        expect(source, contains('await _fileDigest(target) == ready.sha256Digest'));
-        expect(source, contains('!session.publicationOwnershipKnown'));
-
+        // A ready marker is not a completion claim based on size alone. The
+        // cold recovery branch must call the same guarded digest verifier as
+        // ambiguous publication, and require no live writer before adoption.
+        final verifyStart = source.indexOf('Future<bool> _matchesReadyBytes(');
+        final recoverStart = source.indexOf('Future<bool> _recoverReadyPublication(');
+        expect(verifyStart, greaterThanOrEqualTo(0));
+        expect(recoverStart, greaterThan(verifyStart));
+        final verifier = source.substring(verifyStart, recoverStart);
+        expect(verifier, contains('before.size != size'));
+        expect(verifier, contains('await _fileDigest(file) != ready.sha256Digest'));
+        expect(verifier, contains('after.size == size'));
+        expect(verifier, contains('before.changed == after.changed'));
+        expect(verifier, contains('before.modified == after.modified'));
+        expect(verifier, contains('FileSystemEntity.type(file.path, followLinks: false)'));
+        final recovered = source.indexOf('await _finishCompleteSession(session);', recoverStart);
+        expect(recovered, greaterThan(recoverStart));
+        final adoption = source.substring(recoverStart, recovered);
+        expect(adoption, contains('!session.publicationOwnershipKnown'));
+        expect(adoption, contains('sourceType == FileSystemEntityType.notFound'));
+        expect(adoption, contains('targetType == FileSystemEntityType.file'));
+        expect(adoption, contains('await _matchesReadyBytes(target, session.size, ready)'));
+        expect(adoption, contains('_activeConnectionsForSession(session) == 0'));
+        expect(adoption, contains('!await _settledOwnersClear(session)'));
       },
     );
 
@@ -313,13 +339,13 @@ void main() {
       expect(start, greaterThanOrEqualTo(0));
       expect(end, greaterThan(start));
       final section = source.substring(start, end);
-      expect(section, contains('await _prepareReadyPublication(session, source)'));
+      expect(section, contains('await _prepareReadyPublication('));
       expect(section, contains('FileSystemEntity.type(target.path, followLinks: false)'));
       expect(section, contains('FileSystemEntityType.notFound'));
       expect(section, contains('final publisher = promoteFile;'));
       expect(section, contains('await publisher(source, target, session.size)'));
       expect(
-        section.indexOf('await _prepareReadyPublication(session, source)'),
+        section.indexOf('await _prepareReadyPublication('),
         lessThan(section.indexOf('await publisher(source, target, session.size)')),
       );
       final unsupportedStart = section.indexOf('if (publisher == null)');

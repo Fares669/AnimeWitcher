@@ -12,6 +12,7 @@ import 'package:share_plus/share_plus.dart';
 
 import '../../../core/domain/entity/manga.dart';
 import '../../../core/network/dio_client_provider.dart';
+import '../../../core/platform/platform_capabilities.dart';
 import 'manga_image_signatures.dart';
 
 final mangaReaderImageActionsProvider = Provider<MangaReaderImageActions>(
@@ -54,6 +55,7 @@ class MangaReaderImageActions {
     required String chapterName,
     Rect? sharePositionOrigin,
   }) async {
+    if (!PlatformCapabilities.current.supportsShare) return;
     if (Platform.isLinux && runtimeType == MangaReaderImageActions) {
       final saved = await _saveLargeLocalPage(
         page,
@@ -339,6 +341,7 @@ Future<void> shareMangaReaderPageImage({
   required String fileName,
   Rect? sharePositionOrigin,
 }) async {
+  if (!PlatformCapabilities.current.supportsShare) return;
   final extension = p.extension(fileName).toLowerCase();
   if (Platform.isLinux) {
     final file = await saveMangaReaderPageImage(

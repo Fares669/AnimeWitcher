@@ -19,9 +19,32 @@ SOURCE = SOURCE.replace("import BackgroundTasks\n", "").replace("import UIKit\n"
 SOURCE = SOURCE.replace("Bundle.main", "TestBundle.main")
 SOURCE = SOURCE.replace("#if canImport(background_downloader)", "#if true").replace("import enum background_downloader.AnimeWitcherDownloadSessions\n", "")
 
+# Use the actual native overlay's call into the production manager, including
+# its admission scope. Its telemetry snapshot is supplied by the fixture.
+QUEUE = (ROOT / "ios/Runner/DownloadNativeWaitingQueue.swift").read_text()
+upsert = QUEUE[QUEUE.index("  private static func upsertSessionOverlay("):
+               QUEUE.index("  private static func loadLocked()")]
+native_begin = upsert.index("_ = try? DownloadContinuedProcessingManager.shared.start(")
+native_end = upsert.index("\n        )", native_begin) + len("\n        )")
+NATIVE_UPSERT = upsert[native_begin:native_end]
+DELEGATE = (ROOT / "ios/Runner/AppDelegate.swift").read_text()
+bridge_begin = DELEGATE.index("            let identifier = try manager.start(")
+bridge_end = DELEGATE.index("\n            )", bridge_begin) + len("\n            )")
+BRIDGE_START = DELEGATE[bridge_begin:bridge_end]
+
 # Drive timer delivery explicitly; Linux MainActor has no UIKit main runloop.
 SOURCE = SOURCE.replace("RunLoop.main.add(timer, forMode: .common)", "TestTimers.current = timer")
 FAKES = r'''
+class UIScene {
+  enum ActivationState { case foregroundActive, foregroundInactive, background, unattached }
+  var activationState: ActivationState
+  init(_ state: ActivationState) { activationState = state }
+}
+final class UIWindowScene: UIScene {}
+@MainActor final class UIApplication {
+  static let shared = UIApplication()
+  var connectedScenes: [UIScene] = []
+}
 enum AnimeWitcherDownloadSessions {
   static var lease: AnyObject?
   static func activate(_ value: AnyObject) { lease = value }
@@ -91,6 +114,34 @@ struct CheckFailure: Error, CustomStringConvertible { let description: String }
 func check(_ condition: @autoclosure () -> Bool, _ message: String) throws {
   if !condition() { throw CheckFailure(description: message) }
 }
+struct NativeOverlayFixture {
+  let sessionDisplayName = "Episode"
+  let sessionTotalBytes: Int64 = 100
+  let sessionCompletedCount = 0
+  let sessionBatchTotal = 1
+  let sessionSpeedBytesPerSecond: Double = 2
+  let sessionCurrentIndex = 1
+  let sessionCompletedPages: Int? = nil
+  let sessionTotalPages: Int? = nil
+}
+@MainActor func nativeUpsert(_ progress: Double, totalBytes: Int64 = 100) {
+  let currentTaskId = "episode"
+  let displayName = "Episode"
+  let pageProgress = progress
+  let transferredBytes = Int64((100 * progress).rounded())
+  let snapshot = NativeOverlayFixture()
+  __NATIVE_UPSERT__
+}
+@MainActor func bridgeDelivery(progress: Double) throws -> String? {
+  let manager = DownloadContinuedProcessingManager.shared
+  let taskId = "episode", displayName = "Episode"
+  let totalBytes: Int64 = 100, transferredBytes = Int64((100 * progress).rounded())
+  let completedCount = 0, batchTotal = 1, currentIndex = 1
+  let speedBytesPerSecond: Double = 2
+  let arguments: [String: Any] = [:]
+  __BRIDGE_START__
+  return identifier
+}
 @main enum LifecycleChecks {
   @MainActor static func drainCallbacks() async {
     for _ in 0..<20 { await Task.yield() }
@@ -107,11 +158,137 @@ func check(_ condition: @autoclosure () -> Bool, _ message: String) throws {
   @MainActor static func run(_ scenario: String) async throws {
     let manager = DownloadContinuedProcessingManager.shared
     let scheduler = BGTaskScheduler.shared
+    if scenario.hasPrefix("bridge-") {
+      let app = UIApplication.shared
+      var expectedNew = false
+      var id: String?
+      switch scenario {
+      case "bridge-background-delivery":
+        app.connectedScenes = [UIWindowScene(.background)]
+        id = try bridgeDelivery(progress: 0.38)
+      case "bridge-no-connected-scenes":
+        app.connectedScenes = []
+        id = try bridgeDelivery(progress: 0.38)
+      case "bridge-non-window-active-scene":
+        app.connectedScenes = [UIScene(.foregroundActive), UIWindowScene(.unattached)]
+        id = try bridgeDelivery(progress: 0.38)
+      case "bridge-foreground-send-hidden-delivery":
+        app.connectedScenes = [UIWindowScene(.foregroundActive)]
+        let delivery = Task { @MainActor in try bridgeDelivery(progress: 0.38) }
+        // Execution stays on the caller's main actor until the await, so
+        // the queued method delivery deterministically sees this background.
+        app.connectedScenes = [UIWindowScene(.background)]
+        id = try await delivery.value
+      case "bridge-foreground-active", "bridge-foreground-inactive":
+        app.connectedScenes = [UIWindowScene(.background),
+          UIWindowScene(scenario == "bridge-foreground-active" ? .foregroundActive : .foregroundInactive)]
+        id = try bridgeDelivery(progress: 0.38)
+        expectedNew = true
+      case "bridge-background-update-queued", "bridge-background-update-attached":
+        app.connectedScenes = [UIWindowScene(.foregroundActive)]
+        let first = try bridgeDelivery(progress: 0.14)!
+        let task = BGContinuedProcessingTask(identifier: first)
+        if scenario == "bridge-background-update-attached" {
+          scheduler.deliver(task)
+          await drainCallbacks()
+        }
+        app.connectedScenes = [UIWindowScene(.background)]
+        let existing = try bridgeDelivery(progress: 0.63)
+        try check(existing == first, "existing lease accepts background snapshot")
+        if scenario == "bridge-background-update-queued" {
+          scheduler.deliver(task)
+          await drainCallbacks()
+        }
+        try check(scheduler.requests.count == 1 && task.progress.completedUnitCount == 63 &&
+                  AnimeWitcherDownloadSessions.lease === task,
+                  "existing queued/attached lease updates, never resubmits")
+        manager.stop(taskId: "session", endSession: true)
+        return
+      default: throw CheckFailure(description: "unknown bridge scenario")
+      }
+      if expectedNew {
+        try check(id != nil && scheduler.requests.count == 1,
+                  "actual foregroundActive and foregroundInactive remain eligible")
+      } else {
+        try check(id == nil && scheduler.requests.isEmpty,
+                  "no actual foreground window at delivery: no OS submission")
+        try check(!manager.update(taskId: "episode", progress: 0.45, totalBytes: 100),
+                  "denied bridge call must not repopulate stale presentation")
+      }
+      return
+    }
+    if scenario == "native-upsert-never-had-lease" {
+      nativeUpsert(0.42)
+      try check(scheduler.requests.isEmpty, "native background progress is not permission to submit")
+      try check(AnimeWitcherDownloadSessions.lease == nil, "no native lease created")
+      try check(!manager.update(taskId: "episode", progress: 0.44, totalBytes: 100),
+                "a refused passive upsert must not seed a speculative snapshot")
+      return
+    }
     let id = try manager.start(taskId: "episode", displayName: "Episode", progress: 0.14,
                                totalBytes: 100, transferredBytes: 14)!
     let task = BGContinuedProcessingTask(identifier: id)
     try check(AnimeWitcherDownloadSessions.lease == nil, "submission alone cannot authorize direct transport")
     switch scenario {
+    case "native-upsert-pending":
+      nativeUpsert(0.36)
+      try check(scheduler.requests.count == 1, "native progress updates a queued session without another request")
+      try check(AnimeWitcherDownloadSessions.lease == nil, "queued request isn't transport authority")
+      scheduler.deliver(task)
+      await drainCallbacks()
+      try check(task.progress.completedUnitCount == 36, "queued lease attaches latest native sample")
+      try check(AnimeWitcherDownloadSessions.lease === task, "original lease attaches")
+      manager.stop(taskId: "session", endSession: true)
+    case "native-upsert-attached":
+      scheduler.deliver(task)
+      await drainCallbacks()
+      nativeUpsert(0.56)
+      try check(scheduler.requests.count == 1, "attached lease doesn't resubmit")
+      try check(task.progress.completedUnitCount == 56 && AnimeWitcherDownloadSessions.lease === task,
+                "native progress still presents on the exact attached lease")
+      manager.stop(taskId: "session", endSession: true)
+    case "native-upsert-expired", "native-upsert-stopped", "explicit-foreground-after-expiry":
+      scheduler.deliver(task)
+      await drainCallbacks()
+      if scenario == "native-upsert-stopped" {
+        manager.stop(taskId: "session", endSession: true)
+      } else {
+        task.expirationHandler!()
+      }
+      try check(task.completions == [false] && AnimeWitcherDownloadSessions.lease == nil,
+                "old lease completed once and authority revoked")
+      await drainCallbacks()
+      try check(!manager.update(taskId: "episode", progress: 0.21, totalBytes: 100),
+                "old presentation snapshot released")
+      try check(scheduler.requests.count == 1, "expiry/stop itself doesn't submit")
+      if scenario == "explicit-foreground-after-expiry" {
+        let nextId = try manager.start(taskId: "episode", displayName: "Episode",
+                                      progress: 0.65, totalBytes: 100, transferredBytes: 65)!
+        try check(nextId == id && scheduler.requests.count == 2, "explicit foreground can request another lease")
+        let next = BGContinuedProcessingTask(identifier: nextId)
+        scheduler.deliver(next)
+        await drainCallbacks()
+        try check(AnimeWitcherDownloadSessions.lease === next && next.progress.completedUnitCount == 65,
+                  "new explicit lease owns latest progress")
+        manager.stop(taskId: "session", endSession: true)
+      } else {
+        nativeUpsert(0.67)
+        try check(scheduler.requests.count == 1, "native progress must not resubmit after lease release")
+        try check(AnimeWitcherDownloadSessions.lease == nil && task.completions == [false],
+                  "released lease stays released")
+        try check(!manager.update(taskId: "episode", progress: 0.70, totalBytes: 100),
+                  "refusal does not seed a speculative snapshot")
+      }
+    case "native-upsert-expiration-actor-hop":
+      scheduler.deliver(task)
+      await drainCallbacks()
+      task.expirationHandler!()
+      // Native telemetry on main before the expiration cleanup actor hop.
+      nativeUpsert(0.48)
+      try check(scheduler.requests.count == 1 && AnimeWitcherDownloadSessions.lease == nil,
+                "pending cleanup never permits another request or transport lease")
+      await drainCallbacks()
+      try check(task.completions == [false], "expiration acknowledged once")
     case "cancel-before-attach":
       manager.stop(taskId: "session", endSession: true)
       scheduler.deliver(task)
@@ -406,11 +583,19 @@ if os.environ.get("SWIFT_MODULE_CACHE"):
 
 with tempfile.TemporaryDirectory(prefix="continued-processing-lifecycle-") as directory:
     main = Path(directory) / "lifecycle.swift"
-    main.write_text("import Foundation\nimport CoreFoundation\n" + FAKES + SOURCE + CHECKS)
+    main.write_text("import Foundation\nimport CoreFoundation\n" + FAKES + SOURCE
+                    + CHECKS.replace("__NATIVE_UPSERT__", NATIVE_UPSERT)
+                            .replace("__BRIDGE_START__", BRIDGE_START))
     executable = Path(directory) / "checks"
     subprocess.run([swiftc, *flags, "-parse-as-library", str(main), "-o", str(executable)], check=True)
     failures = []
     for scenario in (
+        "bridge-background-delivery", "bridge-no-connected-scenes", "bridge-non-window-active-scene",
+        "bridge-foreground-send-hidden-delivery", "bridge-foreground-active", "bridge-foreground-inactive",
+        "bridge-background-update-queued", "bridge-background-update-attached",
+        "native-upsert-never-had-lease", "native-upsert-expired", "native-upsert-stopped",
+        "native-upsert-pending", "native-upsert-attached", "explicit-foreground-after-expiry",
+        "native-upsert-expiration-actor-hop",
         "cancel-before-attach", "finish-before-attach", "cancel-between-delivery-and-actor-hop",
         "valid-attach-and-stop", "duplicate-attach", "repeat-same-task", "wrong-identifier",
         "expiration-only", "expiration-and-stop", "stop-and-expiration",

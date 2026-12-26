@@ -2114,6 +2114,55 @@ void downloadsInteractionCases() {
     });
 
     testWidgets(
+      'cold paused right total does not revive a rejected byte proof in the queue row',
+      (t) async {
+        final row = DownloadItem(
+          task: _task(taskId: 'cold-rejected', filename: 'cold.mp4'),
+          status: TaskStatus.paused,
+          progress: 393216 / 16777216,
+          totalBytes: 16777216,
+          item: _blackTorch(),
+          timestamp: 8,
+          logicalId: 'cold-rejected',
+        );
+        final rejected = DownloadTransportSnapshot(
+          taskId: row.id,
+          status: DownloadTransportStatus.paused,
+          progress: row.progress,
+        );
+        await _openDownloadJourney(
+          t,
+          _JourneyDownloads([row]),
+          metrics: {row.logicalId!: row.progressViewFor(rejected)},
+        );
+        expect(find.text('-- / 16.8 MB'), findsOneWidget);
+        expect(find.text('0.4 MB / 16.8 MB'), findsNothing);
+        expect(find.text('0×  2%'), findsNothing);
+        expect(find.widgetWithIcon(IconButton, Icons.play_arrow_rounded), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'unknown live sample keeps existing running row fallback',
+      (t) async {
+        final row = running('live-unknown');
+        await _openDownloadJourney(
+          t,
+          _JourneyDownloads([row]),
+          metrics: {
+            'live-unknown': DownloadProgressData(
+              taskId: row.id,
+              progress: -1,
+              status: TaskStatus.running,
+            ),
+          },
+        );
+        expect(find.text('0×  40%'), findsOneWidget);
+        expect(find.widgetWithIcon(IconButton, Icons.pause_rounded), findsOneWidget);
+      },
+    );
+
+    testWidgets(
       'UI589 manga with an unread page total keeps the count without invented percent',
       (t) async {
         final item = _mangaDownload();

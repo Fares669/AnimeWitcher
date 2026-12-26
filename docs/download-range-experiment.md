@@ -152,3 +152,13 @@ not a recommended default.
    change applies only to newly created test plans; never repartition a partial
    download. Only measured device evidence can support a later production
    change. The physical-device matrix is **PENDING**.
+
+The matrix retains its historical checkpointed-policy comparison. On iOS a new
+qualified file uses the requested number of immutable ranges (capped by bytes
+for tiny files). Ranges above the synchronous 8 MiB proof bound also need a
+strong ETag from an exact one-byte identity probe and an acknowledged private
+snapshot writer on the destination volume. If that capability is unavailable,
+an unowned new request uses one ordinary whole-file task, not a 128-piece
+manifest. An ambiguous acknowledgment or prior owner does not authorize a
+fallback. Existing on-disk plans keep their original layout. See the gateway
+geometry regression for these branches; this is not a physical-device result.

@@ -1,3 +1,5 @@
+import 'package:animewitcher/core/widgets/m3_toast_overlay.dart';
+
 import 'dart:async';
 
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
@@ -7,6 +9,7 @@ import 'package:animewitcher/features/home/presentation/widgets/news_card.dart';
 import 'package:animewitcher/features/news/presentation/news_list_screen.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 // ignore: depend_on_referenced_packages
@@ -72,19 +75,22 @@ Future<void> _mount(
   t.view.devicePixelRatio = 1;
   addTearDown(t.view.reset);
   await t.pumpWidget(
-    MaterialApp(
-      locale: const Locale('ar'),
-      localizationsDelegates: AppLocalizations.localizationsDelegates,
-      supportedLocales: AppLocalizations.supportedLocales,
-      home: Scaffold(
-        body: ListView(
-          children: [
-            DetailsAnimeNewsSection(
-              animeId: 'native-series',
-              animeTitle: _scope,
-              loadPage: load,
-            ),
-          ],
+    ProviderScope(
+      child: MaterialApp(
+        builder: (_, child) => M3ToastOverlay(child: child!),
+        locale: const Locale('ar'),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: Scaffold(
+          body: ListView(
+            children: [
+              DetailsAnimeNewsSection(
+                animeId: 'native-series',
+                animeTitle: _scope,
+                loadPage: load,
+              ),
+            ],
+          ),
         ),
       ),
     ),
@@ -130,7 +136,7 @@ void main() {
       await t.tap(
         find
             .descendant(
-              of: find.byType(SnackBar),
+              of: find.byType(M3ToastOverlay),
               matching: find.text('إعادة المحاولة'),
             )
             .hitTestable(),

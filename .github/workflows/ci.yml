@@ -71,13 +71,19 @@ jobs:
           cargo test --locked --manifest-path native/download_sha256/Cargo.toml
           cp pubspec.yaml "$RUNNER_TEMP/animewitcher-default-pubspec.yaml"
           trap 'cp "$RUNNER_TEMP/animewitcher-default-pubspec.yaml" pubspec.yaml' EXIT
-          cat >> pubspec.yaml <<'YAML'
+          python3 - <<'PY'
+          from pathlib import Path
 
-          hooks:
-            user_defines:
-              animewitcher:
-                rust_download_sha256: true
-          YAML
+          pubspec = Path('pubspec.yaml')
+          text = pubspec.read_text()
+          snippet = '    animewitcher:\n      rust_download_sha256: true\n'
+          marker = 'hooks:\n  user_defines:\n'
+          if marker in text:
+            text = text.replace(marker, marker + snippet, 1)
+          else:
+            text = text.rstrip() + '\n\n' + marker + snippet
+          pubspec.write_text(text)
+          PY
           flutter pub get --enforce-lockfile
           flutter test --no-pub test/core/utils/download_file_digest_test.dart \
             --dart-define=ANIMEWITCHER_RUST_DOWNLOAD_SHA256=true \
@@ -167,6 +173,9 @@ jobs:
           flutter gen-l10n
           dart run build_runner build
 
+      - name: Prepare media_kit iOS Headers
+        run: bash scripts/prepare_media_kit_ios_headers.sh
+
       - name: Build iOS without code signing
         shell: bash
         run: |
@@ -216,14 +225,25 @@ jobs:
 
       - name: Exercise continued-processing manga transport integration
         run: |
-          read -r downloader_version downloader_sha < <(ruby -ryaml -e 'entry = YAML.safe_load(File.read("pubspec.lock")).fetch("packages").fetch("background_downloader"); puts [entry.fetch("version"), entry.fetch("description").fetch("sha256")].join(" ")')
-          mkdir -p "$RUNNER_TEMP/background_downloader"
-          archive="$RUNNER_TEMP/background_downloader.tar.gz"
-          curl --fail --silent --show-error --location "https://pub.dev/api/archives/background_downloader-$downloader_version.tar.gz" -o "$archive"
-          printf '%s  %s\n' "$downloader_sha" "$archive" | shasum -a 256 -c
-          tar -xzf "$archive" -C "$RUNNER_TEMP/background_downloader"
-          ruby scripts/test_downloader_ios_patch_compatibility.rb "$RUNNER_TEMP/background_downloader"
-          BACKGROUND_DOWNLOADER_PLUGIN_ROOT="$RUNNER_TEMP/background_downloader" python3 test/native/continued_download_session_test.py
+          downloader="$GITHUB_WORKSPACE/packages/background_downloader"
+          ruby -ryaml -e '
+            manifest = YAML.safe_load(File.read("pubspec.yaml"))
+            lock = YAML.safe_load(File.read("pubspec.lock")).fetch("packages").fetch("background_downloader")
+            path = "packages/background_downloader"
+            abort "Expected pinned vendored background_downloader" unless manifest["dependencies"]["background_downloader"]["path"] == path &&
+              lock["source"] == "path" && lock["description"]["path"] == path && lock["version"] == "9.8.1" &&
+              YAML.safe_load(File.read("#{path}/pubspec.yaml"))["version"] == "9.8.1" &&
+              File.read("#{path}/UPSTREAM.md").include?("8d87f1f99e8347d0b5e056d06477a6d97cb0169f")
+          '
+          (cd "$downloader" && shasum -a 256 -c UPSTREAM-IOS.sha256)
+          scratch="$RUNNER_TEMP/background_downloader"
+          mkdir -p "$scratch"
+          cp -R "$downloader/." "$scratch/"
+          ruby scripts/test_downloader_ios_patch_compatibility.rb "$scratch"
+          BACKGROUND_DOWNLOADER_PLUGIN_ROOT="$scratch" python3 test/native/continued_download_session_test.py
+          BACKGROUND_DOWNLOADER_PLUGIN_ROOT="$scratch" python3 test/native/ios_range_checkpoint_resume_test.py
+          BACKGROUND_DOWNLOADER_PLUGIN_ROOT="$scratch" python3 test/native/ios_range_transport_proof_store_test.py
+          BACKGROUND_DOWNLOADER_PLUGIN_ROOT="$scratch" python3 test/native/ios_range_transport_provenance_test.py
 
   cleanup-obsolete-workflows:
     name: Clean obsolete workflow history

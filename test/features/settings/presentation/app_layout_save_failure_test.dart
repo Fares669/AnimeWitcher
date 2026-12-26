@@ -1,3 +1,6 @@
+import 'package:animewitcher/core/services/notification_service.dart';
+import 'package:animewitcher/core/widgets/m3_toast_overlay.dart';
+
 import 'dart:async';
 
 import 'package:animewitcher/core/extensions/base_provider.dart';
@@ -105,6 +108,7 @@ Future<(_LayoutStore, ProviderContainer)> _open(
         locale: Locale(english ? 'en' : 'ar'),
         localizationsDelegates: AppLocalizations.localizationsDelegates,
         supportedLocales: AppLocalizations.supportedLocales,
+        builder: (_, child) => M3ToastOverlay(child: child!),
         home: Consumer(
           builder: (context, ref, _) => Scaffold(
             body: ListView(
@@ -169,7 +173,7 @@ void main() {
       );
       await t.pumpAndSettle();
       expect(t.takeException(), isNull);
-      expect(find.widgetWithText(SnackBar, _failure), findsOneWidget);
+      expect(find.widgetWithText(M3ToastOverlay, _failure), findsOneWidget);
       expect(prefs.read(appLayoutStyleProvider), AppLayoutStyle.topBar);
       expect(store.saved, AppLayoutStyle.dock.name);
       expect(store.attempts, [AppLayoutStyle.topBar.name]);
@@ -178,12 +182,20 @@ void main() {
 
   testWidgets('layout save warning follows the current app locale', (t) async {
     final (store, prefs) = await _open(t, english: true);
-    await t.tap(_apply.hitTestable());
+    final apply = find.descendant(
+      of: _dialog,
+      matching: find.widgetWithText(FilledButton, 'Apply'),
+    );
+    expect(apply.hitTestable(), findsOneWidget);
+    await t.tap(apply.hitTestable());
     await t.pumpAndSettle();
     store.gate.completeError(StateError('fake asynchronous layout rejection'));
     await t.pumpAndSettle();
 
-    expect(find.widgetWithText(SnackBar, _failureEnglish), findsOneWidget);
+    expect(
+      find.widgetWithText(M3ToastOverlay, _failureEnglish),
+      findsOneWidget,
+    );
     expect(find.text(_failure), findsNothing);
     expect(prefs.read(appLayoutStyleProvider), AppLayoutStyle.topBar);
     expect(store.saved, AppLayoutStyle.dock.name);
@@ -203,7 +215,7 @@ void main() {
       );
       await t.pumpAndSettle();
 
-      expect(find.byType(SnackBar), findsNothing);
+      expect(prefs.read(notificationServiceProvider).toasts, isEmpty);
       expect(t.takeException(), isNull);
       expect(prefs.read(appLayoutStyleProvider), AppLayoutStyle.topBar);
     },

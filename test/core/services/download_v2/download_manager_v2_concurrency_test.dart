@@ -12,6 +12,39 @@ import 'package:animewitcher/core/storage/download_persistence_worker.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  for (final (first, second, shouldOverlap) in [
+    (32, 32, false), (32, 1, false), (16, 16, true), (16, 32, false),
+  ]) {
+    test('shared body budget charges $first + $second without changing either layout', () async {
+      final dir = await Directory.systemTemp.createTemp('aw-weighted-cap-');
+      addTearDown(() => dir.delete(recursive:true));
+      final store = InMemoryLogicalDownloadStoreV2();
+      final gateway = _ConcurrencyGateway();
+      final selected = Completer<void>(), release = Completer<void>();
+      final resolver = _Resolver()..beforeResolve = (d) async {
+        if (d['episode']=='a') { selected.complete(); await release.future; }
+      };
+      final manager = DownloadManagerV2(store:store,gateway:gateway,sourceResolver:resolver,maxConcurrentDownloads:()=>4);
+      addTearDown(manager.dispose);
+      final a = _request(episode:'a',chunks:first,destinationPath:'${dir.path}/a.mp4');
+      final b = _request(episode:'b',chunks:second,destinationPath:'${dir.path}/b.mp4');
+      final aStart=manager.start(a); await selected.future.timeout(const Duration(seconds:5));
+      try {
+        await manager.start(b);
+        expect(gateway.startedSpecs.map((x)=>x.parallelChunks), shouldOverlap ? [second] : isEmpty);
+        expect((await store.get(b.logicalId))!.awaitingAdmission, !shouldOverlap);
+      } finally { release.complete(); await aStart; }
+      if (!shouldOverlap) {
+        final pausing = manager.pause(a.logicalId);
+        await Future<void>.delayed(Duration.zero);
+        gateway.emit(taskIdForGeneration(a.logicalId, 1), DownloadTransportStatus.paused);
+        await pausing;
+        await gateway.waitForStarts(2);
+        await manager.reconcileAdmission();
+        expect(gateway.startedSpecs.map((x)=>x.parallelChunks), [first,second]);
+      }
+    });
+  }
   test('held admission reservations skip worker reads and preserve FIFO', () async {
     final directory = await Directory.systemTemp.createTemp('aw-held-slot-');
     addTearDown(() => directory.delete(recursive: true));

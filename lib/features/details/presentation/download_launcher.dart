@@ -3,7 +3,6 @@ import 'dart:async';
 import 'package:collection/collection.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
 import 'package:animewitcher/core/utils/episode_label.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
@@ -21,6 +20,7 @@ import '../../../core/services/download_parallel.dart';
 import '../../../core/services/download_url_refresh.dart';
 import '../../../core/services/download_v2/download_file_planner_v2.dart';
 import '../../../core/services/download_v2/download_manager_v2.dart';
+import '../../../core/services/download_v2/download_source_resolver_v2.dart';
 import '../../../core/services/download_v2/download_v2_identity.dart';
 import '../../../core/services/download_v2/download_v2_models.dart';
 import '../../../core/services/download_v2/download_v2_provider.dart';
@@ -39,7 +39,14 @@ import 'package:animewitcher/core/services/notification_service.dart';
 
 import 'download_start_preflight_v2.dart';
 import 'source_picker.dart';
+import 'widgets/batch_download_confirmation.dart';
 part 'download_launcher.g.dart';
+
+typedef _PreparedBatchDownload = ({
+  StreamResult stream,
+  DownloadSourceMetadataV2 metadata,
+  int checkedAtMillis,
+});
 
 List<Episode> _orderedBatchEpisodes(List<Episode> episodes) {
   for (var i = 1; i < episodes.length; i++) {
@@ -264,37 +271,66 @@ class DownloadLauncher {
   ) async {
     final l10n = AppLocalizations.of(context)!;
     final notifications = _ref.read(notificationServiceProvider);
-    final messenger = ScaffoldMessenger.maybeOf(context);
-    final sourceProgress = ValueNotifier<int>(0);
+    final isEnglish = appUsesEnglish(context);
+    final origin = ModalRoute.of(context);
+    final originAnimation = origin?.animation;
+    final coverageAnimation = origin?.secondaryAnimation;
+    var scanningSources = false;
+    var retired = false;
+    String? sourceProgressId;
+    Timer? sourceProgressBackstop;
+    var completed = 0;
+    bool ownsOrigin() =>
+        !retired && context.mounted && (origin?.isCurrent ?? true);
+    String sourceProgressMessage() => isEnglish
+        ? 'Checking servers: $completed/${episodes.length}'
+        : 'جاري فحص السيرفرات: $completed/${episodes.length}';
+
+    void hideSourceProgress() {
+      sourceProgressBackstop?.cancel();
+      sourceProgressBackstop = null;
+      final id = sourceProgressId;
+      sourceProgressId = null;
+      if (id != null) notifications.dismissToast(id);
+    }
+
+    void stopSourceProgress() {
+      scanningSources = false;
+      hideSourceProgress();
+    }
+
     void showSourceProgress() {
-      messenger?.showSnackBar(
-        SnackBar(
-          duration: const Duration(minutes: 2),
-          content: ValueListenableBuilder<int>(
-            valueListenable: sourceProgress,
-            builder: (snackContext, completed, _) => Text(
-              appText(
-                snackContext,
-                english: 'Checking servers: $completed/${episodes.length}',
-                arabic: 'جاري فحص السيرفرات: $completed/${episodes.length}',
-              ),
-            ),
-          ),
-        ),
+      scanningSources = true;
+      sourceProgressId = notifications.showProgress(sourceProgressMessage());
+      // Retain the former SnackBar's display limit without timing out requests.
+      sourceProgressBackstop = Timer(
+        const Duration(minutes: 2),
+        hideSourceProgress,
       );
     }
 
-    showSourceProgress();
+    void onOriginTransition(AnimationStatus _) {
+      if (!scanningSources || retired || ownsOrigin()) return;
+      retired = true;
+      // The Navigator can announce transitions during a frame.
+      scheduleMicrotask(stopSourceProgress);
+    }
+
+    originAnimation?.addStatusListener(onOriginTransition);
+    coverageAnimation?.addStatusListener(onOriginTransition);
     try {
+      if (!ownsOrigin()) return;
+      showSourceProgress();
       final allSources = List<List<StreamResult>?>.filled(
         episodes.length,
         null,
       );
 
-      Future<List<int>> scan(List<int> indexes) async {
+      Future<List<int>?> scan(List<int> indexes) async {
         final failed = <int>[];
         // Request each group together, without opening unlimited network calls.
         for (var start = 0; start < indexes.length; start += 4) {
+          if (!ownsOrigin()) return null;
           final chunk = indexes.skip(start).take(4).toList();
           final results = await Future.wait(
             chunk.map((index) async {
@@ -306,15 +342,21 @@ class DownloadLauncher {
                   throw StateError('No servers for episode');
                 }
                 allSources[index] = sources;
-                sourceProgress.value = allSources
-                    .whereType<List<StreamResult>>()
-                    .length;
+                completed++;
+                final id = sourceProgressId;
+                if (id != null && ownsOrigin()) {
+                  notifications.updateProgress(
+                    id,
+                    message: sourceProgressMessage(),
+                  );
+                }
                 return (index: index, error: null as Object?);
               } catch (error) {
                 return (index: index, error: error as Object?);
               }
             }),
           );
+          if (!ownsOrigin()) return null;
           for (final result in results) {
             if (result.error != null) failed.add(result.index);
           }
@@ -325,9 +367,10 @@ class DownloadLauncher {
       var pending = List<int>.generate(episodes.length, (index) => index);
       while (pending.isNotEmpty) {
         final failed = await scan(pending);
+        if (failed == null) return;
         if (failed.isEmpty) break;
-        if (!context.mounted) return;
-        messenger?.removeCurrentSnackBar();
+        if (!context.mounted || !ownsOrigin()) return;
+        stopSourceProgress();
         final retry = await showDialog<bool>(
           context: context,
           builder: (dialogContext) => AlertDialog(
@@ -359,12 +402,12 @@ class DownloadLauncher {
             ],
           ),
         );
-        if (retry != true || !context.mounted) return;
+        if (retry != true || !context.mounted || !ownsOrigin()) return;
         pending = failed;
         showSourceProgress();
       }
-      if (!context.mounted) return;
-      messenger?.hideCurrentSnackBar();
+      if (!context.mounted || !ownsOrigin()) return;
+      stopSourceProgress();
       final serverLists = <List<StreamResult>>[
         for (final sources in allSources) sources!,
       ];
@@ -392,47 +435,66 @@ class DownloadLauncher {
         forDownload: true,
       );
       if (selected == null || !context.mounted) return;
-      final confirmed = await showDialog<bool>(
-        context: context,
-        builder: (dialogContext) => AlertDialog(
-          title: Text(l10n.confirmDownload),
-          content: Text(
-            appText(
-              dialogContext,
-              english:
-                  'Download ${episodes.length} ${episodes.length == 1 ? 'episode' : 'episodes'} in order\nServer: ${selected.source} — Quality: ${sourceQualityDisplayLabel(dialogContext, streamSourceQualityLabel(selected))}',
-              arabic:
-                  'تنزيل ${episodes.length} حلقة بالترتيب التصاعدي\nالسيرفر: ${selected.source} — الجودة: ${selected.quality}',
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(dialogContext, false),
-              child: Text(l10n.cancel),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(dialogContext, true),
-              child: Text(l10n.downloadNow),
-            ),
-          ],
-        ),
-      );
-      if (confirmed != true || !context.mounted) return;
-
-      var queued = 0;
-      var failed = 0;
       final wantedSource = batchStreamSourceKey(selected);
-      for (var i = 0; i < episodes.length; i++) {
-        final episode = episodes[i];
-        try {
-          final candidates = serverLists[i]
+      final dio = _ref.read(dioClientProvider);
+      final multipleSeasons = episodes.any(
+        (episode) => episode.season != episodes.first.season,
+      );
+      String episodeLabel(Episode episode) {
+        final label =
+            episodePickerTitle(episode, context: context) ??
+            appText(
+              context,
+              english: 'Episode ${episode.episode}',
+              arabic: 'الحلقة ${episode.episode}',
+            );
+        if (!multipleSeasons) return label;
+        return appText(
+          context,
+          english: 'Season ${episode.season} · $label',
+          arabic: 'الموسم ${episode.season} · $label',
+        );
+      }
+
+      final batchProbes = <DownloadSourceProbeAttemptV2>{};
+      var confirmationClosed = false;
+      void closeBatchProbes() {
+        if (confirmationClosed) return;
+        confirmationClosed = true;
+        for (final probe in batchProbes) {
+          probe.cancel();
+        }
+        batchProbes.clear();
+      }
+
+      final confirmed = await showBatchDownloadConfirmation<_PreparedBatchDownload>(
+        context,
+        summary: appText(
+          context,
+          english:
+              'Download ${episodes.length} ${episodes.length == 1 ? 'episode' : 'episodes'} in order\nServer: ${selected.source} · Quality: ${sourceQualityDisplayLabel(context, streamSourceQualityLabel(selected))}',
+          arabic:
+              'تنزيل ${episodes.length} حلقة بالترتيب التصاعدي\nالسيرفر: ${selected.source} — الجودة: ${selected.quality}',
+        ),
+        episodeLabels: episodes.map(episodeLabel).toList(growable: false),
+        urlOf: (prepared) => prepared.stream.url,
+        onClosed: closeBatchProbes,
+        resolve: (index, isOpen) async {
+          final candidates = serverLists[index]
               .where((source) => batchStreamSourceKey(source) == wantedSource)
               .toList();
           final resolved = await resolveBatchStreamSources(
             candidates,
-            resolveCandidate: (candidate) =>
-                provider.loadDownloadStreams(candidate.url),
+            resolveCandidate: (candidate) => isOpen()
+                ? provider
+                      .loadDownloadStreams(candidate.url)
+                      .timeout(
+                        const Duration(seconds: 20),
+                        onTimeout: () => const <StreamResult>[],
+                      )
+                : Future.value(const <StreamResult>[]),
           );
+          if (confirmationClosed || !isOpen()) return null;
           final prioritized = orderStreamSourcesByPreference(
             resolved
                 .where(
@@ -446,37 +508,80 @@ class DownloadLauncher {
             qualityPriority: preferences.streamQualityPriority,
             serverPriority: preferences.streamServerPriority,
           );
-          if (prioritized.isEmpty) throw StateError('Missing stream URL');
-          StreamResult? stream;
-          DownloadSourceMetadataV2? metadata;
           for (final option in prioritized) {
-            final probe = await probeDownloadSourceV2(
-              _ref.read(dioClientProvider),
-              option.url,
+            if (confirmationClosed || !isOpen()) return null;
+            final url = option.url.trim();
+            final uri = Uri.tryParse(url);
+            if (uri == null ||
+                (uri.scheme != 'https' && uri.scheme != 'http') ||
+                uri.host.isEmpty) {
+              continue;
+            }
+            final attempt = DownloadSourceProbeAttemptV2(
+              dio,
+              url,
               headers: option.headers,
-            ).timeout(const Duration(seconds: 15), onTimeout: () => null);
-            if (_isDownloadable(probe, provider.packageName)) {
-              stream = option;
-              metadata = probe;
-              break;
+              canContinue: () => !confirmationClosed && isOpen(),
+            );
+            batchProbes.add(attempt);
+            final DownloadSourceMetadataV2? probe;
+            try {
+              probe = await attempt.result;
+            } finally {
+              batchProbes.remove(attempt);
+            }
+            if (confirmationClosed || !isOpen()) return null;
+            if (probe != null && _isDownloadable(probe, provider.packageName)) {
+              return (
+                stream: option.copyWith(url: url),
+                metadata: probe,
+                checkedAtMillis: DateTime.now().millisecondsSinceEpoch,
+              );
             }
           }
-          if (stream == null || metadata == null) {
-            throw StateError('Unavailable source');
-          }
+          return null;
+        },
+      ).whenComplete(closeBatchProbes);
+      if (confirmed == null || !context.mounted) return;
+
+      var queued = 0;
+      var failed = 0;
+      for (var i = 0; i < episodes.length; i++) {
+        final episode = episodes[i];
+        final prepared = confirmed[i];
+        if (prepared == null) {
+          failed++;
+          continue;
+        }
+        try {
+          final stream = prepared.stream;
           await _startDownload(
             stream,
             item,
             episode.url,
-            metadata: metadata,
+            metadata: prepared.metadata,
             providerId: provider.packageName,
             episode: episode,
             forceEpisodeFilename: true,
+            preparedVideoSource: PreparedVideoDownloadSourceV2(
+              source: ResolvedDownloadSourceV2(
+                url: stream.url,
+                headers: Map<String, String>.unmodifiable(
+                  stream.headers ?? const <String, String>{},
+                ),
+                expectedBytes: prepared.metadata.size,
+              ),
+              checkedAtMillis: prepared.checkedAtMillis,
+            ),
           );
           queued++;
-        } catch (error) {
+        } catch (_) {
           failed++;
-          if (kDebugMode) debugPrint('Batch download ${episode.url}: $error');
+          if (kDebugMode) {
+            debugPrint(
+              'Could not enqueue batch download episode ${episode.episode}',
+            );
+          }
         }
       }
       if (!context.mounted) return;
@@ -502,8 +607,9 @@ class DownloadLauncher {
     } catch (error) {
       notifications.showError(_friendlyErrorMessage(l10n, error));
     } finally {
-      messenger?.hideCurrentSnackBar();
-      sourceProgress.dispose();
+      originAnimation?.removeStatusListener(onOriginTransition);
+      coverageAnimation?.removeStatusListener(onOriginTransition);
+      stopSourceProgress();
     }
   }
 
@@ -686,6 +792,14 @@ class DownloadLauncher {
     final navContext = rootNavigatorKey.currentContext ?? context;
 
     bool isCanceled = false;
+    var closingAfterVerification = false;
+    DownloadSourceProbeAttemptV2? activeProbe;
+    void retireVerification() {
+      if (isCanceled) return;
+      isCanceled = true;
+      activeProbe?.cancel();
+    }
+
     final verification = _DownloadStage.show(navContext, (ctx) {
       return PopScope(
         canPop: false,
@@ -702,7 +816,7 @@ class DownloadLauncher {
             CustomButton(
               isPrimary: false,
               onPressed: () {
-                isCanceled = true;
+                retireVerification();
                 Navigator.of(ctx).pop();
               },
               child: Padding(
@@ -718,6 +832,10 @@ class DownloadLauncher {
       );
     });
 
+    unawaited(verification.route.popped.then<void>((_) {
+      if (!closingAfterVerification) retireVerification();
+    }));
+
     var stream = streams.first;
     DownloadSourceMetadataV2? metadata;
     final candidates = providerId != animeWitcherNativeProviderId
@@ -726,12 +844,25 @@ class DownloadLauncher {
     var wasCurrent = false;
     try {
       for (final candidate in candidates) {
-        final probe = await probeDownloadSourceV2(
+        if (isCanceled || !context.mounted || !verification.route.isCurrent) {
+          return;
+        }
+        final attempt = DownloadSourceProbeAttemptV2(
           _ref.read(dioClientProvider),
           candidate.url,
           headers: candidate.headers,
-        ).timeout(const Duration(seconds: 15), onTimeout: () => null);
-        if (isCanceled || !verification.route.isCurrent) return;
+          canContinue: () => context.mounted && verification.route.isActive,
+        );
+        activeProbe = attempt;
+        final DownloadSourceMetadataV2? probe;
+        try {
+          probe = await attempt.result;
+        } finally {
+          activeProbe = null;
+        }
+        if (isCanceled || !context.mounted || !verification.route.isCurrent) {
+          return;
+        }
         if (_isDownloadable(probe, providerId)) {
           stream = candidate;
           metadata = probe;
@@ -739,6 +870,7 @@ class DownloadLauncher {
         }
       }
     } finally {
+      closingAfterVerification = true;
       wasCurrent = verification.dismiss();
     }
 
@@ -786,22 +918,7 @@ class DownloadLauncher {
                       english: 'Copy link',
                       arabic: 'نسخ الرابط',
                     ),
-                    onPressed: () async {
-                      await Clipboard.setData(ClipboardData(text: stream.url));
-                      if (!ctx.mounted) return;
-                      ScaffoldMessenger.maybeOf(ctx)?.showSnackBar(
-                        SnackBar(
-                          content: Text(
-                            appText(
-                              ctx,
-                              english: 'Link copied',
-                              arabic: 'تم نسخ الرابط',
-                            ),
-                          ),
-                          duration: const Duration(seconds: 2),
-                        ),
-                      );
-                    },
+                    onPressed: () => copyDownloadLink(ctx, stream.url),
                     icon: const Icon(Icons.copy_rounded),
                   ),
                   const SizedBox(width: 4),
@@ -868,6 +985,7 @@ class DownloadLauncher {
     required String providerId,
     Episode? episode,
     bool forceEpisodeFilename = false,
+    PreparedVideoDownloadSourceV2? preparedVideoSource,
   }) async {
     final episodeData =
         episode ?? item.episodes?.firstWhereOrNull((e) => e.url == resolveUrl);
@@ -962,6 +1080,7 @@ class DownloadLauncher {
           destinationPath: destinationPath,
           sourceDescriptor: descriptor.toJson(),
           expectedBytes: metadata.size,
+          preparedVideoSource: preparedVideoSource,
           allowPause: true,
           retries: 2,
           parallelChunks: parallelChunks,

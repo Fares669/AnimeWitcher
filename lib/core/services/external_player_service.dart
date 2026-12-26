@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:open_file/open_file.dart';
+import '../platform/platform_capabilities.dart';
 import '../utils/app_utils.dart';
 
 /// Represents an external video player that can be launched from AnimeWitcher.
@@ -173,6 +174,9 @@ class ExternalPlayerService {
 
   /// Returns players available on the current platform.
   List<ExternalPlayer> getPlayersForPlatform() {
+    if (!PlatformCapabilities.current.supportsExternalPlayers) {
+      return const [];
+    }
     final platform = defaultTargetPlatform;
     return allPlayers
         .where((p) => p.supportedPlatforms.contains(platform))
@@ -181,6 +185,9 @@ class ExternalPlayerService {
 
   /// Finds a player by its ID.
   ExternalPlayer? getPlayerById(String id) {
+    if (!PlatformCapabilities.current.supportsExternalPlayers) {
+      return null;
+    }
     try {
       return allPlayers.firstWhere((p) => p.id == id);
     } catch (_) {
@@ -200,6 +207,9 @@ class ExternalPlayerService {
     required String playerId,
     String? title,
   }) async {
+    if (!PlatformCapabilities.current.supportsExternalPlayers) {
+      return false;
+    }
     final player = getPlayerById(playerId);
     if (player == null) return false;
 
@@ -270,11 +280,29 @@ class ExternalPlayerService {
 
   // -- iOS: Custom URL scheme --
 
+  @visibleForTesting
+  static String resolveIosLocalFilePath(String videoUrl) {
+    if (!videoUrl.startsWith('file:')) return videoUrl;
+    final raw = videoUrl.replaceFirst(RegExp(r'^file://'), '');
+    final parsed = Uri.tryParse(videoUrl);
+    if (parsed != null && parsed.scheme == 'file') {
+      try {
+        final decoded = parsed.toFilePath();
+        if (File(decoded).existsSync()) return decoded;
+        if (raw != decoded && File(raw).existsSync()) return raw;
+        return decoded;
+      } catch (_) {
+        return raw;
+      }
+    }
+    return raw;
+  }
+
   Future<bool> _launchIOS(String videoUrl, ExternalPlayer player) async {
     if (AppUtils.isLocalFile(videoUrl)) {
       // Local files on iOS cannot be easily shared via URL schemes
       // due to sandbox restrictions. Use Open-In which is the standard mechanism.
-      final path = videoUrl.replaceFirst('file://', '');
+      final path = resolveIosLocalFilePath(videoUrl);
       final result = await OpenFile.open(path);
       return result.type == ResultType.done;
     }

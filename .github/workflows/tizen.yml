@@ -1,0 +1,144 @@
+name: Tizen TV Build
+
+on:
+  push:
+    branches: [fix/download-manager-performance-v2, main]
+  pull_request:
+    paths:
+      - 'tizen/**'
+      - 'lib/**'
+      - 'pubspec.*'
+      - 'hook/**'
+      - '.github/workflows/tizen.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-tizen-tv:
+    if: >-
+      github.event.head_commit.message != 'chore: purge obsolete workflow history'
+    name: Build Tizen TV TPK (arm, release)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '6.0.x'
+
+      - name: Install Tizen SDK dependencies
+        run: |
+          sudo add-apt-repository -y ppa:deadsnakes/ppa
+          sudo apt-get update -o Acquire::Retries=5 -o Acquire::http::Timeout=30
+          sudo apt-get install -y \
+            libncurses5 python3.8 libpython3.8 gettext \
+            libkf5itemmodels5 libkf5kiowidgets5 libkchart2 \
+            dbus-x11 gnome-keyring
+
+      - name: Install Tizen SDK 10.0 CLI
+        run: |
+          curl -fsSL \
+            https://download.tizen.org/sdk/Installer/tizen-sdk_10.0/web-cli_Tizen_SDK_10.0_ubuntu-64.bin \
+            -o "$RUNNER_TEMP/tizen-install.bin"
+          chmod a+x "$RUNNER_TEMP/tizen-install.bin"
+          "$RUNNER_TEMP/tizen-install.bin" --accept-license "$HOME/tizen-studio"
+          rm -f "$RUNNER_TEMP/tizen-install.bin"
+          echo "TIZEN_SDK=$HOME/tizen-studio" >> "$GITHUB_ENV"
+          echo "$HOME/tizen-studio/tools" >> "$GITHUB_PATH"
+          echo "$HOME/tizen-studio/tools/ide/bin" >> "$GITHUB_PATH"
+
+      - name: Install Tizen SDK packages
+        run: |
+          "$HOME/tizen-studio/package-manager/package-manager-cli.bin" install \
+            NativeToolchain-Gcc-9.2 \
+            IOT-Headed-6.0-NativeAppDevelopment-CLI
+
+      - name: Create CI Tizen certificate profile
+        # Self-signed generic Tizen cert is sufficient for CI packaging.
+        # Installing on a real Samsung TV requires a Samsung TV certificate
+        # profile embedding the target device DUID(s).
+        run: |
+          dbus-run-session -- bash -euo pipefail -c '
+            echo tizen | gnome-keyring-daemon --unlock
+            tizen certificate -a tizen -p tizen -f tizen
+            tizen security-profiles add \
+              -n tizen \
+              -a "$HOME/tizen-studio-data/keystore/author/tizen.p12" \
+              -p tizen
+          '
+
+      - name: Set up flutter-tizen 3.50.1-tizen.1.0.2
+        run: |
+          git clone --depth 1 --branch 3.50.1-tizen.1.0.2 \
+            https://github.com/flutter-tizen/flutter-tizen.git \
+            "$RUNNER_TEMP/flutter-tizen"
+          echo "$RUNNER_TEMP/flutter-tizen/bin" >> "$GITHUB_PATH"
+          echo "$RUNNER_TEMP/flutter-tizen/flutter/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/flutter-tizen/bin/flutter-tizen" doctor -v
+
+      - name: Patch pubspec.yaml for Tizen native-assets hook skips
+        # flutter-tizen reports targetOS as OS.linux to Dart native-assets hooks
+        # without a Tizen rootstrap C compiler, and cnativeapi rejects "tizen"
+        # in skip_platforms. Apply both skips only in this ephemeral CI build.
+        run: |
+          cp pubspec.yaml "$RUNNER_TEMP/animewitcher-default-pubspec.yaml"
+          python3 - <<'PY'
+          from pathlib import Path
+
+          pubspec = Path('pubspec.yaml')
+          text = pubspec.read_text()
+
+          old_skip = '      skip_platforms: [android, ios]'
+          new_skip = '      skip_platforms: [android, ios, linux]'
+          if text.count(old_skip) != 1:
+            raise SystemExit(f'Expected exactly one {old_skip!r} entry in pubspec.yaml')
+          text = text.replace(old_skip, new_skip, 1)
+
+          marker = 'hooks:\n  user_defines:\n'
+          snippet = '    animewitcher:\n      skip_subsampling_native: true\n'
+          if text.count(marker) != 1:
+            raise SystemExit('Expected hooks.user_defines block in pubspec.yaml')
+          text = text.replace(marker, marker + snippet, 1)
+
+          pubspec.write_text(text)
+          PY
+
+      - name: Install dependencies and generate sources
+        run: |
+          flutter-tizen pub get
+          flutter-tizen gen-l10n
+          dart run build_runner build
+
+      - name: Build Tizen TV release TPK
+        env:
+          ANIMEWITCHER_TIZEN_BUILD: '1'
+        run: |
+          dbus-run-session -- bash -euo pipefail -c '
+            echo tizen | gnome-keyring-daemon --unlock
+            flutter-tizen build tpk \
+              --device-profile tv \
+              --target-arch arm \
+              --release \
+              --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key
+          '
+
+      - name: Restore pubspec.yaml
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/animewitcher-default-pubspec.yaml" ]; then
+            cp "$RUNNER_TEMP/animewitcher-default-pubspec.yaml" pubspec.yaml
+          fi
+
+      - name: Upload Tizen TV TPK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: animewitcher-tizen-tv-arm-tpk
+          path: build/tizen/tpk/*.tpk
+          if-no-files-found: error
+          retention-days: 14

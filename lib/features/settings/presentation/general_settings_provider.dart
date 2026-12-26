@@ -3,6 +3,7 @@ import 'package:riverpod_annotation/riverpod_annotation.dart';
 
 import '../../../core/domain/stream_source_preferences.dart';
 import '../../../core/navigation/taskbar_destination.dart';
+import '../../../core/platform/platform_capabilities.dart';
 import '../../../core/services/download_concurrency.dart';
 import '../../../core/services/download_parallel.dart';
 import '../../../core/services/download_v2/background_downloader_gateway.dart';
@@ -29,7 +30,7 @@ class GeneralSettings {
     this.taskbarOrder = defaultTaskbarOrderIds,
     this.hiddenTaskbarItems = const <String>{'manga'},
     this.downloadConcurrency = kDownloadConcurrencyDefault,
-    this.downloadParallelParts = kDownloadPartsAuto,
+    this.downloadParallelParts = kDownloadPartsDefault,
     this.downloadNotifications = const DownloadNotificationPrefs(),
     this.autoSelectStreamSource = false,
     this.streamServerPriority = defaultStreamServerPriority,
@@ -286,7 +287,8 @@ class GeneralSettingsNotifier extends _$GeneralSettingsNotifier {
         .setDownloadNotificationPrefs(prefs);
     // The gateway does nothing when all notifications are off. Do not start
     // the native downloader (and its storage worker) for that no-op.
-    if (!prefs.noneEnabled) {
+    if (PlatformCapabilities.current.supportsBackgroundDownloads &&
+        !prefs.noneEnabled) {
       await configurePackageNotificationsV2(
         configuredFileDownloaderV2(),
         prefs,

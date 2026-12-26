@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:animewitcher/core/services/persistent_parallel_download.dart';
 import 'package:background_downloader/background_downloader.dart';
+import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
@@ -46,14 +47,14 @@ void main() {
   Future<File> manifestFile() async =>
       File('${await parent.filePath()}.parts/manifest.json');
 
-  test('discovers a v6 manifest as recoverable logical parent evidence', () async {
+  test('discovers a v7 unpacked manifest as recoverable parent evidence', () async {
     final evidence = await discoverParallelManifestRecoveryEvidence(<Directory>[
       root,
     ]);
 
     expect(evidence, hasLength(1));
     final found = evidence.single;
-    expect(found.schemaVersion, kParallelManifestSchemaVersion);
+    expect(found.schemaVersion, 7);
     expect(found.parentTaskId, parent.taskId);
     expect(found.parentTask, isNotNull);
     expect(found.parentTask!.taskId, parent.taskId);
@@ -146,6 +147,82 @@ void main() {
     ), isEmpty);
   });
 
+  test('wide point recovery retains later temporary evidence and skips bad neighbors', () async {
+    await coordinator.dispose();
+    final selected = await manifestFile();
+    final base = jsonDecode(await selected.readAsString()) as Map<String, dynamic>;
+    final newer = <String, dynamic>{...base, 'checkpointSequence': 17, 'generation': 5};
+    await File('${selected.path}.tmp').writeAsString(jsonEncode(newer));
+    for (var i = 0; i < 10; i++) {
+      final dir = Directory('${root.path}/unrelated-$i')..createSync();
+      File('${dir.path}/manifest.json').writeAsStringSync(
+        i.isEven ? '{incomplete' : jsonEncode({'parentTaskId': 'other'}),
+      );
+    }
+    final found = (await discoverParallelManifestRecoveryEvidence(
+      [root], exactParentTaskId: parent.taskId,
+    )).single;
+    expect(found.manifestFile.path, selected.path);
+    expect(found.generation, 5);
+    expect(found.checkpointSequence, 17);
+    expect(found.childTasks, hasLength(2));
+    if (!Platform.isWindows) {
+      final temp = File('${selected.path}.tmp');
+      await temp.delete();
+      final foreign = File('${root.path}/unrelated.json');
+      await foreign.writeAsString(jsonEncode({...newer, 'checkpointSequence': 99}));
+      await Link(temp.path).create(foreign.path);
+      for (final exact in <String?>[parent.taskId, null]) {
+        final safe = (await discoverParallelManifestRecoveryEvidence(
+          [root], exactParentTaskId: exact,
+        )).single;
+        expect(safe.checkpointSequence, base['checkpointSequence']);
+      }
+    }
+    expect(await discoverParallelManifestRecoveryEvidence(
+      [root], exactParentTaskId: 'missing',
+    ), isEmpty);
+  });
+
+  test('exact and full discovery choose the same owned private or legacy checkpoint', () async {
+    await coordinator.dispose();
+    final legacy = await manifestFile();
+    final base = jsonDecode(await legacy.readAsString()) as Map<String, dynamic>;
+    final private = File('${root.path}/private/owner/manifest.json');
+    await private.parent.create(recursive: true);
+    Future<void> put(File file, int sequence) => file.writeAsString(
+      jsonEncode({...base, 'checkpointSequence': sequence}),
+      flush: true,
+    );
+    for (var index = 0; index < 8; index++) {
+      final dir = Directory('${root.path}/other-$index')..createSync();
+      File('${dir.path}/manifest.json').writeAsStringSync('{torn');
+    }
+    await put(private, 30);
+    Future<void> check(File winner, int sequence) async {
+      for (final exact in <String?>[parent.taskId, null]) {
+        final found = (await discoverParallelManifestRecoveryEvidence(
+          [root], exactParentTaskId: exact,
+          manifestFileResolver: (_) async => private,
+        )).single;
+        expect(found.manifestFile.path, winner.path);
+        expect(found.checkpointSequence, sequence);
+        expect(found.childTasks, hasLength(2));
+      }
+    }
+    await check(private, 30);
+    await put(File('${legacy.path}.tmp'), 31);
+    await check(legacy, 31);
+    // A newer corrupt private temp is never allowed to displace the valid
+    // legacy candidate for the identical logical parent.
+    await File('${private.path}.tmp').writeAsString(jsonEncode({
+      ...base,
+      'checkpointSequence': 99,
+      'totalBytes': 1,
+    }));
+    await check(legacy, 31);
+  });
+
   test('recovery evidence exposes persisted generation provenance', () async {
     // Freeze the coordinator before editing the durable checkpoint so no
     // in-flight persist can replace this synthetic generation fixture.
@@ -163,6 +240,94 @@ void main() {
 
     expect(evidence, hasLength(1));
     expect(evidence.single.generation, 7);
+  });
+
+  test('packed recovery credits only reverified completed extents', () async {
+    await coordinator.dispose();
+    final manifest = await manifestFile();
+    final snapshot =
+        jsonDecode(await manifest.readAsString()) as Map<String, dynamic>;
+    const storeId = 'cafe0000cafe0000cafe0000cafe0000';
+    snapshot['schemaVersion'] = 8;
+    snapshot['settledStoreId'] = storeId;
+    final parts = snapshot['parts'] as List<dynamic>;
+    final packed = parts.last as Map<String, dynamic>;
+    final offset = packed['from'] as int;
+    final length = (packed['to'] as int) - offset + 1;
+    final original = List<int>.generate(length, (index) => index + 10);
+    packed['complete'] = true;
+    packed['durableBytes'] = length;
+    packed['settledDigest'] = sha256.convert(original).toString();
+    // Presence of a range at its actual offset matters; holes must not count.
+    final store = File('${manifest.parent.path}/.settled-$storeId.stage');
+    final bytes = [...List<int>.filled(offset, 0), ...original];
+    await store.writeAsBytes(bytes, flush: true);
+    await manifest.writeAsString(jsonEncode(snapshot), flush: true);
+
+    Future<ParallelManifestRecoveryEvidence> discover() async =>
+        (await discoverParallelManifestRecoveryEvidence([root])).single;
+    final verified = await discover();
+    expect(verified.schemaVersion, 8);
+    expect(verified.durableBytes, length);
+
+    snapshot['schemaVersion'] = 9;
+    snapshot['nativeAssemblyId'] = storeId;
+    snapshot['nativeIncrementalAssembly'] = true;
+    await manifest.writeAsString(jsonEncode(snapshot), flush: true);
+    final nativeOwned = await discover();
+    expect(nativeOwned.schemaVersion, 9);
+    // Legacy v9 native ownership stays readable. Wide owners and their
+    // explicit sealed handoff must not be confused with a bare newer number.
+    snapshot['schemaVersion'] = 10;
+    await manifest.writeAsString(jsonEncode(snapshot), flush: true);
+    expect(await discoverParallelManifestRecoveryEvidence([root]), isEmpty);
+    snapshot['nativeLargeSnapshotAssembly'] = true;
+    await manifest.writeAsString(jsonEncode(snapshot), flush: true);
+    expect((await discover()).schemaVersion, 10, reason: 'legacy wide geometry remains readable');
+    snapshot['schemaVersion'] = 9;
+    await manifest.writeAsString(jsonEncode(snapshot), flush: true);
+    expect(await discoverParallelManifestRecoveryEvidence([root]), isEmpty,
+        reason: 'older manifest must not masquerade as a wide owner');
+    snapshot['schemaVersion'] = kParallelManifestSchemaVersion;
+    await manifest.writeAsString(jsonEncode(snapshot), flush: true);
+    expect((await discover()).schemaVersion, 11);
+    snapshot['requireWideOriginProof'] = true;
+    await manifest.writeAsString(jsonEncode(snapshot), flush: true);
+    expect(await discoverParallelManifestRecoveryEvidence([root]), isEmpty);
+    snapshot.remove('requireWideOriginProof');
+    snapshot.remove('nativeLargeSnapshotAssembly');
+    snapshot['schemaVersion'] = 9;
+    await manifest.writeAsString(jsonEncode(snapshot), flush: true);
+    expect(nativeOwned.durableBytes, length);
+
+    bytes[offset] ^= 0xff;
+    await store.writeAsBytes(bytes, flush: true);
+    final damaged = await discover();
+    expect(damaged.durableBytes, 0);
+    expect(damaged.parentTaskId, parent.taskId);
+    expect(damaged.childTasks, hasLength(2));
+
+    await store.delete();
+    expect((await discover()).durableBytes, 0);
+
+    if (!Platform.isWindows) {
+      final foreign = File('${root.path}/unowned');
+      bytes[offset] ^= 0xff;
+      await foreign.writeAsBytes(bytes, flush: true);
+      await Link(store.path).create(foreign.path);
+      expect((await discover()).durableBytes, 0);
+    }
+
+    snapshot['settledStoreId'] = '../../foreign';
+    await manifest.writeAsString(jsonEncode(snapshot), flush: true);
+    expect(await discoverParallelManifestRecoveryEvidence([root]), isEmpty);
+    // Old v8 has no native owner header: the job is discoverable, but no
+    // packed bytes can be credited from an untrusted store identifier.
+    snapshot['schemaVersion'] = 8;
+    snapshot.remove('nativeAssemblyId');
+    snapshot.remove('nativeIncrementalAssembly');
+    await manifest.writeAsString(jsonEncode(snapshot), flush: true);
+    expect((await discover()).durableBytes, 0);
   });
 
   test('rejects a manifest whose child path escapes its owned parts directory', () async {

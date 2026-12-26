@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:animewitcher/core/services/persistent_parallel_download.dart';
+import 'package:animewitcher/core/services/download_v2/background_downloader_gateway.dart';
+import 'package:flutter/services.dart';
 import 'package:background_downloader/background_downloader.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -437,4 +439,154 @@ void main() {
     expect(starts, hasLength(1));
     expect(part()['retryNotBefore'], isNotNull);
   });
+  test('real native HTTP metadata schedules both waits and survives control/relaunch', () async {
+    // The portable Swift extraction can export the actual native record from
+    // didFinishDownloadingTo -> supported status callback. The default fixture
+    // is exactly that minimal schema, so normal Dart CI needs no Swift runtime.
+    final fixturePath = Platform.environment['AW_RETRY_HANDOFF_FIXTURE'];
+    final rows = fixturePath != null
+        ? (jsonDecode(await File(fixturePath).readAsString())
+                  as Map<String, Object?>)
+              .map((key, value) => MapEntry(key, value as Map<String, Object?>))
+        : <String, Map<String, Object?>>{
+            for (final (code, generation, seconds) in [
+              (429, 1, 3),
+              (503, 2, 4),
+            ])
+              '$code': {
+                'taskId': 'aw_v2_retry_g1.part.0',
+                'parentTaskId': 'aw_v2_retry_g1',
+                'attemptGeneration': generation,
+                'httpStatus': code,
+                'retryAfter': '$seconds',
+                'responseDate': 'Tue, 22 Dec 2026 08:03:00 GMT',
+              },
+          };
+    const channel = MethodChannel(
+      'com.animewitcher.app/download_continued_processing',
+    );
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final calls = <Map<String, Object?>>[];
+    final availableRows = <Map<String, Object?>>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      expect(call.method, 'retryMetadataForRange');
+      final args = Map<String, Object?>.from(
+        call.arguments as Map<Object?, Object?>,
+      );
+      expect(args.keys.toSet(), {
+        'taskId',
+        'parentTaskId',
+        'attemptGeneration',
+      });
+      calls.add(args);
+      for (final record in availableRows) {
+        if (args.entries.every((e) => record[e.key] == e.value)) return record;
+      }
+      return null; // absence is not authoritative retry metadata
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    resolver = (update) =>
+        resolveNativeRangeFailureV2(update, forceAvailableForTesting: true);
+    recoveryDelay = const Duration(milliseconds: 600);
+    await coordinator.dispose();
+    coordinator = create();
+    Future<void> awaitLong(bool Function() done) async {
+      final elapsed = Stopwatch()..start();
+      while (!done() && elapsed.elapsed < const Duration(seconds: 8)) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+      expect(
+        done(),
+        isTrue,
+        reason: 'Real retry checkpoint did not release a worker',
+      );
+    }
+
+    Future<int> failAndRequireDeadline(int code, int seconds) async {
+      final child = starts.last;
+      final generation =
+          (jsonDecode(child.metaData)
+                  as Map<String, Object?>)['attemptGeneration']
+              as int;
+      final matching = rows['$code']!;
+      expect(child.taskId, matching['taskId']);
+      expect(generation, matching['attemptGeneration']);
+      // Native metadata is written synchronously when the corresponding HTTP
+      // failure occurs, not before the coordinator initially starts its range.
+      availableRows.add(matching);
+      final before = DateTime.now().millisecondsSinceEpoch;
+      // Flutter's failed status wire message does not include response headers.
+      coordinator.handleUpdate(
+        TaskStatusUpdate(
+          child,
+          TaskStatus.failed,
+          TaskHttpException('busy', code),
+        ),
+      );
+      // The prior expired deadline may still be on disk when the replacement
+      // starts. Await the new attempt's durable failure transaction.
+      await until(() {
+        final row = part();
+        final retryNotBefore = row['retryNotBefore'];
+        final attemptGeneration = row['attemptGeneration'];
+        return retryNotBefore is int &&
+            retryNotBefore > before &&
+            attemptGeneration is int &&
+            attemptGeneration > generation;
+      });
+      final deadline = part()['retryNotBefore'] as int;
+      expect(
+        deadline,
+        greaterThanOrEqualTo(before + seconds * 1000),
+        reason:
+            'Native HTTP $code metadata did not preserve server Retry-After',
+      );
+      expect(part()['attemptGeneration'], greaterThan(generation));
+      expect(
+        coordinator.nativeBackgroundPlans(),
+        isEmpty,
+        reason: 'Native work cannot leap over the same durable retry deadline',
+      );
+      return deadline;
+    }
+
+    expect(await coordinator.start(parent, 20), isTrue);
+    await until(() => starts.isNotEmpty);
+    final initial = await failAndRequireDeadline(429, 3);
+    final count = starts.length;
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(starts, hasLength(count));
+    await awaitLong(() => starts.length == 2);
+    expect(
+      DateTime.now().millisecondsSinceEpoch,
+      greaterThanOrEqualTo(initial),
+    );
+    expect(starts.last.taskId, starts.first.taskId);
+    final second = await failAndRequireDeadline(503, 4);
+    expect(
+      calls.map((c) => c['attemptGeneration']),
+      containsAllInOrder([1, 2]),
+    );
+    expect(await coordinator.pause(parent), isTrue);
+    expect(starts, hasLength(2));
+    await coordinator.dispose();
+    starts.clear();
+    coordinator = create();
+    // Explicit user resume after recreation must preserve the server's wait.
+    expect(await coordinator.start(parent, 20), isTrue);
+    expect(part()['retryNotBefore'], second);
+    expect(starts, isEmpty);
+    expect(coordinator.nativeBackgroundPlans(), isEmpty);
+    await coordinator.cancel(parent);
+    final remaining = second - DateTime.now().millisecondsSinceEpoch;
+    if (remaining > 0) {
+      await Future<void>.delayed(Duration(milliseconds: remaining + 120));
+    }
+    expect(
+      starts,
+      isEmpty,
+      reason: 'Cancel must not permit a delayed retry to resurrect',
+    );
+  }, timeout: const Timeout(Duration(seconds: 35)));
 }

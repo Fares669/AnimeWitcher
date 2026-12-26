@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:animewitcher/core/widgets/m3_toast_overlay.dart';
 import 'package:animewitcher/core/account/account_providers.dart';
 import 'package:animewitcher/core/account/animewitcher_comment_models.dart';
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
@@ -302,7 +303,10 @@ Future<({ProviderContainer container, _Memory memory})> _open(
               child: surface,
             );
           }
-          return RepaintBoundary(key: _capture, child: surface);
+          return RepaintBoundary(
+            key: _capture,
+            child: M3ToastOverlay(child: surface),
+          );
         },
         home: onMenu == null
             ? const LibraryScreen()

@@ -593,17 +593,17 @@ struct Anime4KMetalRuntimeTests {
         precondition(Anime4KVideoColor.accepts(input))
         Anime4KVideoColor.copyAppearance(from: input, to: output)
         var mode = CVAttachmentMode.shouldPropagate
-        let copied = CVBufferGetAttachment(output, kCVImageBufferTransferFunctionKey, &mode)
-        precondition(copied != nil && CFEqual(copied!.takeUnretainedValue(), kCVImageBufferTransferFunction_ITU_R_709_2))
+        let copied = CVBufferCopyAttachment(output, kCVImageBufferTransferFunctionKey, &mode)
+        precondition(copied != nil && CFEqual(copied!, kCVImageBufferTransferFunction_ITU_R_709_2))
         precondition(mode == .shouldNotPropagate)
-        precondition(CVBufferGetAttachment(output, kCVImageBufferGammaLevelKey, nil) == nil)
-        precondition(CVBufferGetAttachment(output, kCVImageBufferYCbCrMatrixKey, nil) == nil)
-        precondition(CVBufferGetAttachment(input, kCVImageBufferYCbCrMatrixKey, nil) != nil)
+        precondition(CVBufferCopyAttachment(output, kCVImageBufferGammaLevelKey, nil) == nil)
+        precondition(CVBufferCopyAttachment(output, kCVImageBufferYCbCrMatrixKey, nil) == nil)
+        precondition(CVBufferCopyAttachment(input, kCVImageBufferYCbCrMatrixKey, nil) != nil)
         // Untagged source after a tagged one: no stale metadata survives.
         CVBufferRemoveAllAttachments(input)
         Anime4KVideoColor.copyAppearance(from: input, to: output)
         for key in Anime4KVideoColor.outputKeys {
-            precondition(CVBufferGetAttachment(output, key, nil) == nil)
+            precondition(CVBufferCopyAttachment(output, key, nil) == nil)
         }
     }
 

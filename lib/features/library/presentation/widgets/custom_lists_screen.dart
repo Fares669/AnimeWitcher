@@ -6,6 +6,9 @@ import 'package:flutter/foundation.dart' show ValueListenable;
 // Match existing Material widgets until AnimeWitcher migrates its UI.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+
+import '../../../../core/services/notification_service.dart';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../core/domain/entity/multimedia_item.dart';
@@ -1365,7 +1368,8 @@ String _listErrorText(BuildContext context, Object error) {
 }
 
 void _showListError(BuildContext context, Object error) {
-  ScaffoldMessenger.maybeOf(context)
-    ?..hideCurrentSnackBar()
-    ..showSnackBar(SnackBar(content: Text(_listErrorText(context, error))));
+  notificationServiceOf(context).showError(
+    _listErrorText(context, error),
+    duration: const Duration(seconds: 4),
+  );
 }

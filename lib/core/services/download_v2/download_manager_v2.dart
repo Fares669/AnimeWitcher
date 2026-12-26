@@ -77,6 +77,27 @@ Future<int?> _findCanonicalPathInBatch(List<String> paths, String expected) =>
       return null;
     });
 
+/// Resolve an ordered run of incomplete absolute sibling paths without one
+/// file worker per row. Do not use the completed-file short path: pending
+/// destinations can be missing beyond their closest existing ancestor.
+Future<int?> _findIncompleteAbsoluteResumePathInBatch(
+  List<String> paths,
+  String expected,
+) => runLocalFileIo(() {
+  for (var index = 0; index < paths.length; index++) {
+    final path = paths[index];
+    if (_canonicalPathOnDisk((
+          original: path,
+          absolute: File(path).absolute.path,
+          preferExisting: false,
+        )) ==
+        expected) {
+      return index;
+    }
+  }
+  return null;
+});
+
 String _canonicalPathOnDisk(_CanonicalPathInput input) {
   var ancestor = p.normalize(input.absolute);
   if (input.preferExisting) {
@@ -115,8 +136,8 @@ String _canonicalPathOnDisk(_CanonicalPathInput input) {
 
 /// Application request for one logical episode download.
 ///
-/// Transport URLs and headers are deliberately absent. Every fresh generation
-/// resolves them from [sourceDescriptor] through [DownloadSourceResolverV2].
+/// A confirmed video URL can seed this process's first transfer. Only the
+/// stable [sourceDescriptor] is persisted and used for restart or renewal.
 final class DownloadStartRequestV2 {
   const DownloadStartRequestV2({
     required this.logicalId,
@@ -130,6 +151,7 @@ final class DownloadStartRequestV2 {
     required this.retries,
     required this.parallelChunks,
     this.expectedBytes,
+    this.preparedVideoSource,
   }) : assert(mediaId != ''),
        assert(unitKey != ''),
        assert(variantKey != ''),
@@ -148,6 +170,7 @@ final class DownloadStartRequestV2 {
   final bool allowPause;
   final int retries;
   final int parallelChunks;
+  final PreparedVideoDownloadSourceV2? preparedVideoSource;
 }
 
 /// V2 application coordinator.
@@ -231,6 +254,10 @@ final class DownloadManagerV2 {
   final Map<String, Future<bool>> _unsettledResumeAcks =
       <String, Future<bool>>{};
   final _sourceResolutionStops = <DownloadLogicalId, Completer<void>>{};
+  // Cache only exact queued task generations. Never add these URLs/headers to
+  // a logical record, a refresh descriptor or a command reconstructed from one.
+  final _queuedPreparedVideos = <String, PreparedVideoDownloadSourceV2>{};
+  Timer? _queuedPreparedVideoExpiry;
   final Map<DownloadLogicalId, int> _pendingStopControls =
       <DownloadLogicalId, int>{};
   final Map<DownloadLogicalId, int> _lastPositiveSpeedAtMillis =
@@ -272,7 +299,42 @@ final class DownloadManagerV2 {
   Timer? _admissionPromotionRetryTimer;
   int _admissionPromotionRetryAttempts = 0;
   int _lastEnqueuedAtMillis = 0;
-  final Set<DownloadLogicalId> _admissionReservations = <DownloadLogicalId>{};
+  // Reservation covers the entire immutable physical width, not only the
+  // parent row. New source resolution can precede creation of that row.
+  final Map<DownloadLogicalId, int> _admissionReservations = {};
+  // Only a transport started with our frozen page list can prove a chapter
+  // has fewer possible writers than the user's configured width. Keep the
+  // bound on that exact handle, never on a logical ID or task-ID string that
+  // can outlive a replacement/recovery. Unknown owners reserve full width.
+  final Expando<int> _mangaWriterBodyWeights = Expando<int>();
+  int _occupiedWriterWeight(
+    LogicalDownloadRecordV2 record,
+    DownloadTransportHandle? handle,
+  ) {
+    if (record.mediaKind == DownloadMediaKind.mangaChapter &&
+        handle != null &&
+        handle.taskId == record.taskId) {
+      final proven = _mangaWriterBodyWeights[handle];
+      if (proven != null) return proven;
+    }
+    if (record.mediaKind == DownloadMediaKind.mangaChapter) {
+      // Without exact ownership proof the persisted and reported configured
+      // widths are conservative ceilings; never infer a limit from progress.
+      final persisted = _bodyWeight(record.parallelChunks);
+      final reported = _bodyWeight(
+        handle?.current.configuredConnections ?? record.parallelChunks,
+      );
+      return persisted > reported ? persisted : reported;
+    }
+    return _bodyWeight(
+      handle?.current.configuredConnections ?? record.parallelChunks,
+    );
+  }
+  int _bodyWeight(int? width) =>
+      (width ?? kDownloadGlobalConnectionBudget).clamp(1, kDownloadGlobalConnectionBudget);
+  void _holdExistingAdmission(DownloadLogicalId id) {
+    _admissionReservations.putIfAbsent(id, () => _bodyWeight(_recordsByLogicalId[id]?.parallelChunks));
+  }
 
   /// Strictly increasing enqueue stamp for new download generations, so two
   /// downloads queued within the same millisecond still order FIFO.
@@ -728,9 +790,8 @@ final class DownloadManagerV2 {
                 await _pauseUnavailableProviderHandle(exactHandle);
                 continue;
               }
-              _activateHandle(record.logicalId, exactHandle);
             }
-            final pauseBase =
+            final rawPauseBase =
                 settledPause ??
                 startupSnapshot ??
                 DownloadTransportSnapshot(
@@ -741,6 +802,8 @@ final class DownloadManagerV2 {
                   totalPages: pages?.totalPages,
                   totalBytes: record.expectedBytes,
                 );
+            final pauseBase = await _withVerifiedCheckpointProgress(record,exactHandle,rawPauseBase);
+            if (exactHandle != null) _activateHandle(record.logicalId,exactHandle);
             final withPages = pauseBase.completedPages != null || pages == null
                 ? pauseBase
                 : _snapshotWithPages(
@@ -760,13 +823,38 @@ final class DownloadManagerV2 {
             _recordDiagnostic(record.logicalId, projected);
 
           case DownloadUserIntent.canceled:
-            if (exactHandle != null) {
-              await _settleObsoleteHandle(
+            var retired = false;
+            try {
+              retired = await _deleteExactPackageCheckpoint(
+                record,
                 exactHandle,
-                cancelEvenIfFinal: false,
+                record.taskId,
               );
-              await _gateway.removeTracking(record.taskId);
-              _handlesByTaskId.remove(record.taskId);
+              if (!retired && exactHandle != null) {
+                await _settleObsoleteHandle(
+                  exactHandle,
+                  cancelEvenIfFinal: false,
+                );
+                retired = await _deleteExactPackageCheckpoint(
+                  record,
+                  exactHandle,
+                  record.taskId,
+                );
+              }
+              if (retired || exactHandle != null) {
+                await _gateway.removeTracking(record.taskId);
+                _handlesByTaskId.remove(record.taskId);
+              }
+            } catch (_) {
+              // Prior explicit Delete already persisted canceled intent. Keep
+              // the package identity available for a later verified cleanup;
+              // never discard its task record merely because the app reopened.
+              await _markCanceledCleanupFailure(record);
+              if (exactHandle != null &&
+                  _hasLiveOwnership(exactHandle.current)) {
+                _activateHandle(record.logicalId, exactHandle);
+              }
+              continue;
             }
             final projected = DownloadTransportSnapshot(
               taskId: record.taskId,
@@ -785,7 +873,7 @@ final class DownloadManagerV2 {
               _activateHandle(record.logicalId, exactHandle);
               continue;
             }
-            final failed = DownloadTransportSnapshot(
+            final failedBase = DownloadTransportSnapshot(
               taskId: record.taskId,
               status: DownloadTransportStatus.failed,
               progress: 0,
@@ -795,10 +883,19 @@ final class DownloadManagerV2 {
               failureCategory: record.failureCategory,
               failureMessage: record.failureMessage,
             );
+            final failed = await _withVerifiedCheckpointProgress(record,exactHandle,failedBase);
             _snapshots[record.logicalId] = failed;
             _recordDiagnostic(record.logicalId, failed);
 
           case DownloadUserIntent.active:
+            if (record.retainsCheckpointOnRetry && !record.awaitingAdmission &&
+                (exactHandle == null || exactHandle.taskId != record.taskId ||
+                 {DownloadTransportStatus.failed, DownloadTransportStatus.missing,
+                  DownloadTransportStatus.canceled, DownloadTransportStatus.paused}
+                    .contains(exactHandle.current.status))) {
+              await _parkRetainedCheckpoint(record, exactHandle);
+              continue;
+            }
             final request = _requestFromRecord(record);
             if (record.awaitingAdmission) {
               if (exactHandle != null &&
@@ -868,6 +965,20 @@ final class DownloadManagerV2 {
                     record.logicalId,
                     exactHandle,
                   );
+                } on _DownloadControlTimeout {
+                  // The manager's clock expired, not the native operation.
+                  // Preserve active intent and its slot until the original
+                  // resume settles; a late publication can still be verified.
+                  final outstanding = _unsettledResumeAcks[exactHandle.taskId];
+                  if (outstanding != null &&
+                      canAccessSourceDescriptor(record.sourceDescriptor)) {
+                    _activateHandle(
+                      record.logicalId,
+                      exactHandle,
+                      startupResume: outstanding,
+                    );
+                    continue;
+                  }
                 } catch (_) {
                   // Preserve the exact generation if native resume throws.
                 }
@@ -971,9 +1082,10 @@ final class DownloadManagerV2 {
     // Keep the user's intent so the next launch tries again; this session
     // shows the failure below, and Retry still starts it at once.
     final failedRecord = current.copyWith(
-      intent: record.intent,
+      intent: current.retainsCheckpointOnRetry ? DownloadUserIntent.failed : record.intent,
       awaitingAdmission: false,
-      failureCategory: DownloadFailureCategory.unknown,
+      failureCategory: current.retainsCheckpointOnRetry
+          ? DownloadFailureCategory.retainedCheckpoint : DownloadFailureCategory.unknown,
       failureMessage: 'startup recovery failed: $error',
       updatedAtMillis: _nowMillis(),
     );
@@ -991,7 +1103,7 @@ final class DownloadManagerV2 {
       completedPages: _snapshots[current.logicalId]?.completedPages,
       totalPages: _snapshots[current.logicalId]?.totalPages,
       totalBytes: current.expectedBytes,
-      failureCategory: DownloadFailureCategory.unknown,
+      failureCategory: failedRecord.failureCategory,
       failureMessage: 'startup recovery failed',
     );
     _snapshots[current.logicalId] = failed;
@@ -1032,6 +1144,11 @@ final class DownloadManagerV2 {
               );
           _snapshots[request.logicalId] = completed;
           return completed;
+        }
+
+        if (currentRecord.retainsCheckpointOnRetry &&
+            currentRecord.intent != DownloadUserIntent.canceled) {
+          return _retryRetainedCheckpoint(currentRecord);
         }
 
         if (currentRecord.intent == DownloadUserIntent.paused &&
@@ -1133,6 +1250,10 @@ final class DownloadManagerV2 {
               totalBytes: currentRecord.expectedBytes,
             );
       }
+      if (currentRecord.retainsCheckpointOnRetry &&
+          currentRecord.intent != DownloadUserIntent.canceled) {
+        return _retryRetainedCheckpoint(currentRecord);
+      }
       final currentHandle = await _recordHandle(currentRecord);
       if (currentRecord.intent != DownloadUserIntent.failed) {
         return currentHandle?.current ??
@@ -1195,6 +1316,217 @@ final class DownloadManagerV2 {
     }, expectedTaskId: expectedTaskId);
   }
 
+  Future<DownloadTransportSnapshot> _withVerifiedCheckpointProgress(
+    LogicalDownloadRecordV2 record,
+    DownloadTransportHandle? owner,
+    DownloadTransportSnapshot fallback,
+  ) async {
+    if (record.mediaKind != DownloadMediaKind.videoEpisode ||
+        fallback.taskId != record.taskId || owner?.taskId != record.taskId ||
+        owner is! SettledCheckpointProgressTransportV2 ||
+        !{DownloadTransportStatus.paused,DownloadTransportStatus.failed}.contains(fallback.status)) {
+      return fallback;
+    }
+    DownloadTransportSnapshot withoutReportedPause() =>
+        fallback.reportedPausedMetrics == null ? fallback :
+            _snapshotWithStatus(fallback, fallback.status,
+                retainReportedPause: false);
+    try {
+      final verified = await (owner as SettledCheckpointProgressTransportV2)
+          .verifySettledCheckpointProgress(expectedBytes: record.expectedBytes);
+      if (verified == null || verified.taskId != record.taskId ||
+          verified.transferredBytes == null || verified.totalBytes == null ||
+          !{DownloadTransportStatus.paused,DownloadTransportStatus.failed}.contains(verified.status)) {
+        // The gateway retires the report when it attempts actual desktop
+        // proof. Do not preserve an earlier snapshot's estimate on failure.
+        // Unsupported platforms can still display the exact paused DB report.
+        final report = fallback.reportedPausedMetrics;
+        return report != null &&
+                ((record.expectedBytes != null && record.expectedBytes != report.totalBytes) ||
+                 owner?.current.reportedPausedMetrics != report)
+            ? withoutReportedPause() : fallback;
+      }
+      // Change metrics only, never the caller's ownership/status decision.
+      return DownloadTransportSnapshot(taskId:fallback.taskId,status:fallback.status,
+          progress:verified.progress,transferredBytes:verified.transferredBytes,
+          totalBytes:verified.totalBytes,configuredConnections:verified.configuredConnections,
+          activeConnections:verified.activeConnections,networkSpeedMBps:fallback.networkSpeedMBps,
+          timeRemaining:fallback.timeRemaining,failureCategory:fallback.failureCategory,
+          failureMessage:fallback.failureMessage);
+    } catch (_) {
+      return withoutReportedPause();
+    }
+  }
+
+  DownloadTransportSnapshot _retainedFailureSnapshot(
+    LogicalDownloadRecordV2 record, DownloadTransportHandle? handle,
+  ) {
+    final old = handle?.taskId == record.taskId
+        ? handle!.current : _snapshots[record.logicalId];
+    return DownloadTransportSnapshot(
+      taskId: record.taskId,
+      status: DownloadTransportStatus.failed,
+      progress: old?.taskId == record.taskId ? old!.progress : 0,
+      transferredBytes: old?.taskId == record.taskId ? old?.transferredBytes : null,
+      totalBytes: old?.taskId == record.taskId ? old?.totalBytes ?? record.expectedBytes : record.expectedBytes,
+      failureCategory: DownloadFailureCategory.retainedCheckpoint,
+      failureMessage: 'Saved download could not resume safely; restart or delete requires a separate action',
+    );
+  }
+
+  Future<DownloadTransportSnapshot> _parkRetainedCheckpoint(
+    LogicalDownloadRecordV2 record, DownloadTransportHandle? handle,
+  ) async {
+    final failed = _retainedFailureSnapshot(record, handle);
+    final live = handle != null && {DownloadTransportStatus.queued,
+        DownloadTransportStatus.running, DownloadTransportStatus.held}.contains(handle.current.status);
+    final reserved = live && !_admissionReservations.containsKey(record.logicalId);
+    if (reserved) _holdExistingAdmission(record.logicalId);
+    try {
+      await _persistFailure(record, failed);
+      if (live) {
+        // An old or unsettled native owner remains visible and counted, even
+        // when the checkpoint cannot prove safety for a new submission.
+        _activateHandle(record.logicalId, handle);
+      }
+      return _snapshots[record.logicalId] ?? failed;
+    } finally {
+      if (reserved) {
+        _admissionReservations.remove(record.logicalId);
+        _scheduleAdmissionPromotion();
+      }
+    }
+  }
+
+  Future<DownloadTransportSnapshot> _retryRetainedCheckpoint(
+    LogicalDownloadRecordV2 record, {bool alreadyReserved = false}
+  ) async {
+    final logicalId = record.logicalId;
+    _requireRecordSourceAccess(record);
+    if (!alreadyReserved && record.intent == DownloadUserIntent.active &&
+        record.awaitingAdmission) {
+      _scheduleAdmissionPromotion();
+      return _snapshotWithStatus(_snapshots[logicalId] ??
+          _retainedFailureSnapshot(record, null), DownloadTransportStatus.queued);
+    }
+    if (_unsettledResumeAcks.containsKey(record.taskId)) {
+      return _snapshotWithStatus(_snapshots[logicalId] ??
+          _retainedFailureSnapshot(record, null), DownloadTransportStatus.held);
+    }
+
+    Future<DownloadTransportSnapshot> attempt() async {
+      final handle = await _recordHandle(record);
+      if (handle?.taskId != record.taskId || handle == null ||
+          handle.current.status == DownloadTransportStatus.missing) {
+        return _parkRetainedCheckpoint(record, handle);
+      }
+      if ({DownloadTransportStatus.running, DownloadTransportStatus.queued,
+           DownloadTransportStatus.held, DownloadTransportStatus.complete}.contains(handle.current.status)) {
+        // Exact already-working owner or completed artifact, never a second
+        // native resume. Completion still passes normal integrity verification.
+        final active = record.copyWith(intent: DownloadUserIntent.active,
+            awaitingAdmission: false, updatedAtMillis: _nowMillis());
+        await _store.put(active);
+        _rememberRecord(active);
+        _activateHandle(logicalId, handle);
+        await _publishRecords();
+        return _snapshots[logicalId] ?? handle.current;
+      }
+
+      if (handle is! RetainedCheckpointRetryTransportV2 ||
+          !await (handle as RetainedCheckpointRetryTransportV2)
+              .canRetryRetainedCheckpoint().timeout(const Duration(seconds: 5))) {
+        return _parkRetainedCheckpoint(record, handle);
+      }
+      if (_pendingStopControls.containsKey(logicalId) ||
+          !canAccessSourceDescriptor(record.sourceDescriptor)) {
+        return _parkRetainedCheckpoint(record, handle);
+      }
+      if (!alreadyReserved && !await _reserveAdmission(logicalId)) {
+        final waiting = record.copyWith(intent: DownloadUserIntent.active,
+            awaitingAdmission: true, updatedAtMillis: _nowMillis());
+        await _store.put(waiting);
+        _rememberRecord(waiting);
+        final queued = _snapshotWithStatus(handle.current, DownloadTransportStatus.queued);
+        _snapshots[logicalId] = queued;
+        _recordDiagnostic(logicalId, queued);
+        await _publishRecords();
+        _scheduleAdmissionPromotion();
+        return queued;
+      }
+
+      StreamSubscription<DownloadTransportSnapshot>? observed;
+      final statusClock = handle is RetainedRetryStatusClockV2
+          ? handle as RetainedRetryStatusClockV2 : null;
+      var observedResumeRevision = statusClock?.exactStatusRevision;
+      DownloadTransportSnapshot? observedStatus;
+      try {
+        // Preserve this marker even in active state. A crash or second
+        // failure before completion cannot silently turn Retry into Restart.
+        final active = record.copyWith(intent: DownloadUserIntent.active,
+            awaitingAdmission: false, updatedAtMillis: _nowMillis());
+        await _store.put(active);
+        _rememberRecord(active);
+        _sourceRefreshAttempts.remove(logicalId);
+        _firstRenewedPositiveSample.remove(logicalId);
+        await _publishRecords();
+        if (_pendingStopControls.containsKey(logicalId) ||
+            !canAccessSourceDescriptor(record.sourceDescriptor)) {
+          return _parkRetainedCheckpoint(active, handle);
+        }
+        observedResumeRevision = statusClock?.exactStatusRevision;
+        observed = handle.snapshots.listen((snapshot) {
+          final revision = statusClock?.exactStatusRevision;
+          if (snapshot.taskId == record.taskId &&
+              (statusClock == null || revision != observedResumeRevision)) {
+            observedResumeRevision = revision;
+            observedStatus = snapshot;
+          }
+        });
+        final accepted = await _resumeHandleAndAwaitAcknowledgement(logicalId, handle);
+        if (!accepted) return _parkRetainedCheckpoint(active, handle);
+        final current = handle.current;
+        if (current.isFinal && current.status != DownloadTransportStatus.complete &&
+            !_sameRetainedStatus(observedStatus,current)) {
+          // A positive method reply can precede the next status callback.
+          // The old terminal snapshot is not evidence that the new owner stopped.
+          final pending = Future<bool>.value(true);
+          _unsettledResumeAcks[record.taskId] = pending;
+          _activateHandle(logicalId, handle, startupResume: pending,
+              retainedRetryAcknowledged: true);
+        } else {
+          _activateHandle(logicalId, handle);
+        }
+        return _snapshots[logicalId] ?? handle.current;
+      } catch (error) {
+        final pending = _unsettledResumeAcks[record.taskId];
+        if (pending != null) {
+          _activateHandle(logicalId, handle, startupResume: pending,
+              observedResumeStatus: observedStatus);
+          return _snapshotWithStatus(handle.current, DownloadTransportStatus.held);
+        }
+        return _parkRetainedCheckpoint(record, handle);
+      } finally {
+        await observed?.cancel();
+        if (!alreadyReserved) _admissionReservations.remove(logicalId);
+        _scheduleAdmissionPromotion();
+      }
+    }
+
+    try {
+      if (alreadyReserved) return await attempt();
+      final destinationKey = await _canonicalDestinationPath(record.destinationPath);
+      return await _destinationCommands.run(destinationKey, () async {
+        if (await _findDestinationConflict(destinationKey, logicalId) != null) {
+          return _parkRetainedCheckpoint(record, null);
+        }
+        return attempt();
+      });
+    } catch (_) {
+      return _parkRetainedCheckpoint(record, null);
+    }
+  }
+
   /// Persists paused intent before asking the package to pause.
   Future<DownloadTransportSnapshot?> pause(
     DownloadLogicalId logicalId, {
@@ -1210,6 +1542,23 @@ final class DownloadManagerV2 {
       }
       final existingHandle = await _recordHandle(record);
       final existingSnapshot = existingHandle?.current ?? _snapshots[logicalId];
+      if (record.retainsCheckpointOnRetry && record.awaitingAdmission &&
+          record.intent == DownloadUserIntent.active &&
+          (existingHandle == null || existingHandle.current.isFinal ||
+              existingHandle.current.status == DownloadTransportStatus.missing)) {
+        // A queued Retry still owns a failed checkpoint, not a fresh writer.
+        // Its old terminal status must not make a user Pause ineffective.
+        final paused = record.copyWith(intent: DownloadUserIntent.paused, updatedAtMillis: _nowMillis());
+        await _store.put(paused);
+        _rememberRecord(paused);
+        final projected = _snapshotWithStatus(existingSnapshot ??
+            _retainedFailureSnapshot(record, existingHandle), DownloadTransportStatus.paused);
+        _snapshots[logicalId] = projected;
+        _recordDiagnostic(logicalId, projected);
+        await _publishRecords();
+        _scheduleAdmissionPromotion();
+        return projected;
+      }
       if (record.completedAtMillis != null ||
           existingSnapshot?.isFinal == true ||
           record.intent == DownloadUserIntent.failed ||
@@ -1218,7 +1567,7 @@ final class DownloadManagerV2 {
       }
       final reservesWhilePausing =
           !record.awaitingAdmission && record.completedAtMillis == null;
-      if (reservesWhilePausing) _admissionReservations.add(logicalId);
+      if (reservesWhilePausing) _holdExistingAdmission(logicalId);
       try {
         final pausedRecord = record.copyWith(
           intent: DownloadUserIntent.paused,
@@ -1300,7 +1649,8 @@ final class DownloadManagerV2 {
               progress: 0,
               totalBytes: record.expectedBytes,
             );
-        final base = _snapshotWithPresentationBytes(rawBase);
+        final verifiedBase = await _withVerifiedCheckpointProgress(record,handle,rawBase);
+        final base = _snapshotWithPresentationBytes(verifiedBase);
 
         if (!record.awaitingAdmission &&
             base.status != DownloadTransportStatus.paused) {
@@ -1362,7 +1712,12 @@ final class DownloadManagerV2 {
             );
       }
       final request = _requestFromRecord(record);
-      return _resumeRecordUnsafe(record, request);
+      return _resumeRecordUnsafe(
+        record,
+        request,
+        explicitResume:
+            Platform.isLinux || Platform.isMacOS || Platform.isWindows,
+      );
     }, expectedTaskId: expectedTaskId);
   }
 
@@ -1382,10 +1737,15 @@ final class DownloadManagerV2 {
 
   Future<DownloadTransportSnapshot> _resumeRecordUnsafe(
     LogicalDownloadRecordV2 record,
-    DownloadStartRequestV2 request,
-  ) async {
+    DownloadStartRequestV2 request, {
+    bool explicitResume = false,
+  }) async {
     _requireRecordSourceAccess(record);
     final logicalId = record.logicalId;
+    if (record.retainsCheckpointOnRetry &&
+        record.intent != DownloadUserIntent.canceled) {
+      return _retryRetainedCheckpoint(record);
+    }
     if (record.awaitingAdmission) {
       final activeRecord = record.intent == DownloadUserIntent.active
           ? record
@@ -1475,6 +1835,10 @@ final class DownloadManagerV2 {
         final conflict = await _findDestinationConflict(
           destinationKey,
           logicalId,
+          batchDesktopResumeAbsolute:
+              explicitResume &&
+              record.mediaKind == DownloadMediaKind.videoEpisode &&
+              p.isAbsolute(request.destinationPath),
         );
         if (conflict != null) {
           throw StateError(
@@ -1564,7 +1928,7 @@ final class DownloadManagerV2 {
             DownloadTransportStatus.held,
           }.contains(handle.current.status);
       if (alreadyWorking) {
-        _admissionReservations.add(logicalId);
+        _holdExistingAdmission(logicalId);
         _activateHandle(logicalId, handle);
       }
       try {
@@ -1645,7 +2009,7 @@ final class DownloadManagerV2 {
         record.destinationPath,
       );
       await _destinationCommands.run(destinationKey, () async {
-        _admissionReservations.add(logicalId);
+        _holdExistingAdmission(logicalId);
         try {
           await _cancelRecord(record);
           await _cleanupEmptyDownloadFolders(removed: record);
@@ -1679,7 +2043,7 @@ final class DownloadManagerV2 {
         deleting.destinationPath,
       );
       await _destinationCommands.run(destinationKey, () async {
-        _admissionReservations.add(logicalId);
+        _holdExistingAdmission(logicalId);
         try {
           if (deleting.completedAtMillis != null) {
             // Keep the completed item retryable until its bytes are deleted.
@@ -1924,7 +2288,10 @@ final class DownloadManagerV2 {
         );
       }
 
-      if (enqueueOnly || !await _reserveAdmission(request.logicalId)) {
+      if (enqueueOnly || !await _reserveAdmission(request.logicalId, width:
+          request.mediaKind == DownloadMediaKind.mangaChapter
+              ? mangaChapterPageConnectionsFromPreference(request.parallelChunks)
+              : request.parallelChunks)) {
         return _queueFreshGenerationUnsafe(
           request,
           previous,
@@ -1979,10 +2346,25 @@ final class DownloadManagerV2 {
         ? null
         : previousHandle ??
               (lookUpPreviousHandle ? await _recordHandle(previous) : null);
-    if (obsoleteHandle != null) {
+    final retainedRestart = previous?.retainsCheckpointOnRetry == true;
+    final deletedOldCheckpoint =
+        retainedRestart &&
+        await _deleteExactPackageCheckpoint(
+          previous!,
+          obsoleteHandle,
+          obsoleteHandle?.taskId ?? previous!.taskId,
+        );
+    if (obsoleteHandle != null && !deletedOldCheckpoint) {
       await _settleObsoleteHandle(
         obsoleteHandle,
         cancelEvenIfFinal: cancelPreviousEvenIfFinal,
+      );
+    }
+    if (retainedRestart && !deletedOldCheckpoint) {
+      await _deleteExactPackageCheckpoint(
+        previous!,
+        obsoleteHandle,
+        obsoleteHandle?.taskId ?? previous!.taskId,
       );
     }
 
@@ -2026,6 +2408,10 @@ final class DownloadManagerV2 {
     _requireSourceAccess(request.sourceDescriptor);
     await _store.put(queuedRecord);
     _rememberRecord(queuedRecord);
+    final prepared = request.preparedVideoSource;
+    if (!isManga && prepared != null) {
+      _rememberQueuedPreparedVideo(taskId, prepared);
+    }
     await _publishRecords();
 
     final queued = DownloadTransportSnapshot(
@@ -2049,6 +2435,61 @@ final class DownloadManagerV2 {
     }
     _scheduleAdmissionPromotion();
     return queued;
+  }
+
+  void _rememberQueuedPreparedVideo(
+    String taskId,
+    PreparedVideoDownloadSourceV2 source,
+  ) {
+    final now = _nowMillis();
+    if (!source.isFreshAt(now)) return;
+    _queuedPreparedVideos.removeWhere((_, entry) => !entry.isFreshAt(now));
+    if (_queuedPreparedVideos.length >= 32) {
+      _queuedPreparedVideos.remove(_queuedPreparedVideos.keys.first);
+    }
+    _queuedPreparedVideos[taskId] = source;
+    _schedulePreparedVideoExpiry();
+  }
+
+  PreparedVideoDownloadSourceV2? _forgetQueuedPreparedVideo(String taskId) {
+    final prepared = _queuedPreparedVideos.remove(taskId);
+    if (_queuedPreparedVideos.isEmpty) {
+      _queuedPreparedVideoExpiry?.cancel();
+      _queuedPreparedVideoExpiry = null;
+    }
+    return prepared;
+  }
+
+  void _schedulePreparedVideoExpiry() {
+    _queuedPreparedVideoExpiry?.cancel();
+    _queuedPreparedVideoExpiry = null;
+    if (_queuedPreparedVideos.isEmpty) return;
+    final now = _nowMillis();
+    final expiration = _queuedPreparedVideos.values
+        .map(
+          (source) =>
+              source.checkedAtMillis +
+              PreparedVideoDownloadSourceV2.maxAge.inMilliseconds,
+        )
+        .reduce((a, b) => a < b ? a : b);
+    _queuedPreparedVideoExpiry = Timer(
+      Duration(milliseconds: expiration > now ? expiration - now : 0),
+      () {
+        final now = _nowMillis();
+        _queuedPreparedVideos.removeWhere((_, entry) => !entry.isFreshAt(now));
+        _schedulePreparedVideoExpiry();
+      },
+    );
+  }
+
+  Future<ResolvedDownloadSourceV2> _resolveVideoSource(
+    DownloadStartRequestV2 request,
+    PreparedVideoDownloadSourceV2? prepared,
+  ) async {
+    if (prepared != null && prepared.isFreshAt(_nowMillis())) {
+      return prepared.source;
+    }
+    return _sourceResolver.resolve(request.sourceDescriptor);
   }
 
   /// How long an enqueue-time page resolution stays reusable at promotion.
@@ -2093,24 +2534,33 @@ final class DownloadManagerV2 {
     return resolver.resolve(request.sourceDescriptor);
   }
 
-  Future<bool> _hasAdmissionSlot({DownloadLogicalId? excluding}) async {
+  Future<bool> _hasAdmissionSlot({required DownloadLogicalId excluding, required int width}) async {
     final limit = clampDownloadConcurrency(_maxConcurrentDownloads());
-    final occupied = _admissionReservations
-        .where((id) => id != excluding)
-        .toSet();
-    // The durable scan can only add to this reservation snapshot. A
-    // batch waiting on source resolution already fills every slot.
-    if (occupied.length >= limit) return false;
-    for (final record in await _store.all()) {
+    final occupied = Map<DownloadLogicalId, int>.of(_admissionReservations)..remove(excluding);
+    var used = occupied.values.fold(0, (int total, value) => total + value);
+    bool full() => occupied.length >= limit || used + width > kDownloadGlobalConnectionBudget;
+    void charge(DownloadLogicalId id, int actual) {
+      final billed = occupied[id] ?? 0;
+      if (actual <= billed) return;
+      occupied[id] = actual;
+      used += actual - billed;
+    }
+    if (full()) return false;
+    final store = _store;
+    final candidates = store is LogicalDownloadCapacityReaderV2
+        ? await (store as LogicalDownloadCapacityReaderV2).capacityRecords()
+        : await store.all();
+    for (final record in candidates) {
       if (record.logicalId == excluding || record.completedAtMillis != null) {
         continue;
       }
 
       final snapshot = _snapshots[record.logicalId];
       final taskId = _currentTaskIds[record.logicalId] ?? record.taskId;
-      final transport = _taskBelongsToLogicalId(record.logicalId, taskId)
-          ? _handlesByTaskId[taskId]?.current
+      final owner = _taskBelongsToLogicalId(record.logicalId, taskId)
+          ? _handlesByTaskId[taskId]
           : null;
+      final transport = owner?.current;
       if (!canAccessSourceDescriptor(record.sourceDescriptor)) {
         // Unavailable providers' parked records cannot consume queue
         // slots. Count an unpausable native writer until
@@ -2121,8 +2571,8 @@ final class DownloadManagerV2 {
               DownloadTransportStatus.running,
               DownloadTransportStatus.held,
             }.contains(transport.status)) {
-          occupied.add(record.logicalId);
-          if (occupied.length >= limit) return false;
+          charge(record.logicalId, _occupiedWriterWeight(record, owner));
+          if (full()) return false;
         }
         continue;
       }
@@ -2154,18 +2604,19 @@ final class DownloadManagerV2 {
           snapshot.status == DownloadTransportStatus.held ||
           snapshot.status == DownloadTransportStatus.paused;
       if (!reservesSlot) continue;
-      occupied.add(record.logicalId);
+      charge(record.logicalId, _occupiedWriterWeight(record, owner));
       // A synchronous scan can only add owners. Once enough are known,
       // later parked rows cannot reopen a slot in this admission pass.
-      if (occupied.length >= limit) return false;
+      if (full()) return false;
     }
-    return occupied.length < limit;
+    return !full();
   }
 
-  Future<bool> _reserveAdmission(DownloadLogicalId logicalId) {
+  Future<bool> _reserveAdmission(DownloadLogicalId logicalId, {int? width}) {
     return _admissionCommands.run('episodes', () async {
-      if (!await _hasAdmissionSlot(excluding: logicalId)) return false;
-      _admissionReservations.add(logicalId);
+      final weight = _bodyWeight(width ?? _recordsByLogicalId[logicalId]?.parallelChunks);
+      if (!await _hasAdmissionSlot(excluding: logicalId, width: weight)) return false;
+      _admissionReservations[logicalId] = weight;
       return true;
     });
   }
@@ -2344,7 +2795,7 @@ final class DownloadManagerV2 {
             // No free slot: stop the pass instead of letting a later
             // candidate overtake the head when its attempt lands after a
             // finishing download's cleanup.
-            if (!await _reserveAdmission(latest.logicalId)) {
+            if (!await _reserveAdmission(latest.logicalId, width: latest.parallelChunks)) {
               return _AdmissionAttempt.noSlot;
             }
             try {
@@ -2356,6 +2807,10 @@ final class DownloadManagerV2 {
                   !canAccessSourceDescriptor(current.sourceDescriptor) ||
                   current.intent == DownloadUserIntent.failed)
                 return _AdmissionAttempt.promoted;
+              if (current.retainsCheckpointOnRetry) {
+                await _parkRetainedCheckpoint(current, null);
+                return _AdmissionAttempt.promoted;
+              }
               final failedRecord = current.copyWith(
                 intent: DownloadUserIntent.failed,
                 awaitingAdmission: false,
@@ -2404,7 +2859,12 @@ final class DownloadManagerV2 {
     LogicalDownloadRecordV2 record,
   ) async {
     _requireRecordSourceAccess(record);
+    if (record.retainsCheckpointOnRetry) {
+      await _retryRetainedCheckpoint(record, alreadyReserved: true);
+      return;
+    }
     final request = _requestFromRecord(record);
+    final prepared = _forgetQueuedPreparedVideo(record.taskId);
     final existing = await _recordHandle(record);
     if (!canAccessSourceDescriptor(record.sourceDescriptor)) {
       await _pauseUnavailableProviderHandle(existing);
@@ -2518,7 +2978,7 @@ final class DownloadManagerV2 {
         ? null
         : await _resolveUntilStop<ResolvedDownloadSourceV2>(
             request.logicalId,
-            () => _sourceResolver.resolve(request.sourceDescriptor),
+            () => _resolveVideoSource(request, prepared),
           );
     if (!canAccessSourceDescriptor(record.sourceDescriptor)) return;
     final admitted = record.copyWith(
@@ -2681,11 +3141,16 @@ final class DownloadManagerV2 {
           throw StateError('Manga chapter transport is unavailable.');
         }
         final mangaGateway = gateway as MangaChapterGatewayV2;
-        final pages = await _resolveUntilStop(
-          request.logicalId,
-          () => _resolveMangaPages(request),
+        final pages = List<MangaPage>.unmodifiable(
+          await _resolveUntilStop(
+            request.logicalId,
+            () => _resolveMangaPages(request),
+          ),
         );
-        return await mangaGateway.startMangaChapter(
+        final configured = mangaChapterPageConnectionsFromPreference(
+          parallelChunks,
+        );
+        final handle = await mangaGateway.startMangaChapter(
           MangaChapterTransportSpecV2(
             taskId: taskId,
             mangaId: request.mediaId,
@@ -2693,11 +3158,21 @@ final class DownloadManagerV2 {
             destinationDirectory: request.destinationPath,
             pages: pages,
             retries: request.retries,
-            maxConcurrentPages: mangaChapterPageConnectionsFromPreference(
-              parallelChunks,
-            ),
+            maxConcurrentPages: configured,
           ),
         );
+        if (handle.taskId == taskId) {
+          // The startup admission has already reserved configured width.
+          // Charge a smaller ceiling only after this exact immutable spec
+          // acknowledged its handle. A reused handle cannot lose an older,
+          // higher bound until the old writer has actually been replaced.
+          final bound = pages.length.clamp(1, configured);
+          final previous = _mangaWriterBodyWeights[handle];
+          if (previous == null || bound > previous) {
+            _mangaWriterBodyWeights[handle] = bound;
+          }
+        }
+        return handle;
       }
 
       final source =
@@ -2779,10 +3254,25 @@ final class DownloadManagerV2 {
       }
       throw StateError('Download startup interrupted by stop request');
     }
-    if (obsoleteHandle != null) {
+    final retainedRestart = previous?.retainsCheckpointOnRetry == true;
+    final deletedOldCheckpoint =
+        retainedRestart &&
+        await _deleteExactPackageCheckpoint(
+          previous!,
+          obsoleteHandle,
+          obsoleteHandle?.taskId ?? previous!.taskId,
+        );
+    if (obsoleteHandle != null && !deletedOldCheckpoint) {
       await _settleObsoleteHandle(
         obsoleteHandle,
         cancelEvenIfFinal: cancelPreviousEvenIfFinal,
+      );
+    }
+    if (retainedRestart && !deletedOldCheckpoint) {
+      await _deleteExactPackageCheckpoint(
+        previous!,
+        obsoleteHandle,
+        obsoleteHandle?.taskId ?? previous!.taskId,
       );
     }
     if (_pendingStopControls.containsKey(request.logicalId)) {
@@ -2799,7 +3289,7 @@ final class DownloadManagerV2 {
           ? null
           : await _resolveUntilStop<ResolvedDownloadSourceV2>(
               request.logicalId,
-              () => _sourceResolver.resolve(request.sourceDescriptor),
+              () => _resolveVideoSource(request, request.preparedVideoSource),
             );
     } catch (error) {
       if (_pendingStopControls.containsKey(request.logicalId)) {
@@ -2954,6 +3444,7 @@ final class DownloadManagerV2 {
         targetsCurrentTask &&
         (action == 'pause' || action == 'cancel' || action == 'delete');
     if (stops) {
+      if (currentTaskId != null) _forgetQueuedPreparedVideo(currentTaskId);
       _pendingStopControls.update(
         logicalId,
         (count) => count + 1,
@@ -3152,6 +3643,35 @@ final class DownloadManagerV2 {
     }
   }
 
+  Future<bool> _deleteExactPackageCheckpoint(
+    LogicalDownloadRecordV2 record,
+    DownloadTransportHandle? owner,
+    String taskId,
+  ) async {
+    if (record.mediaKind != DownloadMediaKind.videoEpisode ||
+        !_taskBelongsToLogicalId(record.logicalId, taskId) ||
+        _unsettledResumeAcks.containsKey(taskId))
+      return false;
+    final status = owner?.current.status;
+    if (status != null &&
+        {
+          DownloadTransportStatus.running,
+          DownloadTransportStatus.queued,
+          DownloadTransportStatus.held,
+        }.contains(status))
+      return false;
+    final gateway = _gateway;
+    if (gateway is! SettledPackageCheckpointCleanupV2) return false;
+    return (gateway as SettledPackageCheckpointCleanupV2)
+        .deleteSettledPackageCheckpoint(
+          taskId,
+          retained:
+              record.retainsCheckpointOnRetry ||
+              (record.intent == DownloadUserIntent.canceled &&
+                  record.failureCategory == DownloadFailureCategory.filesystem),
+        );
+  }
+
   Future<void> _cancelRecord(LogicalDownloadRecordV2 record) async {
     final logicalId = record.logicalId;
     final handle = await _recordHandle(record);
@@ -3177,7 +3697,20 @@ final class DownloadManagerV2 {
       totalBytes: record.expectedBytes,
       transferredBytes: record.expectedBytes == null ? null : 0,
     );
-    if (handle != null) {
+    var ownedCheckpointDeleted = false;
+    try {
+      ownedCheckpointDeleted = await _deleteExactPackageCheckpoint(
+        record,
+        handle,
+        obsoleteTaskId,
+      );
+    } catch (_) {
+      await _markCanceledCleanupFailure(canceledRecord);
+      if (handle != null && _hasLiveOwnership(handle.current))
+        _activateHandle(logicalId, handle);
+      rethrow;
+    }
+    if (handle != null && !ownedCheckpointDeleted) {
       try {
         await _settleObsoleteHandle(handle, cancelEvenIfFinal: false);
       } catch (error) {
@@ -3197,6 +3730,9 @@ final class DownloadManagerV2 {
     _recordDiagnostic(logicalId, snapshot);
     if (_taskBelongsToLogicalId(logicalId, obsoleteTaskId)) {
       try {
+        if (!ownedCheckpointDeleted) {
+          await _deleteExactPackageCheckpoint(record, handle, obsoleteTaskId);
+        }
         await _gateway.removeTracking(obsoleteTaskId);
       } catch (_) {
         await _markCanceledCleanupFailure(canceledRecord);
@@ -3257,11 +3793,53 @@ final class DownloadManagerV2 {
     return _readCanonicalPath(input);
   }
 
+  // Large runs of incomplete absolute video siblings do not need a path
+  // provider call or an interleaved canceled-writer check. Reject a mixed
+  // snapshot synchronously and let the existing scanner process it verbatim.
+  static const _minimumAbsoluteResumeSiblings = 8;
+
+  List<LogicalDownloadRecordV2>? _absoluteResumeSiblings(
+    List<LogicalDownloadRecordV2> records,
+    DownloadLogicalId? logicalId,
+  ) {
+    final siblings = <LogicalDownloadRecordV2>[];
+    for (final record in records) {
+      if (record.logicalId == logicalId) continue;
+      if (record.mediaKind != DownloadMediaKind.videoEpisode ||
+          record.completedAtMillis != null ||
+          (record.intent != DownloadUserIntent.active &&
+              record.intent != DownloadUserIntent.paused) ||
+          !p.isAbsolute(record.destinationPath)) {
+        return null;
+      }
+      siblings.add(record);
+    }
+    return siblings.length >= _minimumAbsoluteResumeSiblings ? siblings : null;
+  }
+
   Future<LogicalDownloadRecordV2?> _findDestinationConflict(
     String canonicalDestination,
-    DownloadLogicalId? logicalId,
-  ) async {
+    DownloadLogicalId? logicalId, {
+    bool batchDesktopResumeAbsolute = false,
+  }) async {
     final records = await _store.all();
+    if (batchDesktopResumeAbsolute &&
+        records.length > _minimumAbsoluteResumeSiblings) {
+      final siblings = _absoluteResumeSiblings(records, logicalId);
+      if (siblings != null) {
+        const batchSize = 32;
+        for (var start = 0; start < siblings.length; start += batchSize) {
+          final remaining = siblings.length - start;
+          final end = start + (remaining < batchSize ? remaining : batchSize);
+          final match = await _findIncompleteAbsoluteResumePathInBatch([
+            for (var index = start; index < end; index++)
+              siblings[index].destinationPath,
+          ], canonicalDestination);
+          if (match != null) return siblings[start + match];
+        }
+        return null;
+      }
+    }
     const batchSize = 64;
     final completed = <LogicalDownloadRecordV2>[];
 
@@ -3636,6 +4214,16 @@ final class DownloadManagerV2 {
   }
 
   void _rememberRecord(LogicalDownloadRecordV2 record) {
+    if (_queuedPreparedVideos.isNotEmpty) {
+      final previousTaskId = _currentTaskIds[record.logicalId];
+      if (previousTaskId != null && previousTaskId != record.taskId) {
+        _forgetQueuedPreparedVideo(previousTaskId);
+      }
+      if (!record.awaitingAdmission ||
+          record.intent != DownloadUserIntent.active) {
+        _forgetQueuedPreparedVideo(record.taskId);
+      }
+    }
     if (record.intent != DownloadUserIntent.active) {
       _mangaPagePrefetches.remove(record.logicalId);
     }
@@ -3748,20 +4336,75 @@ final class DownloadManagerV2 {
     return attached;
   }
 
+  bool _sameRetainedStatus(
+      DownloadTransportSnapshot? observed, DownloadTransportSnapshot current) =>
+      observed != null && observed.taskId == current.taskId &&
+      observed.status == current.status &&
+      observed.failureCategory == current.failureCategory &&
+      observed.failureMessage == current.failureMessage;
+
   void _activateHandle(
     DownloadLogicalId logicalId,
-    DownloadTransportHandle handle,
-  ) {
+    DownloadTransportHandle handle, {
+    Future<bool>? startupResume,
+    bool retainedRetryAcknowledged = false,
+    DownloadTransportSnapshot? observedResumeStatus,
+  }) {
     _handlesByTaskId[handle.taskId] = handle;
     _currentTaskIds[logicalId] = handle.taskId;
-    _consumeSnapshot(logicalId, handle.current);
 
+    bool ownsStartupResume() {
+      final record = _recordsByLogicalId[logicalId];
+      return !_recordChanges.isClosed &&
+          !_pendingStopControls.containsKey(logicalId) &&
+          record != null &&
+          record.taskId == handle.taskId &&
+          record.intent == DownloadUserIntent.active &&
+          !record.awaitingAdmission &&
+          record.completedAtMillis == null &&
+          canAccessSourceDescriptor(record.sourceDescriptor) &&
+          _currentTaskIds[logicalId] == handle.taskId &&
+          identical(_handlesByTaskId[handle.taskId], handle) &&
+          identical(_unsettledResumeAcks[handle.taskId], startupResume);
+    }
+
+    var acceptedAfterTimeout = retainedRetryAcknowledged;
+    final statusClock = handle is RetainedRetryStatusClockV2
+        ? handle as RetainedRetryStatusClockV2 : null;
+    var observedRevision = statusClock?.exactStatusRevision;
+    var observedStatus = observedResumeStatus;
+    void consume(DownloadTransportSnapshot snapshot, {bool fresh = false}) {
+      // Do not mistake the original paused result for settlement. Accept an
+      // observed writer or verified publication; other terminals must be new
+      // callbacks following the positive reply, not a replay of old state.
+      if (acceptedAfterTimeout &&
+          snapshot.taskId == handle.taskId &&
+          (snapshot.status == DownloadTransportStatus.running ||
+              snapshot.status == DownloadTransportStatus.queued ||
+              snapshot.status == DownloadTransportStatus.complete ||
+              (fresh &&
+                  (snapshot.status == DownloadTransportStatus.failed ||
+                      snapshot.status == DownloadTransportStatus.canceled))) &&
+          ownsStartupResume()) {
+        _unsettledResumeAcks.remove(handle.taskId);
+        acceptedAfterTimeout = false;
+      }
+      _consumeSnapshot(logicalId, snapshot);
+    }
+
+    consume(handle.current);
     final oldSubscription = _subscriptionsByTaskId.remove(handle.taskId);
     if (oldSubscription != null) unawaited(oldSubscription.cancel());
 
     late final StreamSubscription<DownloadTransportSnapshot> subscription;
     subscription = handle.snapshots.listen((snapshot) {
-      _consumeSnapshot(logicalId, snapshot);
+      final revision = statusClock?.exactStatusRevision;
+      final fresh = statusClock == null || revision != observedRevision;
+      if (fresh) {
+        observedRevision = revision;
+        observedStatus = snapshot;
+      }
+      consume(snapshot, fresh: fresh);
       if (snapshot.isFinal &&
           !_unsettledResumeAcks.containsKey(snapshot.taskId)) {
         final registered = _subscriptionsByTaskId[snapshot.taskId];
@@ -3772,6 +4415,55 @@ final class DownloadManagerV2 {
       }
     });
     _subscriptionsByTaskId[handle.taskId] = subscription;
+
+    if (startupResume == null) return;
+    Future<void> observeLateStartupResume() async {
+      bool accepted;
+      try {
+        accepted = await startupResume;
+      } catch (error) {
+        if (_isControlTimeout(error)) return; // still ambiguous at the source
+        accepted = false;
+      }
+      await _commands.run(logicalId, () async {
+        if (!identical(_subscriptionsByTaskId[handle.taskId], subscription) ||
+            !ownsStartupResume()) {
+          return;
+        }
+        if (accepted) {
+          acceptedAfterTimeout = true;
+          // A getter may construct a new snapshot on every read; object
+          // identity is NOT an attempt/status event. Only a real observed
+          // status callback can settle a prior terminal failure after ACK.
+          final current = handle.current;
+          consume(current, fresh: _sameRetainedStatus(observedStatus,current));
+        } else if (handle.current.status != DownloadTransportStatus.missing) {
+          // A definitive refusal cannot launch a writer later. Keep the same
+          // generation paused, without replacing an actually live native
+          // snapshot: it still owns an admission until it settles.
+          final record = _recordsByLogicalId[logicalId]!;
+          if (record.retainsCheckpointOnRetry) {
+            _unsettledResumeAcks.remove(handle.taskId);
+            await _parkRetainedCheckpoint(record, handle);
+            return;
+          }
+          final paused = record.copyWith(
+            intent: DownloadUserIntent.paused,
+            awaitingAdmission: false,
+            updatedAtMillis: _nowMillis(),
+          );
+          await _store.put(paused);
+          if (!ownsStartupResume()) return;
+          _rememberRecord(paused);
+          _unsettledResumeAcks.remove(handle.taskId);
+          consume(handle.current);
+          await _publishRecords();
+        }
+      });
+    }
+
+    // A failed persistence operation must leave ownership fenced for Retry.
+    observeLateStartupResume().ignore();
   }
 
   void _consumeSnapshot(
@@ -3836,7 +4528,8 @@ final class DownloadManagerV2 {
     }
 
     if (snapshot.status == DownloadTransportStatus.failed &&
-        snapshot.failureCategory == DownloadFailureCategory.sourceExpired) {
+        snapshot.failureCategory == DownloadFailureCategory.sourceExpired &&
+        _recordsByLogicalId[logicalId]?.retainsCheckpointOnRetry != true) {
       _recordDiagnostic(
         logicalId,
         snapshot,
@@ -4169,6 +4862,7 @@ final class DownloadManagerV2 {
         if (record == null ||
             !canAccessSourceDescriptor(record.sourceDescriptor) ||
             record.intent != DownloadUserIntent.active ||
+            record.retainsCheckpointOnRetry ||
             record.taskId != failedTaskId) {
           return;
         }
@@ -4326,12 +5020,18 @@ final class DownloadManagerV2 {
     LogicalDownloadRecordV2 record,
     DownloadTransportSnapshot snapshot,
   ) async {
+    if (record.retainsCheckpointOnRetry ||
+        snapshot.failureCategory == DownloadFailureCategory.retainedCheckpoint) {
+      snapshot = await _withVerifiedCheckpointProgress(
+          record,_handlesByTaskId[record.taskId],snapshot);
+    }
     final failed = record.copyWith(
       intent: DownloadUserIntent.failed,
       awaitingAdmission: false,
       clearCompletedAtMillis: true,
-      failureCategory:
-          snapshot.failureCategory ?? DownloadFailureCategory.unknown,
+      failureCategory: record.retainsCheckpointOnRetry
+          ? DownloadFailureCategory.retainedCheckpoint
+          : snapshot.failureCategory ?? DownloadFailureCategory.unknown,
       failureMessage: snapshot.failureMessage,
       updatedAtMillis: _nowMillis(),
     );
@@ -4415,6 +5115,8 @@ final class DownloadManagerV2 {
   }
 
   Future<void> dispose() async {
+    _queuedPreparedVideoExpiry?.cancel();
+    _queuedPreparedVideos.clear();
     final ready = _localReadiness;
     if (ready != null && !ready.isCompleted) {
       ready.completeError(_DownloadManagerDisposedDuringStartup());
@@ -4546,8 +5248,9 @@ DownloadTransportSnapshot _snapshotWithPresentationBytes(
 
 DownloadTransportSnapshot _snapshotWithStatus(
   DownloadTransportSnapshot snapshot,
-  DownloadTransportStatus status,
-) {
+  DownloadTransportStatus status, {
+  bool retainReportedPause = true,
+}) {
   return DownloadTransportSnapshot(
     taskId: snapshot.taskId,
     status: status,
@@ -4562,6 +5265,10 @@ DownloadTransportSnapshot _snapshotWithStatus(
             progress: snapshot.progress,
           ),
     totalBytes: snapshot.totalBytes,
+    reportedPausedMetrics: retainReportedPause &&
+            status == DownloadTransportStatus.paused &&
+            snapshot.status == DownloadTransportStatus.paused
+        ? snapshot.reportedPausedMetrics : null,
     networkSpeedMBps: snapshot.networkSpeedMBps,
     timeRemaining: snapshot.timeRemaining,
     configuredConnections: snapshot.configuredConnections,

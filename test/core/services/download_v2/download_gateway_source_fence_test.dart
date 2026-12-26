@@ -28,6 +28,7 @@ void main() {
   final storage = _Storage();
   final native = <String, Task>{};
   final enqueues = <List<dynamic>>[];
+  final resumes = <({Task task, ResumeData checkpoint})>[];
   Future<bool> Function(Task)? enqueueResult;
   late Directory root;
   late PathProviderPlatform previousPaths;
@@ -59,6 +60,23 @@ void main() {
               await (enqueueResult?.call(task) ?? Future.value(true));
           if (accepted) native[task.taskId] = task;
           return accepted;
+        case 'taskCanResume':
+          final task = Task.createFromJsonString(call.arguments as String);
+          // 9.8.1 asks native TaskStore about the exact task ID.
+          return await storage.retrieveResumeData(task.taskId) != null;
+        case 'resume':
+          final args = call.arguments as List;
+          // 9.8.1 transmits task JSON + notification config only. The native
+          // coordinator, not Dart, reads the opaque checkpoint by task ID.
+          expect(args, hasLength(2));
+          expect(args.last, isNull);
+          final task = Task.createFromJsonString(args.first as String);
+          final checkpoint = await storage.retrieveResumeData(task.taskId);
+          if (checkpoint == null || native.containsKey(task.taskId)) return false;
+          resumes.add((task: task, checkpoint: checkpoint));
+          await storage.removePausedTask(task.taskId);
+          native[task.taskId] = task;
+          return true;
         case 'allTasks':
           return [for (final task in native.values) jsonEncode(task.toJson())];
         case 'cancelTasksWithIds':
@@ -106,6 +124,7 @@ void main() {
     PackageBackgroundDownloaderGateway? usingGateway,
   }) async {
     enqueues.clear();
+    resumes.clear();
     enqueueResult = null;
     final id = 'aw_v2_source_fence_${nextId++}_g1';
     final directory = await Directory('${root.path}/$id').create();
@@ -133,6 +152,7 @@ void main() {
           updates: Updates.statusAndProgress,
           headers: {
             'Range': 'bytes=${index * 4}-${index * 4 + 3}',
+            'Accept-Encoding': 'identity',
             'If-Range': '"same"',
           },
           metaData: jsonEncode({
@@ -174,8 +194,10 @@ void main() {
     );
     await storage.storeResumeData(
       ResumeData(
-        children.last.copyWith(url: 'https://example.test/expired'),
-        'opaque-old-source',
+        fenced
+            ? children.last.copyWith(url: 'https://example.test/expired')
+            : children.last,
+        fenced ? 'opaque-old-source' : 'opaque-current-source',
         2,
       ),
     );
@@ -224,12 +246,8 @@ void main() {
     final f = await fixture();
     enqueueResult = (_) async => false;
     await f.handle.resume().timeout(const Duration(seconds: 3));
-    expect(enqueues, hasLength(1));
-    expect(
-      enqueues.single,
-      hasLength(2),
-      reason: '5 native arguments consume opaque resumeData from the old URL',
-    );
+    expect(enqueues.single, hasLength(2));
+    expect(resumes, isEmpty, reason: 'the old source must never be resumed');
     expect(await f.prefix.readAsBytes(), [5, 6]);
     expect(await f.sibling.readAsBytes(), [1, 2, 3, 4]);
     final part = (await f.parts()).last;
@@ -242,6 +260,7 @@ void main() {
     final f = await fixture();
     expect(await f.handle.resume().timeout(const Duration(seconds: 3)), isTrue);
     expect(enqueues.single, hasLength(2));
+    expect(resumes, isEmpty);
     expect((await f.parts()).last['sourceValidationRequired'], isFalse);
     expect(
       await storage.retrieveResumeData(f.child.taskId),
@@ -269,10 +288,11 @@ void main() {
     await storage.storePausedTask(task);
     await f.handle.pause().timeout(const Duration(seconds: 3));
     await f.handle.resume().timeout(const Duration(seconds: 3));
-    expect(enqueues, hasLength(2));
-    expect(enqueues.first, hasLength(2));
-    expect(enqueues.last, hasLength(5));
-    expect(enqueues.last[2], 'opaque-refreshed-source');
+    expect(enqueues.single, hasLength(2), reason: 'no byte-zero retry');
+    expect(resumes.single.task.taskId, task.taskId);
+    expect(resumes.single.task.url, task.url);
+    expect(resumes.single.checkpoint.task.metaData, task.metaData);
+    expect(resumes.single.checkpoint.data, 'opaque-refreshed-source');
     expect(await f.sibling.readAsBytes(), [1, 2, 3, 4]);
   });
 
@@ -300,15 +320,18 @@ void main() {
   );
 
   test(
-    'ordinary unfenced resume still sends the package opaque resume checkpoint',
+    'ordinary unfenced resume uses its exact native opaque checkpoint',
     () async {
       final f = await fixture(fenced: false);
       expect(
         await f.handle.resume().timeout(const Duration(seconds: 3)),
         isTrue,
       );
-      expect(enqueues.single, hasLength(5));
-      expect(enqueues.single[2], 'opaque-old-source');
+      expect(enqueues, isEmpty, reason: 'ordinary Resume must not restart');
+      expect(resumes.single.task.taskId, f.child.taskId);
+      expect(resumes.single.task.url, f.child.url);
+      expect(resumes.single.checkpoint.task.url, f.child.url);
+      expect(resumes.single.checkpoint.data, 'opaque-current-source');
       expect(await f.prefix.readAsBytes(), [5, 6]);
     },
   );
@@ -470,7 +493,8 @@ final class _UnpairedDownloader implements FileDownloader {
   @override
   Future<bool> taskCanResume(Task task) => delegate.taskCanResume(task);
   @override
-  Future<bool> resume(DownloadTask task) => delegate.resume(task);
+  Future<bool> resume(Task task) =>
+      task is DownloadTask ? delegate.resume(task) : Future.value(false);
   @override
   Future<bool> enqueue(Task task) => delegate.enqueue(task);
   @override

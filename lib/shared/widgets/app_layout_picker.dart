@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/navigation/app_layout_style.dart';
+import '../../core/services/notification_service.dart';
 import '../../core/utils/localized_text.dart';
 import 'glass_dialog.dart';
 
@@ -93,17 +94,16 @@ Future<void> _applyLayout(
         ref.read(appLayoutStyleProvider) != style) {
       return;
     }
-    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-      SnackBar(
-        content: Text(
+    ref
+        .read(notificationServiceProvider)
+        .showError(
           appText(
             context,
             english: 'Layout applied for this session only. Couldn’t save it.',
             arabic: 'طُبّق الشكل لهذه الجلسة فقط. تعذّر حفظه.',
           ),
-        ),
-      ),
-    );
+          duration: const Duration(seconds: 4),
+        );
   }
 }
 

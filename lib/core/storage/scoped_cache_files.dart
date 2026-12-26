@@ -1,5 +1,7 @@
 import 'dart:io';
 
+import 'package:path/path.dart' as p;
+
 /// Only explicit cache files and app-owned directories, never the OS temp root.
 /// In particular Windows exposes a shared temp directory containing other apps.
 class ScopedCacheFiles {
@@ -24,9 +26,18 @@ class ScopedCacheFiles {
         );
       }
     }
-    final parents = trackedDirectories.map((dir) => dir.absolute.path).toSet();
+    final canonicalParents = <String, String>{};
+    for (final directory in trackedDirectories) {
+      final absolutePath = directory.absolute.path;
+      try {
+        canonicalParents[absolutePath] = await directory.resolveSymbolicLinks();
+      } on FileSystemException {
+        canonicalParents[absolutePath] = absolutePath;
+      }
+    }
     for (final file in trackedFiles) {
-      if (!parents.contains(file.parent.absolute.path)) {
+      final expectedParent = canonicalParents[file.parent.absolute.path];
+      if (expectedParent == null) {
         throw FileSystemException(
           'Cache file is outside its managed directory',
           file.path,
@@ -42,7 +53,9 @@ class ScopedCacheFiles {
       if (await FileSystemEntity.type(file.path, followLinks: false) ==
           FileSystemEntityType.file) {
         try {
-          if (await file.resolveSymbolicLinks() != file.absolute.path) {
+          final resolved = await file.resolveSymbolicLinks();
+          final expected = p.join(expectedParent, p.basename(file.path));
+          if (resolved != expected) {
             throw FileSystemException(
               'Cache file resolves outside its managed path',
               file.path,

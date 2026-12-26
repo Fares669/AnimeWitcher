@@ -13,6 +13,9 @@ import '../player_controller.dart';
 import 'hotstar_player_style.dart';
 
 /// The MediaKit subtitle layer; the native video_view backend renders its own.
+///
+/// `video_player_tizen` has no native subtitle track API yet, so passing a
+/// `null` [controller] renders an empty placeholder cleanly.
 class PlayerSubtitleOverlay extends ConsumerWidget {
   const PlayerSubtitleOverlay({
     super.key,
@@ -20,14 +23,16 @@ class PlayerSubtitleOverlay extends ConsumerWidget {
     required this.controlsVisible,
   });
 
-  final VideoController controller;
+  final VideoController? controller;
   final ValueListenable<bool> controlsVisible;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    if (ref.watch(
-      playerControllerProvider.select((state) => state.useExoPlayer),
-    )) {
+    final videoController = controller;
+    if (videoController == null ||
+        ref.watch(
+          playerControllerProvider.select((state) => state.useExoPlayer),
+        )) {
       return const SizedBox.shrink();
     }
 
@@ -52,8 +57,8 @@ class PlayerSubtitleOverlay extends ConsumerWidget {
       child: _DirectedSubtitleView(
         // A wrapper can be recreated without replacing its media stream.
         // SubtitleView subscribes in initState; remount only for a new player.
-        key: ObjectKey(controller.player),
-        controller: controller,
+        key: ObjectKey(videoController.player),
+        controller: videoController,
         configuration: SubtitleViewConfiguration(
           style: TextStyle(
             fontSize: style.size,

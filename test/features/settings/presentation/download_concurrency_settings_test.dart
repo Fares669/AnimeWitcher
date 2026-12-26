@@ -132,7 +132,7 @@ void main() {
 
       expect(find.text(downloadPartsTitle()), findsOneWidget);
       expect(
-        find.text(downloadPartsSubtitle(kDownloadPartsAuto)),
+        find.text(downloadPartsSubtitle(kDownloadPartsDefault)),
         findsOneWidget,
       );
 
@@ -142,28 +142,46 @@ void main() {
       final partsFinder = find.byKey(const ValueKey('download-parts-slider'));
       expect(partsFinder, findsOneWidget);
       final partsSlider = tester.widget<CustomSlider>(partsFinder);
-      expect(partsSlider.min, kDownloadPartsAuto.toDouble());
-      expect(partsSlider.max, kDownloadPartsMax.toDouble());
-      expect(partsSlider.divisions, 16);
-      expect(partsSlider.value, 0);
-      expect(find.text('تلقائي'), findsWidgets);
-
-      partsSlider.onChanged!(4);
-      await tester.pump();
+      expect(partsSlider.min, 0);
+      expect(partsSlider.max, kDownloadPartChoices.length - 1);
+      expect(partsSlider.divisions, 5);
+      expect(partsSlider.value, 2);
+      final dialog = find.byType(AlertDialog);
+      expect(
+        find.descendant(of: dialog, matching: find.text('تلقائي')),
+        findsNothing,
+      );
+      expect(kDownloadPartChoices, [1, 2, 4, 8, 16, 32]);
+      for (var i = 0; i < kDownloadPartChoices.length; i++) {
+        final count = kDownloadPartChoices[i];
+        final label = downloadPartsSubtitle(count);
+        expect(partsSlider.semanticFormatterCallback!(i.toDouble()), label);
+        expect(
+          downloadPartsSubtitle(count, english: true),
+          count == 1 ? '1 connection' : '$count connections',
+        );
+        partsSlider.onChanged!(i.toDouble());
+        await tester.pump();
+        expect(
+          find.descendant(of: dialog, matching: find.text(label)),
+          findsOneWidget,
+        );
+        expect(storage.getDownloadParallelParts(), kDownloadPartsDefault);
+      }
       expect(
         find.descendant(
           of: find.byType(AlertDialog),
-          matching: find.text('4 اتصالات'),
+          matching: find.text('32 اتصالًا'),
         ),
         findsOneWidget,
       );
-      expect(storage.getDownloadParallelParts(), kDownloadPartsAuto);
+      expect(storage.getDownloadParallelParts(), kDownloadPartsDefault);
 
       await tester.tap(find.text('حفظ'));
       await tester.pumpAndSettle();
 
-      expect(storage.getDownloadParallelParts(), 4);
-      expect(find.text(downloadPartsSubtitle(4)), findsOneWidget);
+      expect(storage.getDownloadParallelParts(), 32);
+      expect(find.text(downloadPartsSubtitle(32)), findsOneWidget);
 
       final artifacts = debugShotDirectory();
       if (artifacts == null) return;

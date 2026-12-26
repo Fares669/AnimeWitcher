@@ -133,9 +133,19 @@ jobs:
       - name: Build iOS (No Codesign)
         run: |
           flutter build ios --release --no-codesign --dart-define-from-file=dart-defines.json
+          APP="build/ios/iphoneos/Runner.app"
+          test -f "$APP/Runner"
+          test -f "$APP/Info.plist"
+          test -d "$APP/Frameworks/App.framework"
+          test -d "$APP/Frameworks/Flutter.framework"
+          test -d "$APP/Frameworks/media_kit_video.framework"
+          test -d "$APP/Frameworks/subsampling_scale_image_view.framework"
+          test ! -d "$APP/Frameworks/cnativeapi.framework"
+          nm -gU "$APP/Frameworks/media_kit_video.framework/media_kit_video" | grep -q "animewitcher_anime4k_metal_configure"
+          rm -rf Payload animewitcher-ios-unsigned.ipa
           mkdir -p Payload
-          mv build/ios/iphoneos/Runner.app Payload/
-          zip -r animewitcher-ios-unsigned.ipa Payload
+          mv "$APP" Payload/
+          zip -ry animewitcher-ios-unsigned.ipa Payload -x '*.DS_Store'
           
       - name: Upload IPA
         uses: actions/upload-artifact@v7

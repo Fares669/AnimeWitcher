@@ -12,6 +12,9 @@ enum DownloadFailureCategory {
   filesystem,
   integrity,
   unknown,
+  /// Resume was refused while progress may still be recoverable. Retry must
+  /// preserve this exact generation and independently verify its checkpoint.
+  retainedCheckpoint,
 }
 
 enum DownloadTransportStatus {
@@ -25,6 +28,14 @@ enum DownloadTransportStatus {
   missing,
 }
 
+/// Last persisted package percentage expressed as a display-only byte hint.
+/// This is not a verified local prefix, resume receipt, or completion witness.
+typedef DownloadReportedPausedMetricsV2 = ({
+  int transferredBytes,
+  int totalBytes,
+  double progress,
+});
+
 /// Package-neutral view of one parent transfer.
 ///
 /// No package-managed chunk identity is exposed here. Throughput and ETA are
@@ -37,6 +48,7 @@ final class DownloadTransportSnapshot {
     required double progress,
     this.transferredBytes,
     this.totalBytes,
+    this.reportedPausedMetrics,
     this.completedPages,
     this.totalPages,
     this.networkSpeedMBps = -1,
@@ -68,6 +80,10 @@ final class DownloadTransportSnapshot {
   final int? totalPages;
   final int? transferredBytes;
   final int? totalBytes;
+
+  /// Optional last-reported paused display, never consumed as transport
+  /// byte authority. Cleared on a new update or rejected physical proof.
+  final DownloadReportedPausedMetricsV2? reportedPausedMetrics;
   final double networkSpeedMBps;
   final Duration timeRemaining;
 
@@ -153,6 +169,11 @@ final class LogicalDownloadRecordV2 {
   /// created before this field existed; [queueOrderMillis] falls back to
   /// [updatedAtMillis] for those.
   final int enqueuedAtMillis;
+
+  /// Whether recovery must retain this generation rather than starting fresh.
+  bool get retainsCheckpointOnRetry =>
+      mediaKind == DownloadMediaKind.videoEpisode &&
+      failureCategory == DownloadFailureCategory.retainedCheckpoint;
 
   /// Stable admission (queue) order key.
   int get queueOrderMillis =>

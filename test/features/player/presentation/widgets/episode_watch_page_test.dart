@@ -1040,9 +1040,26 @@ void main() {
         expect(tester.widget<TextField>(field).controller!.text, body);
         expect(account.parentCountReads, isEmpty);
         expect(account.commentsReads, [_postEpisodePath]);
-        await tester.pump(const Duration(seconds: 2));
+        final error = notifications.toasts.single;
+        expect(error.type, ToastType.error);
+        final warning = find.descendant(
+          of: find.byType(M3ToastOverlay),
+          matching: find.text(
+            english
+                ? 'Something went wrong. Try again.'
+                : 'حدث خطأ. حاول مرة أخرى.',
+          ),
+        );
+        expect(warning, findsOneWidget);
+        // The bottom notice must not cover the still-enabled Send control.
+        // Retry through the same composer with the notice and draft intact.
+        expect(tester.widget<IconButton>(send).onPressed, isNotNull);
+        expect(send.hitTestable(), findsOneWidget);
         await tester.tap(send.hitTestable());
         await tester.pump();
+        expect(warning, findsOneWidget);
+        expect(tester.widget<TextField>(field).controller!.text, body);
+        expect(tester.widget<IconButton>(send).onPressed, isNull);
         expect(account.replyWrites, [sent, sent]);
         expect(account.parentCountReads, isEmpty);
         account.replyResponses.last.complete();
@@ -1337,8 +1354,23 @@ void main() {
           ),
           (7, true, false),
         );
-        expect(notifications.toasts.single.type, ToastType.error);
-        await tester.pump(const Duration(seconds: 2));
+        final error = notifications.toasts.single;
+        expect(error.type, ToastType.error);
+        final warning = find.descendant(
+          of: find.byType(M3ToastOverlay),
+          matching: find.text(
+            english
+                ? 'Something went wrong. Try again.'
+                : 'حدث خطأ. حاول مرة أخرى.',
+          ),
+        );
+        await tester.pump(const Duration(milliseconds: 450));
+        expect(warning, findsOneWidget);
+        // Let this deliberate failure expire before testing the retry and a
+        // stale acknowledgement from a previous sign-in session.
+        await tester.pump(error.duration);
+        expect(warning, findsNothing);
+        expect(notifications.toasts, isEmpty);
         await tester.tap(button(fresh.text).hitTestable());
         await tester.pump();
         account.likeResponses.last.complete();

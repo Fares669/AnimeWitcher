@@ -4,20 +4,32 @@ import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   group('adaptive parallel downloads', () {
-    test('normalizes manual values through sixteen and junk to Auto', () {
-      for (var value = 0; value <= 16; value++) {
+    test('manual powers-of-two only; migrates Auto and invalid to four', () {
+      expect(kDownloadPartChoices, [1, 2, 4, 8, 16, 32]);
+      for (final value in kDownloadPartChoices) {
         expect(normalizeDownloadPartPreference(value), value);
+        expect(normalizeDownloadPartPreference(value.toString()), value);
+        expect(normalizeDownloadPartPreference(value.toDouble()), value);
       }
-      expect(normalizeDownloadPartPreference(null), 0);
-      expect(normalizeDownloadPartPreference(17), 0);
-      expect(normalizeDownloadPartPreference(99), 0);
+      for (final value in [null, 0, -1, 33, 99, true, double.nan, 2.4, 'bad']) {
+        expect(normalizeDownloadPartPreference(value), 4);
+      }
+      expect(normalizeDownloadPartPreference(3), 2);
+      expect(normalizeDownloadPartPreference(5), 4);
+      expect(normalizeDownloadPartPreference(15), 8);
+      expect(normalizeDownloadPartPreference(17), 16);
+      expect(normalizeDownloadPartPreference(31), 16);
     });
 
-    test('Manga Auto uses four requests and preserves explicit widths', () {
-      expect(mangaChapterPageConnectionsFromPreference(0), 4);
-      expect(mangaChapterPageConnectionsFromPreference(1), 1);
-      expect(mangaChapterPageConnectionsFromPreference(16), 16);
-    });
+    test(
+      'Manga old Auto uses manual default and explicit widths stay exact',
+      () {
+        expect(mangaChapterPageConnectionsFromPreference(0), 4);
+        expect(mangaChapterPageConnectionsFromPreference(1), 1);
+        expect(mangaChapterPageConnectionsFromPreference(16), 16);
+        expect(mangaChapterPageConnectionsFromPreference(32), 32);
+      },
+    );
 
     test('never splits without proven Range support and size', () {
       expect(
@@ -38,28 +50,27 @@ void main() {
       );
     });
 
-    test('Auto grows conservatively to sixteen connections', () {
+    test('manual width does not change as the file size changes', () {
       const mib = 1024 * 1024;
-      final cases = <(int, int)>[
-        (99, 1),
-        (100, 2),
-        (199, 2),
-        (200, 4),
-        (399, 4),
-        (400, 8),
-        (799, 8),
-        (800, 16),
-        (2048, 16),
-      ];
-      for (final (sizeMiB, expected) in cases) {
+      for (final n in [1, 99, 100, 199, 200, 399, 400, 799, 800, 2048]) {
         expect(
           selectAdaptiveDownloadParts(
             preference: 0,
-            totalBytes: sizeMiB * mib,
+            totalBytes: n * mib,
             supportsRanges: true,
           ),
-          expected,
+          4,
         );
+        for (final width in kDownloadPartChoices) {
+          expect(
+            selectAdaptiveDownloadParts(
+              preference: width,
+              totalBytes: n * mib,
+              supportsRanges: true,
+            ),
+            width,
+          );
+        }
       }
     });
 
@@ -85,40 +96,37 @@ void main() {
       );
     });
 
-    test(
-      'iOS V2 Auto may request a probe-worthy width before Range is proven',
-      () {
-        const mib = 1024 * 1024;
-        expect(
-          selectV2DownloadParts(
-            preference: 0,
-            totalBytes: 392 * mib,
-            metadataSupportsRanges: false,
-            isIOS: true,
-          ),
-          4,
-        );
-        expect(
-          selectV2DownloadParts(
-            preference: 0,
-            totalBytes: 99 * mib,
-            metadataSupportsRanges: false,
-            isIOS: true,
-          ),
-          1,
-        );
-      },
-    );
+    test('iOS V2 old Auto migrates to default even before Range is proven', () {
+      const mib = 1024 * 1024;
+      expect(
+        selectV2DownloadParts(
+          preference: 0,
+          totalBytes: 392 * mib,
+          metadataSupportsRanges: false,
+          isIOS: true,
+        ),
+        4,
+      );
+      expect(
+        selectV2DownloadParts(
+          preference: 0,
+          totalBytes: 99 * mib,
+          metadataSupportsRanges: false,
+          isIOS: true,
+        ),
+        4,
+      );
+    });
 
-    test('manual preference can request the full sixteen', () {
+    test('manual preference can request the full thirty-two', () {
       const mib = 1024 * 1024;
       expect(
         selectAdaptiveDownloadParts(
-          preference: 16,
+          preference: 32,
           totalBytes: 2 * 1024 * mib,
           supportsRanges: true,
         ),
-        16,
+        32,
       );
     });
 
@@ -139,6 +147,42 @@ void main() {
         effectiveDownloadPartsForPlatform(selectedParts: 16, isIOS: false),
         16,
       );
+    });
+
+    test('fresh exact width only when large-range proof is qualified', () {
+      const mib = 1024 * 1024;
+      for (final width in kDownloadPartChoices) {
+        int plan(int size, DownloadFreshRangeLayout layout) =>
+            selectFreshDownloadWorkUnitCount(
+              connections: width,
+              totalBytes: size,
+              layout: layout,
+            );
+        expect(
+          plan(
+            width * 8 * mib,
+            DownloadFreshRangeLayout.connectionWidthWithinIOSProof,
+          ),
+          width,
+        );
+        expect(
+          () => plan(
+            width * 8 * mib + 1,
+            DownloadFreshRangeLayout.connectionWidthWithinIOSProof,
+          ),
+          throwsStateError,
+        );
+        expect(
+          plan(width * 8 * mib + 1, DownloadFreshRangeLayout.connectionWidth),
+          width,
+        );
+        expect(
+          plan(1, DownloadFreshRangeLayout.connectionWidthWithinIOSProof),
+          1,
+        );
+      }
+      expect(kDownloadGlobalConnectionBudget, 32);
+      expect(kDownloadIOSHistoricalRangeProofBytes, 8 * mib);
     });
 
     test('large ranges keep spare tail work without adding connections', () {
@@ -188,12 +232,13 @@ void main() {
       );
     });
 
-    test('Gopeed-style ramp reaches sixteen as 1, 2, 4, 8, 1', () {
+    test('Gopeed-style ramp reaches thirty-two gradually', () {
       expect(downloadConnectionRampBatches(1), [1]);
       expect(downloadConnectionRampBatches(4), [1, 2, 1]);
       expect(downloadConnectionRampBatches(8), [1, 2, 4, 1]);
       expect(downloadConnectionRampBatches(16), [1, 2, 4, 8, 1]);
-      expect(downloadConnectionRampBatches(99), [1, 2, 4, 8, 1]);
+      expect(downloadConnectionRampBatches(32), [1, 2, 4, 8, 16, 1]);
+      expect(downloadConnectionRampBatches(99), [1, 2, 4, 8, 16, 1]);
     });
 
     test('builds one logical parent with the same taskId', () {
@@ -258,6 +303,5 @@ void main() {
       expect(parseRangeProbeTotalBytesV2('bytes 0-0/*'), isNull);
       expect(parseRangeProbeTotalBytesV2('bytes 1-1/123'), isNull);
     });
-
   });
 }

@@ -117,6 +117,7 @@ class StorageService {
 
     _openedLibraryBox = await _safeOpenBox(kLibraryBox);
     _settingsBox = await _safeOpenBox(kSettingsBox);
+    await _migrateDownloadParallelPartsPreference();
     _extensionsBox = await _safeOpenBox(kExtensionsBox);
     await initHistory();
     _continueWatchingBox = await _safeOpenBox(kContinueWatchingBox);
@@ -1217,6 +1218,22 @@ class StorageService {
     return parseDownloadConcurrency(
       _settingsBox.get(kDownloadConcurrencyStorageKey),
     );
+  }
+
+  // Rewrite the obsolete Auto sentinel and unsupported historical widths only
+  // in settings storage, never in existing task plans or checkpoint manifests.
+  Future<void> _migrateDownloadParallelPartsPreference() async {
+    final raw = _settingsBox.get(kDownloadPartsSettingKey);
+    final normalized = normalizeDownloadPartPreference(raw);
+    if (raw is int && raw == normalized) return;
+    try {
+      await _settingsBox.put(kDownloadPartsSettingKey, normalized);
+    } catch (_) {
+      // A read-only/full disk must not block app startup. The synchronous
+      // reader still returns the same normalized manual choice, and the next
+      // initialization can retry the migration.
+      if (kDebugMode) debugPrint('Unable to migrate download connections.');
+    }
   }
 
   Future<void> setDownloadParallelParts(int value) async {

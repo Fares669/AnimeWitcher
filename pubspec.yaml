@@ -69,7 +69,9 @@ dependencies:
   html: ^0.15.7
   html_unescape: ^2.0.0
   # Native completion hooks are validated against this exact upstream version.
-  background_downloader: 9.6.8
+  # Local patch of exact upstream 9.8.1; see packages/background_downloader/UPSTREAM.md.
+  background_downloader:
+    path: packages/background_downloader
   flutter_hooks: ^0.21.4
   talker_flutter: ^5.3.0
   visibility_detector: ^0.4.0+2
@@ -79,6 +81,16 @@ dependencies:
   webview_flutter_android: ^4.14.1
   webview_flutter_wkwebview: ^3.27.2
   webview_cookie_manager_flutter: ^3.1.0
+  # Tizen TV non-endorsed plugin implementations (Dart-registered).
+  shared_preferences_tizen: ^2.3.5
+  path_provider_tizen: ^2.3.3
+  sqflite_tizen: ^0.2.0
+  package_info_plus_tizen: ^1.3.0
+  wakelock_plus_tizen: ^2.1.5
+  flutter_secure_storage_tizen: ^0.1.6
+  url_launcher_tizen: ^2.1.9
+  video_player_platform_interface: ^6.9.0
+  video_player_tizen: ^2.7.0
 
 # Keep transitive media_kit_video users on the same patched native runtime.
 dependency_overrides:
@@ -130,3 +142,8 @@ flutter:
           weight: 600
         - asset: assets/fonts/readex_pro/ReadexPro-Bold.ttf
           weight: 700
+
+hooks:
+  user_defines:
+    cnativeapi:
+      skip_platforms: [android, ios]

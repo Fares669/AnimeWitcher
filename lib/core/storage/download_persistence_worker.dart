@@ -187,11 +187,17 @@ void _downloadPersistenceMain(List<Object?> configuration) {
   });
 }
 
-List<LogicalDownloadRecordV2> _decodeLogicalRecords(Box<dynamic> box) {
+List<LogicalDownloadRecordV2> _decodeLogicalRecords(
+  Box<dynamic> box, {
+  bool capacityOnly = false,
+}) {
   final records = <LogicalDownloadRecordV2>[];
   for (final raw in box.values) {
     final record = LogicalDownloadRecordV2.fromJson(raw);
-    if (record != null) records.add(record);
+    if (record != null &&
+        (!capacityOnly || record.completedAtMillis == null)) {
+      records.add(record);
+    }
   }
   return records;
 }
@@ -225,6 +231,11 @@ Future<dynamic> _dispatch(
         // the typed records cross the port: the box keys and raw Hive maps
         // are not needed on the caller's isolate.
         return _decodeLogicalRecords(box);
+      case 'hive.capacityRecords':
+        // Still decode every entry in box order, including archived rows:
+        // absence/corruption and legacy completion rules must match all().
+        // Drop completed rows before copying the snapshot across isolates.
+        return _decodeLogicalRecords(box, capacityOnly: true);
       case 'hive.batchTitleVideos':
         // Avoid allocating/copying unrelated inventory on the launcher
         // isolate. Small boxes keep the original read path. Even for a large

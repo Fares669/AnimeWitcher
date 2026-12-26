@@ -17,6 +17,15 @@ void main() {
     'com.animewitcher.app/download_continued_processing',
   );
 
+  // An actual initial foreground lifecycle is required to submit a system
+  // request; tests intentionally exercising hidden/paused still transition
+  // from this state themselves.
+  setUp(() {
+    TestWidgetsFlutterBinding.instance.handleAppLifecycleStateChanged(
+      AppLifecycleState.resumed,
+    );
+  });
+
   tearDown(() async {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(channel, null);
@@ -362,6 +371,46 @@ void main() {
     }
   });
 
+  test('hard native capacity changes republish even with the same proven width and offers', () async {
+    final persisted = <(int, int)>[];
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+          if (call.method != 'persistNativeQueue') return true;
+          final args = call.arguments as Map<Object?, Object?>;
+          final plans = args['multipartPlans'] as List<Object?>;
+          final plan = plans.single as Map<Object?, Object?>;
+          persisted.add((
+            plan['parentCapacity'] as int,
+            plan['globalCapacity'] as int,
+          ));
+          return {
+            'acceptedVersion': args['snapshotVersion'],
+            'nativePromotionAvailable': true,
+          };
+        });
+    final record = _terminalProgressRecord();
+    var parentCapacity = 2, globalCapacity = 4;
+    final observer = IosDownloadContinuedProcessingObserverV2(
+      forceAvailableForTesting: true,
+      nativeBackgroundPlans: () => [{
+        'parentTaskId': record.taskId, 'maxConcurrent': 1,
+        'parentCapacity': parentCapacity, 'globalCapacity': globalCapacity,
+        'waiters': [{'taskId': 'same', 'generation': 1}],
+      }],
+    );
+    try {
+      for (final (parent, global) in [(2,4),(2,4),(1,4),(1,2),(1,2)]) {
+        parentCapacity = parent; globalCapacity = global;
+        await observer.observe(record, DownloadTransportSnapshot(
+          taskId: record.taskId, status: DownloadTransportStatus.running, progress: .4,
+        ));
+      }
+      expect(persisted, [(2,4),(1,4),(1,2)]);
+    } finally {
+      await observer.dispose();
+    }
+  });
+
   test('withdrawal invalidates an identical cached native plan after rejected pause', () async {
     final checkpoints = <Map<Object?, Object?>>[];
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
@@ -651,8 +700,11 @@ void main() {
       }
       return true;
     });
+    final originalService = DownloadContinuedProcessingService(
+      onSystemCancel: (_) async {}, forceAvailableForTesting: true,
+    );
     final original = IosDownloadContinuedProcessingObserverV2(
-      service: DownloadContinuedProcessingService(onSystemCancel: (_) async {}, forceAvailableForTesting: true),
+      service: originalService,
       nativeBackgroundPlans: () => const [],
     );
     IosDownloadContinuedProcessingObserverV2? replacement;
@@ -664,14 +716,29 @@ void main() {
         taskId: record.taskId, status: DownloadTransportStatus.running, progress: .25,
       ));
       await pumpUntilFuture(tester, entered.future, 'old checkpoint acknowledgement entry');
+      // Legitimate first request is issued in foreground while the old
+      // checkpoint ACK is held. The late ACK must not issue another request
+      // or close the later replacement's session.
+      expect(calls.map((call) => call.method), ['persistNativeQueue', 'start']);
+      expect((calls.last.arguments as Map)['taskId'], record.taskId);
+      expect(release.isCompleted, isFalse);
+      expect(originalService.ownsCurrentHandler, isTrue);
+      expect(tester.binding.lifecycleState, AppLifecycleState.resumed);
       disposal = original.dispose();
-      replacement = IosDownloadContinuedProcessingObserverV2(service: DownloadContinuedProcessingService(
+      final replacementService = DownloadContinuedProcessingService(
         onSystemCancel: (_) async {}, forceAvailableForTesting: true,
-      ));
+      );
+      replacement = IosDownloadContinuedProcessingObserverV2(service: replacementService);
+      expect(originalService.ownsCurrentHandler, isFalse);
+      expect(replacementService.ownsCurrentHandler, isTrue);
       final next = record.copyWith(taskId: 'aw_v2_checkpoint_replacement_g1');
       await replacement.observe(next, DownloadTransportSnapshot(
         taskId: next.taskId, status: DownloadTransportStatus.running, progress: .1,
       ));
+      expect(release.isCompleted, isFalse);
+      expect(replacementService.ownsCurrentHandler, isTrue);
+      expect(calls.map((call) => call.method), ['persistNativeQueue', 'start', 'start']);
+      expect((calls.last.arguments as Map)['taskId'], next.taskId);
     } finally {
       release.complete();
       if (active != null) await pumpUntilFuture(tester, active, 'obsolete checkpoint completion');
@@ -679,8 +746,10 @@ void main() {
       await original.dispose();
       await replacement?.dispose();
     }
-    expect(calls.map((call) => call.method), ['persistNativeQueue', 'start']);
-    expect((calls.last.arguments as Map)['taskId'], 'aw_v2_checkpoint_replacement_g1');
+    expect(calls.map((call) => call.method), ['persistNativeQueue', 'start', 'start']);
+    expect(calls.where((call) => call.method == 'start').map(
+      (call) => (call.arguments as Map)['taskId'],
+    ), [_terminalProgressRecord().taskId, 'aw_v2_checkpoint_replacement_g1']);
   });
 
   for (final terminal in ['failed', 'stop', 'dispose']) {

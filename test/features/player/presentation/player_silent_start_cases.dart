@@ -9,7 +9,7 @@ class _SilentRoutePlayback extends app_player.PlayerController {
 
   @override
   Future<void> init({
-    required media.Player player,
+    required media.Player? player,
     required MultimediaItem item,
     required String videoUrl,
     String? progressUrl,
@@ -20,7 +20,7 @@ class _SilentRoutePlayback extends app_player.PlayerController {
     vv.VideoController? videoViewController,
     Future<void>? localPlaybackReady,
   }) async {
-    final native = player.platform! as media.NativePlayer;
+    final native = player!.platform! as media.NativePlayer;
     await native.waitForVideoControllerInitializationIfAttached;
     // The test messenger registers a Flutter texture, not a Linux GL context.
     // Use mpv's supported headless output so the fixture really decodes.

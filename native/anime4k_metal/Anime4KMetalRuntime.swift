@@ -180,8 +180,11 @@ enum Anime4KVideoColor {
         // The GL-backed carrier often has no transfer attachment. Such buffers
         // are admitted by the independent source SDR metadata gate. A contrary
         // per-frame tag always wins, even on a track switch.
-        guard let transfer = CVBufferGetAttachment(image, kCVImageBufferTransferFunctionKey, nil)?
-            .takeUnretainedValue() else { return true }
+        guard let transfer = CVBufferCopyAttachment(
+            image,
+            kCVImageBufferTransferFunctionKey,
+            nil
+        ) else { return true }
         return CFEqual(transfer, kCVImageBufferTransferFunction_ITU_R_709_2)
             || CFEqual(transfer, kCVImageBufferTransferFunction_sRGB)
             || CFEqual(transfer, kCVImageBufferTransferFunction_ITU_R_2020)
@@ -196,9 +199,9 @@ enum Anime4KVideoColor {
         // caller-owned metadata untouched. Never retain stale pooled tags.
         for key in outputKeys {
             var mode = CVAttachmentMode.shouldPropagate
-            if let value = CVBufferGetAttachment(input, key, &mode)?.takeUnretainedValue() {
+            if let value = CVBufferCopyAttachment(input, key, &mode) {
                 var oldMode = CVAttachmentMode.shouldPropagate
-                if let old = CVBufferGetAttachment(output, key, &oldMode)?.takeUnretainedValue() {
+                if let old = CVBufferCopyAttachment(output, key, &oldMode) {
                     if oldMode == mode && CFEqual(old, value) { continue }
                     // Core Video can keep separate values for the same key
                     // in the two propagation dictionaries. Clear the old mode.
