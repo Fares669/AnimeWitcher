@@ -15,7 +15,8 @@ import 'package:animewitcher/features/details/presentation/widgets/download_prog
 import 'package:animewitcher/features/library/presentation/download_progress_v2_provider.dart';
 import 'package:animewitcher/features/library/presentation/downloads_provider.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
-import 'package:background_downloader/background_downloader.dart';
+import 'package:animewitcher/core/services/download_v2/download_task_presentation.dart';
+import 'package:animewitcher/core/services/download_v2/download_task_status.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -186,7 +187,7 @@ void main() {
       store: store, gateway: _CancelGateway(handle), sourceResolver: StaticSourceResolverV2(),
     );
     final commands = _Commands([DownloadItem(
-      task: DownloadTask(taskId: 'selected-task', url: 'https://example.test/video', filename: 'video.mp4'),
+      task: DownloadTaskPresentation(taskId: 'selected-task', url: 'https://example.test/video', filename: 'video.mp4'),
       status: TaskStatus.paused, progress: .4,
       item: MultimediaItem(title: 'Show', url: 'show://1', posterUrl: ''),
       logicalId: logical.value, timestamp: 1,

@@ -28,9 +28,9 @@ void main() {
       isNot(contains('android.permission.MANAGE_EXTERNAL_STORAGE')),
     );
     expect(helper, contains('Permission.storage.request()'));
-    expect(helper, contains('PermissionType.notifications'));
-    expect(helper, contains('.permissions.request('));
-    expect(helper, contains('bd.PermissionType.notifications'));
+    expect(helper, contains('Permission.notification.status'));
+    expect(helper, contains('Permission.notification.request()'));
+    expect(helper, isNot(contains('background_downloader')));
     expect(
       appDelegate,
       isNot(

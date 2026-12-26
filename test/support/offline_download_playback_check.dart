@@ -20,7 +20,8 @@ import 'package:animewitcher/features/library/presentation/widgets/completed_dow
 import 'package:animewitcher/features/library/presentation/widgets/downloads_tab.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/shared/widgets/fallback_poster_image.dart';
-import 'package:background_downloader/background_downloader.dart';
+import 'package:animewitcher/core/services/download_v2/download_task_presentation.dart';
+import 'package:animewitcher/core/services/download_v2/download_task_status.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -93,7 +94,7 @@ void main() {
       ];
       final video = File('${root.path}/saved.y4m')..writeAsBytesSync(clip);
       final row = DownloadItem(
-        task: DownloadTask(
+        task: DownloadTaskPresentation(
           taskId: taskId,
           url: 'https://saved.invalid/video.mp4',
         ),

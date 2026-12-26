@@ -9,7 +9,8 @@ import 'package:animewitcher/features/details/presentation/details_controller.da
 import 'package:animewitcher/features/details/presentation/downloaded_file_provider.dart';
 import 'package:animewitcher/features/library/presentation/downloads_provider.dart';
 import 'package:animewitcher/features/library/presentation/history_provider.dart';
-import 'package:background_downloader/background_downloader.dart';
+import 'package:animewitcher/core/services/download_v2/download_task_presentation.dart';
+import 'package:animewitcher/core/services/download_v2/download_task_status.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -164,7 +165,7 @@ DownloadItem _download(
   String? alias,
   double progress = .20,
 }) => DownloadItem(
-  task: DownloadTask(
+  task: DownloadTaskPresentation(
     taskId: 'snapshot-$row',
     url: 'https://details.fixture/stream.mp4',
     filename: 'stream.mp4',

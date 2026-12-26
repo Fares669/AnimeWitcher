@@ -1,6 +1,8 @@
 import 'package:animewitcher/core/services/download_concurrency.dart';
 import 'package:animewitcher/core/storage/settings_repository.dart';
-import 'package:background_downloader/background_downloader.dart';
+import 'package:animewitcher/core/services/download_v2/download_task_status.dart';
+import 'package:background_downloader/background_downloader.dart'
+    hide TaskStatus;
 import 'package:flutter_test/flutter_test.dart';
 
 import '../../support/memory_storage_service.dart';

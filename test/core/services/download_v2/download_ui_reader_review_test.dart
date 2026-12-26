@@ -15,7 +15,8 @@ import 'package:animewitcher/features/manga/reader/manga_reader_settings.dart';
 import 'package:animewitcher/features/manga/reader/manga_reader_settings_provider.dart';
 import 'package:animewitcher/features/manga/reader/widgets/manga_paged_reader.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
-import 'package:background_downloader/background_downloader.dart';
+import 'package:animewitcher/core/services/download_v2/download_task_presentation.dart';
+import 'package:animewitcher/core/services/download_v2/download_task_status.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -121,7 +122,7 @@ void main() {
         ).writeTo(dir);
         pageUris.add(page.uri.toString());
         rows.add(DownloadItem(
-          task: DownloadTask(taskId: 'chapter-${chapter.id}', url: 'https://example.test/page', filename: 'chapter'),
+          task: DownloadTaskPresentation(taskId: 'chapter-${chapter.id}', url: 'https://example.test/page', filename: 'chapter'),
           status: TaskStatus.complete, progress: 1, item: manga, chapter: chapter,
           mediaKind: DownloadMediaKind.mangaChapter, destinationPath: dir.path, timestamp: 1,
         ));

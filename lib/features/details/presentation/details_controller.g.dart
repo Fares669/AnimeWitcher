@@ -58,7 +58,7 @@ final class DetailsControllerProvider
   }
 }
 
-String _$detailsControllerHash() => r'186f0587f5b1dd9bac111cc08879f6613d23c83e';
+String _$detailsControllerHash() => r'8b21536a956113f13a79bc8b3deefd275f6a0233';
 
 final class DetailsControllerFamily extends $Family
     with

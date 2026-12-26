@@ -6,8 +6,6 @@ import '../../../core/navigation/taskbar_destination.dart';
 import '../../../core/platform/platform_capabilities.dart';
 import '../../../core/services/download_concurrency.dart';
 import '../../../core/services/download_parallel.dart';
-import '../../../core/services/download_v2/background_downloader_gateway.dart';
-import '../../../core/services/download_v2/download_persistent_storage_v2.dart';
 import '../../../core/storage/settings_repository.dart';
 
 part 'general_settings_provider.g.dart';
@@ -289,10 +287,7 @@ class GeneralSettingsNotifier extends _$GeneralSettingsNotifier {
     // the native downloader (and its storage worker) for that no-op.
     if (PlatformCapabilities.current.supportsBackgroundDownloads &&
         !prefs.noneEnabled) {
-      await configurePackageNotificationsV2(
-        configuredFileDownloaderV2(),
-        prefs,
-      );
+      await applyDownloadNotificationPrefs(prefs);
     }
     state = state.copyWith(downloadNotifications: prefs);
   }

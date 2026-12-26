@@ -6,7 +6,8 @@ import 'package:animewitcher/features/library/presentation/download_progress_v2_
 import 'package:animewitcher/features/library/presentation/downloads_provider.dart';
 import 'package:animewitcher/features/library/presentation/downloads_screen.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
-import 'package:background_downloader/background_downloader.dart';
+import 'package:animewitcher/core/services/download_v2/download_task_presentation.dart';
+import 'package:animewitcher/core/services/download_v2/download_task_status.dart';
 // Match the application's Material compatibility import.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
@@ -31,7 +32,7 @@ final class _MemoryQueue extends DownloadsNotifier {
   Future<List<DownloadItem>> build() async => [
     for (final (id, title) in [(_first, _firstTitle), (_second, _secondTitle)])
       DownloadItem(
-        task: DownloadTask(
+        task: DownloadTaskPresentation(
           taskId: id,
           url: 'https://downloads.invalid/$id',
           filename: 'fixture.mp4',

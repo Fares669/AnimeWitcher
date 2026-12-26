@@ -58,7 +58,7 @@ import 'package:animewitcher/features/settings/presentation/player_settings_prov
 import 'package:animewitcher/core/storage/episode_watch_repository.dart';
 import 'package:animewitcher/features/player/presentation/player_controller.dart'
     as app_player;
-import 'package:background_downloader/background_downloader.dart' show TaskStatus;
+import 'package:animewitcher/core/services/download_v2/download_task_status.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';

@@ -32,7 +32,8 @@ import 'package:animewitcher/features/library/presentation/widgets/completed_dow
 import 'package:animewitcher/features/library/presentation/widgets/downloads_tab.dart';
 import 'package:animewitcher/shared/widgets/underline_segment_tabs.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
-import 'package:background_downloader/background_downloader.dart';
+import 'package:animewitcher/core/services/download_v2/download_task_presentation.dart';
+import 'package:animewitcher/core/services/download_v2/download_task_status.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
@@ -163,13 +164,13 @@ Episode _episode9() {
   );
 }
 
-DownloadTask _task({
+DownloadTaskPresentation _task({
   required String taskId,
   required String filename,
   String directory = 'AnimeWitcher/Downloads/Black Torch',
   String metaData = 'https://animewitcher.test/black-torch/9',
 }) {
-  return DownloadTask(
+  return DownloadTaskPresentation(
     taskId: taskId,
     url: 'https://cdn.test/black-torch-9.mp4',
     filename: filename,

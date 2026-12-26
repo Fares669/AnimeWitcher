@@ -4,7 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 import 'package:collection/collection.dart';
-import 'package:background_downloader/background_downloader.dart';
+import '../../../core/services/download_v2/download_task_status.dart';
 
 import '../../../core/domain/entity/multimedia_item.dart';
 import '../../../core/account/account_providers.dart';

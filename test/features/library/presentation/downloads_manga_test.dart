@@ -3,13 +3,14 @@ import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/services/download_v2/download_v2_identity.dart';
 import 'package:animewitcher/core/services/download_v2/download_v2_models.dart';
 import 'package:animewitcher/features/library/presentation/downloads_provider.dart';
-import 'package:background_downloader/background_downloader.dart';
+import 'package:animewitcher/core/services/download_v2/download_task_presentation.dart';
+import 'package:animewitcher/core/services/download_v2/download_task_status.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   test('manga download item carries media kind and chapter metadata', () {
     final item = DownloadItem(
-      task: DownloadTask(
+      task: DownloadTaskPresentation(
         taskId: 'manga-task',
         url: 'https://example.test/chapter',
         filename: 'chapter',
@@ -51,7 +52,7 @@ void main() {
       chapterId: chapter.id,
     ).value;
     final completed = DownloadItem(
-      task: DownloadTask(
+      task: DownloadTaskPresentation(
         taskId: 'manga-c32',
         url: chapter.url,
         filename: 'chapter-32',
@@ -104,7 +105,7 @@ void main() {
       String? logical,
       String? tracked,
     }) => DownloadItem(
-      task: DownloadTask(
+      task: DownloadTaskPresentation(
         taskId: id,
         url: 'https://example.test/$id',
         filename: id,
