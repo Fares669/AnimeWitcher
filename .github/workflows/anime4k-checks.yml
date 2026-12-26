@@ -86,20 +86,25 @@ jobs:
       matrix:
         include:
           - platform: ios
-            runner: macos-latest
+            runner: macos-26
             extra: --no-codesign
+            gopeed_target: ios
           - platform: macos
             runner: macos-latest
             extra: ''
+            gopeed_target: macos-arm64
           - platform: apk
             runner: ubuntu-latest
             extra: ''
+            gopeed_target: android
           - platform: windows
             runner: windows-2022
             extra: ''
+            gopeed_target: windows-amd64
           - platform: linux
             runner: ubuntu-latest
             extra: ''
+            gopeed_target: linux-amd64
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 40
     steps:
@@ -115,6 +120,59 @@ jobs:
               Split-Path $unzip.Source | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
             }
           }
+      - uses: actions/setup-java@v4
+        if: matrix.platform == 'apk'
+        with:
+          distribution: zulu
+          java-version: '17'
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Cache Go and gomobile (Linux)
+        if: matrix.platform == 'apk' || matrix.platform == 'linux'
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/go/bin
+            ~/go/pkg/mod
+            ~/go/pkg/gomobile
+            ~/.cache/go-build
+          key: go-gopeed-${{ runner.os }}-${{ runner.arch }}-${{ matrix.gopeed_target }}-${{ hashFiles('native/gopeed/PIN') }}
+          restore-keys: |
+            go-gopeed-${{ runner.os }}-${{ runner.arch }}-${{ matrix.gopeed_target }}-
+            go-gopeed-${{ runner.os }}-${{ runner.arch }}-
+      - name: Cache Go and gomobile (Apple)
+        if: matrix.platform == 'ios' || matrix.platform == 'macos'
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/go/bin
+            ~/go/pkg/mod
+            ~/go/pkg/gomobile
+            ~/Library/Caches/go-build
+          key: go-gopeed-${{ runner.os }}-${{ runner.arch }}-${{ matrix.gopeed_target }}-${{ hashFiles('native/gopeed/PIN') }}
+          restore-keys: |
+            go-gopeed-${{ runner.os }}-${{ runner.arch }}-${{ matrix.gopeed_target }}-
+            go-gopeed-${{ runner.os }}-${{ runner.arch }}-
+      - name: Cache Go (Windows)
+        if: matrix.platform == 'windows'
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/AppData/Local/go-build
+          key: go-gopeed-${{ runner.os }}-${{ runner.arch }}-${{ matrix.gopeed_target }}-${{ hashFiles('native/gopeed/PIN') }}
+          restore-keys: |
+            go-gopeed-${{ runner.os }}-${{ runner.arch }}-${{ matrix.gopeed_target }}-
+            go-gopeed-${{ runner.os }}-${{ runner.arch }}-
+      - name: Build libgopeed (${{ matrix.gopeed_target }})
+        if: matrix.platform != 'windows'
+        run: bash scripts/build_libgopeed.sh "${{ matrix.gopeed_target }}"
+      - name: Build libgopeed (${{ matrix.gopeed_target }})
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: pwsh -File scripts/build_libgopeed.ps1 -Target "${{ matrix.gopeed_target }}"
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
