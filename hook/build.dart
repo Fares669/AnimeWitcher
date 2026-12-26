@@ -12,6 +12,15 @@ void main(List<String> args) async {
     // build rather than skipping the native library.
     if (!input.config.buildCodeAssets) return;
 
+    // flutter-tizen reports targetOS as OS.linux without a Tizen rootstrap C
+    // compiler, so skip the host-targeted native C++ build when building for
+    // Tizen via user define, env var, or targetOS name.
+    final skipForTizen =
+        Platform.environment['ANIMEWITCHER_TIZEN_BUILD'] == '1' ||
+        input.userDefines['skip_subsampling_native'] == true ||
+        input.config.code.targetOS.name == 'tizen';
+    if (skipForTizen) return;
+
     final builder = CBuilder.library(
       name: 'subsampling_scale_image_view',
       assetName: 'subsampling_scale_image_view.dart',

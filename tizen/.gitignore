@@ -1,0 +1,7 @@
+flutter/
+bin/
+obj/
+*.tpk
+Debug/
+Release/
+tizen_dotnet_project.yaml
