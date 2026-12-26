@@ -1,0 +1,576 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:animewitcher/core/domain/entity/manga.dart';
+import 'package:animewitcher/core/platform/platform_capabilities.dart';
+import 'package:animewitcher/core/services/download_v2/background_downloader_gateway.dart';
+import 'package:animewitcher/core/services/download_v2/download_v2_models.dart';
+import 'package:animewitcher/core/services/download_v2/manga_chapter_transport_v2.dart';
+import 'package:animewitcher/core/services/gopeed/gopeed_client.dart';
+import 'package:animewitcher/core/services/gopeed/gopeed_download_gateway.dart';
+import 'package:animewitcher/core/services/gopeed/gopeed_models.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
+
+final class _FakeTaskRecord {
+  _FakeTaskRecord({
+    required this.id,
+    required this.url,
+    required this.savePath,
+    required this.fileName,
+    required this.headers,
+    required this.labels,
+    required this.connections,
+    required this.total,
+    this.status = GopeedTaskStatus.running,
+    this.downloaded = 0,
+  });
+
+  final String id;
+  String url;
+  String savePath;
+  String fileName;
+  Map<String, String> headers;
+  Map<String, String> labels;
+  int connections;
+  int total;
+  GopeedTaskStatus status;
+  int downloaded;
+  int speed = 0;
+  String? errorCode;
+  String? errorDetail;
+
+  Map<String, dynamic> toTaskJson() => <String, dynamic>{
+    'id': id,
+    'protocol': 'http',
+    'name': fileName,
+    'status': status.wireName,
+    if (errorCode != null || errorDetail != null)
+      'error': <String, dynamic>{
+        'code': errorCode ?? '',
+        'detail': errorDetail ?? '',
+      },
+    'progress': <String, dynamic>{
+      'downloaded': downloaded,
+      'speed': speed,
+    },
+    'meta': <String, dynamic>{
+      'req': <String, dynamic>{
+        'url': url,
+        'extra': <String, dynamic>{'header': headers},
+        'labels': labels,
+      },
+      'opts': <String, dynamic>{
+        'path': savePath,
+        'name': fileName,
+        'extra': <String, dynamic>{'connections': connections},
+      },
+      'res': <String, dynamic>{'size': total},
+    },
+  };
+
+  Map<String, dynamic> toStatusJson() => <String, dynamic>{
+    'status': status.wireName,
+    'downloaded': downloaded,
+    'total': total,
+    'speed': speed,
+    'files': <Map<String, dynamic>>[
+      <String, dynamic>{'index': 0, 'size': total, 'downloaded': downloaded},
+    ],
+  };
+}
+
+final class _FakeGopeedTransport implements GopeedTransport {
+  final Map<String, _FakeTaskRecord> tasks = <String, _FakeTaskRecord>{};
+  final StreamController<GopeedTaskEvent> _events =
+      StreamController<GopeedTaskEvent>.broadcast();
+  final List<String> deleteQueries = <String>[];
+  final List<Map<String, dynamic>> createPayloads = <Map<String, dynamic>>[];
+  final List<Map<String, dynamic>> patchPayloads = <Map<String, dynamic>>[];
+  bool emitEarlyStartBeforeCreateReturns = false;
+  int _nextId = 1;
+  bool started = false;
+  int stopCalls = 0;
+  int statusPolls = 0;
+
+  void emit(GopeedTaskEvent event) => _events.add(event);
+
+  @override
+  Future<int> start(GopeedStartConfig config) async {
+    started = true;
+    return 0;
+  }
+
+  @override
+  Future<void> stop() async {
+    started = false;
+    stopCalls++;
+  }
+
+  @override
+  Stream<GopeedTaskEvent> get taskEvents => _events.stream;
+
+  @override
+  Future<void> subscribeTaskEvents(Set<GopeedTaskEventType> events) async {}
+
+  @override
+  Future<String> invoke(
+    String method,
+    String path, {
+    String query = '',
+    String body = '',
+  }) async {
+    Map<String, dynamic> ok(Object? data) => <String, dynamic>{
+      'code': 0,
+      'msg': '',
+      'data': data,
+    };
+    Map<String, dynamic> notFound() => <String, dynamic>{
+      'code': GopeedRespCode.taskNotFound,
+      'msg': 'task not found',
+      'data': null,
+    };
+
+    if (method == 'PUT' && path == '/api/v1/config') {
+      return jsonEncode(ok(null));
+    }
+    if (method == 'POST' && path == '/api/v1/tasks') {
+      final decoded = jsonDecode(body) as Map<String, dynamic>;
+      createPayloads.add(decoded);
+      final req = decoded['req'] as Map<String, dynamic>;
+      final opts = decoded['opts'] as Map<String, dynamic>;
+      final reqExtra = (req['extra'] as Map?)?.cast<String, dynamic>();
+      final optsExtra = (opts['extra'] as Map?)?.cast<String, dynamic>();
+      final id = 'gp_${_nextId++}';
+      tasks[id] = _FakeTaskRecord(
+        id: id,
+        url: req['url'] as String,
+        savePath: opts['path'] as String? ?? '',
+        fileName: opts['name'] as String? ?? '',
+        headers:
+            ((reqExtra?['header'] as Map?) ?? const <String, dynamic>{})
+                .map((k, v) => MapEntry(k.toString(), v.toString())),
+        labels:
+            ((req['labels'] as Map?) ?? const <String, dynamic>{})
+                .map((k, v) => MapEntry(k.toString(), v.toString())),
+        connections: (optsExtra?['connections'] as num?)?.toInt() ?? 1,
+        total: (opts['size'] as num?)?.toInt() ?? 0,
+      );
+      if (emitEarlyStartBeforeCreateReturns) {
+        emit(GopeedTaskEvent(type: GopeedTaskEventType.start, taskId: id));
+      }
+      return jsonEncode(ok(id));
+    }
+    if (method == 'GET' && path == '/api/v1/tasks') {
+      return jsonEncode(
+        ok(tasks.values.map((t) => t.toTaskJson()).toList(growable: false)),
+      );
+    }
+    final statusMatch = RegExp(r'^/api/v1/tasks/([^/]+)/status$').firstMatch(path);
+    if (method == 'GET' && statusMatch != null) {
+      statusPolls++;
+      final task = tasks[Uri.decodeComponent(statusMatch.group(1)!)];
+      return jsonEncode(task == null ? notFound() : ok(task.toStatusJson()));
+    }
+    final pauseMatch = RegExp(r'^/api/v1/tasks/([^/]+)/pause$').firstMatch(path);
+    if (method == 'PUT' && pauseMatch != null) {
+      final task = tasks[Uri.decodeComponent(pauseMatch.group(1)!)];
+      if (task == null) return jsonEncode(notFound());
+      task.status = GopeedTaskStatus.pause;
+      task.speed = 0;
+      return jsonEncode(ok(null));
+    }
+    final contMatch =
+        RegExp(r'^/api/v1/tasks/([^/]+)/continue$').firstMatch(path);
+    if (method == 'PUT' && contMatch != null) {
+      final task = tasks[Uri.decodeComponent(contMatch.group(1)!)];
+      if (task == null) return jsonEncode(notFound());
+      task.status = GopeedTaskStatus.running;
+      return jsonEncode(ok(null));
+    }
+    final taskMatch = RegExp(r'^/api/v1/tasks/([^/]+)$').firstMatch(path);
+    if (taskMatch != null) {
+      final id = Uri.decodeComponent(taskMatch.group(1)!);
+      final task = tasks[id];
+      if (method == 'GET') {
+        return jsonEncode(task == null ? notFound() : ok(task.toTaskJson()));
+      }
+      if (method == 'PATCH') {
+        if (task == null) return jsonEncode(notFound());
+        final decoded = jsonDecode(body) as Map<String, dynamic>;
+        patchPayloads.add(decoded);
+        final req = decoded['req'] as Map<String, dynamic>?;
+        if (req != null) {
+          if (req['url'] is String) task.url = req['url'] as String;
+          final extra = (req['extra'] as Map?)?.cast<String, dynamic>();
+          final header = (extra?['header'] as Map?)?.cast<String, dynamic>();
+          if (header != null) {
+            for (final entry in header.entries) {
+              task.headers[entry.key] = entry.value.toString();
+            }
+          }
+        }
+        final opts = decoded['opts'] as Map<String, dynamic>?;
+        if (opts != null && opts['size'] is int) {
+          task.total = opts['size'] as int;
+        }
+        return jsonEncode(ok(null));
+      }
+      if (method == 'DELETE') {
+        deleteQueries.add(query);
+        if (task == null) return jsonEncode(notFound());
+        tasks.remove(id);
+        return jsonEncode(ok(null));
+      }
+    }
+    return jsonEncode(<String, dynamic>{
+      'code': GopeedRespCode.error,
+      'msg': 'unhandled $method $path',
+      'data': null,
+    });
+  }
+
+  @override
+  Future<GopeedApiServerOperationResult> getApiServerState() async =>
+      const GopeedApiServerOperationResult();
+
+  @override
+  Future<GopeedApiServerOperationResult> startApiServer() async =>
+      const GopeedApiServerOperationResult();
+
+  @override
+  Future<GopeedApiServerOperationResult> stopApiServer() async =>
+      const GopeedApiServerOperationResult();
+
+  @override
+  Future<GopeedApiServerOperationResult> restartApiServer() async =>
+      const GopeedApiServerOperationResult();
+
+  Future<void> close() => _events.close();
+}
+
+void main() {
+  late Directory tempDir;
+  late _FakeGopeedTransport transport;
+  late GopeedClient client;
+  late List<(int, double)> activeEvents;
+  late GopeedDownloadGateway gateway;
+
+  setUp(() async {
+    tempDir = await Directory.systemTemp.createTemp('gopeed_gateway_test_');
+    transport = _FakeGopeedTransport();
+    client = GopeedClient(transport: transport);
+    activeEvents = <(int, double)>[];
+    gateway = GopeedDownloadGateway(
+      client: client,
+      storageDirProvider: () async => p.join(tempDir.path, 'store'),
+      statusPollThrottle: const Duration(milliseconds: 50),
+      onActiveTaskCountChanged: (count, speed) =>
+          activeEvents.add((count, speed)),
+      capabilities: const PlatformCapabilities.forEnvironment(
+        isWeb: false,
+        operatingSystem: 'linux',
+      ),
+    );
+  });
+
+  tearDown(() async {
+    await gateway.dispose();
+    await client.dispose();
+    await transport.close();
+    if (await tempDir.exists()) {
+      await tempDir.delete(recursive: true);
+    }
+  });
+
+  test('start, progress polling, active count callback, and completion work end-to-end', () async {
+    final dest = p.join(tempDir.path, 'videos', 'ep1.mp4');
+    // Stale file should be removed before fresh createTask to prevent AutoRename.
+    await File(dest).create(recursive: true);
+    await File(dest).writeAsString('stale');
+
+    final handle = await gateway.start(
+      DownloadTaskSpecV2(
+        taskId: 'aw_v2_dl_00000000000000000000000000000001_g1',
+        url: 'https://cdn.example/ep1.mp4',
+        destinationPath: dest,
+        headers: const <String, String>{'Referer': 'https://site.example/'},
+        allowPause: true,
+        retries: 2,
+        parallelChunks: 4,
+        expectedBytes: 2048,
+      ),
+    );
+
+    expect(await File(dest).exists(), isFalse);
+    expect(handle, isA<SelfSettlingParallelDownloadTransportHandleV2>());
+    expect(handle, isA<PauseFencedDownloadTransportHandleV2>());
+    expect(handle, isA<CompletingDownloadTransportHandleV2>());
+    expect(handle, isA<SourceRenewingDownloadTransportHandleV2>());
+
+    final created = transport.createPayloads.single;
+    expect(created['opts']['path'], p.dirname(dest));
+    expect(created['opts']['name'], 'ep1.mp4');
+    expect(created['opts']['skipAutoCategorize'], isTrue);
+    expect(created['opts']['extra']['connections'], 4);
+    expect(
+      created['req']['labels'][kGopeedAwTaskIdLabel],
+      'aw_v2_dl_00000000000000000000000000000001_g1',
+    );
+
+    final snapshots = <DownloadTransportSnapshot>[];
+    final sub = handle.snapshots.listen(snapshots.add);
+    addTearDown(sub.cancel);
+
+    final task = transport.tasks['gp_1']!;
+    transport.emit(const GopeedTaskEvent(type: GopeedTaskEventType.start, taskId: 'gp_1'));
+    task
+      ..downloaded = 1024
+      ..speed = 512;
+    transport.emit(const GopeedTaskEvent(type: GopeedTaskEventType.progress, taskId: 'gp_1'));
+    transport.emit(const GopeedTaskEvent(type: GopeedTaskEventType.progress, taskId: 'gp_1'));
+    await Future<void>.delayed(const Duration(milliseconds: 90));
+
+    expect(handle.current.status, DownloadTransportStatus.running);
+    expect(handle.current.transferredBytes, 1024);
+    expect(handle.current.totalBytes, 2048);
+    expect(handle.current.progress, closeTo(0.5, 0.001));
+    expect(handle.current.networkSpeedMBps, closeTo(512 / (1024 * 1024), 1e-6));
+    expect(handle.current.timeRemaining, const Duration(seconds: 2));
+    expect(handle.current.activeConnections, 4);
+
+    task
+      ..status = GopeedTaskStatus.done
+      ..downloaded = 2048
+      ..speed = 0;
+    transport.emit(const GopeedTaskEvent(type: GopeedTaskEventType.done, taskId: 'gp_1'));
+    await (handle as CompletingDownloadTransportHandleV2).completion.timeout(
+      const Duration(seconds: 2),
+    );
+
+    expect(handle.current.status, DownloadTransportStatus.complete);
+    expect(handle.current.progress, 1.0);
+    expect(handle.current.activeConnections, 0);
+    expect(activeEvents.first.$1, 1);
+    expect(activeEvents.last.$1, 0);
+
+    // Terminal cleanup keeps completed files on disk (`force=false`).
+    await gateway.removeTracking(handle.taskId);
+    expect(transport.deleteQueries, <String>['force=false']);
+  });
+
+  test('early task.start event arriving before createTask returns is replayed', () async {
+    transport.emitEarlyStartBeforeCreateReturns = true;
+    final handle = await gateway.start(
+      DownloadTaskSpecV2(
+        taskId: 'aw_v2_dl_00000000000000000000000000000002_g1',
+        url: 'https://cdn.example/early.mp4',
+        destinationPath: p.join(tempDir.path, 'early.mp4'),
+        headers: const <String, String>{},
+        allowPause: true,
+        retries: 1,
+        parallelChunks: 2,
+      ),
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(handle.current.status, DownloadTransportStatus.running);
+  });
+
+  test('pause, resume, and cancel (force=true) control Gopeed tasks cleanly', () async {
+    final handle = await gateway.start(
+      DownloadTaskSpecV2(
+        taskId: 'aw_v2_dl_00000000000000000000000000000003_g1',
+        url: 'https://cdn.example/ep3.mp4',
+        destinationPath: p.join(tempDir.path, 'ep3.mp4'),
+        headers: const <String, String>{},
+        allowPause: true,
+        retries: 1,
+        parallelChunks: 2,
+      ),
+    );
+
+    expect(await handle.pause(), isTrue);
+    expect(handle.current.status, DownloadTransportStatus.paused);
+    expect(handle.current.activeConnections, 0);
+
+    expect(await handle.resume(), isTrue);
+    expect(handle.current.status, DownloadTransportStatus.running);
+
+    expect(await handle.cancel(), isTrue);
+    expect(handle.current.status, DownloadTransportStatus.canceled);
+    expect(transport.deleteQueries, <String>['force=true']);
+    expect(await gateway.attach(handle.taskId), isNull);
+  });
+
+  test('403 failure maps to sourceExpired and replaceSource patches then resumes in place', () async {
+    final handle = await gateway.start(
+      DownloadTaskSpecV2(
+        taskId: 'aw_v2_dl_00000000000000000000000000000004_g1',
+        url: 'https://cdn.example/expired.mp4',
+        destinationPath: p.join(tempDir.path, 'ep4.mp4'),
+        headers: const <String, String>{'Cookie': 'old=1'},
+        allowPause: true,
+        retries: 1,
+        parallelChunks: 4,
+        expectedBytes: 4096,
+      ),
+    );
+
+    final task = transport.tasks['gp_1']!;
+    task
+      ..status = GopeedTaskStatus.error
+      ..downloaded = 1024
+      ..errorCode = 'http_403'
+      ..errorDetail = 'http request fail, code:403';
+    transport.emit(
+      const GopeedTaskEvent(
+        type: GopeedTaskEventType.error,
+        taskId: 'gp_1',
+        error: 'http request fail, code:403',
+      ),
+    );
+    await (handle as CompletingDownloadTransportHandleV2).completion;
+
+    expect(handle.current.status, DownloadTransportStatus.failed);
+    expect(handle.current.failureCategory, DownloadFailureCategory.sourceExpired);
+
+    final renewable = handle as SourceRenewingDownloadTransportHandleV2;
+    final renewed = await renewable.replaceSource(
+      url: 'https://cdn.example/fresh.mp4',
+      headers: const <String, String>{'Cookie': 'new=2'},
+      expectedBytes: 4096,
+    );
+    expect(renewed, isTrue);
+    expect(transport.patchPayloads.single['req']['url'], 'https://cdn.example/fresh.mp4');
+    expect(
+      transport.patchPayloads.single['req']['extra']['header'],
+      <String, String>{'Cookie': 'new=2'},
+    );
+    // Transitions to paused so DownloadManagerV2 calls resume() in place.
+    // Simulate Gopeed emitting task.progress right after PATCH while task.status
+    // is still `error`: it must NOT re-emit the stale 403 failure.
+    transport.emit(
+      const GopeedTaskEvent(type: GopeedTaskEventType.progress, taskId: 'gp_1'),
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 60));
+    expect(handle.current.status, DownloadTransportStatus.paused);
+    expect(await handle.resume(), isTrue);
+    expect(handle.current.status, DownloadTransportStatus.running);
+  });
+
+  test('rehydrate recovers tasks mapped via req.labels after restart', () async {
+    transport.tasks['gp_persisted'] = _FakeTaskRecord(
+      id: 'gp_persisted',
+      url: 'https://cdn.example/ep5.mp4',
+      savePath: tempDir.path,
+      fileName: 'ep5.mp4',
+      headers: const <String, String>{},
+      labels: const <String, String>{
+        kGopeedAwTaskIdLabel: 'aw_v2_dl_00000000000000000000000000000005_g1',
+      },
+      connections: 3,
+      total: 1000,
+      downloaded: 250,
+      status: GopeedTaskStatus.pause,
+    );
+
+    final recovered = await gateway.rehydrate();
+    expect(recovered, hasLength(1));
+    expect(
+      recovered.single.taskId,
+      'aw_v2_dl_00000000000000000000000000000005_g1',
+    );
+    expect(recovered.single.current.status, DownloadTransportStatus.paused);
+    expect(recovered.single.current.transferredBytes, 250);
+    expect(recovered.single.current.configuredConnections, 3);
+    expect(
+      await gateway.attach('aw_v2_dl_00000000000000000000000000000005_g1'),
+      same(recovered.single),
+    );
+  });
+
+  test('startMangaChapter creates single-connection page tasks with headers and attaches ownership', () async {
+    final chapterDir = p.join(tempDir.path, 'manga', 'ch1');
+    final chapterHandle = await gateway.startMangaChapter(
+      MangaChapterTransportSpecV2(
+        taskId: 'aw_v2_manga_00000000000000000000000000000001_g1',
+        mangaId: 'm1',
+        chapterId: 'ch1',
+        destinationDirectory: chapterDir,
+        pages: const <MangaPage>[
+          MangaPage(
+            index: 0,
+            imageUrl: 'https://img.example/01.jpg',
+            headers: <String, String>{'Referer': 'https://manga.example/'},
+          ),
+        ],
+        retries: 1,
+        maxConcurrentPages: 2,
+      ),
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+
+    expect(transport.createPayloads, hasLength(1));
+    final pagePayload = transport.createPayloads.single;
+    expect(pagePayload['opts']['extra']['connections'], 1);
+    expect(
+      pagePayload['req']['extra']['header']['Referer'],
+      'https://manga.example/',
+    );
+    expect(
+      pagePayload['req']['labels'][kGopeedAwTaskIdLabel],
+      'aw_v2_manga_00000000000000000000000000000001_g1_p0001',
+    );
+    await (chapterHandle as MangaChapterTransportHandleV2).dispose();
+
+    // Fresh gateway attaches existing manga child tasks.
+    final gateway2 = GopeedDownloadGateway(
+      client: client,
+      storageDirProvider: () async => p.join(tempDir.path, 'store'),
+      autoStartEngine: false,
+      capabilities: const PlatformCapabilities.forEnvironment(
+        isWeb: false,
+        operatingSystem: 'linux',
+      ),
+    );
+    addTearDown(gateway2.dispose);
+    final recovered = await gateway2.attachMangaChapterOwnershipV2(
+      'aw_v2_manga_00000000000000000000000000000001_g1',
+      configuredConnections: 2,
+    );
+    expect(recovered, isNotNull);
+    expect(recovered!.recoveryOnly, isTrue);
+    expect(recovered.current.totalPages, 1);
+  });
+
+  test('Tizen and Web never throw on any gateway method', () async {
+    for (final caps in const <PlatformCapabilities>[
+      PlatformCapabilities.forEnvironment(isWeb: false, operatingSystem: 'tizen'),
+      PlatformCapabilities.forEnvironment(isWeb: true, operatingSystem: ''),
+    ]) {
+      final noop = GopeedDownloadGateway(client: client, capabilities: caps);
+      await noop.initialize();
+      expect(await noop.rehydrate(), isEmpty);
+      expect(await noop.attach('aw_x'), isNull);
+      await noop.removeTracking('aw_x');
+      final handle = await noop.start(
+        DownloadTaskSpecV2(
+          taskId: 'aw_v2_dl_00000000000000000000000000000009_g1',
+          url: 'https://cdn.example/x.mp4',
+          destinationPath: p.join(tempDir.path, 'x.mp4'),
+          headers: const <String, String>{},
+          allowPause: true,
+          retries: 0,
+          parallelChunks: 1,
+        ),
+      );
+      expect(handle.current.status, DownloadTransportStatus.failed);
+      expect(await handle.pause(), isFalse);
+      expect(await handle.resume(), isFalse);
+      expect(await handle.cancel(), isTrue);
+      await noop.dispose();
+    }
+    expect(transport.started, isFalse);
+  });
+}
