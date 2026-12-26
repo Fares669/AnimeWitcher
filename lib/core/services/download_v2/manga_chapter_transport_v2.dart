@@ -9,6 +9,7 @@ import 'package:path_provider/path_provider.dart';
 import '../../domain/entity/manga.dart';
 import '../../utils/manga_image_request_headers.dart';
 import '../download_parallel.dart';
+import 'download_session_summary_v2.dart';
 import 'download_transport_v2.dart';
 import 'download_v2_models.dart';
 import 'manga_chapter_manifest_v2.dart';
@@ -249,6 +250,7 @@ final class _MangaChapterTransportHandle implements MangaChapterTransportHandleV
       List<Int64List?>.filled((_pageByteCount + 63) >> 6, null);
   late final _sparsePageBytes = <int, int>{};
   int _receivedBytes = 0;
+  final _throughputMeter = DownloadSessionThroughputV2();
 
   MangaChapterManifestV2 _manifest;
   DownloadTransportSnapshot _current;
@@ -284,6 +286,7 @@ final class _MangaChapterTransportHandle implements MangaChapterTransportHandleV
   Stream<DownloadTransportSnapshot> get snapshots => _controller.stream;
 
   Future<void> start() async {
+    _throughputMeter.observe(taskId, _receivedBytes);
     if (_manifest.isComplete) {
       _emit(_current);
       return;
@@ -626,11 +629,13 @@ final class _MangaChapterTransportHandle implements MangaChapterTransportHandleV
       if (bytes <= previous) return;
       block[offset] = bytes;
       _receivedBytes += bytes - previous;
+      _throughputMeter.observe(taskId, _receivedBytes);
     } else {
       final previous = _sparsePageBytes[index] ?? 0;
       if (bytes <= previous) return;
       _sparsePageBytes[index] = bytes;
       _receivedBytes += bytes - previous;
+      _throughputMeter.observe(taskId, _receivedBytes);
     }
   }
 
@@ -640,6 +645,7 @@ final class _MangaChapterTransportHandle implements MangaChapterTransportHandleV
   }) {
     _progressNeedsChildScan = false;
     final pageCount = spec.pages.length;
+    final completedCount = _manifest.completedIndexes.length;
     var activeConnections = _startingIndexes.length;
     Duration? timeRemaining;
 
@@ -651,17 +657,38 @@ final class _MangaChapterTransportHandle implements MangaChapterTransportHandleV
       }
     }
 
+    final isRunning =
+        status == DownloadTransportStatus.running && activeConnections > 0;
+    final measuredBytesPerSec = isRunning ? _throughputMeter.sample() : 0.0;
+    if (!isRunning) {
+      _throughputMeter.clear();
+      _throughputMeter.observe(taskId, _receivedBytes);
+    }
+    final speedMBps = activeConnections == 0
+        ? 0.0
+        : (measuredBytesPerSec > 0 ? measuredBytesPerSec / 1000000.0 : -1.0);
+    var eta = timeRemaining ?? Duration.zero;
+    if (isRunning &&
+        eta <= Duration.zero &&
+        measuredBytesPerSec > 0 &&
+        completedCount > 0 &&
+        pageCount > completedCount &&
+        _receivedBytes > 0) {
+      final avgBytesPerPage = _receivedBytes / completedCount;
+      final remainingBytes = avgBytesPerPage * (pageCount - completedCount);
+      final seconds = (remainingBytes / measuredBytesPerSec).ceil();
+      if (seconds > 0) eta = Duration(seconds: seconds);
+    }
+
     return DownloadTransportSnapshot(
       taskId: taskId,
       status: status,
       progress: progress ?? 0,
-      completedPages: _manifest.completedIndexes.length,
+      completedPages: completedCount,
       totalPages: pageCount,
       transferredBytes: _receivedBytes,
-      // The strip samples total received bytes once per second. Per-image
-      // Transfer.networkSpeed is noisy and often zero for short page tasks.
-      networkSpeedMBps: activeConnections == 0 ? 0 : -1,
-      timeRemaining: timeRemaining ?? Duration.zero,
+      networkSpeedMBps: speedMBps,
+      timeRemaining: eta,
       configuredConnections: _pageConnectionLimit,
       activeConnections: activeConnections,
     );

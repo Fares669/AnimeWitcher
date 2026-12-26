@@ -1160,6 +1160,8 @@ final class _RecoveredGopeedMangaChapterHandle
     var paused = 0;
     var failed = 0;
     var canceled = 0;
+    var speedMBpsSum = 0.0;
+    var maxEta = Duration.zero;
     String? failureMessage;
     DownloadFailureCategory? failureCategory;
 
@@ -1172,6 +1174,13 @@ final class _RecoveredGopeedMangaChapterHandle
             DownloadTransportStatus.queued ||
             DownloadTransportStatus.held:
           active++;
+          if (snap.status == DownloadTransportStatus.running &&
+              snap.networkSpeedMBps > 0) {
+            speedMBpsSum += snap.networkSpeedMBps;
+          }
+          if (snap.timeRemaining > maxEta) {
+            maxEta = snap.timeRemaining;
+          }
         case DownloadTransportStatus.paused:
           paused++;
         case DownloadTransportStatus.failed:
@@ -1203,6 +1212,8 @@ final class _RecoveredGopeedMangaChapterHandle
       progress: children.isEmpty ? 0 : completed / children.length,
       completedPages: completed,
       totalPages: children.length,
+      networkSpeedMBps: active == 0 ? 0 : (speedMBpsSum > 0 ? speedMBpsSum : -1),
+      timeRemaining: active == 0 ? Duration.zero : maxEta,
       configuredConnections: configuredConnections,
       activeConnections: active,
       failureCategory: failureCategory,

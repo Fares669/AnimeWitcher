@@ -231,7 +231,7 @@ void main() {
       expect(_switch(t, _decode).value, isFalse);
     },
   );
-  testWidgets('Pending skip master is not mistaken for a disabled feature', (
+  testWidgets('Pending skip master updates immediately without saving banner', (
     t,
   ) async {
     final (prefs, _) = await _open(t);
@@ -239,11 +239,10 @@ void main() {
     await _tap(t, _segments);
     await captureArabicSurface(t, _frame, 'settings-master-pending');
     final pending = find.text(_saving).evaluate().length;
-    final enabled = _switch(t, _segments).onChanged != null;
-    final visible = _row(_opening).evaluate().isNotEmpty;
+    final shownValue = _switch(t, _segments).value;
     prefs.release(_segmentsKey);
     await t.pumpAndSettle();
-    expect((pending, enabled, visible), (1, false, true));
+    expect((pending, shownValue), (0, false));
     expect(_row(_opening), findsNothing);
     expect(_row(_ending), findsNothing);
   });

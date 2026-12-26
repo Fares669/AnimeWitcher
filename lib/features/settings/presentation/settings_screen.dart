@@ -1440,12 +1440,12 @@ class _Anime4kQuickSettingsState extends ConsumerState<_Anime4kQuickSettings> {
           : () {
               if (_ready) showAnime4kDialog(context);
             },
-      below: !settings.anime4kEnabled && !_saving && !_failed
+      below: !settings.anime4kEnabled && !_failed
           ? null
           : Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                if (_saving || _failed) SettingsSaveFeedback(failed: _failed),
+                if (_failed) const SettingsSaveFeedback(failed: true),
                 if (settings.anime4kEnabled)
                   SettingsChoices<Anime4kMode>(
                     values: [

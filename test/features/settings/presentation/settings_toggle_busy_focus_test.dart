@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:ui' show SemanticsAction;
 
 import 'package:animewitcher/features/settings/presentation/widgets/settings_widgets.dart';
 import 'package:flutter/foundation.dart';
@@ -109,21 +108,19 @@ void main() {
       await tester.sendKeyEvent(LogicalKeyboardKey.enter);
       await tester.pumpAndSettle();
       expect(controls.firstChanges, [true]);
-      expect(find.text('جارٍ الحفظ…'), findsOneWidget);
+      expect(find.text('جارٍ الحفظ…'), findsNothing);
+      expect(
+        tester.widget<Switch>(_switch(_first)).value,
+        isTrue,
+        reason: 'The toggle should reflect the new value immediately.',
+      );
       expect(
         _focusedIn(tester, _first),
         isTrue,
         reason: 'A pending choice must not reset the Tab position.',
       );
-      expect(tester.widget<Switch>(_switch(_first)).onChanged, isNull);
-      expect(
-        tester
-            .getSemantics(_switch(_first))
-            .getSemanticsData()
-            .hasAction(SemanticsAction.tap),
-        isFalse,
-        reason: 'Keeping keyboard focus must not announce an actionable busy switch.',
-      );
+      expect(tester.widget<Switch>(_switch(_first)).onChanged, isNotNull);
+      // Duplicate activations while saving are still ignored silently.
       await tester.sendKeyEvent(LogicalKeyboardKey.enter);
       await tester.tapAt(tester.getCenter(_switch(_first)));
       await tester.pumpAndSettle();
