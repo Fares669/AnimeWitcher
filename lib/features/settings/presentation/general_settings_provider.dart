@@ -6,7 +6,7 @@ import '../../../core/navigation/taskbar_destination.dart';
 import '../../../core/platform/platform_capabilities.dart';
 import '../../../core/services/download_concurrency.dart';
 import '../../../core/services/download_parallel.dart';
-import '../../../core/services/gopeed/gopeed_continued_processing.dart';
+import '../../../core/services/download_v2/download_v2_provider.dart';
 import '../../../core/storage/settings_repository.dart';
 
 part 'general_settings_provider.g.dart';
@@ -302,7 +302,7 @@ class GeneralSettingsNotifier extends _$GeneralSettingsNotifier {
         .read(settingsRepositoryProvider)
         .setIosContinuedProcessingEnabled(enabled);
     if (PlatformCapabilities.current.supportsBackgroundDownloads) {
-      await GopeedContinuedProcessing().setEnabled(enabled);
+      await ref.read(gopeedContinuedProcessingProvider).setEnabled(enabled);
     }
     state = state.copyWith(iosContinuedProcessingEnabled: enabled);
   }
