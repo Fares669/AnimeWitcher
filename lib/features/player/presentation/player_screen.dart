@@ -497,7 +497,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     // Desktop platforms (Windows, macOS, Linux) do not have mobile OS background
     // restrictions or socket freezes when minimized/unfocused; users expect playback
     // to continue in the background on desktop.
-    if (!Platform.isAndroid && !Platform.isIOS) {
+    if (!Platform.isAndroid &&
+        !Platform.isIOS &&
+        !PlatformCapabilities.current.isTizen) {
       return;
     }
 
@@ -545,7 +547,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
           ? _videoViewController.playbackState.value ==
                 vv.VideoControllerPlaybackState.playing
           : _player!.state.playing;
-      if (isCurrentlyPlaying) {
+      if (isCurrentlyPlaying && !PlatformCapabilities.current.isTizen) {
         WakelockPlus.enable();
       }
 
@@ -553,7 +555,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       // user's explicit pause-before-background intent.
       if (_wasPlayingBeforeBackground) {
         _wasPlayingBeforeBackground = false;
-        WakelockPlus.enable();
+        if (!PlatformCapabilities.current.isTizen) {
+          WakelockPlus.enable();
+        }
         _playerController.play();
       }
     }
@@ -745,7 +749,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     final rootHasFocus = FocusManager.instance.primaryFocus == node;
     final remoteAction = classifyTvRemoteKey(
       event.logicalKey,
-      keyLabel: event.character ?? event.logicalKey.keyLabel,
+      keyLabel: event.character?.isNotEmpty == true
+          ? event.character
+          : event.logicalKey.keyLabel,
     );
 
     // Escape (desktop/keyboard) â dismiss via the single guarded handler.

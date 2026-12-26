@@ -188,9 +188,16 @@ class TizenAvPlayVideoController extends vv.VideoController {
       _textureId = createdId;
       textureId.value = createdId;
 
+      final isHttpSource = _isHttpSource(source, dataSource);
       final playerId = createdId;
       _eventSub = _platform.videoEventsFor(playerId).listen(
-        (event) => _handleVideoEvent(generation, playerId, source, event),
+        (event) => _handleVideoEvent(
+          generation,
+          playerId,
+          source,
+          event,
+          isHttpSource: isHttpSource,
+        ),
         onError: (Object err) {
           if (!_isActiveGeneration(generation, playerId)) return;
           _reportFatalError(err.toString());
@@ -267,22 +274,38 @@ class TizenAvPlayVideoController extends vv.VideoController {
     return null;
   }
 
+  bool _isHttpSource(String source, DataSource dataSource) {
+    final sourceScheme = Uri.tryParse(source)?.scheme.toLowerCase();
+    final dataUriScheme = Uri.tryParse(
+      dataSource.uri ?? '',
+    )?.scheme.toLowerCase();
+    return sourceScheme == 'http' ||
+        sourceScheme == 'https' ||
+        dataUriScheme == 'http' ||
+        dataUriScheme == 'https';
+  }
+
   void _handleVideoEvent(
     int generation,
     int playerId,
     String source,
-    VideoEvent event,
-  ) {
+    VideoEvent event, {
+    required bool isHttpSource,
+  }) {
     if (!_isActiveGeneration(generation, playerId)) return;
 
     switch (event.eventType) {
       case VideoEventType.initialized:
         _initialized = true;
         loading.value = false;
-        final durationMs = event.duration?.inMilliseconds ?? 0;
-        final isLive = durationMs <= 0;
+        // video_player_tizen 2.7.0 rewrites duration 0 -> 1 ms and treats
+        // HTTP/HTTPS sources with duration == 1 ms as live streams.
+        final rawDurationMs = event.duration?.inMilliseconds ?? 0;
+        final isLive =
+            rawDurationMs <= 0 || (rawDurationMs == 1 && isHttpSource);
+        final durationMs = isLive || rawDurationMs < 0 ? 0 : rawDurationMs;
         mediaInfo.value = vv.VideoControllerMediaInfo(
-          durationMs < 0 ? 0 : durationMs,
+          durationMs,
           const <String, vv.VideoControllerAudioInfo>{},
           const <String, vv.VideoControllerSubtitleInfo>{},
           source,
@@ -557,8 +580,8 @@ class TizenAvPlayVideoController extends vv.VideoController {
     _autoPlay = true;
     autoPlay.value = true;
     final id = _textureId;
+    if (id == null || !_initialized) return true;
     final generation = _openGeneration;
-    if (id == null) return true;
     playbackState.value = vv.VideoControllerPlaybackState.playing;
     _startPositionPolling(generation, id);
     unawaited(
@@ -580,7 +603,12 @@ class TizenAvPlayVideoController extends vv.VideoController {
     autoPlay.value = false;
     _stopPositionPolling();
     final id = _textureId;
-    if (id == null) return true;
+    if (id == null || !_initialized) {
+      if (id != null) {
+        playbackState.value = vv.VideoControllerPlaybackState.paused;
+      }
+      return true;
+    }
     playbackState.value = vv.VideoControllerPlaybackState.paused;
     unawaited(_safeCall(() => _platform.pause(id)));
     return true;
