@@ -114,7 +114,7 @@ class PlayerProgressBar extends ConsumerStatefulWidget {
     );
   }
 
-  final Player player;
+  final Player? player;
   final vv.VideoController? videoViewController;
   final VoidCallback? onSeekStart;
   final VoidCallback? onSeekEnd;
@@ -605,7 +605,7 @@ class _ProgressClock extends StatefulWidget {
     required this.builder,
   });
 
-  final Player player;
+  final Player? player;
   final vv.VideoController? videoViewController;
   final Widget Function(
     BuildContext context,
@@ -678,11 +678,17 @@ class _ProgressClockState extends State<_ProgressClock> {
       return;
     }
 
-    final state = widget.player.state;
+    final player = widget.player;
+    if (player == null) {
+      _duration = Duration.zero;
+      _position.value = Duration.zero;
+      return;
+    }
+    final state = player.state;
     _duration = state.duration;
     _position.value = state.position;
     final buffer = _mediaKitBuffer..value = state.buffer;
-    final stream = widget.player.stream;
+    final stream = player.stream;
     _listen(stream.position, (value) => _position.value = value);
     _listen(stream.duration, _setDuration);
     _listen(stream.buffer, (value) => buffer.value = value);
@@ -748,7 +754,7 @@ class _ProgressClockState extends State<_ProgressClock> {
 }
 
 class PlayerPlayPauseButton extends StatelessWidget {
-  final Player player;
+  final Player? player;
   final vv.VideoController? videoViewController;
   final bool isLoading;
   final bool isTv;
@@ -819,12 +825,21 @@ class PlayerPlayPauseButton extends StatelessWidget {
           );
         }
 
+        final activePlayer = player;
+        if (activePlayer == null) {
+          return _buildButton(
+            context,
+            isPlaying: false,
+            isSpinning: isBuffering,
+          );
+        }
+
         return StreamBuilder<bool>(
           // StreamBuilder otherwise preserves the previous player's latest
           // sample until the replacement publishes a play/pause change.
-          key: ObjectKey(player),
-          stream: player.stream.playing,
-          initialData: player.state.playing,
+          key: ObjectKey(activePlayer),
+          stream: activePlayer.stream.playing,
+          initialData: activePlayer.state.playing,
           builder: (context, snapshot) {
             return _buildButton(
               context,
@@ -844,7 +859,7 @@ class PlayerPlayPauseButton extends StatelessWidget {
   }) {
     return CustomButton(
       focusNode: focusNode,
-      onPressed: onPressed ?? () => player.playOrPause(),
+      onPressed: onPressed ?? (player == null ? null : () => player!.playOrPause()),
       showFocusHighlight: isTv,
       shape: const CircleBorder(),
       child: Semantics(

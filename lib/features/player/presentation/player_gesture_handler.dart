@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 import 'package:screen_brightness/screen_brightness.dart';
 
+import '../../../core/platform/platform_capabilities.dart';
 import '../../settings/presentation/player_settings_provider.dart';
 import 'playback_chrome_deadline.dart';
 import 'player_display_text.dart';
@@ -231,6 +232,7 @@ class PlayerGestureHandler extends _$PlayerGestureHandler {
         _pendingLevel = null;
         try {
           if (type == PlayerGesture.brightness) {
+            if (!PlatformCapabilities.current.supportsDeviceBrightness) continue;
             await ScreenBrightness().setSystemScreenBrightness(target);
           } else {
             // Some devices do not echo a volume write. Prefer any real
@@ -269,7 +271,9 @@ class PlayerGestureHandler extends _$PlayerGestureHandler {
                   english: 'Could not change device volume',
                   arabic: 'تعذّر تغيير صوت الجهاز',
                 );
-          if (type == PlayerGesture.brightness && error is PlatformException) {
+          if (type == PlayerGesture.brightness &&
+              PlatformCapabilities.current.supportsDeviceBrightness &&
+              error is PlatformException) {
             try {
               if (!await ScreenBrightness().canChangeSystemBrightness) {
                 message = playerDisplayText(
@@ -369,12 +373,16 @@ class PlayerGestureHandler extends _$PlayerGestureHandler {
     double startVal;
     try {
       if (type == PlayerGesture.brightness) {
+        if (!PlatformCapabilities.current.supportsDeviceBrightness) return;
         // Clear a reader/older-player override before following device brightness.
         await ScreenBrightness().resetApplicationScreenBrightness();
         if (session != _deviceSession || drag != _dragSerial) return;
         startVal = await ScreenBrightness().system;
       } else {
-        if (getVolumeLevel == null) return;
+        if (!PlatformCapabilities.current.supportsDeviceVolume ||
+            getVolumeLevel == null) {
+          return;
+        }
         startVal = await getVolumeLevel!();
       }
     } catch (_) {

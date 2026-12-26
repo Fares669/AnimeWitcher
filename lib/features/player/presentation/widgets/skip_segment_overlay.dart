@@ -22,7 +22,7 @@ import 'player_key_activation.dart';
 ///
 /// Position tracking is self-contained for both playback backends.
 class SkipSegmentOverlay extends ConsumerStatefulWidget {
-  final Player player;
+  final Player? player;
   final vv.VideoController? videoViewController;
   final List<SkipSegment> skipSegments;
   final bool isTv;
@@ -138,7 +138,12 @@ class _SkipSegmentOverlayState extends ConsumerState<SkipSegmentOverlay> {
       _nativeClock = videoView;
       videoView.position.addListener(_onVvPositionChanged);
     } else {
-      _mkPositionSub = widget.player.stream.position.listen((position) {
+      final player = widget.player;
+      if (player == null) {
+        _announceSegment(null);
+        return;
+      }
+      _mkPositionSub = player.stream.position.listen((position) {
         if (!_listenerUpdateQueued) {
           _onClockTick(position.inMilliseconds / 1000.0);
         }
@@ -187,8 +192,9 @@ class _SkipSegmentOverlayState extends ConsumerState<SkipSegmentOverlay> {
   double? get _currentPositionSec {
     final native = _nativeClock;
     if (native != null) return native.position.value / 1000.0;
-    if (_mkPositionSub == null) return null;
-    return widget.player.state.position.inMilliseconds / 1000.0;
+    final player = widget.player;
+    if (_mkPositionSub == null || player == null) return null;
+    return player.state.position.inMilliseconds / 1000.0;
   }
 
   void _checkCurrentPosition() {

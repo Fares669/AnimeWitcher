@@ -16,6 +16,7 @@ import 'package:video_view/video_view.dart'
 
 import '../../../core/account/account_providers.dart';
 import '../../../core/logger/app_logger.dart';
+import '../../../core/platform/platform_capabilities.dart';
 
 import '../../../core/providers/anime_data_source_settings_provider.dart';
 
@@ -469,7 +470,7 @@ class PlayerController extends Notifier<PlayerState> {
     debugPrint(_logRedactor.redact(message ?? ''));
   }
 
-  late Player _player;
+  Player? _player;
   VideoController? _videoViewController;
   late MultimediaItem _item;
   late String _videoUrl;
@@ -490,7 +491,8 @@ class PlayerController extends Notifier<PlayerState> {
   _PendingContinueCheckpoint? _pendingContinueCheckpoint;
   int _catalogGeneration = 0;
 
-  Player get player => _player;
+  Player get player => _player!;
+  Player? get playerOrNull => _player;
   VideoController? get videoViewController => _videoViewController;
   bool get isDisposed => _isDisposed;
   bool get hasInitializedPlayer => _isInitialized;
@@ -549,8 +551,17 @@ class PlayerController extends Notifier<PlayerState> {
     StreamResult stream, {
     required bool isLive,
   }) {
+    if (_videoViewController == null) {
+      return false;
+    }
+
+    // Tizen uses video_player_tizen (AVPlay) for both live and VOD streams.
+    if (PlatformCapabilities.current.supportsTizenVideoPlayer) {
+      return true;
+    }
+
     // Preserve the current product behavior: video_view is the native live path.
-    if (_videoViewController == null || Platform.isLinux || !isLive) {
+    if (Platform.isLinux || !isLive) {
       return false;
     }
 
@@ -1055,7 +1066,7 @@ class PlayerController extends Notifier<PlayerState> {
   }
 
   Future<void> init({
-    required Player player,
+    required Player? player,
     required MultimediaItem item,
     required String videoUrl,
     String? progressUrl,
@@ -1202,7 +1213,7 @@ class PlayerController extends Notifier<PlayerState> {
     return _loadStreamAtIndex(0, sourceSessionId: session);
   }
 
-  Future<void> _applyStartupSettings(int openSessionId, Player player) async {
+  Future<void> _applyStartupSettings(int openSessionId, Player? player) async {
     if (!_isCurrentSourceSession(openSessionId) ||
         _automaticPreparationSession == openSessionId ||
         state.errorMessage != null ||
@@ -1862,9 +1873,9 @@ class PlayerController extends Notifier<PlayerState> {
       // A pending open can still expose the previous file's chapter list.
       // After open returns, media_kit has unloaded that file, even if the new
       // file hasn't reported a duration.
-      if (_skipMediaKitReady) {
+      if (_skipMediaKitReady && _player != null) {
         chapterSegments = await ChapterSkipSource.read(
-          _player,
+          _player!,
           durationSec: durationSec?.toDouble(),
           chapterBoundaries: chapterBoundaries,
         );
@@ -2209,6 +2220,10 @@ class PlayerController extends Notifier<PlayerState> {
   void _setupRateListener() {
     _rateSub?.cancel();
     final player = _player;
+    if (player == null) {
+      _rateSub = null;
+      return;
+    }
     _rateSub = player.stream.rate.listen(
       (rate) {
         if (_isDisposed ||
@@ -2240,6 +2255,10 @@ class PlayerController extends Notifier<PlayerState> {
   void _setupDurationListener() {
     _durationSub?.cancel();
     final player = _player;
+    if (player == null) {
+      _durationSub = null;
+      return;
+    }
     _durationSub = player.stream.duration.listen((duration) {
       if (!_acceptMediaEvents(player)) return;
       _onMediaKitSkipDuration(duration);
@@ -2262,6 +2281,10 @@ class PlayerController extends Notifier<PlayerState> {
   void _setupBufferingMonitor() {
     _bufferingSub?.cancel();
     final player = _player;
+    if (player == null) {
+      _bufferingSub = null;
+      return;
+    }
     _bufferingSub = player.stream.buffering.listen((buffering) {
       if (_acceptMediaEvents(player)) _rendererBuffering(buffering);
     });
@@ -2322,11 +2345,11 @@ class PlayerController extends Notifier<PlayerState> {
   /// Current playback position regardless of which backend is in use.
   Duration get _currentPosition => _videoViewOwnsEvents
       ? Duration(milliseconds: _videoViewController?.position.value ?? 0)
-      : _player.state.position;
+      : (_player?.state.position ?? Duration.zero);
 
   bool get _backendIsBuffering => _videoViewOwnsEvents
       ? (_videoViewController?.loading.value ?? false)
-      : _player.state.buffering;
+      : (_player?.state.buffering ?? false);
 
   /// Called whenever the backend flips its buffering flag.
   void _onBufferingChanged(bool isBuffering) {
@@ -2445,12 +2468,13 @@ class PlayerController extends Notifier<PlayerState> {
       state = state.copyWith(isAdaptiveBufferingActive: true);
 
       // Re-apply properties with aggressive buffering
-      if (_player.platform is NativePlayer) {
+      final player = _player;
+      if (player != null && player.platform is NativePlayer) {
         final settings = ref.read(playerSettingsProvider).asData?.value;
         final readahead = (settings?.readaheadSeconds ?? 180) * 2;
-        final native = _player.platform as NativePlayer;
+        final native = player.platform as NativePlayer;
         // Double the readahead and cache for VOD if stalled
-        if (_player.state.duration > Duration.zero) {
+        if (player.state.duration > Duration.zero) {
           native.setProperty('demuxer-readahead-secs', '$readahead');
           native.setProperty('cache-secs', '$readahead');
         }
@@ -2463,7 +2487,13 @@ class PlayerController extends Notifier<PlayerState> {
     // error fires (mpv resets state.track.audio to "no" before the error
     // event propagates, making state.track.audio unreliable at error time).
     _trackSub?.cancel();
+    _errorSub?.cancel();
     final player = _player;
+    if (player == null) {
+      _trackSub = null;
+      _errorSub = null;
+      return;
+    }
     _trackSub = player.stream.track.listen((track) {
       if (!_acceptMediaEvents(player)) return;
       final id = track.audio.id;
@@ -2473,7 +2503,6 @@ class PlayerController extends Notifier<PlayerState> {
       _autoSubtitleOnTrack?.call();
     });
 
-    _errorSub?.cancel();
     _errorSub = player.stream.error.listen((error) {
       if (!_acceptMediaEvents(player)) return;
       if (_isReconnectingCurrentStream || _isRecoveringFromStall) return;
@@ -2492,7 +2521,7 @@ class PlayerController extends Notifier<PlayerState> {
       if (isVideoDecodeError &&
           !state.isLive &&
           _hasConfirmedPlaybackFrame &&
-          _player.state.position > Duration.zero) {
+          player.state.position > Duration.zero) {
         if (kDebugMode) {
           _debugPrint(
             '[Player] Ignoring transient video decode error during confirmed playback.',
@@ -2529,7 +2558,7 @@ class PlayerController extends Notifier<PlayerState> {
         var markFirstAsFailed = lastFailed == null;
         AudioTrack? nextTrack;
         AudioTrack? noTrack;
-        for (final track in _player.state.tracks.audio) {
+        for (final track in player.state.tracks.audio) {
           final id = track.id;
           if (id == 'no') {
             noTrack ??= track;
@@ -2551,7 +2580,7 @@ class PlayerController extends Notifier<PlayerState> {
             );
           }
           _lastKnownAudioTrackId = nextTrack.id;
-          _player.setAudioTrack(nextTrack).catchError((_) {});
+          player.setAudioTrack(nextTrack).catchError((_) {});
           return;
         }
         // All audio tracks exhausted. Disable audio rather than restarting
@@ -2563,7 +2592,7 @@ class PlayerController extends Notifier<PlayerState> {
           );
         }
         if (noTrack != null) {
-          _player.setAudioTrack(noTrack).catchError((_) {});
+          player.setAudioTrack(noTrack).catchError((_) {});
         }
         return;
       }
@@ -2690,24 +2719,43 @@ class PlayerController extends Notifier<PlayerState> {
 
   void _setupConnectivityListener() {
     _connectivitySub?.cancel();
-    _connectivitySub = Connectivity().onConnectivityChanged.listen((results) {
-      final isConnected = results.any((r) => r != ConnectivityResult.none);
-      final wasOffline = _wasNetworkOffline;
-      final restored = wasOffline && isConnected;
-      _wasNetworkOffline = !isConnected;
-      if (wasOffline != _wasNetworkOffline) {
-        _refreshAutomaticStartupSilenceWatch();
+    // connectivity_plus_tizen is omitted because it reports unreliable status.
+    if (PlatformCapabilities.current.isTizen) {
+      _connectivitySub = null;
+      return;
+    }
+    try {
+      _connectivitySub = Connectivity().onConnectivityChanged.listen(
+        (results) {
+          final isConnected = results.any((r) => r != ConnectivityResult.none);
+          final wasOffline = _wasNetworkOffline;
+          final restored = wasOffline && isConnected;
+          _wasNetworkOffline = !isConnected;
+          if (wasOffline != _wasNetworkOffline) {
+            _refreshAutomaticStartupSilenceWatch();
+          }
+          // A Wi-Fi/mobile notification is not evidence of a broken media request.
+          // Only accelerate an existing retry after an actual offline transition.
+          if (restored &&
+              _hasConfirmedPlaybackFrame &&
+              (_midPlaybackRetryTimer != null || _waitingForNetworkRecovery) &&
+              _pausedAt == null &&
+              (!_isAppBackgrounded || _isInPip)) {
+            _requestMidPlaybackReconnect(preferImmediate: true);
+          }
+        },
+        onError: (Object error) {
+          if (kDebugMode) {
+            _debugPrint('[Player] Connectivity listener unavailable: $error');
+          }
+        },
+      );
+    } catch (error) {
+      if (kDebugMode) {
+        _debugPrint('[Player] Connectivity listener unavailable: $error');
       }
-      // A Wi-Fi/mobile notification is not evidence of a broken media request.
-      // Only accelerate an existing retry after an actual offline transition.
-      if (restored &&
-          _hasConfirmedPlaybackFrame &&
-          (_midPlaybackRetryTimer != null || _waitingForNetworkRecovery) &&
-          _pausedAt == null &&
-          (!_isAppBackgrounded || _isInPip)) {
-        _requestMidPlaybackReconnect(preferImmediate: true);
-      }
-    });
+      _connectivitySub = null;
+    }
   }
 
   void _requestMidPlaybackReconnect({bool preferImmediate = false}) {
@@ -2788,11 +2836,13 @@ class PlayerController extends Notifier<PlayerState> {
 
     // Check connectivity first
     bool hasConnection = true;
-    try {
-      final results = await Connectivity().checkConnectivity();
-      hasConnection = results.any((r) => r != ConnectivityResult.none);
-    } catch (_) {
-      hasConnection = true;
+    if (!PlatformCapabilities.current.isTizen) {
+      try {
+        final results = await Connectivity().checkConnectivity();
+        hasConnection = results.any((r) => r != ConnectivityResult.none);
+      } catch (_) {
+        hasConnection = true;
+      }
     }
 
     if (!canContinue()) {
@@ -2904,24 +2954,30 @@ class PlayerController extends Notifier<PlayerState> {
   }
 
   void _setupEventDrivenProgressSaving() {
-    final player = _player;
     _playingSub?.cancel();
+    _completedSub?.cancel();
+    _positionSub?.cancel();
+    final player = _player;
+    if (player == null) {
+      _playingSub = null;
+      _completedSub = null;
+      _positionSub = null;
+      return;
+    }
     _playingSub = player.stream.playing.listen((playing) {
       if (!playing && _acceptMediaEvents(player)) _rendererPaused();
     });
 
-    _completedSub?.cancel();
     _completedSub = player.stream.completed.listen((completed) {
       if (completed && _acceptMediaEvents(player)) _rendererFinished();
     });
 
-    _positionSub?.cancel();
     _positionSub = player.stream.position.listen((pos) {
       if (!_acceptMediaEvents(player)) return;
       _maybeConfirmPlaybackStarted(pos.inMilliseconds);
 
       final now = DateTime.now();
-      var playback = _player.state;
+      var playback = player.state;
       // A buffering overlay may outlive actual playback progress. Do not let
       // that stale UI phase retain an obsolete offline recovery checkpoint.
       if ((_midPlaybackRetryCount > 0 ||
@@ -2964,11 +3020,11 @@ class PlayerController extends Notifier<PlayerState> {
               );
             } else {
               _beginStallRecovery();
-              _player.play();
+              player.play();
             }
             // Recovery may reset the engine snapshot synchronously. Read its
             // duration after that transition, as the normal clock path did.
-            playback = _player.state;
+            playback = player.state;
           }
         } else {
           _lastPosition = pos;
@@ -3232,13 +3288,15 @@ class PlayerController extends Notifier<PlayerState> {
     // Opening the renderer only dispatches the media. Give the same automatic
     // candidate time to produce playback or grow its demuxer buffer. Sampling
     // only at the deadline avoids a new per-frame/buffering subscription.
-    final bufferedThrough = _player.state.buffer;
+    final player = _player;
+    if (player == null) return;
+    final bufferedThrough = player.state.buffer;
     startup.silenceDeadline = Timer(
       PlaybackRecoveryPolicy.startupResponseWindow,
       () {
         startup.silenceDeadline = null;
         if (!stillWaiting()) return;
-        if (_player.state.buffer > bufferedThrough) {
+        if (player.state.buffer > bufferedThrough) {
           _refreshAutomaticStartupSilenceWatch();
           return;
         }
@@ -3635,13 +3693,17 @@ class PlayerController extends Notifier<PlayerState> {
     if (useVideoView) {
       // Pause media_kit so it stops consuming bandwidth while video_view plays.
       // (media_kit.open() will replace it if the user switches back.)
-      if (!state.useExoPlayer) {
+      if (!state.useExoPlayer && player != null) {
         if (!await _waitForNativePlayerReady(player, sourceSessionId)) return;
         await player.pause();
         if (!_isCurrentSourceSession(sourceSessionId)) return;
       }
       String finalUrl = playUrl;
       if (finalUrl.contains('play.php') || finalUrl.contains('index.php')) {
+        if (PlatformCapabilities.current.supportsTizenVideoPlayer) {
+          await LocalProxyService.instance.startServer();
+          if (!_isCurrentSourceSession(sourceSessionId)) return;
+        }
         finalUrl = LocalProxyService.instance.getProxyUrl(
           finalUrl,
           headers: headers,
@@ -3676,11 +3738,16 @@ class PlayerController extends Notifier<PlayerState> {
       _videoViewController?.setAutoPlay(shouldPlay());
       final subs = state.externalSubtitles;
       _armSkipDuration(sourceSessionId, videoViewSource: finalUrl);
+      final openHeaders =
+          PlatformCapabilities.current.supportsTizenVideoPlayer &&
+              finalUrl != playUrl
+          ? const <String, String>{}
+          : headers;
 
       if (subs.isNotEmpty && _videoViewSupportsMergedExternalSubtitles) {
         _videoViewController!.openWithSubtitles(
           finalUrl,
-          headers: headers,
+          headers: openHeaders,
           subtitles: buildNativeSubtitleConfigs(subs),
           drmKey: stream.drmKey,
           drmKid: stream.drmKid,
@@ -3688,7 +3755,7 @@ class PlayerController extends Notifier<PlayerState> {
       } else {
         _videoViewController!.open(
           finalUrl,
-          headers: headers,
+          headers: openHeaders,
           drmKey: stream.drmKey,
           drmKid: stream.drmKid,
         );
@@ -3700,6 +3767,10 @@ class PlayerController extends Notifier<PlayerState> {
       upscalingPlaybackOpened();
       _scheduleAutoSubtitleSelection();
       return;
+    }
+
+    if (player == null) {
+      throw StateError('MediaKit backend is unavailable on this platform');
     }
 
     // Close video_view before handing off to media_kit so ExoPlayer/AVPlayer
@@ -3837,19 +3908,22 @@ class PlayerController extends Notifier<PlayerState> {
   /// a mode on takes effect on what is already playing.
   Future<void> applyAnime4kShaders() async {
     if (_isDisposed) return;
-    if (!anime4kAvailableOn(
-      isNativePlatform:
-          Platform.isWindows ||
-          Platform.isMacOS ||
-          Platform.isLinux ||
-          Platform.isAndroid ||
-          Platform.isIOS,
-      usingAdaptiveBackend: state.useExoPlayer,
-    )) {
+    final player = _player;
+    if (player == null ||
+        !PlatformCapabilities.current.supportsAnime4k ||
+        !anime4kAvailableOn(
+          isNativePlatform:
+              Platform.isWindows ||
+              Platform.isMacOS ||
+              Platform.isLinux ||
+              Platform.isAndroid ||
+              Platform.isIOS,
+          usingAdaptiveBackend: state.useExoPlayer,
+        )) {
       _disableAnime4kMetal();
       return;
     }
-    final platform = _player.platform;
+    final platform = player.platform;
     if (platform is! NativePlayer) {
       _disableAnime4kMetal();
       return;
@@ -3857,7 +3931,8 @@ class PlayerController extends Notifier<PlayerState> {
 
     final sourceOwner = _sourceSessionSerial;
     bool ownsRenderer() => !_isDisposed &&
-        _sourceSessionSerial == sourceOwner && identical(_player.platform, platform);
+        _sourceSessionSerial == sourceOwner &&
+        identical(_player?.platform, platform);
     try {
       final settings = ref.read(playerSettingsProvider).asData?.value;
       final anime4kEnabled = settings?.anime4kEnabled ?? false;
@@ -4072,7 +4147,9 @@ class PlayerController extends Notifier<PlayerState> {
       return Future.value();
     }
 
-    final playback = _player.state;
+    final player = _player;
+    if (player == null) return Future.value();
+    final playback = player.state;
     final current = _userSeek;
     final pending = current != null && current.matches(state, _rendererOpen)
         ? current
@@ -4086,7 +4163,7 @@ class PlayerController extends Notifier<PlayerState> {
       return pending.settled.future;
     }
     final request = _userSeek = _UserSeek(target, state, _rendererOpen);
-    unawaited(_dispatchSeeks(request, _player));
+    unawaited(_dispatchSeeks(request, player));
     return request.settled.future;
   }
 
@@ -4152,9 +4229,11 @@ class PlayerController extends Notifier<PlayerState> {
     _pausedAt = null;
     if (state.useExoPlayer && _videoViewController != null) {
       _videoViewController!.play();
-    } else {
+    } else if (player != null) {
       if (!await _waitForNativePlayerReady(player, sourceSessionId)) return;
       await player.play();
+    } else {
+      return;
     }
     if (!_isCurrentSourceSession(sourceSessionId)) return;
     if (wasPaused) _refreshAutomaticStartupSilenceWatch();
@@ -4190,7 +4269,7 @@ class PlayerController extends Notifier<PlayerState> {
     if (state.useExoPlayer && _videoViewController != null) {
       recordExplicitPause();
       _videoViewController!.pause();
-    } else {
+    } else if (player != null) {
       if (!await _waitForNativePlayerReady(player, sourceSessionId)) return;
       if (onlyWhileBackgrounded && !_isAppBackgrounded) return;
       recordExplicitPause();
@@ -4217,7 +4296,7 @@ class PlayerController extends Notifier<PlayerState> {
           VideoControllerPlaybackState.playing;
     }
 
-    return _player.state.playing;
+    return _player?.state.playing ?? false;
   }
 
   Future<void> togglePlayPause() async {
@@ -4228,7 +4307,7 @@ class PlayerController extends Notifier<PlayerState> {
     }
   }
 
-  Future<void> _selectSubtitleTrack(String? id, Player player) async {
+  Future<void> _selectSubtitleTrack(String? id, Player? player) async {
     if (_isDisposed || !identical(_player, player)) return;
     if (state.useExoPlayer && _videoViewController != null) {
       if (id == null) {
@@ -4243,6 +4322,7 @@ class PlayerController extends Notifier<PlayerState> {
       _videoViewController!.setOverrideSubtitle(id);
       return;
     }
+    if (player == null) return;
 
     if (id == null) {
       await player.setSubtitleTrack(SubtitleTrack.no());
@@ -4328,16 +4408,16 @@ class PlayerController extends Notifier<PlayerState> {
   }
 
   Future<void> _autoSelectFirstSubtitleIfNeeded(
-    Player player, {
+    Player? player, {
     required bool Function() isActive,
   }) async {
     if (!isActive()) return;
     try {
       final adaptive = state.useExoPlayer;
-      final mediaKitState = adaptive ? null : player.state;
+      final mediaKitState = adaptive ? null : player?.state;
       final currentId = adaptive
           ? _videoViewController?.overrideSubtitle.value
-          : mediaKitState!.track.subtitle.id;
+          : mediaKitState?.track.subtitle.id;
       final hasSelection =
           currentId != null && currentId != 'no' && currentId != 'auto';
       if (hasSelection) return;
@@ -4347,7 +4427,7 @@ class PlayerController extends Notifier<PlayerState> {
         final subtitle = external.first;
         if (adaptive) {
           await _selectSubtitleTrack('external:${subtitle.url}', player);
-        } else {
+        } else if (player != null) {
           // The first track is already known. Avoid encoding and looking it up
           // again as a synthetic selector ID.
           await _setMediaKitExternalSubtitle(player, subtitle);
@@ -4355,7 +4435,7 @@ class PlayerController extends Notifier<PlayerState> {
         return;
       }
 
-      if (mediaKitState != null) {
+      if (mediaKitState != null && player != null) {
         final embedded = mediaKitState.tracks.subtitle;
         if (embedded.isNotEmpty) {
           final first = embedded.first;
@@ -4633,7 +4713,7 @@ class PlayerController extends Notifier<PlayerState> {
     // Read from whichever engine is currently active.
     final oldPos = state.useExoPlayer
         ? Duration(milliseconds: _videoViewController?.position.value ?? 0)
-        : _player.state.position;
+        : (_player?.state.position ?? Duration.zero);
     final holdPosition = oldPos > Duration.zero && !resetPosition;
 
     _enterRuntimePhase(kind: PlaybackUiPhaseKind.switchingSource);
@@ -4691,8 +4771,8 @@ class PlayerController extends Notifier<PlayerState> {
         _isNextEpisodeOverlayForced = false;
         if (state.useExoPlayer) {
           _videoViewController?.seekTo(0, fast: true);
-        } else {
-          await _player.seek(Duration.zero);
+        } else if (_player != null) {
+          await _player!.seek(Duration.zero);
         }
       }
       // Restore the cursor only once the previous source actually reopened.
@@ -5108,10 +5188,12 @@ class PlayerController extends Notifier<PlayerState> {
       if (_videoViewOwnsEvents && _videoViewController != null) {
         pos = _videoViewController!.position.value;
         dur = _videoViewController!.mediaInfo.value?.duration ?? 0;
-      } else {
-        final playback = _player.state;
+      } else if (_player != null) {
+        final playback = _player!.state;
         pos = playback.position.inMilliseconds;
         dur = playback.duration.inMilliseconds;
+      } else {
+        return;
       }
 
       // Closing a downloaded/local file can clear the engine timeline before
@@ -5555,6 +5637,8 @@ class PlayerController extends Notifier<PlayerState> {
       stream.licenseUrl,
       ...headers.values,
     ]);
+    final player = _player;
+    if (player == null) return;
     // Backend diagnostics may echo credentials outside their original labels.
     if (kDebugMode) {
       _debugPrint(
@@ -5567,7 +5651,7 @@ class PlayerController extends Notifier<PlayerState> {
       _debugPrint('[Player] Headers for stream: $headers');
       // Enable mpv internal log for every stream so HLS variant selection
       // and segment fetch errors appear in logcat regardless of live/VOD.
-      _logSub ??= _player.stream.log.listen((log) {
+      _logSub ??= player.stream.log.listen((log) {
         // Always forward warn/error/fatal; also forward verbose hls/lavf lines
         // that match keywords useful for diagnosing auth / track selection issues.
         if (log.level == 'warn' ||
@@ -5598,8 +5682,8 @@ class PlayerController extends Notifier<PlayerState> {
       });
     }
 
-    if (_player.platform is NativePlayer) {
-      final native = _player.platform as NativePlayer;
+    if (player.platform is NativePlayer) {
+      final native = player.platform as NativePlayer;
 
       final lowerHeaders = headers.map((k, v) => MapEntry(k.toLowerCase(), v));
 
@@ -6044,11 +6128,13 @@ class PlayerController extends Notifier<PlayerState> {
     }
 
     // media_kit path: wait for duration to be known before seeking.
+    final player = _player;
+    if (player == null) return null;
     try {
-      var duration = _player.state.duration;
+      var duration = player.state.duration;
       if (duration == Duration.zero) {
         duration = await waitForKnownPlaybackDuration(
-          _player.stream.duration,
+          player.stream.duration,
           const Duration(seconds: 8),
         );
       }
@@ -6058,7 +6144,7 @@ class PlayerController extends Notifier<PlayerState> {
       if (maxMs <= 0) return null;
 
       final targetMs = position.clamp(0, maxMs);
-      await _player.seek(Duration(milliseconds: targetMs));
+      await player.seek(Duration(milliseconds: targetMs));
       return targetMs;
     } on TimeoutException catch (e) {
       if (kDebugMode) {
@@ -6068,7 +6154,7 @@ class PlayerController extends Notifier<PlayerState> {
       // Best-effort fallback: some streams can seek before duration is reported.
       try {
         if (!_isCurrentSourceSession(sourceSessionId)) return null;
-        await _player.seek(Duration(milliseconds: position));
+        await player.seek(Duration(milliseconds: position));
         return position;
       } catch (seekError) {
         if (kDebugMode) {
@@ -6154,6 +6240,7 @@ class PlayerController extends Notifier<PlayerState> {
     if (!_isCurrentSourceSession(sourceSessionId)) return false;
     if (!state.useExoPlayer) {
       final player = _player;
+      if (player == null) return false;
       return waitForPlaybackSeekToSettle(
         positions: player.stream.position,
         readPosition: () => player.state.position,
@@ -6269,8 +6356,10 @@ class PlayerController extends Notifier<PlayerState> {
           try {
             if (state.useExoPlayer) {
               if (_videoViewController?.setSpeed(requested) != true) continue;
+            } else if (_player != null) {
+              await _player!.setRate(requested);
             } else {
-              await _player.setRate(requested);
+              continue;
             }
           } catch (_) {
             // Unawaited shortcuts can outlive a decoder. Keep the last
@@ -6334,7 +6423,7 @@ class PlayerController extends Notifier<PlayerState> {
   Future<void> setSubtitleDelay(double seconds) async {
     if (!state.supportsSubtitleDelay) return;
 
-    final native = _player.platform;
+    final native = _player?.platform;
     if (native is NativePlayer) {
       await native.setProperty('sub-delay', seconds.toString());
       state = state.copyWith(subtitleDelay: seconds);
@@ -6344,7 +6433,7 @@ class PlayerController extends Notifier<PlayerState> {
   Future<void> applySubtitleSettings() async {
     if (_isDisposed || !state.supportsSubtitleStyling) return;
 
-    final native = _player.platform;
+    final native = _player?.platform;
     if (native is NativePlayer) {
       final settings =
           ref.read(playerSettingsProvider).asData?.value ??
@@ -6397,9 +6486,12 @@ class PlayerController extends Notifier<PlayerState> {
     if (videoView != null && videoView.volume.value != value) {
       videoView.setVolume(value);
     }
-    final mediaKitGain = value * 100;
-    if (_player.state.volume != mediaKitGain) {
-      await _player.setVolume(mediaKitGain);
+    final player = _player;
+    if (player != null) {
+      final mediaKitGain = value * 100;
+      if (player.state.volume != mediaKitGain) {
+        await player.setVolume(mediaKitGain);
+      }
     }
   }
 

@@ -33,7 +33,8 @@ bool dismissPlayerExitRoute(
 /// A presented frame implies an initialized native handle. Silence this
 /// player without taking media_kit's global lock or clearing its texture.
 /// Player.dispose() performs the final stop once the page is offscreen.
-Future<void> pausePlayerForReturn(Player player) async {
+Future<void> pausePlayerForReturn(Player? player) async {
+  if (player == null) return;
   try {
     final native = player.platform;
     if (native is NativePlayer) {
@@ -48,7 +49,8 @@ Future<void> pausePlayerForReturn(Player player) async {
   }
 }
 
-Future<void> stopPlayerBeforeExit(Player player) async {
+Future<void> stopPlayerBeforeExit(Player? player) async {
+  if (player == null) return;
   Future<void> stop() async {
     final native = player.platform;
     if (native is NativePlayer) {
@@ -70,7 +72,8 @@ Future<void> stopPlayerBeforeExit(Player player) async {
   }
 }
 
-Future<void> disposePlayerAfterExit(Player player) async {
+Future<void> disposePlayerAfterExit(Player? player) async {
+  if (player == null) return;
   try {
     final native = player.platform;
     if (native is NativePlayer) {

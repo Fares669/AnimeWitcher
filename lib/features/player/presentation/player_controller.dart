@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:media_kit/media_kit.dart';
 
+import '../../../core/platform/platform_capabilities.dart';
 import '../../settings/presentation/player_settings_provider.dart';
 import '../data/anime4k.dart';
 import '../data/anime4k_mpv_audit.dart';
@@ -161,7 +162,11 @@ class PlayerController extends base.PlayerController with _Anime4kRendering {
 
   @override
   Future<void> applyAnime4kShaders() {
-    if (isDisposed || !hasInitializedPlayer || !_mediaOpen) {
+    if (isDisposed ||
+        !hasInitializedPlayer ||
+        !_mediaOpen ||
+        !PlatformCapabilities.current.supportsAnime4k ||
+        playerOrNull == null) {
       return Future.value();
     }
     final applySerial = ++_anime4kApplySerial;
@@ -177,12 +182,14 @@ class PlayerController extends base.PlayerController with _Anime4kRendering {
       try {
         final settings = await _readAnime4kSettingsReady();
         if (!live()) return;
+        final activePlayer = playerOrNull;
+        if (activePlayer == null) return;
         _watchAdaptiveTransfer(
           settings != null &&
               settings.adaptiveLines != AdaptiveLines.off &&
               !_isApplePlatform &&
               !currentState.useExoPlayer &&
-              player.platform is NativePlayer,
+              activePlayer.platform is NativePlayer,
         );
         if (_isApplePlatform &&
             !currentState.useExoPlayer &&
@@ -190,7 +197,7 @@ class PlayerController extends base.PlayerController with _Anime4kRendering {
             ((settings.anime4kEnabled &&
                     settings.anime4kMode != Anime4kMode.off) ||
                 settings.adaptiveLines != AdaptiveLines.off)) {
-          _observeEnhancementGeometry(player);
+          _observeEnhancementGeometry(activePlayer);
         } else {
           _stopAnime4kObservations();
         }
@@ -217,7 +224,9 @@ class PlayerController extends base.PlayerController with _Anime4kRendering {
           return;
         }
 
-        final platform = player.platform;
+        final activePlayer = playerOrNull;
+        if (activePlayer == null) return;
+        final platform = activePlayer.platform;
         if (settings != null &&
             ((settings.anime4kEnabled &&
                     settings.anime4kMode != Anime4kMode.off) ||
@@ -256,7 +265,7 @@ class PlayerController extends base.PlayerController with _Anime4kRendering {
           // mpv's video-params are the decoder's parameters, not BGRA8
           // inherited from the presentation texture. A P010 SDR source also
           // requires the pre-render GLSL path, not just PQ/HLG sources.
-          final decoded = player.state.videoParams;
+          final decoded = activePlayer.state.videoParams;
           if (colorSignal != Anime4kColorSignal.sdr ||
               !anime4kCanRestoreOnBgra8(
                 pixelFormat: decoded.pixelformat,
@@ -293,10 +302,11 @@ class PlayerController extends base.PlayerController with _Anime4kRendering {
     NativePlayer? platform,
     PlayerSettings? settings,
   }) async {
+    final activePlayer = playerOrNull;
     final nativePlatform =
         platform ??
-        (player.platform is NativePlayer
-            ? player.platform as NativePlayer
+        (activePlayer?.platform is NativePlayer
+            ? activePlayer!.platform as NativePlayer
             : null);
     if (nativePlatform == null) return;
     final generation = _anime4kApplySerial;
