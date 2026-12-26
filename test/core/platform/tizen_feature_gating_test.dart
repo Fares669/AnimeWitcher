@@ -3,14 +3,17 @@ import 'package:animewitcher/core/data/models/github_release.dart';
 import 'package:animewitcher/core/extensions/providers/anime3rb_webview_solver.dart';
 import 'package:animewitcher/core/platform/platform_capabilities.dart';
 import 'package:animewitcher/core/providers/update_provider.dart';
+import 'package:animewitcher/core/services/download_concurrency.dart';
 import 'package:animewitcher/core/services/download_v2/background_downloader_gateway.dart';
 import 'package:animewitcher/core/services/download_v2/download_v2_models.dart';
 import 'package:animewitcher/core/services/download_v2/download_v2_provider.dart';
 import 'package:animewitcher/core/services/external_player_service.dart';
 import 'package:animewitcher/core/services/update_service.dart';
+import 'package:animewitcher/core/storage/settings_repository.dart';
 import 'package:animewitcher/features/manga/reader/manga_reader_image_actions.dart';
 import 'package:animewitcher/features/player/presentation/local_video_launcher.dart';
 import 'package:animewitcher/features/settings/presentation/account_image_input.dart';
+import 'package:animewitcher/features/settings/presentation/general_settings_provider.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -113,6 +116,27 @@ void main() {
       expect(await handle.pause(), isFalse);
       expect(await handle.resume(), isFalse);
       expect(await handle.cancel(), isTrue);
+    });
+
+    test('setDownloadNotificationPrefs skips FileDownloader on Tizen', () async {
+      final repo = _FakeSettingsRepository();
+      final container = ProviderContainer(
+        overrides: [
+          settingsRepositoryProvider.overrideWithValue(repo),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      await container
+          .read(generalSettingsProvider.notifier)
+          .setDownloadNotificationPrefs(DownloadNotificationPrefs.enabled);
+
+      expect(repo.savedNotificationPrefs, isNotNull);
+      expect(repo.savedNotificationPrefs!.noneEnabled, isFalse);
+      expect(
+        container.read(generalSettingsProvider).downloadNotifications.running,
+        isTrue,
+      );
     });
   });
 
@@ -219,4 +243,40 @@ final class _FakePlatformFile extends PlatformFile {
 
   @override
   Stream<Uint8List> readAsByteStream() => Stream<Uint8List>.value(_bytes);
+}
+
+final class _FakeSettingsRepository extends Fake implements SettingsRepository {
+  DownloadNotificationPrefs? savedNotificationPrefs;
+
+  @override
+  List<String> getTaskbarOrder() => const <String>[];
+
+  @override
+  Set<String> getHiddenTaskbarItems() => const <String>{};
+
+  @override
+  T? getPlayerSetting<T>(String key, {T? defaultValue}) => defaultValue;
+
+  @override
+  String getDefaultHomeScreen() => '/home';
+
+  @override
+  bool isAlwaysOnTop() => false;
+
+  @override
+  int getDownloadConcurrency() => 1;
+
+  @override
+  int getDownloadParallelParts() => 1;
+
+  @override
+  DownloadNotificationPrefs getDownloadNotificationPrefs() =>
+      savedNotificationPrefs ?? DownloadNotificationPrefs.disabled;
+
+  @override
+  Future<void> setDownloadNotificationPrefs(
+    DownloadNotificationPrefs prefs,
+  ) async {
+    savedNotificationPrefs = prefs;
+  }
 }
