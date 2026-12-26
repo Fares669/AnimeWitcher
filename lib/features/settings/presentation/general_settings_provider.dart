@@ -6,6 +6,7 @@ import '../../../core/navigation/taskbar_destination.dart';
 import '../../../core/platform/platform_capabilities.dart';
 import '../../../core/services/download_concurrency.dart';
 import '../../../core/services/download_parallel.dart';
+import '../../../core/services/gopeed/gopeed_continued_processing.dart';
 import '../../../core/storage/settings_repository.dart';
 
 part 'general_settings_provider.g.dart';
@@ -18,6 +19,7 @@ class GeneralSettings {
   final int downloadConcurrency;
   final int downloadParallelParts;
   final DownloadNotificationPrefs downloadNotifications;
+  final bool iosContinuedProcessingEnabled;
   final bool autoSelectStreamSource;
   final List<String> streamServerPriority;
   final List<String> streamQualityPriority;
@@ -30,6 +32,7 @@ class GeneralSettings {
     this.downloadConcurrency = kDownloadConcurrencyDefault,
     this.downloadParallelParts = kDownloadPartsDefault,
     this.downloadNotifications = const DownloadNotificationPrefs(),
+    this.iosContinuedProcessingEnabled = true,
     this.autoSelectStreamSource = false,
     this.streamServerPriority = defaultStreamServerPriority,
     this.streamQualityPriority = defaultStreamQualityPriority,
@@ -43,6 +46,7 @@ class GeneralSettings {
     int? downloadConcurrency,
     int? downloadParallelParts,
     DownloadNotificationPrefs? downloadNotifications,
+    bool? iosContinuedProcessingEnabled,
     bool? autoSelectStreamSource,
     List<String>? streamServerPriority,
     List<String>? streamQualityPriority,
@@ -57,6 +61,8 @@ class GeneralSettings {
           downloadParallelParts ?? this.downloadParallelParts,
       downloadNotifications:
           downloadNotifications ?? this.downloadNotifications,
+      iosContinuedProcessingEnabled:
+          iosContinuedProcessingEnabled ?? this.iosContinuedProcessingEnabled,
       autoSelectStreamSource:
           autoSelectStreamSource ?? this.autoSelectStreamSource,
       streamServerPriority: streamServerPriority ?? this.streamServerPriority,
@@ -97,6 +103,8 @@ class GeneralSettingsNotifier extends _$GeneralSettingsNotifier {
       downloadConcurrency: repository.getDownloadConcurrency(),
       downloadParallelParts: repository.getDownloadParallelParts(),
       downloadNotifications: repository.getDownloadNotificationPrefs(),
+      iosContinuedProcessingEnabled:
+          repository.getIosContinuedProcessingEnabled(),
       autoSelectStreamSource:
           repository.getPlayerSetting<bool>(
             'stream_source_auto_select',
@@ -283,13 +291,20 @@ class GeneralSettingsNotifier extends _$GeneralSettingsNotifier {
     await ref
         .read(settingsRepositoryProvider)
         .setDownloadNotificationPrefs(prefs);
-    // The gateway does nothing when all notifications are off. Do not start
-    // the native downloader (and its storage worker) for that no-op.
-    if (PlatformCapabilities.current.supportsBackgroundDownloads &&
-        !prefs.noneEnabled) {
+    if (PlatformCapabilities.current.supportsBackgroundDownloads) {
       await applyDownloadNotificationPrefs(prefs);
     }
     state = state.copyWith(downloadNotifications: prefs);
+  }
+
+  Future<void> setIosContinuedProcessingEnabled(bool enabled) async {
+    await ref
+        .read(settingsRepositoryProvider)
+        .setIosContinuedProcessingEnabled(enabled);
+    if (PlatformCapabilities.current.supportsBackgroundDownloads) {
+      await GopeedContinuedProcessing().setEnabled(enabled);
+    }
+    state = state.copyWith(iosContinuedProcessingEnabled: enabled);
   }
 }
 

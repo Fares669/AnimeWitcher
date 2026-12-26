@@ -34,7 +34,7 @@ final class DownloadIntegrityResult {
 /// Verifies only stable final-file properties owned by AnimeWitcher.
 ///
 /// Transport completion is not logical completion until this verifier accepts
-/// the final artifact. Resume/chunk state remains owned by background_downloader.
+/// the final artifact. Resume/chunk state remains owned by the download engine.
 final class DownloadIntegrityVerifierV2 {
   const DownloadIntegrityVerifierV2();
 

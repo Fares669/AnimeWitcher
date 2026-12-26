@@ -106,7 +106,7 @@ final class DownloadTransportSnapshot {
 /// Durable application-owned metadata for a logical download.
 ///
 /// Transport resume data, ranges, child chunks, package retry counters, and
-/// writer ownership are intentionally absent. `background_downloader` owns
+/// writer ownership are intentionally absent. The download engine owns
 /// those details. The three policy fields below are application preferences,
 /// not transport resume state; persisting them prevents process recreation from
 /// silently changing a 5-part request back to a single transfer.

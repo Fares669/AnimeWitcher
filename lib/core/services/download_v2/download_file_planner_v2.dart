@@ -455,9 +455,8 @@ Future<String> downloadDestinationPathV2(
   ]);
 }
 
-/// Gives background_downloader's Linux stitch writer its already-selected
-/// parent. The package's single-file writer creates directories itself;
-/// its parallel writer does not. Do not broaden this to stored custom paths.
+/// Ensures the parent directory exists for a planned Linux video path.
+/// Do not broaden this to stored custom paths.
 Future<void> prepareLinuxPackageVideoParentDirectoryV2({
   required String destinationPath,
   required DownloadLogicalId logicalId,

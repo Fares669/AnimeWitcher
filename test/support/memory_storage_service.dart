@@ -119,6 +119,18 @@ class MemoryStorageService extends StorageService {
   }
 
   @override
+  Future<void> setIosContinuedProcessingEnabled(bool enabled) async {
+    settings[StorageService.kIosContinuedProcessingEnabledKey] = enabled;
+  }
+
+  @override
+  bool getIosContinuedProcessingEnabled() {
+    final raw = settings[StorageService.kIosContinuedProcessingEnabledKey];
+    if (raw is bool) return raw;
+    return true;
+  }
+
+  @override
   T? getPlayerSetting<T>(String key, {T? defaultValue}) => defaultValue;
 
   @override

@@ -4,59 +4,151 @@ import 'dart:io';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../../domain/entity/manga.dart';
 import '../../account/animewitcher_comment_models.dart'
     show animeWitcherNativeProviderId;
+import '../../domain/entity/manga.dart';
 import '../../extensions/base_provider.dart';
 import '../../extensions/extension_manager.dart';
 import '../../platform/platform_capabilities.dart';
-import '../../providers/locale_provider.dart';
 import '../../storage/settings_repository.dart';
 import '../../storage/storage_service.dart';
+import '../download_concurrency.dart';
 import '../download_url_refresh.dart';
-import 'background_downloader_gateway.dart';
-import 'download_continued_processing_v2.dart';
+import '../gopeed/gopeed_android_foreground_service.dart';
+import '../gopeed/gopeed_client.dart';
+import '../gopeed/gopeed_continued_processing.dart';
+import '../gopeed/gopeed_desktop_tray.dart';
+import '../gopeed/gopeed_download_gateway.dart';
+import '../gopeed/libgopeed_channel.dart';
+import '../gopeed/libgopeed_worker.dart';
 import 'download_artwork_store_v2.dart';
-import 'download_manager_v2.dart';
 import 'download_integrity_verifier_v2.dart';
+import 'download_manager_v2.dart';
+import 'download_session_summary_v2.dart';
 import 'download_source_resolver_v2.dart';
+import 'download_transport_v2.dart';
 import 'download_v2_diagnostics.dart';
 import 'download_v2_models.dart';
 import 'logical_download_store_v2.dart';
 import 'manga_chapter_transport_v2.dart';
 
-/// Durable application-owned V2 metadata, separate from
-/// background_downloader's transport database.
+/// Durable application-owned V2 metadata, separate from libgopeed's BoltDB.
 final logicalDownloadStoreV2Provider = Provider<LogicalDownloadStoreV2>((ref) {
   return HiveLogicalDownloadStoreV2();
 });
 
-/// The only transport authority used by Download Manager V2.
-final packageBackgroundDownloaderGatewayV2Provider =
-    Provider<PackageBackgroundDownloaderGateway>((ref) {
-      return PackageBackgroundDownloaderGateway(
-        notificationPreferences: () =>
-            ref.read(settingsRepositoryProvider).getDownloadNotificationPrefs(),
-        englishNotifications: () {
-          final preference = ref.read(localeProvider);
-          final locale =
-              preference.localeOverride ??
-              resolveAppLocale(
-                WidgetsBinding.instance.platformDispatcher.locales,
-                const [kAppLocale, Locale('en')],
-              );
-          return locale.languageCode == 'en';
-        },
-        diagnostics: ref.read(downloadDiagnosticsV2Provider),
-      );
+final gopeedAndroidForegroundServiceProvider =
+    Provider<GopeedAndroidForegroundService>((ref) {
+      return GopeedAndroidForegroundService();
     });
+
+final gopeedDesktopTrayProvider = Provider<GopeedDesktopTray>((ref) {
+  final tray = GopeedDesktopTray();
+  ref.onDispose(() {
+    unawaited(tray.dispose());
+  });
+  return tray;
+});
+
+final gopeedContinuedProcessingProvider = Provider<GopeedContinuedProcessing>((
+  ref,
+) {
+  return GopeedContinuedProcessing();
+});
+
+final iosContinuedProcessingSupportedProvider = FutureProvider<bool>((ref) {
+  if (!PlatformCapabilities.current.supportsBackgroundDownloads ||
+      !Platform.isIOS) {
+    return Future<bool>.value(false);
+  }
+  return ref.read(gopeedContinuedProcessingProvider).isSupported();
+});
+
+/// The single Gopeed-backed transport authority used by Download Manager V2.
+final gopeedDownloadGatewayProvider = Provider<GopeedDownloadGateway>((ref) {
+  final foregroundService = ref.read(gopeedAndroidForegroundServiceProvider);
+  final desktopTray = ref.read(gopeedDesktopTrayProvider);
+  final settingsRepo = ref.read(settingsRepositoryProvider);
+  final caps = PlatformCapabilities.current;
+  final isAndroid = !caps.isWeb && !caps.isTizen && Platform.isAndroid;
+  final isDesktop = caps.isDesktopOS;
+
+  var notificationPrefs = settingsRepo.getDownloadNotificationPrefs();
+  var lastActiveCount = 0;
+  var lastBytesPerSec = 0.0;
+
+  void applyActiveCount(int count, double bytesPerSec) {
+    final normalizedCount = count < 0 ? 0 : count;
+    final normalizedSpeed = bytesPerSec > 0 ? bytesPerSec : 0.0;
+    lastActiveCount = normalizedCount;
+    lastBytesPerSec = normalizedSpeed;
+
+    final nextSummary = normalizedCount > 0
+        ? DownloadSessionSummaryV2(
+            currentIndex: 1,
+            batchTotal: normalizedCount,
+            totalSpeedBytesPerSecond: normalizedSpeed,
+          )
+        : const DownloadSessionSummaryV2.inactive();
+    if (downloadSessionSummaryNotifier.value != nextSummary) {
+      downloadSessionSummaryNotifier.value = nextSummary;
+    }
+
+    if (isAndroid) {
+      unawaited(
+        foregroundService.update(
+          activeCount: normalizedCount,
+          bytesPerSec: notificationPrefs.running ? normalizedSpeed : 0,
+        ),
+      );
+    }
+    if (isDesktop) {
+      desktopTray.updateActiveDownloads(
+        normalizedCount,
+        bytesPerSec: normalizedSpeed,
+      );
+    }
+  }
+
+  Future<void> prefsApplier(DownloadNotificationPrefs prefs) async {
+    notificationPrefs = prefs;
+    if (isAndroid && lastActiveCount > 0) {
+      await foregroundService.update(
+        activeCount: lastActiveCount,
+        bytesPerSec: prefs.running ? lastBytesPerSec : 0,
+      );
+    }
+  }
+
+  downloadNotificationPrefsApplier = prefsApplier;
+
+  final client = GopeedClient(
+    transport: Platform.isAndroid || Platform.isIOS
+        ? LibgopeedChannel()
+        : LibgopeedWorker(),
+  );
+  final gateway = GopeedDownloadGateway(
+    client: client,
+    ownsClient: true,
+    onActiveTaskCountChanged: applyActiveCount,
+    capabilities: caps,
+  );
+
+  ref.onDispose(() {
+    if (identical(downloadNotificationPrefsApplier, prefsApplier)) {
+      downloadNotificationPrefsApplier = null;
+    }
+    unawaited(gateway.dispose());
+  });
+  return gateway;
+});
 
 final backgroundDownloaderGatewayV2Provider =
     Provider<BackgroundDownloaderGateway>((ref) {
       if (!PlatformCapabilities.current.supportsBackgroundDownloads) {
         return const NoopBackgroundDownloaderGateway();
       }
-      return ref.watch(packageBackgroundDownloaderGatewayV2Provider);
+      return ref.watch(gopeedDownloadGatewayProvider);
     });
 
 /// Production source renewal adapter.
@@ -92,35 +184,9 @@ final downloadIntegrityVerifierV2Provider =
 /// V2; individual screens do not create their own managers or gateways.
 final downloadManagerV2Provider = Provider<DownloadManagerV2>((ref) {
   late final DownloadManagerV2 manager;
-  final diagnostics = ref.read(downloadDiagnosticsV2Provider);
   final extensions = ref.read(extensionManagerProvider.notifier);
   final supportsBackgroundDownloads =
       PlatformCapabilities.current.supportsBackgroundDownloads;
-  final pauseReadiness = supportsBackgroundDownloads && Platform.isIOS
-      ? NativeParallelPauseReadinessV2()
-      : null;
-  final packageGateway = supportsBackgroundDownloads
-      ? ref.read(packageBackgroundDownloaderGatewayV2Provider)
-      : null;
-  final continuedProcessing = packageGateway == null
-      ? null
-      : IosDownloadContinuedProcessingObserverV2(
-          pauseReadiness: pauseReadiness,
-          onNativeChunkUpdate: packageGateway.observeNativeChunkUpdateV2,
-          diagnostics: diagnostics,
-          reconcileNativeBackgroundTransfers:
-              packageGateway.reconcileNativeBackgroundTransfersV2,
-          nativeBackgroundPlans: packageGateway.nativeBackgroundPlansV2,
-          releaseNativeBackgroundOffers:
-              packageGateway.releaseNativeBackgroundOffersV2,
-          onNativeNetworkSpeed:
-              ({required String taskId, required double bytesPerSecond}) {
-                manager.observeNativeNetworkSpeed(
-                  taskId: taskId,
-                  bytesPerSecond: bytesPerSecond,
-                );
-              },
-        );
   final artwork = DownloadArtworkObserverV2(
     sourceFor: (record) async {
       final storage = ref.read(storageServiceProvider);
@@ -129,8 +195,9 @@ final downloadManagerV2Provider = Provider<DownloadManagerV2>((ref) {
           !downloadArtworkMetadataMatchesRecordV2(metadata, record)) {
         metadata = await storage.getDownloadMetadata(record.taskId);
         if (metadata == null ||
-            !downloadArtworkMetadataMatchesRecordV2(metadata, record))
+            !downloadArtworkMetadataMatchesRecordV2(metadata, record)) {
           return null;
+        }
       }
       final item = metadata['item'];
       final episode = metadata['episode'];
@@ -152,11 +219,7 @@ final downloadManagerV2Provider = Provider<DownloadManagerV2>((ref) {
     mangaChapterPageResolver: ref.read(mangaChapterPageResolverV2Provider),
     integrityVerifier: ref.read(downloadIntegrityVerifierV2Provider),
     diagnostics: ref.read(downloadDiagnosticsV2Provider),
-    presentationObservers: <DownloadPresentationObserverV2>[
-      ?continuedProcessing,
-      artwork,
-    ],
-    parallelPauseReadiness: pauseReadiness,
+    presentationObservers: <DownloadPresentationObserverV2>[artwork],
     maxConcurrentDownloads: () =>
         ref.read(settingsRepositoryProvider).getDownloadConcurrency(),
     sourceAllowed: (descriptor) {
@@ -173,15 +236,12 @@ final downloadManagerV2Provider = Provider<DownloadManagerV2>((ref) {
   // iOS suspends Dart shortly after backgrounding, and queue advancement is
   // Dart-only: run a final admission pass (within the configured
   // concurrency cap) while the process is still alive to do it.
-  final lifecycleListener = packageGateway != null && Platform.isIOS
+  final lifecycleListener = supportsBackgroundDownloads && Platform.isIOS
       ? AppLifecycleListener(
           onStateChange: (state) {
             if (state == AppLifecycleState.hidden ||
                 state == AppLifecycleState.paused) {
-              packageGateway.noteApplicationBackgroundV2();
               unawaited(manager.stageQueuedDownloadsForBackground());
-            } else if (state == AppLifecycleState.resumed) {
-              packageGateway.resumeForegroundAssemblyV2();
             }
           },
         )
@@ -270,8 +330,8 @@ final class _ProviderDownloadSourceResolverV2
 }
 
 /// No-op transport gateway used on platforms where background downloads are
-/// unavailable (such as Samsung Tizen and Web) so `background_downloader`
-/// platform channels and `DesktopDownloader` are never instantiated.
+/// unavailable (such as Samsung Tizen and Web) so `libgopeed` channels and
+/// FFI workers are never instantiated.
 final class NoopBackgroundDownloaderGateway
     implements BackgroundDownloaderGateway {
   const NoopBackgroundDownloaderGateway();

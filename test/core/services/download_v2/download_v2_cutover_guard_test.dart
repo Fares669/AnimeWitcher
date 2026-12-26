@@ -1,7 +1,7 @@
 import 'dart:io';
 
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
-import 'package:animewitcher/core/services/download_v2/background_downloader_gateway.dart';
+import 'package:animewitcher/core/services/download_v2/download_transport_v2.dart';
 import 'package:animewitcher/core/services/download_v2/download_manager_v2.dart';
 import 'package:animewitcher/core/services/download_v2/download_v2_identity.dart';
 import 'package:animewitcher/core/services/download_v2/download_v2_provider.dart';
@@ -54,7 +54,11 @@ void main() {
 
       expect(
         provider,
-        contains('packageBackgroundDownloaderGatewayV2Provider'),
+        contains('gopeedDownloadGatewayProvider'),
+      );
+      expect(
+        provider,
+        isNot(contains('packageBackgroundDownloaderGatewayV2Provider')),
       );
       expect(
         provider,
@@ -196,81 +200,21 @@ void main() {
       );
     });
 
-    test('iOS V2 background refill is plan-fenced and retry stays Dart-owned', () {
-      final native = _read('ios/Runner/DownloadNativeWaitingQueue.swift');
-
+    test('iOS uses Gopeed continued processing instead of legacy queue', () {
       expect(
-        native,
-        contains('private static func ownsPromotableMultipartParent('),
-      );
-      expect(native, contains('private static func isPromotableMultipartPart('));
-      expect(native, contains('private static func isV2DurableMultipartPart('));
-      expect(native, contains('private static func isObservableMultipartPart('));
-      expect(native, contains('state.multipartPlans.contains'));
-
-      expect(
-        native,
-        contains('if isPromotableMultipartPart(task) {'),
+        File('ios/Runner/DownloadNativeWaitingQueue.swift').existsSync(),
+        isFalse,
       );
       expect(
-        native,
-        contains(
-          'if isDownloadPart(task) {\n'
-          '      return false\n'
-          '    }',
-        ),
-        reason:
-            'Multipart Range failures must return to V2 rather than being '
-            'recreated by native retry ownership.',
-      );
-
-      expect(
-        native,
-        contains('guard isObservableMultipartPart(task) else { return }'),
+        File('ios/Runner/GopeedContinuedProcessingManager.swift').existsSync(),
+        isTrue,
       );
       expect(
-        native,
-        contains(
-          'guard isObservableMultipartPart(downloadTask) else { return }',
-        ),
-      );
-      expect(
-        native,
-        contains(
-          'guard isObservableMultipartParent(parentId) else { return }',
-        ),
+        File('lib/core/services/download_v2/background_downloader_gateway.dart')
+            .existsSync(),
+        isFalse,
       );
     });
-
-    test('user pause never opts into continued native range draining', () {
-      final gateway = _read(
-        'lib/core/services/download_v2/background_downloader_gateway.dart',
-      );
-
-      expect(
-        gateway,
-        isNot(contains('shouldDrainPartOnPause: (_) => _isIOS()')),
-      );
-      expect(
-        gateway,
-        isNot(contains('preserveLiveParts: Platform.isIOS')),
-      );
-    });
-
-    test(
-      'single package fallback is self-settling when requested width is parallel',
-      () {
-        final gateway = _read(
-          'lib/core/services/download_v2/background_downloader_gateway.dart',
-        );
-
-        expect(gateway, contains('transfer.task is ParallelDownloadTask'));
-        expect(
-          gateway,
-          contains('_SelfSettlingPackageDownloadTransportHandle'),
-        );
-      },
-    );
 
     test('V2 manager exposes logical observation and completed availability', () {
       final manager = _read(
@@ -325,14 +269,14 @@ void main() {
     );
 
 
-    test('CI builds Android and exercises download recovery on Windows', () {
+    test('CI builds Android and exercises Gopeed tests on Windows', () {
       final ci = _read('.github/workflows/ci.yml');
 
       expect(ci, contains('android-v2-build:'));
       expect(ci, contains('flutter build apk --debug'));
       expect(ci, contains('windows-v2-tests:'));
       expect(ci, contains('runs-on: windows-2022'));
-      expect(ci, contains('persistent_parallel_download_test.dart'));
+      expect(ci, contains('test/core/services/gopeed/gopeed_client_test.dart'));
     });
 
   });
