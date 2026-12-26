@@ -8,7 +8,13 @@
 
 /* Begin PBXBuildFile section */
 		D026A1000000000000000002 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = D026A1000000000000000001 /* PrivacyInfo.xcprivacy */; };
-		0C8BFA4849FA30ED7DABADCD /* DownloadContinuedProcessingManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 238CC6732A745D36D272A0DB /* DownloadContinuedProcessingManager.swift */; };
+		E10000000000000000000002 /* Libgopeed.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = E10000000000000000000001 /* Libgopeed.xcframework */; };
+		E10000000000000000000003 /* Libgopeed.xcframework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = E10000000000000000000001 /* Libgopeed.xcframework */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		E10000000000000000000005 /* libc++.tbd in Frameworks */ = {isa = PBXBuildFile; fileRef = E10000000000000000000004 /* libc++.tbd */; };
+		E10000000000000000000007 /* libresolv.tbd in Frameworks */ = {isa = PBXBuildFile; fileRef = E10000000000000000000006 /* libresolv.tbd */; };
+		E1000000000000000000000A /* GopeedTaskEventForwarder.m in Sources */ = {isa = PBXBuildFile; fileRef = E10000000000000000000009 /* GopeedTaskEventForwarder.m */; };
+		E1000000000000000000000C /* GopeedTaskEvent.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1000000000000000000000B /* GopeedTaskEvent.swift */; };
+		E1000000000000000000000E /* GopeedContinuedProcessingManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1000000000000000000000D /* GopeedContinuedProcessingManager.swift */; };
 		1498D2341E8E89220040F4C2 /* GeneratedPluginRegistrant.m in Sources */ = {isa = PBXBuildFile; fileRef = 1498D2331E8E89220040F4C2 /* GeneratedPluginRegistrant.m */; };
 		331C808B294A63AB00263BE5 /* RunnerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 331C807B294A618700263BE5 /* RunnerTests.swift */; };
 		3B3967161E833CAA004F5970 /* AppFrameworkInfo.plist in Resources */ = {isa = PBXBuildFile; fileRef = 3B3967151E833CAA004F5970 /* AppFrameworkInfo.plist */; };
@@ -16,13 +22,8 @@
 		97C146FC1CF9000F007C117D /* Main.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 97C146FA1CF9000F007C117D /* Main.storyboard */; };
 		97C146FE1CF9000F007C117D /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 97C146FD1CF9000F007C117D /* Assets.xcassets */; };
 		97C147011CF9000F007C117D /* LaunchScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 97C146FF1CF9000F007C117D /* LaunchScreen.storyboard */; };
-		A7E91C10D0AD4B7EA1C0E1F2 /* DownloadNativeWaitingQueue.swift in Sources */ = {isa = PBXBuildFile; fileRef = A7E91C10D0AD4B7EA1C0E1F1 /* DownloadNativeWaitingQueue.swift */; };
-		D02600000000000000000002 /* DownloadCallbackCompatibility.swift in Sources */ = {isa = PBXBuildFile; fileRef = D02600000000000000000001 /* DownloadCallbackCompatibility.swift */; };
 		DC4DEFFC40A21AEA7939A514 /* Pods_Runner.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 3754DA4BE120D28DD1A6BC70 /* Pods_Runner.framework */; };
 		F85CA01598B79F07F93343AA /* Pods_RunnerTests.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 332A326BE9036FFCA2E88ED7 /* Pods_RunnerTests.framework */; };
-		D027A1000000000000000002 /* DownloadNativeAssemblyIO.swift in Sources */ = {isa = PBXBuildFile; fileRef = D027A1000000000000000001 /* DownloadNativeAssemblyIO.swift */; };
-		D027A1000000000000000004 /* DownloadNativeAssemblyCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = D027A1000000000000000003 /* DownloadNativeAssemblyCoordinator.swift */; };
-		D027A1000000000000000006 /* DownloadNativeAssemblyRuntime.swift in Sources */ = {isa = PBXBuildFile; fileRef = D027A1000000000000000005 /* DownloadNativeAssemblyRuntime.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -42,6 +43,7 @@
 			dstPath = "";
 			dstSubfolderSpec = 10;
 			files = (
+				E10000000000000000000003 /* Libgopeed.xcframework in Embed Frameworks */,
 			);
 			name = "Embed Frameworks";
 			runOnlyForDeploymentPostprocessing = 0;
@@ -55,7 +57,6 @@
 		1498D2331E8E89220040F4C2 /* GeneratedPluginRegistrant.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = GeneratedPluginRegistrant.m; sourceTree = "<group>"; };
 		15CD90ED1143DCB39E1499EA /* Pods-Runner.release.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-Runner.release.xcconfig"; path = "Target Support Files/Pods-Runner/Pods-Runner.release.xcconfig"; sourceTree = "<group>"; };
 		198E0F291B0CF1D08A484B00 /* Pods-RunnerTests.release.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-RunnerTests.release.xcconfig"; path = "Target Support Files/Pods-RunnerTests/Pods-RunnerTests.release.xcconfig"; sourceTree = "<group>"; };
-		238CC6732A745D36D272A0DB /* DownloadContinuedProcessingManager.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = DownloadContinuedProcessingManager.swift; sourceTree = "<group>"; };
 		331C807B294A618700263BE5 /* RunnerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RunnerTests.swift; sourceTree = "<group>"; };
 		331C8081294A63A400263BE5 /* RunnerTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = RunnerTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		332A326BE9036FFCA2E88ED7 /* Pods_RunnerTests.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = Pods_RunnerTests.framework; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -72,13 +73,15 @@
 		97C146FD1CF9000F007C117D /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		97C147001CF9000F007C117D /* Base */ = {isa = PBXFileReference; lastKnownFileType = file.storyboard; name = Base; path = Base.lproj/LaunchScreen.storyboard; sourceTree = "<group>"; };
 		97C147021CF9000F007C117D /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
-		A7E91C10D0AD4B7EA1C0E1F1 /* DownloadNativeWaitingQueue.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = DownloadNativeWaitingQueue.swift; sourceTree = "<group>"; };
-		D02600000000000000000001 /* DownloadCallbackCompatibility.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DownloadCallbackCompatibility.swift; sourceTree = "<group>"; };
 		B1171BAFADAFDA60E1FFE42F /* Pods-Runner.debug.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-Runner.debug.xcconfig"; path = "Target Support Files/Pods-Runner/Pods-Runner.debug.xcconfig"; sourceTree = "<group>"; };
 		FD9E6070D645B7F2F5640934 /* Pods-RunnerTests.debug.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-RunnerTests.debug.xcconfig"; path = "Target Support Files/Pods-RunnerTests/Pods-RunnerTests.debug.xcconfig"; sourceTree = "<group>"; };
-		D027A1000000000000000001 /* DownloadNativeAssemblyIO.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = DownloadNativeAssemblyIO.swift; sourceTree = "<group>"; };
-		D027A1000000000000000003 /* DownloadNativeAssemblyCoordinator.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = DownloadNativeAssemblyCoordinator.swift; sourceTree = "<group>"; };
-		D027A1000000000000000005 /* DownloadNativeAssemblyRuntime.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = DownloadNativeAssemblyRuntime.swift; sourceTree = "<group>"; };
+		E10000000000000000000001 /* Libgopeed.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = Libgopeed.xcframework; path = Frameworks/Libgopeed.xcframework; sourceTree = "<group>"; };
+		E10000000000000000000004 /* libc++.tbd */ = {isa = PBXFileReference; lastKnownFileType = "sourcecode.text-based-dylib-definition"; name = "libc++.tbd"; path = "usr/lib/libc++.tbd"; sourceTree = SDKROOT; };
+		E10000000000000000000006 /* libresolv.tbd */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = "sourcecode.text-based-dylib-definition"; name = libresolv.tbd; path = usr/lib/libresolv.tbd; sourceTree = SDKROOT; };
+		E10000000000000000000008 /* GopeedTaskEventForwarder.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = GopeedTaskEventForwarder.h; sourceTree = "<group>"; };
+		E10000000000000000000009 /* GopeedTaskEventForwarder.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = GopeedTaskEventForwarder.m; sourceTree = "<group>"; };
+		E1000000000000000000000B /* GopeedTaskEvent.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = GopeedTaskEvent.swift; sourceTree = "<group>"; };
+		E1000000000000000000000D /* GopeedContinuedProcessingManager.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = GopeedContinuedProcessingManager.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -94,6 +97,9 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				E10000000000000000000002 /* Libgopeed.xcframework in Frameworks */,
+				E10000000000000000000005 /* libc++.tbd in Frameworks */,
+				E10000000000000000000007 /* libresolv.tbd in Frameworks */,
 				DC4DEFFC40A21AEA7939A514 /* Pods_Runner.framework in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -112,6 +118,9 @@
 		5EB722405EF6DC96FB8302AD /* Frameworks */ = {
 			isa = PBXGroup;
 			children = (
+				E10000000000000000000001 /* Libgopeed.xcframework */,
+				E10000000000000000000004 /* libc++.tbd */,
+				E10000000000000000000006 /* libresolv.tbd */,
 				3754DA4BE120D28DD1A6BC70 /* Pods_Runner.framework */,
 				332A326BE9036FFCA2E88ED7 /* Pods_RunnerTests.framework */,
 			);
@@ -162,12 +171,10 @@
 				1498D2331E8E89220040F4C2 /* GeneratedPluginRegistrant.m */,
 				74858FAE1ED2DC5600515810 /* AppDelegate.swift */,
 				74858FAD1ED2DC5600515810 /* Runner-Bridging-Header.h */,
-				238CC6732A745D36D272A0DB /* DownloadContinuedProcessingManager.swift */,
-				A7E91C10D0AD4B7EA1C0E1F1 /* DownloadNativeWaitingQueue.swift */,
-				D02600000000000000000001 /* DownloadCallbackCompatibility.swift */,
-				D027A1000000000000000005 /* DownloadNativeAssemblyRuntime.swift */,
-				D027A1000000000000000003 /* DownloadNativeAssemblyCoordinator.swift */,
-				D027A1000000000000000001 /* DownloadNativeAssemblyIO.swift */,
+				E10000000000000000000008 /* GopeedTaskEventForwarder.h */,
+				E10000000000000000000009 /* GopeedTaskEventForwarder.m */,
+				E1000000000000000000000B /* GopeedTaskEvent.swift */,
+				E1000000000000000000000D /* GopeedContinuedProcessingManager.swift */,
 			);
 			path = Runner;
 			sourceTree = "<group>";
@@ -418,12 +425,9 @@
 			files = (
 				74858FAF1ED2DC5600515810 /* AppDelegate.swift in Sources */,
 				1498D2341E8E89220040F4C2 /* GeneratedPluginRegistrant.m in Sources */,
-				0C8BFA4849FA30ED7DABADCD /* DownloadContinuedProcessingManager.swift in Sources */,
-				A7E91C10D0AD4B7EA1C0E1F2 /* DownloadNativeWaitingQueue.swift in Sources */,
-				D02600000000000000000002 /* DownloadCallbackCompatibility.swift in Sources */,
-				D027A1000000000000000006 /* DownloadNativeAssemblyRuntime.swift in Sources */,
-				D027A1000000000000000004 /* DownloadNativeAssemblyCoordinator.swift in Sources */,
-				D027A1000000000000000002 /* DownloadNativeAssemblyIO.swift in Sources */,
+				E1000000000000000000000A /* GopeedTaskEventForwarder.m in Sources */,
+				E1000000000000000000000C /* GopeedTaskEvent.swift in Sources */,
+				E1000000000000000000000E /* GopeedContinuedProcessingManager.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

@@ -72,15 +72,11 @@
 	<true/>
 	<key>BGTaskSchedulerPermittedIdentifiers</key>
 	<array>
-		<string>com.bbflight.background_downloader.task</string>
-		<string>$(PRODUCT_BUNDLE_IDENTIFIER).download.session</string>
-		<string>com.animewitcher.app.range-assembly</string>
-		<string>$(PRODUCT_BUNDLE_IDENTIFIER).download.*</string>
+		<string>$(PRODUCT_BUNDLE_IDENTIFIER).continuedDownload.*</string>
 	</array>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>audio</string>
-		<string>fetch</string>
 		<string>processing</string>
 	</array>
 	<key>UIFileSharingEnabled</key>
