@@ -39,7 +39,7 @@ class _Rates extends PlayerController {
 
   @override
   Future<void> init({
-    required mk.Player player,
+    required mk.Player? player,
     required MultimediaItem item,
     required String videoUrl,
     String? progressUrl,

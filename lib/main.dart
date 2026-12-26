@@ -14,6 +14,8 @@ import 'package:media_kit/media_kit.dart';
 import 'package:window_manager/legacy.dart';
 
 import 'core/network/poster_cache.dart';
+import 'core/platform/platform_capabilities.dart';
+import 'core/platform/tv_remote_keys.dart';
 import 'core/theme/theme_provider.dart';
 import 'core/router/app_router.dart';
 import 'core/theme/app_theme.dart';
@@ -74,7 +76,9 @@ Future<void> runNativeForegroundSync(
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await AppProgressiveHeaderBackdrop.preload();
-  MediaKit.ensureInitialized();
+  if (PlatformCapabilities.current.supportsMediaKit) {
+    MediaKit.ensureInitialized();
+  }
 
   // Silence logs in release mode
   if (kReleaseMode) {
@@ -526,7 +530,10 @@ class _MyAppState extends ConsumerState<MyApp>
   }
 
   Future<void> _toggleFullscreen() async {
-    if (!(Platform.isMacOS || Platform.isWindows)) return;
+    if (!PlatformCapabilities.current.supportsWindowManager ||
+        !(Platform.isMacOS || Platform.isWindows)) {
+      return;
+    }
     try {
       final isFull = await windowManager.isFullScreen();
       await windowManager.setFullScreen(!isFull);
@@ -655,10 +662,20 @@ class _MyAppState extends ConsumerState<MyApp>
     Widget rootWidget = Focus(
       autofocus: true,
       onKeyEvent: (node, event) {
-        if (event is KeyDownEvent &&
-            event.logicalKey == LogicalKeyboardKey.f11) {
-          _toggleFullscreen();
-          return KeyEventResult.handled;
+        if (event is KeyDownEvent) {
+          if (event.logicalKey == LogicalKeyboardKey.f11) {
+            _toggleFullscreen();
+            return KeyEventResult.handled;
+          }
+          if (PlatformCapabilities.current.isTizen &&
+              classifyTvRemoteKey(
+                    event.logicalKey,
+                    keyLabel: event.character ?? event.logicalKey.keyLabel,
+                  ) ==
+                  TvRemoteAction.exit) {
+            unawaited(SystemNavigator.pop());
+            return KeyEventResult.handled;
+          }
         }
         return KeyEventResult.ignored;
       },
