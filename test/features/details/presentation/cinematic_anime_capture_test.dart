@@ -20,6 +20,9 @@ import 'package:animewitcher/core/theme/app_theme.dart';
 import 'package:animewitcher/core/utils/artwork_host_fallback.dart';
 import 'package:animewitcher/features/details/presentation/details_controller.dart';
 import 'package:animewitcher/features/details/presentation/details_screen.dart';
+import 'package:animewitcher/features/details/presentation/downloaded_file_provider.dart';
+import 'package:animewitcher/features/details/presentation/widgets/details_character_rails.dart';
+import 'package:animewitcher/features/details/presentation/widgets/details_extra_tabs.dart';
 import 'package:animewitcher/features/home/presentation/home_provider.dart';
 import 'package:animewitcher/features/home/presentation/home_screen.dart';
 import 'package:animewitcher/features/home/presentation/home_state.dart';
@@ -58,6 +61,9 @@ const _logo = ValueKey('cinematic-anime-logo');
 const _more = ValueKey('cinematic-anime-more');
 const _overview = ValueKey('cinematic-anime-overview');
 const _close = ValueKey('cinematic-anime-overview-close');
+const _episodesToggle = ValueKey<String>('details-episodes-toggle');
+const _detailsScroll = PageStorageKey<String>('cinematic-anime-details-scroll');
+const _overviewScroll = ValueKey('cinematic-anime-overview-scroll');
 const _setting = ValueKey('settings-cinematic-anime-details');
 const _site = 'https://cinematic.fixture.invalid';
 const _sourceId = 'preview.catalogue';
@@ -211,6 +217,7 @@ class _Details extends DetailsController {
     related: AsyncData(_works),
     recommendations: const AsyncData(<MultimediaItem>[]),
     seasonMap: {1: _series.episodes!},
+    targetEpisode: _series.episodes!.first,
     item: _series,
     basicDetailsResolved: true,
     nextAiringResolved: true,
@@ -224,6 +231,31 @@ class _Details extends DetailsController {
 }
 
 class _Preferences extends MemoryStorageService {
+  @override
+  List<Map<String, dynamic>> getWatchHistory() => const [];
+
+  @override
+  int getPosition(String url) => 0;
+
+  @override
+  int getDuration(String url) => 0;
+
+  @override
+  int getEpisodePosition(
+    String url, {
+    String? mainUrl,
+    int? season,
+    int? episode,
+  }) => 0;
+
+  @override
+  int getEpisodeDuration(
+    String url, {
+    String? mainUrl,
+    int? season,
+    int? episode,
+  }) => 0;
+
   @override
   T? getPlayerSetting<T>(String key, {T? defaultValue}) =>
       settings[key] as T? ?? defaultValue;
@@ -255,6 +287,14 @@ class _Downloads extends DownloadsNotifier {
   Future<List<DownloadItem>> build() async => const [];
 }
 
+class _DownloadedFiles extends DownloadedFiles {
+  @override
+  Map<String, File?> build() => const {};
+
+  @override
+  Future<void> checkFile(MultimediaItem item, {Episode? episode}) async {}
+}
+
 class _SignedOut extends AnimeWitcherAccountController {
   @override
   Future<AnimeWitcherAccountSnapshot> build() async =>
@@ -280,17 +320,44 @@ class _CachePaths extends PathProviderPlatform {
   Future<String?> getApplicationSupportPath() async => path;
 }
 
-Finder _decodedInside(Key key) => find.descendant(
-  of: find.byKey(key),
+Finder _decodedWithin(Finder root) => find.descendant(
+  of: root,
   matching: find.byWidgetPredicate((w) => w is RawImage && w.image != null),
   matchRoot: true,
 );
+
+Finder _decodedInside(Key key) => _decodedWithin(find.byKey(key));
+
+Finder _outerScrollable(Key key) =>
+    find.descendant(of: find.byKey(key), matching: find.byType(Scrollable)).first;
+
+Future<void> _scrollTo(
+  WidgetTester tester,
+  Key scroll,
+  Finder target, {
+  double alignment = 0.16,
+}) async {
+  await tester.scrollUntilVisible(
+    target,
+    200,
+    scrollable: _outerScrollable(scroll),
+    maxScrolls: 16,
+  );
+  await Scrollable.ensureVisible(tester.element(target), alignment: alignment);
+  await tester.pump(const Duration(milliseconds: 350));
+}
+
+Future<void> _jumpToTop(WidgetTester tester, Key scroll) async {
+  tester.state<ScrollableState>(_outerScrollable(scroll)).position.jumpTo(0);
+  await tester.pump(const Duration(milliseconds: 350));
+}
 
 Future<void> _waitFor(WidgetTester tester, List<Finder> targets) async {
   // Disk cache and image codecs finish in real time, not the test fake clock.
   for (var i = 0; i < 200; i++) {
     if (targets.every((finder) => finder.evaluate().isNotEmpty)) {
-      await tester.pumpAndSettle();
+      // Advance the image fade without waiting on other off-screen loads.
+      await tester.pump(const Duration(milliseconds: 700));
       return;
     }
     await tester.runAsync(
@@ -427,6 +494,7 @@ void main() {
           deviceProfileProvider.overrideWith((_) async => const DeviceProfile()),
           libraryProvider.overrideWith(_Library.new),
           downloadsProvider.overrideWith(_Downloads.new),
+          downloadedFilesProvider.overrideWith(_DownloadedFiles.new),
           logicalDownloadStoreV2Provider.overrideWithValue(
             InMemoryLogicalDownloadStoreV2(),
           ),
@@ -506,7 +574,26 @@ void main() {
         TextDirection.rtl,
       );
       await _waitFor(tester, [_decodedInside(_banner), _decodedInside(_logo)]);
+      final episodesToggle = find.byKey(_episodesToggle);
+      await _scrollTo(tester, _detailsScroll, episodesToggle);
+      expect(episodesToggle.hitTestable(), findsOneWidget);
+      await tester.tap(episodesToggle);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(
+        find.byKey(const ValueKey<String>('details-episode-controls-reveal')),
+        findsOneWidget,
+      );
+      // Capture the page top with the actual episode section expanded.
+      await _jumpToTop(tester, _detailsScroll);
+      await _waitFor(tester, [_decodedInside(_banner), _decodedInside(_logo)]);
       await screenshot('anime-details');
+
+      final firstEpisode = find.byKey(ValueKey(_series.episodes!.first.url));
+      await _scrollTo(tester, _detailsScroll, firstEpisode, alignment: 0.28);
+      await _waitFor(tester, [_decodedWithin(firstEpisode)]);
+      await screenshot('anime-episodes');
+      await _jumpToTop(tester, _detailsScroll);
 
       final more = find.byKey(_more);
       await tester.ensureVisible(more);
@@ -521,6 +608,35 @@ void main() {
         findsOneWidget,
       );
       await screenshot('anime-more');
+
+      final explore = find.descendant(
+        of: overview,
+        matching: find.text('استكشف الأنمي'),
+      );
+      await _scrollTo(tester, _overviewScroll, explore, alignment: 0.21);
+      final tabs = find.descendant(
+        of: overview,
+        matching: find.byType(DetailsExtraTabs),
+      );
+      await _waitFor(tester, [_decodedWithin(tabs)]);
+      await screenshot('anime-more-explore');
+
+      final characters = find.descendant(
+        of: tabs,
+        matching: find.text('الشخصيات'),
+      );
+      await tester.ensureVisible(characters);
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(characters.hitTestable(), findsOneWidget);
+      await tester.tap(characters);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      final rail = find.descendant(
+        of: tabs,
+        matching: find.byType(DetailsCharacterRails),
+      );
+      await _waitFor(tester, [_decodedWithin(rail)]);
+      await screenshot('anime-more-characters');
       await tester.tap(find.byKey(_close));
       await tester.pumpAndSettle();
       expect(overview, findsNothing);
@@ -532,14 +648,14 @@ void main() {
         ..padding = landscapeInsets
         ..viewPadding = landscapeInsets;
       await tester.pumpAndSettle();
-      await tester.ensureVisible(find.byKey(_hero));
+      await _jumpToTop(tester, _detailsScroll);
       await _waitFor(tester, [_decodedInside(_banner), _decodedInside(_logo)]);
       await screenshot('anime-details-landscape');
 
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
-      expect(files, hasLength(6));
+      expect(files, hasLength(9));
       File('${output.path}/capture.json').writeAsStringSync(
         const JsonEncoder.withIndent('  ').convert({
           'renderer': 'Flutter widget tester (Linux; not an iPhone recording)',

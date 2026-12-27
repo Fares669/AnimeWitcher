@@ -17,14 +17,14 @@ const _arabicTitle = 'تصميم سينمائي لصفحات الأنمي';
 const _englishTitle = 'Cinematic anime pages';
 
 final class _SettingsBox extends Fake implements Box<dynamic> {
-  final values = <String, Object?>{};
+  final storedValues = <String, Object?>{};
   final writes = <Object?>[];
   Completer<void>? nextWrite;
   bool failNextWrite = false;
 
   @override
   dynamic get(dynamic key, {dynamic defaultValue}) =>
-      values.containsKey(key) ? values[key] : defaultValue;
+      storedValues.containsKey(key) ? storedValues[key] : defaultValue;
 
   @override
   Future<void> put(dynamic key, dynamic value) async {
@@ -38,7 +38,7 @@ final class _SettingsBox extends Fake implements Box<dynamic> {
         throw StateError('Settings store is temporarily unavailable');
       }
     }
-    values[key as String] = value;
+    storedValues[key as String] = value;
   }
 }
 
@@ -89,7 +89,7 @@ void main() {
     'old installations and malformed preferences keep the original pages',
     () {
       final empty = _SettingsBox();
-      final malformed = _SettingsBox()..values[_storedKey] = 'true';
+      final malformed = _SettingsBox()..storedValues[_storedKey] = 'true';
       expect(_enabled(_container(empty)), isFalse);
       expect(_enabled(_container(malformed)), isFalse);
       expect(empty.writes, isEmpty);
@@ -152,7 +152,7 @@ void main() {
     expect(find.text('Could not save. Try again.'), findsOneWidget);
     expect(tester.widget<Switch>(_toggle()).value, isFalse);
     expect(_enabled(container), isFalse);
-    expect(box.values.containsKey(_storedKey), isFalse);
+    expect(box.storedValues.containsKey(_storedKey), isFalse);
 
     await tester.ensureVisible(_toggle());
     await tester.pumpAndSettle();

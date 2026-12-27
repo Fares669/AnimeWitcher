@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
+import 'package:animewitcher/core/theme/app_theme.dart';
 import 'package:animewitcher/features/details/presentation/details_controller.dart';
 import 'package:animewitcher/features/details/presentation/widgets/anime_overview_sheet.dart';
 import 'package:animewitcher/features/details/presentation/widgets/details_extra_tabs.dart';
@@ -68,6 +69,7 @@ Future<_LoadedDetails> _pumpHost(
   double textScale = 1,
   ValueChanged<int>? onTabVisible,
   ValueChanged<String>? onGenreSelected,
+  ThemeData? theme,
 }) async {
   tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1;
@@ -82,7 +84,7 @@ Future<_LoadedDetails> _pumpHost(
         ).overrideWith(() => controller),
       ],
       child: MaterialApp(
-        theme: ThemeData.dark(useMaterial3: true),
+        theme: theme ?? ThemeData.dark(useMaterial3: true),
         locale: locale,
         localizationsDelegates: AppLocalizations.localizationsDelegates,
         supportedLocales: AppLocalizations.supportedLocales,
@@ -162,9 +164,19 @@ void main() {
     expect(find.text('Information'), findsOneWidget);
     expect(find.text('Lantern'), findsOneWidget);
     expect(find.text('Show more'), findsNothing);
-    await tester.tap(find.widgetWithText(ActionChip, 'Mystery'));
+    final mystery = find.widgetWithText(ActionChip, 'Mystery');
+    await tester.scrollUntilVisible(
+      mystery,
+      180,
+      scrollable: _verticalOverviewScroll(),
+    );
+    await tester.pumpAndSettle();
+    expect(mystery.hitTestable(), findsOneWidget);
+    await tester.tap(mystery.hitTestable());
     expect(selectedGenres, ['غموض']);
 
+    tester.state<ScrollableState>(_verticalOverviewScroll()).position.jumpTo(0);
+    await tester.pumpAndSettle();
     const refreshed = 'An updated plot arrives from the same title provider.';
     controller.replaceSynopsis(refreshed);
     await tester.pumpAndSettle();
@@ -253,5 +265,33 @@ void main() {
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
     expect(find.byKey(_overview), findsNothing);
+  });
+
+  testWidgets('Arabic genre actions use the bundled application typeface', (
+    tester,
+  ) async {
+    final selected = <String>[];
+    await _pumpHost(
+      tester,
+      locale: const Locale('ar'),
+      theme: AppTheme.createDarkTheme(null),
+      onGenreSelected: selected.add,
+    );
+    await tester.tap(find.byKey(_open));
+    await tester.pumpAndSettle();
+    final chip = find.widgetWithText(ActionChip, 'غموض');
+    await tester.scrollUntilVisible(
+      chip,
+      180,
+      scrollable: _verticalOverviewScroll(),
+    );
+    await tester.pumpAndSettle();
+    final widget = tester.widget<ActionChip>(chip);
+    expect(widget.labelStyle?.fontFamily, AppTheme.appFontFamily);
+    expect((widget.label as Text).style?.fontFamily, AppTheme.appFontFamily);
+    expect(chip.hitTestable(), findsOneWidget);
+    await tester.tap(chip.hitTestable());
+    expect(selected, ['غموض']);
+    expect(tester.takeException(), isNull);
   });
 }

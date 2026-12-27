@@ -482,6 +482,11 @@ class _OverviewInformation extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final english = appUsesEnglish(context);
+    final theme = Theme.of(context);
+    final chipLabel = theme.textTheme.labelMedium?.copyWith(
+      color: theme.colorScheme.onSurface,
+      fontWeight: FontWeight.w600,
+    );
     final genres = <String, String>{};
     for (final tag in item.tags ?? const <String>[]) {
       for (final raw in tag.split(_genresSeparator)) {
@@ -516,7 +521,20 @@ class _OverviewInformation extends StatelessWidget {
               for (final genre in genres.entries)
                 if (onGenreTap case final open?)
                   ActionChip(
-                    label: Text(genre.key),
+                    // ChipTheme's standalone TextStyle does not inherit the
+                    // bundled Arabic font. Carry the page's actual label
+                    // typography into RawChip, just like the metadata chips.
+                    labelStyle: chipLabel,
+                    label: Text(
+                      genre.key,
+                      style: chipLabel,
+                      textDirection: catalogTextDirection(
+                        genre.key,
+                        fallback: Directionality.of(context),
+                      ),
+                    ),
+                    backgroundColor: theme.colorScheme.surfaceContainerHighest,
+                    shape: const StadiumBorder(),
                     onPressed: () => open(context, item, genre.value),
                   )
                 else

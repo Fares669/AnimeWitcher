@@ -75,6 +75,9 @@ jobs:
           expected = {
               "anime-details.png": portrait,
               "anime-more.png": portrait,
+              "anime-episodes.png": portrait,
+              "anime-more-explore.png": portrait,
+              "anime-more-characters.png": portrait,
               "anime-details-landscape.png": landscape,
               "home-clearlogo.png": portrait,
               "settings-off.png": portrait,

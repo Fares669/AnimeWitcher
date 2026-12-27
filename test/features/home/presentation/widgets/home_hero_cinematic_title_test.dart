@@ -114,41 +114,44 @@ void main() {
   ) async {
     _prepare(tester);
     final semantics = tester.ensureSemantics();
-    addTearDown(semantics.dispose);
-    final artwork = Completer<AnimeHeroArtwork>();
-    final image = Completer<ImageInfo>();
-    await _seedLogo(image.future);
-    await _show(
-      tester,
-      _item(),
-      enabled: true,
-      art: (request) {
-        expect(request.malId, 65323);
-        expect(request.includeBanner, isFalse);
-        return artwork.future;
-      },
-    );
+    try {
+      final artwork = Completer<AnimeHeroArtwork>();
+      final image = Completer<ImageInfo>();
+      await _seedLogo(image.future);
+      await _show(
+        tester,
+        _item(),
+        enabled: true,
+        art: (request) {
+          expect(request.malId, 65323);
+          expect(request.includeBanner, isFalse);
+          return artwork.future;
+        },
+      );
 
-    final genreBefore = tester.getRect(find.text(_genre));
-    expect(find.text(_title), findsOneWidget);
-    expect(_fallbackFinder, findsOneWidget);
-    expect(_logoFinder, findsNothing);
+      final genreBefore = tester.getRect(find.text(_genre));
+      expect(find.text(_title), findsOneWidget);
+      expect(_fallbackFinder, findsOneWidget);
+      expect(_logoFinder, findsNothing);
 
-    artwork.complete(const (logoUrl: _logo, bannerUrl: null));
-    await tester.pump();
-    await tester.pump();
-    expect(find.text(_title), findsOneWidget);
-    expect(_logoFinder, findsNothing);
+      artwork.complete(const (logoUrl: _logo, bannerUrl: null));
+      await tester.pump();
+      await tester.pump();
+      expect(find.text(_title), findsOneWidget);
+      expect(_logoFinder, findsNothing);
 
-    image.complete(_logoFrame());
-    await tester.pump();
-    await tester.pump();
-    expect(_logoFinder, findsOneWidget);
-    expect(_fallbackFinder, findsNothing);
-    expect(find.text(_title), findsNothing);
-    expect(find.bySemanticsLabel(_title), findsOneWidget);
-    expect(tester.getSize(_logoFinder).width, lessThanOrEqualTo(300));
-    expect(tester.getRect(find.text(_genre)), genreBefore);
+      image.complete(_logoFrame());
+      await tester.pump();
+      await tester.pump();
+      expect(_logoFinder, findsOneWidget);
+      expect(_fallbackFinder, findsNothing);
+      expect(find.text(_title), findsNothing);
+      expect(find.bySemanticsLabel(_title), findsOneWidget);
+      expect(tester.getSize(_logoFinder).width, lessThanOrEqualTo(300));
+      expect(tester.getRect(find.text(_genre)), genreBefore);
+    } finally {
+      semantics.dispose();
+    }
   });
 
   testWidgets('a broken supplied logo leaves the text without a new lookup', (
