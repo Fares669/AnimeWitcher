@@ -81,6 +81,11 @@ const _artKeys = [
   'episode-1',
   'episode-2',
   'episode-3',
+  'episode-4',
+  'episode-5',
+  'episode-6',
+  'episode-7',
+  'episode-8',
   'asta',
   'yuno',
   'noelle',
@@ -145,7 +150,16 @@ final _series = MultimediaItem(
     'awEndDate': '2021-03-30',
   },
   episodes: [
-    for (final (index, name) in ['آستا ويونو', 'وعد الصديقين', 'إلى العاصمة'].indexed)
+    for (final (index, name) in [
+      'آستا ويونو',
+      'وعد الصديقين',
+      'إلى العاصمة',
+      'اختبار قبول فرسان السحر',
+      'الطريق إلى إمبراطور السحر',
+      'الثيران السوداء',
+      'المجند الجديد الآخر',
+      'المهمة الأولى',
+    ].indexed)
       Episode(
         name: name,
         url: '$_site/watch/black-clover/${index + 1}',
@@ -207,6 +221,13 @@ class _Home extends HomeData {
 }
 
 class _Details extends DetailsController {
+  int refreshCalls = 0;
+
+  @override
+  Future<void> refreshDetails() async {
+    refreshCalls++;
+  }
+
   @override
   DetailsState build(String itemUrl) => DetailsState(
     details: AsyncData(_series),
@@ -441,8 +462,9 @@ void main() {
     (tester) async {
       final output = Directory(path!)..createSync(recursive: true);
       final files = <Map<String, Object>>[];
-      Future<void> screenshot(String name) async {
-        await tester.pump(const Duration(milliseconds: 250));
+      Map<String, Object>? parallax;
+      Future<void> screenshot(String name, {bool settle = true}) async {
+        if (settle) await tester.pump(const Duration(milliseconds: 250));
         expect(tester.takeException(), isNull);
         final boundary = tester.renderObject<RenderRepaintBoundary>(
           find.byKey(_canvas),
@@ -615,6 +637,155 @@ void main() {
       await _waitFor(tester, [_decodedInside(_banner), _decodedInside(_logo)]);
       await screenshot('anime-details');
 
+      // Film the real touch-driven scroll, one Flutter render per 1/30 sec.
+      // All artwork and content come from the production DetailsScreen.
+      // No composited fake backgrounds or synthetic layer animation.
+      final frameDirectory = Directory('${output.path}/parallax-frames')
+        ..createSync(recursive: true);
+      const frameTime = Duration(microseconds: 33333);
+      final position = tester
+          .state<ScrollableState>(_outerScrollable(_detailsScroll))
+          .position;
+      expect(position.pixels, closeTo(0, 0.5));
+      expect(position.maxScrollExtent, greaterThan(400));
+      final artworkTop = tester.getTopLeft(find.byKey(_banner)).dy;
+      final artworkWidth = tester.getRect(find.byKey(_banner)).width;
+      final logoTop = tester.getTopLeft(find.byKey(_logo)).dy;
+      final offsets = <double>[];
+      final phases = <Map<String, Object>>[];
+      var frame = 0;
+      Duration timestamp() => frameTime * (frame + 1);
+      void mark(String phase) => phases.add({'frame': frame, 'phase': phase});
+
+      Future<void> record(int frames) async {
+        for (var i = 0; i < frames; i++) {
+          await tester.pump(frameTime);
+          final boundary = tester.renderObject<RenderRepaintBoundary>(
+            find.byKey(_canvas),
+          );
+          final file = File(
+            '${frameDirectory.path}/frame_${frame.toString().padLeft(4, '0')}.png',
+          );
+          await tester.runAsync(() async {
+            final image = await boundary.toImage(pixelRatio: 1);
+            try {
+              final png = (await image.toByteData(
+                format: ui.ImageByteFormat.png,
+              ))!;
+              await file.writeAsBytes(
+                png.buffer.asUint8List(png.offsetInBytes, png.lengthInBytes),
+              );
+            } finally {
+              image.dispose();
+            }
+          });
+          offsets.add(position.pixels);
+          frame++;
+        }
+      }
+
+      mark('top');
+      await screenshot('anime-parallax-top', settle: false);
+      await record(15);
+
+      final down = await tester.createGesture();
+      await down.down(const Offset(72, 730), timeStamp: timestamp());
+      mark('scroll-down');
+      for (var i = 0; i < 21; i++) {
+        await down.moveBy(const Offset(0, -10), timeStamp: timestamp());
+        await record(1);
+      }
+      final middleOffset = position.pixels;
+      final artworkTravel = artworkTop - tester.getTopLeft(find.byKey(_banner)).dy;
+      final logoTravel = logoTop - tester.getTopLeft(find.byKey(_logo)).dy;
+      expect(middleOffset, inExclusiveRange(100, 250));
+      expect(logoTravel, closeTo(middleOffset, 12));
+      expect(artworkTravel / logoTravel, inExclusiveRange(0.30, 0.70));
+      mark('middle');
+      await screenshot('anime-parallax-mid', settle: false);
+
+      for (var i = 0; i < 21; i++) {
+        await down.moveBy(const Offset(0, -10), timeStamp: timestamp());
+        await record(1);
+      }
+      mark('hold');
+      for (var i = 0; i < 12; i++) {
+        // Stationary touch samples remove any residual fling velocity.
+        await down.moveBy(Offset.zero, timeStamp: timestamp());
+        await record(1);
+      }
+      await down.up(timeStamp: timestamp());
+      await record(10);
+      final peakOffset = position.pixels;
+      expect(peakOffset, inExclusiveRange(320, 470));
+
+      final up = await tester.createGesture();
+      await up.down(const Offset(72, 270), timeStamp: timestamp());
+      mark('scroll-up');
+      final returnStep = (peakOffset + 24) / 42;
+      for (var i = 0; i < 42; i++) {
+        // Account for touch slop and stop at the real scroll boundary.
+        final remaining = position.pixels;
+        final delta = i < 3
+            ? returnStep
+            : remaining.clamp(0.0, returnStep).toDouble();
+        await up.moveBy(Offset(0, delta), timeStamp: timestamp());
+        await record(1);
+      }
+      expect(position.pixels, closeTo(0, 4));
+      // The very same returning finger continues past the top. A modest
+      // 90dp touch movement is safely below a pull-to-refresh action.
+      mark('top-overscroll');
+      for (var i = 0; i < 15; i++) {
+        await up.moveBy(const Offset(0, 6), timeStamp: timestamp());
+        await record(1);
+      }
+      mark('stretch-hold');
+      for (var i = 0; i < 12; i++) {
+        await up.moveBy(Offset.zero, timeStamp: timestamp());
+        await record(1);
+      }
+      final stretchOffset = position.pixels;
+      final stretchedArtworkWidth = tester.getRect(find.byKey(_banner)).width;
+      final stretchedLogoDown = tester.getTopLeft(find.byKey(_logo)).dy - logoTop;
+      final stretchScale = stretchedArtworkWidth / artworkWidth;
+      expect(stretchOffset, inExclusiveRange(-90, -20));
+      expect(stretchScale, inExclusiveRange(1.005, 1.25));
+      expect(stretchedLogoDown, closeTo(-stretchOffset, 8));
+      await screenshot('anime-parallax-overscroll', settle: false);
+
+      mark('spring-release');
+      await up.up(timeStamp: timestamp());
+      await record(38);
+      expect(position.pixels, closeTo(0, 3));
+      expect(tester.getRect(find.byKey(_banner)).width, closeTo(artworkWidth, 2));
+      expect(tester.getTopLeft(find.byKey(_logo)).dy, closeTo(logoTop, 3));
+      final fixture = container.read(detailsControllerProvider(_series.url).notifier)
+          as _Details;
+      expect(fixture.refreshCalls, 0, reason: 'A small stretch is not a refresh.');
+      expect(frame, 186);
+      expect(tester.takeException(), isNull);
+      parallax = {
+        'fps': 30,
+        'frames': frame,
+        'width': _phone.width.toInt(),
+        'height': _phone.height.toInt(),
+        'renderer': 'Actual touch gestures on the Flutter DetailsScreen',
+        'middleScrollOffset': middleOffset,
+        'peakScrollOffset': peakOffset,
+        'finalScrollOffset': position.pixels,
+        'topOverscrollOffset': stretchOffset,
+        'overscrollArtworkScale': stretchScale,
+        'overscrollLogoDown': stretchedLogoDown,
+        'refreshCalls': fixture.refreshCalls,
+        'middleArtworkTravel': artworkTravel,
+        'middleLogoTravel': logoTravel,
+        'phases': phases,
+        'frameScrollOffsets': offsets,
+      };
+      // The following More screenshot starts at the original scroll position.
+      await _jumpToTop(tester, _detailsScroll);
+
       final more = find.byKey(_more);
       await tester.ensureVisible(more);
       await _settleRoute(tester);
@@ -675,7 +846,8 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
-      expect(files, hasLength(9));
+      expect(files, hasLength(12));
+      expect(parallax, isNotNull);
       File('${output.path}/capture.json').writeAsStringSync(
         const JsonEncoder.withIndent('  ').convert({
           'renderer': 'Flutter widget tester (Linux; not an iPhone recording)',
@@ -685,6 +857,7 @@ void main() {
           'characterArtwork': 'See artwork-sources.json for URLs and fallbacks.',
           'capturePixelRatio': 2,
           'screens': files,
+          'parallax': parallax!,
         }),
       );
     },

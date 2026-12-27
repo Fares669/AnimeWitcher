@@ -42,7 +42,7 @@ jobs:
       - name: Install Linux test and artwork prerequisites
         run: |
           sudo apt-get update -o Acquire::Retries=5
-          sudo apt-get install -y --no-install-recommends clang build-essential pkg-config libgtk-3-dev libx11-dev libxi-dev python3-pil fonts-dejavu-core
+          sudo apt-get install -y --no-install-recommends clang build-essential pkg-config libgtk-3-dev libx11-dev libxi-dev python3-pil fonts-dejavu-core ffmpeg
 
       - name: Prepare dependencies and generated sources
         id: prepare
@@ -63,6 +63,13 @@ jobs:
           /usr/bin/python3 tool/anime_cinematic/prepare_artwork.py "$AW_ANIME_PREVIEW_ARTWORK_DIR"
           flutter test --no-pub --reporter expanded test/features/details/presentation/cinematic_anime_capture_test.dart
           cp "$AW_ANIME_PREVIEW_ARTWORK_DIR/artwork-sources.json" "$AW_ANIME_PREVIEW_DIR/"
+          ffmpeg -hide_banner -loglevel error -y -framerate 30 \
+            -i "$AW_ANIME_PREVIEW_DIR/parallax-frames/frame_%04d.png" \
+            -c:v libx264 -preset medium -crf 19 -pix_fmt yuv420p -movflags +faststart -an \
+            "$AW_ANIME_PREVIEW_DIR/anime-parallax.mp4"
+          ffprobe -v error -show_entries stream=codec_name,codec_type,width,height,nb_frames,avg_frame_rate:format=duration,size \
+            -of json "$AW_ANIME_PREVIEW_DIR/anime-parallax.mp4" > "$AW_ANIME_PREVIEW_DIR/parallax-video.json"
+          ffmpeg -v error -i "$AW_ANIME_PREVIEW_DIR/anime-parallax.mp4" -f null -
           /usr/bin/python3 - <<'PY'
           import json
           import os
@@ -74,6 +81,9 @@ jobs:
           landscape = (1688, 780)
           expected = {
               "anime-details.png": portrait,
+              "anime-parallax-top.png": portrait,
+              "anime-parallax-mid.png": portrait,
+              "anime-parallax-overscroll.png": portrait,
               "anime-more.png": portrait,
               "anime-episodes.png": portrait,
               "anime-more-explore.png": portrait,
@@ -91,7 +101,29 @@ jobs:
                   assert colors is not None and len(colors) > 16, f"Blank screenshot: {name}"
               print(f"Verified {name} ({size[0]}×{size[1]})")
           assert (root / "settings-off.png").read_bytes() != (root / "settings-on.png").read_bytes()
+          motion = manifest["parallax"]
+          assert motion["frames"] == 186 and motion["fps"] == 30
+          assert len(motion["frameScrollOffsets"]) == 186
+          assert 320 < motion["peakScrollOffset"] < 470
+          assert abs(motion["finalScrollOffset"]) < 3
+          assert 0.30 < motion["middleArtworkTravel"] / motion["middleLogoTravel"] < 0.70
+          assert -90 < motion["topOverscrollOffset"] < -20
+          assert 1.005 < motion["overscrollArtworkScale"] < 1.25
+          assert abs(motion["overscrollLogoDown"] + motion["topOverscrollOffset"]) < 8
+          assert motion["refreshCalls"] == 0
+          assert len(list((root / "parallax-frames").glob("frame_*.png"))) == 186
+          video = json.loads((root / "parallax-video.json").read_text())
+          assert len(video["streams"]) == 1, "Expected silent MP4"
+          stream = video["streams"][0]
+          assert stream["codec_type"] == "video" and stream["codec_name"] == "h264"
+          assert (stream["width"], stream["height"]) == (390, 844)
+          assert stream["avg_frame_rate"] == "30/1" and int(stream["nb_frames"]) == 186
+          assert abs(float(video["format"]["duration"]) - 6.2) < 0.05
+          assert 0 < int(video["format"]["size"]) < 32 * 1024 * 1024
+          assert sum(path.stat().st_size for path in root.iterdir() if path.is_file()) < 32 * 1024 * 1024
+          print("Verified motion: 186 actual touch-driven Flutter frames with elastic overscroll, 30fps, silent 6.2s H.264")
           PY
+          rm -rf -- "$AW_ANIME_PREVIEW_DIR/parallax-frames"
           {
             echo "Revision: $GITHUB_SHA"
             echo "Black Clover preview: Arabic RTL, iOS platform behavior in a Linux Flutter widget test."

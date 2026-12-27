@@ -13,6 +13,8 @@ const _title = ValueKey<String>('cinematic-anime-title');
 const _logo = ValueKey<String>('cinematic-anime-logo');
 const _more = ValueKey<String>('cinematic-anime-more');
 const _fade = ValueKey<String>('cinematic-anime-synopsis-fade');
+const _shade = ValueKey<String>('cinematic-anime-parallax-gradient');
+const _scroll = PageStorageKey<String>('cinematic-anime-details-scroll');
 
 const _viewportCases = [
   (size: Size(390, 844), locale: Locale('ar'), compact: true),
@@ -140,7 +142,8 @@ void main() {
       );
       await tester.pumpAndSettle();
       final paragraph = tester.getRect(find.text(story));
-      final fade = tester.getRect(find.byKey(_fade));
+      final mask = tester.widget<SynopsisTailFade>(find.byKey(_fade));
+      final fade = mask.fadeRect.shift(tester.getTopLeft(find.byKey(_fade)));
       final action = tester.getRect(find.byKey(_more));
       // Three lines are visible; the fade belongs only to the last one.
       expect(fade.top, greaterThan(paragraph.top + paragraph.height * 0.5));
@@ -184,4 +187,91 @@ void main() {
     await tester.tap(find.byKey(_more));
     expect(opens, 1);
   });
+
+  for (final reduceMotion in [false, true]) {
+    testWidgets('cinematic artwork follows scroll and rebound (reduced=$reduceMotion)', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final item = MultimediaItem(
+        title: 'Parallax title',
+        url: 'https://example.test/works/parallax',
+        posterUrl: '',
+        contentType: MultimediaContentType.anime,
+      );
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            animeHeroArtworkProvider.overrideWith(
+              (_, _) => (logoUrl: null, bannerUrl: null),
+            ),
+          ],
+          child: MaterialApp(
+            builder: (context, child) => MediaQuery(
+              data: MediaQuery.of(context).copyWith(disableAnimations: reduceMotion),
+              child: child!,
+            ),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: CinematicAnimeDetailsHero(
+                key: _hero,
+                item: item,
+                compact: true,
+                onRefresh: () async {},
+                synopsis: DetailsHeroSynopsis(
+                  original: 'A test story over the moving picture.',
+                  resolved: null,
+                  mode: DetailsHeroSynopsisMode.excerpt,
+                  onMore: () {},
+                ),
+                actions: const SizedBox(height: 44),
+                slivers: const [
+                  SliverToBoxAdapter(child: SizedBox(height: 1600)),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final controller = PrimaryScrollController.of(
+        tester.element(find.byKey(_scroll)),
+      );
+      final initialArtwork = tester.getRect(find.byKey(_banner));
+      final initialTitle = tester.getTopLeft(find.byKey(_title));
+      final initialShade = tester.getTopLeft(find.byKey(_shade));
+      controller.jumpTo(140);
+      await tester.pump();
+      expect(tester.getTopLeft(find.byKey(_title)).dy, closeTo(initialTitle.dy - 140, 1));
+      expect(tester.getTopLeft(find.byKey(_shade)).dy, closeTo(initialShade.dy - 140, 1));
+      expect(tester.getTopLeft(find.byKey(_banner)).dy, closeTo(initialArtwork.top - (reduceMotion ? 140 : 70), 1));
+      expect(tester.getRect(find.byKey(_banner)).width, closeTo(initialArtwork.width, 1));
+      controller.jumpTo(0);
+      await tester.pumpAndSettle();
+      final pull = await tester.startGesture(const Offset(195, 130));
+      await pull.moveBy(const Offset(0, 60));
+      await tester.pump(const Duration(milliseconds: 16));
+      final overscroll = -controller.offset;
+      if (reduceMotion) {
+        expect(overscroll, closeTo(0, 1));
+        expect(tester.getRect(find.byKey(_banner)).width, closeTo(initialArtwork.width, 1));
+      } else {
+        expect(overscroll, greaterThan(0));
+        final stretched = tester.getRect(find.byKey(_banner));
+        expect(stretched.width, greaterThan(initialArtwork.width));
+        expect(stretched.width, lessThanOrEqualTo(initialArtwork.width * 1.10));
+        expect(stretched.top, closeTo(initialArtwork.top, 1));
+        expect(tester.getTopLeft(find.byKey(_title)).dy, closeTo(initialTitle.dy + overscroll, 1));
+      }
+      await pull.up();
+      await tester.pumpAndSettle();
+      expect(controller.offset, closeTo(0, 1));
+      expect(tester.getRect(find.byKey(_banner)).width, closeTo(initialArtwork.width, 1));
+      expect(tester.getTopLeft(find.byKey(_title)).dy, closeTo(initialTitle.dy, 1));
+      expect(tester.takeException(), isNull);
+    });
+  }
 }

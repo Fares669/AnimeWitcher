@@ -21,7 +21,7 @@ import 'premium_details_widgets.dart';
 
 /// The optional full-bleed presentation. It is still the same Details route:
 /// the existing episode slivers and actions are hosted, not reimplemented.
-class CinematicAnimeDetailsHero extends ConsumerWidget {
+class CinematicAnimeDetailsHero extends ConsumerStatefulWidget {
   const CinematicAnimeDetailsHero({
     super.key,
     required this.item,
@@ -43,6 +43,21 @@ class CinematicAnimeDetailsHero extends ConsumerWidget {
   final Widget? nextAiring;
   final Widget? reportAction;
 
+  @override
+  ConsumerState<CinematicAnimeDetailsHero> createState() =>
+      _CinematicAnimeDetailsHeroState();
+}
+
+class _CinematicAnimeDetailsHeroState
+    extends ConsumerState<CinematicAnimeDetailsHero> {
+  final _scroll = ScrollController();
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
   Future<void> _copyTitle(BuildContext context, String title) async {
     await Clipboard.setData(ClipboardData(text: title));
     await HapticFeedback.selectionClick();
@@ -53,7 +68,11 @@ class CinematicAnimeDetailsHero extends ConsumerWidget {
   }
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  Widget build(BuildContext context) {
+    final item = widget.item;
+    final compact = widget.compact;
+    final nextAiring = widget.nextAiring;
+    final reportAction = widget.reportAction;
     final media = MediaQuery.of(context);
     final title = catalogDisplayTitle(context, item);
     final art = ref
@@ -113,124 +132,151 @@ class CinematicAnimeDetailsHero extends ConsumerWidget {
             ? 0.0
             : math.max(0.0, (available - 1200.0) / 2);
 
-        return MouseDragRefreshIndicator(
-          onRefresh: onRefresh,
-          child: CustomScrollView(
-            key: const PageStorageKey<String>('cinematic-anime-details-scroll'),
-            physics: const AlwaysScrollableScrollPhysics(),
-            slivers: [
-              SliverToBoxAdapter(
-                child: RepaintBoundary(
-                  child: Column(
-                    children: [
-                      Stack(
-                        children: [
-                          Positioned(
-                            top: 0,
-                            left: 0,
-                            right: 0,
-                            height: artworkHeight,
-                            child: _CinematicBackdrop(
-                              key: const ValueKey('cinematic-anime-banner'),
-                              banners: banners,
-                              poster: poster,
-                              width: width,
-                              portrait: portrait,
-                            ),
-                          ),
-                          Padding(
-                            padding: EdgeInsets.fromLTRB(
-                              left,
-                              titleTop,
-                              right,
-                              0,
-                            ),
+        final foreground = Column(
+          children: [
+            Stack(
+              children: [
+                Padding(
+                  padding: EdgeInsets.fromLTRB(left, titleTop, right, 0),
+                  child: Center(
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 660),
+                      child: Semantics(
+                        header: true,
+                        label: title,
+                        onLongPress: () => _copyTitle(context, title),
+                        excludeSemantics: true,
+                        child: GestureDetector(
+                          onLongPress: () => _copyTitle(context, title),
+                          excludeFromSemantics: true,
+                          child: ConstrainedBox(
+                            constraints: BoxConstraints(minHeight: logoHeight),
                             child: Center(
-                              child: ConstrainedBox(
-                                constraints: const BoxConstraints(
-                                  maxWidth: 660,
+                              widthFactor: 1,
+                              heightFactor: 1,
+                              child: _CinematicTitle(
+                                title: title,
+                                urls: logos,
+                                width: math.min(
+                                  compact ? 330.0 : 480.0,
+                                  available * 0.82,
                                 ),
-                                child: Semantics(
-                                  header: true,
-                                  label: title,
-                                  onLongPress: () => _copyTitle(context, title),
-                                  excludeSemantics: true,
-                                  child: GestureDetector(
-                                    onLongPress: () =>
-                                        _copyTitle(context, title),
-                                    excludeFromSemantics: true,
-                                    child: ConstrainedBox(
-                                      constraints: BoxConstraints(
-                                        minHeight: logoHeight,
-                                      ),
-                                      child: Center(
-                                        widthFactor: 1,
-                                        heightFactor: 1,
-                                        child: _CinematicTitle(
-                                          title: title,
-                                          urls: logos,
-                                          width: math.min(
-                                            compact ? 330.0 : 480.0,
-                                            available * 0.82,
-                                          ),
-                                          height: logoHeight,
-                                          compact: compact,
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                ),
+                                height: logoHeight,
+                                compact: compact,
                               ),
                             ),
                           ),
-                          if (reportAction != null)
-                            Positioned(
-                              top: safe.top + 5,
-                              right:
-                                  safe.right + 8 + windowControlsTrailingInset,
-                              child: reportAction!,
-                            ),
-                        ],
-                      ),
-                      Padding(
-                        padding: EdgeInsets.fromLTRB(
-                          left,
-                          compact ? 8 : 12,
-                          right,
-                          0,
-                        ),
-                        child: ConstrainedBox(
-                          constraints: const BoxConstraints(maxWidth: 660),
-                          child: Column(
-                            children: [
-                              MetadataBar(item: item, centered: true),
-                              SizedBox(height: compact ? 14 : 18),
-                              actions,
-                              if (nextAiring != null) ...[
-                                const SizedBox(height: 12),
-                                nextAiring!,
-                              ],
-                              SizedBox(height: compact ? 16 : 22),
-                              synopsis,
-                            ],
-                          ),
                         ),
                       ),
-                      SizedBox(height: compact ? 26 : 34),
+                    ),
+                  ),
+                ),
+                if (reportAction != null)
+                  Positioned(
+                    top: safe.top + 5,
+                    right: safe.right + 8 + windowControlsTrailingInset,
+                    child: reportAction,
+                  ),
+              ],
+            ),
+            Padding(
+              padding: EdgeInsets.fromLTRB(left, compact ? 8 : 12, right, 0),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 660),
+                child: Column(
+                  children: [
+                    MetadataBar(item: item, centered: true),
+                    SizedBox(height: compact ? 14 : 18),
+                    widget.actions,
+                    if (nextAiring != null) ...[
+                      const SizedBox(height: 12),
+                      nextAiring,
                     ],
+                    SizedBox(height: compact ? 16 : 22),
+                    widget.synopsis,
+                  ],
+                ),
+              ),
+            ),
+            SizedBox(height: compact ? 26 : 34),
+          ],
+        );
+
+        final header = ClipRect(
+          clipper: _HeroArtworkClipper(upwardBudget: media.size.height),
+          child: Stack(
+            clipBehavior: Clip.none,
+            children: [
+              Positioned.fill(
+                child: IgnorePointer(
+                  child: ExcludeSemantics(
+                    child: Flow(
+                      clipBehavior: Clip.none,
+                      delegate: _ArtworkParallaxDelegate(
+                        _scroll,
+                        reduceMotion: media.disableAnimations,
+                      ),
+                      children: [
+                        _CinematicBackdrop(
+                          key: const ValueKey('cinematic-anime-banner'),
+                          banners: banners,
+                          poster: poster,
+                          width: width,
+                          portrait: portrait,
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               ),
-              SliverPadding(
-                padding: EdgeInsets.fromLTRB(
-                  left + sectionGutter,
-                  0,
-                  right + sectionGutter,
-                  math.max(side, safe.bottom + 12),
+              Positioned.fill(
+                child: IgnorePointer(
+                  child: _CinematicForegroundShade(
+                    key: const ValueKey('cinematic-anime-parallax-gradient'),
+                    titleTop: titleTop,
+                    logoHeight: logoHeight,
+                  ),
                 ),
-                sliver: SliverMainAxisGroup(slivers: slivers),
               ),
+              foreground,
             ],
+          ),
+        );
+
+        // The route's own primary controller preserves keyboard / TV focus
+        // scrolling and remains local to this one scroll view.
+        return PrimaryScrollController(
+          controller: _scroll,
+          child: MouseDragRefreshIndicator(
+            onRefresh: widget.onRefresh,
+            child: CustomScrollView(
+              key: const PageStorageKey<String>('cinematic-anime-details-scroll'),
+              primary: true,
+              // This route paints its own elastic response. Avoid a second
+              // Android stretch/glow layered on top of the same pull.
+              scrollBehavior: ScrollConfiguration.of(context).copyWith(
+                overscroll: false,
+              ),
+              physics: media.disableAnimations
+                  ? const ClampingScrollPhysics(
+                      parent: AlwaysScrollableScrollPhysics(),
+                    )
+                  : const BouncingScrollPhysics(
+                      parent: AlwaysScrollableScrollPhysics(),
+                    ),
+              slivers: [
+                SliverToBoxAdapter(child: RepaintBoundary(child: header)),
+                SliverPadding(
+                  padding: EdgeInsets.fromLTRB(
+                    left + sectionGutter,
+                    0,
+                    right + sectionGutter,
+                    math.max(side, safe.bottom + 12),
+                  ),
+                  sliver: SliverMainAxisGroup(slivers: widget.slivers),
+                ),
+              ],
+            ),
           ),
         );
       },
@@ -266,47 +312,54 @@ class _CinematicBackdrop extends StatelessWidget {
         fit: StackFit.expand,
         children: [
           ColoredBox(color: artGround),
-          ArtworkDecode(
-            paintedWidth: width,
-            sizeHighQualityToDisplay: true,
-            builder: (context, decodeWidth) => ValueListenableBuilder<bool>(
-              valueListenable: malArtworkUnreachable,
-              builder: (context, _, _) {
-                final urls = preferReachableArtwork([
-                  ...banners,
-                  if (poster != null) poster!,
-                ]);
-                Widget at(int index) {
-                  if (index >= urls.length) return const SizedBox.shrink();
-                  final url = urls[index];
-                  final isPoster = url == poster;
-                  return Image(
-                    image: ResizeImage.resizeIfNeeded(
-                      decodeWidth,
-                      null,
-                      CachedNetworkImageProvider(
-                        storyblokAtStoredWidth(
-                          url,
-                          maxWidth: storyblokBannerWidth,
+          LayoutBuilder(
+            builder: (context, bounds) => ArtworkDecode(
+              // Covering a tall hero with a landscape still can require more
+              // pixels than the visible width alone. Size that decode for the
+              // crop instead of magnifying a thumbnail of the picture.
+              paintedWidth: banners.isNotEmpty
+                  ? math.max(width, bounds.maxHeight * 16 / 9)
+                  : width,
+              sizeHighQualityToDisplay: true,
+              builder: (context, decodeWidth) => ValueListenableBuilder<bool>(
+                valueListenable: malArtworkUnreachable,
+                builder: (context, _, _) {
+                  final urls = preferReachableArtwork([
+                    ...banners,
+                    if (poster != null) poster!,
+                  ]);
+                  Widget at(int index) {
+                    if (index >= urls.length) return const SizedBox.shrink();
+                    final url = urls[index];
+                    final isPoster = url == poster;
+                    return Image(
+                      image: ResizeImage.resizeIfNeeded(
+                        decodeWidth,
+                        null,
+                        CachedNetworkImageProvider(
+                          storyblokAtStoredWidth(
+                            url,
+                            maxWidth: storyblokBannerWidth,
+                          ),
+                          cacheManager: posterCacheManager,
                         ),
-                        cacheManager: posterCacheManager,
                       ),
-                    ),
-                    fit: BoxFit.cover,
-                    // Preserve the top of the portrait when it becomes a
-                    // landscape crop. A true backdrop is composed for centre.
-                    alignment: isPoster
-                        ? Alignment(0, portrait ? -0.45 : -0.64)
-                        : const Alignment(0, -0.12),
-                    excludeFromSemantics: true,
-                    gaplessPlayback: true,
-                    filterQuality: FilterQuality.medium,
-                    errorBuilder: (_, _, _) => at(index + 1),
-                  );
-                }
+                      fit: BoxFit.cover,
+                      // Preserve the top of the portrait when it becomes a
+                      // landscape crop. A true backdrop is composed for centre.
+                      alignment: isPoster
+                          ? Alignment(0, portrait ? -0.45 : -0.64)
+                          : const Alignment(0, -0.12),
+                      excludeFromSemantics: true,
+                      gaplessPlayback: true,
+                      filterQuality: FilterQuality.medium,
+                      errorBuilder: (_, _, _) => at(index + 1),
+                    );
+                  }
 
-                return at(0);
-              },
+                  return at(0);
+                },
+              ),
             ),
           ),
           const DecoratedBox(
@@ -314,32 +367,142 @@ class _CinematicBackdrop extends StatelessWidget {
               gradient: LinearGradient(
                 begin: Alignment.topCenter,
                 end: Alignment.bottomCenter,
-                stops: [0, 0.30],
-                colors: [Color(0xA0000000), Colors.transparent],
-              ),
-            ),
-          ),
-          DecoratedBox(
-            decoration: BoxDecoration(
-              gradient: LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-                // A long eased fade reaches the exact page surface before
-                // the end of the picture, avoiding a one-pixel artwork seam.
-                stops: const [0.16, 0.45, 0.66, 0.86, 0.94, 1],
-                colors: [
-                  surface.withValues(alpha: 0),
-                  surface.withValues(alpha: 0.12),
-                  surface.withValues(alpha: 0.47),
-                  surface.withValues(alpha: 0.88),
-                  surface,
-                  surface,
-                ],
+                stops: [0, 0.24],
+                colors: [Color(0x8A000000), Colors.transparent],
               ),
             ),
           ),
         ],
       ),
+    );
+  }
+}
+
+/// Ordinary scrolling clips the picture at the foreground's bottom. Allow
+/// paint above the hero during elastic overscroll so its pinned picture can
+/// cover the space revealed by the lowered foreground. The viewport itself
+/// still clips anything outside the screen.
+class _HeroArtworkClipper extends CustomClipper<Rect> {
+  const _HeroArtworkClipper({required this.upwardBudget});
+
+  final double upwardBudget;
+
+  @override
+  Rect getClip(Size size) => Rect.fromLTRB(
+    0,
+    -math.max(size.height, upwardBudget),
+    size.width,
+    size.height,
+  );
+
+  @override
+  bool shouldReclip(covariant _HeroArtworkClipper oldClipper) =>
+      oldClipper.upwardBudget != upwardBudget;
+}
+
+/// The scroll view moves the whole header upwards. Compensating just the
+/// picture by half the positive offset gives it a half-rate drift, while its
+/// foreground and hit targets continue to follow the actual scroll position.
+/// Flow repaints from the scroll position without rebuilding or laying out
+/// the hero, its network images, or any of the episode rows.
+class _ArtworkParallaxDelegate extends FlowDelegate {
+  _ArtworkParallaxDelegate(this.scroll, {required this.reduceMotion})
+    : super(repaint: scroll);
+
+  final ScrollController scroll;
+  final bool reduceMotion;
+
+  @override
+  BoxConstraints getConstraintsForChild(int i, BoxConstraints constraints) =>
+      BoxConstraints.tight(constraints.biggest);
+
+  @override
+  void paintChildren(FlowPaintingContext context) {
+    final offset = scroll.hasClients && scroll.position.hasPixels
+        ? scroll.offset
+        : 0.0;
+    // The exact same scroll spring moves the foreground and drives the
+    // artwork. No extra gesture, tween, or timer competes with the scroll.
+    // During a pull the image fills the exposed top and grows from its
+    // horizontal center, with a smoothly bounded ten-percent enlargement.
+    final pull = !reduceMotion && offset < 0 ? -offset : 0.0;
+    final scale = 1 + 0.10 * (1 - math.exp(-pull / 100));
+    final compensation = reduceMotion
+        ? 0.0
+        : pull > 0
+        ? -pull
+        : offset.clamp(0.0, context.size.height).toDouble() * 0.5;
+    context.paintChild(
+      0,
+      transform: Matrix4.diagonal3Values(scale, scale, 1)
+        ..setTranslationRaw(
+          context.size.width * (1 - scale) / 2,
+          compensation,
+          0,
+        ),
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant _ArtworkParallaxDelegate oldDelegate) =>
+      oldDelegate.scroll != scroll ||
+      oldDelegate.reduceMotion != reduceMotion;
+}
+
+/// This shade belongs to the scrolling foreground, not the slower artwork.
+/// As the viewer moves through the hero, the tinted text area rises over
+/// different parts of the image, finishing on the real episode surface.
+class _CinematicForegroundShade extends StatelessWidget {
+  const _CinematicForegroundShade({
+    super.key,
+    required this.titleTop,
+    required this.logoHeight,
+  });
+
+  final double titleTop;
+  final double logoHeight;
+
+  @override
+  Widget build(BuildContext context) {
+    final surface = Theme.of(context).scaffoldBackgroundColor;
+    return LayoutBuilder(
+      builder: (context, bounds) {
+        final height = bounds.maxHeight;
+        double stop(double y) => (y / math.max(1.0, height))
+            .clamp(0.0, 1.0)
+            .toDouble();
+        final beforeTitle = stop(titleTop - logoHeight);
+        final titleStart = stop(titleTop);
+        final titleEnd = stop(titleTop + logoHeight + 10);
+        final belowCopy = math.max(titleEnd, stop(height - 42));
+        final full = math.max(belowCopy, stop(height - 8));
+        return DecoratedBox(
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              stops: [
+                0,
+                beforeTitle,
+                titleStart,
+                titleEnd,
+                belowCopy,
+                full,
+                1,
+              ],
+              colors: [
+                surface.withValues(alpha: 0),
+                surface.withValues(alpha: 0.06),
+                surface.withValues(alpha: 0.48),
+                surface.withValues(alpha: 0.76),
+                surface.withValues(alpha: 0.90),
+                surface,
+                surface,
+              ],
+            ),
+          ),
+        );
+      },
     );
   }
 }

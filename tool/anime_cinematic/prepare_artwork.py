@@ -46,9 +46,12 @@ ARTWORK = {
     **{
         f"episode-{i}": (
             (400, 225),
-            (f"{TVDB}/episodes/331753/{6279070+i}.jpg",),
+            (f"{TVDB}/episodes/331753/{tvdb_id}.jpg",),
         )
-        for i in range(1, 4)
+        for i, tvdb_id in enumerate(
+            (6279071, 6279072, 6279073, 6279074, 6279075, 6319767, 6319768, 6319769),
+            start=1,
+        )
     },
     "asta": (
         (230, 330),

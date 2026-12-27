@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../core/domain/entity/multimedia_item.dart';
@@ -243,37 +244,29 @@ class _SynopsisReadMore extends StatelessWidget {
             : (rtl
                   ? last.left - buttonWidth - 8
                   : last.left + last.width + 8);
-        final surface = theme.scaffoldBackgroundColor;
+        final fadeRect = Rect.fromLTWH(
+          rtl ? 0 : width - fadeWidth,
+          lineTop,
+          fadeWidth,
+          lineHeight,
+        );
         return Stack(
           children: [
             Padding(
               padding: EdgeInsets.only(bottom: extraBottom),
-              child: SizedBox(width: width, child: excerpt),
-            ),
-            if (overflowed)
-              Positioned(
-                top: lineTop,
-                height: lineHeight,
-                left: rtl ? 0 : width - fadeWidth,
-                width: fadeWidth,
-                child: IgnorePointer(
-                  child: DecoratedBox(
-                    key: const ValueKey('cinematic-anime-synopsis-fade'),
-                    decoration: BoxDecoration(
-                      gradient: LinearGradient(
-                        begin: rtl
-                            ? Alignment.centerRight
-                            : Alignment.centerLeft,
-                        end: rtl
-                            ? Alignment.centerLeft
-                            : Alignment.centerRight,
-                        colors: [surface.withValues(alpha: 0), surface, surface],
-                        stops: [0, 1 - buttonWidth / fadeWidth, 1],
-                      ),
-                    ),
-                  ),
-                ),
+              child: SizedBox(
+                width: width,
+                child: overflowed
+                    ? SynopsisTailFade(
+                        key: const ValueKey('cinematic-anime-synopsis-fade'),
+                        fadeRect: fadeRect,
+                        rtl: rtl,
+                        transparentAt: 1 - buttonWidth / fadeWidth,
+                        child: excerpt,
+                      )
+                    : excerpt,
               ),
+            ),
             Positioned(
               left: buttonLeft,
               top: lineTop,
@@ -285,5 +278,82 @@ class _SynopsisReadMore extends StatelessWidget {
         );
       },
     );
+  }
+}
+
+/// Masks the final few glyphs using alpha rather than painting a solid
+/// page-colored rectangle. The same inline action can sit on a moving image
+/// without showing the edge of an opaque patch or fading any earlier line.
+class SynopsisTailFade extends SingleChildRenderObjectWidget {
+  const SynopsisTailFade({
+    super.key,
+    required this.fadeRect,
+    required this.rtl,
+    required this.transparentAt,
+    required super.child,
+  });
+
+  final Rect fadeRect;
+  final bool rtl;
+  final double transparentAt;
+
+  @override
+  RenderObject createRenderObject(BuildContext context) =>
+      _RenderSynopsisTailFade(fadeRect, rtl, transparentAt);
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    covariant _RenderSynopsisTailFade renderObject,
+  ) => renderObject.update(fadeRect, rtl, transparentAt);
+}
+
+class _RenderSynopsisTailFade extends RenderProxyBox {
+  _RenderSynopsisTailFade(this._fadeRect, this._rtl, this._transparentAt);
+
+  Rect _fadeRect;
+  bool _rtl;
+  double _transparentAt;
+
+  void update(Rect rect, bool rtl, double transparentAt) {
+    if (rect == _fadeRect && rtl == _rtl && transparentAt == _transparentAt) {
+      return;
+    }
+    _fadeRect = rect;
+    _rtl = rtl;
+    _transparentAt = transparentAt;
+    markNeedsPaint();
+  }
+
+  @override
+  bool get alwaysNeedsCompositing => child != null;
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    if (child == null) {
+      layer = null;
+      return;
+    }
+    final rect = _fadeRect.intersect(Offset.zero & size);
+    if (rect.isEmpty) {
+      layer = null;
+      super.paint(context, offset);
+      return;
+    }
+    // ShaderMaskLayer masks just its rectangle. Glyphs before this rectangle
+    // (including the previous two lines) remain unmodified and no backdrop
+    // color is painted by the mask.
+    final mask = layer as ShaderMaskLayer? ?? ShaderMaskLayer();
+    mask
+      ..shader = LinearGradient(
+        begin: _rtl ? Alignment.centerRight : Alignment.centerLeft,
+        end: _rtl ? Alignment.centerLeft : Alignment.centerRight,
+        colors: const [Colors.white, Colors.transparent, Colors.transparent],
+        stops: [0, _transparentAt, 1],
+      ).createShader(Offset.zero & rect.size)
+      ..maskRect = rect.shift(offset)
+      ..blendMode = BlendMode.dstIn;
+    layer = mask;
+    context.pushLayer(mask, super.paint, offset);
   }
 }
