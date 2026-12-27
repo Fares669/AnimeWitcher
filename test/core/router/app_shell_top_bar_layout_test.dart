@@ -40,7 +40,8 @@ import 'package:animewitcher/shared/widgets/app_scaffold.dart';
 import 'package:animewitcher/shared/widgets/app_search_field.dart';
 import 'package:animewitcher/shared/widgets/app_side_menu.dart';
 import 'package:animewitcher/shared/widgets/custom_bottom_nav.dart';
-import 'package:background_downloader/background_downloader.dart';
+import 'package:animewitcher/core/services/download_v2/download_task_presentation.dart';
+import 'package:animewitcher/core/services/download_v2/download_task_status.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 // The app shell uses Flutter's MaterialApp and navigation widgets.
@@ -141,7 +142,7 @@ class _Downloads extends DownloadsNotifier {
   Future<List<DownloadItem>> build() async => [
     for (var i = 0; i < 12; i++)
       DownloadItem(
-        task: DownloadTask(
+        task: DownloadTaskPresentation(
           taskId: 'fixture-$i',
           url: 'https://example.test/file/$i',
           filename: '$i.mp4',
@@ -206,7 +207,7 @@ class _ResizeArchiveDownloads extends DownloadsNotifier {
     for (var group = 0; group < 18; group++)
       for (var number = 1; number <= (group == 4 ? 4 : 1); number++)
         DownloadItem(
-          task: DownloadTask(
+          task: DownloadTaskPresentation(
             taskId: 'archived-$group-$number',
             url: 'https://downloads.invalid/$group/$number',
             filename: 'fixture-$number.mp4',
@@ -226,7 +227,7 @@ class _ResizeArchiveDownloads extends DownloadsNotifier {
   int builds = 0;
 
   DownloadItem _active(double progress) => DownloadItem(
-    task: DownloadTask(
+    task: DownloadTaskPresentation(
       taskId: 'paused-fixture',
       url: 'https://downloads.invalid/paused',
       filename: 'paused.mp4',

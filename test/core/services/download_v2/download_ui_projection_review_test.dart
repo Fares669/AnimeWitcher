@@ -8,9 +8,9 @@ import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/services/download_v2/download_v2_identity.dart';
 import 'package:animewitcher/core/services/download_v2/download_v2_models.dart';
 import 'package:animewitcher/core/services/download_v2/download_v2_provider.dart';
-import 'package:animewitcher/core/services/download_v2/background_downloader_gateway.dart';
+import 'package:animewitcher/core/services/download_v2/download_transport_v2.dart';
 import 'package:animewitcher/core/services/download_v2/download_manager_v2.dart';
-import 'package:animewitcher/core/services/download_v2/download_continued_processing_v2.dart';
+import 'package:animewitcher/core/services/download_v2/download_session_summary_v2.dart';
 import 'package:animewitcher/core/services/download_v2/logical_download_store_v2.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/core/utils/download_progress_data.dart';
@@ -21,8 +21,8 @@ import '../../../support/memory_storage_service.dart';
 import 'package:animewitcher/features/library/presentation/downloads_provider.dart';
 import 'package:animewitcher/features/library/presentation/download_progress_v2_provider.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:background_downloader/background_downloader.dart'
-    show TaskStatus, DownloadTask;
+import 'package:animewitcher/core/services/download_v2/download_task_presentation.dart';
+import 'package:animewitcher/core/services/download_v2/download_task_status.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter/widgets.dart' show AppLifecycleState;
 import 'package:flutter/services.dart';
@@ -62,7 +62,7 @@ void main() {
   test('cold rejected paused proof cannot turn a known expected total into retained bytes', () {
     const size = 16 * 1024 * 1024;
     final row = DownloadItem(
-      task: DownloadTask(taskId: 'cold-known', url: 'https://example.invalid/file'),
+      task: DownloadTaskPresentation(taskId: 'cold-known', url: 'https://example.invalid/file'),
       status: TaskStatus.paused,
       progress: .375,
       item: MultimediaItem(title: 'Known', url: '/known', posterUrl: ''),
@@ -133,7 +133,7 @@ void main() {
 
   test('a frozen paused row is not the same as a rejected current owner', () {
     final row = DownloadItem(
-      task: DownloadTask(taskId: 'frozen-only', url: 'https://example.invalid/file'),
+      task: DownloadTaskPresentation(taskId: 'frozen-only', url: 'https://example.invalid/file'),
       status: TaskStatus.paused,
       progress: .2,
       totalBytes: 100,
@@ -169,7 +169,7 @@ void main() {
     );
     expect(running.progressViewFor(live).progress, .375);
     final manga = DownloadItem(
-      task: DownloadTask(taskId: 'pages-paused', url: 'https://example.invalid/pages'),
+      task: DownloadTaskPresentation(taskId: 'pages-paused', url: 'https://example.invalid/pages'),
       status: TaskStatus.paused,
       progress: .4,
       item: MultimediaItem(title: 'Pages', url: '/pages', posterUrl: ''),
@@ -204,7 +204,7 @@ void main() {
 
   test('legacy grouping keeps provider-scoped aliases distinct', () {
     DownloadItem row(String id, String provider) => DownloadItem(
-      task: DownloadTask(taskId: id, url: 'https://example.invalid/fixture'),
+      task: DownloadTaskPresentation(taskId: id, url: 'https://example.invalid/fixture'),
       status: TaskStatus.complete,
       progress: 1,
       item: MultimediaItem(
@@ -262,11 +262,6 @@ void main() {
       store: store,
       gateway: gateway,
       sourceResolver: StaticSourceResolverV2(),
-      presentationObservers: [
-        IosDownloadContinuedProcessingObserverV2(
-          forceAvailableForTesting: true,
-        ),
-      ],
     );
     final storage = _DownloadMetadataStorage();
     storage.metadata[logical.value] = {
@@ -303,7 +298,6 @@ void main() {
       for (var i = 0; i < 20; i++) {
         await Future<void>.delayed(Duration.zero);
       }
-      expect(calls.where((call) => call.method == 'start'), isNotEmpty);
       calls.clear();
       gateway.removeTrackingError = StateError('raw owner inventory failed');
 
@@ -331,7 +325,6 @@ void main() {
       expect(await file.exists(), isTrue);
       expect(storage.metadata, isNotEmpty);
       expect(calls.where((call) => call.method == 'start'), isEmpty);
-      expect(calls.where((call) => call.method == 'stop'), isNotEmpty);
 
       calls.clear();
       gateway.removeTrackingError = null;
@@ -739,7 +732,7 @@ void main() {
           );
           final taskId = matchesCurrentTask ? current.taskId : original.taskId;
           final row = DownloadItem(
-            task: DownloadTask(
+            task: DownloadTaskPresentation(
               taskId: taskId,
               url: 'https://example.test/frozen',
               filename: 'frozen.mp4',
@@ -811,7 +804,7 @@ void main() {
           ).toJson(),
         };
         final staleRow = DownloadItem(
-          task: DownloadTask(
+          task: DownloadTaskPresentation(
             taskId: stale.taskId,
             url: 'https://example.test/stale-control',
             filename: 'stale-control.mp4',
@@ -1297,7 +1290,7 @@ class _ProjectedRows extends DownloadsNotifier {
 }
 
 DownloadItem _projectionRow(String id, TaskStatus status) => DownloadItem(
-  task: DownloadTask(
+  task: DownloadTaskPresentation(
     taskId: '$id-task',
     url: 'https://example.test/$id',
     filename: '$id.mp4',

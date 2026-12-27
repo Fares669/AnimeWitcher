@@ -9,7 +9,8 @@ import 'package:animewitcher/features/library/presentation/downloads_provider.da
 import 'package:animewitcher/features/library/presentation/history_provider.dart';
 import 'package:animewitcher/features/library/presentation/widgets/completed_download_episode_card.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
-import 'package:background_downloader/background_downloader.dart';
+import 'package:animewitcher/core/services/download_v2/download_task_presentation.dart';
+import 'package:animewitcher/core/services/download_v2/download_task_status.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:animewitcher/shared/widgets/card_flight.dart';
 import 'package:flutter/material.dart';
@@ -115,7 +116,7 @@ void main() {
       );
       addTearDown(container.dispose);
       final item = DownloadItem(
-        task: DownloadTask(
+        task: DownloadTaskPresentation(
           taskId: 'video-ep2-fixture',
           url: 'https://example.test/video.mp4',
           filename: 'episode.mp4',
@@ -216,7 +217,7 @@ void main() {
           tester,
           container,
           DownloadItem(
-            task: DownloadTask(
+            task: DownloadTaskPresentation(
               taskId: taskId,
               url: 'https://example.test/video.mp4',
             ),

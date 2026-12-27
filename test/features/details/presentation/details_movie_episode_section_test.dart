@@ -11,7 +11,8 @@ import 'package:animewitcher/features/details/presentation/downloaded_file_provi
 import 'package:animewitcher/features/details/presentation/widgets/episode_browse.dart';
 import 'package:animewitcher/features/details/presentation/widgets/episode_search.dart';
 import 'package:animewitcher/features/library/presentation/history_provider.dart';
-import 'package:background_downloader/background_downloader.dart';
+import 'package:animewitcher/core/services/download_v2/download_task_presentation.dart';
+import 'package:animewitcher/core/services/download_v2/download_task_status.dart';
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/account/animewitcher_comment_models.dart';
 import 'package:animewitcher/core/account/animewitcher_character_models.dart';
@@ -2542,7 +2543,7 @@ void main() {
           double progress = 0,
           String? alias,
         }) => DownloadItem(
-          task: DownloadTask(
+          task: DownloadTaskPresentation(
             taskId: 'fixture-$i',
             url: 'https://example.test/video.mp4',
             filename: 'fixture.mp4',
@@ -2982,7 +2983,7 @@ void main() {
         DownloadItem row(TaskStatus status) => DownloadItem(
           item: item,
           episode: first,
-          task: DownloadTask(
+          task: DownloadTaskPresentation(
             taskId: 'fixture-download',
             url: 'https://example.test/video.mp4',
             filename: 'fixture.mp4',

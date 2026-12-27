@@ -6,8 +6,8 @@ import '../../../core/navigation/taskbar_destination.dart';
 import '../../../core/platform/platform_capabilities.dart';
 import '../../../core/services/download_concurrency.dart';
 import '../../../core/services/download_parallel.dart';
-import '../../../core/services/download_v2/background_downloader_gateway.dart';
-import '../../../core/services/download_v2/download_persistent_storage_v2.dart';
+import '../../../core/services/download_v2/download_session_summary_v2.dart';
+import '../../../core/services/download_v2/download_v2_provider.dart';
 import '../../../core/storage/settings_repository.dart';
 
 part 'general_settings_provider.g.dart';
@@ -20,6 +20,8 @@ class GeneralSettings {
   final int downloadConcurrency;
   final int downloadParallelParts;
   final DownloadNotificationPrefs downloadNotifications;
+  final bool iosContinuedProcessingEnabled;
+  final bool iosBackgroundLocationEnabled;
   final bool autoSelectStreamSource;
   final List<String> streamServerPriority;
   final List<String> streamQualityPriority;
@@ -32,6 +34,8 @@ class GeneralSettings {
     this.downloadConcurrency = kDownloadConcurrencyDefault,
     this.downloadParallelParts = kDownloadPartsDefault,
     this.downloadNotifications = const DownloadNotificationPrefs(),
+    this.iosContinuedProcessingEnabled = true,
+    this.iosBackgroundLocationEnabled = false,
     this.autoSelectStreamSource = false,
     this.streamServerPriority = defaultStreamServerPriority,
     this.streamQualityPriority = defaultStreamQualityPriority,
@@ -45,6 +49,8 @@ class GeneralSettings {
     int? downloadConcurrency,
     int? downloadParallelParts,
     DownloadNotificationPrefs? downloadNotifications,
+    bool? iosContinuedProcessingEnabled,
+    bool? iosBackgroundLocationEnabled,
     bool? autoSelectStreamSource,
     List<String>? streamServerPriority,
     List<String>? streamQualityPriority,
@@ -59,6 +65,10 @@ class GeneralSettings {
           downloadParallelParts ?? this.downloadParallelParts,
       downloadNotifications:
           downloadNotifications ?? this.downloadNotifications,
+      iosContinuedProcessingEnabled:
+          iosContinuedProcessingEnabled ?? this.iosContinuedProcessingEnabled,
+      iosBackgroundLocationEnabled:
+          iosBackgroundLocationEnabled ?? this.iosBackgroundLocationEnabled,
       autoSelectStreamSource:
           autoSelectStreamSource ?? this.autoSelectStreamSource,
       streamServerPriority: streamServerPriority ?? this.streamServerPriority,
@@ -99,6 +109,10 @@ class GeneralSettingsNotifier extends _$GeneralSettingsNotifier {
       downloadConcurrency: repository.getDownloadConcurrency(),
       downloadParallelParts: repository.getDownloadParallelParts(),
       downloadNotifications: repository.getDownloadNotificationPrefs(),
+      iosContinuedProcessingEnabled:
+          repository.getIosContinuedProcessingEnabled(),
+      iosBackgroundLocationEnabled:
+          repository.getIosBackgroundLocationEnabled(),
       autoSelectStreamSource:
           repository.getPlayerSetting<bool>(
             'stream_source_auto_select',
@@ -285,16 +299,46 @@ class GeneralSettingsNotifier extends _$GeneralSettingsNotifier {
     await ref
         .read(settingsRepositoryProvider)
         .setDownloadNotificationPrefs(prefs);
-    // The gateway does nothing when all notifications are off. Do not start
-    // the native downloader (and its storage worker) for that no-op.
-    if (PlatformCapabilities.current.supportsBackgroundDownloads &&
-        !prefs.noneEnabled) {
-      await configurePackageNotificationsV2(
-        configuredFileDownloaderV2(),
-        prefs,
-      );
+    if (PlatformCapabilities.current.supportsBackgroundDownloads) {
+      await applyDownloadNotificationPrefs(prefs);
     }
     state = state.copyWith(downloadNotifications: prefs);
+  }
+
+  Future<void> setIosContinuedProcessingEnabled(bool enabled) async {
+    await ref
+        .read(settingsRepositoryProvider)
+        .setIosContinuedProcessingEnabled(enabled);
+    if (PlatformCapabilities.current.supportsBackgroundDownloads) {
+      await ref.read(gopeedContinuedProcessingProvider).setEnabled(enabled);
+    }
+    state = state.copyWith(iosContinuedProcessingEnabled: enabled);
+  }
+
+  Future<bool> setIosBackgroundLocationEnabled(bool enabled) async {
+    final locationKeepAlive = ref.read(gopeedLocationKeepAliveProvider);
+    final repo = ref.read(settingsRepositoryProvider);
+    if (!enabled) {
+      await repo.setIosBackgroundLocationEnabled(false);
+      await locationKeepAlive.stop();
+      state = state.copyWith(iosBackgroundLocationEnabled: false);
+      return true;
+    }
+
+    final authorized = await locationKeepAlive.requestPermission();
+    if (!authorized) {
+      await repo.setIosBackgroundLocationEnabled(false);
+      await locationKeepAlive.stop();
+      state = state.copyWith(iosBackgroundLocationEnabled: false);
+      return false;
+    }
+
+    await repo.setIosBackgroundLocationEnabled(true);
+    state = state.copyWith(iosBackgroundLocationEnabled: true);
+    if (downloadSessionSummaryNotifier.value.isActive) {
+      await locationKeepAlive.start();
+    }
+    return true;
   }
 }
 

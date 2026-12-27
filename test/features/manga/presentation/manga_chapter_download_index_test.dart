@@ -6,7 +6,8 @@ import 'package:animewitcher/core/services/download_v2/download_v2_identity.dart
 import 'package:animewitcher/core/services/download_v2/download_v2_models.dart';
 import 'package:animewitcher/features/library/presentation/downloads_provider.dart';
 import 'package:animewitcher/features/manga/presentation/widgets/manga_chapter_download_index.dart';
-import 'package:background_downloader/background_downloader.dart';
+import 'package:animewitcher/core/services/download_v2/download_task_presentation.dart';
+import 'package:animewitcher/core/services/download_v2/download_task_status.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -26,7 +27,7 @@ DownloadItem _row(
   String? logicalId,
   String? url,
 }) => DownloadItem(
-  task: DownloadTask(
+  task: DownloadTaskPresentation(
     taskId: 'fixture-$offset',
     url: 'https://example.test/fixture',
     filename: 'fixture',

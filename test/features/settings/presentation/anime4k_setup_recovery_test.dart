@@ -609,7 +609,7 @@ void main() {
         await t.pumpAndSettle();
         expect(
           (control.value, control.onChanged == null, feedback),
-          (false, true, 1),
+          (false, true, 0),
         );
         expect(find.text(saving), findsNothing);
       },

@@ -1,4 +1,4 @@
-import 'package:background_downloader/background_downloader.dart';
+import '../../../core/services/download_v2/download_task_status.dart';
 
 import '../../../core/domain/entity/multimedia_item.dart';
 import '../../../core/services/download_v2/download_v2_models.dart';

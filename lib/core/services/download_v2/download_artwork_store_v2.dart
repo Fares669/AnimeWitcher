@@ -13,7 +13,7 @@ import '../../storage/application_support.dart';
 import '../../utils/download_artwork_http.dart';
 import '../../utils/image_fallbacks.dart';
 import '../../utils/local_file_io.dart';
-import 'download_continued_processing_v2.dart';
+import 'download_session_summary_v2.dart';
 import 'download_v2_models.dart';
 import 'download_v2_identity.dart';
 import 'manga_chapter_manifest_v2.dart';

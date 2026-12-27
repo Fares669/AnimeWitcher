@@ -144,19 +144,17 @@ class AppLanguageSettingsTile extends ConsumerWidget {
                         ),
                         contentPadding: EdgeInsets.zero,
                       ),
-                    if (saving || failed)
+                    if (failed)
                       Padding(
                         key: feedbackAnchor,
                         padding: const EdgeInsets.only(top: 8),
-                        child: saving
-                            ? const SettingsSaveFeedback(failed: false)
-                            : Semantics(
-                                liveRegion: true,
-                                child: Text(
-                                  strings.languageSaveFailed,
-                                  style: TextStyle(color: colors.error),
-                                ),
-                              ),
+                        child: Semantics(
+                          liveRegion: true,
+                          child: Text(
+                            strings.languageSaveFailed,
+                            style: TextStyle(color: colors.error),
+                          ),
+                        ),
                       ),
                   ],
                 ),

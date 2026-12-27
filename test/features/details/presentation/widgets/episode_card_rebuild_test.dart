@@ -7,7 +7,8 @@ import 'package:animewitcher/core/storage/history_repository.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/core/utils/download_progress_data.dart';
 import 'package:animewitcher/features/library/presentation/download_progress_v2_provider.dart';
-import 'package:background_downloader/background_downloader.dart';
+import 'package:animewitcher/core/services/download_v2/download_task_presentation.dart';
+import 'package:animewitcher/core/services/download_v2/download_task_status.dart';
 import 'package:animewitcher/features/details/presentation/details_controller.dart';
 import 'package:animewitcher/features/details/presentation/downloaded_file_provider.dart';
 import 'package:animewitcher/features/details/presentation/widgets/episode_card.dart';
@@ -676,7 +677,7 @@ void main() {
     await tester.pumpAndSettle();
     DownloadItem row(double progress, {TaskStatus status = TaskStatus.running}) =>
         DownloadItem(
-          task: DownloadTask(
+          task: DownloadTaskPresentation(
             taskId: 'generation-new',
             url: 'https://example.test/video.mp4',
             filename: 'video.mp4',

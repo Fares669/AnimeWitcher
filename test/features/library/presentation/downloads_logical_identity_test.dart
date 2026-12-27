@@ -1,6 +1,7 @@
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/features/library/presentation/downloads_provider.dart';
-import 'package:background_downloader/background_downloader.dart';
+import 'package:animewitcher/core/services/download_v2/download_task_presentation.dart';
+import 'package:animewitcher/core/services/download_v2/download_task_status.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 DownloadItem _download({
@@ -10,7 +11,7 @@ DownloadItem _download({
   String destinationPath = '',
 }) {
   return DownloadItem(
-    task: DownloadTask(
+    task: DownloadTaskPresentation(
       taskId: taskId,
       url: 'https://example.test/$taskId',
       filename: '$taskId.mp4',

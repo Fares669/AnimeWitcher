@@ -6,7 +6,7 @@ import 'dart:ui' as ui;
 
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/providers/episode_sort_provider.dart';
-import 'package:animewitcher/core/services/download_v2/background_downloader_gateway.dart';
+import 'package:animewitcher/core/services/download_v2/download_transport_v2.dart';
 import 'package:animewitcher/core/services/download_v2/download_manager_v2.dart';
 import 'package:animewitcher/core/services/download_v2/download_v2_identity.dart';
 import 'package:animewitcher/core/services/download_v2/download_v2_models.dart';
@@ -20,8 +20,7 @@ import 'package:animewitcher/features/library/presentation/downloads_provider.da
 import 'package:animewitcher/features/library/presentation/downloads_screen.dart';
 import 'package:animewitcher/features/library/presentation/widgets/completed_download_episode_card.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
-import 'package:background_downloader/background_downloader.dart'
-    show TaskStatus;
+import 'package:animewitcher/core/services/download_v2/download_task_status.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';

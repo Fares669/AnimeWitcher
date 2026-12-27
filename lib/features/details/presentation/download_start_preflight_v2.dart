@@ -1,13 +1,12 @@
 import 'dart:io';
 
-import 'package:background_downloader/background_downloader.dart' as bd;
 import 'package:device_info_plus/device_info_plus.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:permission_handler/permission_handler.dart';
 
 import '../../../core/domain/entity/multimedia_item.dart';
-import '../../../core/services/download_v2/download_persistent_storage_v2.dart';
+import '../../../core/platform/platform_capabilities.dart';
 import '../../../core/storage/settings_repository.dart';
 import '../../skip/data/aniskip_service.dart';
 import '../../skip/data/mal_id_resolver.dart';
@@ -19,13 +18,11 @@ import '../../skip/data/skip_segment_cache.dart';
 Future<void> requestDownloadPermissionsV2({
   bool requestNotifications = true,
 }) async {
+  if (!PlatformCapabilities.current.supportsPermissions) return;
   if (requestNotifications && (Platform.isIOS || Platform.isAndroid)) {
-    final downloader = configuredFileDownloaderV2();
-    final status = await downloader.permissions.status(
-      bd.PermissionType.notifications,
-    );
-    if (status != bd.PermissionStatus.granted) {
-      await downloader.permissions.request(bd.PermissionType.notifications);
+    final status = await Permission.notification.status;
+    if (!status.isGranted) {
+      await Permission.notification.request();
     }
   }
 

@@ -1,15 +1,13 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:animewitcher/core/services/download_v2/background_downloader_gateway.dart';
-import 'package:animewitcher/core/services/download_v2/download_continued_processing_v2.dart';
+import 'package:animewitcher/core/services/download_v2/download_transport_v2.dart';
+import 'package:animewitcher/core/services/download_v2/download_session_summary_v2.dart';
 import 'package:animewitcher/core/services/download_v2/download_manager_v2.dart';
 import 'package:animewitcher/core/services/download_v2/download_v2_diagnostics.dart';
 import 'package:animewitcher/core/services/download_v2/download_v2_identity.dart';
 import 'package:animewitcher/core/services/download_v2/download_v2_models.dart';
 import 'package:animewitcher/core/services/download_v2/logical_download_store_v2.dart';
-import 'package:background_downloader/background_downloader.dart'
-    show TaskStatus;
 import 'package:flutter_test/flutter_test.dart';
 
 import 'download_v2_test_support.dart';
@@ -683,83 +681,6 @@ void main() {
     expect(manager.snapshotFor(logicalId)?.timeRemaining, Duration.zero);
   });
 
-  test('parallel pause waits for every child pause observation', () async {
-    final readiness = NativeParallelPauseReadinessV2();
-    final f = _fixture(parallelChunks: 2, pauseReadiness: readiness);
-    await f.manager.start(f.request);
-    final taskId = f.gateway.startedSpecs.single.taskId;
-
-    var completed = false;
-    final pauseFuture = f.manager.pause(f.request.logicalId).whenComplete(() {
-      completed = true;
-    });
-    await Future<void>.delayed(Duration.zero);
-
-    expect(
-      (await f.store.get(f.request.logicalId))?.intent,
-      DownloadUserIntent.paused,
-      reason: 'pause intent must be durable before native pause settles',
-    );
-    expect(completed, isFalse);
-    expect(
-      f.manager.snapshotFor(f.request.logicalId)?.status,
-      DownloadTransportStatus.running,
-    );
-
-    readiness.observe(
-      parentTaskId: taskId,
-      childTaskId: 'child-1',
-      statusOrdinal: TaskStatus.paused.index,
-    );
-    await Future<void>.delayed(Duration.zero);
-    expect(completed, isFalse);
-
-    readiness.observe(
-      parentTaskId: taskId,
-      childTaskId: 'child-2',
-      statusOrdinal: TaskStatus.paused.index,
-    );
-    final paused = await pauseFuture;
-
-    expect(completed, isTrue);
-    expect(paused?.status, DownloadTransportStatus.paused);
-    expect(
-      f.manager.snapshotFor(f.request.logicalId)?.status,
-      DownloadTransportStatus.paused,
-    );
-  });
-
-  test('parallel resume reuses confirmed child pause observations', () async {
-    final readiness = NativeParallelPauseReadinessV2();
-    final f = _fixture(parallelChunks: 2, pauseReadiness: readiness);
-    await f.manager.start(f.request);
-    final taskId = f.gateway.startedSpecs.single.taskId;
-    final handle = f.gateway.handleFor(taskId)!;
-
-    final pauseFuture = f.manager.pause(f.request.logicalId);
-    await Future<void>.delayed(Duration.zero);
-    expect(handle.resumeCalls, 0);
-
-    readiness.observe(
-      parentTaskId: taskId,
-      childTaskId: 'child-1',
-      statusOrdinal: TaskStatus.paused.index,
-    );
-    readiness.observe(
-      parentTaskId: taskId,
-      childTaskId: 'child-2',
-      statusOrdinal: TaskStatus.paused.index,
-    );
-    await pauseFuture;
-
-    await f.manager.resume(f.request.logicalId);
-
-    expect(handle.resumeCalls, 1);
-    expect(f.gateway.startedSpecs, hasLength(1));
-    expect((await f.store.get(f.request.logicalId))?.generation, 1);
-    expect((await f.store.get(f.request.logicalId))?.taskId, taskId);
-  });
-
   test('paused projection keeps progress-derived presentation bytes', () async {
     final f = _fixture(parallelChunks: 16);
     await f.manager.start(f.request);
@@ -1265,7 +1186,6 @@ _Fixture _fixture({
   String destinationPath = 'downloads/anime/episode-12.mp4',
   int parallelChunks = 1,
   bool pauseFenced = false,
-  NativeParallelPauseReadinessV2? pauseReadiness,
   List<DownloadPresentationObserverV2> presentationObservers = const [],
   DownloadDiagnosticsV2? diagnostics,
 }) {
@@ -1297,7 +1217,6 @@ _Fixture _fixture({
       store: store,
       gateway: gateway,
       sourceResolver: resolver,
-      parallelPauseReadiness: pauseReadiness,
       presentationObservers: presentationObservers,
       diagnostics: diagnostics,
     ),

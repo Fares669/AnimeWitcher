@@ -1,4 +1,4 @@
-import 'package:background_downloader/background_downloader.dart';
+import '../../../../core/services/download_v2/download_task_presentation.dart';
 import 'package:flutter/material.dart';
 
 import '../../../../core/utils/localized_text.dart';
@@ -21,7 +21,7 @@ class SegmentedDownloadProgress extends StatelessWidget {
 
   /// Retained for source compatibility with existing download tiles. Parallel
   /// task details do not affect how the progress bar is rendered.
-  final Task task;
+  final DownloadTaskPresentation task;
 
   /// Aggregate progress for the entire download, from 0 to 1.
   final double value;

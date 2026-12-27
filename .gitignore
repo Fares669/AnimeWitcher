@@ -86,6 +86,18 @@ lib/generated_plugin_registrant.dart
 assets/plugins/
 # Torrent Server Binaries (re-downloadable via scripts/download_torrserver.sh)
 packages/flutter_torrent_server/go_src/.gradle/
+# Built libgopeed artifacts (rebuilt via scripts/build_libgopeed.{sh,ps1})
+android/app/libs/libgopeed.aar
+android/app/libs/libgopeed-sources.jar
+ios/Frameworks/Libgopeed.xcframework/
+macos/Frameworks/libgopeed.dylib
+macos/Frameworks/libgopeed.h
+windows/libgopeed.dll
+windows/libgopeed.h
+linux/libgopeed.so
+linux/libgopeed.h
+linux/bundle/lib/libgopeed.so
+linux/bundle/lib/libgopeed.h
 /coverage/
 plugins/
 keystore/

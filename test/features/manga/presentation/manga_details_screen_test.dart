@@ -14,7 +14,8 @@ import 'package:animewitcher/core/storage/library_category.dart';
 import 'package:animewitcher/core/services/download_v2/download_v2_models.dart';
 import 'package:animewitcher/features/library/presentation/downloads_provider.dart';
 import 'package:animewitcher/shared/widgets/shimmer_placeholder.dart';
-import 'package:background_downloader/background_downloader.dart';
+import 'package:animewitcher/core/services/download_v2/download_task_presentation.dart';
+import 'package:animewitcher/core/services/download_v2/download_task_status.dart';
 import 'package:animewitcher/core/storage/secure_token_storage.dart';
 import 'package:animewitcher/features/library/presentation/library_media_kind.dart';
 import 'package:animewitcher/features/library/presentation/library_provider.dart';
@@ -363,7 +364,7 @@ final class _MangaDetailsDownloadFeed extends DownloadsNotifier {
   void publishProgress(double progress) {
     state = AsyncData([
       DownloadItem(
-        task: DownloadTask(
+        task: DownloadTaskPresentation(
           taskId: 'other-download',
           url: 'https://example.test/fixture.mp4',
           filename: 'fixture.mp4',
@@ -397,7 +398,7 @@ final class _TrackedChapterDownload extends DownloadItem {
     DownloadMediaKind kind = DownloadMediaKind.mangaChapter,
     super.status = TaskStatus.complete,
   }) : super(
-         task: DownloadTask(
+         task: DownloadTaskPresentation(
            taskId: taskId,
            url: 'https://example.test/fixture',
            filename: 'fixture',

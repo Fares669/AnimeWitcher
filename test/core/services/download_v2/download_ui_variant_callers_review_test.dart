@@ -26,7 +26,8 @@ import 'package:animewitcher/features/library/presentation/widgets/downloads_tab
 import 'package:animewitcher/features/player/presentation/player_controller.dart';
 import 'package:animewitcher/features/player/presentation/widgets/player_side_panel.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
-import 'package:background_downloader/background_downloader.dart';
+import 'package:animewitcher/core/services/download_v2/download_task_presentation.dart';
+import 'package:animewitcher/core/services/download_v2/download_task_status.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -155,7 +156,7 @@ final _show = MultimediaItem(
 
 DownloadItem _row(String logical, {TaskStatus status = TaskStatus.running, int timestamp = 1, Episode? episode}) =>
     DownloadItem(
-      task: DownloadTask(taskId: 'task-$logical', url: 'https://example.test/$logical', filename: '$logical.mp4'),
+      task: DownloadTaskPresentation(taskId: 'task-$logical', url: 'https://example.test/$logical', filename: '$logical.mp4'),
       status: status, progress: status == TaskStatus.complete ? 1 : .4,
       item: _show, episode: episode ?? _episode, logicalId: logical,
       trackingUrl: episode?.url ?? _episode.url, timestamp: timestamp,
@@ -219,7 +220,7 @@ void main() {
       });
       final progress = manga ? 12 / 23 : .4;
       final row = DownloadItem(
-        task: DownloadTask(taskId: 'progress-tile', url: 'https://example.test/tile', filename: 'tile'),
+        task: DownloadTaskPresentation(taskId: 'progress-tile', url: 'https://example.test/tile', filename: 'tile'),
         status: TaskStatus.running, progress: progress, item: _show,
         mediaKind: manga ? DownloadMediaKind.mangaChapter : DownloadMediaKind.videoEpisode,
         logicalId: 'progress-tile', timestamp: 1,

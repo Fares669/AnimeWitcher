@@ -5,7 +5,8 @@ import 'package:animewitcher/features/details/presentation/widgets/download_prog
 import 'package:animewitcher/features/library/presentation/download_progress_v2_provider.dart';
 import 'package:animewitcher/features/library/presentation/downloads_provider.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
-import 'package:background_downloader/background_downloader.dart';
+import 'package:animewitcher/core/services/download_v2/download_task_presentation.dart';
+import 'package:animewitcher/core/services/download_v2/download_task_status.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -65,7 +66,7 @@ void main() {
 
   testWidgets('rejected paused proof keeps known total without a downloaded amount', (tester) async {
     final row = DownloadItem(
-      task: DownloadTask(taskId: 'task-1', url: 'https://example.invalid/fixture'),
+      task: DownloadTaskPresentation(taskId: 'task-1', url: 'https://example.invalid/fixture'),
       status: TaskStatus.paused,
       progress: 393216 / 16777216,
       totalBytes: 16777216,

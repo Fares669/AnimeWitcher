@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../storage/settings_repository.dart';
@@ -107,8 +109,15 @@ class AnimeDataSourceSettingsNotifier
     bool current() =>
         ref.mounted && identical(source, _repository) && state.artworkFallback;
     if (!enabled || !current()) return;
-    // Turning this on is how someone reacts to blank posters, so answer the
-    // question now rather than at the next launch.
+    // Turning this on is how someone reacts to blank posters, so probe in the
+    // background without delaying the toggle UI.
+    unawaited(_probeArtworkReachability(source, current));
+  }
+
+  Future<void> _probeArtworkReachability(
+    SettingsRepository source,
+    bool Function() current,
+  ) async {
     final unreachable = await probeMalArtworkUnreachable();
     if (!current() || unreachable == null) return;
     seedMalArtworkReachability(unreachable);

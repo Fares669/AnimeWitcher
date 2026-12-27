@@ -20,7 +20,8 @@ import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/features/manga/presentation/widgets/manga_chapter_list.dart';
 import 'package:animewitcher/features/manga/reader/manga_reader_settings.dart';
 import 'package:animewitcher/features/manga/reader/manga_reader_settings_provider.dart';
-import 'package:background_downloader/background_downloader.dart';
+import 'package:animewitcher/core/services/download_v2/download_task_presentation.dart';
+import 'package:animewitcher/core/services/download_v2/download_task_status.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -316,7 +317,7 @@ void main() {
       );
       DownloadItem saved(MangaChapter chapter, TaskStatus status) =>
           DownloadItem(
-            task: DownloadTask(
+            task: DownloadTaskPresentation(
               taskId: 'fixture-${chapter.id}',
               url: chapter.url,
               filename: chapter.id,
@@ -549,7 +550,7 @@ void main() {
       chapterId: chapter.id,
     ).value;
     final existing = DownloadItem(
-      task: DownloadTask(
+      task: DownloadTaskPresentation(
         taskId: 'queued-c1',
         url: chapter.url,
         filename: 'chapter-c1',
@@ -1056,7 +1057,7 @@ void main() {
       chapterId: 'c1',
     ).value;
     final completed = DownloadItem(
-      task: DownloadTask(
+      task: DownloadTaskPresentation(
         taskId: 'manga-c1',
         url: chapter.url,
         filename: 'chapter-c1',

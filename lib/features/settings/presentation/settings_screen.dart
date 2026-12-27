@@ -22,6 +22,8 @@ import '../../../core/utils/responsive_breakpoints.dart';
 import '../../../core/utils/window_controls_inset.dart';
 import '../../../core/providers/anime_data_source_settings_provider.dart';
 import '../../../core/providers/interface_effects_provider.dart';
+import '../../../core/services/download_v2/download_v2_provider.dart';
+import '../../../core/services/notification_service.dart';
 import '../../../core/theme/theme_provider.dart';
 
 import '../../../shared/widgets/live_previews.dart';
@@ -1123,15 +1125,27 @@ class _SettingsSectionView extends ConsumerWidget {
         return const <Widget>[];
       }
       final english = appUsesEnglish(context);
+      final l10n = AppLocalizations.of(context)!;
       final settings = sectionRef.watch(
         generalSettingsProvider.select(
           (s) => (
             concurrency: s.downloadConcurrency,
             parts: s.downloadParallelParts,
             notifications: s.downloadNotifications,
+            iosBackgroundLocation: s.iosBackgroundLocationEnabled,
+            iosContinuedProcessing: s.iosContinuedProcessingEnabled,
           ),
         ),
       );
+      final showIosBackgroundLocation = !kIsWeb && Platform.isIOS;
+      final showIosContinuedProcessing =
+          !kIsWeb &&
+          Platform.isIOS &&
+          (sectionRef
+                  .watch(iosContinuedProcessingSupportedProvider)
+                  .asData
+                  ?.value ==
+              true);
       return [
         SettingsTile(
           icon: Icons.low_priority_rounded,
@@ -1158,8 +1172,37 @@ class _SettingsSectionView extends ConsumerWidget {
             english: english,
           ),
           onTap: () => showDownloadNotificationsDialog(routeContext, ref),
-          isLast: true,
+          isLast: !showIosBackgroundLocation && !showIosContinuedProcessing,
         ),
+        if (showIosBackgroundLocation)
+          SettingsToggleTile(
+            icon: Icons.location_on_rounded,
+            title: l10n.iosBackgroundLocationTitle,
+            subtitle: l10n.iosBackgroundLocationSubtitle,
+            value: settings.iosBackgroundLocation,
+            onChanged: (value) async {
+              final ok = await ref
+                  .read(generalSettingsProvider.notifier)
+                  .setIosBackgroundLocationEnabled(value);
+              if (!ok && routeContext.mounted) {
+                ref
+                    .read(notificationServiceProvider)
+                    .showError(l10n.iosBackgroundLocationPermissionDenied);
+              }
+            },
+            isLast: !showIosContinuedProcessing,
+          ),
+        if (showIosContinuedProcessing)
+          SettingsToggleTile(
+            icon: Icons.downloading_rounded,
+            title: l10n.iosContinuedProcessingTitle,
+            subtitle: l10n.iosContinuedProcessingSubtitle,
+            value: settings.iosContinuedProcessing,
+            onChanged: (value) => ref
+                .read(generalSettingsProvider.notifier)
+                .setIosContinuedProcessingEnabled(value),
+            isLast: true,
+          ),
       ];
     }
 
@@ -1397,12 +1440,12 @@ class _Anime4kQuickSettingsState extends ConsumerState<_Anime4kQuickSettings> {
           : () {
               if (_ready) showAnime4kDialog(context);
             },
-      below: !settings.anime4kEnabled && !_saving && !_failed
+      below: !settings.anime4kEnabled && !_failed
           ? null
           : Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                if (_saving || _failed) SettingsSaveFeedback(failed: _failed),
+                if (_failed) const SettingsSaveFeedback(failed: true),
                 if (settings.anime4kEnabled)
                   SettingsChoices<Anime4kMode>(
                     values: [

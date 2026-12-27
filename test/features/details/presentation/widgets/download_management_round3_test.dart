@@ -8,7 +8,8 @@ import 'package:animewitcher/features/details/presentation/playback_launcher.dar
 import 'package:animewitcher/features/details/presentation/widgets/download_management_dialog.dart';
 import 'package:animewitcher/features/library/presentation/downloads_provider.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
-import 'package:background_downloader/background_downloader.dart';
+import 'package:animewitcher/core/services/download_v2/download_task_presentation.dart';
+import 'package:animewitcher/core/services/download_v2/download_task_status.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -40,7 +41,7 @@ class _Files extends DownloadedFiles {
 DownloadItem _download(String id, MultimediaItem item) => DownloadItem(
   item: item,
   episode: _episode,
-  task: DownloadTask(
+  task: DownloadTaskPresentation(
     taskId: id,
     url: 'https://example.test/file',
     filename: '$id.mp4',

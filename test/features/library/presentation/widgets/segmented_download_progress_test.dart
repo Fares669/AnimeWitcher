@@ -1,5 +1,5 @@
 import 'package:animewitcher/features/library/presentation/widgets/segmented_download_progress.dart';
-import 'package:background_downloader/background_downloader.dart';
+import 'package:animewitcher/core/services/download_v2/download_task_presentation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -11,7 +11,7 @@ void main() {
   testWidgets('renders one aggregate bar even with parallel child telemetry', (
     tester,
   ) async {
-    final task = ParallelDownloadTask(
+    final task = DownloadTaskPresentation(
       taskId: 'episode-9',
       url: 'https://example.com/episode.mp4',
       chunks: 4,
@@ -46,7 +46,7 @@ void main() {
   testWidgets(
     'renders one honest aggregate bar without child telemetry',
     (tester) async {
-      final task = ParallelDownloadTask(
+      final task = DownloadTaskPresentation(
         taskId: 'episode-10',
         url: 'https://example.com/episode.mp4',
         chunks: 4,
@@ -76,7 +76,7 @@ void main() {
   testWidgets(
     'uses aggregate progress when queued work units outnumber connection lanes',
     (tester) async {
-      final task = ParallelDownloadTask(
+      final task = DownloadTaskPresentation(
         taskId: 'episode-tail-balanced',
         url: 'https://example.com/episode.mp4',
         chunks: 4,
@@ -116,7 +116,7 @@ void main() {
   testWidgets('supports the thicker progress bar used by the download dialog', (
     tester,
   ) async {
-    final task = ParallelDownloadTask(
+    final task = DownloadTaskPresentation(
       taskId: 'episode-dialog',
       url: 'https://example.com/episode.mp4',
       chunks: 6,

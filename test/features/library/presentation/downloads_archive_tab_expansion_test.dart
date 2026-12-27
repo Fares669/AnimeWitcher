@@ -12,7 +12,8 @@ import 'package:animewitcher/features/library/presentation/downloads_provider.da
 import 'package:animewitcher/features/library/presentation/downloads_screen.dart';
 import 'package:animewitcher/features/library/presentation/widgets/completed_download_chapter_card.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
-import 'package:background_downloader/background_downloader.dart';
+import 'package:animewitcher/core/services/download_v2/download_task_presentation.dart';
+import 'package:animewitcher/core/services/download_v2/download_task_status.dart';
 // Match the application's Material compatibility import.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
@@ -81,7 +82,7 @@ List<DownloadItem> _series(
 }) => [
   for (var n = 1; n <= count; n++)
     DownloadItem(
-      task: DownloadTask(
+      task: DownloadTaskPresentation(
         taskId: '$key-$n',
         url: 'https://downloads.invalid/$key/$n',
         filename: 'fixture-$n',
@@ -125,7 +126,7 @@ String _archiveProbeTitle(int n) => 'عنوان أرشيف $n';
 final class _ArchiveProbeRow extends DownloadItem {
   _ArchiveProbeRow(this.index, this.probe)
     : super(
-        task: DownloadTask(
+        task: DownloadTaskPresentation(
           taskId: 'fixture-tail-$index',
           url: 'https://downloads.invalid/tail/$index',
           filename: 'fixture-$index.cbz',

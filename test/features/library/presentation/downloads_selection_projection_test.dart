@@ -7,7 +7,8 @@ import 'package:animewitcher/features/library/presentation/downloads_provider.da
 import 'package:animewitcher/features/library/presentation/downloads_screen.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/shared/widgets/loading_indicator.dart';
-import 'package:background_downloader/background_downloader.dart';
+import 'package:animewitcher/core/services/download_v2/download_task_presentation.dart';
+import 'package:animewitcher/core/services/download_v2/download_task_status.dart';
 // Match the application's Material compatibility import.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
@@ -34,7 +35,7 @@ final class _StatusProbe {
 final class _CountedRow extends DownloadItem {
   _CountedRow(this.index, this.probe, TaskStatus status)
     : super(
-        task: DownloadTask(
+        task: DownloadTaskPresentation(
           taskId: _id(index),
           url: 'https://downloads.invalid/${_id(index)}',
           filename: 'fixture.mp4',

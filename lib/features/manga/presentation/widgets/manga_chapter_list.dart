@@ -1,4 +1,4 @@
-import 'package:background_downloader/background_downloader.dart';
+import '../../../../core/services/download_v2/download_task_status.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart' show DateFormat;
 

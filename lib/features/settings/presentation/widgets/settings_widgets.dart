@@ -566,13 +566,24 @@ class SettingsToggleTile extends StatefulWidget {
 class _SettingsToggleTileState extends State<SettingsToggleTile> {
   bool _saving = false;
   bool _failed = false;
+  bool? _optimisticValue;
+
+  @override
+  void didUpdateWidget(covariant SettingsToggleTile oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!_saving && oldWidget.value != widget.value) {
+      _optimisticValue = null;
+    }
+  }
 
   // A row tap and a trailing Switch gesture are two ways to edit the same
-  // setting. Interlock only this row, not unrelated settings in the group.
+  // setting. Flip immediately and interlock overlapping writes silently so
+  // toggles feel instantaneous without a "Saving…" banner.
   Future<void> _write(bool value) async {
+    final current = _optimisticValue ?? widget.value;
     if (!mounted ||
         _saving ||
-        widget.value == value ||
+        current == value ||
         ModalRoute.isCurrentOf(context) == false) {
       return;
     }
@@ -581,6 +592,7 @@ class _SettingsToggleTileState extends State<SettingsToggleTile> {
     setState(() {
       _saving = true;
       _failed = false;
+      _optimisticValue = value;
     });
     try {
       await change(value);
@@ -589,36 +601,33 @@ class _SettingsToggleTileState extends State<SettingsToggleTile> {
       setState(() {
         _failed = true;
         _saving = false;
+        _optimisticValue = null;
       });
       return;
     }
-    if (mounted) setState(() => _saving = false);
+    if (mounted) {
+      setState(() {
+        _saving = false;
+        _optimisticValue = null;
+      });
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     final canChange = widget.onChanged != null;
-    final enabled = !_saving && canChange;
-    final value = widget.value;
+    final value = _optimisticValue ?? widget.value;
     return MergeSemantics(
-      // A pending write must not remove the row's keyboard focus. Keep its
-      // callback guarded by _write, but offer no pointer or screen-reader tap
-      // action until the write finishes.
-      child: IgnorePointer(
-        ignoring: _saving,
-        child: SettingsTile(
-          icon: widget.icon,
-          title: widget.title,
-          subtitle: widget.subtitle,
-          isLast: widget.isLast,
-          onTap: canChange ? () => _write(!value) : null,
-          trailing: ExcludeFocus(
-            child: Switch(value: value, onChanged: enabled ? _write : null),
-          ),
-          below: _saving || _failed
-              ? SettingsSaveFeedback(failed: _failed)
-              : null,
+      child: SettingsTile(
+        icon: widget.icon,
+        title: widget.title,
+        subtitle: widget.subtitle,
+        isLast: widget.isLast,
+        onTap: canChange ? () => _write(!value) : null,
+        trailing: ExcludeFocus(
+          child: Switch(value: value, onChanged: canChange ? _write : null),
         ),
+        below: _failed ? const SettingsSaveFeedback(failed: true) : null,
       ),
     );
   }

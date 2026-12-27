@@ -1,13 +1,14 @@
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/providers/device_info_provider.dart';
-import 'package:animewitcher/core/services/download_v2/download_continued_processing_v2.dart';
+import 'package:animewitcher/core/services/download_v2/download_session_summary_v2.dart';
 import 'package:animewitcher/core/services/download_v2/download_v2_provider.dart';
 import 'package:animewitcher/core/theme/app_theme.dart';
 import 'package:animewitcher/features/library/presentation/download_progress_v2_provider.dart';
 import 'package:animewitcher/features/library/presentation/downloads_provider.dart';
 import 'package:animewitcher/features/library/presentation/downloads_screen.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
-import 'package:background_downloader/background_downloader.dart';
+import 'package:animewitcher/core/services/download_v2/download_task_presentation.dart';
+import 'package:animewitcher/core/services/download_v2/download_task_status.dart';
 // Match the application's Material compatibility import.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
@@ -34,7 +35,7 @@ final class _MemoryQueue extends DownloadsNotifier {
   @override
   Future<List<DownloadItem>> build() async => [
     DownloadItem(
-      task: DownloadTask(
+      task: DownloadTaskPresentation(
         taskId: _fixtureId,
         url: 'https://downloads.invalid/layout-fixture',
         filename: 'layout-fixture.mp4',
@@ -191,7 +192,8 @@ void main() {
       );
       expect(layoutError, isNull);
       expect(viewport, greaterThanOrEqualTo(48));
-      expect(find.text(_summary).hitTestable(), findsOneWidget);
+      expect(find.text(_summary), findsNothing);
+      expect(find.text(_speed), findsNothing);
       await _scrollToPause(t);
       expect(t.takeException(), isNull);
     },
@@ -199,11 +201,11 @@ void main() {
   );
 
   testWidgets(
-    'Short landscape queue keeps the live summary and both bulk buttons at normal text',
+    'Short landscape queue omits removed session strip and keeps both bulk buttons at normal text',
     (t) async {
       await _open(t, scale: 1);
-      expect(find.text(_summary).hitTestable(), findsOneWidget);
-      expect(find.text(_speed).hitTestable(), findsOneWidget);
+      expect(find.text(_summary), findsNothing);
+      expect(find.text(_speed), findsNothing);
       expect(_pauseAll.hitTestable(), findsOneWidget);
       expect(_deleteAll.hitTestable(), findsOneWidget);
       expect(t.getRect(_pauseAll).overlaps(t.getRect(_deleteAll)), isFalse);

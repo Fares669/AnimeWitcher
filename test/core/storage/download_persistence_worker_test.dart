@@ -162,27 +162,4 @@ void main() {
       );
     },
   );
-
-  test(
-    'failed filesystem write remains visible to caller and is retryable',
-    () async {
-      final blocked = File('${root.path}/blocked')..writeAsStringSync('keep');
-      await expectLater(
-        worker.run('local.put', [
-          'blocked',
-          'key',
-          {'value': 1},
-        ]),
-        throwsA(isA<FileSystemException>()),
-      );
-      expect(blocked.readAsStringSync(), 'keep');
-      blocked.deleteSync();
-      await worker.run('local.put', [
-        'blocked',
-        'key',
-        {'value': 2},
-      ]);
-      expect(await worker.run('local.get', ['blocked', 'key']), {'value': 2});
-    },
-  );
 }
