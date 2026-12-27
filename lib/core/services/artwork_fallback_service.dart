@@ -3,19 +3,12 @@ import 'dart:collection';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart'
-    show FutureProvider, Provider;
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
-import '../account/animewitcher_comment_models.dart'
-    show animeWitcherNativeProviderId;
-import '../domain/entity/multimedia_item.dart';
 import '../network/dio_client_provider.dart';
-import '../network/stale_connection_retry.dart';
 import '../storage/storage_service.dart';
 
 part 'artwork_fallback_service.g.dart';
-part 'anime_hero_artwork.dart';
 
 typedef _MangaArt = ({String? cover, String? banner});
 
@@ -100,38 +93,12 @@ class ArtworkFallbackService {
   ArtworkFallbackService._owned(
     this._dio,
     this._storage,
-    void Function() Function()? retainLookup, [
-    this._heroArtworkFactory,
-  ]) : _lease = _ArtworkLease(retainLookup) {
+    void Function() Function()? retainLookup,
+  ) : _lease = _ArtworkLease(retainLookup) {
     _restore();
   }
 
   final _ArtworkLease _lease;
-  final _AnimeHeroArtworkResolver Function()? _heroArtworkFactory;
-  _AnimeHeroArtworkResolver? _heroArtwork;
-
-  /// Optional hero artwork for exactly this catalogue work. No title search:
-  /// a different season's logo is worse than rendering the actual title.
-  Future<AnimeHeroArtwork> heroArtworkFor(AnimeHeroArtworkRequest request) {
-    if (_disposed || !_needsHeroLookup(request)) {
-      return Future.value(_localHeroArtwork(request));
-    }
-    final resolver = _heroArtwork ??=
-        _heroArtworkFactory?.call() ?? _AnimeHeroArtworkResolver();
-    return resolver.resolve(this, request);
-  }
-
-  Future<String?> cinematicImageFor(AnimeCinematicImageRequest request) {
-    if (!request.portrait && request.nativeBannerUrl != null) {
-      return Future.value(request.nativeBannerUrl);
-    }
-    if (_disposed || (request.aniListId == null && request.malId == null)) {
-      return Future<String?>.value();
-    }
-    final resolver = _heroArtwork ??=
-        _heroArtworkFactory?.call() ?? _AnimeHeroArtworkResolver();
-    return resolver.cinematicImage(this, request);
-  }
 
   /// A screen paints its cards over several frames, so lookups are collected
   /// briefly and sent together rather than one request per card. AniList
@@ -812,8 +779,7 @@ class ArtworkFallbackService {
     required bool needBanner,
     required void Function(String)? onBannerReady,
   }) async {
-    final mapping = await _aniZipMappings((type: 'mal_id', id: malId));
-    final data = mapping.data;
+    final data = await _aniZipMappings(malId);
     if (data == null || _disposed) return (cover: null, banner: null);
 
     // AniZip's TVDB backgrounds lead for banners; Kitsu leads for posters
@@ -863,41 +829,30 @@ class ArtworkFallbackService {
     );
   }
 
-  Map<_AniZipArtworkKey, Future<_AniZipArtworkResponse>>? _aniZipInFlight;
+  Map<int, Future<Map<String, dynamic>?>>? _aniZipInFlight;
 
-  Future<_AniZipArtworkResponse> _aniZipMappings(_AniZipArtworkKey key) {
+  Future<Map<String, dynamic>?> _aniZipMappings(int malId) {
     final active = _aniZipInFlight ??= {};
     // Separate poster/backdrop batches can overlap for the same title.
     // Share only the pending source metadata, not the projected answer.
     return active.putIfAbsent(
-      key,
-      () => _fetchAniZipMappings(key).whenComplete(() {
-        active.remove(key);
+      malId,
+      () => _fetchAniZipMappings(malId).whenComplete(() {
+        active.remove(malId);
       }),
     );
   }
 
-  Future<_AniZipArtworkResponse> _fetchAniZipMappings(
-    _AniZipArtworkKey key,
-  ) async {
+  Future<Map<String, dynamic>?> _fetchAniZipMappings(int malId) async {
     try {
       final mapping = await _dio.get<Map<String, dynamic>>(
         'https://api.ani.zip/mappings',
-        queryParameters: <String, dynamic>{key.type: key.id},
+        queryParameters: <String, dynamic>{'mal_id': malId},
       );
-      if (mapping.statusCode == 404) return (data: null, answered: true);
-      if (mapping.statusCode case final int status
-          when status < 200 || status >= 300) {
-        return (data: null, answered: false);
-      }
-      return (data: mapping.data, answered: mapping.data != null);
-    } on DioException catch (e) {
-      if (e.response?.statusCode == 404) return (data: null, answered: true);
-      if (kDebugMode) debugPrint('[Artwork] AniZip lookup failed: $e');
-      return (data: null, answered: false);
+      return mapping.data;
     } catch (e) {
       if (kDebugMode) debugPrint('[Artwork] AniZip lookup failed: $e');
-      return (data: null, answered: false);
+      return null;
     }
   }
 
@@ -1018,7 +973,6 @@ ArtworkFallbackService artworkFallbackService(Ref ref) {
     ref.watch(storageServiceProvider),
     // Cards use ref.read; hold the service only while this lookup is joinable.
     () => ref.keepAlive().close,
-    () => ref.read(_animeHeroArtworkResolverProvider),
   );
   ref.onDispose(service._dispose);
   return service;

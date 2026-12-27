@@ -12,12 +12,9 @@ import 'apple_liquid_glass.dart';
 import 'interface_effects_scope.dart';
 
 /// The back button stays above the artwork; page actions scroll with the title.
-PreferredSizeWidget buildDesktopArtworkBackBar(
-  BuildContext context, {
-  bool overDarkArtwork = false,
-}) {
+PreferredSizeWidget buildDesktopArtworkBackBar(BuildContext context) {
   final theme = Theme.of(context);
-  final isDark = overDarkArtwork || theme.brightness == Brightness.dark;
+  final isDark = theme.brightness == Brightness.dark;
 
   return PreferredSize(
     preferredSize: const Size.fromHeight(kToolbarHeight),
@@ -46,9 +43,7 @@ PreferredSizeWidget buildDesktopArtworkBackBar(
                       child: RepaintBoundary(
                         child: AppleLiquidGlassBackButton(
                           size: AppBackButton.defaultSize,
-                          foregroundColor: overDarkArtwork
-                              ? Colors.white
-                              : theme.colorScheme.onSurface,
+                          foregroundColor: theme.colorScheme.onSurface,
                           fallbackColor: isDark
                               ? Colors.black45
                               : Colors.white54,

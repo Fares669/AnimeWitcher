@@ -15,7 +15,6 @@ part 'general_settings_provider.g.dart';
 class GeneralSettings {
   final String defaultHomeScreen;
   final bool alwaysOnTop;
-  final bool cinematicAnimeDetails;
   final List<String> taskbarOrder;
   final Set<String> hiddenTaskbarItems;
   final int downloadConcurrency;
@@ -30,7 +29,6 @@ class GeneralSettings {
   const GeneralSettings({
     this.defaultHomeScreen = '/home',
     this.alwaysOnTop = false,
-    this.cinematicAnimeDetails = false,
     this.taskbarOrder = defaultTaskbarOrderIds,
     this.hiddenTaskbarItems = const <String>{'manga'},
     this.downloadConcurrency = kDownloadConcurrencyDefault,
@@ -46,7 +44,6 @@ class GeneralSettings {
   GeneralSettings copyWith({
     String? defaultHomeScreen,
     bool? alwaysOnTop,
-    bool? cinematicAnimeDetails,
     List<String>? taskbarOrder,
     Set<String>? hiddenTaskbarItems,
     int? downloadConcurrency,
@@ -61,8 +58,6 @@ class GeneralSettings {
     return GeneralSettings(
       defaultHomeScreen: defaultHomeScreen ?? this.defaultHomeScreen,
       alwaysOnTop: alwaysOnTop ?? this.alwaysOnTop,
-      cinematicAnimeDetails:
-          cinematicAnimeDetails ?? this.cinematicAnimeDetails,
       taskbarOrder: taskbarOrder ?? this.taskbarOrder,
       hiddenTaskbarItems: hiddenTaskbarItems ?? this.hiddenTaskbarItems,
       downloadConcurrency: downloadConcurrency ?? this.downloadConcurrency,
@@ -85,8 +80,6 @@ class GeneralSettings {
 
 @Riverpod(keepAlive: true)
 class GeneralSettingsNotifier extends _$GeneralSettingsNotifier {
-  static const _cinematicDetailsKey = 'cinematic_anime_details';
-
   @override
   GeneralSettings build() {
     final repository = ref.watch(settingsRepositoryProvider);
@@ -111,8 +104,6 @@ class GeneralSettingsNotifier extends _$GeneralSettingsNotifier {
         hidden,
       ),
       alwaysOnTop: repository.isAlwaysOnTop(),
-      cinematicAnimeDetails:
-          repository.getPlayerSetting<bool>(_cinematicDetailsKey) == true,
       taskbarOrder: order,
       hiddenTaskbarItems: hidden,
       downloadConcurrency: repository.getDownloadConcurrency(),
@@ -281,26 +272,6 @@ class GeneralSettingsNotifier extends _$GeneralSettingsNotifier {
     final repository = ref.read(settingsRepositoryProvider);
     await repository.setAlwaysOnTop(enabled);
     state = state.copyWith(alwaysOnTop: enabled);
-  }
-
-  Future<void> _cinematicDetailsWrites = Future<void>.value();
-
-  Future<void> setCinematicAnimeDetails(bool enabled) {
-    final repository = ref.read(settingsRepositoryProvider);
-    bool ownsSettings() =>
-        ref.mounted &&
-        identical(repository, ref.read(settingsRepositoryProvider));
-
-    final write = _cinematicDetailsWrites.then((_) async {
-      if (!ownsSettings() || state.cinematicAnimeDetails == enabled) return;
-      await repository.setPlayerSetting(_cinematicDetailsKey, enabled);
-      if (ownsSettings()) {
-        state = state.copyWith(cinematicAnimeDetails: enabled);
-      }
-    });
-    // A failed save belongs to its caller, not future edits.
-    _cinematicDetailsWrites = write.catchError((Object _) {});
-    return write;
   }
 
   /// Persists the logical episode cap without constructing the legacy

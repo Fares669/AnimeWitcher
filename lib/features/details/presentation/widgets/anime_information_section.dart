@@ -71,15 +71,10 @@ class AnimeInformationSection extends StatelessWidget {
   /// details screen uses AnimeWitcher's native studio browser automatically.
   final ValueChanged<String>? onStudioTap;
 
-  /// The standalone overview can show an honest empty state; the inline
-  /// details layout keeps omitting the grid when the catalog has no fields.
-  final Widget? empty;
-
   const AnimeInformationSection({
     super.key,
     required this.item,
     this.onStudioTap,
-    this.empty,
   });
 
   String? _read(Map<String, String> data, List<String> keys) {
@@ -235,7 +230,7 @@ class AnimeInformationSection extends StatelessWidget {
       ),
     ].whereType<_AnimeInfoEntry>().toList(growable: false);
 
-    if (entries.isEmpty) return empty ?? const SizedBox.shrink();
+    if (entries.isEmpty) return const SizedBox.shrink();
 
     return buildDetailsInformationGrid(
       surface: colors.surfaceContainerHighest,

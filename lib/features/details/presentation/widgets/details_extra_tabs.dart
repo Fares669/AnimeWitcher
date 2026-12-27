@@ -41,9 +41,7 @@ class DetailsExtraTabs extends StatefulWidget {
     this.onRetryRelated,
     this.onRetryCast,
     this.contentPadding = const EdgeInsets.symmetric(horizontal: 16),
-    this.initialIndex = detailsExtraSimilarTabIndex,
-    this.compactEmpty = false,
-  }) : assert(initialIndex >= 0 && initialIndex < 3);
+  });
 
   final AsyncValue<List<MultimediaItem>> similar;
   final AsyncValue<List<MultimediaItem>> related;
@@ -64,11 +62,6 @@ class DetailsExtraTabs extends StatefulWidget {
   final VoidCallback? onRetryRelated;
   final VoidCallback? onRetryCast;
   final EdgeInsetsGeometry contentPadding;
-  final int initialIndex;
-
-  /// A standalone overview can flow directly to its next section when an
-  /// active rail has no cards; the inline design keeps its original height.
-  final bool compactEmpty;
 
   @override
   State<DetailsExtraTabs> createState() => _DetailsExtraTabsState();
@@ -97,7 +90,7 @@ class _DetailsExtraTabsState extends State<DetailsExtraTabs>
     _tabController = TabController(
       length: 3,
       vsync: this,
-      initialIndex: widget.initialIndex,
+      initialIndex: detailsExtraSimilarTabIndex,
     )..addListener(_handleTabTick);
   }
 
@@ -106,17 +99,6 @@ class _DetailsExtraTabsState extends State<DetailsExtraTabs>
     detailsExtraCharactersTabIndex => _needsSkeleton(widget.cast),
     _ => _needsSkeleton(widget.similar),
   };
-
-  bool _isEmptyOrError<T>(AsyncValue<List<T>> state) =>
-      state.hasError || (!_needsSkeleton(state) && state.value?.isEmpty != false);
-
-  bool get _compactActivePane =>
-      widget.compactEmpty &&
-      switch (_tabController.index) {
-        detailsExtraRelatedTabIndex => _isEmptyOrError(widget.related),
-        detailsExtraCharactersTabIndex => _isEmptyOrError(widget.cast),
-        _ => _isEmptyOrError(widget.similar),
-      };
 
   // A resize or a change to the hero can expose the rail without a scroll.
   void _queueVisibilityCheck() {
@@ -174,9 +156,8 @@ class _DetailsExtraTabsState extends State<DetailsExtraTabs>
     if (_visibleTab.value != null && !_pending(index)) return;
     final visible = detailsSectionIsOnScreen(context);
     _visibleTab.value = visible ? index : null;
-    // Only the rail initially selected by the host is activated by scrolling.
-    // Other rails wait for a tap or a settled horizontal swipe.
-    if (visible && index == widget.initialIndex) _notifyTab(index);
+    // Only the default Similar rail can be activated by vertical scrolling.
+    if (visible && index == detailsExtraSimilarTabIndex) _notifyTab(index);
   }
 
   void _handleFontChange() {
@@ -327,12 +308,8 @@ class _DetailsExtraTabsState extends State<DetailsExtraTabs>
           bodyWidth,
           rows: rows,
         );
-        final bodyHeight = _compactActivePane
-            ? math.min(
-                gridHeight,
-                88 + MediaQuery.textScalerOf(context).scale(14) * 2,
-              )
-            : _tabController.index == detailsExtraCharactersTabIndex
+        final bodyHeight =
+            _tabController.index == detailsExtraCharactersTabIndex
             ? math.max(
                 gridHeight,
                 _charactersTabBodyHeight(gridHeight, maxWidth: bodyWidth),

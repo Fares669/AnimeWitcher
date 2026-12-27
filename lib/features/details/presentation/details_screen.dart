@@ -43,8 +43,6 @@ import '../../library/presentation/library_auth.dart';
 import '../../../core/storage/library_category.dart';
 import '../../../core/account/account_providers.dart';
 import '../../settings/presentation/account_screen.dart';
-import '../../settings/presentation/general_settings_provider.dart';
-import '../../../core/services/artwork_fallback_service.dart';
 
 import 'details_controller.dart';
 import 'download_launcher.dart';
@@ -66,8 +64,6 @@ import 'package:animewitcher/core/utils/localized_text.dart';
 import 'package:animewitcher/core/services/notification_service.dart';
 
 import 'widgets/details_hero_actions.dart';
-import 'widgets/anime_overview_sheet.dart';
-import 'widgets/cinematic_anime_details_hero.dart';
 import 'widgets/details_hero_library_actions.dart';
 import 'widgets/details_hero_synopsis.dart';
 import 'widgets/details_expandable_section_header.dart';
@@ -254,12 +250,6 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
   bool _didTriggerAutoPlay = false;
   bool _episodesExpanded = false;
   bool _episodesVisible = false;
-  bool? _episodesLayoutMode;
-  bool _legacyEpisodesExpanded = false;
-  bool _cinematicEpisodesExpanded = true;
-  int _episodesLayoutRevision = 0;
-  bool _cinematicEpisodeLoadQueued = false;
-  bool _cinematicEpisodeLoadRequested = false;
   static const _episodeLoadingRowCount = 10;
   static const int _maxBelowFoldStage = 3;
   final ValueNotifier<int> _belowFoldStage = ValueNotifier<int>(
@@ -276,7 +266,6 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
   bool _loadingUserRating = false;
   Future<void>? _heroRatingLoad;
   bool _heroRatingDialogOpen = false;
-  bool _cinematicOverviewOpen = false;
   bool _loadedUserRatingSignedIn = false;
   String? _loadedUserRatingAnimeId;
 
@@ -684,8 +673,6 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
       setState(() {
         _episodesExpanded = true;
         _episodesVisible = true;
-        _legacyEpisodesExpanded = true;
-        _cinematicEpisodesExpanded = true;
       });
       unawaited(_episodesRevealController.forward());
       await controller.loadLinkedEpisode(target);
@@ -700,15 +687,6 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
         oldWidget.item.contentType != widget.item.contentType) {
       _episodeSearch.value = '';
       _episodeBrowse.reset();
-      _episodesLayoutRevision++;
-      _cinematicEpisodeLoadRequested = false;
-      if (_episodesLayoutMode != true) {
-        _legacyEpisodesExpanded = _episodesExpanded;
-      } else {
-        _legacyEpisodesExpanded = false;
-      }
-      _episodesLayoutMode = null;
-      _cinematicEpisodesExpanded = true;
       scheduleLibraryRead();
     }
   }
@@ -936,7 +914,6 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
         _belowFoldStage.value < _maxBelowFoldStage) {
       _belowFoldStage.value = _maxBelowFoldStage;
     }
-    if (status == AnimationStatus.completed) _queueCinematicEpisodeLoad();
   }
 
   void _revealBelowFoldImmediately() {
@@ -1043,17 +1020,11 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
     final pageItem = ref.read(provider);
     final detailsAsync = pageItem.details;
     final details = detailsAsync.value;
-    final currentItem = pageItem.item;
-    final initialPageReady = ref.watch(provider.select((s) => s.isShellReady));
-    final cinematic =
-        supportsCinematicAnimeArtwork(currentItem ?? details ?? widget.item) &&
-        ref.watch(
-          generalSettingsProvider.select((s) => s.cinematicAnimeDetails),
-        );
-    if (initialPageReady) _syncEpisodesLayout(cinematic);
     final episodesAsync = (_episodesVisible || isLarge)
         ? ref.watch(provider.select((s) => s.episodes))
         : pageItem.episodes;
+    final currentItem = pageItem.item;
+    final initialPageReady = ref.watch(provider.select((s) => s.isShellReady));
     // Movies and one-episode anime share the exact same mobile layout, so
     // iPhone/iPad-small pages must not rebuild just because isMovie resolves.
     // Desktop still uses the flag for hero-specific playback presentation.
@@ -1080,65 +1051,11 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
     final textColor = theme.colorScheme.onSurface;
     _syncPersistentGlassHeader(
       context: context,
-      foregroundColor: cinematic ? Colors.white : textColor,
-      fallbackColor: cinematic || (isLarge && isDark)
+      foregroundColor: textColor,
+      fallbackColor: isLarge && isDark
           ? Colors.black45
           : theme.colorScheme.surfaceContainerHigh,
     );
-
-    if (cinematic) {
-      return _buildSelectionScaffold(
-        appBar: buildDesktopArtworkBackBar(context, overDarkArtwork: true),
-        body: CinematicAnimeDetailsHero(
-          key: const ValueKey('cinematic-anime-details-hero'),
-          item: item,
-          baseItem: widget.item,
-          compact: !isLarge,
-          onRefresh: _refreshDetails,
-          reportAction: _buildTopReportAction(
-            context,
-            item,
-            foregroundColor: Colors.white,
-          ),
-          actions: RepaintBoundary(
-            child: _buildDesktopHeroActionRow(
-              context,
-              item,
-              foregroundColor: textColor,
-              fallbackColor: isDark ? Colors.black45 : Colors.white54,
-            ),
-          ),
-          synopsis: DetailsHeroSynopsis(
-            original: item.description,
-            resolved: detailsAsync.asData?.value,
-            mode: DetailsHeroSynopsisMode.excerpt,
-            onMore: () => _openCinematicOverview(context, item),
-          ),
-          nextAiring: NextAiringChip.forSchedule(item.nextAiring),
-          slivers: [
-            if (shouldShowAdultContentWarning(item))
-              const SliverToBoxAdapter(
-                child: Padding(
-                  padding: EdgeInsets.only(bottom: 16),
-                  child: AdultContentWarningBanner(),
-                ),
-              ),
-            if (isLarge)
-              SliverToBoxAdapter(
-                child: _buildDesktopEpisodesContent(
-                  context,
-                  item,
-                  episodesAsync,
-                ),
-              )
-            else
-              ..._buildPhoneEpisodeSlivers(context, item, episodesAsync),
-            if (detailsAsync.hasError)
-              SliverToBoxAdapter(child: _buildDetailsErrorPanel(context)),
-          ],
-        ),
-      );
-    }
 
     return _buildSelectionScaffold(
       appBar: buildDesktopArtworkBackBar(context),
@@ -1196,103 +1113,6 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
               ),
       ),
     );
-  }
-
-  /// Each layout remembers the user's explicit expansion choice. Cinematic
-  /// starts open, while returning to the traditional layout preserves its old
-  /// collapsed default (or the user's previous explicit action there).
-  void _syncEpisodesLayout(bool cinematic) {
-    final previous = _episodesLayoutMode;
-    if (previous == cinematic) return;
-    if (previous == true) {
-      _cinematicEpisodesExpanded = _episodesExpanded;
-    } else if (previous == false) {
-      _legacyEpisodesExpanded = _episodesExpanded;
-    }
-    final revision = ++_episodesLayoutRevision;
-    _episodesLayoutMode = cinematic;
-    final expanded = cinematic
-        ? _cinematicEpisodesExpanded
-        : _legacyEpisodesExpanded;
-    _episodesExpanded = expanded;
-    _episodesVisible = expanded;
-    // This updates the descendant reveal before it is built. Switching
-    // layouts must not briefly render a collapsed/transparent episode list.
-    _episodesRevealController.value = expanded ? 1 : 0;
-    if (cinematic && expanded) {
-      _queueCinematicEpisodeLoad();
-    } else if (previous != null && !expanded) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted ||
-            revision != _episodesLayoutRevision ||
-            _episodesExpanded) {
-          return;
-        }
-        final provider = detailsControllerProvider(
-          detailsControllerKey(widget.item),
-        );
-        if (ref.read(provider).selectedEpisodeKeys.isNotEmpty) {
-          ref.read(provider.notifier).clearEpisodeSelection();
-        }
-      });
-    }
-  }
-
-  /// Preserve the light CardFlight opening frames; their destination can
-  /// paint an expanded section immediately but only starts the optional
-  /// catalogue fetch once the route has reached its settled stage.
-  void _queueCinematicEpisodeLoad() {
-    if (_episodesLayoutMode != true ||
-        !_episodesExpanded ||
-        _cinematicEpisodeLoadQueued ||
-        _cinematicEpisodeLoadRequested ||
-        _belowFoldStage.value < _maxBelowFoldStage) {
-      return;
-    }
-    _cinematicEpisodeLoadQueued = true;
-    final revision = _episodesLayoutRevision;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      _cinematicEpisodeLoadQueued = false;
-      if (!mounted) return;
-      if (revision != _episodesLayoutRevision) {
-        _queueCinematicEpisodeLoad();
-        return;
-      }
-      if (_episodesLayoutMode != true || !_episodesExpanded) return;
-      _cinematicEpisodeLoadRequested = true;
-      unawaited(
-        ref
-            .read(
-              detailsControllerProvider(detailsControllerKey(widget.item))
-                  .notifier,
-            )
-            .loadEpisodesOnDemand(),
-      );
-    });
-  }
-
-  Future<void> _openCinematicOverview(
-    BuildContext context,
-    MultimediaItem item,
-  ) async {
-    if (_cinematicOverviewOpen || ModalRoute.of(context)?.isCurrent == false) {
-      return;
-    }
-    _cinematicOverviewOpen = true;
-    try {
-      await showAnimeOverviewSheet(
-        context: context,
-        item: item,
-        entryItem: widget.item,
-        onGenreTap: _openGenreResults,
-        extraTabsBuilder: (_, currentItem) => mounted
-            ? _buildDetailsExtraTabs(currentItem, overview: true)
-            : const SizedBox.shrink(),
-      );
-    } finally {
-      _cinematicOverviewOpen = false;
-      if (mounted && appleUsesPersistentLiquidGlassHeader) setState(() {});
-    }
   }
 
   /// Keep phone sections lazy and mount them in the existing flight stages.
@@ -1357,7 +1177,6 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
         _episodesExpanded = true;
         _episodesVisible = true;
       });
-      if (_episodesLayoutMode == true) _cinematicEpisodeLoadRequested = true;
       unawaited(controller.loadEpisodesOnDemand());
       unawaited(_episodesRevealController.forward());
       return;
@@ -1401,7 +1220,7 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
     );
   }
 
-  /// The legacy episode catalog stays collapsed and unfetched until requested.
+  /// The episode catalog stays collapsed and unfetched until requested.
   List<Widget> _buildPhoneEpisodeSlivers(
     BuildContext context,
     MultimediaItem item,
@@ -1564,19 +1383,15 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
     return items.where(seen.add).toList(growable: false);
   }
 
-  void _openExtraAnime(
-    MultimediaItem parent,
-    MultimediaItem child, {
-    BuildContext? navigationContext,
-  }) {
+  void _openExtraAnime(MultimediaItem parent, MultimediaItem child) {
     final target = _inheritProvider(parent, child);
-    target.openDetails(navigationContext ?? context);
+    target.openDetails(context);
   }
 
-  void _openCharacter(Actor actor, {BuildContext? navigationContext}) {
+  void _openCharacter(Actor actor) {
     final id = actor.id?.trim() ?? '';
     if (id.isEmpty) return;
-    Navigator.of(navigationContext ?? context).push(
+    Navigator.of(context).push(
       CardFlight.route<void>(
         builder: (_) => CharacterDetailsScreen(
           characterId: id,
@@ -1587,19 +1402,14 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
     );
   }
 
-  void _openAnimeCharacters(
-    MultimediaItem item, {
-    String? characterType,
-    BuildContext? navigationContext,
-  }) {
+  void _openAnimeCharacters(MultimediaItem item, {String? characterType}) {
     final animeId = animeWitcherAnimeCommentTarget(item)?.animeId;
     if (animeId == null || animeId.isEmpty) return;
-    final origin = navigationContext ?? context;
-    Navigator.of(origin).push(
+    Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => AnimeCharactersScreen(
           animeId: animeId,
-          animeTitle: catalogDisplayTitle(origin, item),
+          animeTitle: catalogDisplayTitle(context, item),
           characterType: characterType,
         ),
       ),
@@ -1631,7 +1441,7 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
   })?
   _extraMediaSnapshot;
 
-  Widget _buildDetailsExtraTabs(MultimediaItem item, {bool overview = false}) {
+  Widget _buildDetailsExtraTabs(MultimediaItem item) {
     final provider = detailsControllerProvider(
       detailsControllerKey(widget.item),
     );
@@ -1659,7 +1469,6 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
           relatedHasMore: sections.relatedHasMore,
           similarHasMore: sections.similarHasMore,
           controller: tabsRef.read(provider.notifier),
-          overview: overview,
         );
       },
     );
@@ -1674,7 +1483,6 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
     required bool relatedHasMore,
     required bool similarHasMore,
     required DetailsController controller,
-    required bool overview,
   }) {
     // Related wins on an identity present in both tabs. Seed the set while
     // building that tab, then deduplicate Similar against it in one pass.
@@ -1727,7 +1535,7 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
     final related = snapshot.related;
     final similarState = snapshot.similar;
     return DetailsExtraTabs(
-      key: overview ? null : _extraTabsKey,
+      key: _extraTabsKey,
       similar: similarState,
       related: relatedState.hasValue
           ? AsyncData<List<MultimediaItem>>(related)
@@ -1738,20 +1546,9 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
       similarHasMore: similarHasMore,
       cast: castState,
       contentPadding: EdgeInsets.zero,
-      initialIndex: overview
-          ? detailsExtraRelatedTabIndex
-          : detailsExtraSimilarTabIndex,
-      compactEmpty: overview,
       onTabBecameVisible: _onExtraTabBecameVisible,
-      onAnimeTap: (child) => _openExtraAnime(
-        item,
-        child,
-        navigationContext: overview ? context : null,
-      ),
-      onCharacterTap: (actor) => _openCharacter(
-        actor,
-        navigationContext: overview ? context : null,
-      ),
+      onAnimeTap: (child) => _openExtraAnime(item, child),
+      onCharacterTap: _openCharacter,
       onShowMoreSimilar: () {
         Navigator.of(context).push(
           MaterialPageRoute<void>(
@@ -1767,11 +1564,7 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
         );
       },
       onShowMoreCharacters: (role) {
-        _openAnimeCharacters(
-          item,
-          characterType: role,
-          navigationContext: overview ? context : null,
-        );
+        _openAnimeCharacters(item, characterType: role);
       },
       onRetrySimilar: controller.loadRecommendationsIfNeeded,
       onRetryRelated: controller.loadRelatedIfNeeded,
